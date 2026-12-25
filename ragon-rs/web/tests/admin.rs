@@ -3808,6 +3808,45 @@ async fn ask_keeps_an_earlier_answer_in_the_shape_the_model_writes() {
     assert_eq!((&earlier["propose"], earlier["ask"].as_str()), (&Value::Null, Some("")));
 }
 
+/// A conversation left alone for over 30 minutes is gone: the next question carries no history and the
+/// review it left open cannot be confirmed. The route stamps a question with the real clock, so the
+/// later time is given by a question of another session, which drops the idle ones as any question does.
+#[tokio::test]
+async fn ask_forgets_a_conversation_left_idle_for_thirty_minutes() {
+    let (model, seen) = local_model(r#"{"answer": "Review it.", "propose": {"action": "forge.on", "node": "22222222-2222-4222-8222-222222222222", "inputs": {}}}"#).await;
+    let env = env_with_model("ask-idle", true, &[], Some(model)).await;
+    let conversations = &env.server.admin.conversations;
+    let session = session_key(ANA);
+    let question = ask(json!({ "node": N1, "page": "forge", "question": "Turn on the forge on the second node." }));
+    let (status, body) = send(&env, &question).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = json_of(&body)["review"]["id"].as_str().expect("a review is offered").to_string();
+    let asked = std::time::Instant::now();
+    let later = |minutes: u64| drop(conversations.begin("another session", "u2", asked + std::time::Duration::from_secs(minutes * 60)).unwrap());
+    let open = || conversations.review(&session, "u1", &id, env.server.admin.clock.now()).is_some();
+    // The roles of what the model was sent with the newest question.
+    let sent_roles = || {
+        let seen = seen.lock().unwrap();
+        let chat = seen.iter().rfind(|line| line.starts_with("POST /v1/chat/completions") && !line.contains("CHECK FAILED") && !line.contains("CHECK: does")).unwrap();
+        let sent: Value = serde_json::from_str(chat.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0).unwrap();
+        sent["messages"].as_array().unwrap().iter().map(|turn| turn["role"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+
+    later(29);
+    assert!(open(), "29 minutes is not idle");
+
+    later(31);
+    assert!(!open(), "the review of an idle conversation is gone");
+    let (status, body) = send(&env, &question).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(sent_roles(), ["system", "user"], "an idle conversation's question carries no history");
+
+    // Without the pause the next question does carry the one before it.
+    let (status, body) = send(&env, &question).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(sent_roles(), ["system", "user", "assistant", "user"]);
+}
+
 #[tokio::test]
 async fn ask_keeps_no_earlier_turn_whose_proposal_the_box_dropped() {
     // An input forge.on does not declare: the box drops the proposal and shows the offer without a card.

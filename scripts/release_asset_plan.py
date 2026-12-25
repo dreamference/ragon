@@ -49,6 +49,8 @@ _PLUGINS = "verify dist/plugins-mirror.tar.zst"
 _DEB = "desktop/electron/out/make/deb/*/*.deb"
 _WINDOWS_PACK = "package_ragon.py"
 _WINDOWS_ENGINE = "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip"
+# The value of release.yml's windows_x64_runner that keeps the release off the box.
+_HOSTED_RUNNER = "github"
 _WINDOWS_SETUP = "Ragon-Setup-$env:RAGON_VERSION-"
 _WINDOWS_SIDECARS = "ragon-sidecars-$version-windows-x86_64.zip"
 _IDE_EXTENSION = 'cp -- "${packed[0]}" ../../out/ragon-vscode/'
@@ -219,7 +221,7 @@ def _client_files(sources: _Sources, version: str, inputs: Mapping[str, object])
     return names
 
 
-def _windows_files(sources: _Sources, version: str) -> set[str]:
+def _windows_files(sources: _Sources, version: str, inputs: Mapping[str, object]) -> set[str]:
     windows = sources.called("windows.yml", "release-build.yml")
     names = set()
     if _WINDOWS_PACK in windows:
@@ -231,7 +233,10 @@ def _windows_files(sources: _Sources, version: str) -> set[str]:
         ):
             names |= {f"{command}-{target}.gz" for command in commands}
             names.add(f"ragon-{target}.sha256sums")
-    if _WINDOWS_ENGINE in windows:
+    # windows.yml's engine job runs only with a runner for it: the one named, or the box. Whether the
+    # box's repository variable is set is not known here.
+    engine = inputs.get("windows_engine_runner") or inputs.get("windows_x64_runner") != _HOSTED_RUNNER
+    if _WINDOWS_ENGINE in windows and engine:
         names.add(f"ragon-engine-{version}-windows-gfx1151.zip")
         names.add("ragon-engine-windows-gfx1151.sha256sums")
     if _WINDOWS_SETUP in windows:
@@ -273,7 +278,7 @@ def planned_assets(
     if inputs["build_clients"]:
         names |= _client_files(sources, version, inputs)
     if inputs["build_windows"]:
-        names |= _windows_files(sources, version)
+        names |= _windows_files(sources, version, inputs)
     elif inputs["prerelease"]:
         # release.yml's step "Leave the Windows scripts out of a Linux and Mac pre-release".
         names = {name for name in names if not name.endswith(".ps1")}

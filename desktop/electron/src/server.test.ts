@@ -23,6 +23,43 @@ describe("the app-server's process", () => {
     }
   });
 
+  describe.skipIf(process.platform === "win32")("the update notice (tracker #3409)", () => {
+    /** Starts the server on a stand-in `ragon` that writes `lines` on its stderr; resolves with what the window was told. */
+    async function told(lines: string[], feature: boolean, appVersion: string | undefined): Promise<{ delivered: ForView[]; started: ReturnType<AppServer["start"]> }> {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-update-"));
+      const home = path.join(dir, "home");
+      fs.mkdirSync(home);
+      fs.writeFileSync(path.join(home, "config.toml"), `[features]\ndesktop_update_notice = ${feature}\n`);
+      process.env.CODEX_HOME = home;
+      // The node's side: what the launcher writes when a newer release is out, and the version the app asked about.
+      process.env.RAGON_BIN = nodeScript(dir, "ragon", `${lines.map((line) => `console.error(${JSON.stringify(line)});`).join("\n")}\nconsole.error("seen " + process.env.RAGON_DESKTOP_UPDATE_NOTICE_VERSION);\nsetTimeout(() => {}, 20000);\n`);
+      const delivered: ForView[] = [];
+      const server = new AppServer(null, { deliver: (message) => void delivered.push(message), busyChanged: () => {} }, { appVersion });
+      try {
+        const started = server.start();
+        for (let i = 0; i < 500 && !delivered.some((message) => String(message.payload).startsWith("seen ")); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+        return { delivered, started };
+      } finally {
+        server.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    it("tells the window the newer version the server's line names, and asks the node only for this app's own version", async () => {
+      const { delivered } = await told(["ragon-desktop-update: 9.9.9"], true, "9.0.0");
+      expect(delivered).toContainEqual({ channel: "desktop/update", payload: "9.9.9" });
+      expect(delivered).toContainEqual({ channel: "work://stderr", payload: "seen 9.0.0" });
+      expect(delivered.map((message) => message.payload)).not.toContain("ragon-desktop-update: 9.9.9");
+    });
+
+    it("hands the line on as plain stderr, and asks nothing of the node, when the notice is switched off", async () => {
+      const { delivered } = await told(["ragon-desktop-update: 9.9.9"], false, "9.0.0");
+      expect(delivered.some((message) => message.channel === "desktop/update")).toBe(false);
+      expect(delivered).toContainEqual({ channel: "work://stderr", payload: "ragon-desktop-update: 9.9.9" });
+      expect(delivered).toContainEqual({ channel: "work://stderr", payload: "seen undefined" });
+    });
+  });
+
   it.skipIf(process.platform === "win32")("closing its input throws nothing in this process", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-closed-"));
     process.env.CODEX_HOME = path.join(dir, "home");

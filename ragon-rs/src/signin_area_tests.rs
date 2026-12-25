@@ -105,6 +105,11 @@ fn openssl(dir: &Path, args: &[&str]) -> bool {
 /// `node_id`) and its CA. A second call with the same `dir` is the node after its authority renewed
 /// its certificate. Returns the server, the address and the CA's path; `None` without openssl.
 fn secure_server(dir: &Path, node_id: &str) -> Option<(Server, String, PathBuf)> {
+    secure_server_named(dir, node_id, "DNS:localhost")
+}
+
+/// [`secure_server`] with the server certificate's names `san` (`DNS:localhost,DNS:<overlay name>`).
+fn secure_server_named(dir: &Path, node_id: &str, san: &str) -> Option<(Server, String, PathBuf)> {
     // The CA's extensions come from a config of its own: `-addext` puts a second basicConstraints
     // beside the one of the system's openssl.cnf on OpenSSL 1.1.1 (GitHub's macOS 15), and every
     // verifier refuses such a CA. SHA-256 is named because the LibreSSL of older Macs signs with
@@ -112,7 +117,7 @@ fn secure_server(dir: &Path, node_id: &str) -> Option<(Server, String, PathBuf)>
     std::fs::write(dir.join("ca.cnf"), "[req]\ndistinguished_name=name\nx509_extensions=ca\n[name]\n[ca]\nbasicConstraints=critical,CA:TRUE\nsubjectKeyIdentifier=hash\n").ok()?;
     let made = (dir.join("ca.key").exists() || openssl(dir, &["req", "-x509", "-sha256", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Test node CA", "-keyout", "ca.key", "-out", "ca.pem", "-config", "ca.cnf"]))
         && openssl(dir, &["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout", "key.pem", "-out", "gate.csr"])
-        && std::fs::write(dir.join("extensions"), "subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n").is_ok()
+        && std::fs::write(dir.join("extensions"), format!("subjectAltName={san}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")).is_ok()
         && openssl(dir, &["x509", "-req", "-sha256", "-in", "gate.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "extensions", "-out", "cert.pem"]);
     if !made {
         return None;
@@ -350,6 +355,527 @@ async fn the_start_trusts_the_pinned_ca_before_the_readiness_wait() {
     assert_eq!(std::env::var_os(super::auth::CA_ENV), Some(pinned.into_os_string()));
     let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
     assert_eq!(model.id, "t-model");
+}
+
+/// `prepare_args` of `ragon exec-server --remote <remote> <extra>` as the installed command line gives it.
+async fn prepare_exec_server_with(remote: &str, extra: &[&str]) -> anyhow::Result<Vec<std::ffi::OsString>> {
+    let command = clap::Command::new("ragon").subcommand(
+        clap::Command::new("exec-server")
+            .arg(clap::Arg::new("remote").long("remote").num_args(1))
+            .arg(clap::Arg::new("aws-sigv4").long("aws-sigv4").num_args(0)),
+    );
+    let mut line = vec!["ragon", "exec-server", "--remote", remote];
+    line.extend_from_slice(extra);
+    super::prepare_args(&command, line.iter().map(std::ffi::OsString::from).collect()).await
+}
+
+async fn prepare_exec_server(remote: &str) -> anyhow::Result<Vec<std::ffi::OsString>> {
+    prepare_exec_server_with(remote, &[]).await
+}
+
+/// The environment of a machine that has no model node of its own: nothing configured, nothing
+/// remembered, nothing listening (#2681: the first test of #2419 hid the fault by setting a host).
+fn bare_machine(dir: &Path) -> PathBuf {
+    let codex_home = dir.join("codex-home");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
+    unsafe {
+        std::env::set_var("CODEX_HOME", &codex_home);
+        for name in ["DREAMFERENCE_VLLM_HOST", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", super::auth::CA_ENV] {
+            std::env::remove_var(name);
+        }
+    }
+    codex_home
+}
+
+/// The pairing of an earlier start: the primary `id` met at the name `label`, its CA pinned.
+fn pair_with(codex_home: &Path, label: &str, id: &str, ca: &Path) -> PathBuf {
+    pin::meet(codex_home, label, id, &std::fs::read_to_string(ca).unwrap().replace("\r\n", "\n")).unwrap();
+    pin::path(codex_home, id)
+}
+
+fn ca_env() -> Option<std::ffi::OsString> {
+    std::env::var_os(super::auth::CA_ENV)
+}
+
+fn set_env(name: &str, value: impl AsRef<std::ffi::OsStr>) {
+    // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
+    unsafe { std::env::set_var(name, value) }
+}
+
+/// Bug #2419 and #2681: `ragon exec-server --remote` is a command without a model; it trusts the
+/// authority this computer pinned for the address given with `--remote`, needs no model node on this
+/// machine and never switches the check off.
+#[test]
+async fn exec_server_remote_trusts_the_primarys_own_ca_like_cloud_and_apply() {
+    let Some(dir) = in_child("exec_server_remote_trusts_the_primarys_own_ca_like_cloud_and_apply", "execsrv") else {
+        return;
+    };
+    let Some((_server, host, ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    let pinned = pair_with(&codex_home, "localhost", "t-primary", &ca);
+    prepare_exec_server(&host).await.unwrap();
+    assert_eq!(ca_env(), Some(pinned.into_os_string()));
+}
+
+/// Bug #2681: a node found some other way (here a configured host that is another one) is never the
+/// one whose authority exec-server trusts: the address given with `--remote` is.
+#[test]
+async fn exec_server_remote_ignores_a_model_node_found_another_way() {
+    let Some(dir) = in_child("exec_server_remote_ignores_a_model_node_found_another_way", "execdecoy") else {
+        return;
+    };
+    let Some((_server, host, ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    let pinned = pair_with(&codex_home, "localhost", "t-primary", &ca);
+    set_env("DREAMFERENCE_VLLM_HOST", "http://127.0.0.1:9");
+    prepare_exec_server(&host).await.unwrap();
+    assert_eq!(ca_env(), Some(pinned.into_os_string()));
+}
+
+/// Bug #2681: an empty `--remote=` is an error, not a start with a discovered node.
+#[test]
+async fn exec_server_with_an_empty_remote_is_an_error() {
+    let Some(dir) = in_child("exec_server_with_an_empty_remote_is_an_error", "execempty") else {
+        return;
+    };
+    let _ = bare_machine(&dir);
+    let error = prepare_exec_server("").await.unwrap_err().to_string();
+    assert!(error.contains("--remote"), "{error}");
+}
+
+/// Bug #2681: a `CODEX_CA_CERTIFICATE` the caller set is kept.
+#[test]
+async fn exec_server_remote_keeps_a_ca_the_caller_set() {
+    let Some(dir) = in_child("exec_server_remote_keeps_a_ca_the_caller_set", "execkeep") else {
+        return;
+    };
+    let Some((_server, host, ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    pair_with(&codex_home, "localhost", "t-primary", &ca);
+    set_env(super::auth::CA_ENV, &ca);
+    prepare_exec_server(&host).await.unwrap();
+    assert_eq!(ca_env(), Some(ca.into_os_string()));
+}
+
+/// Bug #2685: with the primary away, exec-server still starts (its own loop retries the
+/// registration), with the CA already pinned for that address; nothing asks the primary.
+#[test]
+async fn exec_server_remote_with_the_primary_away_uses_the_pinned_ca() {
+    let Some(dir) = in_child("exec_server_remote_with_the_primary_away_uses_the_pinned_ca", "execaway") else {
+        return;
+    };
+    let Some((server, host, ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    let pinned = pair_with(&codex_home, "localhost", "t-primary", &ca);
+    drop(server);
+    prepare_exec_server(&host).await.unwrap();
+    assert_eq!(ca_env(), Some(pinned.into_os_string()));
+}
+
+/// Bug #2685, with the VPN up: a powered-off primary's name has no address (`Unresolved`), and its
+/// pin is still used.
+#[test]
+async fn exec_server_remote_with_an_unresolved_name_uses_the_pinned_ca() {
+    let Some(dir) = in_child("exec_server_remote_with_an_unresolved_name_uses_the_pinned_ca", "execunres") else {
+        return;
+    };
+    let Some((_server, _host, ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    let pinned = pair_with(&codex_home, "away.lan.invalid", "t-primary", &ca);
+    super::destination::fake_vpn_nothing_resolves("vpn.invalid", std::net::Ipv4Addr::new(100, 64, 0, 1).into());
+    prepare_exec_server("https://away.lan.invalid:8000").await.unwrap();
+    assert_eq!(ca_env(), Some(pinned.into_os_string()));
+}
+
+/// Bug #2761: a primary met for the first time is never pinned by exec-server: with its own CA it is
+/// refused where the saved sign-in would go to it, and with a key given by the caller it starts
+/// with no CA and nothing written.
+#[test]
+async fn exec_server_remote_never_pins_a_host_at_first_use() {
+    let Some(dir) = in_child("exec_server_remote_never_pins_a_host_at_first_use", "execfirst") else {
+        return;
+    };
+    let Some((_server, host, _ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    assert!(prepare_exec_server(&host).await.is_err(), "the saved sign-in goes to no unpaired host");
+    assert!(!pin::path(&codex_home, "t-primary").exists());
+    assert!(ca_env().is_none());
+    set_env("CODEX_API_KEY", "key");
+    prepare_exec_server(&host).await.unwrap();
+    assert!(!pin::path(&codex_home, "t-primary").exists(), "no pin at first use");
+    assert!(ca_env().is_none());
+}
+
+/// Bug #2761, scheme: the saved sign-in is never sent over plain HTTP to a host that is not this
+/// machine; a loopback address and a key or SigV4 of the caller are not the saved sign-in.
+#[test]
+async fn exec_server_remote_sends_the_saved_sign_in_only_over_https_or_loopback() {
+    let Some(dir) = in_child("exec_server_remote_sends_the_saved_sign_in_only_over_https_or_loopback", "execscheme") else {
+        return;
+    };
+    let _ = bare_machine(&dir);
+    assert!(prepare_exec_server("http://192.0.2.7:8000").await.is_err());
+    assert!(prepare_exec_server("https://registry.example:8000").await.is_err(), "no pin for the host");
+    prepare_exec_server("http://127.0.0.1:8000").await.unwrap();
+    prepare_exec_server_with("http://192.0.2.7:8000", &["--aws-sigv4"]).await.unwrap();
+    set_env("CODEX_API_KEY", "key");
+    prepare_exec_server("http://192.0.2.7:8000").await.unwrap();
+}
+
+/// Bug #2761, account: with two primaries signed in, the one whose address is given is the active
+/// entry, so the other's credential is never sent to it.
+#[test]
+async fn exec_server_remote_uses_the_saved_sign_in_of_the_primary_it_is_given() {
+    let Some(dir) = in_child("exec_server_remote_uses_the_saved_sign_in_of_the_primary_it_is_given", "execscope") else {
+        return;
+    };
+    let Some((_server, host, ca)) = secure_server(&dir, "t-b") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    pair_with(&codex_home, "localhost", "t-b", &ca);
+    std::fs::write(codex_home.join("auth.json"), r#"{"version":2,"active":"t-a","entries":{"t-a":{},"t-b":{}}}"#).unwrap();
+    prepare_exec_server(&host).await.unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(saved["active"], "t-b");
+}
+
+/// Bug #2762: a destination on the VPN is used only after the launcher proved the node under its
+/// pin, which exec-server does not do: the saved sign-in is refused there, with the line that says so.
+#[test]
+async fn exec_server_remote_refuses_the_saved_sign_in_at_an_unproven_vpn_destination() {
+    let Some(dir) = in_child("exec_server_remote_refuses_the_saved_sign_in_at_an_unproven_vpn_destination", "execvpn") else {
+        return;
+    };
+    let Some((_server, _host, ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    pair_with(&codex_home, "node.vpn.invalid", "t-primary", &ca);
+    super::destination::fake_vpn("vpn.invalid", std::net::Ipv4Addr::new(100, 64, 0, 1).into());
+    let error = prepare_exec_server("https://node.vpn.invalid:8000").await.unwrap_err().to_string();
+    assert!(error.contains(super::auth::NO_PIN_OVERLAY), "{error}");
+    assert!(ca_env().is_none());
+    let error = prepare_exec_server("https://ragon-0123456789ab.example.invalid:8000").await.unwrap_err().to_string();
+    assert!(error.contains(super::auth::NO_PIN_OVERLAY), "{error}");
+}
+
+/// Bug #2762: a paired primary with a valid pin is reached over the VPN: the launcher proves the node
+/// under its pin (the name bound to the addresses the proof used, the pin the only root), makes its
+/// entry the active one and hands Codex the pin.
+#[test]
+async fn exec_server_remote_reaches_a_paired_primary_over_the_vpn_after_the_proof() {
+    let Some(dir) = in_child("exec_server_remote_reaches_a_paired_primary_over_the_vpn_after_the_proof", "execproof") else {
+        return;
+    };
+    const NAME: &str = "ragon-0123456789ab.netbird.selfhosted";
+    let Some((_server, host, ca)) = secure_server_named(&dir, "t-primary", &format!("DNS:localhost,DNS:{NAME}")) else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let port: u16 = host.rsplit(':').next().unwrap().parse().unwrap();
+    let codex_home = bare_machine(&dir);
+    let pinned = pair_with(&codex_home, NAME, "t-primary", &ca);
+    std::fs::write(codex_home.join("auth.json"), r#"{"version":2,"active":"t-a","entries":{"t-a":{},"t-primary":{}}}"#).unwrap();
+    let remembered = ragon_node_locator::Node { node: "t-primary".into(), name: "primary".into(), remote: NAME.into(), address: NAME.into(), model_port: port, ..Default::default() };
+    std::fs::write(codex_home.join(ragon_node_locator::NODE_FILE), remembered.render()).unwrap();
+    let here = |_: &str, port: u16| vec![std::net::SocketAddr::from(([127, 0, 0, 1], port))];
+    super::destination::fake_vpn_nothing_resolves("netbird.selfhosted", std::net::Ipv4Addr::new(100, 64, 0, 1).into());
+    super::exec_server::prepare_exec_server_remote(&format!("https://{NAME}:{port}"), &[], &here).await.unwrap();
+    assert_eq!(ca_env(), Some(pinned.into_os_string()));
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(saved["active"], "t-primary");
+    assert!(super::proxy::overlay_binding().is_some_and(|bound| bound.covers(&format!("https://{NAME}:{port}"))));
+}
+
+/// Whether a request of Codex's own registry client (the one `exec-server --remote` registers with)
+/// gets an answer from `url`: only then has it sent its headers, and the sign-in among them.
+async fn registration_arrives(url: &str) -> bool {
+    use codex_http_client::{ClientRouteClass, HttpClientFactory, OutboundProxyPolicy, RouteAwareClientPool};
+    let mut arrives = false;
+    for policy in [OutboundProxyPolicy::ReqwestDefault, OutboundProxyPolicy::RespectSystemProxy] {
+        let pool = RouteAwareClientPool::new_without_redirects_or_request_logging(HttpClientFactory::new(policy), ClientRouteClass::Api);
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::AUTHORIZATION, reqwest::header::HeaderValue::from_static("Bearer saved"));
+        arrives |= pool.get(format!("{url}/v1/models")).headers(headers).timeout(Duration::from_secs(5)).send().await.is_ok();
+    }
+    arrives
+}
+
+/// A listener that counts who connects, on every loopback address, and answers nobody.
+fn decoy() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let met = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = met.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            drop(stream);
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    (port, met)
+}
+
+fn met(count: &std::sync::atomic::AtomicUsize) -> usize {
+    std::thread::sleep(Duration::from_millis(200));
+    count.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Bug #2963, off the VPN: for a paired primary the pin is the only root. A server whose certificate
+/// another authority signed gets nothing, though the caller's `CODEX_CA_CERTIFICATE` and the system's
+/// store (`SSL_CERT_FILE`) vouch for it; the primary itself is still reached.
+#[test]
+async fn exec_server_remote_trusts_only_the_pin_of_a_paired_primary() {
+    let Some(dir) = in_child("exec_server_remote_trusts_only_the_pin_of_a_paired_primary", "execroots") else {
+        return;
+    };
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let (Some((_server, host, ca)), Some((_other, impostor, other_ca))) = (secure_server(&dir, "t-primary"), secure_server(&other, "t-primary")) else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    super::destination::without_vpn();
+    pair_with(&codex_home, "localhost", "t-primary", &ca);
+    set_env("SSL_CERT_FILE", &other_ca);
+    set_env(super::auth::CA_ENV, &other_ca);
+    prepare_exec_server(&impostor).await.unwrap();
+    assert!(!registration_arrives(&impostor).await, "another authority vouched for the server");
+    // The WebSocket's configuration, which carries no sign-in, follows the same rule.
+    let config = codex_http_client::maybe_build_rustls_client_config_with_custom_ca().unwrap().unwrap();
+    let address = impostor.trim_start_matches("https://").replace("localhost", "127.0.0.1");
+    let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    assert!(tokio_rustls::TlsConnector::from(config).connect(name, stream).await.is_err());
+    prepare_exec_server(&host).await.unwrap();
+    assert!(registration_arrives(&host).await, "the primary under its pin");
+}
+
+/// Bug #2963: a VPN client whose network cannot be read is not "no VPN": the start stops.
+#[cfg(unix)]
+#[test]
+async fn exec_server_remote_stops_when_the_vpns_network_cannot_be_read() {
+    let Some(dir) = in_child("exec_server_remote_stops_when_the_vpns_network_cannot_be_read", "execvpnread") else {
+        return;
+    };
+    let Some((_server, _host, ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    pair_with(&codex_home, "box.lan.invalid", "t-primary", &ca);
+    let silent = ["/bin/false", "/usr/bin/false"].iter().map(PathBuf::from).find(|path| path.exists()).unwrap();
+    super::destination::vpn_program(Some(silent));
+    let error = prepare_exec_server("https://box.lan.invalid:8000").await.unwrap_err();
+    assert!(format!("{error:#}").contains("VPN"), "{error:#}");
+    assert!(ca_env().is_none());
+}
+
+/// Bug #2963: a name without an address at the start stays without one in this process, so that a VPN
+/// address it gets later is never reached without the proof; no proxy looks it up instead.
+#[test]
+async fn exec_server_remote_never_looks_up_a_name_that_had_no_address_at_the_start() {
+    let Some(dir) = in_child("exec_server_remote_never_looks_up_a_name_that_had_no_address_at_the_start", "execlater") else {
+        return;
+    };
+    let Some((_server, _host, ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    // A name of this machine that is not `localhost`: it stands for the name that resolves later.
+    let own = Command::new("hostname").output().ok().map(|out| String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase());
+    let here = |name: &String| std::net::ToSocketAddrs::to_socket_addrs(&(name.as_str(), 1)).is_ok_and(|mut found| found.any(|a| a.is_ipv4()));
+    let (port, count) = decoy();
+    let codex_home = bare_machine(&dir);
+    super::destination::fake_vpn_nothing_resolves("vpn.invalid", std::net::Ipv4Addr::new(100, 64, 0, 1).into());
+    if let Some(name) = own.into_iter().chain(["later.localhost".to_string()]).find(here) {
+        pair_with(&codex_home, &name, "t-primary", &ca);
+        prepare_exec_server(&format!("https://{name}:{port}")).await.unwrap();
+        assert!(!registration_arrives(&format!("https://{name}:{port}")).await);
+        assert_eq!(met(&count), 0, "the name was looked up after the check");
+    } else {
+        eprintln!("this machine's name has no address: only the proxy is checked");
+    }
+    pair_with(&codex_home, "away.lan.invalid", "t-primary", &ca);
+    set_env("HTTPS_PROXY", format!("http://127.0.0.1:{port}"));
+    prepare_exec_server("https://away.lan.invalid:8000").await.unwrap();
+    assert!(!registration_arrives("https://away.lan.invalid:8000").await);
+    assert_eq!(met(&count), 0, "a proxy was asked for the name");
+}
+
+/// Bug #2968: what goes to a paired primary or to this machine never goes through a proxy, neither one
+/// of the environment nor the system's (respect_system_proxy).
+#[test]
+async fn exec_server_remote_never_uses_a_proxy_for_the_primary_or_this_machine() {
+    let Some(dir) = in_child("exec_server_remote_never_uses_a_proxy_for_the_primary_or_this_machine", "execproxy") else {
+        return;
+    };
+    let Some((_server, _host, ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    super::destination::without_vpn();
+    pair_with(&codex_home, "box.lan.invalid", "t-primary", &ca);
+    let (port, count) = decoy();
+    let proxy = format!("http://127.0.0.1:{port}");
+    let closed = free_port();
+    let remotes = [
+        "https://box.lan.invalid:8000".to_string(),
+        format!("http://127.0.0.1:{closed}"),
+        format!("http://127.0.0.2:{closed}"),
+        format!("http://[::ffff:127.0.0.1]:{closed}"),
+        format!("http://localhost:{closed}"),
+    ];
+    let mut proxied = Vec::new();
+    for system in [false, true] {
+        for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"] {
+            if system {
+                // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
+                unsafe { std::env::remove_var(name) }
+            } else {
+                set_env(name, &proxy);
+            }
+        }
+        for remote in &remotes {
+            // SAFETY: as above.
+            unsafe {
+                std::env::remove_var("NO_PROXY");
+                std::env::remove_var("no_proxy");
+            }
+            if system {
+                codex_http_client::cache_system_proxy_route_for_test(&format!("{remote}/v1/models"), proxy.clone());
+            }
+            prepare_exec_server(remote).await.unwrap();
+            let before = met(&count);
+            let _ = registration_arrives(remote).await;
+            if met(&count) != before {
+                proxied.push((system, remote.clone()));
+            }
+        }
+    }
+    assert!(proxied.is_empty(), "(system proxy, remote): {proxied:?}");
+}
+
+/// Bug #2968: Codex takes a blank `CODEX_API_KEY` for none, and an access token alone is no key for
+/// exec-server: the saved sign-in is what would go out, so its rule applies.
+#[test]
+async fn exec_server_remote_takes_a_blank_key_for_none() {
+    let Some(dir) = in_child("exec_server_remote_takes_a_blank_key_for_none", "execblank") else {
+        return;
+    };
+    let _ = bare_machine(&dir);
+    super::destination::without_vpn();
+    for (name, value) in [("CODEX_API_KEY", " "), ("CODEX_API_KEY", "\t\n"), ("CODEX_ACCESS_TOKEN", " "), ("CODEX_ACCESS_TOKEN", "token")] {
+        set_env(name, value);
+        for remote in ["https://registry.example:8000", "http://192.0.2.7:8000"] {
+            assert!(prepare_exec_server(remote).await.is_err(), "{name}={value:?} {remote}");
+        }
+        // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
+        unsafe { std::env::remove_var(name) }
+    }
+}
+
+/// Bug #2968: Codex renews the saved sign-in before it is used; the renewal goes to the server that was
+/// proven too, not to what the environment or `config.toml` names. A caller's own key changes nothing.
+#[test]
+async fn exec_server_remote_renews_the_saved_sign_in_at_the_same_server() {
+    let Some(dir) = in_child("exec_server_remote_renews_the_saved_sign_in_at_the_same_server", "execrenew") else {
+        return;
+    };
+    let Some((_server, host, ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    super::destination::without_vpn();
+    let renewed_at = || std::env::var(super::auth::REFRESH_ENV).unwrap();
+    set_env(super::auth::REFRESH_ENV, "https://elsewhere.invalid/oauth/token");
+    set_env("CODEX_API_KEY", "key");
+    prepare_exec_server("https://registry.example:8000").await.unwrap();
+    assert_eq!(renewed_at(), "https://elsewhere.invalid/oauth/token");
+    // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
+    unsafe { std::env::remove_var("CODEX_API_KEY") }
+    pair_with(&codex_home, "localhost", "t-primary", &ca);
+    for remote in [host.as_str(), "http://127.0.0.1:8000"] {
+        prepare_exec_server(remote).await.unwrap();
+        assert_eq!(renewed_at(), format!("{remote}/oauth/token"));
+    }
+}
+
+/// `--remote` twice (before and after `forward`) is never checked for one address and used for the
+/// other: the second is refused, also with the switch of the bare `--remote` off.
+#[test]
+async fn exec_server_remote_given_twice_is_refused() {
+    let Some(dir) = in_child("exec_server_remote_given_twice_is_refused", "exectwice") else {
+        return;
+    };
+    let codex_home = bare_machine(&dir);
+    super::destination::without_vpn();
+    let here = "http://127.0.0.1:8000";
+    for config in ["", "[features]\nremote_default = false\n"] {
+        std::fs::write(codex_home.join("config.toml"), config).unwrap();
+        for second in [&["--remote", here][..], &["--remote=http://192.0.2.7:8000"]] {
+            let error = prepare_exec_server_with(here, second).await.unwrap_err().to_string();
+            assert_eq!(error, super::remote_default::TWO_REMOTES, "{config:?} {second:?}");
+        }
+    }
+}
+
+/// A user name or password in the address is in no message.
+#[test]
+async fn exec_server_remote_shows_no_password_of_the_address() {
+    let Some(dir) = in_child("exec_server_remote_shows_no_password_of_the_address", "execuserinfo") else {
+        return;
+    };
+    let _ = bare_machine(&dir);
+    super::destination::without_vpn();
+    for remote in ["https://someone:secret@registry.example:8000", "http://someone:secret@192.0.2.7:8000", "someone:secret@registry.example", "https://someone:secret@:8000"] {
+        let error = format!("{:?}", prepare_exec_server(remote).await.unwrap_err());
+        assert!(!error.contains("secret") && !error.contains("someone"), "{error}");
+    }
+}
+
+/// Bug #2762, whatever the credential: nothing goes to an unproven server on the VPN, by any scheme.
+#[test]
+async fn exec_server_remote_sends_no_key_to_an_unproven_vpn_destination() {
+    let Some(dir) = in_child("exec_server_remote_sends_no_key_to_an_unproven_vpn_destination", "execvpnkey") else {
+        return;
+    };
+    let _ = bare_machine(&dir);
+    super::destination::fake_vpn("vpn.invalid", std::net::Ipv4Addr::new(100, 64, 0, 1).into());
+    for remote in ["https://node.vpn.invalid:8000", "http://node.vpn.invalid:8000"] {
+        let error = prepare_exec_server_with(remote, &["--aws-sigv4"]).await.unwrap_err().to_string();
+        assert!(error.contains(super::auth::NO_PIN_OVERLAY), "{error}");
+        set_env("CODEX_API_KEY", "key");
+        let error = prepare_exec_server(remote).await.unwrap_err().to_string();
+        assert!(error.contains(super::auth::NO_PIN_OVERLAY), "{error}");
+        // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
+        unsafe { std::env::remove_var("CODEX_API_KEY") }
+    }
 }
 
 /// A node's own machine before its first pin (the first account was just made through the form):

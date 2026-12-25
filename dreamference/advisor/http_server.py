@@ -9,10 +9,12 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from dreamference.advisor.advisor_http_server import AdvisorHttpServer
+from dreamference.advisor.advisor_link_server import AdvisorLinkServer
 from dreamference.advisor.http_constants import DEFAULT_PORT
 from dreamference.advisor.pair_readiness import PairReadiness
 from dreamference.advisor.stage_generator import StageGenerator
 from dreamference.advisor.start_memory import ZONEINFO, StartMemory
+from dreamference.config.ports import NODE_LINK_PORT_OFFSET
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -31,7 +33,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         memory = StartMemory(Path(args.root), args.zoneinfo)
         generator = StageGenerator(stage_argv, Path(args.ckpt), scratch=scratch, memory=memory)
         readiness = PairReadiness.of(stage_argv, Path(args.root))
-        AdvisorHttpServer(generator, readiness.ready, args.port).serve_forever()
+        front = AdvisorHttpServer(generator, readiness.ready, args.port)
+        AdvisorLinkServer.follow(front.httpd, Path(args.root), front.port + NODE_LINK_PORT_OFFSET)
+        front.serve_forever()
     return 0
 
 

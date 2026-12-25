@@ -3,17 +3,20 @@
 A stand-in transcriber stands for the speech model; no network, no model, no Mac.
 """
 
+import contextlib
 import http.client
 import json
 import plistlib
 import socket
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pytest
 
 from dreamference.chat import speech_native
+from dreamference.chat.sidecar_http_server import SidecarHTTPServer
 from dreamference.chat.speech_native import (
     FasterWhisper,
     SpeechUnavailable,
@@ -416,3 +419,33 @@ def test_existing_local_snapshot_can_be_opened(tmp_path, monkeypatch):
     loader.assert_called_once_with(
         str(snapshot), device="cpu", compute_type="int8", local_files_only=True
     )
+
+
+def test_an_unsupported_method_is_answered_with_its_body_read(served, monkeypatch):
+    """A close with the body unread resets the connection, and the client loses the 501 (#3821)."""
+    unread, closed = [], threading.Event()
+    close = SidecarHTTPServer.shutdown_request
+
+    def look(server, request):
+        request.settimeout(0)
+        try:
+            unread.append(len(request.recv(1, socket.MSG_PEEK)))
+        except BlockingIOError:
+            unread.append(0)
+        close(server, request)
+        closed.set()
+
+    monkeypatch.setattr(SidecarHTTPServer, "shutdown_request", look)
+    address = urllib.parse.urlsplit(served(StandInTranscriber()))
+    body = b"x" * 1_000_000
+    answer = b""
+    with (
+        socket.create_connection((address.hostname, address.port), timeout=10) as client,
+        contextlib.suppress(ConnectionError),
+    ):
+        client.sendall(b"PUT / HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        while chunk := client.recv(4096):
+            answer += chunk
+    assert closed.wait(5)
+    assert unread == [0]
+    assert b" 501 " in answer.split(b"\r\n", 1)[0]

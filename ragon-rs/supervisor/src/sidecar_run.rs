@@ -190,6 +190,7 @@ pub fn base_env(plan: &Plan) -> Vec<(String, String)> {
         // On demand, the sidecar may end itself when idle (exit 0); always, it keeps running.
         ("RAGON_SIDECAR_START_MODE".to_string(), plan.start.key().to_string()),
     ];
+    env.extend(crate::node_home::for_parts().into_iter().map(|(name, dir)| (name.to_string(), dir.display().to_string())));
     env.extend(plan.env.iter().cloned());
     env
 }

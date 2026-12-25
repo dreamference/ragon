@@ -1008,15 +1008,33 @@ def test_watchdog_kills_cgroup_pids_without_forking(monkeypatch, tmp_path):
     wd, docker_calls = _watchdog_with_readings(monkeypatch, [(90.0, 0.0)] * 40)
     wd._cgroup_procs = str(procs)
     wd._direct_kill_ok = True
+    # Once the processes are dead the restart policy is turned off, with further tries while Docker
+    # refuses, as this one always does. Their pauses are to scale here.
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", (0.01, 0.01))
     signalled = []
-    monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: signalled.append((pid, sig)))
+    asked_before = []
+    # Each try asks over the socket first, so this counts them; the socket refuses like the CLI.
+    monkeypatch.setattr(
+        psi_watchdog.MemoryPressureWatchdog,
+        "_docker_api",
+        lambda self, action, body=b"": docker_calls.append(["api", action]) or False,
+    )
+
+    def _kill(pid, sig):
+        signalled.append((pid, sig))
+        asked_before.extend(docker_calls)
+
+    monkeypatch.setattr(psi_watchdog.os, "kill", _kill)
 
     assert wd.start() is True
     wd._thread.join(timeout=5)
     assert wd.tripped is True
     assert wd.killed is True
     assert signalled == [(4242, signal.SIGKILL), (4243, signal.SIGKILL)]
-    assert ["docker", "kill", "test-container"] not in docker_calls
+    # No kill waits for Docker: looking the container up is all that was asked of it before.
+    assert [call for call in asked_before if call[:2] != ["docker", "inspect"]] == []
+    assert docker_calls.count(["api", "update"]) == 3
+    assert ["docker", "update", "--restart=no", "test-container"] in docker_calls
     assert wd._socket_calls == []
 
 
