@@ -1065,6 +1065,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
                 .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
             && subcommand.is_some_and(|index| {
                 matches!(user_args[index].as_str(), "cloud" | "cloud-tasks" | "apply" | "a")
+                    // The executor registers over TLS at the primary it is paired with: trust that
+                    // primary's own CA as `cloud` does, never by turning the check off (#2419).
+                    || user_args[index].as_str() == "exec-server" && option_values(&user_args[index + 1..], &["--remote"]).next().is_some()
             })
         {
             let host = node::resolve_host(false).await?;

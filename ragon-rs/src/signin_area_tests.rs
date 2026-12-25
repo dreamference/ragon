@@ -236,6 +236,36 @@ async fn the_start_trusts_the_pinned_ca_before_the_readiness_wait() {
     assert_eq!(model.id, "t-model");
 }
 
+/// Bug #2419: `ragon exec-server --remote` is a command without a model, and its early return left
+/// out the CA the start trusts for `cloud` and `apply`: against a primary with its own authority
+/// the registration failed TLS. The start pins and trusts that authority, as for those commands,
+/// and never switches the check off.
+#[test]
+async fn exec_server_remote_trusts_the_primarys_own_ca_like_cloud_and_apply() {
+    let Some(dir) = in_child("exec_server_remote_trusts_the_primarys_own_ca_like_cloud_and_apply", "execsrv") else {
+        return;
+    };
+    let Some((_server, host, ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = dir.join("codex-home");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
+    unsafe {
+        std::env::set_var("CODEX_HOME", &codex_home);
+        std::env::set_var("DREAMFERENCE_VLLM_HOST", &host);
+    }
+    assert!(std::env::var_os(super::auth::CA_ENV).is_none());
+    let command = clap::Command::new("ragon").subcommand(clap::Command::new("exec-server").arg(clap::Arg::new("remote").long("remote").num_args(1)));
+    let args = ["ragon", "exec-server", "--remote", host.as_str()].iter().map(std::ffi::OsString::from).collect();
+    super::prepare_args(&command, args).await.unwrap();
+    let pinned = pin::path(&codex_home, "t-primary");
+    assert!(pinned.is_file(), "the start pinned the primary's CA");
+    assert_eq!(std::fs::read_to_string(&pinned).unwrap(), std::fs::read_to_string(&ca).unwrap().replace("\r\n", "\n"));
+    assert_eq!(std::env::var_os(super::auth::CA_ENV), Some(pinned.into_os_string()));
+}
+
 /// A node's own machine before its first pin (the first account was just made through the form):
 /// the start trusts the CA the node's gate made (`~/.local/share/dreamference/tls/ca.pem`) and the
 /// wait by the secure address answers.
