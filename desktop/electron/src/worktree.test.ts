@@ -15,6 +15,7 @@ import { gitEnv } from "./git";
 import { samePath } from "./platform";
 import { Tasks, type TaskEvent } from "./tasks";
 import * as worktree from "./worktree";
+import { skipWithoutLinks } from "./symlink-support";
 
 const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-wt-home-"));
 const saved = { HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
@@ -224,11 +225,12 @@ describe("local environments", () => {
   });
 
   // A cloned project chooses what its files are: a link there is not written through to the user's own files.
-  it("write the environment into the project, not through a link it holds", async () => {
+  it("write the environment into the project, not through a link it holds", async (context) => {
     const project = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-env-link-"));
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-env-outside-"));
     fs.writeFileSync(path.join(outside, "bashrc"), "export KEEP=1\n");
     fs.mkdirSync(path.join(project, ".ragon", "environments"), { recursive: true });
+    skipWithoutLinks(context);
     fs.symlinkSync(path.join(outside, "bashrc"), path.join(project, WRITE_FILE));
     await writeEnvironment(project, { name: "Mine", setup: "uv sync", actions: [] });
     expect(fs.readFileSync(path.join(outside, "bashrc"), "utf8")).toBe("export KEEP=1\n");
