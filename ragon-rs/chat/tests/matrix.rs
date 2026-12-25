@@ -1048,9 +1048,59 @@ async fn an_older_direct_room_is_not_taken_over_by_another_allowed_person() {
     assert_eq!(rig.heard(), [text("!older:x", "mine")], "one person is allowed: it is theirs");
     std::fs::remove_file(MatrixState::path(&rig.dir)).unwrap();
     rig.config.allowed.push(EVE.into());
-    rig.stand.set(&[(BOT, "join"), (EVE, "join")]);
+    // The homeserver keeps saying that the owner was here.
+    rig.stand.set(&[(BOT, "join"), (OWNER, "leave"), (EVE, "join")]);
     rig.says("!older:x", EVE, "what was it?").await;
     assert_eq!((rig.heard(), rig.left("!older:x")), (vec![], 1));
+}
+
+/// A direct chat from before an update: it has a thread, and nothing says whose it is.
+async fn older_chat(tag: &str, allowed: &[&str]) -> Rig {
+    let mut rig = rig(tag, false).await;
+    let thread = json!({ "chats": { "matrix:!older:x": { "current": "t1", "recent": [{ "id": "t1", "name": "private" }] } } });
+    write_private(&rig.dir.join("threads.json"), &thread.to_string()).unwrap();
+    rig.config.allowed = allowed.iter().map(|user| user.to_string()).collect();
+    write_private(&MatrixConfig::path(&rig.dir), &json!({ "homeserver": rig.config.homeserver, "user_id": BOT, "access_token": "bot-token", "allowed": allowed }).to_string()).unwrap();
+    rig.stand.set(&BOTH);
+    rig
+}
+
+fn answer() -> Outbound {
+    Outbound::Message { chat: "matrix:!older:x".into(), markdown: "private".into() }
+}
+
+fn whose(rig: &Rig) -> Option<String> {
+    MatrixState::load(&rig.dir).peers.get("!older:x").cloned()
+}
+
+#[tokio::test]
+async fn an_older_direct_chat_with_one_allowed_person_is_answered_before_they_write() {
+    for (tag, allowed) in [("older-one", vec![OWNER]), ("older-two", vec![OWNER, EVE])] {
+        let rig = older_chat(tag, &allowed).await;
+        rig.renderer.render(answer()).await;
+        assert_eq!((rig.sent(), whose(&rig)), (vec!["private".to_string()], Some(OWNER.to_string())), "{tag}");
+    }
+}
+
+#[tokio::test]
+async fn an_older_direct_chat_of_two_is_kept_when_two_people_are_allowed() {
+    let mut rig = older_chat("older-kept", &[OWNER, EVE]).await;
+    rig.says("!older:x", OWNER, "mine").await;
+    assert_eq!((rig.heard(), rig.left("!older:x")), (vec![text("!older:x", "mine")], 0));
+    assert_eq!(whose(&rig), Some(OWNER.to_string()));
+}
+
+/// Somebody else was in it and left: who it was with is not shown, so it stays closed.
+#[tokio::test]
+async fn an_older_direct_chat_that_somebody_else_left_is_not_given_to_who_stays() {
+    let mut rig = older_chat("older-unsure", &[OWNER, EVE]).await;
+    rig.stand.set(&[(BOT, "join"), (OWNER, "leave"), (EVE, "join")]);
+    rig.renderer.render(answer()).await;
+    assert_eq!(rig.sent(), Vec::<String>::new());
+    rig.says("!older:x", EVE, "what was it?").await;
+    assert_eq!((rig.heard(), rig.left("!older:x"), whose(&rig)), (vec![], 1, None));
+    let sent = rig.sent();
+    assert!(sent.len() == 1 && sent[0].contains("cannot tell") && sent[0].contains("new direct chat"), "{sent:?}");
 }
 
 /// With groups on, a room whose history the bot cannot close is a group, and the bot says so once.
