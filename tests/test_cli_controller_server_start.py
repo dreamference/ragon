@@ -2,17 +2,25 @@
 
 import contextlib
 import itertools
+import json
+import subprocess
 import sys
 import threading
 from unittest.mock import MagicMock
 
+import pytest
 import requests
 
 from dreamference.cli import dreamference_cli_controller as ctl
+from dreamference.hardware import resolve_model_hf_repo
+from dreamference.hardware.hardware_manager import HardwareManager
+from dreamference.hardware.model_downloader import ModelDownloader
 from dreamference.node import NodeAdvertiser
 from dreamference.vllm_server import VLLMServerManager
+from dreamference.vllm_server.chat_template_patcher import ChatTemplatePatcher
 
 C = ctl.DreamferenceCLIController
+DRAFTED_MODEL = "qwen3.8-flash-next-nvfp4-mtp"
 
 
 def _own_thread_sleeps(slept):
@@ -320,3 +328,124 @@ def test_dreamference_cli_controller_report_diffusion_state_reports_still_loadin
     out = capsys.readouterr().out
     assert "still loading in background (state: loading)" in out
     assert not slept
+
+
+def _launched(monkeypatch, *extra, model="qwen2.5-coder-32b"):
+    """`server start` through the real `VLLMServerManager.start_server`, up to Docker.
+
+    The stand-ins are the machine (GB10, host safety, memory), the Hub download and Docker itself,
+    which records what it is given.
+
+    Returns:
+        tuple[list[str], dict]: The engine's `docker run` command and the environment it got.
+    """
+    from dreamference.hardware.hardware_telemetry import HardwareTelemetry
+    from dreamference.vllm_server import psi_watchdog
+
+    runs = []
+
+    def run(cmd, *args, **kwargs):
+        runs.append((list(cmd), dict(kwargs.get("env") or {})))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    machine = HardwareTelemetry(
+        is_gb10=True,
+        gpu_name="NVIDIA GB10",
+        driver_version="0",
+        arch="aarch64",
+        total_unified_memory_gb=128.0,
+        available_memory_gb=128.0,
+        used_memory_gb=0.0,
+        vram_gb=0.0,
+    )
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: MagicMock(stdout=None, pid=1234))
+    monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
+    monkeypatch.setattr(VLLMServerManager, "ensure_docker_image", lambda self, img=None: True)
+    monkeypatch.setattr(VLLMServerManager, "check_host_safety", classmethod(lambda cls: None))
+    monkeypatch.setattr(VLLMServerManager, "_stop_index_scopes", lambda self: None)
+    monkeypatch.setattr(VLLMServerManager, "_evict_model_page_cache", lambda self, m: 0.0)
+    monkeypatch.setattr(HardwareManager, "detect_gb10_hardware", classmethod(lambda cls: machine))
+    monkeypatch.setattr(
+        ModelDownloader, "is_model_complete", classmethod(lambda cls, *a, **k: True)
+    )
+    # Read from the checkpoint the stand-in download did not fetch.
+    monkeypatch.setattr(ChatTemplatePatcher, "prepare", classmethod(lambda cls, *a: "template"))
+    monkeypatch.setattr("dreamference.hardware.download_model", lambda *a, **k: None)
+    monkeypatch.setattr("dreamference.hardware.download_recipe_companions", lambda *a, **k: None)
+    monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: None)
+
+    argv = ["--model", model, "--no-gate", *extra]
+    start = VLLMServerManager.start_server
+    _start(monkeypatch, _Monitor(ready=True), start_server=start, extra=argv)
+    launches = [r for r in runs if r[0][:3] == ["docker", "run", "-d"]]
+    assert len(launches) == 1, runs
+    return launches[0]
+
+
+def _value(cmd, flag):
+    return cmd[cmd.index(flag) + 1] if flag in cmd else None
+
+
+def test_server_start_max_context_is_the_length_the_engine_is_given(monkeypatch):
+    cmd, _ = _launched(monkeypatch, "--max-context", "12000")
+    assert _value(cmd, "--max-model-len") == "12000"
+
+
+def test_server_start_no_draft_launches_the_engine_without_the_recipes_drafter(monkeypatch):
+    cmd, _ = _launched(monkeypatch, "--no-draft", model=DRAFTED_MODEL)
+    assert "--speculative-config" not in cmd
+
+
+def test_server_start_launches_the_recipes_drafter_without_no_draft(monkeypatch):
+    cmd, _ = _launched(monkeypatch, model=DRAFTED_MODEL)
+    assert _value(cmd, "--speculative-config")
+
+
+def test_server_start_quantization_is_the_one_the_engine_is_given(monkeypatch):
+    cmd, _ = _launched(monkeypatch, "--quantization", "int8")
+    assert _value(cmd, "--quantization") == "int8"
+
+
+def test_server_start_draft_model_is_the_drafter_the_engine_is_given(monkeypatch):
+    cmd, _ = _launched(monkeypatch, "--draft-model", "qwen2.5-coder-1.5b")
+    assert json.loads(_value(cmd, "--speculative-config"))["model"] == resolve_model_hf_repo(
+        "qwen2.5-coder-1.5b"
+    )
+
+
+def test_server_start_num_speculative_tokens_is_the_depth_the_engine_is_given(monkeypatch):
+    cmd, _ = _launched(
+        monkeypatch, "--draft-model", "qwen2.5-coder-1.5b", "--num-speculative-tokens", "7"
+    )
+    assert json.loads(_value(cmd, "--speculative-config"))["num_speculative_tokens"] == 7
+
+
+def test_server_start_hf_token_reaches_the_container_and_stays_off_its_command(monkeypatch):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("DREAMFERENCE_HF_TOKEN", raising=False)
+    cmd, env = _launched(monkeypatch, "--hf-token", "hf_placeholder_for_the_test")
+    assert "HF_TOKEN" in cmd
+    assert env["HF_TOKEN"] == "hf_placeholder_for_the_test"
+    assert not any("hf_placeholder_for_the_test" in word for word in cmd)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #3811: the value never reaches the engine")
+def test_server_start_num_scheduler_steps_reaches_the_engine(monkeypatch):
+    cmd, _ = _launched(monkeypatch, "--num-scheduler-steps", "3")
+    assert _value(cmd, "--num-scheduler-steps") == "3"
+
+
+def test_server_start_attention_backend_is_the_one_the_engine_is_given(monkeypatch):
+    cmd, _ = _launched(monkeypatch, "--attention-backend", "FLASH_ATTN")
+    assert _value(cmd, "--attention-backend") == "FLASH_ATTN"
+
+
+def test_server_start_kv_cache_dtype_is_the_one_the_engine_is_given(monkeypatch):
+    cmd, _ = _launched(monkeypatch, "--kv-cache-dtype", "fp8_e5m2")
+    assert _value(cmd, "--kv-cache-dtype") == "fp8_e5m2"
+
+
+def test_server_start_api_key_is_the_one_the_engine_asks_for(monkeypatch):
+    cmd, _ = _launched(monkeypatch, "--api-key", "placeholder-key")
+    assert _value(cmd, "--api-key") == "placeholder-key"
