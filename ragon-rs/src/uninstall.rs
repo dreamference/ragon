@@ -294,6 +294,11 @@ pub fn cleanup_script(pid: u32, dir: &Path, files: &[String], parent: Option<&Pa
             quoted(file)
         ));
     }
+    // `ragon update` leaves its lock there: it goes when nothing else stays.
+    lines.push(format!(
+        "$Lock = Join-Path $Dir {}; if ((Test-Path -LiteralPath $Lock) -and @(Get-ChildItem -LiteralPath $Dir -Force).Count -eq 1) {{ Remove-Item -LiteralPath $Lock -Force -ErrorAction SilentlyContinue }}",
+        quoted(crate::update::DESTINATION_LOCK_FILE)
+    ));
     lines.push("if ((Test-Path -LiteralPath $Dir) -and -not (Get-ChildItem -LiteralPath $Dir -Force)) { Remove-Item -LiteralPath $Dir -Force -ErrorAction SilentlyContinue }".to_string());
     if let Some(parent) = parent {
         lines.push(format!(
@@ -1658,6 +1663,32 @@ mod tests {
         assert_eq!(script.matches("-Recurse").count(), 1, "only the purge recurses");
         let kept = cleanup_script(1, Path::new(BIN), &[], None, None, Path::new("left.txt"));
         assert!(!kept.contains("$Home2") && !kept.contains("$Parent"));
+        let lock = script.find("$Lock = Join-Path $Dir '.install.lock';").expect("the lock that an update left goes too");
+        assert!(script.find("'ragon.exe.old'").unwrap() < lock && lock < script.find("-not (Get-ChildItem -LiteralPath $Dir").unwrap());
+    }
+
+    /// The lock of `ragon update` kept the install folder; beside a file that stays, it stays.
+    #[cfg(windows)]
+    #[test]
+    fn the_removal_takes_an_updates_lock_only_when_nothing_else_stays() {
+        for (other, stays) in [(None, false), (Some("another.txt"), true)] {
+            let dir = std::env::temp_dir().join(format!("ragon-uninstall-lock-{}-{stays}", std::process::id()));
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            for name in ["ragon.exe", crate::update::DESTINATION_LOCK_FILE].into_iter().chain(other) {
+                std::fs::write(bin.join(name), "").unwrap();
+            }
+            let script = cleanup_script(0, &bin, &["ragon.exe".to_string()], Some(&dir), None, &dir.with_extension("txt"));
+            let script = script.split_once('\n').unwrap().1;
+            let run = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(script)])
+                .status()
+                .unwrap();
+            let left = (dir.exists(), bin.join(crate::update::DESTINATION_LOCK_FILE).exists(), bin.join("ragon.exe").exists());
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(run.success());
+            assert_eq!(left, (stays, stays, false));
+        }
     }
 
     /// Tracker #1722: `--purge` on Windows removed whatever folder `CODEX_HOME` named.
