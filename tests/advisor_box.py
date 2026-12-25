@@ -1,52 +1,81 @@
-"""One of two Advisor boxes on this machine, each a home folder with its own ports and keys.
+"""One of the Advisor boxes on this machine, each a home folder with its own ports and keys.
 
 Run as a program it is that box: the shipped `ragon-admin advisor` command (`admin ...`) or the shipped
 node dispatcher behind the pairing's forced command (`serve`), with only the ports, the checkpoint's
-download and the link measurement replaced. The `ssh` in a box's `bin` runs the other box's dispatcher.
-`<home>/box.json` holds the ports, the other home and what makes this box different, if anything.
+download and the link measurement replaced. The `ssh` in a box's `bin` runs the asked box's dispatcher.
+`<home>/box.json` holds the ports, the other homes and what makes this box different, if anything.
 """
 
 import json
 import os
+import socket
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 NODES = ("a" * 32, "b" * 32)
 SSH = """#!{python}
-import os, sys
-os.environ["HOME"], os.environ["PATH"] = {home!r}, {home!r} + "/bin"
+import json, os, sys
+others = json.load(open({config!r}))["others"]
+home = next(others[node]["home"] for node in others if node in " ".join(sys.argv))
+os.environ["HOME"], os.environ["PATH"] = home, home + "/bin"
 os.execv({python!r}, [{python!r}, {box!r}, "serve", sys.argv[-1], {tag!r}])
 """
-# Half 1 speaks the stage link; half 0 answers one question, as the engine's program does. The text is the
-# same on both boxes, as the two must run the same build.
+# A stage that listens speaks the stage link, once the stage behind it takes a connection; stage 0 answers
+# each question at each effort. So does the engine's program. The text is the same on all boxes: they must
+# run one build.
 STAGE = """#!{python}
-import json, sys, time
+import json, os, socket, sys, time
 sys.path[:0] = {path!r}
 a = sys.argv
 value = lambda flag: a[a.index(flag) + 1]
-if value("--stage") == "1":
+if "--peer" in a:
+    host, port = value("--peer").rsplit(":", 1)
+    socket.create_connection((host, int(port)), 5).close()
+if "--listen" in a:
     from types import SimpleNamespace
     from pathlib import Path
     from advisor_stage_peer import StagePeer, read_key
-    far = Path(json.loads((Path.home() / "box.json").read_text())["far"]) / ".ssh" / {key!r}
-    own = read_key(value("--link-key"))
-    peer = StagePeer(SimpleNamespace(path=far), key=own, port=int(value("--listen")))
+    box = json.loads((Path.home() / "box.json").read_text())
+    assert box["environment"] is None or os.environ[box["environment"]] == "1"
+    far, own = Path(box["far"]) / ".ssh" / {key!r}, read_key(value("--link-key"))
+    near = SimpleNamespace(path=far)
+    peer = StagePeer(near, key=own, port=int(value("--listen")), host=box["address"])
     time.sleep(120)
 else:
-    open(value("--out"), "a").write(json.dumps({{"ids": [1, 2]}}) + "\\n")
+    out = open(value("--out"), "a")
+    limit = int(value("--max-new"))
+    for asked in map(json.loads, open(value("--prompts"))):
+        for effort in value("--efforts").split(","):
+            row = {{"prompt_id": asked["id"], "effort": effort, "max_new": limit, "end": "stop"}}
+            row |= {{"ids": [1, 2], "gaps": [1.5, 0.25], "digests": ["1a", "2b"]}}
+            row |= {{"prompt_sha256": asked["messages"][-1]["content"], "n_prompt": 3}}
+            out.write(json.dumps(row) + "\\n")
 """
 
 
 class AdvisorBox:
     """The test's hand on one box."""
 
+    program_name = "ragon-glm53-pair"
+
     def __init__(self, home: Path, far: Path, half: int, ports: dict[str, int]) -> None:
         """Pairs the box with `far`; both homes need this before either is used."""
         self.home, self.far, self.half, self.ports = home, far, half, ports
         self.root = home / ".local/share/dreamference/advisor"
-        self.program = home / "bin" / "ragon-glm53-pair"
+        self.program = home / "bin" / self.program_name
+
+    def config(self) -> dict:
+        """What this box is: its address, and the other boxes by node id with name, home and address."""
+        far = {"name": "far", "home": str(self.far), "address": "localhost"}
+        return {
+            "far": str(self.far),
+            "address": "localhost",
+            "environment": None,
+            "others": {NODES[1 - self.half]: far},
+        }
 
     def write(self, other: str = "") -> None:
         """Writes the box; `other` is what differs from the other box: build, manifest or split."""
@@ -58,7 +87,7 @@ class AdvisorBox:
         (self.home / "bin").mkdir(parents=True, exist_ok=True)
         (self.root / "model").mkdir(parents=True, exist_ok=True)
         _tokenizer_json(self.root / "model" / "tokenizer.json")
-        config = {**self.ports, "other": other, "far": str(self.far), "node": NODES[1 - self.half]}
+        config = {**self.ports, "other": other, **self.config()}
         (self.home / "box.json").write_text(json.dumps(config))
         tag = NodeServe.key_tag(public_line(read_key(self.key(self.home))))
         python = sys.executable
@@ -67,7 +96,8 @@ class AdvisorBox:
         )
         self.program.write_text(program + ("# another build\n" if other == "build" else ""))
         ssh = self.home / "bin" / "ssh"
-        ssh.write_text(SSH.format(python=python, home=str(self.far), box=__file__, tag=tag))
+        box = str(self.home / "box.json")
+        ssh.write_text(SSH.format(python=python, config=box, box=__file__, tag=tag))
         for path in (self.program, ssh):
             path.chmod(0o755)
 
@@ -80,10 +110,14 @@ class AdvisorBox:
 
     def run(self, *argv: str) -> "subprocess.CompletedProcess[str]":
         """`ragon-admin advisor ARGV` on this box."""
+        return self.start("admin", *argv)
+
+    def start(self, *argv: str) -> "subprocess.CompletedProcess[str]":
+        """This file as a program on this box."""
         env = {**os.environ, "HOME": str(self.home), "PATH": str(self.home / "bin")}
         env["PYTHONPATH"] = str(TESTS.parent)
         return subprocess.run(
-            [sys.executable, __file__, "admin", *argv],
+            [sys.executable, __file__, *argv],
             env=env, capture_output=True, text=True, timeout=120, check=False,
         )  # fmt: skip
 
@@ -105,6 +139,7 @@ def _become(config: dict) -> None:
         ModelStore,
         SshLinkProbe,
         process_engine,
+        stage_layout,
         start_memory,
     )
     from dreamference.cli import advisor_command
@@ -115,29 +150,38 @@ def _become(config: dict) -> None:
         original = fixtures.blob
         fixtures.blob = lambda name: original(name)[::-1]
     if config["other"] == "split":
-        process_engine.FIRST_LAYER_OF_HALF_1 = 20
-        process_engine.LAYERS = ("0-19", "20-44")
-    source = HuggingFaceSource("r/m", fixtures.fake_get)
-    advisor_command.HuggingFaceSource = lambda: source  # type: ignore[assignment,misc]
-    advisor_command.MANIFEST_SHA256 = ModelStore.manifest_digest(source.manifest())
+        stage_layout.PAIR = replace(stage_layout.PAIR, layers=("0-19", "20-44"))
+
+    def source(layout: stage_layout.StageLayout = stage_layout.PAIR) -> HuggingFaceSource:
+        return HuggingFaceSource("r/m", fixtures.fake_get, layout=layout)
+
+    for name in ("PAIR", "MAC_CHAIN"):
+        layout = getattr(stage_layout, name)
+        layout = replace(layout, manifest=ModelStore.manifest_digest(source(layout).manifest()))
+        setattr(stage_layout, name, layout)
+        setattr(advisor_command, name, layout)
+    advisor_command.HuggingFaceSource = source  # type: ignore[assignment,misc]
+    socket.gethostname = lambda: config.get("name", "box")
     SshLinkProbe.measure = lambda self, peer: LinkReading(1.0, 9000.0)  # type: ignore[method-assign]
 
 
 def _pair(config: dict) -> None:
-    """The record and the pinned host key that a node pairing leaves behind."""
+    """The records and the pinned host keys that the node pairings leave behind."""
     from dreamference.node.node_pairing import NodePairing
 
-    path = NodePairing.record_path(config["node"])
-    if not path.exists():
+    for node, other in config["others"].items():
+        path = NodePairing.record_path(node)
+        if path.exists():
+            continue
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             json.dumps(
-                {"node": config["node"], "name": "far", "user": "u",
-                 "address": "localhost", "address_fixed": True, "old_way": False}
+                {"node": node, "name": other["name"], "user": "u",
+                 "address": other["address"], "address_fixed": True, "old_way": False}
             )
         )  # fmt: skip
         with NodePairing.known_hosts().open("a") as hosts:
-            hosts.write(f"{NodePairing.host_alias(config['node'])} ssh-ed25519 AAAAhost\n")
+            hosts.write(f"{NodePairing.host_alias(node)} ssh-ed25519 AAAAhost\n")
 
 
 def main(argv: list[str]) -> int:
@@ -149,9 +193,14 @@ def main(argv: list[str]) -> int:
         from dreamference.node.node_serve import NodeServe
 
         return NodeServe.serve(argv[1], argv[2])
+    if argv[0] == "gate":
+        import runpy
+
+        gate = runpy.run_path(str(TESTS.parent / "scripts" / "advisor_answer_gate.py"))
+        return gate["main"]([*argv[1:], "--config", str(Path.home() / "ragon.toml")])
     from dreamference.cli.advisor_command import AdvisorCommand
 
-    return AdvisorCommand.run(argv[1:])
+    return AdvisorCommand.run(argv[1:], AdvisorCommand.default_env(str(Path.home() / "ragon.toml")))
 
 
 if __name__ == "__main__":

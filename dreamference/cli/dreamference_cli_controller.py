@@ -2221,8 +2221,11 @@ class DreamferenceCLIController:
         return accounts <= {failure["account"] for failure in failures}
 
     @classmethod
-    def build_parser(cls) -> argparse.ArgumentParser:
+    def build_parser(cls, advisor_chain: bool = False) -> argparse.ArgumentParser:
         """Constructs ArgumentParser with subcommands for ragon-admin operations.
+
+        Args:
+            advisor_chain: `advisor setup` knows `--machines` (`[features] advisor_mac_chain`).
 
         Returns:
             argparse.ArgumentParser: Configured argument parser object.
@@ -3534,10 +3537,19 @@ class DreamferenceCLIController:
             "--half",
             type=int,
             choices=(0, 1),
-            required=True,
+            required=not advisor_chain,
             help="Which half of the model this box runs (0 or 1)",
         )
-        advisor_setup_parser.add_argument("--peer", required=True, help="The other advisor box")
+        advisor_setup_parser.add_argument(
+            "--peer", required=not advisor_chain, help="The other advisor box"
+        )
+        if advisor_chain:
+            advisor_setup_parser.add_argument(
+                "--machines",
+                nargs=3,
+                help="Three Macs instead of two boxes, in the order of their stages; run the same command on "
+                "each of them, the last one first",
+            )
         advisor_setup_parser.add_argument(
             "--keep-desktop", action="store_true", help="Do not switch the box to text-only"
         )
@@ -5783,6 +5795,25 @@ class DreamferenceCLIController:
                 sys.exit(0)
 
     @classmethod
+    def _parser_for(cls, raw_argv: list[str]) -> argparse.ArgumentParser:
+        """The parser of these words; `advisor` has more where the settings they name switch it on."""
+        chain = _ARG_ADVISOR in raw_argv and cls._advisor_chain(raw_argv)
+        return cls.build_parser(advisor_chain=True) if chain else cls.build_parser()
+
+    @staticmethod
+    def _advisor_chain(raw_argv: list[str]) -> bool:
+        """Whether the settings that these words name switch the advisor on three machines on."""
+        from dreamference.cli.advisor_command import AdvisorCommand
+
+        words = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+        words.add_argument("--config")
+        try:
+            known, _ = words.parse_known_args(raw_argv)
+        except argparse.ArgumentError:
+            return False  # `--config` without a path: the real parser says so
+        return AdvisorCommand.chain_enabled(known.config)
+
+    @classmethod
     def run_cli(
         cls,
         argv: list[str] | None = None,
@@ -5805,7 +5836,7 @@ class DreamferenceCLIController:
                 sys.exit(2)
             if args is None:
                 cls._exit_if_night_read_fast_path(raw_argv)
-            parser = cls.build_parser()
+            parser = cls._parser_for(raw_argv)
             if args is None:
                 args = parser.parse_args(cls.night_every_shorthand(raw_argv))
         except BaseException:
@@ -6702,18 +6733,18 @@ class DreamferenceCLIController:
 
             words = [args.advisor_command or ""]
             if words[0] == _ADVISOR_SETUP:
-                words += ["--half", str(args.half), "--peer", args.peer]
+                words += [] if args.half is None else ["--half", str(args.half)]
+                words += [] if args.peer is None else ["--peer", args.peer]
+                machines = getattr(args, "machines", None)
+                words += ["--machines", *machines] if machines else []
                 words += ["--keep-desktop"] if args.keep_desktop else []
             elif words[0] == _ADVISOR_REMOVE and args.purge:
                 words.append("--purge")
             elif words[0] == _ADVISOR_TEXT_ONLY:
                 words.append(args.state)
             advisor_args = [w for w in words if w]
-            if sys.platform == _WINDOWS:
-                sys.exit(
-                    AdvisorCommand.run(advisor_args, env=AdvisorCommand.default_env(args.config))
-                )
-            sys.exit(AdvisorCommand.run(advisor_args))
+            env = AdvisorCommand.default_env(args.config)
+            sys.exit(AdvisorCommand.run(advisor_args, env=env))
 
         elif args.command == _ARG_GOOGLE:
             cls._run_google(args.google_command)
