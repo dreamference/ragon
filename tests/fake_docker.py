@@ -1,7 +1,7 @@
 """A stand-in `docker` executable with state: the one process boundary the sidecar tests fake.
 
 `FakeDocker.install(tmp_path, monkeypatch)` puts a `docker` script first on PATH. The script keeps
-containers and networks in a JSON file, answers `inspect`, `network`, `run`, `create`, `start`, `rm` and
+containers and networks in a JSON file, answers `inspect`, `ps`, `network`, `run`, `create`, `start`, `rm` and
 `exec` the way Docker does for them, and logs every argv, so a test runs the real sidecar classes
 and reads back the exact commands they issued. `exec` runs its command only when
 `FAKE_DOCKER_SERVER_PORT` names the port where a stand-in for the container's server (8000) listens.
@@ -62,6 +62,13 @@ if argv[0] == "inspect":
         fail("Error: No such object: " + argv[1])
     print(box["status"] if "State.Status" in argv[-1] else box["network"])
     sys.exit(0)
+if argv[0] == "ps":  # as with `--format {{{{.Names}}}}`
+    import re
+    asked = [value[len("name="):] for value in argv if value.startswith("name=")]
+    for name, box in state["containers"].items():
+        if box["status"] == "running" and any(re.search(one, name) for one in asked):
+            print(name)
+    sys.exit(0)
 if argv[0] in ("run", "create"):
     name = argv[argv.index("--name") + 1]
     network = argv[argv.index("--network") + 1] if "--network" in argv else "bridge"
@@ -89,6 +96,8 @@ if argv[0] == "start":
 if argv[0] == "stop":
     if argv[1] not in state["containers"]:
         fail("Error: No such container: " + argv[1])
+    if os.environ.get("FAKE_DOCKER_STOP_FAILS") == argv[1]:
+        fail("Error: cannot stop container: " + argv[1])
     state["containers"][argv[1]]["status"] = "exited"; save(); sys.exit(0)
 if argv[:2] == ["rm", "-f"]:
     if os.environ.get("FAKE_DOCKER_RM_FAILS"):
