@@ -19641,7 +19641,7 @@
   },
   {
    "path": "web public",
-   "help": "The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10)",
+   "help": "The page on the internet: setup, enable, disable, status, renew (docs/nodes/public-page.md)",
    "options": [],
    "action": null
   },
