@@ -47,7 +47,7 @@ def test_install_job_tests_the_checkout_install_script():
 
 
 def test_issue_closes_only_when_every_job_passed():
-    for job in ("gate", "python", "desktop", "install", "launcher"):
+    for job in ("gate", "python", "desktop", "install", "launcher", "launcher-tests"):
         assert f"needs.{job}.result == 'success'" in QA.read_text()
 
 

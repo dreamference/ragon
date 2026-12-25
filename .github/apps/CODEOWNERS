@@ -1393,6 +1393,7 @@
 /tests/test_context_budget_replay_helpers.py  @dreamference/quality
 /tests/test_install_wsl_ps1.py                @dreamference/release
 /tests/test_windows_qa_gates.py               @dreamference/release
+/tests/test_windows_qa_launcher_parts.py      @dreamference/release
 /tests/test_box_proofs.py                     @dreamference/quality
 /desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop
 /tests/test_model_gate_cloud_task_store_edges.py    @dreamference/quality
@@ -1678,3 +1679,4 @@
 /tests/test_site_readme.py @dreamference/docs
 /tests/test_airgap_fetch_refusals.py @dreamference/quality
 /scripts/qa/windows_qa_parts.py @dreamference/release
+/scripts/qa/windows_qa_launcher.py @dreamference/release
