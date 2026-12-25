@@ -186,7 +186,6 @@ def left_behind(repo, kept):
         ),
     ],
 )
-@pytest.mark.xfail(strict=True, reason="bug #2394: a second remove leaves the files and the gate")
 def test_a_removal_killed_at_any_step_is_finished_by_running_it_again(
     monkeypatch, tmp_path, layout, when
 ):

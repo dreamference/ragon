@@ -21,6 +21,7 @@ from dreamference.hardware.adapter_catalog import AdapterCatalog
 from dreamference.hardware.adapter_manifest import (
     MANIFEST_FILE,
     NAME,
+    REVISION,
     SIGNATURE_FILE,
     AdapterManifest,
 )
@@ -163,7 +164,10 @@ class AdapterInstaller:
 
     @classmethod
     def remove(cls, name: str) -> bool:
-        """Removes an adapter: its entry, then its snapshot through the hub cache's own API.
+        """Removes an adapter: its snapshot, then its entry.
+
+        The entry goes last because it alone says which snapshot to delete: a removal that was
+        interrupted is finished by running it again.
 
         Args:
             name: The installed name.
@@ -174,8 +178,8 @@ class AdapterInstaller:
         entry = AdapterStore.get(name)
         if entry is None:
             return False
-        AdapterStore.drop(name)
         cls.delete_snapshot(str(entry.get("repo") or ""), str(entry.get("commit") or ""))
+        AdapterStore.drop(name)
         return True
 
     @classmethod
@@ -210,26 +214,69 @@ class AdapterInstaller:
 
     @classmethod
     def delete_snapshot(cls, repo: str, commit: str) -> None:
-        """Deletes one snapshot through `huggingface_hub`'s cache API, never a parent folder.
+        """Deletes one snapshot, or what an interrupted deletion left of it.
+
+        The library's own plan cannot be run twice: it skips a repository with a dangling link,
+        and it deletes the links before the blobs, which nothing names afterwards. So the plan is
+        made here from the folders and the library carries it out, in an order that a second run
+        can pick up anywhere: the blobs no other snapshot links to, while this one's links still
+        name them, then the snapshot and its refs. A repository with no other snapshot goes whole.
 
         Args:
             repo: The repository.
             commit: The commit whose snapshot goes.
         """
+        hub = ModelDownloader.get_hf_cache_dir()
+        folder = hub / f"models--{repo.replace('/', '--')}"
+        if not REVISION.fullmatch(commit) or not folder.is_dir():
+            return
         try:
             from huggingface_hub import scan_cache_dir
 
-            cache = scan_cache_dir(ModelDownloader.get_hf_cache_dir())
+            nothing = scan_cache_dir(hub).delete_revisions()
         except (ImportError, OSError, ValueError):
             return
-        for cached in cache.repos:
-            if (cached.repo_type, cached.repo_id) != ("model", repo):
-                continue
-            if any(revision.commit_hash == commit for revision in cached.revisions):
-                # The library finds a revision by its hash alone, in whichever repository comes
-                # first, and a copied repository keeps its hashes: show it this one only.
-                only = dataclasses.replace(cache, repos=frozenset({cached}))
-                only.delete_revisions(commit).execute()
+        snapshot = folder / "snapshots" / commit
+        others = [
+            path for path in snapshot.parent.glob("*") if path.is_dir() and path.name != commit
+        ]
+        blobs = cls._linked_blobs(folder, snapshot).difference(
+            *(cls._linked_blobs(folder, other) for other in others)
+        )
+        for blob in sorted(blobs):
+            dataclasses.replace(nothing, blobs=frozenset({blob})).execute()
+        if not others:
+            dataclasses.replace(nothing, repos=frozenset({folder})).execute()
+            return
+        refs = [path for path in (folder / "refs").rglob("*") if path.is_file()]
+        dataclasses.replace(
+            nothing,
+            snapshots=frozenset({snapshot} if snapshot.is_dir() else ()),
+            refs=frozenset(ref for ref in refs if ref.read_bytes().strip() == commit.encode()),
+        ).execute()
+
+    @classmethod
+    def _linked_blobs(cls, folder: Path, snapshot: Path) -> set[Path]:
+        """The blobs of a cached repository that a snapshot links to and that still exist.
+
+        Args:
+            folder: The repository's folder in the hub cache.
+            snapshot: One of its snapshots; it may be missing.
+
+        Returns:
+            set[Path]: Paths in the repository's `blobs` folder, never one outside it.
+        """
+        kept = folder / "blobs"
+        # One hop only: a blob may itself be a link into the cache's store shared by repositories.
+        targets = [
+            (link.parent, link.readlink()) for link in snapshot.rglob("*") if link.is_symlink()
+        ]
+        blobs = {
+            kept / target.name
+            for parent, target in targets
+            if (parent / target.parent).resolve() == kept.resolve()
+        }
+        return {blob for blob in blobs if blob.exists() or blob.is_symlink()}
 
     @classmethod
     def free_space_problem(cls, size: int) -> str | None:
