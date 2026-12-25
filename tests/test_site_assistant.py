@@ -342,7 +342,9 @@ def test_company_questions_carry_the_facts_the_site_is_built_from(
 ) -> None:
     # tracker #2856
     given = _sent_to_the_model(site, question, tmp_path)
-    facts = given.partition("\nFACTS\n")[2].partition("\nPAGES\n")[0]
+    facts = "\n\n".join(f"## {p.title}\n{p.text}" for p in site.facts(question))
+    # The fixed block stands whole at the head of what the model reads, whatever the search ranks.
+    assert facts and given.partition("\nPAGES\n\n")[2].startswith(facts)
     for amount in (
         BUILDER_MODULE.COMPANIES_MONTH_USD,
         BUILDER_MODULE.COMPANIES_PRICE_USD,
