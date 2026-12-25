@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { parse } from "smol-toml";
 import WebSocket from "ws";
 import { gateCaFrom } from "./admin-connection";
 import { pinnedHttps } from "./admin-forward";
 import { primarySocket } from "./primary-trust";
 import type { Requester } from "../../shared/login";
 import type { RemoteControllerAction, RemoteHostAction, RemoteSessionEvent } from "../../shared/remote-sessions";
+import { parseToml } from "./toml";
 
 const HOST = /^srv_[a-f0-9]{24}$/;
 // The pairing secret the primary mints for one device (`client_token`): private to this computer.
@@ -33,7 +33,7 @@ function read<T>(file: string, decode: (text: string) => T): T | null {
 export function remoteSessionsEnabled(home: string | null): boolean {
   if (!home) return false;
   try {
-    const { features } = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8"));
+    const { features } = parseToml(fs.readFileSync(path.join(home, "config.toml"), "utf8"));
     return !!features && typeof features === "object" && "remote_sessions" in features && features.remote_sessions === true;
   } catch {
     return false;

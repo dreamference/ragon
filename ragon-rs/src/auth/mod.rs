@@ -1262,6 +1262,8 @@ pub(crate) async fn prove_overlay_under(resolver: Resolver<'_>, overlay: &str, p
         Probe::Status(status) if (300..400).contains(&status) => Err(failed("answers with a redirect, which is not followed".to_string())),
         Probe::Status(status) => Err(OverlayProof::NoAnswer(format!("answered {status}"))),
         Probe::TooLarge => Err(failed("answers with far more than a node's info".to_string())),
+        // When the door was asked too (the model port was silent), say so: the refusal then names both ports.
+        Probe::Silent if model_port_silent => Err(OverlayProof::NoAnswer(format!("did not answer on port {} or", ragon_node_locator::DOOR_PORT))),
         Probe::Silent => Err(OverlayProof::NoAnswer("did not answer".to_string())),
         Probe::Certificate => {
             // Held the node's key but not the overlay name in its certificate: not updated yet (T17).

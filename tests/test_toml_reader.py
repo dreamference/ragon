@@ -16,6 +16,7 @@ import pytest
 from dreamference import toml_reader
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
+from dreamference.config.setup_logging import telemetry_enabled
 from dreamference.night_shift.night_shift_settings import NightShiftSettings
 
 REPO: Final[Path] = Path(__file__).resolve().parent.parent
@@ -65,6 +66,11 @@ def test_a_comma_in_one_table_does_not_switch_another_setting_off(tmp_path: Path
     )
     assert AccountsService.shared_throttle_enabled(path) is True
     assert NightShiftSettings.read_table(path) == {"start": datetime.time(22, 30)}
+
+
+def test_a_comma_in_one_table_does_not_switch_telemetry_off(tmp_path: Path) -> None:
+    (tmp_path / "config.toml").write_text(SWITCH_ON.format(name="telemetry"), encoding="utf-8")
+    assert telemetry_enabled({"CODEX_HOME": str(tmp_path)}) is True
 
 
 @pytest.mark.parametrize(

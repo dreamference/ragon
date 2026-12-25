@@ -2,9 +2,12 @@
 
 import json
 import subprocess
+import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from rich.console import Console
 
 from dreamference.cli import dreamference_cli_controller as mod
@@ -112,6 +115,20 @@ def test_a_pool_leak_sglang_reported_is_shown_with_its_numbers():
             assert Ctl._read_kv_pool_facts("c", None) == {"KV Pool Leak": row}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="The stand-in docker is a shell script.")
+def test_a_hung_docker_daemon_counts_as_no_docker(tmp_path, monkeypatch):
+    """#2769: `docker ps` against a hung daemon never returns; the check gives up and says no."""
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    docker = tmp_path / "docker"
+    docker.write_text("#!/bin/sh\nexec /bin/sleep 40\n", encoding="utf-8")
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    began = time.monotonic()
+    assert VLLMServerManager().is_docker_available() is False
+    assert time.monotonic() - began < 30
+
+
 def _drift(running, expected):
     mgr = MagicMock()
     mgr.build_launch_command.return_value = expected
@@ -129,9 +146,11 @@ def test_recipe_drift_match_and_difference():
     assert rows["  drift --extra"].startswith("running=(set)")
 
 
-def test_an_sglang_container_from_before_an_update_is_not_a_recipe_match():
+def test_an_sglang_container_from_before_an_update_is_not_a_recipe_match(monkeypatch):
     from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
+    # #2782: the command is only built, never run, so this needs no Docker daemon.
+    monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
     # The container keeps the environment it was created with until `server start` makes a new one.
     cmd = VLLMServerManager().build_launch_command(
         model="qwen3.8-27b-nvfp4-dflash2", port=8000, gate=False, engine="sglang"

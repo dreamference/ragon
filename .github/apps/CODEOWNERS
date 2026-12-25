@@ -1670,3 +1670,4 @@
 /website/src/site_readme_check.py @dreamference/docs
 /tests/test_site_readme.py @dreamference/docs
 /tests/test_airgap_fetch_refusals.py @dreamference/quality
+/scripts/qa/windows_qa_parts.py @dreamference/release

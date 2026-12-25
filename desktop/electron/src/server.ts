@@ -14,7 +14,6 @@
 
 import { command, withPathFirst } from "./platform";
 import fs from "node:fs";
-import { parse } from "smol-toml";
 import path from "node:path";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
@@ -28,6 +27,7 @@ import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoi
 import type { ForView, Started } from "./api";
 import type { RemoteHostAction } from "../../shared/remote-sessions";
 import { remoteHostRequest, remoteSessionsEnabled, remoteSessionsRequest } from "./remote-sessions";
+import { parseToml } from "./toml";
 
 export interface ServerEvents {
   deliver(message: ForView): void;
@@ -50,10 +50,10 @@ export interface AppServerOptions {
 export type ServerObserver = (message: unknown, kind: "serverRequest" | "notification" | "response") => boolean;
 
 /** The desktop owns this opt-in under [features] in the user's config.toml. */
-function updateNoticeEnabled(home: string | null): boolean {
+export function updateNoticeEnabled(home: string | null): boolean {
   if (!home) return false;
   try {
-    const config = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8"));
+    const config = parseToml(fs.readFileSync(path.join(home, "config.toml"), "utf8"));
     return (config.features as Record<string, unknown> | undefined)?.desktop_update_notice === true;
   } catch {
     return false;
