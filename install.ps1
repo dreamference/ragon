@@ -1334,6 +1334,9 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     # sc.exe is the fallback when the binary is gone or that fails.
     $Ragon = Join-Path $Paths.Bin "ragon.exe"
     $Done = $false
+    # The Advisor's stage runs from the same folder, and a program that runs cannot be deleted. Its
+    # setup is taken back by `ragon-admin advisor remove`.
+    Invoke-NodeNative $Tools.Sc @("stop", "RagonAdvisor") | Out-Null
     Remove-NodeNightTimer $Paths $Tools $Hooks
     if (Test-Path $Ragon) {
         $Done = ((Invoke-NodeNative $Tools.Ragon @("server", "uninstall", "--name", $NodeServiceName)) -eq 0)

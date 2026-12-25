@@ -1,0 +1,442 @@
+//! The service `RagonAdvisor`: one half of the Advisor pair on a native Windows box (tracker #2953),
+//! `ragon node advisor-stage --stage N --model-dir DIR --peer NAME`.
+//!
+//! The service manager starts this program, and this program starts the engine's stage program: it
+//! hands it the pair's key, reads what it says of itself, a JSON object a line, and leaves that in
+//! [`advisor_answers::STATE`] for `advisor status` and the other box. Half 0 also serves the launcher's
+//! two routes on the loopback, as `advisor_http_handler.py` does on Linux.
+//!
+//! A stop closes the engine's standard input, which ends it, and exits 0. An engine that ends unasked
+//! ends the service with the engine's own exit code, so the service manager shows what the engine
+//! said. What to start is read from [`LINK`] alone, which only administrators write; [`RUN`], where
+//! the service writes, is never read.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use sha2::Digest as _;
+
+use crate::advisor_answers::{PAIR, STATE, STATE_EVERY};
+use crate::json::{self, Value};
+
+pub const SERVICE: &str = "RagonAdvisor";
+/// The folder with [`LINK_KEY`], [`LINK_PEERS`] and [`STAGE`]: the service reads it, administrators write it.
+pub const LINK: &str = "link";
+pub const LINK_KEY: &str = "link.key";
+pub const LINK_PEERS: &str = "link.peers";
+pub const STAGE: &str = "stage.json";
+/// The folder for the engine's log, the one that the service may write in.
+pub const RUN: &str = "run";
+pub const ENGINE_LOG: &str = "engine.log";
+/// Half 1 listens here for half 0 (`LINK_PORT` in process_engine.py).
+pub const LINK_PORT: u16 = 7611;
+/// Half 0 serves the launcher here (`DEFAULT_PORT` in http_constants.py).
+pub const FRONT_PORT: u16 = 8730;
+
+/// The engine frees the GPU's memory after its input closed; what is left then is killed.
+const ENDS_WITHIN: Duration = Duration::from_secs(10);
+const LOOK_EVERY: Duration = Duration::from_millis(100);
+const FAILED: i32 = 1;
+const MAX_HEAD: u64 = 16 * 1024;
+const MAX_BODY: u64 = 4 * 1024 * 1024;
+const MAX_CALLERS: usize = 16;
+const CALLER_WAIT: Duration = Duration::from_secs(10);
+const DEFAULT_MAX_NEW: u64 = 1024;
+const MODEL: &str = "glm-5.3-advisor";
+const NOT_UP: &str = "the other half of the pair is not connected";
+
+/// What one start of the service runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stage {
+    pub half: u8,
+    pub model: PathBuf,
+    /// The other box's name, for a person and as its last address, and its node id.
+    pub peer: String,
+    pub node: String,
+    pub engine: PathBuf,
+    /// The SHA-256 of the engine program that setup saw.
+    pub build: String,
+    pub manifest: String,
+    /// The first layer of half 1.
+    pub split: String,
+}
+
+impl Stage {
+    /// Reads the service's command line, after `advisor-stage`, and [`STAGE`].
+    pub fn read(folder: &Path, words: &[String]) -> Result<Stage, String> {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let ["--stage", half @ ("0" | "1"), "--model-dir", model, "--peer", peer] = words[..] else {
+            return Err("the service's command line is not the one that setup registers".into());
+        };
+        let path = folder.join(LINK).join(STAGE);
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+        let read = json::parse(&text).map_err(|e| format!("{} is damaged: {e}", path.display()))?;
+        let field = |name: &str| {
+            let value = read.get(name).and_then(Value::as_str).filter(|value| !value.is_empty());
+            value.map(str::to_string).ok_or_else(|| format!("{} does not name the {name}", path.display()))
+        };
+        Ok(Stage {
+            half: u8::from(half == "1"),
+            model: model.into(),
+            peer: peer.to_string(),
+            node: field("node")?,
+            engine: field("engine")?.into(),
+            build: field("build")?,
+            manifest: field("manifest")?,
+            split: field("split")?,
+        })
+    }
+
+    /// The engine's arguments; `other` is where half 1 listens, for half 0.
+    fn arguments(&self, folder: &Path, other: &str) -> Vec<String> {
+        let link = folder.join(LINK);
+        let path = |path: PathBuf| path.to_string_lossy().into_owned();
+        let (mode, end) = if self.half == 0 { ("drive", "--peer") } else { ("serve", "--listen") };
+        let mut words = vec!["--mode".into(), mode.into(), "--stage".into(), self.half.to_string()];
+        words.extend(["--stage-cuts".into(), self.split.clone(), "--manifest-sha256".into(), self.manifest.clone()]);
+        words.extend(["--ckpt".into(), path(self.model.clone()), end.into(), other.into()]);
+        words.extend(["--link-key".into(), path(link.join(LINK_KEY)), "--link-peers".into(), path(link.join(LINK_PEERS))]);
+        if self.half == 0 {
+            words.extend(["--tokenizer".into(), path(self.model.join("tokenizer.json"))]);
+        }
+        words
+    }
+
+    /// Refuses another engine program than the one the two boxes compared.
+    fn check_engine(&self) -> Result<(), String> {
+        let digest = File::open(&self.engine).and_then(|mut file| {
+            let mut hash = sha2::Sha256::new();
+            io::copy(&mut file, &mut hash)?;
+            Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+        });
+        match digest {
+            Err(e) => Err(format!("the engine program {} could not be read: {e}", self.engine.display())),
+            Ok(digest) if digest != self.build => Err("the engine program is not the one that setup recorded; run the setup again".into()),
+            Ok(_) => Ok(()),
+        }
+    }
+}
+
+/// What the engine last said, and the answer somebody waits for.
+struct Shared {
+    said: Mutex<(String, String)>,
+    asked: Mutex<Option<(u64, Sender<Value>)>>,
+    engine: Mutex<Option<ChildStdin>>,
+    /// Held while one conversation runs; there is one at a time.
+    busy: Mutex<u64>,
+    callers: AtomicUsize,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    fn say(&self, state: &str, why: &str) {
+        *lock(&self.said) = (state.into(), why.into());
+    }
+
+    fn up(&self) -> bool {
+        lock(&self.said).0 == "up"
+    }
+
+    /// Takes one line of the engine: how the stage is, or an answer.
+    fn heard(&self, line: &str) {
+        let Ok(said) = json::parse(line) else { return };
+        if let Some(state) = said.get("state").and_then(Value::as_str) {
+            self.say(state, said.get("why").and_then(Value::as_str).unwrap_or(""));
+        } else if let Some(id) = said.get("id").and_then(Value::as_u64) {
+            let mut asked = lock(&self.asked);
+            if asked.as_ref().is_some_and(|(wanted, _)| *wanted == id) {
+                asked.take().map(|(_, waiting)| waiting.send(said));
+            }
+        }
+    }
+
+    /// One question to the engine: its text, or why there is none.
+    fn ask(&self, id: u64, messages: Value, max_new: u64) -> Result<String, String> {
+        if !self.up() {
+            let (state, why) = lock(&self.said).clone();
+            return Err(match state.as_str() {
+                "down" if !why.is_empty() => why,
+                "loading" => "the model is loading".into(),
+                _ => NOT_UP.into(),
+            });
+        }
+        let mut job = Value::Object(Vec::new());
+        job.set("id", Value::num(id as f64));
+        job.set("messages", messages);
+        job.set("max_new", Value::num(max_new as f64));
+        let (send, answer): (Sender<Value>, Receiver<Value>) = channel();
+        *lock(&self.asked) = Some((id, send));
+        let sent = lock(&self.engine).as_mut().is_some_and(|engine| writeln!(engine, "{}", job.to_json()).and_then(|()| engine.flush()).is_ok());
+        if !sent {
+            return Err("the stage has ended".into());
+        }
+        // The engine's end drops the sender, so this wait ends with it.
+        let answer = answer.recv().map_err(|_| "the stage has ended".to_string())?;
+        let text = |name: &str| answer.get(name).and_then(Value::as_str).map(str::to_string);
+        match text("text").filter(|_| answer.get("error").is_none()) {
+            Some(text) => Ok(text),
+            None => Err(text("why").or_else(|| text("error")).unwrap_or_else(|| "the engine gave no answer".into())),
+        }
+    }
+}
+
+/// Where the service writes how its stage is. The file is setup's: the service may change it, and may
+/// make no other beside it.
+struct Told<'a> {
+    path: PathBuf,
+    stage: &'a Stage,
+    last: Option<(Instant, (String, String))>,
+}
+
+impl Told<'_> {
+    fn tell(&mut self, said: &(String, String)) {
+        if self.last.as_ref().is_some_and(|(when, last)| last == said && when.elapsed() < STATE_EVERY) {
+            return;
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+        let mut value = Value::Object(Vec::new());
+        value.set("half", Value::num(f64::from(self.stage.half)));
+        for (name, text) in [("state", &said.0), ("why", &said.1), ("build", &self.stage.build), ("manifest", &self.stage.manifest), ("split", &self.stage.split)] {
+            value.set(name, Value::str(text.as_str()));
+        }
+        value.set("at", Value::num(now as f64));
+        let text = value.to_json();
+        // Written over and cut afterwards: a reader never finds the file empty.
+        let written = OpenOptions::new().write(true).open(&self.path).and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.set_len(text.len() as u64)
+        });
+        if let Err(e) = written {
+            eprintln!("ragon advisor-stage: {} could not be written: {e}", self.path.display());
+        }
+        self.last = Some((Instant::now(), said.clone()));
+    }
+}
+
+/// The engine's process. On Windows it is in a job of its own and dies with the service.
+struct Engine {
+    child: Child,
+    #[cfg(windows)]
+    _job: crate::windows_job::Job,
+}
+
+impl Engine {
+    fn start(stage: &Stage, folder: &Path, other: &str) -> io::Result<Engine> {
+        let log = File::create(folder.join(RUN).join(ENGINE_LOG))?;
+        let mut command = Command::new(&stage.engine);
+        command.args(stage.arguments(folder, other)).env("RAGON_ADVISOR_WINDOWS_PAIR", "1");
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let job = crate::windows_job::Job::new()?;
+            command.creation_flags(crate::windows_job::ENGINE_CREATION_FLAGS);
+            let mut child = command.spawn()?;
+            if let Err(e) = job.adopt_suspended(&child) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+            Ok(Engine { child, _job: job })
+        }
+        #[cfg(not(windows))]
+        Ok(Engine { child: command.spawn()? })
+    }
+
+    /// Waits for the end that closing the input asked for; kills what is left.
+    fn end(&mut self) {
+        let asked = Instant::now();
+        while asked.elapsed() < ENDS_WITHIN {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Runs the stage until `stop` or its end. Returns the exit code of the service.
+///
+/// `find` names the host of the other half now: a box's address changes, so none is kept. `ports` are
+/// the link's and the front's.
+pub fn run(folder: &Path, words: &[String], ports: (u16, u16), find: &dyn Fn(&Stage) -> Option<String>, stop: &AtomicBool) -> i32 {
+    let stage = match Stage::read(folder, words) {
+        Ok(stage) => stage,
+        Err(why) => {
+            eprintln!("ragon advisor-stage: {why}");
+            return FAILED;
+        }
+    };
+    let mut told = Told { path: folder.join(PAIR).join(STATE), stage: &stage, last: None };
+    let shared = Arc::new(Shared {
+        said: Mutex::new(("starting".into(), String::new())),
+        asked: Mutex::new(None),
+        engine: Mutex::new(None),
+        busy: Mutex::new(0),
+        callers: AtomicUsize::new(0),
+    });
+    let (code, why) = match serve(folder, &stage, ports, find, stop, &shared, &mut told) {
+        Ok(code) => (code, if code == 0 { String::new() } else { format!("the engine ended with exit code {code}") }),
+        Err(why) => (FAILED, why),
+    };
+    if !why.is_empty() {
+        eprintln!("ragon advisor-stage: {why}");
+    }
+    told.tell(&("stopped".into(), why));
+    code
+}
+
+fn serve(
+    folder: &Path,
+    stage: &Stage,
+    (link, front): (u16, u16),
+    find: &dyn Fn(&Stage) -> Option<String>,
+    stop: &AtomicBool,
+    shared: &Arc<Shared>,
+    told: &mut Told,
+) -> Result<i32, String> {
+    told.tell(&lock(&shared.said).clone());
+    stage.check_engine()?;
+    let mut other = format!(":{link}");
+    if stage.half == 0 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, front)).map_err(|e| format!("port {front} on this box is not free: {e}"))?;
+        let served = shared.clone();
+        std::thread::spawn(move || {
+            for caller in listener.incoming().flatten() {
+                let shared = served.clone();
+                std::thread::spawn(move || {
+                    if shared.callers.fetch_add(1, Ordering::SeqCst) < MAX_CALLERS {
+                        let _ = answer(caller, &shared);
+                    }
+                    shared.callers.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        other = loop {
+            if let Some(host) = find(stage) {
+                break format!("{host}:{link}");
+            }
+            shared.say("down", &format!("{} was not found on the network", stage.peer));
+            told.tell(&lock(&shared.said).clone());
+            if waited(stop) {
+                return Ok(0);
+            }
+        };
+        shared.say("starting", "");
+    }
+    let mut engine = Engine::start(stage, folder, &other).map_err(|e| format!("the engine did not start: {e}"))?;
+    *lock(&shared.engine) = engine.child.stdin.take();
+    if let Some(lines) = engine.child.stdout.take() {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(lines).lines().map_while(Result::ok) {
+                shared.heard(&line);
+            }
+            lock(&shared.asked).take();
+        });
+    }
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            lock(&shared.engine).take();
+            engine.end();
+            return Ok(0);
+        }
+        match engine.child.try_wait() {
+            // Nobody asked it to end, so an end without an error is one too.
+            Ok(Some(status)) => return Ok(status.code().filter(|code| *code != 0).unwrap_or(FAILED)),
+            Ok(None) => {}
+            Err(e) => return Err(format!("the engine could not be watched: {e}")),
+        }
+        told.tell(&lock(&shared.said).clone());
+        std::thread::sleep(LOOK_EVERY);
+    }
+}
+
+/// Waits [`STATE_EVERY`]; true once the service is to stop.
+fn waited(stop: &AtomicBool) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < STATE_EVERY {
+        if stop.load(Ordering::SeqCst) {
+            return true;
+        }
+        std::thread::sleep(LOOK_EVERY);
+    }
+    false
+}
+
+/// One request of the launcher: the model's state, or one completion.
+fn answer(mut caller: TcpStream, shared: &Shared) -> io::Result<()> {
+    caller.set_read_timeout(Some(CALLER_WAIT))?;
+    caller.set_write_timeout(Some(CALLER_WAIT))?;
+    let mut from = BufReader::new(caller.try_clone()?);
+    let (mut line, mut length) = (String::new(), 0u64);
+    let mut head = from.by_ref().take(MAX_HEAD);
+    head.read_line(&mut line)?;
+    let request = line.split(' ').take(2).collect::<Vec<_>>().join(" ");
+    loop {
+        line.clear();
+        if head.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let Some((name, value)) = line.split_once(':') else { break };
+        if name.eq_ignore_ascii_case("content-length") {
+            length = value.trim().parse().unwrap_or(0);
+        }
+    }
+    match request.as_str() {
+        "GET /v1/models" => {
+            let state = if shared.up() { "ready" } else { "loading" };
+            reply(&mut caller, "200 OK", &format!(r#"{{"data": [{{"id": "{MODEL}", "object": "model", "state": "{state}"}}]}}"#))
+        }
+        "POST /v1/chat/completions" => {
+            let mut body = Vec::new();
+            if (1..=MAX_BODY).contains(&length) {
+                from.take(length).read_to_end(&mut body)?;
+            }
+            let asked = String::from_utf8(body).ok().and_then(|body| json::parse(&body).ok());
+            let messages = asked.as_ref().and_then(|asked| asked.get("messages")).filter(|messages| messages.as_array().is_some());
+            let (Some(asked), Some(messages)) = (&asked, messages) else {
+                return reply(&mut caller, "400 Bad Request", &error("bad request"));
+            };
+            let Ok(mut id) = shared.busy.try_lock() else {
+                return reply(&mut caller, "429 Too Many Requests", &error("busy"));
+            };
+            *id += 1;
+            let max_new = asked.get("max_tokens").and_then(Value::as_u64).filter(|max| *max > 0).unwrap_or(DEFAULT_MAX_NEW);
+            match shared.ask(*id, messages.clone(), max_new) {
+                Err(why) => reply(&mut caller, "503 Service Unavailable", &error(&why)),
+                Ok(text) if matches!(asked.get("stream"), Some(Value::Bool(true))) => {
+                    let text = Value::str(text).to_json();
+                    write!(caller, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
+                    write!(caller, "data: {{\"choices\": [{{\"index\": 0, \"delta\": {{\"content\": {text}}}}}]}}\n\ndata: [DONE]\n\n")
+                }
+                Ok(text) => {
+                    let text = Value::str(text).to_json();
+                    let body = format!(r#"{{"model": "{MODEL}", "choices": [{{"index": 0, "message": {{"role": "assistant", "content": {text}}}}}]}}"#);
+                    reply(&mut caller, "200 OK", &body)
+                }
+            }
+        }
+        _ => reply(&mut caller, "404 Not Found", &error("not found")),
+    }
+}
+
+fn error(why: &str) -> String {
+    format!(r#"{{"error": {}}}"#, Value::str(why).to_json())
+}
+
+fn reply(caller: &mut TcpStream, status: &str, body: &str) -> io::Result<()> {
+    write!(caller, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+}
