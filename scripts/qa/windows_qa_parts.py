@@ -1,11 +1,9 @@
-"""The test files that one part of the Windows QA run's Python job leaves to the other parts.
+"""The test files of one part of the Windows QA run's Python job, one name a line, relative to tests/.
 
-    windows_qa_parts.py PART/PARTS > ignored.args     then     pytest tests/ @ignored.args
+    windows_qa_parts.py PART/PARTS
 
 The whole suite needs about two hours on a hosted Windows machine, so windows-qa.yml runs it in
-parts. The parts come from the files on disk and the times below: a new file needs no entry here. The
-output names what a part leaves out, not what it runs, so a file this script does not know runs in
-every part instead of in none.
+parts. The parts come from the files on disk and the times below: a new file needs no entry here.
 """
 
 import re
@@ -103,7 +101,7 @@ def seconds(files: list[str]) -> int:
 
 
 def main(argv: list[str]) -> None:
-    """Write one `--ignore` argument for each file that is not in the part named on the command line."""
+    """Write the files of the part named on the command line."""
     match = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", argv[0]) if len(argv) == 1 else None
     if match is None or int(match[1]) > int(match[2]):
         sys.exit(f"usage: windows_qa_parts.py PART/PARTS, for example 1/6, not {argv}")
@@ -112,7 +110,7 @@ def main(argv: list[str]) -> None:
     sys.stderr.write(
         f"part {argv[0]}: {len(mine)} of {len(files)} test files, about {seconds(mine)} s\n"
     )
-    sys.stdout.write("".join(f"--ignore=tests/{file}\n" for file in files if file not in mine))
+    sys.stdout.write("".join(f"{file}\n" for file in sorted(mine)))
 
 
 if __name__ == "__main__":

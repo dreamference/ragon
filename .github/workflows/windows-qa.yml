@@ -99,7 +99,7 @@ jobs:
   # (and the issue stays open) until the suite collects on Windows. tests/test_windows_qa_gates.py
   # holds the line against a `continue-on-error` or a swallowed exit.
   # The suite needs about two hours on hosted Windows, so it runs in parts, by file and measured time
-  # (scripts/qa/windows_qa_parts.py), each about 21 minutes there: `needs.python.result` is a success
+  # (scripts/qa/windows_qa_parts.py), each about 21 minutes there, one pytest for each file: `needs.python.result` is a success
   # only when every part is. On the box the parts run one after another.
   python:
     needs: gate
@@ -147,24 +147,52 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/qa-venv/Scripts/python" scripts/qa/windows_qa_parts.py "$PART" > "$RUNNER_TEMP/pytest-part.args"
+          "$RUNNER_TEMP/qa-venv/Scripts/python" scripts/qa/windows_qa_parts.py "$PART" > "$RUNNER_TEMP/pytest-part.txt"
       - name: Test suite
         timeout-minutes: 40
         shell: bash
         run: |
+          # GitHub starts bash with -e, which would end the step at the first red file, before the count.
+          set +e
           set -o pipefail
           # Hosted Windows runners have ~25 GB free on C: (shared with the runner's _diag blocks)
           # and ~219 GB free on D: ($RUNNER_TEMP): keep pytest and tempfile off C: and drop passed tmp_paths.
           tmp_dir="$("$RUNNER_TEMP/qa-venv/Scripts/python" -c 'import os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "pytest-tmp"; p.mkdir(parents=True, exist_ok=True); print(p)')" || exit 1
           export TMP="$tmp_dir" TEMP="$tmp_dir" TMPDIR="$tmp_dir"
-          "$RUNNER_TEMP/qa-venv/Scripts/python" -m pytest tests/ "@$RUNNER_TEMP/pytest-part.args" -q -rfE -p no:cacheprovider -o tmp_path_retention_policy=failed --timeout 300 2>&1 | tee "$RUNNER_TEMP/pytest.log"
+          # One pytest for each file: on Windows a test past --timeout ends its whole pytest process, so in
+          # one process it would take every file after it, and the count, with it.
+          suite() {
+            local file one last files=0 red=0 unfinished=0
+            : > "$RUNNER_TEMP/counts.log"
+            while IFS= read -r file <&3; do
+              file="${file%$'\r'}"
+              files=$((files + 1))
+              echo "== tests/$file"
+              "$RUNNER_TEMP/qa-venv/Scripts/python" -m pytest tests/"$file" -q -rfE -p no:cacheprovider -o tmp_path_retention_policy=failed --timeout 300 2>&1 | tee "$RUNNER_TEMP/one.log"
+              one=${PIPESTATUS[0]}
+              # -a: a failure that prints UTF-16 makes grep call the log binary.
+              last="$(grep -aE '^([0-9]+ [a-z0-9, ]+|no tests ran) in [0-9.]+s' "$RUNNER_TEMP/one.log" | tail -n 1)"
+              echo "$last" >> "$RUNNER_TEMP/counts.log"
+              if [[ -z "$last" ]]; then
+                echo "UNFINISHED tests/$file (exit $one)"
+                unfinished=$((unfinished + 1))
+              fi
+              # 5: the file has no test to run here.
+              if [[ -z "$last" || ( "$one" != 0 && "$one" != 5 ) ]]; then red=$((red + 1)); fi
+            done 3< "$RUNNER_TEMP/pytest-part.txt"
+            awk -v rest="$files files, $red red, $unfinished of them without a count" '
+              { for (i = 2; i <= NF; i++) if ($(i - 1) ~ /^[0-9]+$/) { w = $i; sub(/,$/, "", w); sub(/^error$/, "errors", w); n[w] += $(i - 1) } }
+              END { printf "TOTAL %d passed, %d failed, %d errors, %d skipped; %s\n", n["passed"], n["failed"], n["errors"], n["skipped"], rest }
+            ' "$RUNNER_TEMP/counts.log"
+            (( files > 0 && red == 0 ))
+          }
+          suite 2>&1 | tee "$RUNNER_TEMP/pytest.log"
           code=${PIPESTATUS[0]}
           {
             echo "### Python test suite on Windows, part $PART (exit $code; gating)"
             echo
             echo '```'
-            # -a: one failure that prints UTF-16 would make grep call the log binary and drop the count.
-            grep -aE '^(FAILED|ERROR) |Error|passed|failed|error' "$RUNNER_TEMP/pytest.log" | tail -25
+            grep -aE '^(FAILED|ERROR|UNFINISHED|TOTAL) ' "$RUNNER_TEMP/pytest.log" | tail -n 40
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
@@ -262,7 +290,7 @@ jobs:
           $session = (Get-Process -Id $PID).SessionId
           if ([Environment]::UserInteractive -and $session -ne 0) {
             Set-Location desktop/electron
-            # Through cmd: where `npm` is npm.ps1, PowerShell can take the `--` for itself, and the part would run every test.
+            # Through cmd, so that no npm.ps1 stands between the `--` and npm: without it every part would run every test.
             cmd /c "npm run e2e -- --shard=$env:PART"
             if ($LASTEXITCODE -ne 0) { throw "desktop end-to-end tests of part $env:PART failed (exit $LASTEXITCODE)" }
             exit 0
