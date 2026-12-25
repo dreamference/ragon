@@ -1277,8 +1277,9 @@ pub const HOST_SOCKETS_IN_RUNTIME_DIR: [&str; 7] = [
 ];
 
 /// The same, under the user's home folder: the model gate's runtime folder
-/// (`dreamference/vllm_server/model_gate.py`, `GATE_DIR` and `RUNTIME_DIR`).
-pub const HOST_SOCKETS_IN_HOME: [&str; 1] = [".local/state/dreamference/model-gate/runtime"];
+/// (`dreamference/vllm_server/model_gate.py`, `GATE_DIR` and `RUNTIME_DIR`) and the front door's
+/// folder with its web socket (`dreamference/node/cluster_door.py`, `WEB_SOCKET`; tracker #2409).
+pub const HOST_SOCKETS_IN_HOME: [&str; 2] = [".local/state/dreamference/model-gate/runtime", ".local/state/dreamference/door"];
 
 /// [`HOST_SOCKETS`], [`HOST_SOCKETS_IN_RUNTIME_DIR`] and [`HOST_SOCKETS_IN_HOME`] that exist here.
 #[cfg(not(windows))]

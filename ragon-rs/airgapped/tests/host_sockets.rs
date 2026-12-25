@@ -44,6 +44,9 @@ fn every_listed_socket_is_found_by_its_own_path() {
     }
     let gate = home.join(".local/state/dreamference/model-gate/runtime");
     file(&gate.join("app-server.sock"));
+    // Tracker #2409: the front door's web socket folder is masked as well.
+    let door = home.join(".local/state/dreamference/door");
+    file(&door.join("web.sock"));
     let mut expected: Vec<PathBuf> = files
         .iter()
         .chain(&["run/podman"])
@@ -54,7 +57,7 @@ fn every_listed_socket_is_found_by_its_own_path() {
                 .chain(&folders)
                 .map(|name| runtime.join(name)),
         )
-        .chain([gate])
+        .chain([gate, door])
         .collect();
     expected.sort();
     assert_eq!(host_sockets_in(&root, Some(&runtime), Some(&home)), expected);
