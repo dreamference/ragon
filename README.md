@@ -123,6 +123,12 @@ Review a proposed file change.
 
 Inspect the diff before you approve it; Admin mode manages nodes, models, accounts and the air gap. [Docs: desktop](https://ragon.dreamference.ai/docs/apps/desktop/use/)
 
+## Threads, side-by-side diffs and commits in one window
+
+Keep projects and conversations on the left, comment on a hunk or stage and revert lines on the right, and commit or push from the same screen. [Docs: desktop](https://ragon.dreamference.ai/docs/apps/desktop/use/)
+
+<img src="docs/assets/desktop/review.png" alt="A desktop window with a list of sessions and a diff" width="1280" height="800">
+
 ## Everything in the docs
 
 From the first install to running your own node, the guides cover each part of the system.
@@ -166,10 +172,6 @@ Ask and Work in a browser with ragon web: questions with web search, image searc
 ### Desktop app
 
 The same Ask and Work in a window of its own, with approvals, diffs and undo for agent sessions. Admin mode, document skills and file attachments in Work.
-
-<img src="docs/assets/desktop/review.png" alt="The desktop app: a Work chat on the left, and beside it the Review pane with the changed lines of one file and a comment being written." width="1280" height="800">
-
-The [desktop app](https://ragon.dreamference.ai/docs/apps/desktop/use/) after a fix: the chat, the changed lines and a comment for the next round.
 
 ### Phone messenger
 
