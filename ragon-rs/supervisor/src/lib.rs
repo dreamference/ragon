@@ -40,6 +40,7 @@ pub mod macos_power;
 pub mod model_inbox;
 pub mod named_pipe;
 pub mod node_home;
+pub mod night_service;
 pub mod private_file;
 pub mod probe;
 pub mod process;

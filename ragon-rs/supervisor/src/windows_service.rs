@@ -42,6 +42,8 @@ use windows_sys::Win32::System::Services::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+use crate::job_service::Work;
+
 const DELETE: u32 = 0x0001_0000;
 
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -380,11 +382,15 @@ pub fn install(name: &str, account: &str, command_line: &str, state_dir: &Path) 
     Ok(())
 }
 
-/// Creates the service that runs the node's jobs (src/job_service.rs): `account` without a password,
+/// Creates the service that does `work` beside the node's (src/job_service.rs): `account` without a password,
 /// started on demand by the node's service, whose SID `node` may start, stop and query it.
-pub fn install_jobs(name: &str, account: &str, command_line: &str, node: &str) -> io::Result<()> {
+pub fn install_beside(work: Work, name: &str, account: &str, command_line: &str, node: &str) -> io::Result<()> {
     let scm = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
-    let (wname, wdisplay, wcmd, waccount) = (wide(name), wide("Ragon node jobs"), wide(command_line), wide(account));
+    let (display, does) = match work {
+        Work::Jobs => ("Ragon node jobs", "Runs the jobs of the Ragon node"),
+        Work::Night => ("Ragon node Night Shift", "Works the Night Shift tasks other machines hand to the Ragon node"),
+    };
+    let (wname, wdisplay, wcmd, waccount) = (wide(name), wide(display), wide(command_line), wide(account));
     // SAFETY: all strings are NUL-terminated and outlive the call.
     let h = unsafe {
         CreateServiceW(
@@ -407,7 +413,7 @@ pub fn install_jobs(name: &str, account: &str, command_line: &str, node: &str) -
         return Err(last_error(&format!("CreateService {name}")));
     }
     let service = Sc(h);
-    let mut description = wide("Runs the jobs of the Ragon node under an account of their own. The node's service starts and stops it.");
+    let mut description = wide(format!("{does} under an account of their own. The node's service starts and stops it."));
     let info = SERVICE_DESCRIPTIONW { lpDescription: description.as_mut_ptr() };
     // SAFETY: the structure and the string it points to outlive the call.
     let described =

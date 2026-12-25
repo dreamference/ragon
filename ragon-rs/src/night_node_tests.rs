@@ -259,7 +259,7 @@ fn fake_ragon(root: &Path) -> PathBuf {
     let fake = root.join("ragon");
     let script = r#"#!/bin/sh
 root='ROOT'
-echo "$* | home=$CODEX_HOME | host=$DREAMFERENCE_VLLM_HOST" >> "$root/calls"
+echo "$* | home=$CODEX_HOME | host=$DREAMFERENCE_VLLM_HOST level=$DREAMFERENCE_RAGON_AIRGAPPED;" >> "$root/calls"
 while [ "$1" = -c ]; do shift 2; done
 if [ "$1" = sandbox ]; then
   while [ "$1" != "--" ]; do shift; done
@@ -299,7 +299,7 @@ fn a_remote_run_works_the_task_in_the_sandboxes_folder_and_leaves_the_branch_the
     options.best_of = 1;
     options.task_timeout = Duration::from_secs(60);
     options.test_timeout = Duration::from_secs(60);
-    options.remote = Some(remote(&places, "http://127.0.0.1:8000"));
+    options.remote = Some(night_run::Remote { airgapped: true, ..remote(&places, "http://127.0.0.1:8000") });
     let outcome = night_run::run(&places.queue, &options);
     assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
 
@@ -322,6 +322,8 @@ fn a_remote_run_works_the_task_in_the_sandboxes_folder_and_leaves_the_branch_the
     assert!(exec.contains(&format!("-C {}", places.worktrees.join(format!("{ID}-a1")).display())), "{exec}");
     // The prompt spans lines: the environment closes the record.
     assert!(calls.contains(&format!("home={} | host=http://127.0.0.1:8000", home.display())), "{calls}");
+    // The node's air gap reaches the agent and the task's tests: their account reads no setting of the node's.
+    assert_eq!(calls.matches(" level=on;").count(), 2, "{calls}");
     let test = calls.lines().find(|line| line.contains(" sandbox -c sandbox_mode")).unwrap_or_default();
     assert!(test.starts_with("-c windows.sandbox=\"unelevated\" sandbox"), "{calls}");
     assert!(home.is_dir());

@@ -20,7 +20,7 @@
 //!
 //! Tasks from other machines (`remote`) are worked by the Windows node's `ragon night node`
 //! (night_node.rs), with [`Remote`] set: only those tasks, each attempt's worktree in a folder the
-//! sandbox may write, its `ragon exec` in the unelevated sandbox (the node's service has no elevated
+//! sandbox may write, its `ragon exec` in the unelevated sandbox (a service's account has no elevated
 //! one) with a `CODEX_HOME` of its own under the queue, and the commit made as the sender's author.
 
 use std::fs::File;
@@ -119,6 +119,9 @@ pub struct Remote {
     pub worktrees: PathBuf,
     /// The model server each `ragon exec` uses (`DREAMFERENCE_VLLM_HOST`): the node's own.
     pub host: String,
+    /// The node is air-gapped. The account that works the tasks reads no setting of the node's
+    /// service, so each task is told; false leaves the level to what the task itself reads.
+    pub airgapped: bool,
 }
 
 impl Options {
@@ -615,6 +618,9 @@ fn task_env(dir: &Path, id: &str, options: &Options) -> Vec<(&'static str, Strin
         let _ = std::fs::create_dir_all(&home);
         env.push(("CODEX_HOME", home.to_string_lossy().into_owned()));
         env.push(("DREAMFERENCE_VLLM_HOST", remote.host.clone()));
+        if remote.airgapped {
+            env.push((ragon_airgapped::ENV_VAR, ragon_airgapped::Level::On.name().to_string()));
+        }
     } else if let Some(host) = &options.host {
         env.push(("DREAMFERENCE_VLLM_HOST", host.clone()));
     }

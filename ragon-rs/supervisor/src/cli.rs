@@ -34,6 +34,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::core::{self, Policy, Snapshot, Supervisor};
+#[cfg(windows)]
+use crate::job_service::Work;
 use crate::probe::HttpProbe;
 use crate::process::ChildEngine;
 
@@ -502,7 +504,7 @@ fn spawn_jobs<'scope>(
             if opts.service {
                 crate::job_service::hold(&opts.name, &jobs_dir, stop, &log);
             } else {
-                crate::job_service::refuse_all(&jobs_dir, &crate::job_service::no_service(&opts.name), stop, &log);
+                crate::job_service::refuse_all(&jobs_dir, &crate::job_service::no_service(Work::Jobs, &opts.name), stop, &log);
             }
         }))
     }
@@ -1193,13 +1195,16 @@ fn start_service(name: &str, doors: impl FnOnce(&str) -> Result<(), String>, sta
 
 fn start(opts: &Options) -> i32 {
     if service_installed(opts) {
-        // A node from before the job service gets it here: an update ends with this start, elevated
-        // and from the new program. The model is served without it too; no job runs then.
+        // A node from before one of the services beside it gets it here: an update ends with this
+        // start, elevated and from the new program. The model is served without them too; no job or
+        // no Night Shift task runs then.
         #[cfg(windows)]
-        match crate::job_service::ensure(&opts.name) {
-            Ok(made) => made.iter().for_each(|line| println!("{line}")),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => eprintln!("server start: this node runs no jobs: {e}"),
-            Err(e) => eprintln!("server start: {}: {e}", crate::job_service::missing(&opts.name)),
+        for work in Work::ALL {
+            match crate::job_service::ensure(work, &opts.name) {
+                Ok(made) => made.iter().for_each(|line| println!("{line}")),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => eprintln!("server start: {}: {e}", work.undone()),
+                Err(e) => eprintln!("server start: {}: {e}", crate::job_service::missing(work, &opts.name)),
+            }
         }
         #[cfg(windows)]
         if let Err(e) = start_service(&opts.name, crate::firewall::apply_doors, |n| crate::windows_service::start(n).map_err(|e| e.to_string())) {
@@ -1349,15 +1354,18 @@ fn install(opts: &Options) -> i32 {
             }
             println!("performance counters: {account} is a member of Performance Monitor Users (the engine's memory check reads the GPU's)");
         }
-        match crate::job_service::ensure(&opts.name) {
-            Ok(made) => made.iter().for_each(|line| println!("{line}")),
-            Err(e) => {
-                eprintln!("server install: the job service: {e}; the service is removed again");
-                if virtual_account {
-                    let _ = crate::counters::revoke(&opts.name);
+        for work in Work::ALL {
+            match crate::job_service::ensure(work, &opts.name) {
+                Ok(made) => made.iter().for_each(|line| println!("{line}")),
+                Err(e) => {
+                    eprintln!("server install: the service {}: {e}; the service is removed again", work.name(&opts.name));
+                    if virtual_account {
+                        let _ = crate::counters::revoke(&opts.name);
+                    }
+                    remove_beside(&opts.name);
+                    let _ = crate::windows_service::uninstall(&opts.name);
+                    return 1;
                 }
-                let _ = crate::windows_service::uninstall(&opts.name);
-                return 1;
             }
         }
         // An advertising node is reached from the LAN: the model server's port, the web UI's and
@@ -1369,7 +1377,7 @@ fn install(opts: &Options) -> i32 {
                 if virtual_account {
                     let _ = crate::counters::revoke(&opts.name);
                 }
-                let _ = crate::job_service::remove(&opts.name, &crate::job_service::program(&opts.name));
+                remove_beside(&opts.name);
                 let _ = crate::windows_service::uninstall(&opts.name);
                 return 1;
             }
@@ -1401,7 +1409,7 @@ fn install(opts: &Options) -> i32 {
                     if virtual_account {
                         let _ = crate::counters::revoke(&opts.name);
                     }
-                    let _ = crate::job_service::remove(&opts.name, &crate::job_service::program(&opts.name));
+                    remove_beside(&opts.name);
                     let _ = crate::windows_service::uninstall(&opts.name);
                     return 1;
                 }
@@ -1420,7 +1428,7 @@ fn install(opts: &Options) -> i32 {
                     if virtual_account {
                         let _ = crate::counters::revoke(&opts.name);
                     }
-                    let _ = crate::job_service::remove(&opts.name, &crate::job_service::program(&opts.name));
+                    remove_beside(&opts.name);
                     let _ = crate::windows_service::uninstall(&opts.name);
                     return 1;
                 }
@@ -1437,6 +1445,15 @@ fn install(opts: &Options) -> i32 {
         let _ = opts;
         eprintln!("server install is Windows and macOS only");
         2
+    }
+}
+
+/// Takes the services beside the node's away again, when an install is undone.
+#[cfg(windows)]
+fn remove_beside(name: &str) {
+    let program = crate::job_service::program(name);
+    for work in Work::ALL {
+        let _ = crate::job_service::remove(work, name, &program);
     }
 }
 
@@ -1473,17 +1490,19 @@ fn uninstall(opts: &Options) -> i32 {
         if let Err(e) = &counters {
             eprintln!("server uninstall: {e}");
         }
-        // The job service second: the node's service starts it again while it runs.
+        // The services beside it second: the node's service starts them again while it runs.
         let program = crate::job_service::program(&opts.name);
         if let Err(e) = crate::windows_service::uninstall(&opts.name) {
             eprintln!("server uninstall: {e}");
             return 1;
         }
-        let jobs = crate::job_service::remove(&opts.name, &program);
-        match &jobs {
-            Ok(Removal::Foreign(left)) => println!("{left}"),
-            Ok(_) => {}
-            Err(e) => eprintln!("server uninstall: {e}"),
+        let beside = Work::ALL.map(|work| (work, crate::job_service::remove(work, &opts.name, &program)));
+        for (_, removed) in &beside {
+            match removed {
+                Ok(Removal::Foreign(left)) => println!("{left}"),
+                Ok(_) => {}
+                Err(e) => eprintln!("server uninstall: {e}"),
+            }
         }
         let what = if found == Registered::Nothing { "is not installed; removed" } else { "removed, with" };
         println!("service {} {what} its firewall rules and its Performance Monitor Users membership", opts.name);
@@ -1502,13 +1521,11 @@ fn uninstall(opts: &Options) -> i32 {
                 }
             }
         }
-        if matches!(jobs, Ok(Removal::Removed)) {
-            own.push(crate::job_service::name(&opts.name));
-        }
+        own.extend(beside.iter().filter(|(_, removed)| matches!(removed, Ok(Removal::Removed))).map(|(work, _)| work.name(&opts.name)));
         for service in &own {
             service_profile::message(&root, service, &service_profile::remove(service)).iter().for_each(|line| println!("{line}"));
         }
-        if rules.is_ok() && counters.is_ok() && jobs.is_ok() { 0 } else { 1 }
+        if rules.is_ok() && counters.is_ok() && beside.iter().all(|(_, removed)| removed.is_ok()) { 0 } else { 1 }
     }
     #[cfg(target_os = "macos")]
     {

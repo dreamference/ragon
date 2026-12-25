@@ -181,8 +181,9 @@ function Get-NodeAclCommands($Paths, [string[]]$Sandbox, [string]$Service, [stri
 
 # The night queue's private folders (PRIVATE in ragon-rs/src/night_node.rs): a task's CODEX_HOME,
 # its logs and its report. The root's entries let the job account read the queue (it answers
-# night-status from tasks\); these three inherit nothing: SYSTEM, the Administrators and the service,
-# with full control so that the service can close one again (it does when it starts). Made and
+# night-status from tasks\); these three inherit nothing: SYSTEM, the Administrators and the service
+# that works the tasks (ragon-node-night, tracker #1441; ragon-node of a release before it), with
+# full control so that the service can close one again (it does when it starts). Made and
 # closed here because taking the state folder over (/reset /T) opens kept ones again.
 function Get-NodeNightCommands($Paths, [string]$Service) {
     $Commands = @()
@@ -712,7 +713,7 @@ function Get-NodeAclShape([string]$Path) {
 # The processes that run as the job account or a sandbox account (the desktop clients share the
 # sandbox accounts): while one is alive it can write in the job folder and plant a link in it.
 function Get-NodeBusyProcesses {
-    $Names = @($NodeJobAccount, "$NodeServiceName-jobs") + $NodeSandboxAccounts
+    $Names = @($NodeJobAccount, "$NodeServiceName-jobs", "$NodeServiceName-night") + $NodeSandboxAccounts
     $Found = @()
     foreach ($Process in @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue)) {
         $User = [string]$Process.UserName
@@ -722,12 +723,14 @@ function Get-NodeBusyProcesses {
 }
 
 # Whether a registered service is the one that runs the jobs of the node whose program is $Program:
+# (-Work night: the one that works its Night Shift tasks)
 # the supervisor's own command line, with that program or one of its name below the same install
 # folder (never the root of a drive or share), and the virtual account. The rule of job_service.rs
 # (is_ours); ragon-rs/supervisor/tests/job-service-cases.json holds the cases of both.
-function Test-NodeJobService([string]$Service, [string]$Program, [string]$Line, [string]$Account) {
-    if ($Account -ne "NT SERVICE\$Service-jobs") { return $false }
-    $Fixed = @("server", "job", "runner", "--service", "$Service-jobs", "--jobs-dir") | ForEach-Object { '\s+(?:"{0}"|{0})' -f [regex]::Escape($_) }
+function Test-NodeJobService([string]$Service, [string]$Program, [string]$Line, [string]$Account, [string]$Work = "jobs") {
+    if ($Account -ne "NT SERVICE\$Service-$Work") { return $false }
+    $Command = if ($Work -eq "night") { @("night", "node") } else { @("server", "job", "runner") }
+    $Fixed = @($Command) + @("--service", "$Service-$Work", "--jobs-dir") | ForEach-Object { '\s+(?:"{0}"|{0})' -f [regex]::Escape($_) }
     $Words = '^\s*(?:"([^"]+)"|([^\s"]+))' + (-join $Fixed) + '\s+(?:"[^"]*"|[^\s"]+)\s*$'
     if ($Line -notmatch $Words) { return $false }
     $Exe = "$($Matches[1])$($Matches[2])"
@@ -1159,7 +1162,8 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             if (-not (Test-Path $Command[0])) { continue }
             Invoke-NodeTool $Tools.Icacls $Command | Out-Null
         }
-        foreach ($Command in (Get-NodeNightCommands $Paths $NodeServiceAccount)) {
+        $NightAccount = if (& $Hooks.JobService "$NodeServiceName-night") { "$NodeServiceAccount-night" } else { $NodeServiceAccount }
+        foreach ($Command in (Get-NodeNightCommands $Paths $NightAccount)) {
             New-Item -ItemType Directory -Force -Path $Command[0] | Out-Null
             Invoke-NodeTool $Tools.Icacls $Command | Out-Null
         }
@@ -1355,13 +1359,16 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Invoke-NodeNative $Tools.Sc @("delete", $NodeServiceName) | Out-Null
         & $Hooks.RevokeCounters $NodeServiceName
     }
-    # The service that runs the jobs (ragon-rs/supervisor/src/job_service.rs), after the one that starts
-    # it, and only when it is that one: another program's service of the name stays. Also after the
-    # supervisor's own uninstall: the ragon.exe of a rolled back node does not know it.
-    $JobService = & $Hooks.JobService "$NodeServiceName-jobs"
-    if ($JobService -and (Test-NodeJobService $NodeServiceName $Ragon $JobService.Line $JobService.Account)) {
-        Invoke-NodeNative $Tools.Sc @("stop", "$NodeServiceName-jobs") | Out-Null
-        Invoke-NodeNative $Tools.Sc @("delete", "$NodeServiceName-jobs") | Out-Null
+    # The services that run the jobs and the Night Shift tasks (ragon-rs/supervisor/src/job_service.rs),
+    # after the one that starts them, and only when they are those: another program's service of the
+    # name stays. Also after the supervisor's own uninstall: the ragon.exe of a rolled back node does
+    # not know them.
+    foreach ($Work in @("jobs", "night")) {
+        $JobService = & $Hooks.JobService "$NodeServiceName-$Work"
+        if ($JobService -and (Test-NodeJobService $NodeServiceName $Ragon $JobService.Line $JobService.Account $Work)) {
+            Invoke-NodeNative $Tools.Sc @("stop", "$NodeServiceName-$Work") | Out-Null
+            Invoke-NodeNative $Tools.Sc @("delete", "$NodeServiceName-$Work") | Out-Null
+        }
     }
     # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules), also
     # after its own uninstall: the ragon.exe of a rolled back node knows only the rules of its version.
