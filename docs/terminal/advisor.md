@@ -15,7 +15,7 @@ Two native Windows nodes can be the pair instead, as a preview of its own: see [
 
 A larger set-up on three Macs has [a page of its own](advisor-three-macs.md).
 
-While an advisor is set up, it may use nearly all of each node's memory, and those two nodes serve the advisor only: search, image search, speech-to-text, mail, the code forge and the desktop session are off there until you remove the advisor.
+While an advisor is set up, it may use nearly all of each node's memory, and those two nodes serve the advisor only: the normal model server, search, image search, speech-to-text, mail, the code forge and the desktop session are off there until you remove the advisor.
 
 ## Ask for advice
 
