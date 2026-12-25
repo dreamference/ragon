@@ -188,5 +188,21 @@
   "access.js.authorizeAppHost": "يطلب {app} على {host} تسجيل الدخول بحسابك في Ragon.",
   "access.js.authorizeApp": "يطلب {app} تسجيل الدخول بحسابك في Ragon.",
   "access.js.allowNamed": "السماح لـ {app}",
-  "access.js.wrongAccount": "واجهة ragon web هذه تابعة لحساب آخر."
+  "access.js.wrongAccount": "واجهة ragon web هذه تابعة لحساب آخر.",
+  "access.invite.pageTitle": "اختر كلمة المرور - Ragon",
+  "access.invite.heading": "اختر كلمة المرور",
+  "access.invite.inviteIntro": "اختر اسمًا وكلمة مرور لحسابك على هذه العقدة.",
+  "access.invite.resetIntro": "اختر كلمة مرور جديدة لحسابك. ستنتهي جلساتك المفتوحة.",
+  "access.invite.codeIntro": "أدخل رمز دعوتك، أو افتح الرابط الذي استلمته.",
+  "access.invite.repeat": "أعد إدخال كلمة المرور",
+  "access.invite.save": "تعيين كلمة المرور",
+  "access.invite.next": "متابعة",
+  "access.js.inviteInvalid": "هذا الرابط أو الرمز غير صالح أو استُخدم من قبل أو انتهت صلاحيته. اطلب رابطًا جديدًا.",
+  "access.js.inviteLimited": "محاولات كثيرة جدًا. انتظر بضع دقائق ثم حاول مرّة أخرى.",
+  "access.js.inviteName": "يتكوّن الاسم من 1 إلى 32 حرفًا أو رقمًا أو نقطة أو شرطة سفلية أو شرطة.",
+  "access.js.invitePassword": "لا يمكن استخدام كلمة المرور هذه. استخدم من 12 إلى 256 حرفًا وتجنّب كلمات المرور الشائعة.",
+  "access.js.inviteMismatch": "كلمتا المرور غير متطابقتين.",
+  "access.js.inviteCompany": "سجّل الدخول بحساب شركتك بدلًا من ذلك.",
+  "access.js.inviteDone": "تم تعيين كلمة المرور. سجّل الدخول باسم {name}.",
+  "access.js.inviteElsewhere": "تم تعيين كلمة المرور. سجّل الدخول باسم {name} في تطبيق Ragon أو باستخدام ragon login على جهازك."
 }

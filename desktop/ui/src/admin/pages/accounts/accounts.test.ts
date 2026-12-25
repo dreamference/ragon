@@ -138,9 +138,9 @@ describe("A32 + A53 Accounts page and production bindings", () => {
         return { status: 200, body: { ok: true, result: { ok: true, summary: "Revoked", once: { key: "planted-secret" } } } };
       }
       if (message.action === "node.user.reset") {
-        return { status: 200, body: { ok: true, result: { ok: true, summary: "Done", once: { link: "https://node.local/invite?token=abc" } } } };
+        return { status: 200, body: { ok: true, result: { ok: true, summary: "Done", once: { link: "https://node.local/invite#token=abc" } } } };
       }
-      return { status: 200, body: { ok: true, result: { ok: true, summary: "Done", once: { link: "https://node.local/invite?token=inv", code: "ABCD-2345", qr: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"></svg>' } } } };
+      return { status: 200, body: { ok: true, result: { ok: true, summary: "Done", once: { link: "https://node.local/invite#token=inv", code: "ABCD-2345", qr: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"></svg>' } } } };
     }, true);
 
     // Even when Member is offline, Accounts renders its loading/mounted view on Member and Primary, and hides when accounts=false.
@@ -167,7 +167,7 @@ describe("A32 + A53 Accounts page and production bindings", () => {
     const chatRes = await submit(transport, resetRequest(MEMBER, boundAcc, "0123456789abcdef", false), "admin-pass");
     expect("once" in chatRes && chatRes.once).toBeFalsy();
     const handRes = await submit(transport, resetRequest(MEMBER, snap!.users[0], undefined, true), "admin-pass");
-    expect("once" in handRes ? handRes.once : undefined).toEqual({ link: "https://node.local/invite?token=abc" });
+    expect("once" in handRes ? handRes.once : undefined).toEqual({ link: "https://node.local/invite#token=abc" });
 
     // Invite once dialog renders QR as img data URI (never script injection), named Copy buttons, announced success and manual selection on failure (F16).
     const invRes = await submit(transport, inviteRequest(MEMBER, "user", "24h", []));
@@ -402,7 +402,7 @@ describe("A32 + A53 Accounts page and production bindings", () => {
         submitAction: async () => ({
           summary: "Invite created (admin).",
           once: {
-            link: "https://primary.local/invite?token=once-keep-on-refresh-error",
+            link: "https://primary.local/invite#token=once-keep-on-refresh-error",
             code: "KEEP-9999",
           },
           job: "job-invite-1",
@@ -432,7 +432,7 @@ describe("A32 + A53 Accounts page and production bindings", () => {
     expect(refreshFailedCount).toBe(1);
     expect(capturedOnce).toEqual({
       values: {
-        link: "https://primary.local/invite?token=once-keep-on-refresh-error",
+        link: "https://primary.local/invite#token=once-keep-on-refresh-error",
         code: "KEEP-9999",
       },
       handOverUser: undefined,
@@ -444,7 +444,7 @@ describe("A32 + A53 Accounts page and production bindings", () => {
         close: () => {},
       }),
     );
-    expect(onceDialogHtml).toContain("https://primary.local/invite?token=once-keep-on-refresh-error");
+    expect(onceDialogHtml).toContain("https://primary.local/invite#token=once-keep-on-refresh-error");
     expect(onceDialogHtml).toContain("KEEP-9999");
 
     // 2. Refresh resolves to undefined on hand-over reset: once link is still preserved and actionFailed is never called.
@@ -463,7 +463,7 @@ describe("A32 + A53 Accounts page and production bindings", () => {
         selectedUser: "solo",
         submitAction: async () => ({
           summary: "Reset link created.",
-          once: { link: "https://primary.local/invite?token=once-handover" },
+          once: { link: "https://primary.local/invite#token=once-handover" },
         }),
         reloadAccounts: async () => undefined,
         onStepUp() {},
@@ -476,7 +476,7 @@ describe("A32 + A53 Accounts page and production bindings", () => {
     );
     expect(refreshFailedCount).toBe(2);
     expect(resetOnce).toEqual({
-      values: { link: "https://primary.local/invite?token=once-handover" },
+      values: { link: "https://primary.local/invite#token=once-handover" },
       handOverUser: "solo",
     });
 

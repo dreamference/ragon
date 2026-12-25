@@ -662,7 +662,7 @@ function syntheticAccountsAdmin() {
           return ok({ ok: true, risk: "danger", result: {
             ok: true, summary: "Invite created (admin). Copy it before closing.",
             once: {
-              link: "https://primary.local/invite?token=once-admin-invite",
+              link: "https://primary.local/invite#token=once-admin-invite",
               code: "WXYZ-6789",
               qr: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#fff"/></svg>',
             },
@@ -674,12 +674,12 @@ function syntheticAccountsAdmin() {
           if (message.inputs.channel) {
             return ok({ ok: true, risk: "danger", result: {
               ok: true, summary: "Reset link sent to signal. It is never shown here.",
-              once: { link: "https://primary.local/invite?token=must-never-show" },
+              once: { link: "https://primary.local/invite#token=must-never-show" },
             } });
           }
           return ok({ ok: true, risk: "danger", result: {
             ok: true, summary: "Give this link to solo only; using it yourself is recorded.",
-            once: { link: "https://primary.local/invite?token=once-handover-reset" },
+            once: { link: "https://primary.local/invite#token=once-handover-reset" },
           } });
         }
         if (message.action === "node.group.set") {
@@ -793,7 +793,7 @@ for (const host of ["web", "electron"]) {
       await password.fill("sample-accounts-proof");
       await dialog.getByRole("button", { name: "Create invite on Member" }).click();
       await dialog.getByAltText("Invite QR code").waitFor();
-      await dialog.getByText("https://primary.local/invite?token=once-admin-invite").waitFor();
+      await dialog.getByText("https://primary.local/invite#token=once-admin-invite").waitFor();
       await dialog.getByText("WXYZ-6789").waitFor();
       await button("Close").click();
       assert.equal(await page.getByText(/once-admin-invite|WXYZ-6789/).count(), 0);
@@ -829,7 +829,7 @@ for (const host of ["web", "electron"]) {
       await button("Issue hand-over link").click();
       await password.fill("sample-accounts-proof");
       await dialog.getByRole("button", { name: "Send reset link on Member" }).click();
-      await dialog.getByText("https://primary.local/invite?token=once-handover-reset").waitFor();
+      await dialog.getByText("https://primary.local/invite#token=once-handover-reset").waitFor();
       await page.getByText("The change succeeded, but refreshing the accounts list failed.").waitFor();
       await button("Close").click();
       assert.equal(await page.getByText(/once-handover-reset/).count(), 0);

@@ -60,7 +60,7 @@ describe.skipIf(!python)("accounts page controls change the person's account", (
     await press(host, '[data-admin-control="accounts.person-reset-submit"]');
     await confirm(host);
     const link = await until(() => [...host.querySelectorAll("output")].map(item => item.textContent ?? "")
-      .find(text => text.includes("/invite?token=")), "the hand-over link");
+      .find(text => text.includes("/invite#token=")), "the hand-over link");
     await settled();
     expect(admin.sent).toEqual([{ node: "A", action: "node.user.reset", inputs: { name: "ana", handOver: true } }]);
     // The link's token is the one the node keeps a hash of, for ana, unused.

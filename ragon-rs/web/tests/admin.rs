@@ -1838,7 +1838,7 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
 
     // Invite decorates QR + full link once only; replay omits all once secrets.
     *env.answer.lock().unwrap() = RunAnswer::Done {
-        result: json!({ "ok": true, "summary": "Invite created.", "once": { "link": "/invite?token=secret-invite-tok", "code": "ABCD-2345" } }),
+        result: json!({ "ok": true, "summary": "Invite created.", "once": { "link": "/invite#token=secret-invite-tok", "code": "ABCD-2345" } }),
     };
     let invite_inputs = json!({ "role": "admin", "expires": "1d" });
     let inv_tok = token_for(&env, "node.user.invite", N2, &invite_inputs).await;
@@ -1846,7 +1846,7 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
     let (status, first_body) = send(&env, &inv_req).await;
     assert_eq!(status, StatusCode::OK);
     let first_json = json_of(&first_body);
-    assert!(first_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite?token=secret-invite-tok"));
+    assert!(first_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite#token=secret-invite-tok"));
     assert!(first_json["result"]["once"]["qr"].as_str().unwrap().starts_with("<svg "));
     let (_, replay_body) = send(&env, &inv_req).await;
     assert!(!replay_body.contains("secret-invite-tok") && !replay_body.contains("ABCD-2345") && !replay_body.contains("<svg "));
@@ -1856,9 +1856,9 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
         result: json!({
             "ok": true,
             "summary": "Give this link to ana only; using it yourself is recorded.",
-            "fields": { "handOver": true, "leakedLink": "/invite?token=hand-tok" },
-            "log": ["/invite?token=hand-tok"],
-            "once": { "link": "/invite?token=hand-tok" }
+            "fields": { "handOver": true, "leakedLink": "/invite#token=hand-tok" },
+            "log": ["/invite#token=hand-tok"],
+            "once": { "link": "/invite#token=hand-tok" }
         }),
     };
     let ho_inputs = json!({ "name": "ana", "handOver": true });
@@ -1867,7 +1867,7 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
     let (ho_status, ho_first) = send(&env, &ho_req).await;
     assert_eq!(ho_status, StatusCode::OK);
     let ho_json = json_of(&ho_first);
-    assert!(ho_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite?token=hand-tok"));
+    assert!(ho_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite#token=hand-tok"));
     assert!(ho_json["result"]["fields"].get("leakedLink").is_none());
     let (_, ho_replay) = send(&env, &ho_req).await;
     assert!(!ho_replay.contains("hand-tok"));

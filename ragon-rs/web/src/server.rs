@@ -825,6 +825,11 @@ impl Server {
             .map_or_else(unknown, |client| client.to_string())
     }
 
+    /// This server's address for the other machines of its network; None when it serves only its own.
+    pub(crate) fn lan_web(&self) -> Option<String> {
+        lan_origin(&crate::cli::node_label(), !self.config.lan_names.is_empty(), self.config.port)
+    }
+
     /// Check the opaque cookie against the current account and its live device session.
     pub(crate) async fn browser_device_alive(&self, cookie: &str) -> bool {
         self.browser_device_status(cookie).await == BrowserDeviceStatus::Alive
@@ -1074,6 +1079,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/oauth/authorize", get(signin_page))
         .route("/codex/device", get(codex_device))
         .merge(crate::enterprise::routes())
+        .merge(crate::invite::routes())
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/refresh", post(auth_refresh))
         .route("/api/auth/session", post(auth_session).delete(auth_logout))
@@ -1199,6 +1205,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         path,
         "/login" | "/pair.css" | "/ragon-app-icon.png" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
     ) || crate::enterprise::PUBLIC_PATHS.contains(&path)
+        || crate::invite::PUBLIC_PATHS.contains(&path)
         || (path == "/bridge.js" && server.front_host_ok(headers));
     // A person's browser gets the UI only with an account sign-in. A bridge's session or a Signal
     // bridge's device cookie is a program's credential: it keeps its routes, never a page.
@@ -1481,7 +1488,7 @@ fn html(status: StatusCode, body: &str) -> Response {
 }
 
 /// A page in the reader's language: the answer depends on `Accept-Language` and the language cookie.
-fn html_localized(status: StatusCode, body: &str) -> Response {
+pub(crate) fn html_localized(status: StatusCode, body: &str) -> Response {
     let mut response = html(status, body);
     access_i18n::vary(&mut response);
     response
@@ -2025,8 +2032,7 @@ async fn node_ca(State(server): State<Arc<Server>>, headers: HeaderMap) -> Respo
     match server.node_ca_dir.get().and_then(|dir| crate::node_tls::ca_pem(dir)) {
         Some(pem) => {
             let mut response = ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response();
-            let lan = !server.config.lan_names.is_empty();
-            if let Some(value) = lan_origin(&crate::cli::node_label(), lan, server.config.port).and_then(|origin| origin.parse().ok()) {
+            if let Some(value) = server.lan_web().and_then(|origin| origin.parse().ok()) {
                 response.headers_mut().insert("x-ragon-lan-web", value);
             }
             response
@@ -2639,7 +2645,7 @@ async fn codex_device() -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, "/device")]).into_response()
 }
 
-fn field<'a>(body: &'a serde_json::Value, name: &str) -> Option<&'a str> {
+pub(crate) fn field<'a>(body: &'a serde_json::Value, name: &str) -> Option<&'a str> {
     body.get(name).and_then(serde_json::Value::as_str)
 }
 
@@ -2662,7 +2668,7 @@ async fn auth_login(State(server): State<Arc<Server>>, headers: HeaderMap, exten
 }
 
 /// `forwarded`, keeping the `Retry-After` of a limited answer.
-fn limited(answer: Result<(u16, serde_json::Value, Option<String>), String>) -> Response {
+pub(crate) fn limited(answer: Result<(u16, serde_json::Value, Option<String>), String>) -> Response {
     match answer {
         Ok((status, body, wait)) => {
             let mut response = forwarded(Ok((status, body)));
