@@ -507,6 +507,24 @@ def test_the_workflow_builds_twice_tests_then_signs_in_order() -> None:
     assert "sign.sh" in runs["Sign and notarise"]
 
 
+def test_the_workflow_runs_the_conformance_suite_on_the_built_forge_after_the_smoke() -> None:
+    steps = workflow()["jobs"]["build"]["steps"]  # type: ignore[index]
+    names = [step.get("name") for step in steps]
+    at = names.index("Conformance: the built forge on ports 3200 and 2222")
+    assert at == names.index("Smoke: boot the built forgejo") + 1
+    step = steps[at]
+    assert "if" not in step and "continue-on-error" not in step
+    lines = [line.strip() for line in step["run"].splitlines()]
+    assert lines[0] == "set -euo pipefail"
+    assert any("--manifest-path forge/windows/ragon-forge/Cargo.toml" in line for line in lines)
+    assert any('"$RUNNER_TEMP/forge-a-out/forgejo"' in line for line in lines)
+    # The driver sets RAGON_SIDECAR_LIVE, stops the forge and fails on a skipped or missing case
+    # (tests/test_forge_sidecar_live.py).
+    assert lines[-1].endswith(
+        'tests/forge_sidecar_live.py --stage "$stage" --platform macos --http 3200 --ssh 2222'
+    )
+
+
 def test_the_workflow_signs_only_when_the_gate_says_so_and_cleans_up() -> None:
     job = workflow()["jobs"]["build"]  # type: ignore[index]
     gated = {s["name"]: s["if"] for s in job["steps"] if "if" in s}

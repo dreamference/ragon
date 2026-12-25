@@ -64,6 +64,21 @@ jobs:
       # version, token, a private repository and its clone (audit row 161).
       - name: "Smoke: boot the built forgejo"
         run: scripts/macos/forge/smoke.sh "$RUNNER_TEMP/forge-a-out/forgejo"
+      # The same binary under the node's forge manager, on the recorded ports, against every live
+      # forge case of the sidecar conformance suite (SC11); a skipped or missing case fails the step
+      # (tracker issue 1021, row 276).
+      - name: "Conformance: the built forge on ports 3200 and 2222"
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --manifest-path forge/windows/ragon-forge/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/ragon-forge-target"
+          stage="$RUNNER_TEMP/forge-stage"
+          mkdir -p "$stage/forge"
+          cp "$RUNNER_TEMP/ragon-forge-target/release/ragon-forge" "$stage/ragon-forge"
+          cp "$RUNNER_TEMP/forge-a-out/forgejo" "$stage/forge/forgejo"
+          python3 -m venv "$RUNNER_TEMP/forge-venv"
+          "$RUNNER_TEMP/forge-venv/bin/pip" install -q -e ".[dev]" pytest "psutil>=6"
+          "$RUNNER_TEMP/forge-venv/bin/python" tests/forge_sidecar_live.py --stage "$stage" --platform macos --http 3200 --ssh 2222
       - name: Daemon files
         run: |
           root="$RUNNER_TEMP/daemon-root"
