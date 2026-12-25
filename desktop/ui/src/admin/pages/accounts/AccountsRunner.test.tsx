@@ -42,7 +42,7 @@ describe.skipIf(!python)("accounts page controls change the person's account", (
   afterEach(async () => {
     await act(async () => root.unmount());
     document.body.innerHTML = "";
-    admin.stop();
+    await admin.stop();
   });
 
   const settled = () => until(() => !host.querySelector("dialog form"), "the change");
