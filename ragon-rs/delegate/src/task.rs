@@ -10,7 +10,7 @@
 //! reviewer's verdict is appended later, so a class can be gated on its measured acceptance.
 
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,6 +21,7 @@ use crate::exec::{
     is_build_artifact, linked_worktree, main_checkout, parse_numstat, sandbox_check, sandbox_env,
     sandboxed, status_entries, tail_of, under_submodule, venv_tool,
 };
+use crate::lookup::stays_inside;
 use crate::tools::{RunTestRequest, RunTestResult, run_test, test_command};
 
 /// The classes `task` serves.
@@ -488,14 +489,9 @@ fn benchmark_running(runner: &dyn Runner) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-fn safe_rel(path: &str) -> bool {
-    let p = Path::new(path);
-    !p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir))
-}
-
 /// Puts a path back as it is at HEAD: restores a tracked file, deletes a new one.
 fn revert(runner: &dyn Runner, wt: &Path, e: &StatusEntry) -> Result<(), String> {
-    if !safe_rel(&e.path) {
+    if !stays_inside(&e.path) {
         return Err(format!("unsafe path {}", e.path));
     }
     match e.code {
@@ -1187,10 +1183,10 @@ mod tests {
 
     #[test]
     fn a_path_that_leaves_the_worktree_is_never_reverted() {
-        assert!(safe_rel("src/a.rs") && safe_rel("a..b"));
-        assert!(!safe_rel("../a.rs") && !safe_rel("/etc/passwd"));
+        assert!(stays_inside("src/a.rs") && stays_inside("a..b"));
+        assert!(!stays_inside("../a.rs") && !stays_inside("/etc/passwd"));
         #[cfg(windows)]
-        assert!(!safe_rel(r"\x.rs") && !safe_rel("C:x.rs") && !safe_rel(r"C:\x.rs"));
+        assert!(!stays_inside(r"\x.rs") && !stays_inside("C:x.rs") && !stays_inside(r"C:\x.rs"));
     }
 
     #[test]
