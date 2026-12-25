@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { withPathFirst } from "./platform";
 
 const PACKAGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 let home = "";
@@ -22,7 +23,8 @@ afterAll(() => fs.rmSync(home, { recursive: true, force: true }));
 
 describe("the discovery test's ragon", () => {
   it("skips, with a reason, when the ragon on PATH is not this checkout's build", () => {
-    const env: NodeJS.ProcessEnv = { ...process.env, PATH: path.join(home, "older", "bin") + path.delimiter + (process.env.PATH ?? "") };
+    // One PATH with the older bin first: a plain copy keeps Windows's `Path` beside it as a second variable.
+    const env = withPathFirst(process.env, path.join(home, "older", "bin"));
     delete env.RAGON_BIN;
     delete env.RAGON_RELEASE_GATE;
     delete env.RAGON_NODE_TEST_ISOLATED;

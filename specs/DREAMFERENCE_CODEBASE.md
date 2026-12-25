@@ -329,7 +329,7 @@ desktop/ui/src/                               # the Ragon UI (Ask and Work), ser
 ### 3.3. `vllm_server/`
 
 - **`VLLMServerManager`:** builds the `docker run …` command (§5; for an `engine: sglang` recipe `SGLangLaunchBuilder` supplies what follows the image, `SGLangRuntimePatcher` mounts `runtime_patches`, `AdapterServing` adds LoRA flags and patches, and `ChatTemplatePatcher` writes the patched template; for `engine: ragon`, `RagonServeLaunchBuilder` builds the `ragon-serve` launch), starts the loopback `ModelGate` (`ModelGateService`, `ModelGateGuard`, `ModelGateAdapters`) in front of the engine unless `--no-gate`, runs the host-safety pre-flight (`check_host_safety`), starts under `MemoryPressureWatchdog`, runs `ToolCallCanary`, stops, removes, tails logs, and resets a stale torch.compile cache (`_reset_stale_compile_cache`).
-- **`DiffusionServerManager`:** runs the diffusion sidecar (`diffusion_openai_service.py`) in the main model's image before vLLM starts, capped at 8 GB. Switched off (`ModelMatrixRegistry.diffusion_enabled()` is false): `server start` only calls `remove_leftover()` on a sidecar an older Ragon left behind.
+- **`DiffusionServerManager`:** runs the diffusion sidecar (`diffusion_openai_service.py`) in the image of the main model's vLLM or SGLang recipe before vLLM starts, capped at 8 GB. While the `diffusion_sidecar` lab is off (the default; `ModelMatrixRegistry.diffusion_enabled()`), `server start` only calls `remove_leftover()` on a sidecar an older Ragon left behind.
 
 ### 3.4. `runner/`
 

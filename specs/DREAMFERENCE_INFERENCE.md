@@ -35,7 +35,7 @@ Pre-download weights: main model, --draft-model, the recipe's own drafter (DFlas
 Reset a stale vLLM torch.compile cache if the speculative signature changed (vLLM only)
     ↓
 Diffusion sidecar: switched off, so a leftover dreamference-diffusion-8001 is removed
-(with DIFFUSION_ENABLED on: started first, unless --no-diffusion)
+(with the diffusion_sidecar lab on: started first, unless --no-diffusion)
     ↓
 Start the model gate (`ModelGate`, container `dreamference-model-gate-<port>`) on 0.0.0.0:<port>;
 when the gate is up, the engine binds to loopback 127.0.0.1:<port + 10000> behind it
@@ -226,7 +226,7 @@ On GB10, host RAM and GPU memory are the same memory. A load that exhausts it ca
   2. a kill request over dockerd's unix socket;
   3. the `docker` CLI.
 
-The diffusion sidecar has no watchdog: its fixed `--memory=8g` limit (swap equal) contains the worst case. It starts before vLLM, so that vLLM's free-memory pre-flight sees it. Now diffusion is switched off (`DIFFUSION_ENABLED = False`), so no sidecar runs and none of this applies until the switch is turned back on.
+The diffusion sidecar has no watchdog: its fixed `--memory=8g` limit (swap equal) contains the worst case. It starts before vLLM, so that vLLM's free-memory pre-flight sees it. The `diffusion_sidecar` lab is off by default; while it is off no sidecar runs and none of this applies.
 
 ---
 

@@ -189,7 +189,7 @@ A recipe can pin its own image in `launch_overrides["docker_image"]`, and name i
 
 **Removed:** the DFlash vLLM images for the 122B recipes (`dreamference-vllm-dflash:0.23.0-aeon-dense5` and `-dense9`, ~41 GB each, built by hand from `Dockerfile.dflash` and `Dockerfile.dense` on top of the AEON sm121 vLLM) went with their recipes, and so did both Dockerfiles. Images already on a machine are not deleted by Ragon; `docker image rm` frees them.
 
-The diffusion sidecar, when diffusion is switched on, runs in the **main model's** resolved image, not in `DEFAULT_VLLM_IMAGE`.
+The diffusion sidecar, when diffusion is switched on, runs in the image of the main model's **vLLM or SGLang recipe**: beside the default model, whose ragon-serve image has no torch, that is the pinned SGLang image. `DEFAULT_VLLM_IMAGE` is only for a main model without a pinned image.
 
 ### 5.3. How images are acquired (`ensure_docker_image`)
 
@@ -213,7 +213,7 @@ The diffusion sidecar, when diffusion is switched on, runs in the **main model's
 | Container | Started by | Notes |
 | --- | --- | --- |
 | `dreamference-gate-<port>` | `server start`, before the engine (`ModelGate`, `vllm_server/model_gate.py`) | Runs `model_gate_service.py` in the engine's image (`--entrypoint python3`), `--network host`, `--memory=256m`, swap equal, `--cpus=2`, as the invoking user, `~/.local/state/dreamference/model-gate` mounted read-only at `/ragon-gate` (plus `AdapterServing.gate_mounts()`); listens on `0.0.0.0:<port>` and forwards to `127.0.0.1:<port + 10000>` |
-| `dreamference-diffusion-8001` | `server start`, before vLLM, **only with `DIFFUSION_ENABLED` on** (off; a leftover is removed) | `--memory=8g`, swap equal; `diffusion_openai_service.py` |
+| `dreamference-diffusion-8001` | `server start`, before vLLM, **only with the `diffusion_sidecar` lab on** (off by default; a leftover is removed) | `--memory=8g`, swap equal; `diffusion_openai_service.py` |
 | `dreamference-gmail` (the Google service) | `ragon-admin google start`, and `server start` on a node when it is absent (`GoogleService`, `chat/google_service.py`) | `python:3-slim`, pinned by digest, running the staged `service.py`, as the invoking user, `127.0.0.1:8767`; created on `dreamference-sidecars` |
 | `dreamference-image-search`, `dreamference-siglip` | `ragon-admin images start` (`ImageSearchSidecar`, `chat/image_search_sidecar.py`); image search alone (no SigLIP, no health wait) by `server start` on a node when absent | Created on `dreamference-sidecars`, replacing one found on another network; image search as the invoking user with `~/.config/dreamference/image-search` as `/config`, `127.0.0.1:8768`; SigLIP best-effort, `127.0.0.1:9100`, weights in the volume `dreamference-siglip-cache` |
 | `dreamference-stt` | `ragon-admin voice start` (`SpeechSidecar`, `chat/speech_sidecar.py`), and `server start` on a node when absent (the model download detached) | speaches on the CPU, created on `dreamference-sidecars` (one on another network is replaced), `127.0.0.1:8100`, model in the volume `dreamference-stt-cache` |

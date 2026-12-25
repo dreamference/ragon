@@ -1,6 +1,6 @@
 # Fast Tools — a diffusion model for Ragon's mundane work
 
-**Status:** proposed (on hold, tracked for Ragon 1.0). Nothing in this spec is implemented yet. Now the diffusion slot it builds on is switched off (`DIFFUSION_ENABLED = False` in `hardware/model_matrix_registry.py`: no sidecar is started, downloaded or shown, the code is kept), so building this spec starts by switching it back on with a capable model in it.
+**Status:** proposed (on hold, tracked for Ragon 1.0). Nothing in this spec is implemented yet. Now the diffusion slot it builds on is switched off (the `diffusion_sidecar` lab, off by default: no sidecar is started, downloaded or shown, the code is kept), so building this spec starts by switching it back on with a capable model in it.
 **Goal:** let `ragon` hand long, low-judgement outputs (file scaffolds, tests, docstrings, docs, commit and PR text, summaries of long tool output) to a fast diffusion model, so the main model spends its time on the decisions.
 **Builds on:**
 - the diffusion slot beside the main model (`DiffusionServerManager`, `diffusion-model set`, port 8001; [INFERENCE](./DREAMFERENCE_INFERENCE.md), `docs/dev/diffusion.md`);

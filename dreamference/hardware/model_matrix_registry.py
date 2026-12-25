@@ -51,6 +51,14 @@ ADAPTER_SEPARATOR: Final[str] = "+"
 QWEN38_SGLANG_IMAGE: Final[str] = (
     "lmsysorg/sglang@sha256:b1259f3ea3275f66237c498ea388919729018bc9f01c3d638391e06e2cf3f469"
 )
+# What a pinned image costs a node that does not have it, for the line that says so before a
+# download. By digest, so that a new pin shows no size until its own is measured (linux/arm64: the
+# layers of the registry's manifest, and the image as Docker unpacks it).
+IMAGE_SIZES: Final[dict[str, str]] = {
+    "lmsysorg/sglang@sha256:b1259f3ea3275f66237c498ea388919729018bc9f01c3d638391e06e2cf3f469": (
+        "about 15 GB to download, 49 GB on disk"
+    ),
+}
 SGLANG_SERVING_RESPONSES: Final[str] = (
     "/sgl-workspace/sglang/python/sglang/srt/entrypoints/openai/serving_responses.py"
 )

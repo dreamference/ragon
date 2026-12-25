@@ -520,10 +520,24 @@ mod tests {
     #[test]
     fn the_system_runner_times_out_and_keeps_a_bounded_tail() {
         let dir = std::env::temp_dir();
-        let ok = SystemRunner.run(&RunSpec::new(&["sh", "-c", "echo out; echo err >&2; exit 3"], &dir, 10)).unwrap();
+        // Windows has neither `sh` nor `sleep`: `cmd` prints and exits the same way, and `ping` on the
+        // loopback is the sleeper. The sleeper is started directly, never as `cmd /c ping …`: the kill
+        // at the timeout ends only the process that was started, and a sleeper behind `cmd` would
+        // outlive it holding the pipes, so `run` would come back only once that sleeper had ended.
+        let prints_and_exits: &[&str] = if cfg!(windows) {
+            &["cmd", "/d", "/c", "echo out&echo err>&2&exit 3"]
+        } else {
+            &["sh", "-c", "echo out; echo err >&2; exit 3"]
+        };
+        let waits: &[&str] = if cfg!(windows) {
+            &["ping", "-n", "31", "127.0.0.1"]
+        } else {
+            &["sh", "-c", "sleep 30"]
+        };
+        let ok = SystemRunner.run(&RunSpec::new(prints_and_exits, &dir, 10)).unwrap();
         assert_eq!(ok.exit, Some(3));
         assert!(ok.output.contains("out") && ok.output.contains("err"));
-        let slow = SystemRunner.run(&RunSpec::new(&["sh", "-c", "sleep 30"], &dir, 1)).unwrap();
+        let slow = SystemRunner.run(&RunSpec::new(waits, &dir, 1)).unwrap();
         assert!(slow.timed_out);
         assert_eq!(slow.exit, None);
         assert!(SystemRunner.run(&RunSpec::new(&["/no/such/program"], &dir, 1)).is_err());

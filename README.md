@@ -346,7 +346,7 @@ Compare where each tool runs, how its software is licensed and what its project 
 
 |  | Ragon | Ollama | LM Studio | llama.cpp |
 |---|---|---|---|---|
-| Licence | per LICENSE | MIT | not stated (app licence not established) | MIT |
+| Licence | AGPL-3.0 | MIT | not stated (app licence not established) | MIT |
 | Where it runs | on your machine | locally or in the cloud | natively local | locally and in the cloud |
 | Phone-home connections | 0, verified by audit egress | not stated | not stated | not stated |
 

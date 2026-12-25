@@ -1,9 +1,10 @@
 """Check that ``README.md`` closely matches the built English front page (law 10.15).
 
-Compares ``README.md`` against the rendered English front page in four dimensions:
+Compares ``README.md`` against the rendered English front page in six dimensions:
 section order, headings (including multi-column grid headers and FAQ questions),
-numbers and button targets. ``ALLOWLIST`` names the few front-page constructs that
-GitHub Markdown cannot carry directly, plus the repository's required tail sections.
+the text of every table heading and of every command block, numbers and button targets.
+``ALLOWLIST`` names the few front-page constructs that GitHub Markdown cannot carry
+directly, plus the repository's required tail sections.
 
 Run ``python website/src/site_readme_check.py [REPO_ROOT]`` (default: the checkout root);
 it prints one line per mismatch and exits 1 when any mismatch is found.
@@ -97,15 +98,21 @@ HTML_TAG: Final[re.Pattern[str]] = re.compile(r"<[^>]+>")
 
 @dataclass
 class SectionData:
-    """Extracted headings, numbers and button targets of one front-page section."""
+    """Extracted headings, commands, numbers and button targets of one front-page section."""
 
     section_id: str
     headings: list[tuple[int, str]] = field(default_factory=list)
     grid_columns: list[str] = field(default_factory=list)
     row_headings: list[str] = field(default_factory=list)
+    # Every ``<th>`` of the section's tables: the header row, then each row's first cell.
+    table_headings: list[str] = field(default_factory=list)
+    # The text of each command block: a ``<pre>`` on the front page, a fenced block in README.
+    commands: list[str] = field(default_factory=list)
     faq_questions: list[str] = field(default_factory=list)
     numbers: list[str] = field(default_factory=list)
     buttons: list[tuple[str, str]] = field(default_factory=list)
+    # The front-page section holds an allowlisted demo window; a README section never does.
+    has_demo: bool = False
 
 
 @dataclass
@@ -129,6 +136,12 @@ def normalize_space(text: str) -> str:
 def extract_numbers(text: str) -> list[str]:
     """Return all numeric tokens in ``text`` in reading order."""
     return NUMBER_TOKEN.findall(text)
+
+
+def _command_text(lines: list[str]) -> str:
+    """Return the text of one command block, one line per command and without blank lines."""
+    kept = [normalize_space(line) for line in lines]
+    return "\n".join(line for line in kept if line)
 
 
 def resolve_href(href: str, site_url: str = SITE_URL) -> str:
@@ -181,6 +194,8 @@ class _FrontPageParser(HTMLParser):
         self._summary_parts: list[str] | None = None
         self._button_href: str | None = None
         self._button_parts: list[str] = []
+        self._th_parts: list[str] | None = None
+        self._pre_parts: list[str] | None = None
 
     def _is_active(self) -> bool:
         return self._skip_depth == 0 and (self._demo_depth == 0 or self._live_note_depth > 0)
@@ -197,6 +212,9 @@ class _FrontPageParser(HTMLParser):
         classes = frozenset(attr_map.get("class", "").split())
         if self._current is not None:
             self._text_parts.append(" ")
+            if self._th_parts is not None:
+                # A child element of a table heading, such as <br> or <span>, reads as a space.
+                self._th_parts.append(" ")
         if tag in VOID_TAGS:
             return
         skipped = _is_skipped_element(tag, elem_id, classes, self._in_footer())
@@ -211,6 +229,8 @@ class _FrontPageParser(HTMLParser):
             self._skip_depth += 1
         if is_demo:
             self._demo_depth += 1
+            if self._current is not None:
+                self._current.has_demo = True
         if is_live_note:
             self._live_note_depth += 1
         if opens_section:
@@ -237,6 +257,10 @@ class _FrontPageParser(HTMLParser):
         elif tag == "a" and (classes & BUTTON_CLASSES):
             self._button_href = resolve_href(attr_map.get("href", ""), self.site_url)
             self._button_parts = []
+        elif tag == "th":
+            self._th_parts = []
+        elif tag == "pre":
+            self._pre_parts = []
 
     def handle_data(self, data: str) -> None:
         if self._current is None or not self._is_active():
@@ -248,6 +272,10 @@ class _FrontPageParser(HTMLParser):
             self._summary_parts.append(data)
         if self._button_href is not None:
             self._button_parts.append(data)
+        if self._th_parts is not None:
+            self._th_parts.append(data)
+        if self._pre_parts is not None:
+            self._pre_parts.append(data)
 
     def handle_endtag(self, tag: str) -> None:
         if self._current is not None:
@@ -292,6 +320,12 @@ class _FrontPageParser(HTMLParser):
                 (normalize_space("".join(self._button_parts)), self._button_href)
             )
             self._button_href = None
+        elif tag == "th" and self._th_parts is not None:
+            self._current.table_headings.append(normalize_space("".join(self._th_parts)))
+            self._th_parts = None
+        elif tag == "pre" and self._pre_parts is not None:
+            self._current.commands.append(_command_text("".join(self._pre_parts).split("\n")))
+            self._pre_parts = None
 
 
 def parse_front_page(front_html: str, site_url: str = SITE_URL) -> list[SectionData]:
@@ -396,6 +430,26 @@ def _first_column(rows: list[str]) -> list[str]:
     return cells
 
 
+def _add_table(section: SectionData, header_line: str, body_lines: list[str]) -> None:
+    """Record one README table of ``section``: its header row, then each row's first cell.
+
+    The first table of a section also names the grid columns and the row headings that
+    ``_compare_section`` matches against a front-page grid.
+    """
+    cells = [
+        normalize_space(_clean_inline_markdown(cell))
+        for cell in header_line.strip().strip("|").split("|")
+    ]
+    if not any(cells):
+        return
+    row_headings = _first_column(body_lines)
+    if not section.grid_columns:
+        section.grid_columns = cells
+        section.row_headings = row_headings
+    section.table_headings.extend(cells)
+    section.table_headings.extend(row_headings)
+
+
 def _build_readme_section(
     section_id: str,
     lines: list[str],
@@ -407,10 +461,16 @@ def _build_readme_section(
     section = SectionData(section_id=section_id)
     visible_parts: list[str] = []
     in_fence = False
+    fenced_lines: list[str] = []
     for idx, line in enumerate(lines):
         if line.lstrip().startswith("```"):
+            if in_fence:
+                section.commands.append(_command_text(fenced_lines))
             in_fence = not in_fence
+            fenced_lines = []
             continue
+        if in_fence:
+            fenced_lines.append(line)
         if not in_fence:
             heading_match = MD_HEADING.match(line)
             if heading_match:
@@ -419,19 +479,14 @@ def _build_readme_section(
                     (len(hashes), normalize_space(_clean_inline_markdown(raw_title)))
                 )
             elif (
-                not section.grid_columns
-                and line.lstrip().startswith("|")
+                line.lstrip().startswith("|")
                 and idx + 1 < len(lines)
                 and MD_TABLE_SEP.match(lines[idx + 1])
             ):
-                cells = [
-                    normalize_space(_clean_inline_markdown(cell))
-                    for cell in line.strip().strip("|").split("|")
-                ]
-                if any(cells):
-                    section.grid_columns = cells
-                    section.row_headings = _first_column(lines[idx + 2 :])
+                _add_table(section, line, lines[idx + 2 :])
         visible_parts.append(_visible_markdown_line(line, in_fence))
+    if in_fence:
+        section.commands.append(_command_text(fenced_lines))
 
     block_text = "\n".join(lines)
     for raw_summary in SUMMARY_BLOCK.findall(block_text):
@@ -580,8 +635,19 @@ def _assign_readme_sections(
     ]
 
 
+def _compares_commands(front: SectionData) -> bool:
+    """Return whether a section's code blocks must be the front page's command blocks.
+
+    Markdown cannot carry an allowlisted demo window (``ALLOWLIST["demo-window"]``) and
+    stands in for it with a code block, so a section whose front page holds demo windows
+    and no command block keeps code blocks of its own. Wherever the front page shows a
+    command block, the README shows the same ones.
+    """
+    return bool(front.commands) or not front.has_demo
+
+
 def _compare_section(front: SectionData, readme: SectionData) -> list[str]:
-    """Compare one paired front-page and README section across headings, numbers and buttons."""
+    """Compare one paired front-page and README section: headings, commands, numbers, buttons."""
     sid = front.section_id
     problems: list[str] = []
     # A grid of titled cards, such as the company tiers, is a table with the titles in its first column.
@@ -594,6 +660,17 @@ def _compare_section(front: SectionData, readme: SectionData) -> list[str]:
         problems.append(
             f"{sid}: column headings differ: front page has {front.grid_columns}, "
             f"README has {readme.grid_columns}"
+        )
+    # The README renders a front-page table as a Markdown table whatever the page calls it, so
+    # only a page that has ``<th>`` cells asks the README for the same headings.
+    if front.table_headings and readme.table_headings != front.table_headings:
+        problems.append(
+            f"{sid}: table headings differ: front page has {front.table_headings}, "
+            f"README has {readme.table_headings}"
+        )
+    if _compares_commands(front) and readme.commands != front.commands:
+        problems.append(
+            f"{sid}: commands differ: front page has {front.commands}, README has {readme.commands}"
         )
     if front.faq_questions and readme.faq_questions != front.faq_questions:
         problems.append(

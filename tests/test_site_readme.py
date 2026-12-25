@@ -441,6 +441,166 @@ def test_a_changed_button_target_or_label_fails(
     assert any(expected_section in item for item in problems), problems
 
 
+COMPARISON_FRONT_HTML = SAMPLE_FRONT_HTML.replace(
+    '<section id="faq">',
+    '<section id="comparison"><h2>How it compares</h2>'
+    "<table><thead><tr><th></th><th>Ragon</th><th>Ollama</th></tr></thead>"
+    "<tbody><tr><th>Licence</th><td>per LICENSE</td><td>MIT</td></tr>"
+    "<tr><th>Where it runs</th><td>on your machine</td><td>locally or in the cloud</td></tr>"
+    '</tbody></table></section>\n<section id="faq">',
+)
+COMPARISON_README = SAMPLE_README.replace(
+    "## FAQ\n",
+    "## How it compares\n\n|  | Ragon | Ollama |\n|---|---|---|\n| Licence | per LICENSE | MIT |\n"
+    "| Where it runs | on your machine | locally or in the cloud |\n\n## FAQ\n",
+)
+TWO_LINE_FRONT_HTML = SAMPLE_FRONT_HTML.replace("fit.sh | sh</code>", "fit.sh\nsh fit.sh</code>")
+TWO_LINE_README = SAMPLE_README.replace("fit.sh | sh", "fit.sh\nsh fit.sh")
+
+
+def _run_cli(
+    repo: Path,
+    readme_text: str,
+    front_html: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> list[str]:
+    """Check ``readme_text`` against ``front_html`` through the CLI and return its problem lines."""
+    (repo / "README.md").write_text(readme_text, encoding="utf-8")
+    # The CLI wants the builder file to exist; the page itself comes from front_html.
+    builder = repo / "website" / "src" / "website_builder.py"
+    builder.parent.mkdir(parents=True, exist_ok=True)
+    builder.write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        CHECK, "render_english_front_page", lambda _repo_root: (front_html, CHECK.SITE_URL)
+    )
+    exit_code = CHECK.main([str(repo)])
+    lines = capsys.readouterr().out.splitlines()
+    assert exit_code == 1, lines
+    assert lines[-1] == f"{len(lines) - 1} problems", lines
+    return lines[:-1]
+
+
+def test_a_comparison_table_passes(tmp_path: Path) -> None:
+    _write_button_svgs(tmp_path)
+    assert CHECK.check(COMPARISON_README, COMPARISON_FRONT_HTML, repo_root=tmp_path) == []
+
+
+def test_a_table_heading_broken_across_lines_passes(tmp_path: Path) -> None:
+    _write_button_svgs(tmp_path)
+    front_html = COMPARISON_FRONT_HTML.replace(
+        "<th>Where it runs</th>", "<th>Where it<br>runs</th>"
+    )
+    assert CHECK.check(COMPARISON_README, front_html, repo_root=tmp_path) == []
+
+
+def test_a_code_block_standing_in_for_a_demo_window_passes(tmp_path: Path) -> None:
+    _write_button_svgs(tmp_path)
+    with_demo = SAMPLE_README.replace(
+        "89.1 tok/s · 4 concurrent streams\n",
+        '89.1 tok/s · 4 concurrent streams\n\n```console\n$ ragon exec "test parser"\n```\n',
+        1,
+    )
+    assert CHECK.check(with_demo, SAMPLE_FRONT_HTML, repo_root=tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("readme", "front_html", "expected"),
+    [
+        (
+            SAMPLE_README.replace("fit.sh | sh", "fit.sh | bash", 1),
+            SAMPLE_FRONT_HTML,
+            "fit: commands differ: front page has ['curl -fsSL https://example.com/fit.sh | sh'], "
+            "README has ['curl -fsSL https://example.com/fit.sh | bash']",
+        ),
+        (
+            SAMPLE_README.replace(
+                "## Install on your platform\n",
+                "## Install on your platform\n\n```bash\n"
+                "curl -fsSL https://example.com/install.sh | sh\n```\n",
+                1,
+            ),
+            SAMPLE_FRONT_HTML,
+            "platforms: commands differ: front page has [], "
+            "README has ['curl -fsSL https://example.com/install.sh | sh']",
+        ),
+        (
+            SAMPLE_README.replace(
+                "```bash\ncurl -fsSL https://example.com/fit.sh | sh\n```\n", "", 1
+            ),
+            SAMPLE_FRONT_HTML,
+            "fit: commands differ: front page has ['curl -fsSL https://example.com/fit.sh | sh'], "
+            "README has []",
+        ),
+        (
+            SAMPLE_README,
+            SAMPLE_FRONT_HTML.replace("fit.sh | sh</code>", "fit.sh | bash</code>"),
+            "fit: commands differ: front page has "
+            "['curl -fsSL https://example.com/fit.sh | bash'], "
+            "README has ['curl -fsSL https://example.com/fit.sh | sh']",
+        ),
+        (
+            TWO_LINE_README.replace("fit.sh\nsh fit.sh", "fit.sh sh fit.sh", 1),
+            TWO_LINE_FRONT_HTML,
+            "fit: commands differ: front page has ['curl -fsSL https://example.com/fit.sh\\n"
+            "sh fit.sh'], README has ['curl -fsSL https://example.com/fit.sh sh fit.sh']",
+        ),
+    ],
+)
+def test_a_changed_added_or_missing_command_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    readme: str,
+    front_html: str,
+    expected: str,
+) -> None:
+    _write_button_svgs(tmp_path)
+    assert _run_cli(tmp_path, readme, front_html, monkeypatch, capsys) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("readme", "front_html", "expected"),
+    [
+        (
+            COMPARISON_README.replace("| Ollama |", "| Ollama Cloud |", 1),
+            COMPARISON_FRONT_HTML,
+            "comparison: table headings differ: front page has ['', 'Ragon', 'Ollama', 'Licence', "
+            "'Where it runs'], README has ['', 'Ragon', 'Ollama Cloud', 'Licence', "
+            "'Where it runs']",
+        ),
+        (
+            COMPARISON_README.replace("| Licence |", "| License |", 1),
+            COMPARISON_FRONT_HTML,
+            "comparison: table headings differ: front page has ['', 'Ragon', 'Ollama', 'Licence', "
+            "'Where it runs'], README has ['', 'Ragon', 'Ollama', 'License', 'Where it runs']",
+        ),
+        (
+            COMPARISON_README,
+            COMPARISON_FRONT_HTML.replace("<th>Licence</th>", "<th>License</th>"),
+            "comparison: table headings differ: front page has ['', 'Ragon', 'Ollama', 'License', "
+            "'Where it runs'], README has ['', 'Ragon', 'Ollama', 'Licence', 'Where it runs']",
+        ),
+        (
+            SAMPLE_README.replace("| Chip | Reading |", "| Chip | Measurement |", 1),
+            SAMPLE_FRONT_HTML,
+            "fit: table headings differ: front page has ['Chip', 'Reading', 'DGX Spark 128 GB'], "
+            "README has ['Chip', 'Measurement', 'DGX Spark 128 GB']",
+        ),
+    ],
+)
+def test_a_renamed_table_heading_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    readme: str,
+    front_html: str,
+    expected: str,
+) -> None:
+    _write_button_svgs(tmp_path)
+    assert _run_cli(tmp_path, readme, front_html, monkeypatch, capsys) == [expected]
+
+
 def test_a_mismatched_button_svg_text_fails(tmp_path: Path) -> None:
     _write_button_svgs(tmp_path)
     (tmp_path / "images" / "readme" / "docs.svg").write_text(

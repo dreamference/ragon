@@ -87,14 +87,24 @@ def _start_as_server_start_does(monkeypatch):
     return DreamferenceCLIController._start_diffusion_sidecar(args, config)
 
 
-def test_server_start_runs_the_sidecar_in_the_image_it_names_first(monkeypatch, capsys):
-    # Docker may have to download the image, and says nothing while it does.
+def test_server_start_runs_the_sidecar_in_an_image_that_is_here_and_talks_of_no_download(
+    monkeypatch, capsys
+):
+    # `docker run` would fetch a missing image itself, in silence; it is never let to.
     runs = _docker(monkeypatch)
     assert _start_as_server_start_does(monkeypatch) is not None
     image = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, "sglang")["docker_image"]
     assert runs[-1][:2] == ["docker", "run"] and image in runs[-1]
+    assert "--pull=never" in runs[-1]
     out = capsys.readouterr().out
-    assert out.index(image) < out.index("started") and "downloads" in out
+    assert "started" in out and "download" not in out.lower()
+
+
+def test_the_pinned_image_has_a_size_to_name_and_another_image_none():
+    # A new pin has to be measured before a size is shown for it.
+    image = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, "sglang")["docker_image"]
+    assert "GB to download" in DiffusionServerManager.image_size(image)
+    assert DiffusionServerManager.image_size("someone/else@sha256:" + "0" * 64) == ""
 
 
 @pytest.mark.parametrize("why", ["platform", "recipes"])

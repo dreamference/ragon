@@ -64,10 +64,14 @@ test("ssh -G is given a closed stdin, so a client that reads stdin to its end st
   vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
   try {
     const prefs = { read: () => ({ sshConnections: {} }), write: () => undefined } as unknown as Prefs;
+    // Not a test of the time limit, and `list()` takes none to pass on: the product's timer is never fired,
+    // so the stand-in answers however slowly a loaded machine starts it.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     expect(await new SshConnections(home, prefs).list()).toEqual([
       { alias: "Waiter", enabled: false, endpoint: { hostname: "waiter.example.invalid", user: "deploy", port: "22" } },
     ]);
   } finally {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
   }
 });
@@ -99,6 +103,10 @@ function fakeSsh(body: string): string {
 const hasShell = process.platform !== "win32";
 const stopped = (child: { exitCode: number | null; signalCode: unknown }) => child.exitCode !== null || child.signalCode !== null;
 
+// For the two runs below that are not tests of the time limit: a limit far above the runner's, so the product's
+// timer cannot end the run first, however slowly a loaded machine starts the stand-in.
+const NO_TIME_LIMIT_MS = 60_000;
+
 describe("sshConfigDump", () => {
   afterEach(() => vi.unstubAllEnvs());
 
@@ -113,7 +121,7 @@ describe("sshConfigDump", () => {
   test.skipIf(!hasShell)("a run over the output limit is rejected only after the child has closed", async () => {
     const home = fakeSsh("yes hostname | head -c 100000; exec sleep 30");
     started.length = 0;
-    await expect(sshConfigDump(["-G"], home, { maxBytes: 1000 })).rejects.toThrow(/too large/);
+    await expect(sshConfigDump(["-G"], home, { maxBytes: 1000, timeoutMs: NO_TIME_LIMIT_MS })).rejects.toThrow(/too large/);
     expect(stopped(started[0].child), "the child is gone when the promise settles").toBe(true);
     expect(started[0].child.stdout?.destroyed).toBe(true);
   });
@@ -128,7 +136,7 @@ describe("sshConfigDump", () => {
 
   test.skipIf(!hasShell)("a non-zero exit rejects with the exit code", async () => {
     const home = fakeSsh("echo hostname x; exit 3");
-    await expect(sshConfigDump(["-G"], home)).rejects.toThrow(/exited with 3/);
+    await expect(sshConfigDump(["-G"], home, { timeoutMs: NO_TIME_LIMIT_MS })).rejects.toThrow(/exited with 3/);
   });
 
   test("a missing ssh rejects with ENOENT", async () => {

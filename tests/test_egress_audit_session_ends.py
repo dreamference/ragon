@@ -121,6 +121,7 @@ def test_a_session_that_ignores_the_stop_is_killed(tmp_path, monkeypatch):
         tmp_path,
         monkeypatch,
         f"""#!/bin/sh
+sleep 1.5
 trap '' TERM
 echo $$ > {leader_pid}
 sleep 300
@@ -128,8 +129,21 @@ sleep 300
     )
     monkeypatch.setattr("dreamference.audit.egress_audit.SESSION_TIMEOUT_S", 1)
     # The audit waits ten seconds for a stopped session before it kills it: one is enough here.
+    # A loaded machine can start the shell after the time limit has passed (the sleep above plays
+    # that part), and a stop that arrives before the trap ends the shell in place of testing the
+    # kill. The limit is therefore counted from the moment the session has started.
     wait = POPEN.wait
-    monkeypatch.setattr(POPEN, "wait", lambda self, timeout=None: wait(self, min(timeout or 1, 1)))
+
+    def started_then_wait(self, timeout=None):
+        if timeout is None:  # the git commands of the session's set-up
+            return wait(self)
+        deadline = time.monotonic() + 30
+        while not (leader_pid.exists() and leader_pid.read_text(encoding="utf-8").strip()):
+            assert time.monotonic() < deadline, "the session never started"
+            time.sleep(0.02)
+        return wait(self, min(timeout or 1, 1))
+
+    monkeypatch.setattr(POPEN, "wait", started_then_wait)
     work_dir = tmp_path / "work"
     work_dir.mkdir()
     _, replied, _ = EgressAudit.trace_session("/opt/ragon", HOST, "hi", str(work_dir), "exec")
