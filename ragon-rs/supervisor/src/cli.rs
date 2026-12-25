@@ -1397,7 +1397,7 @@ fn install(opts: &Options) -> i32 {
             // Each sidecar's own folder, private to the service (a bridge's keys live there), read
             // back after it is set. A folder that is not private stops the install: the service is
             // removed again before it ever runs, so no sidecar writes a key into an open folder.
-            match plans.as_ref().map_err(String::clone).and_then(|p| crate::sidecar_run::make_private_dirs(&opts.state_dir, p, &account)) {
+            match plans.as_ref().map_err(String::clone).and_then(|p| crate::sidecar_run::make_first_private_dirs(&opts.state_dir, p, &account)) {
                 Ok(dirs) => {
                     for d in &dirs {
                         println!("sidecar folder: {} (SYSTEM, Administrators, {account}; checked)", d.display());

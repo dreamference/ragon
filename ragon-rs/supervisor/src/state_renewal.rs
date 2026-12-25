@@ -73,7 +73,7 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Makes a folder that from its first moment admits SYSTEM, the Administrators and this account only.
-fn make_closed(folder: &Path) -> io::Result<()> {
+pub(crate) fn make_closed(folder: &Path) -> io::Result<()> {
     let me = crate::windows_service::current_user_sid()?;
     let sddl = format!("D:P(A;OICI;FA;;;{SID_SYSTEM})(A;OICI;FA;;;{SID_ADMINISTRATORS})(A;OICI;FA;;;{me})");
     let sddl: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();

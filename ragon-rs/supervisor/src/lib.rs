@@ -5,6 +5,7 @@
 //! `footprint`, `job_socket` (unix) and `seatbelt` cover the Mac node jobs.
 
 pub mod advisor_pair;
+pub mod beside_state;
 pub mod canary;
 pub mod cli;
 #[cfg(unix)]
