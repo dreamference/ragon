@@ -867,7 +867,7 @@ fn trust_ca(remove: bool) -> Result<(i32, Vec<String>), String> {
 /// user's own step in the system's tool, and nothing here guesses at it.
 fn trust_user_store(remove: bool) -> Result<(i32, Vec<String>), String> {
     let home = crate::auth::local::ragon_home().ok_or("no home folder")?;
-    let user_home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or("no home folder")?;
+    let user_home = ragon_node_locator::home_dir().ok_or("no home folder")?;
     let primary = pinned_primary(&home).map(|(id, _)| id);
     trust_user_store_for(std::env::consts::OS, remove, &home, &user_home, primary.as_deref(), &mut crate::remote_attach::run_command)
 }

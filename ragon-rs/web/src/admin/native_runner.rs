@@ -104,10 +104,7 @@ pub fn platform_code() -> &'static str {
 }
 
 fn resolve_home_env() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    ragon_node_locator::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn config_dir(home: &Path) -> PathBuf {

@@ -36,8 +36,7 @@ impl AuditFile {
 
     /// `~/.local/state/dreamference/admin-audit.jsonl`; None when there is no home.
     pub fn default_path() -> Option<PathBuf> {
-        let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
-        Some(PathBuf::from(home).join(".local").join("state").join("dreamference").join("admin-audit.jsonl"))
+        Some(ragon_node_locator::home_dir()?.join(".local").join("state").join("dreamference").join("admin-audit.jsonl"))
     }
 }
 

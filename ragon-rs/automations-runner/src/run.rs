@@ -68,7 +68,7 @@ pub fn ragon_program() -> PathBuf {
     ragon_program_with(
         std::env::var_os("RAGON_BIN"),
         std::env::current_exe().ok(),
-        std::env::var_os("HOME").map(PathBuf::from),
+        ragon_airgapped::home_dir(),
     )
 }
 
@@ -164,10 +164,6 @@ pub fn dynamic_tools() -> Value {
             }
         }]
     }])
-}
-
-fn user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
 fn iso(ms: i64) -> String {
@@ -486,7 +482,7 @@ where
 
     // DK-6: a scheduled desk task has the undo snapshot a live one has. A run that cannot be
     // undone does not start.
-    if ctx.host.desk_work_enabled(input.store.codex_home()) && !git && crate::desk::is_desk_folder(project, user_home().as_deref()) {
+    if ctx.host.desk_work_enabled(input.store.codex_home()) && !git && crate::desk::is_desk_folder(project, ragon_airgapped::home_dir().as_deref()) {
         let notices = match crate::desk::snapshot_before_run(input.store.codex_home(), project, &input.run_id) {
             Ok(notices) => notices,
             Err(error) => return ctx.fail(format!("could not take the undo snapshot of the desk folder: {error}")),

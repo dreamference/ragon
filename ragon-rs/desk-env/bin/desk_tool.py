@@ -160,7 +160,9 @@ def docs_command() -> Path | None:
         configured = os.environ["RAGON_DOCS_BIN"]
         candidate = Path(configured) if configured else None
     else:
-        home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
+        # As the launcher: on Windows the profile folder, not the HOME a shell such as Git Bash sets.
+        first, second = ("USERPROFILE", "HOME") if WINDOWS else ("HOME", "USERPROFILE")
+        home = os.environ.get(first) or os.environ.get(second)
         name = "ragon-docs.exe" if WINDOWS else "ragon-docs"
         candidate = (
             Path(home) / ".local" / "share" / "dreamference" / "ragon" / "bin" / name

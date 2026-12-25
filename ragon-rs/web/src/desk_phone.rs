@@ -44,7 +44,7 @@ fn homes(user_config: Option<&Path>) -> Vec<PathBuf> {
     if let Some(home) = user_config.and_then(|file| Some(file.parent()?.parent()?.parent()?.to_path_buf())) {
         homes.extend(home.canonicalize().ok());
     }
-    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from) {
+    if let Some(home) = ragon_node_locator::home_dir() {
         homes.extend(home.canonicalize().ok());
     }
     homes

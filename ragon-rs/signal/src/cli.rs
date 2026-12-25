@@ -700,7 +700,7 @@ fn run_migrate(args: &[String], host: &Host) -> i32 {
         eprintln!("❌ --wait takes minutes");
         return 2;
     };
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = ragon_node_locator::home_dir().unwrap_or_default();
     let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".ragon"));
     let stamp = run_command(&["date".into(), "-u".into(), "+%Y%m%dT%H%M%SZ".into()], None).unwrap_or_default().trim().to_string();
     let plan = crate::migrate::Plan {

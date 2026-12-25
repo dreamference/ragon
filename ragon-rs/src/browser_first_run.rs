@@ -305,7 +305,7 @@ pub struct Probe {
 impl Probe {
     /// The real machine: the environment's `PATH`, this system's applications folders.
     pub fn real(airgapped: bool) -> Probe {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = ragon_node_locator::home_dir();
         let node = home.as_ref().is_some_and(|home| home.join(".config/dreamference/node-id").exists());
         Probe {
             os: Os::current(),

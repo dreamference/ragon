@@ -136,8 +136,8 @@ struct LocalNode;
 
 impl Fleet for LocalNode {
     fn nodes(&self) -> Vec<NodeInfo> {
-        let id = std::env::var_os("HOME")
-            .map(|home| Path::new(&home).join(".config").join("dreamference").join("node-id"))
+        let id = ragon_node_locator::home_dir()
+            .map(|home| home.join(".config").join("dreamference").join("node-id"))
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|text| text.trim().to_string())
             .filter(|id| !id.is_empty())
