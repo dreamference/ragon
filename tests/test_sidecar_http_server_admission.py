@@ -4,6 +4,7 @@ import json
 import socket
 import struct
 import threading
+import time
 from http.server import BaseHTTPRequestHandler
 
 import pytest
@@ -151,3 +152,94 @@ def test_ask_reads_busy_reply_when_unread_request_resets_close():
         with pytest.raises(ConnectionResetError):
             _ask(listener.getsockname())
         peer.join(3)
+
+
+def _busy_server(monkeypatch):
+    monkeypatch.setattr(sidecar_http_server, "ADMISSION_SECONDS", 0.05)
+    entered, release = threading.Event(), threading.Event()
+    server = SidecarHTTPServer(("127.0.0.1", 0), _handler(entered, release))
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    first = threading.Thread(target=lambda: _ask(server.server_address), daemon=True)
+    first.start()
+    assert entered.wait(3)
+    return server, release, serving
+
+
+def _stop(server, release, serving):
+    release.set()
+    server.shutdown()
+    server.server_close()
+    serving.join(3)
+
+
+def test_a_refused_client_that_reads_late_still_gets_the_503_and_a_clean_close(monkeypatch):
+    # bug #3764: the refusal was closed with the request unread, which resets the connection; a
+    # Windows client then loses the 503 (WinError 10054). A Linux client keeps the data it was
+    # sent before the reset, so the test also looks at what the server left unread when it closed.
+    unread: list[bytes] = []
+    closed = threading.Event()
+
+    class Recording(SidecarHTTPServer):
+        def shutdown_request(self, request):
+            try:
+                unread.append(request.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT))
+            except OSError:
+                unread.append(b"")
+            super().shutdown_request(request)
+            closed.set()
+
+    monkeypatch.setattr(sidecar_http_server, "ADMISSION_SECONDS", 0.05)
+    entered, release = threading.Event(), threading.Event()
+    server = Recording(("127.0.0.1", 0), _handler(entered, release))
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    threading.Thread(target=lambda: _ask(server.server_address), daemon=True).start()
+    try:
+        assert entered.wait(3)
+        unread.clear()
+        closed.clear()
+        with socket.create_connection(server.server_address, timeout=3) as conn:
+            conn.sendall(b"POST / HTTP/1.0\r\nContent-Length: 100000\r\n\r\n" + b"x" * 100000)
+            time.sleep(0.5)  # reads late
+            raw = b""
+            while chunk := conn.recv(65536):
+                raw += chunk
+        assert raw == BUSY
+        assert closed.wait(3)
+        assert unread == [b""], "the refused request was closed with bytes unread"
+    finally:
+        _stop(server, release, serving)
+
+
+def test_a_refused_endless_sender_neither_blocks_the_accept_loop_nor_is_kept(monkeypatch):
+    monkeypatch.setattr(sidecar_http_server, "DRAIN_SECONDS", 0.5)
+    server, release, serving = _busy_server(monkeypatch)
+    try:
+        with socket.create_connection(server.server_address, timeout=3) as slow:
+            slow.sendall(b"POST / HTTP/1.0\r\n")
+            started = time.monotonic()
+            assert _ask(server.server_address) == BUSY  # the loop still answers at once
+            assert time.monotonic() - started < 0.4
+            slow.settimeout(3)
+            # the slow sender is let go after the drain limit, its 503 already read
+            assert slow.recv(4096) == BUSY
+            assert slow.recv(4096) == b""
+            assert time.monotonic() - started < 2.5
+    finally:
+        _stop(server, release, serving)
+
+
+def test_refusals_in_flight_are_bounded(monkeypatch):
+    monkeypatch.setattr(sidecar_http_server, "DRAIN_SECONDS", 1.0)
+    monkeypatch.setattr(sidecar_http_server, "MAX_REFUSALS", 2)
+    server, release, serving = _busy_server(monkeypatch)
+    try:
+        before = threading.active_count()
+        held = [socket.create_connection(server.server_address, timeout=3) for _ in range(8)]
+        time.sleep(0.4)
+        assert threading.active_count() - before <= 2
+        for conn in held:
+            conn.close()
+    finally:
+        _stop(server, release, serving)
