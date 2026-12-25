@@ -10,7 +10,7 @@
   "companies.business_price": "[[companies_month]] USD per bulan",
   "companies.business_terms": "Ditagih per tahun ([[companies_price]] USD per tahun). Hingga [[companies_nodes]] node. Harga awal.",
   "companies.business_node": "Node adalah mesin yang menjalankan dan melayani model. Jumlah pengguna dan komputer klien tidak dibatasi.",
-  "companies.business_includes": "Pemberitahuan keamanan, dan perbaikan selama 15 bulan untuk setiap jalur rilis jangka panjang.",
+  "companies.business_includes": "Perjanjian dukungan yang ditandatangani, pemberitahuan keamanan, dan perbaikan selama 15 bulan untuk setiap jalur rilis jangka panjang.",
   "companies.business_video": "Panggilan video untuk masalah serius.",
   "companies.business_text": "Dukungan pada jam kerja, dengan balasan pertama dalam empat jam kerja. Dukungan jangka panjang mulai rilis 1.0.",
   "companies.enterprise": "Korporasi",

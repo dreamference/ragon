@@ -10,7 +10,7 @@
   "companies.business_price": "Aylık [[companies_month]] USD",
   "companies.business_terms": "Yıllık faturalandırılır (yıllık [[companies_price]] USD). [[companies_nodes]] düğüme kadar. Başlangıç fiyatı.",
   "companies.business_node": "Düğüm, modeli sunan makinedir. Kullanıcı ve istemci bilgisayar sayısı sınırsızdır.",
-  "companies.business_includes": "Güvenlik bildirimleri ve her uzun süreli sürüm serisi için 15 ay boyunca düzeltmeler.",
+  "companies.business_includes": "İmzalı destek sözleşmesi, güvenlik bildirimleri ve her uzun süreli sürüm serisi için 15 ay boyunca düzeltmeler.",
   "companies.business_video": "Ciddi sorunlar için görüntülü görüşme.",
   "companies.business_text": "Çalışma saatlerinde destek, dört çalışma saati içinde ilk yanıt. 1.0 sürümünden itibaren uzun süreli destek.",
   "companies.enterprise": "Kurumsal",

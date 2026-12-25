@@ -10,7 +10,7 @@
   "companies.business_price": "每月 [[companies_month]] USD",
   "companies.business_terms": "按年计费（每年 [[companies_price]] USD）。最多 [[companies_nodes]] 个节点。推广价格。",
   "companies.business_node": "节点是运行模型并提供服务的机器。用户和客户端计算机数量不限。",
-  "companies.business_includes": "安全通告，以及每个长期支持版本系列 15 个月的修复。",
+  "companies.business_includes": "签署的支持协议、安全通告，以及每个长期支持版本系列 15 个月的修复。",
   "companies.business_video": "严重问题可进行视频通话。",
   "companies.business_text": "工作时间提供支持，四个工作小时内首次回复。自 1.0 版本起的长期支持。",
   "companies.enterprise": "企业版",

@@ -10,7 +10,7 @@
   "companies.business_price": "[[companies_month]] USD في الشهر",
   "companies.business_terms": "بالفوترة السنوية ([[companies_price]] USD في السنة). حتى [[companies_nodes]] عقدة. سعر افتتاحي.",
   "companies.business_node": "العقدة هي جهاز يشغّل النموذج. عدد المستخدمين وأجهزة العملاء غير محدود.",
-  "companies.business_includes": "إشعارات أمنية، وإصلاحات لمدة 15 شهرًا لكل خط إصدار طويل الأمد.",
+  "companies.business_includes": "اتفاقية دعم موقّعة، وإشعارات أمنية، وإصلاحات لمدة 15 شهرًا لكل خط إصدار طويل الأمد.",
   "companies.business_video": "مكالمة فيديو للمشكلات الخطيرة.",
   "companies.business_text": "دعم خلال ساعات العمل، مع رد أول خلال أربع ساعات عمل. دعم طويل الأمد ابتداءً من الإصدار 1.0.",
   "companies.enterprise": "المؤسسات",

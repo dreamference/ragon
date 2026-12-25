@@ -10,7 +10,7 @@
   "companies.business_price": "[[companies_month]] USD al mes",
   "companies.business_terms": "Facturación anual ([[companies_price]] USD al año). Hasta [[companies_nodes]] nodos. Precio de introducción.",
   "companies.business_node": "Un nodo es una máquina que sirve el modelo. Los usuarios y los equipos cliente son ilimitados.",
-  "companies.business_includes": "Avisos de seguridad, y 15 meses de correcciones por cada línea de versiones a largo plazo.",
+  "companies.business_includes": "Contrato de soporte firmado, avisos de seguridad y 15 meses de correcciones por cada línea de versiones a largo plazo.",
   "companies.business_video": "Una videollamada para problemas graves.",
   "companies.business_text": "Soporte en horario laboral, con una primera respuesta en cuatro horas laborables. Soporte a largo plazo a partir de la versión 1.0.",
   "companies.enterprise": "Gran empresa",
