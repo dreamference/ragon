@@ -8,6 +8,7 @@
 // Same-origin requests to `/api/sync/`, with the page's own cookie; no app-server method, so the
 // bridge policy is unchanged. The desktop app has no hub of its own and shows none of this yet.
 
+import { approvalScope, plainLine, type ApprovalScope } from "./approval-scope";
 import { NODE_SILENT } from "./store";
 
 /** A thread as the hub lists it (ragon-rs/web/src/sync_store.rs `ThreadView::listed`). */
@@ -372,7 +373,7 @@ export function foldLive(view: LiveView, events: { message: LiveMessage }[], now
         break;
       case "item/started":
       case "item/completed": {
-        if (item.type === "fileChange") changes[text(item.id)] = (Array.isArray(item.changes) ? item.changes.map(record) : []).map((change) => text(change.path)).filter(Boolean);
+        if (item.type === "fileChange") changes[text(item.id)] = (Array.isArray(item.changes) ? item.changes.map(record) : []).map(changed).filter(Boolean);
         if (item.type === "commandExecution") commands[text(item.id)] = text(item.command);
         const entry = itemOf(item);
         if (!entry) break;
@@ -441,16 +442,26 @@ export function liveShown(view: LiveView, transcript: SyncedItem[]): { transcrip
   return { transcript: view.base === 0 ? [] : cut < 0 ? transcript : transcript.slice(0, cut + 1), live };
 }
 
+/** A changed file, with where it goes when it is moved. */
+function changed(change: Record<string, unknown>): string {
+  const to = text(record(change.kind).move_path);
+  return text(change.path) && to ? `${text(change.path)} → ${to}` : text(change.path);
+}
+
+/** What a card says beside the command or the files; with anything in `unshown` it offers no Approve. */
+type Scope = Pick<ApprovalScope, "reason" | "lines" | "unshown">;
+
 /** A waiting approval as the page shows it, or null for a question answered on the device itself. */
-export function approvalOf(request: WaitingRequest, view: LiveView): { kind: "command"; command: string; cwd: string; reason: string } | { kind: "files"; files: string[]; reason: string } | null {
+export function approvalOf(request: WaitingRequest, view: LiveView): ({ kind: "command"; command: string } & Scope) | ({ kind: "files"; files: string[] } & Scope) | null {
   if (!ANSWERABLE.includes(request.method)) return null;
   const params = record(request.params);
-  const reason = text(params.reason);
   const itemId = text(params.itemId);
+  const files = view.changes[itemId] ?? [];
+  const { command, reason, lines, unshown } = approvalScope(request.method, params, { command: view.commands[itemId], files });
   if (request.method === "item/commandExecution/requestApproval") {
-    return { kind: "command", command: text(params.command) || view.commands[itemId] || "", cwd: text(params.cwd), reason };
+    return { kind: "command", command, reason, lines, unshown };
   }
-  return { kind: "files", files: view.changes[itemId] ?? [], reason };
+  return { kind: "files", files: files.map(plainLine), reason, lines, unshown };
 }
 
 /** Other devices' threads, grouped by device in the order of each device's newest thread. */
