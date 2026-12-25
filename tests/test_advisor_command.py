@@ -493,14 +493,19 @@ def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_pl
 def test_setup_writes_the_link_files_remove_deletes_them_and_setup_again_renews(env, capsys):
     assert run(env, "setup", "--half", "0", "--peer", "p") == 0
     key, peers = env.root / "link.key", env.root / "link.peers"
-    assert key.read_text() == "PRIVATE-OWN" and key.stat().st_mode & 0o777 == 0o600
+    assert key.read_text() == "PRIVATE-OWN"
+    # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
+    if os.name == "posix":
+        assert key.stat().st_mode & 0o777 == 0o600
     assert peers.read_text() == "ssh-ed25519 AAAApeer\n"
     assert run(env, "remove") == 0
     assert not key.exists() and not peers.exists()
     env.keys.peer_key = "ssh-ed25519 AAAArepaired"
     assert run(env, "setup", "--half", "0", "--peer", "p") == 0
     assert peers.read_text() == "ssh-ed25519 AAAArepaired\n"
-    assert key.stat().st_mode & 0o777 == 0o600
+    # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
+    if os.name == "posix":
+        assert key.stat().st_mode & 0o777 == 0o600
 
 
 def test_setup_again_over_existing_files_replaces_them(env):
@@ -805,7 +810,10 @@ def windows_scm(env, monkeypatch, tmp_path):
     env.system = BrokenSystem()
     env.engine = FailingEngine()
     scm = FakeWindowsSCM()
-    monkeypatch.setenv("SYSTEMROOT", str(tmp_path))
+    # What makes a system have a service manager where none is named. A real SYSTEMROOT is kept: a
+    # child the test starts inherits it, and without the system's folder it cannot open a socket.
+    if not Path(os.environ.get("SYSTEMROOT", "")).is_absolute():
+        monkeypatch.setenv("SYSTEMROOT", str(tmp_path))
     machine = tmp_path / "machine folder"
     machine.mkdir()
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(lambda: machine))
@@ -2474,6 +2482,10 @@ def test_a_stage_registered_while_a_removal_waits_is_changed_only_under_the_lock
         assert _taken(env.root / "link.lock")
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows deletes no file that is open, and the waiter keeps the lock's file open",
+)
 def test_who_waited_for_a_lock_file_that_a_wipe_deleted_takes_the_new_one(tmp_path):
     entered, leave = threading.Event(), threading.Event()
 
