@@ -23,6 +23,7 @@ from dreamference.advisor import (
     SystemdHost,
 )
 from dreamference.advisor.link_authorization import STATE_REL
+from dreamference.advisor.model_source import ModelSource
 from dreamference.advisor.stage_answers import StageAnswers
 from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR, StageLayout
 from dreamference.advisor.stage_record import StageRecord
@@ -98,14 +99,24 @@ class AdvisorCommand:
             made.layout, made.peer_ready, made.others = layout, front, others
             return made
 
+        source: ModelSource = HuggingFaceSource()
+        manifest_sha256, stage_manifest = PAIR.manifest, ""
+        if windows:
+            from dreamference.advisor.windows_pair_pins import WindowsPairPins
+            from dreamference.advisor.windows_pair_source import WindowsPairSource
+
+            pins = WindowsPairPins.release()
+            source = WindowsPairSource(root, source, pins)
+            manifest_sha256, stage_manifest = pins.store_sha256, pins.manifest_sha256
         env = AdvisorEnv(
             root=root,
             engine=engine(PAIR),
-            source=HuggingFaceSource(),
+            source=source,
             system=SystemdHost(),
             probe=SshLinkProbe(),
             keys=SshLinkKeys(pair),
-            manifest_sha256=PAIR.manifest,
+            manifest_sha256=manifest_sha256,
+            stage_manifest=stage_manifest,
             peer_id=lambda peer: pair.trust(peer).node,
             windows=windows,
             windows_service=WindowsServiceManager() if windows else None,
