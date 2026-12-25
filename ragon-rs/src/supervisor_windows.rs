@@ -25,6 +25,12 @@ pub fn run_cli(args: &[String]) -> i32 {
         if node_job_windows::is_job_operation(args) {
             return node_job_windows::run_cli(args);
         }
+        if let Some((job, rest)) = args.split_first()
+            && job == "job"
+        {
+            let web_home = ragon_supervisor::node_home::web_home(&ragon_supervisor::cli::default_state_dir());
+            return ragon_supervisor::job_cli::run(rest, &|| win::airgap_on(&web_home));
+        }
         match ragon_supervisor::cli::parse(args) {
             Ok(opts) if opts.command == "run" => {
                 // Before anything reads a switch: the service reads what Admin writes.
@@ -197,12 +203,16 @@ mod win {
     use crate::node_advertise_windows::{network_categories, public_reason, Registration};
     use crate::node_link;
     use ragon_remote_node::node_doors::NodeDoors;
-    use ragon_supervisor::cli::Options;
+    use ragon_supervisor::cli::{AirgapReader, Options};
     use std::io::Write;
     use std::path::PathBuf;
 
-    fn airgap_on(web_home: &std::path::Path) -> bool {
+    pub fn airgap_on(web_home: &std::path::Path) -> bool {
         super::node_airgapped(web_home, &crate::airgapped::resolve(None))
+    }
+
+    fn airgap_reader(web_home: PathBuf) -> Option<AirgapReader> {
+        Some(std::sync::Arc::new(move || airgap_on(&web_home)))
     }
 
     /// The ports of the node once it follows a primary (src/node_link.rs), and the folder its pin
@@ -245,6 +255,10 @@ mod win {
 
         fn airgapped(&self) -> Option<bool> {
             Some(airgap_on(&self.web_home))
+        }
+
+        fn airgap_reader(&self) -> Option<AirgapReader> {
+            airgap_reader(self.web_home.clone())
         }
     }
 
@@ -314,6 +328,11 @@ mod win {
         // sidecars that reach out (web search) hear it in RAGON_AIRGAPPED and are restarted on a change.
         fn airgapped(&self) -> Option<bool> {
             Some(airgap_on(&self.data_root.join("web")))
+        }
+
+        // A job here has the network, so none runs while the node is at `on` (job_service.rs).
+        fn airgap_reader(&self) -> Option<AirgapReader> {
+            airgap_reader(self.data_root.join("web"))
         }
 
         fn on_sidecars(&mut self, advertised: &[(String, u16)]) {

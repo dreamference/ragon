@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::cli::windows_command_line;
+use crate::cli::{AirgapReader, windows_command_line};
 use crate::job_exec;
 use crate::jobs::{self, Store};
 use crate::json::Value;
@@ -160,6 +160,59 @@ pub fn refuse_all(jobs_dir: &Path, why: &str, stop: &AtomicBool, log: &dyn Fn(&s
     }
 }
 
+/// The job service as its keeper needs it: the service manager on Windows, a stand-in in the tests.
+pub trait Control {
+    /// Its state (`running`, `stopped`, ...); `Ok(None)` when it is not installed.
+    ///
+    /// # Errors
+    /// `AlreadyExists`: another program's service has the name. Else it could not be read.
+    fn state(&self) -> std::io::Result<Option<String>>;
+    /// # Errors
+    /// It could not be started.
+    fn start(&self) -> std::io::Result<()>;
+    /// # Errors
+    /// It could not be stopped.
+    fn stop(&self) -> std::io::Result<()>;
+}
+
+/// Keeps the job service of `service` running until `stop` is set, then stops it. A change is told to
+/// `log`.
+pub fn hold_with(control: &dyn Control, service: &str, store: &Store, _airgapped: Option<&AirgapReader>, stop: &AtomicBool, log: &dyn Fn(&str)) {
+    let own = name(service);
+    let mut said = String::new();
+    while !stop.load(Ordering::SeqCst) {
+        let line = match control.state() {
+            Ok(Some(state)) if state == "stopped" => match control.start() {
+                Ok(()) => format!("job service {own}: started"),
+                Err(e) => format!("job service {own}: {e}"),
+            },
+            Ok(Some(_)) => String::new(),
+            Ok(None) => {
+                let why = missing(service);
+                refuse_queued(store, &why);
+                why
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let why = format!("this node runs no jobs: {e}");
+                refuse_queued(store, &why);
+                why
+            }
+            Err(e) => format!("job service {own}: {e}"),
+        };
+        if !line.is_empty() && line != said {
+            log(&line);
+            said = line;
+        }
+        pause(stop);
+    }
+    if let Ok(Some(state)) = control.state()
+        && state != "stopped"
+        && let Err(e) = control.stop()
+    {
+        log(&format!("job service {own}: {e}"));
+    }
+}
+
 /// What [`remove`] did.
 #[cfg(windows)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,10 +231,11 @@ pub use windows::{ensure, hold, program, remove};
 mod windows {
     use std::io;
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
-    use super::{Removal, command_line, foreign, is_ours, missing, name, node_of, pause, refuse_queued, split_command_line};
+    use super::{Control, Removal, command_line, foreign, hold_with, is_ours, name, node_of, split_command_line};
+    use crate::cli::AirgapReader;
     use crate::jobs::Store;
     use crate::model_inbox::service_sid;
     use crate::windows_service as services;
@@ -273,43 +327,34 @@ mod windows {
         }
     }
 
-    /// Keeps the job service running until `stop` is set, then stops it. A change is told to `log`.
-    pub fn hold(service: &str, jobs_dir: &Path, stop: &AtomicBool, log: &dyn Fn(&str)) {
-        let (own, program) = (name(service), program(service));
-        let store = Store::new(jobs_dir);
-        let mut said = String::new();
-        while !stop.load(Ordering::SeqCst) {
-            let line = match installed(service, &program).and_then(|line| line.map_or(Ok(None), |_| services::query(&own))) {
-                Ok(Some(found)) if found.state == "stopped" => match services::start(&own) {
-                    Ok(()) => format!("job service {own}: started"),
-                    Err(e) => format!("job service {own}: {e}"),
-                },
-                Ok(Some(_)) => String::new(),
-                Ok(None) => {
-                    let why = missing(service);
-                    refuse_queued(&store, &why);
-                    why
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    let why = format!("this node runs no jobs: {e}");
-                    refuse_queued(&store, &why);
-                    why
-                }
-                Err(e) => format!("job service {own}: {e}"),
-            };
-            if !line.is_empty() && line != said {
-                log(&line);
-                said = line;
+    /// The job service of `service`, whose program is `program`.
+    struct Installed<'a> {
+        service: &'a str,
+        own: String,
+        program: String,
+    }
+
+    impl Control for Installed<'_> {
+        fn state(&self) -> io::Result<Option<String>> {
+            match installed(self.service, &self.program)? {
+                Some(_) => Ok(services::query(&self.own)?.map(|found| found.state.to_string())),
+                None => Ok(None),
             }
-            pause(stop);
         }
-        if let Ok(Some(_)) = installed(service, &program)
-            && let Ok(Some(found)) = services::query(&own)
-            && found.state != "stopped"
-            && let Err(e) = services::stop(&own, STOP)
-        {
-            log(&format!("job service {own}: {e}"));
+
+        fn start(&self) -> io::Result<()> {
+            services::start(&self.own)
         }
+
+        fn stop(&self) -> io::Result<()> {
+            services::stop(&self.own, STOP).map(|_| ())
+        }
+    }
+
+    /// [`hold_with`] on the installed job service of `service`.
+    pub fn hold(service: &str, jobs_dir: &Path, airgapped: Option<&AirgapReader>, stop: &AtomicBool, log: &dyn Fn(&str)) {
+        let control = Installed { service, own: name(service), program: program(service) };
+        hold_with(&control, service, &Store::new(jobs_dir), airgapped, stop, log);
     }
 }
 
@@ -400,5 +445,60 @@ mod tests {
         assert!(no_service("ragon-node").contains("/install.ps1))) -Role node`"), "{}", no_service("ragon-node"));
         assert!(no_service("my-node").contains("`ragon server install --name my-node -- <engine> [args...]`"), "{}", no_service("my-node"));
         assert!(!no_service("ragon-node").contains("ragon server install"), "{}", no_service("ragon-node"));
+    }
+
+    /// The service manager for one look of [`hold_with`]: the look that asks first is the last one.
+    struct OneLook<'a> {
+        state: std::cell::Cell<Option<&'static str>>,
+        did: std::cell::RefCell<Vec<&'static str>>,
+        stop: &'a AtomicBool,
+    }
+
+    impl Control for OneLook<'_> {
+        fn state(&self) -> std::io::Result<Option<String>> {
+            self.stop.store(true, Ordering::SeqCst);
+            Ok(self.state.get().map(str::to_string))
+        }
+
+        fn start(&self) -> std::io::Result<()> {
+            self.did.borrow_mut().push("start");
+            self.state.set(Some("running"));
+            Ok(())
+        }
+
+        fn stop(&self) -> std::io::Result<()> {
+            self.did.borrow_mut().push("stop");
+            self.state.set(Some("stopped"));
+            Ok(())
+        }
+    }
+
+    /// Tracker #3657: a job of this node has the network and the account that takes it may not read
+    /// what Admin set, so the node's service, which reads it, lets none run while the node is at `on`.
+    #[test]
+    fn an_air_gapped_node_runs_no_job_and_refuses_the_queued_ones() {
+        for (at, on, wanted, did) in [
+            ("stopped", true, "refused", &[][..]),
+            ("running", true, "refused", &["stop"]),
+            ("stopped", false, "queued", &["start", "stop"]),
+            ("running", false, "queued", &["stop"]),
+        ] {
+            let root = std::env::temp_dir().join(format!("ragon-job-service-airgap-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let store = Store::new(root.clone());
+            let id = "20261225-2000-001";
+            std::fs::create_dir_all(store.job_dir(id).unwrap()).unwrap();
+            store.write(&Value::Object(vec![("id".into(), Value::str(id)), ("status".into(), Value::str("queued"))])).unwrap();
+            let stop = AtomicBool::new(false);
+            let control = OneLook { state: std::cell::Cell::new(Some(at)), did: Default::default(), stop: &stop };
+            let reader: AirgapReader = std::sync::Arc::new(move || on);
+            hold_with(&control, "ragon-node", &store, Some(&reader), &stop, &|_| {});
+            let record = store.read(id).unwrap();
+            assert_eq!(jobs::status_of(&record), wanted, "{at}, air-gapped {on}");
+            assert_eq!(control.did.borrow().as_slice(), did, "{at}, air-gapped {on}");
+            let note = record.get("note").and_then(Value::as_str).unwrap_or_default();
+            assert_eq!(note.contains("air-gapped"), on, "{note}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 }

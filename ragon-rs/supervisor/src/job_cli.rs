@@ -124,8 +124,9 @@ fn sandbox_of(opts: &JobOptions) -> Result<Sandbox, String> {
     }
 }
 
-/// Runs `server job <args>` and returns the exit code.
-pub fn run(args: &[String]) -> i32 {
+/// Runs `server job <args>` and returns the exit code. `airgapped` says whether the node is at `on`;
+/// asked for a `submit` only.
+pub fn run(args: &[String], airgapped: &dyn Fn() -> bool) -> i32 {
     let Some((verb, rest)) = args.split_first() else {
         eprintln!("{USAGE}");
         return 2;
@@ -145,7 +146,7 @@ pub fn run(args: &[String]) -> i32 {
         return 2;
     }
     match verb.as_str() {
-        "submit" => submit(&store, opts.xcode_select),
+        "submit" => submit(&store, &mut std::io::stdin(), opts.xcode_select, airgapped()),
         "list" => {
             let mut records = store.records();
             records.sort_by(|a, b| {
@@ -203,9 +204,9 @@ fn done(result: Result<bool, String>, id: &str, otherwise: &str) -> i32 {
     }
 }
 
-fn submit(store: &Store, xcode_select: Option<PathBuf>) -> i32 {
+fn submit(store: &Store, input: &mut dyn Read, xcode_select: Option<PathBuf>, _airgapped: bool) -> i32 {
     let mut text = String::new();
-    if let Err(e) = std::io::stdin().read_to_string(&mut text) {
+    if let Err(e) = input.read_to_string(&mut text) {
         eprintln!("cannot read the request: {e}");
         return 2;
     }
@@ -604,9 +605,9 @@ mod tests {
 
     #[test]
     fn verbs_need_an_id() {
-        assert_eq!(run(&args(&["status", "--jobs-dir", "/nonexistent-ragon-jobs"])), 2);
-        assert_eq!(run(&args(&["bogus"])), 2);
-        assert_eq!(run(&[]), 2);
+        assert_eq!(run(&args(&["status", "--jobs-dir", "/nonexistent-ragon-jobs"]), &|| false), 2);
+        assert_eq!(run(&args(&["bogus"]), &|| false), 2);
+        assert_eq!(run(&[], &|| false), 2);
     }
 
     #[test]
@@ -678,6 +679,24 @@ mod tests {
                 assert_eq!(profile, DEFAULT_PERMISSION_PROFILE);
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// Tracker #3657: the node's own level counts, not only the one the job asks for.
+    #[test]
+    fn a_job_submitted_on_an_air_gapped_node_has_no_network() {
+        let request = r#"{"id": "20261225-2000-001", "repo": "demo", "commit": "COMMIT", "command": ["true"], "memory": "1G", "airgapped": "off"}"#
+            .replace("COMMIT", &"a".repeat(40));
+        for on in [true, false] {
+            let root = std::env::temp_dir().join(format!("ragon-job-level-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let store = Store::new(root.clone());
+            let code = submit(&store, &mut request.as_bytes(), None, on);
+            let level = store.read("20261225-2000-001").map(|r| r.get("airgapped").and_then(Value::as_str).unwrap_or("").to_string());
+            // Windows cannot cut a job's network, so it takes none.
+            let wanted = if !on { (0, Some("off")) } else if cfg!(windows) { (1, None) } else { (0, Some("on")) };
+            assert_eq!((code, level.as_deref()), wanted, "air-gapped {on}");
+            let _ = std::fs::remove_dir_all(&root);
         }
     }
 }
