@@ -239,7 +239,6 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
         }
     }
     refuse_busy(host)?;
-    host.stop().context("could not stop the service; nothing was changed")?;
     let (current, previous) = (install.current(), install.previous());
     let restart = |why: String| -> anyhow::Error {
         match host.start_healthy() {
@@ -247,6 +246,10 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
             Err(e) => anyhow::anyhow!("{why}; and the old version did not start: {e}"),
         }
     };
+    // The stop has parts: the model server may be down already when a later one fails.
+    if let Err(e) = host.stop() {
+        return Err(restart(format!("could not stop the service, so no file was changed: {e:#}")));
+    }
     if previous.exists() {
         if let Err(e) = std::fs::remove_dir_all(&previous) {
             return Err(restart(format!("could not remove the older rollback folder: {e}")));
