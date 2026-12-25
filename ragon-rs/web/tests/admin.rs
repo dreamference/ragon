@@ -4573,6 +4573,10 @@ async fn rest_a_started_command_and_its_retry_name_the_operation_in_location() {
     }
 }
 
+/// How many times the key's three reads are sent when a second of the system clock keeps turning
+/// under them: three that never share one second cannot show the refusal.
+const X13_ONE_SECOND_TRIES: u32 = 50;
+
 #[tokio::test]
 async fn x13_a_key_and_a_session_each_get_their_own_rate_limit_and_a_429_with_retry_after() {
     use ragon_web_server::admin::ratelimit::{Bucket, Limits};
@@ -4580,13 +4584,27 @@ async fn x13_a_key_and_a_session_each_get_their_own_rate_limit_and_a_429_with_re
     let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
     env.server.admin.set_parts(move |parts| parts.keys = store);
     let read = rest_key(&env, "read", &["status"], 1).await;
-    env.server.admin.set_rate_limits(Limits { reads: Bucket { per_minute: 60, burst: 2 }, writes: Bucket { per_minute: 6, burst: 1 } });
+    let key_limits = Limits { reads: Bucket { per_minute: 60, burst: 2 }, writes: Bucket { per_minute: 6, burst: 1 } };
+    env.server.admin.set_rate_limits(key_limits);
     let mut inventory = Spec::get(&format!("v1/nodes/{N1}/server")).as_token(read);
     inventory.origin = None;
-    // The key: two reads pass, the third is refused in the documented error schema.
-    assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
-    assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
-    let (status, headers, body) = send_head(&env, &inventory).await;
+    // The key: two reads pass, the third is refused in the documented error schema. The limiter
+    // counts whole seconds of the system clock, and at 60 a minute a second that turns between two
+    // of these reads gives back a token. The refusal is checked on three reads of one second: when
+    // the clock shows a second turned while they ran, they are sent again from a full bucket.
+    let mut tries = 0u32;
+    let (status, headers, body) = loop {
+        let second = env.server.admin.clock.now();
+        assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
+        assert_eq!(send(&env, &inventory).await.0, StatusCode::OK);
+        let answer = send_head(&env, &inventory).await;
+        if env.server.admin.clock.now() == second {
+            break answer;
+        }
+        tries += 1;
+        assert!(tries < X13_ONE_SECOND_TRIES, "a second turned under each of {tries} tries");
+        env.server.admin.set_rate_limits(key_limits);
+    };
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(headers[header::RETRY_AFTER], "1");
     assert_eq!(json_of(&body)["error"]["code"], "rate_limited");
@@ -4602,10 +4620,21 @@ async fn x13_a_key_and_a_session_each_get_their_own_rate_limit_and_a_429_with_re
     }
     // Writes have their own bucket: the second changing action in the minute is refused.
     let write = |n: u32| Spec::post("run", run_body(N1, "chat.stop", json!({}), 200 + n));
+    let second = env.server.admin.clock.now();
     assert_ne!(send(&env, &write(0)).await.0, StatusCode::TOO_MANY_REQUESTS);
     let (status, headers, _) = send_head(&env, &write(1)).await;
+    // The wait counts whole seconds of the clock from the first write's token: ten at 6 a minute,
+    // one less for each second that turned while the two writes ran. The limiter reads the clock
+    // inside the time measured here, so these are its right answers, and only these.
+    let turned = env.server.admin.clock.now().saturating_sub(second);
+    assert!(turned < 10, "{turned} seconds passed between the two writes: the token was back");
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(headers[header::RETRY_AFTER], "10");
+    let waits: Vec<String> = (0..=turned).map(|seconds| (10 - seconds).to_string()).collect();
+    let retry_after = headers[header::RETRY_AFTER].to_str().unwrap().to_string();
+    assert!(
+        waits.contains(&retry_after),
+        "Retry-After {retry_after} with {turned} seconds turned under the two writes: not one of {waits:?}"
+    );
     // Another session of the same account has its own bucket.
     env.users.lock().unwrap().insert(ANA_PHONE.into(), profile("u1", "ana", "admin"));
     assert_ne!(send(&env, &write(2).as_token(ANA_PHONE)).await.0, StatusCode::TOO_MANY_REQUESTS);
