@@ -1334,6 +1334,15 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     # sc.exe is the fallback when the binary is gone or that fails.
     $Ragon = Join-Path $Paths.Bin "ragon.exe"
     $Done = $false
+    # This node's half of an Advisor pair (windows_service_manager.py registers it): it runs from the
+    # same folder, and a program that runs cannot be deleted. Its account ends with the service.
+    $Advisor = & $Hooks.JobService "RagonAdvisor"
+    $AdvisorHere = $Advisor -and $Advisor.Line.IndexOf($Ragon, [StringComparison]::OrdinalIgnoreCase) -ge 0
+    if ($AdvisorHere) {
+        Invoke-NodeNative $Tools.Sc @("stop", "RagonAdvisor") | Out-Null
+        Invoke-NodeNative $Tools.Sc @("delete", "RagonAdvisor") | Out-Null
+        & $Hooks.RemoveFirewall @("Ragon-Advisor-Link")
+    }
     Remove-NodeNightTimer $Paths $Tools $Hooks
     if (Test-Path $Ragon) {
         $Done = ((Invoke-NodeNative $Tools.Ragon @("server", "uninstall", "--name", $NodeServiceName)) -eq 0)
@@ -1382,6 +1391,8 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         if (Test-Path $Paths.Root) { throw "could not remove $($Paths.Root); a file in it is still in use." }
         $Removed += "distribution"
     }
+    # The pair's key and the engine's log, which is open until the program has ended.
+    if ($AdvisorHere) { Remove-NodeTree (Join-Path $env:SystemRoot "RagonAdvisor") }
     # Kept data passes to Administrators first: files the job account wrote would otherwise be
     # owned by a deleted account's SID, which the next install refuses to adopt.
     if (-not $RemoveData -and (Test-Path $Paths.State)) {
