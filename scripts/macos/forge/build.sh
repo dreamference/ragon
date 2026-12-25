@@ -5,7 +5,7 @@
 #
 # Fetches Go at the pinned version and checks its sum, clones the pinned tag and checks the commit
 # against the pin (a moved tag fails), builds with -trimpath, no VCS stamp, a fixed build time
-# (the tag commit's) and the sqlite tags, and writes <out dir>/forgejo and forgejo.sha256.
+# (the tag commit's) and the pin's tags, and writes <out dir>/forgejo and forgejo.sha256.
 # Two runs from the same pin give the same sha-256 (reproduce.sh compares them).
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
