@@ -1406,3 +1406,74 @@ fn a_night_task_queued_by_a_repeating_automation_gets_a_run_with_its_result() {
     assert_eq!(night[0]["state"], "done");
     assert_eq!(night[0]["findings"], true);
 }
+
+// Bug #2360.
+#[test]
+fn a_read_interrupted_night_run_takes_the_final_state_of_the_finished_task() {
+    let rig = rig();
+    let task_id = "20261205-0100-int";
+    let run_id = format!("night-{task_id}");
+    write_night_task(&rig, task_id, "interrupted");
+    let marked = call(&rig, "POST", &format!("/api/automations/runs/{run_id}/read"), &[], json!({ "value": true }));
+    assert_eq!(marked.status, 200, "{:?}", marked.body);
+    assert_eq!(marked.body["run"]["state"], "timed_out");
+
+    write_night_task(&rig, task_id, "done");
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    let runs = listed.body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["state"], "done", "{:?}", runs[0]);
+    assert!(runs[0]["error"].is_null(), "{:?}", runs[0]);
+    assert_eq!(runs[0]["read"], false, "the finished result is unread again: {:?}", runs[0]);
+    assert_eq!(runs[0]["archived"], false, "{:?}", runs[0]);
+}
+
+// Bug #2360: an archived interrupted run that finishes with a result is unarchived; pinned stays.
+#[test]
+fn an_archived_pinned_interrupted_night_run_that_finishes_is_unarchived_and_stays_pinned() {
+    let rig = rig();
+    let task_id = "20261205-0100-arc";
+    let run_id = format!("night-{task_id}");
+    write_night_task(&rig, task_id, "interrupted");
+    for action in ["read", "archive", "pin"] {
+        let done = call(&rig, "POST", &format!("/api/automations/runs/{run_id}/{action}"), &[], json!({ "value": true }));
+        assert_eq!(done.status, 200, "{action}: {:?}", done.body);
+    }
+    write_night_task(&rig, task_id, "done");
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    let runs = listed.body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["state"], "done", "{:?}", runs[0]);
+    assert_eq!(runs[0]["read"], false, "{:?}", runs[0]);
+    assert_eq!(runs[0]["archived"], false, "{:?}", runs[0]);
+    assert_eq!(runs[0]["pinned"], true, "{:?}", runs[0]);
+}
+
+// Bug #2651: a read of an unchanged task neither brings back a discarded branch nor rewrites the machine.
+#[test]
+fn a_read_of_an_unchanged_night_task_keeps_a_discarded_branch_gone_and_the_stored_machine() {
+    let rig = rig();
+    let task_id = "20261205-0100-dis";
+    let run_id = format!("night-{task_id}");
+    write_night_task(&rig, task_id, "done");
+    let path = rig.store.codex_home().join(format!("night/tasks/{task_id}.json"));
+    let mut task: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    task["result"] = json!({ "branch": format!("night/{task_id}") });
+    std::fs::write(&path, serde_json::to_vec(&task).unwrap()).unwrap();
+    let marked = call(&rig, "POST", &format!("/api/automations/runs/{run_id}/read"), &[], json!({ "value": true }));
+    assert_eq!(marked.status, 200, "{:?}", marked.body);
+    assert_eq!(marked.body["run"]["branch"], format!("night/{task_id}"), "{:?}", marked.body);
+    // What a discard leaves: no branch, no worktree; and the run was stored by another machine.
+    let mut stored = rig.store.load_run("night-shift", &run_id).unwrap();
+    stored.branch = None;
+    stored.worktree = None;
+    stored.machine = Some("box-b".to_owned());
+    rig.store.save_run(&stored).unwrap();
+
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    let runs = listed.body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(runs[0]["branch"].is_null(), "the discarded branch is not back: {:?}", runs[0]);
+    assert_eq!(runs[0]["machine"], "box-b", "{:?}", runs[0]);
+    assert_eq!(runs[0]["read"], true, "{:?}", runs[0]);
+}

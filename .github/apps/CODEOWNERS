@@ -1503,6 +1503,8 @@
 /tests/test_remote_public_acme_http.py @dreamference/nodes @dreamference/security
 /desktop/electron/src/ssh-connections.ts        @dreamference/desktop
 /desktop/electron/src/ssh-connections.test.ts   @dreamference/desktop
+/desktop/electron/src/symlink-support.ts      @dreamference/desktop
+/desktop/electron/src/symlink-support.test.ts @dreamference/desktop
 /desktop/electron/e2e/ssh-connections.e2e.ts    @dreamference/desktop
 /desktop/shared/ssh-connection.ts               @dreamference/desktop
 /desktop/electron/src/advisor.ts                @dreamference/desktop

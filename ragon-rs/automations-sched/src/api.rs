@@ -611,6 +611,9 @@ impl Api {
         let after = query.get("after").and_then(|value| value.parse::<i64>().ok());
         match self.store.list_runs(None, None) {
             Ok(mut runs) => {
+                for record in &mut runs {
+                    self.refresh_night_run(record);
+                }
                 runs.extend(self.synthesize_legacy_night_runs(&runs));
                 if let Some(floor) = after {
                     runs.retain(|record| Self::stamp(record) > floor);
@@ -673,7 +676,10 @@ impl Api {
 
     fn find_run_with_night(&self, run_id: &str) -> Result<RunRecord, AutomationError> {
         match self.store.find_run(run_id) {
-            Ok(record) => Ok(record),
+            Ok(mut record) => {
+                self.refresh_night_run(&mut record);
+                Ok(record)
+            }
             Err(AutomationError::NotFound(_)) => {
                 if let Some(task_id) = run_id.strip_prefix("night-")
                     && let Some(synthesized) = self.synthesize_night_run_for_task(task_id)
@@ -683,6 +689,32 @@ impl Api {
                 Err(AutomationError::NotFound(format!("run '{run_id}'")))
             }
             Err(err) => Err(err),
+        }
+    }
+
+    /// A stored Night Shift run (made when the user marked it read, pinned or archived it) keeps the
+    /// user's marks but takes everything else from the task as it is now: an interrupted task that is
+    /// run again and finishes must not stay "interrupted". A task still queued or running changes nothing.
+    fn refresh_night_run(&self, record: &mut RunRecord) {
+        if record.automation_id != "night-shift" {
+            return;
+        }
+        let Some(task_id) = record.night_task_id.clone() else { return };
+        let Some(fresh) = self.synthesize_night_run_for_task(&task_id) else { return };
+        if fresh.run_id != record.run_id {
+            return;
+        }
+        // A read refreshes the stored record only when the task has moved on since it was stored. An unchanged task
+        // must not undo what the record holds: a discarded branch (#2651), the machine that stored it, the person's marks.
+        if fresh.state == record.state && fresh.ended_at_ms == record.ended_at_ms {
+            return;
+        }
+        // A new result is unread and, when it has findings, unarchived again (#2360); the pin stays.
+        let (pinned, machine) = (record.pinned, record.machine.take());
+        *record = fresh;
+        record.pinned = pinned;
+        if machine.as_deref().is_some_and(|m| !m.is_empty()) {
+            record.machine = machine;
         }
     }
 

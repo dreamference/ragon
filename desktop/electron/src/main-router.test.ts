@@ -109,6 +109,12 @@ vi.mock("electron", () => ({
 // Even an accidentally broadened fixture must never start an installed program or connect.
 vi.mock("node:child_process", () => {
   const block = () => { throw new Error("unexpected subprocess in IPC fixture"); };
+  // Like the real execFile, the promisified form also hands out the child, whose stdin the caller may close.
+  const promised = (...args: unknown[]) => Object.assign(
+    new Promise((resolve, reject) => { desktop.execFile(...args, (error: unknown, result: unknown) => (error ? reject(error) : resolve(result))); }),
+    { child: { stdin: { end: () => {} } } },
+  );
+  Object.assign(desktop.execFile, { [Symbol.for("nodejs.util.promisify.custom")]: promised });
   const methods = { execFile: desktop.execFile, execFileSync: block, exec: block, execSync: block, spawn: desktop.spawn, spawnSync: block };
   return { ...methods, default: methods };
 });
