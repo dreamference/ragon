@@ -24,6 +24,7 @@ import pytest
 
 from dreamference.audit.egress_audit import PASS, TRACED_SYSCALLS, TUI, EgressAudit
 from dreamference.audit.strace_parser import StraceParser
+from dreamference.audit.tui_session import TuiSession
 
 BINARY = os.environ.get("RAGON_E2E_RAGON", "")
 REQUIRED = os.environ.get("RAGON_REQUIRE_BUILT") == "1"
@@ -181,12 +182,36 @@ def test_exec_opens_no_vendor_sign_in_and_contacts_no_vendor(node, tmp_path):
     assert not reads, reads[:5]
 
 
-@pytest.mark.skipif(
-    sys.platform == "darwin",
-    reason="the terminal interface's trace needs strace; on macOS only `exec` is checked (#2506)",
-)
+# Writes how the program ended to the file in $0: a kill after the reply would otherwise look like a quit.
+RECORD_EXIT = '"$@"; echo $? > "$0"'
+
+
+def mac_tui_session(node: str, work_dir: Path, prompt: str) -> tuple[dict, str]:
+    """The terminal interface in the sandbox: what `TuiSession` saw, and the exit status ("" if unknown)."""
+    home = work_dir / "vendor-home"
+    codex = vendor_home(home)
+    repo, state, env = EgressAudit.prepare_session(str(work_dir / "work"), node)
+    env["HOME"] = str(home)
+    TuiSession.trust(state, repo)
+    status = work_dir / "status"
+    command = sandboxed([BINARY], EgressAudit.allowed_ports(node, TUI), codex)
+    outcome = TuiSession.run(
+        ["/bin/sh", "-c", RECORD_EXIT, str(status), *command], repo, env, state, prompt, 120
+    )
+    return outcome, status.read_text().strip() if status.exists() else ""
+
+
 def test_the_terminal_interface_contacts_no_vendor(node, tmp_path):
     require_tools()
+    if on_mac():
+        outcome, status = mac_tui_session(node, tmp_path, "say hi")
+        # A refused connection or read kills the program: status 137, or no reply.
+        assert (outcome["replied"], outcome["stage"], status) == (True, "quit", "0"), (
+            status,
+            outcome["stage"],
+            outcome["screen"][-2000:],
+        )
+        return
     trace, replied, _ = EgressAudit.trace_session(
         BINARY, node, "say hi", str(tmp_path / "work"), session=TUI
     )
