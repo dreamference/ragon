@@ -5752,7 +5752,7 @@ class DreamferenceCLIController:
         from dreamference.cli.advisor_command import AdvisorCommand
 
         words = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
-        words.add_argument("--config")
+        words.add_argument("--config", help="The settings file, as in the real parser")
         try:
             known, _ = words.parse_known_args(raw_argv)
         except argparse.ArgumentError:
