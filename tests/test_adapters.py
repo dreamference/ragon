@@ -942,7 +942,9 @@ def test_adapter_list_on_a_node_prints_what_the_store_holds(tmp_path, monkeypatc
     monkeypatch.setattr(NodeIdentity, "path", classmethod(lambda cls: identity))
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: node))
     monkeypatch.setattr(
-        AdapterVerifier, "served_base", classmethod(lambda cls, host, model: served(base_snapshot()))
+        AdapterVerifier,
+        "served_base",
+        classmethod(lambda cls, host, model: served(base_snapshot())),
     )
     with pytest.raises(SystemExit) as stopped:
         DreamferenceCLIController.run_cli(["adapter", "list"])
@@ -951,6 +953,7 @@ def test_adapter_list_on_a_node_prints_what_the_store_holds(tmp_path, monkeypatc
     assert f"Served base: {DEFAULT_MODEL_ALIAS} (server)" in out
     assert "rust 1.0.0  Rust" in out and ADAPTER_REPO in out
     assert "No adapters installed." not in out and "base mismatch" not in out
+
 
 @pytest.mark.parametrize(
     ("argv", "env", "expected"),

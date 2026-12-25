@@ -382,12 +382,28 @@ def test_remote_code_bundle_options_reach_the_written_bundle(monkeypatch, tmp_pa
 
     target = tmp_path / "bundle.txt"
     # `newbox` and `deploy` differ, so the script shows which option carried which value.
-    assert _go(tmp_path, "remote", "code", "--bundle-file", str(target), "--ttl", "2h",
-               "--join", "--name", "newbox", "--ssh-user", "deploy") == 0
+    assert (
+        _go(
+            tmp_path,
+            "remote",
+            "code",
+            "--bundle-file",
+            str(target),
+            "--ttl",
+            "2h",
+            "--join",
+            "--name",
+            "newbox",
+            "--ssh-user",
+            "deploy",
+        )
+        == 0
+    )
 
     # One use, two hours: the parsed --ttl, not the ten-minute default.
-    key.assert_called_once_with("box.example.org", "admin-token", "client newbox",
-                                ephemeral=False, minutes=120)
+    key.assert_called_once_with(
+        "box.example.org", "admin-token", "client newbox", ephemeral=False, minutes=120
+    )
     # --join writes the one-line join, and --name and --ssh-user sit inside it.
     out = target.read_text()
     assert out.startswith(" printf %s '") and out.endswith("| base64 -d | sudo bash -s\n")
@@ -395,7 +411,11 @@ def test_remote_code_bundle_options_reach_the_written_bundle(monkeypatch, tmp_pa
     # --name and --ssh-user sit on their own assignment lines, so a mix-up is caught here.
     assert "PEER=newbox" in script and "SSH_USER=deploy" in script and "setup-key-1" in script
     # --name named the peer, and the notice fired: --join with the switch off is a legacy pairing.
-    assert "✅ The join line for an ordinary peer (one use, valid 120 minutes" in capsys.readouterr().out
+    assert (
+        "✅ The join line for an ordinary peer (one use, valid 120 minutes"
+        in capsys.readouterr().out
+    )
+
 
 def test_night_commands(monkeypatch, tmp_path, capsys):
     ns = _patch(monkeypatch, "dreamference.night_shift", "NightShiftRunner", "NightShiftScheduler")
