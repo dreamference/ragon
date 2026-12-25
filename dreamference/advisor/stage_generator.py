@@ -140,9 +140,13 @@ class StageGenerator:
         """Decode stage-0 token IDs while the request is connected and close the link on exit."""
         with tempfile.TemporaryDirectory(prefix="advisor-", dir=self.scratch) as tmp:
             argv = self._command(Path(tmp) / "prompts.jsonl", messages, max_tokens)
-            if held_back := self._give_back():
-                self._note(held_back)
-            yield from self._stream_command(argv, max_tokens, client)
+            held_back = self._give_back()
+            try:
+                yield from self._stream_command(argv, max_tokens, client)
+            except GenerationError:
+                if held_back:
+                    self._note(held_back)
+                raise
 
     def _stream_command(self, argv: list[str], limit: int, client: socket.socket) -> Iterator[str]:
         from tokenizers import Tokenizer
