@@ -333,12 +333,16 @@ pub fn model_answers(host: &str, port: u16, known: &[Option<&Node>], node_file: 
     if urls.into_iter().any(up) {
         return true;
     }
-    // Its model port may be closed to the network (tracker #2047). Any machine may have a web server at
-    // the door's port, so one that does not say that it is a node is not taken for one.
-    let Some(door) = locator::door_of(&base) else { return false };
-    let info = client.get(format!("{door}{}", locator::INFO_PATH)).send().ok().filter(|answer| answer.status().is_success());
-    let info = info.and_then(|answer| read_bounded(answer, 64 * 1024)).and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    info.is_some_and(|info| info["node_id"].as_str().is_some_and(|id| !id.is_empty())) && up(format!("{door}/health"))
+    node_door(&client, &base).is_some_and(|door| up(format!("{door}/health")))
+}
+
+/// The door of the machine at `base`, when the web server there says that it is a node: its model port may be
+/// closed to the network (tracker #2047), and any machine may have a web server at the door's port.
+fn node_door(client: &reqwest::blocking::Client, base: &str) -> Option<String> {
+    let door = locator::door_of(base)?;
+    let info = client.get(format!("{door}{}", locator::INFO_PATH)).send().ok().filter(|answer| answer.status().is_success())?;
+    let info: Value = serde_json::from_str(&read_bounded(info, 64 * 1024)?).ok()?;
+    info["node_id"].as_str().is_some_and(|id| !id.is_empty()).then_some(door)
 }
 
 /// Largest `/health` body read for the session pool; a longer body counts as unknown.
@@ -440,8 +444,17 @@ fn model_session_pool_for(
     known: &[Option<&Node>],
     node_file: &Path,
 ) -> SessionPool {
-    let ask = |question, limit| probe_response_for(question, host, port, limit, known, node_file);
-    let body = match ask(Question::Health, HEALTH_BODY_MAX) {
+    let mut base = host_base(host, port);
+    let ask = |base: &str, question, limit| probe_response_for(question, base, limit, known, node_file);
+    let mut health = ask(&base, Question::Health, HEALTH_BODY_MAX);
+    // Tracker #2483: the pool is asked where `model_answers` finds the health, the node's door included.
+    if matches!(health, Err(SessionPool::Unanswered))
+        && let Some(door) = asker(Question::Health).and_then(|client| node_door(&client, &base))
+    {
+        base = door;
+        health = ask(&base, Question::Health, HEALTH_BODY_MAX);
+    }
+    let body = match health {
         Ok((200..300, body)) => body,
         Ok(_) => return SessionPool::Unanswered,
         Err(pool) => return pool,
@@ -449,7 +462,7 @@ fn model_session_pool_for(
     let count = match health_pool(&body) {
         None => None,
         Some(HealthPool::Reported(pool)) => Some(pool),
-        Some(health) => match ask(Question::Metrics, METRICS_BODY_MAX) {
+        Some(health) => match ask(&base, Question::Metrics, METRICS_BODY_MAX) {
             Ok((200..300, metrics)) if reports_no_pool(health, &metrics) => return SessionPool::NotReported,
             Ok((200..300, metrics)) => metrics_pool(&metrics),
             // SGLang without `--enable-metrics` has no such route; ragon-serve always has it.
@@ -464,14 +477,12 @@ fn model_session_pool_for(
 /// The status and the body of the answer to `question`, else what is known of the pool without one.
 fn probe_response_for(
     question: Question,
-    host: &str,
-    port: u16,
+    base: &str,
     limit: u64,
     known: &[Option<&Node>],
     node_file: &Path,
 ) -> Result<(u16, Vec<u8>), SessionPool> {
-    let base = host_base(host, port);
-    let urls = asked_at(question, &base, known, |url| vpn::leads_to(url, node_file)).ok_or(SessionPool::MayNotAsk)?;
+    let urls = asked_at(question, base, known, |url| vpn::leads_to(url, node_file)).ok_or(SessionPool::MayNotAsk)?;
     let sent = urls.into_iter().next().zip(asker(question)).and_then(|(url, client)| client.get(url).send().ok());
     let response = sent.ok_or(SessionPool::Unanswered)?;
     let status = response.status().as_u16();
@@ -1882,7 +1893,7 @@ mod tests {
     fn a_model_server_behind_its_door_is_up() {
         let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/closed_model_port.py");
-            for case in ["serves", "stopped", "another-server", "no-door"] {
+            for case in ["pool", "serves", "stopped", "another-server", "no-door"] {
                 let mut run = Command::new("python3");
                 run.arg(&fixture).arg(case).arg(std::env::current_exe().unwrap());
                 let run = run.args(["--exact", "host::tests::a_model_server_behind_its_door_is_up", "--nocapture"]).output().unwrap();
@@ -1891,7 +1902,10 @@ mod tests {
             return;
         };
         let host = format!("http://[::ffff:127.0.0.1]:{}", std::env::var("RAGON_TEST_MODEL_PORT").unwrap());
-        assert_eq!(model_answers(&host, 8000, &[], Path::new("no-node.json")), case == "serves");
+        assert_eq!(model_answers(&host, 8000, &[], Path::new("no-node.json")), case == "serves" || case == "pool");
+        // Tracker #2483: the pool is asked where the health answered, so that a run can start.
+        let pool = if case == "pool" { SessionPool::Known(5) } else { SessionPool::Unanswered };
+        assert_eq!(model_session_pool_for(&host, 8000, None, &[], Path::new("no-node.json")), pool);
     }
 
     /// Tracker #1898: every request of the scheduler itself to a model server or a node.
