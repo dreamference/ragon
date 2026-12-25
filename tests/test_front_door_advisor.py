@@ -34,6 +34,7 @@ from tests.test_front_door_gate import (
     hold,
     listed,
     machines,  # noqa: F401 - fixture
+    start_all,
 )
 
 ADVISOR = "/ragon/v1/advisor"
@@ -293,6 +294,7 @@ def test_the_primary_asks_for_the_sign_in_of_every_model_request(chatting, nodes
     try:
         write_list(front, coder, **{OTHER: advisor.port})
         (front.folder / "auth.json").write_text(json.dumps({"enforce": True}))
+        start_all(front, coder)
         for method, route, body in (("GET", "/v1/models", None), ("POST", CHAT, QUESTION)):
             assert ask(front, method, route, body)[0] == 401
             assert ask(front, method, route, body, "Authorization: Bearer sk-ragon-no")[0] == 401
