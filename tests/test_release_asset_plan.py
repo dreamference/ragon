@@ -7,7 +7,6 @@ workflows of this checkout, so these tests also hold them to the names the relea
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -36,6 +35,7 @@ INPUTS = {
     "ragon_runner": "ubuntu-24.04-arm",
 }
 SIDECARS = f"ragon-sidecars-{VERSION}-windows-x86_64.zip"
+BUILDER = "dreamference/runner/codex_branded_builder.py"
 GNU, MAC, WIN = "unknown-linux-gnu", "apple-darwin", "pc-windows-msvc"
 EVERYWHERE = ("ragon", "codex-code-mode-host", "ragon-search", "ragon-fetch", "ragon-code")
 LINUX_ONLY = (
@@ -82,6 +82,8 @@ def checkout(tmp_path: Path) -> Path:
     shutil.copytree(
         ROOT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__")
     )
+    (root / BUILDER).parent.mkdir(parents=True)
+    shutil.copy(ROOT / BUILDER, root / BUILDER)
     return root
 
 
@@ -135,7 +137,6 @@ def test_the_plan_adds_only_the_files_new_since_then():
     assert sorted(new) == sorted(_new_since_0_9_11())
 
 
-@pytest.mark.xfail(strict=True, reason="bug #2906: the plan is not what the jobs build")
 @pytest.mark.parametrize("ide", [False, True])
 def test_the_plan_is_exactly_what_the_jobs_build(ide):
     built = _published_0_9_11() | _new_since_0_9_11()
@@ -210,6 +211,42 @@ def test_a_file_its_job_stops_making_is_missed(checkout, previous, capsys, path,
     _edit(checkout, path, old, "")
     assert _run(checkout, "--mode", "live") == 1
     assert gone in capsys.readouterr().out
+
+
+def test_the_builders_own_switch_decides_where_a_command_is_built(checkout):
+    switch = "BUILDS_NAME: Final[bool] = sys.platform."
+    _edit(
+        checkout,
+        BUILDER,
+        f'{switch}startswith(("linux", "darwin", "win32"))',
+        f'{switch}startswith("linux")',
+    )
+    names = plan.planned_assets(checkout, VERSION, INPUTS)
+    assert f"ragon-name-x86_64-{GNU}.gz" in names
+    assert f"ragon-name-x86_64-{MAC}.gz" not in names
+
+
+@pytest.mark.parametrize(
+    ("path", "edit", "said"),
+    [
+        (
+            "scripts/package_ragon.sh",
+            ("for name in ragon-docs ", "for name in ragon-docs ragon-new "),
+            "ragon-new",
+        ),
+        (
+            ".github/scripts/package_ragon.py",
+            ("WINDOWS_REQUIRED = (", "RENAMED = ("),
+            "WINDOWS_REQUIRED",
+        ),
+    ],
+)
+def test_a_list_the_plan_cannot_read_is_said(checkout, previous, capsys, path, edit, said):
+    """Not left out in silence, as the 16 files of bug #2906 were."""
+    _edit(checkout, path, *edit)
+    assert _run(checkout, "--mode", "live") == 1
+    out = capsys.readouterr().out
+    assert "could not be checked" in out and said in out
 
 
 def test_a_comment_that_names_a_workflow_builds_nothing(checkout):

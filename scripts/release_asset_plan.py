@@ -16,6 +16,7 @@ warning with what ``live`` would have done. Standard library only.
 """
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -50,8 +51,12 @@ _WINDOWS_PACK = "package_ragon.py"
 _WINDOWS_ENGINE = "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip"
 _WINDOWS_SETUP = "Ragon-Setup-$env:RAGON_VERSION-"
 _WINDOWS_SIDECARS = "ragon-sidecars-$version-windows-x86_64.zip"
-# The commands package_ragon.sh packs where they were built, and a Mac build makes.
-_ON_A_MAC = ("ragon-primary-watchdog",)
+_IDE_EXTENSION = 'cp -- "${packed[0]}" ../../out/ragon-vscode/'
+_IDE_SUMS = "ragon-vscode.sha256sums"
+# What builds the clients: its BUILDS_ switches say on which systems a command is made.
+_BUILDER = "dreamference/runner/codex_branded_builder.py"
+_PLATFORM = "sys.platform"
+_LINUX_SYSTEM, _MAC_SYSTEM = "linux", "darwin"
 
 
 class PlanError(Exception):
@@ -63,9 +68,71 @@ def _say(line: str) -> None:
 
 
 def _words(text: str, pattern: str) -> list[str]:
-    """The words of the first group of ``pattern`` in ``text``, quotes and commas dropped."""
-    found = re.search(pattern, text, re.MULTILINE)
-    return re.findall(r"[\w.-]+", found.group(1)) if found else []
+    """The words of the first group of ``pattern`` in ``text``, quotes and commas dropped.
+
+    Raises:
+        PlanError: when the text has no such list, which would leave files out unseen.
+    """
+    found = re.search(pattern, text, re.MULTILINE | re.DOTALL)
+    if not found:
+        raise PlanError(f"a packing script has no list like {pattern}")
+    return re.findall(r"[\w.-]+", found.group(1))
+
+
+def _strings(node: ast.AST) -> list[str]:
+    return [
+        n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+    ]
+
+
+def _asked_systems(test: ast.AST) -> set[str] | None:
+    """The systems of ``sys.platform.startswith(...)`` or ``sys.platform in (...)``; else None."""
+    match test:
+        case ast.Call(func=ast.Attribute(value=asked, attr="startswith")):
+            pass
+        case ast.Compare(left=asked, ops=[ast.In()]):
+            pass
+        case _:
+            return None
+    return set(_strings(test)) if ast.unparse(asked) == _PLATFORM else None
+
+
+def _guarded_systems(method: ast.FunctionDef) -> set[str] | None:
+    """The systems of a method's ``if not sys.platform...: return``; None without one."""
+    for statement in method.body:
+        match statement:
+            case ast.If(test=ast.UnaryOp(op=ast.Not(), operand=test), body=[ast.Return()]):
+                return _asked_systems(test)
+    return None
+
+
+def _built_on(builder: str) -> dict[str, set[str]]:
+    """The systems each command is built on, as the builder itself decides it.
+
+    A command ``X_BIN_NAME`` has the switch ``BUILDS_X``. Those in ``X_BIN_NAMES`` have none: the
+    method that builds them returns early on the other systems.
+    """
+    tree = ast.parse(builder)
+    values = {
+        node.target.id: node.value
+        for node in tree.body
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value
+    }
+    found = [
+        (values.get(f"{name.removeprefix('BUILDS_')}_BIN_NAME"), _asked_systems(value))
+        for name, value in values.items()
+        if name.startswith("BUILDS_")
+    ]
+    for method in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)):
+        used = {node.id for node in ast.walk(method) if isinstance(node, ast.Name)}
+        lists = [name for name in values if name.endswith("_BIN_NAMES") and name in used]
+        found += [(values[name], _guarded_systems(method)) for name in lists]
+    return {
+        command: systems
+        for commands, systems in found
+        if commands is not None and systems is not None
+        for command in _strings(commands)
+    }
 
 
 class _Sources:
@@ -133,9 +200,13 @@ def _client_files(sources: _Sources, version: str, inputs: Mapping[str, object])
         script = sources.text("scripts/package_ragon.sh")
         everywhere = _words(script, r"^names=\((.*?)\)")
         where_built = _words(script, r"^for name in (ragon-docs .*?); do")
+        built_on = _built_on(sources.text(_BUILDER))
+        unknown = [name for name in where_built if name not in built_on]
+        if unknown:
+            raise PlanError(f"{_BUILDER} does not say where {', '.join(unknown)} is built")
         for target in decided["targets"]:
-            linux = target == mac_clients_stage.LINUX
-            more = where_built if linux else [n for n in where_built if n in _ON_A_MAC]
+            system = _LINUX_SYSTEM if target == mac_clients_stage.LINUX else _MAC_SYSTEM
+            more = [name for name in where_built if system in built_on[name]]
             names |= {f"{name}-{target}.gz" for name in [*everywhere, *more]}
             names.add(f"ragon-{target}.sha256sums")
     if inputs["build_mac_preview"] and sources.called("mac-preview.yml", "release-build.yml"):
@@ -172,6 +243,14 @@ def _windows_files(sources: _Sources, version: str) -> set[str]:
     return names
 
 
+def _ide_files(sources: _Sources, version: str, inputs: Mapping[str, object]) -> set[str]:
+    if not inputs.get("build_ide_extension"):
+        return set()
+    extension = sources.called("ide-extension.yml", "release-build.yml")
+    names = {f"ragon-vscode-{version}.vsix"} if _IDE_EXTENSION in extension else set()
+    return names | ({_IDE_SUMS} if f"> {_IDE_SUMS}" in extension else set())
+
+
 def planned_assets(
     root: Path, version: str, inputs: Mapping[str, object], skip_notes: bool = False
 ) -> set[str]:
@@ -198,6 +277,7 @@ def planned_assets(
     elif inputs["prerelease"]:
         # release.yml's step "Leave the Windows scripts out of a Linux and Mac pre-release".
         names = {name for name in names if not name.endswith(".ps1")}
+    names |= _ide_files(sources, version, inputs)
     engine_pin = root / ".github/release-engine-macos.json"
     staged = engine_pin.is_file() and mac_engine_stage.load_pin(engine_pin)["version"] == version
     if staged or sources.called("mac-engine.yml", "release-build.yml"):
