@@ -3,7 +3,7 @@
   "comparison.row.licence": "লাইসেন্স",
   "comparison.row.where": "কোথায় চলে",
   "comparison.row.phone_home": "ফোন-হোম সংযোগ",
-  "comparison.ragon.licence": "LICENSE অনুযায়ী",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "আপনার নিজের যন্ত্রে",
   "comparison.ragon.phone_home": "0, audit egress পরীক্ষায় যাচাইকৃত",
   "comparison.ollama.licence": "MIT",
