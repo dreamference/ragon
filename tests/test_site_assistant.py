@@ -803,6 +803,7 @@ def test_a_question_that_names_no_machine_is_offered_general_passages_only(
         ("Does the server start again after a power cut on Windows?", "windows"),
         ("How much memory does the model take on a Ryzen machine?", "amd"),
         ("Do prompts cross the network in clear text when I am travelling?", "away"),
+        ("I am at my parents' house, can I use the node from outside the office?", "away"),
         ("Are my Telegram messages kept for long?", "app"),
     ],
 )

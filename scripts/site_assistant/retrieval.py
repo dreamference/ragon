@@ -128,7 +128,8 @@ SCOPES: Final[tuple[re.Pattern[str], ...]] = tuple(
         r"macs?|macbooks?|imac|macos|apple|m[1-9]",
         r"windows|win ?1[01]|powershell",
         r"amd|ryzen|strix|radeon",
-        r"away|travel\w*|abroad|on the road|remote(?:ly)?|far away|another site|from (?:outside|anywhere)|overlay|"
+        r"away|travel\w*|abroad|on the road|remote(?:ly)?|far away|another site|from (?:outside|anywhere|home|work|the office)|"
+        r"outside (?:the|our|my) (?:office|house|building|network)|overlay|"
         r"netbird|relay|vpn",
         "vs ?code|editors?|ide|extension",
         "signal",
