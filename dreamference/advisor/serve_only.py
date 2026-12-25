@@ -1,10 +1,11 @@
 """An advisor machine serves its half of the advisor model only (tracker #2862).
 
-The half takes nearly all of the machine's memory, so the services that a node runs beside its model are
-off there: search, image search, speech-to-text, mail, the node API's embedding and speech services, and
-the code forge. A cluster has them on its other nodes. What ran is written into the advisor's record
-before it is stopped, and the same services start again when the setup ends. Containers are stopped and
-never removed, and the forge's data stays in its folder.
+The half takes nearly all of the machine's memory, so the normal model server and the services that a node
+runs beside it are off there: search, image search, speech-to-text, mail, the node API's embedding and
+speech services, and the code forge. A cluster has them on its other nodes. What ran is written into the
+advisor's record before it is stopped, and the same services start again when the setup ends. Containers
+are stopped and never removed, and the forge's data stays in its folder. The gate in front of the model
+server and the accounts service stay: they are small, and a primary signs its clients in there.
 """
 
 import contextlib
@@ -18,12 +19,20 @@ from dreamference.advisor.state import AdvisorState
 
 FORGE: Final[str] = "forge"
 FORGE_LABEL: Final[str] = "the code forge"
+MODEL_SERVER: Final[str] = "dreamference-vllm-"  # its port follows
+MODEL_SERVER_LABEL: Final[str] = "the model server"
+DIFFUSION: Final[str] = "dreamference-diffusion-"
+DIFFUSION_LABEL: Final[str] = "the diffusion service"
 RUNNING: Final[str] = "running"
 NO_CONTAINER: Final[str] = "no such"
 DOCKER_TIMEOUT_S: Final[int] = 60
 ERRORS: Final = (OSError, subprocess.SubprocessError)
 ONLY: Final[str] = "This is an advisor machine: it serves the advisor model only."
 BACK: Final[str] = "`ragon-admin advisor remove` starts them again."
+NO_SERVER: Final[str] = (
+    "This machine holds a half of the advisor model, which needs its memory, so no other model server "
+    "starts here. Run `ragon-admin advisor remove` first."
+)
 NO_FORGE: Final[str] = "an advisor machine never runs the code forge and holds no copy of it"
 RECORD_HERE: Final[str] = (
     "This machine holds the forge of record, and an advisor machine never runs the code forge. Move it "
@@ -123,6 +132,43 @@ class AdvisorServeOnly:
                 return ""
             raise
 
+    @classmethod
+    def _model_servers(cls) -> list[str]:
+        """The model servers that run or restart here, on any port, and the diffusion service.
+
+        Raises:
+            OSError: Docker did not answer.
+        """
+        asked: list[str] = []
+        for prefix in (MODEL_SERVER, DIFFUSION):
+            asked += ["--filter", f"name=^{prefix}[0-9]+$"]
+        return cls._docker("ps", *asked, "--format", "{{.Names}}").split()
+
+    def refuse_beside_a_server(self) -> None:
+        """Refuses to load the advisor model while another model holds the machine's memory.
+
+        Raises:
+            RuntimeError: A model server still runs, or nobody can tell.
+        """
+        if sys.platform == WINDOWS:
+            return
+        try:
+            left = self._model_servers()
+        except FileNotFoundError:
+            return  # no docker, so no server in it
+        except ERRORS as error:
+            raise RuntimeError(
+                f"docker did not say whether a model server runs ({error})"
+            ) from error
+        if left:
+            label, port = self._labels(left)[0], left[0].rpartition("-")[2]
+            how = (
+                f"`ragon-admin server stop --port {port}`"
+                if left[0].startswith(MODEL_SERVER)
+                else f"`docker stop {left[0]}`"
+            )
+            raise RuntimeError(f"{label} still runs and holds the memory; stop it with {how}")
+
     @staticmethod
     def _forge_runs() -> bool:
         """Whether the forge's unit runs, or starts with the machine. One never set up asks nothing."""
@@ -148,7 +194,9 @@ class AdvisorServeOnly:
         """The services that run here: container names, and `forge`. Without docker there are none."""
         if not self._is_node():
             return []
-        found = []
+        found: list[str] = []
+        with contextlib.suppress(*ERRORS):
+            found += self._model_servers()
         for container in self._services():
             with contextlib.suppress(*ERRORS):
                 if self._state(container) == RUNNING:
@@ -160,6 +208,11 @@ class AdvisorServeOnly:
 
     def _labels(self, names: list[str]) -> list[str]:
         known = {**self._services(), FORGE: FORGE_LABEL}
+        for name in names:
+            if name.startswith(MODEL_SERVER):
+                known[name] = MODEL_SERVER_LABEL
+            elif name.startswith(DIFFUSION):
+                known[name] = DIFFUSION_LABEL
         return list(dict.fromkeys(known.get(name, name) for name in names))
 
     def turn_off(self, state: AdvisorState | None = None) -> None:
@@ -187,7 +240,11 @@ class AdvisorServeOnly:
                 )  # before the first stop, so that a stop cut off is undone too
                 failed = [name for name in running if not self._stopped(name)]
             self._advertise()
-        self.say(f"💡 {ONLY} Off here: {', '.join(self._off(failed))}. {BACK}")
+        servers = [name for name in running if name.startswith(MODEL_SERVER) and name not in failed]
+        if servers:
+            self._advertise_stopped()
+        off = [*self._labels(servers), *self._off(failed)]
+        self.say(f"💡 {ONLY} Off here: {', '.join(off)}. {BACK}")
 
     def _off(self, running: list[str]) -> list[str]:
         """What is off here by rule, less what runs all the same. The node API's services are optional."""
@@ -210,6 +267,10 @@ class AdvisorServeOnly:
     def _stop(self, name: str) -> None:
         if name != FORGE:
             self._docker("stop", name)
+            if name.startswith(MODEL_SERVER):
+                from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+
+                PsiGuardUnit.stop()  # last: a server that does not stop keeps its guard
             return
         from dreamference.forge.forge_service import ForgeService
 
@@ -225,10 +286,13 @@ class AdvisorServeOnly:
             state.write(self.root)
             self._stop(FORGE)
 
-    def turn_on_again(self) -> None:
+    def turn_on_again(self, *, server: bool = True) -> None:
         """Starts what `turn_off` stopped, once this machine is no advisor machine any more.
 
         Never raises. What does not start stays on record, and the next `server start` tries again.
+
+        Args:
+            server: False when the caller is `server start`, which starts the model server itself.
         """
         from dreamference.advisor.link_authorization import LinkAuthorization
 
@@ -238,7 +302,8 @@ class AdvisorServeOnly:
         try:
             with LinkAuthorization.lock(self.root):
                 state = AdvisorState.read(self.root)
-                state.services_off = left = self._start_all(state.services_off, started)
+                names = [n for n in state.services_off if server or not n.startswith(MODEL_SERVER)]
+                state.services_off = left = self._start_all(names, started)
                 state.write(self.root)
             self._advertise()
         except (RuntimeError, *ERRORS) as error:
@@ -283,6 +348,8 @@ class AdvisorServeOnly:
     def _start(self, name: str) -> bool:
         """Starts one service; False when a person removed or switched it off meanwhile.
 
+        The model server only begins to start, which is said here, so it gives False too.
+
         Raises:
             OSError: It did not start.
         """
@@ -295,7 +362,12 @@ class AdvisorServeOnly:
             with contextlib.redirect_stdout(sys.stderr):
                 ForgeService.start_units()
             return True
-        if not self._state(name):
+        state = self._state(name)
+        if not state:
+            return False
+        if name.startswith(MODEL_SERVER):
+            if state != RUNNING:
+                self._start_server(int(name.removeprefix(MODEL_SERVER)))
             return False
         from dreamference.chat.searxng_sidecar import SEARXNG_CONTAINER_NAME, SearxngSidecar
 
@@ -304,6 +376,25 @@ class AdvisorServeOnly:
         elif not SearxngSidecar.start():  # it follows an address that changed meanwhile
             raise OSError("`ragon-admin searxng start` says why")
         return True
+
+    def _start_server(self, port: int) -> None:
+        """Runs `server start` beside this command: a load takes minutes and has its own checks.
+
+        Raises:
+            OSError: The command did not start.
+        """
+        from dreamference.node.emergency import RESTART_LOG, start_server
+
+        start_server(port)
+        self.say(f"💡 The model server is starting again; its output goes to {RESTART_LOG}.")
+
+    @staticmethod
+    def _advertise_stopped() -> None:
+        """Tells other machines that no model is served here."""
+        from dreamference.node.node_advertiser import NodeAdvertiser
+
+        with contextlib.redirect_stdout(sys.stderr), contextlib.suppress(*ERRORS):
+            NodeAdvertiser.on_server_stopped()
 
     @staticmethod
     def _advertise() -> None:

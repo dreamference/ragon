@@ -1196,10 +1196,15 @@ class NodeServe:
             model_key: A key of this node's own model matrix; never a repository name.
 
         Returns:
-            int: 0 when the server started; the failing command's code otherwise.
+            int: 0 when the server started; 1 on an advisor machine, where nothing changes; the
+                failing command's code otherwise.
         """
+        from dreamference.advisor.serve_only import NO_SERVER, AdvisorServeOnly
         from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 
+        if AdvisorServeOnly.on():
+            _say(f"❌ {NO_SERVER}", stream=sys.stderr)
+            return 1
         if not MODEL_KEY.fullmatch(model_key) or model_key not in ModelMatrixRegistry.MATRIX:
             known = ", ".join(sorted(ModelMatrixRegistry.MATRIX))
             _say(
