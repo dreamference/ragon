@@ -491,7 +491,8 @@ def test_a_small_m5_hears_the_same_from_the_fit_check_and_the_installer(
 ):
     """From 32 GB to below 48 GB both say: counted as a client, installable by hand (#1422, #2357).
 
-    Below 32 GB the model does not fit, so neither offers it; the installer only warns."""
+    Below 32 GB the model does not fit, so neither offers it; the installer only warns.
+    """
     result = dry_run(tmp_path, release_server, FAKE_CHIP=f"Apple {chip}", FAKE_MEM_GB=str(gb))
     assert result.returncode == 0, result.stdout + result.stderr
     fit = fit_check(tmp_path, f"Apple {chip}", gb)
