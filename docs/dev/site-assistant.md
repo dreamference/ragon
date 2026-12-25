@@ -23,12 +23,18 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
 2. Limits, in memory: 5 a minute and 40 a day per visitor, 30 a minute and 1000 a day for everybody
    (spoken input counts too). One answer runs, two wait up to 30 s, the next is told to try later.
 3. A question that is not English is translated by the model, because the pages are English.
-4. BM25 over `docs/` (not `docs/dev/`, not release notes) and the site's English strings. No passage, no
-   answer.
-5. The model gets fixed rules, up to four passages and the question. No tools, no history, an answer of at most
-   400 tokens. `NOANSWER` becomes the panel's "don't know, ask here" line.
-6. A web address the passages do not spell the same way withdraws the whole answer.
-7. Source links come from the index, never from the model's text.
+4. The index holds `docs/` (not `docs/dev/`, not release notes) and the English front, companies and privacy
+   pages **as the website builder renders them**, cut at their own sections and headings; sample sessions and
+   navigation are left out. A passage with an unfilled `[[...]]` stops the service at start.
+5. Fixed passages by subject (`TOPICS` in `retrieval.py`): prices, plans, reply times and company matters get
+   the companies page's plans, reply times and procurement answers as `FACTS`; hardware, privacy, sign-in and
+   air-gap questions get the section that answers them. BM25 adds up to four more. Nothing found, no answer.
+6. The model gets fixed rules, the facts, the passages and the question. No tools, no history, an answer of at
+   most 400 tokens. `NOANSWER` becomes the panel's "don't know, ask here" line.
+7. The answer leaves in whole sentences. It is withdrawn (same line) when it holds a web address the passages
+   do not spell the same way, an unfilled `[[...]]`, or an amount they do not state (`amounts.py`: money, node
+   counts, durations, any number from 100 on).
+8. Source links come from the index, never from the model's text.
 
 Kept: counters (printed when the service stops). Not kept: questions, audio, answers, addresses (a salted
 hash lives in memory for the limits). A visitor who leaves an e-mail has it appended, with the conversation,
