@@ -28,12 +28,12 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
 - The jobs build every file the release must carry. The first job reads the names from the build workflows
   and runs the release job's asset check over them (`scripts/release_asset_plan.py`), before any build; the
   repository variable `RELEASE_ASSET_PLAN` is `off`, `shadow` (a warning; also when unset) or `live`.
+- `scripts/release_asset_check.py` passes on the draft: every asset of the previous release has its
+  counterpart, every node engine is there and `SHA256SUMS` covers every file.
 - The Windows pin lists `ragon-advisor-packed.exe` and every DLL it loads beside `ragon-serve.exe`, all from
   one build of the pinned engine commit and staged in the pin's `input_dir`. Without that program no Windows
   node can set the Advisor up, so the job `engine` fails. Only a dry run (a `-dev.` version) that still
   packages the engine of a release before 0.9.12 gets a warning instead.
-- `scripts/release_asset_check.py` passes on the draft: every asset of the previous release has its
-  counterpart, every node engine is there and `SHA256SUMS` covers every file.
 - A node setup on a fresh Linux account passes on the draft: a new user on a GB10 node (no `~/.cache`,
   no earlier Ragon), the draft's own `install.sh` and assets with the node role, no `chown` or any other
   hand fix, and it ends with the node serving (`/v1/models` answers through the model gate). A step done
