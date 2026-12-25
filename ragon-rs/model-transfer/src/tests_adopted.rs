@@ -71,7 +71,6 @@ fn adopted_refuses_malformed_file_lines_and_sizes() -> io::Result<()> {
         ),
         (format!("{head}part-0\t{}\tseven\n", hash()), "invalid recorded size"),
         (format!("{head}part-0\t{}\t8\n", hash()), "differs from its record"),
-        (format!("{head}missing\t{}\t7\n", hash()), "No such file"),
         (format!("{head}../part-0\t{}\t7\n", hash()), "invalid adopted path"),
         (format!("{head}part-0\tnothex\t7\n"), "invalid or duplicate model file"),
         (head.to_owned(), "unexpected repository or snapshot"),
@@ -81,6 +80,14 @@ fn adopted_refuses_malformed_file_lines_and_sizes() -> io::Result<()> {
         let got = refusal(store.path());
         assert!(got.contains(want), "{record:?}: got {got:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn adopted_refuses_a_recorded_file_that_is_missing() -> io::Result<()> {
+    let store = store_with(&format!("org/weights\trevision\nmissing\t{}\t7\n", hash()))?;
+    let error = Source::adopted(store.path(), &wanted()).err().map(|e| e.kind());
+    assert_eq!(error, Some(io::ErrorKind::NotFound));
     Ok(())
 }
 
