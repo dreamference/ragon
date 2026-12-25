@@ -2,7 +2,7 @@
 
 A missing library or a failed download is a refusal that names the repository and commit, never
 a half-written path; the removal goes through the hub's cache API and touches only the one
-revision of the one repository, and a cache it cannot scan is left alone.
+revision of the one repository, and a cache it cannot scan is left alone, its record kept.
 """
 
 import dataclasses
@@ -156,17 +156,32 @@ def test_without_a_matching_revision_nothing_is_deleted(cache, repo, commit):
 
 
 @pytest.mark.parametrize("error", [OSError("unreadable"), ValueError("not a cache")])
-def test_a_cache_that_cannot_be_scanned_is_left_alone(monkeypatch, error):
+def test_a_cache_that_cannot_be_scanned_is_left_alone_and_the_record_stays(
+    monkeypatch, cache, error
+):
     def scan_cache_dir(path):
         raise error
 
+    kept = _cached(cache, ADAPTER_FOLDER, COMMIT, weights=b"rust")
+    AdapterStore.put({"name": "rust", "repo": "org/adapter", "commit": COMMIT})
     _hub(monkeypatch, scan_cache_dir=scan_cache_dir)
-    assert AdapterInstaller.delete_snapshot("org/adapter", COMMIT) is None
+    with pytest.raises(ValueError) as refused:
+        AdapterInstaller.remove("rust")
+    assert (
+        str(refused.value) == f"these files could not be deleted ({error}):\n    {kept / 'weights'}"
+    )
+    assert (kept / "weights").read_bytes() == b"rust"
+    assert AdapterStore.get("rust") is not None
 
 
-def test_without_the_library_nothing_is_deleted(monkeypatch):
+def test_without_the_library_nothing_is_deleted_and_the_record_stays(monkeypatch, cache):
+    kept = _cached(cache, ADAPTER_FOLDER, COMMIT, weights=b"rust")
+    AdapterStore.put({"name": "rust", "repo": "org/adapter", "commit": COMMIT})
     monkeypatch.setitem(sys.modules, "huggingface_hub", None)
-    assert AdapterInstaller.delete_snapshot("org/adapter", COMMIT) is None
+    with pytest.raises(ValueError, match="these files could not be deleted"):
+        AdapterInstaller.remove("rust")
+    assert (kept / "weights").read_bytes() == b"rust"
+    assert AdapterStore.get("rust") is not None
 
 
 class Hub:

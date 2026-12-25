@@ -244,7 +244,6 @@ def library_log():
     logger.removeHandler(handler)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #2794: Removed is printed although the files stay")
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no read-only folders")
 @pytest.mark.parametrize(
     ("layout", "locked", "stays"),
@@ -280,7 +279,6 @@ def test_files_that_cannot_be_deleted_are_named_and_the_next_run_finishes(
     assert left_behind(repo, kept) == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #2794: OSError: [Errno 30] Read-only file system")
 def test_a_disk_error_the_library_does_not_catch_is_said_and_keeps_the_record(
     typed, capsys, monkeypatch
 ):
@@ -299,7 +297,6 @@ def test_a_disk_error_the_library_does_not_catch_is_said_and_keeps_the_record(
     assert left_behind(repo, kept) == []
 
 
-@pytest.mark.xfail(strict=True, reason="bug #2823: CacheNotFound: Cache directory not found")
 def test_without_a_hub_cache_folder_there_is_nothing_to_delete_and_the_record_goes(typed, capsys):
     shutil.rmtree(ModelDownloader.get_hf_cache_dir())
     assert typed() == 0
