@@ -63,3 +63,11 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     assert "A native Windows node cannot be one of the two yet." in page
     assert "setup refuses on either node and changes nothing" in page
     assert "uncommitted changes (`git diff HEAD`" in page
+
+
+def test_the_developer_page_promises_an_answer_only_by_the_exit_status() -> None:
+    """The last text on the screen is no success yet: a skip counts until the command's last check."""
+    dev = (REPO / "docs" / "dev" / "advisor.md").read_text(encoding="utf-8")
+
+    assert "a skip after it is written comes too late" not in dev
+    assert "Only the end of the command with status 0 does." in dev
