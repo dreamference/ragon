@@ -78,7 +78,7 @@ describe("a config file that starts with a byte order mark", () => {
 
   it("still keeps folders out of sync", () => {
     write("sync/device.toml", 'device = "dev-laptop"\nsecret = "s3cret"\n');
-    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://127.0.0.1:3100" }));
+    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://127.0.0.1:8123" }));
     write(".config/dreamference/config.toml", '[sync]\nexclude = ["~/private"]\n');
     const config = readSyncConfig({ CODEX_HOME: home, HOME: home, USERPROFILE: home }, "linux");
     expect(config?.exclude).toEqual([path.join(home, "private")]);
