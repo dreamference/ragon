@@ -1,0 +1,361 @@
+// @vitest-environment happy-dom
+// Shortcuts for chats in the whole window (test gaps #3621, #3622, #3623, #3624, #3625): the keys a user
+// presses, as the window's own listener reads them (App.tsx `keys.current`), and what each one does,
+// taken from the requests that leave the window, from the clipboard and from what the window shows.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// App.tsx reads the kind of window once, when it is loaded.
+vi.hoisted(() => {
+  window.ragonWindowType = "electron";
+});
+import { App } from "./App";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type Request = { id: number; method: string; params: Record<string, unknown> };
+/** What the window asks its main process; `work/send` carries a request to the app-server behind it. */
+type Message = { type: string; message?: Request; values?: Record<string, unknown> };
+
+/** Folders the main process and the app-server name. */
+const HOME = "/home/me";
+const FOLDER = "/work/project";
+/** The file the app-server keeps a chat in (`thread.path`). */
+const PATH = "/home/me/.ragon/sessions/2026/12/chat-1.jsonl";
+
+/** A question in Ask: `n` is its place among the recent ones, the first the one used last. */
+const question = (n: number, extra: Record<string, unknown> = {}) => ({
+  id: `t${n}`, preview: `Chat ${n}`, cwd: `/scratch/ask/q-${n}`, createdAt: 1, updatedAt: 100 - n, name: `Chat ${n}`, turns: [],
+  status: { type: "idle" }, modelProvider: "ragon", source: "vscode", ...extra,
+});
+const CHATS = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => question(n, n === 1 ? { path: PATH } : {}));
+/** The sidebar with Chat 9 pinned: the pinned chat, then the rest, the newest first. */
+const SIDEBAR = ["t9", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
+/** The six chats used most recently: the sidebar's pinned chat is nowhere special here. */
+const RECENT = ["t1", "t2", "t3", "t4", "t5", "t6"];
+
+/** The main process and, behind `work/send`, the app-server, which answers every request at once. */
+function fakeBridge(pinned: string[]) {
+  const requests: Request[] = [];
+  const asked: Message[] = [];
+  /** What `thread/read` answers for each chat; a test adds what a chat holds. */
+  const threads: Record<string, ReturnType<typeof question>> = {};
+  for (const chat of CHATS) threads[chat.id] = chat;
+  const answers: Record<string, unknown> = {
+    "thread/list": { data: CHATS, nextCursor: null },
+    "permissionProfile/list": { data: [] },
+    "model/list": { data: [] },
+    "config/read": { config: {} },
+    "configRequirements/read": { requirements: null },
+    "collaborationMode/list": { data: [] },
+    "fs/readDirectory": { entries: [] },
+  };
+  const say = (id: number, result: unknown) =>
+    window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: { id, result } } }));
+  window.electronBridge = {
+    sendMessageFromView: async (message: Message) => {
+      if (message.type === "work/send") {
+        const request = message.message as Request | undefined;
+        if (!request || request.id === undefined || !request.method) return undefined;
+        requests.push(request);
+        const read = request.method === "thread/read" || request.method === "thread/resume";
+        queueMicrotask(() => say(request.id, read ? { thread: threads[String(request.params.threadId)] } : answers[request.method] ?? {}));
+        return undefined;
+      }
+      asked.push(message);
+      switch (message.type) {
+        case "work/start": return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
+        case "work/target": return { cwd: FOLDER, thread: null };
+        case "prefs/read": return { welcomed: true, pinnedThreads: pinned };
+        case "prefs/write": return message.values;
+        case "app/home": return HOME;
+        case "env/list": return { found: [], problems: [] };
+        case "night/list": return { tasks: [], reports: [] };
+        case "night/status": return { timer: "off", window: null };
+        default: return null;
+      }
+    },
+  } as unknown as typeof window.electronBridge;
+  const of = (method: string) => requests.filter((request) => request.method === method);
+  return {
+    of,
+    threads,
+    /** The ids of the chats the window asked to read: what going to a chat sends. */
+    opened: () => of("thread/read").map((request) => request.params.threadId),
+    /** What the window saved for one preference, each time it saved it, in order. */
+    saved: (key: string) => asked.filter((message) => message.type === "prefs/write" && message.values && key in message.values).map((message) => message.values?.[key]),
+    /** What the window asked its main process of one kind. */
+    asked: (type: string) => asked.filter((message) => message.type === type),
+  };
+}
+
+let host: HTMLDivElement;
+let root: Root;
+/** What the window copied, in order. */
+const copied: string[] = [];
+let clipboard: PropertyDescriptor | undefined;
+
+beforeEach(() => {
+  localStorage.clear();
+  // The window also asks its origin for things a desktop app serves itself; none of them matter here.
+  vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
+  // The once-only read of the host happened under `vi.hoisted` above; `bridge.host()` is asked again while
+  // the app runs (a temporary chat is the app's only), and afterEach takes the type away, so every test
+  // puts it back before rendering.
+  window.ragonWindowType = "electron";
+  // Copying goes to the page's clipboard, to no one else: here it is a list of what was copied.
+  clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  copied.length = 0;
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { copied.push(text); } } });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  // A standalone chat moves the window to Work's address (`#work`); Ask's own is put back.
+  if (window.location.hash) window.location.hash = "";
+  delete window.electronBridge;
+  delete window.ragonWindowType;
+  if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+  else delete (navigator as { clipboard?: unknown }).clipboard;
+  vi.unstubAllGlobals();
+});
+
+/** Opens the window in Ask, or in Work, and waits until it is up. */
+async function start({ pinned = ["t9"], work = false }: { pinned?: string[]; work?: boolean } = {}) {
+  window.location.hash = work ? "#work" : "";
+  const server = fakeBridge(pinned);
+  await act(async () => root.render(<App />));
+  // The window is up when Work has its composer, or when Ask's sidebar lists every chat.
+  if (work) await vi.waitFor(() => expect(host.querySelector(".work.view-work .composer textarea")).not.toBeNull(), { timeout: 5000 });
+  else await vi.waitFor(() => expect(host.querySelectorAll(".work.view-ask .sidebar .thread-row")).toHaveLength(CHATS.length), { timeout: 5000 });
+  return server;
+}
+
+const row = (id: string) => host.querySelector<HTMLElement>(`.thread-row[data-thread-id="${id}"]`);
+const shown = () => host.querySelector(".thread-row.selected")?.getAttribute("data-thread-id") ?? null;
+/** Opens a chat the way a click on its row does. */
+async function open(id: string) {
+  await act(async () => row(id)!.querySelector<HTMLButtonElement>("button.thread")!.click());
+  await vi.waitFor(() => expect(shown()).toBe(id));
+}
+
+/**
+ * The key a user presses: it goes to the field the page has focused, as in a browser, when there is one,
+ * and from there up to the window's own listener (`App.tsx` `keys.current`). A browser names Shift+; as
+ * ":" and Shift+[ as "{" (`keymap.ts` reads both spellings).
+ */
+async function press(key: string, modifiers: { ctrl?: boolean; alt?: boolean; shift?: boolean } = {}): Promise<void> {
+  const focused = document.activeElement;
+  const target = focused && document.body.contains(focused) ? focused : document.body;
+  const event = new window.KeyboardEvent("keydown", {
+    key, ctrlKey: Boolean(modifiers.ctrl), altKey: Boolean(modifiers.alt), shiftKey: Boolean(modifiers.shift), bubbles: true, cancelable: true,
+  });
+  await act(async () => { target.dispatchEvent(event); });
+}
+
+/** Sets an input the way typing does, so React sees the change. */
+function type(input: HTMLInputElement, text: string): void {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+describe("go to chat 1-9 (#3625)", () => {
+  it("opens with Alt+1 to Alt+9 the chat at that place in the sidebar, the pinned chat first", async () => {
+    const server = await start();
+    for (const [place, id] of SIDEBAR.entries()) {
+      await press(String(place + 1), { alt: true });
+      await vi.waitFor(() => expect(server.opened()).toEqual(SIDEBAR.slice(0, place + 1)));
+      expect(shown()).toBe(id);
+    }
+  }, 20_000);
+});
+
+describe("go to recent chat 1-6 (#3624)", () => {
+  it("opens with Ctrl+Alt+1 to Ctrl+Alt+6 the n-th chat used last, wherever the sidebar has it", async () => {
+    const server = await start();
+    // Alt+2 goes to the second chat in the sidebar, Chat 1; Ctrl+Alt+2 to the second used last, Chat 2.
+    for (const [place, id] of RECENT.entries()) {
+      await press(String(place + 1), { ctrl: true, alt: true });
+      await vi.waitFor(() => expect(server.opened()).toEqual(RECENT.slice(0, place + 1)));
+      expect(shown()).toBe(id);
+    }
+  }, 20_000);
+});
+
+describe("go to the previous and the next chat (#3623)", () => {
+  it("goes one chat up the sidebar with Ctrl+Shift+[, Ctrl+Shift+Tab and Ctrl+PageUp, around the top", async () => {
+    const server = await start();
+    await open("t1");
+    await press("{", { ctrl: true, shift: true });
+    await vi.waitFor(() => expect(server.opened()).toEqual(["t1", "t9"]));
+    await press("Tab", { ctrl: true, shift: true });
+    await vi.waitFor(() => expect(server.opened()).toEqual(["t1", "t9", "t8"]));
+    await press("PageUp", { ctrl: true });
+    await vi.waitFor(() => expect(server.opened()).toEqual(["t1", "t9", "t8", "t7"]));
+    expect(shown()).toBe("t7");
+  }, 20_000);
+
+  it("goes one chat down the sidebar with Ctrl+Shift+], Ctrl+Tab and Ctrl+PageDown, around the bottom", async () => {
+    const server = await start();
+    await open("t8");
+    await press("}", { ctrl: true, shift: true });
+    await vi.waitFor(() => expect(server.opened()).toEqual(["t8", "t9"]));
+    await press("Tab", { ctrl: true });
+    await vi.waitFor(() => expect(server.opened()).toEqual(["t8", "t9", "t1"]));
+    await press("PageDown", { ctrl: true });
+    await vi.waitFor(() => expect(server.opened()).toEqual(["t8", "t9", "t1", "t2"]));
+    expect(shown()).toBe("t2");
+  }, 20_000);
+});
+
+describe("chat actions (#3621)", () => {
+  it("starts a temporary chat with Ctrl+Shift+N: a new question in Ask that is not kept", async () => {
+    await start({ work: true });
+    await press("n", { ctrl: true, shift: true });
+    expect(host.querySelector(".work.view-ask")).not.toBeNull();
+    expect(host.querySelector("main.thread-pane.home.incognito")).not.toBeNull();
+    expect(host.querySelector("main.thread-pane .incognito-banner")?.textContent).toContain("This question is not saved");
+    expect(host.querySelector("main.thread-pane header.bar .title")?.textContent).toBe("New incognito question");
+  }, 20_000);
+
+  it("opens the quick chat with Ctrl+Alt+N: a new question in Ask, kept like any other", async () => {
+    await start({ work: true });
+    await press("n", { ctrl: true, alt: true });
+    expect(host.querySelector(".work.view-ask")).not.toBeNull();
+    expect(host.querySelector("main.thread-pane.home")).not.toBeNull();
+    expect(host.querySelector("main.thread-pane.incognito")).toBeNull();
+    expect(host.querySelector(".incognito-banner")).toBeNull();
+  }, 20_000);
+
+  it("starts a standalone chat with Ctrl+Alt+O: a new chat in Work, in the home folder", async () => {
+    const server = await start();
+    await press("o", { ctrl: true, alt: true });
+    await vi.waitFor(() => expect(host.querySelector(".work.view-work .work-empty p")?.textContent).toBe(HOME));
+    expect(server.asked("app/home")).toHaveLength(1);
+  }, 20_000);
+
+  it("archives the chat in front with Ctrl+Shift+A, and only that chat", async () => {
+    const server = await start({ pinned: [] });
+    await open("t1");
+    await press("a", { ctrl: true, shift: true });
+    await vi.waitFor(() => expect(server.of("thread/archive").map((request) => request.params)).toEqual([{ threadId: "t1" }]));
+    await vi.waitFor(() => expect(row("t1")).toBeNull());
+    expect(host.querySelectorAll(".sidebar .thread-row")).toHaveLength(CHATS.length - 1);
+    expect(host.querySelector(".thread-row.selected")).toBeNull();
+  }, 20_000);
+
+  it("marks the chat in front unread with Ctrl+Shift+U, and leaves it", async () => {
+    const server = await start({ pinned: [] });
+    await open("t1");
+    await press("u", { ctrl: true, shift: true });
+    await vi.waitFor(() => expect(server.saved("unreadThreads")).toEqual([["t1"]]));
+    expect(row("t1")?.className).toContain("unread");
+    expect(row("t1")?.querySelector(".unread-dot")).not.toBeNull();
+    expect(host.querySelector(".thread-row.selected")).toBeNull();
+  }, 20_000);
+
+  it("pins the chat in front with Ctrl+Alt+P, and unpins it with the same key", async () => {
+    const server = await start({ pinned: [] });
+    await open("t1");
+    await press("p", { ctrl: true, alt: true });
+    await vi.waitFor(() => expect(server.saved("pinnedThreads")).toEqual([["t1"]]));
+    expect(row("t1")?.querySelector('button[aria-label="Unpin"]')).not.toBeNull();
+    await press("p", { ctrl: true, alt: true });
+    await vi.waitFor(() => expect(server.saved("pinnedThreads")).toEqual([["t1"], []]));
+    expect(row("t1")?.querySelector('button[aria-label="Pin"]')).not.toBeNull();
+  }, 20_000);
+});
+
+describe("copy (#3622)", () => {
+  it("copies the folder of the chat in front with Ctrl+Shift+C", async () => {
+    await start();
+    await open("t1");
+    await press("c", { ctrl: true, shift: true });
+    await vi.waitFor(() => expect(copied).toEqual(["/scratch/ask/q-1"]));
+  }, 20_000);
+
+  it("copies a link to the chat in front with Ctrl+Alt+L, and says so", async () => {
+    await start();
+    await open("t1");
+    await press("l", { ctrl: true, alt: true });
+    await vi.waitFor(() => expect(copied).toEqual(["ragon://threads/t1"]));
+    await vi.waitFor(() => expect([...host.querySelectorAll(".toasts .toast")].map((toast) => toast.textContent)).toContain("Copied a link to the chat."));
+  }, 20_000);
+
+  it("copies the path of the file the chat in front is kept in with Ctrl+Alt+Shift+C", async () => {
+    await start();
+    await open("t1");
+    await press("c", { ctrl: true, alt: true, shift: true });
+    await vi.waitFor(() => expect(copied).toEqual([PATH]));
+  }, 20_000);
+
+  it("copies the last code block of the chat in front with Ctrl+Shift+;", async () => {
+    const server = await start({ pinned: [] });
+    const text = "First:\n\n```sh\nnpm ci\n```\n\nThen:\n\n```sh\nnpm test\n```";
+    server.threads.t1 = question(1, { path: PATH, turns: [{ id: "turn-1", status: "completed", error: null, items: [{ type: "agentMessage", id: "a1", text }] }] });
+    await open("t1");
+    await vi.waitFor(() => expect(host.querySelectorAll(".thread-pane .turns pre")).toHaveLength(2));
+    await press(":", { ctrl: true, shift: true });
+    await vi.waitFor(() => expect(copied).toHaveLength(1));
+    // The last block, as plain text: its one line, ended by the break the page gives it at most (the
+    // first block, `npm ci`, is not what was taken).
+    expect(copied[0]).toMatch(/^npm test\n?$/);
+  }, 20_000);
+});
+
+describe("find and search chats (#3623)", () => {
+  it("opens the search over the chats from the sidebar's search button, each chat with its Alt+number", async () => {
+    await start();
+    const search = host.querySelector<HTMLButtonElement>('.sidebar-header button[aria-label="Search"]');
+    expect(search).not.toBeNull();
+    await act(async () => search!.click());
+    expect(host.querySelector('input[aria-label="Search chats"]')).not.toBeNull();
+    const first = host.querySelector('.palette-list [role="option"]');
+    expect(first?.textContent).toContain("Chat 9");
+    expect(first?.querySelector("kbd")?.textContent).toBe("Alt+1");
+  }, 20_000);
+
+  it("opens the same search from the command menu's Search chats entry (the shortcut has no key)", async () => {
+    await start();
+    expect(host.querySelector('input[aria-label="Search chats"]')).toBeNull();
+    await press("p", { ctrl: true, shift: true });
+    const command = host.querySelector<HTMLInputElement>('input[aria-label="Command"]');
+    expect(command).not.toBeNull();
+    await act(async () => type(command!, "search chats"));
+    const entry = host.querySelector('li[role="option"][aria-selected="true"]');
+    expect(entry?.querySelector(".command-label")?.textContent).toBe("Search chats");
+    await act(async () => entry!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })));
+    expect(host.querySelector('input[aria-label="Command"]')).toBeNull();
+    expect(host.querySelector('input[aria-label="Search chats"]')).not.toBeNull();
+  }, 20_000);
+
+  it("finds in the chat with Ctrl+F, then walks the matches with Ctrl+G and back with Shift+F3", async () => {
+    const server = await start({ pinned: [] });
+    const items = [{ type: "agentMessage", id: "a1", text: "One pineapple, two pineapples: the last pineapple wins." }];
+    server.threads.t1 = question(1, { path: PATH, turns: [{ id: "turn-1", status: "completed", error: null, items }] });
+    await open("t1");
+    await vi.waitFor(() => expect(host.querySelector(".thread-pane .turns")?.textContent).toContain("the last pineapple wins"));
+    expect(host.querySelector(".find-bar")).toBeNull();
+
+    await press("f", { ctrl: true });
+    const find = host.querySelector<HTMLInputElement>('.find-bar input[aria-label="Find in this chat"]');
+    expect(find).not.toBeNull();
+    const count = () => host.querySelector(".find-bar .find-count")?.textContent;
+    await act(async () => type(find!, "pineapple"));
+    await vi.waitFor(() => expect(count()).toBe("1 of 3"));
+
+    await press("g", { ctrl: true });
+    expect(count()).toBe("2 of 3");
+    await press("g", { ctrl: true });
+    expect(count()).toBe("3 of 3");
+    await press("g", { ctrl: true });
+    expect(count()).toBe("1 of 3");
+    await press("F3", { shift: true });
+    expect(count()).toBe("3 of 3");
+  }, 20_000);
+});
