@@ -228,8 +228,13 @@ describe("production Ask ports (connect.ts)", () => {
     for (const proof of [undefined, "password"]) {
       it(`the card's confirm kept by the lock ${proof ? "with" : "without"} a step-up comes back as mode unknown, unsent`, async () => {
         const node = await lockedNode("unreadable");
-        const { actions } = connectAsk(node.transport);
-        const ticket = { ticket: TICKET, target: { id: NODE, name: "studio" }, risk: "danger" as const };
+        // The card was reviewed before the lock (answered in place: the node below knows no reviews).
+        const card = { ticket: TICKET, action: REMOVE.action, node: NODE, target: { id: NODE, name: "studio", scope: "primary" },
+          inputs: REMOVE.inputs, pageInputs: [], risk: "danger", cuts: false, long: false, stepUp: false,
+          confirm: { kind: "object", phrase: "ana" }, undo: null, expiresIn: 300 };
+        const { actions } = connectAsk(Object.create(node.transport, { askReview: { value: async () => card } }) as typeof node.transport);
+        const ticket = await actions!.review(REMOVE, "Remove ana.");
+        if ("refused" in ticket) throw new Error("expected a ticket");
         const kept = actions!.execute(REMOVE, ticket, "ana", proof).then(() => "sent", (error: unknown) => error);
         await vi.waitFor(() => expect(node.sentAsk()).toBe(1));
         await node.transport.unlock!("password");
