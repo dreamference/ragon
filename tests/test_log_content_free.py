@@ -226,9 +226,8 @@ def test_a_line_past_the_formatter_is_replaced_by_its_size(tmp_path):
     assert all(LogContentGuard.allows(line) for line in lines)
 
 
-@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
-def test_the_switch_chooses_the_lines(tmp_path, monkeypatch, on):
-    """Off, the default: today's lines, byte for byte the ones of the shared vectors."""
+def _gate_lines(tmp_path, monkeypatch, on):
+    """The gate log of the process-wide writer, as a test run alone would find it."""
     monkeypatch.setenv("HOME", str(tmp_path))
     env = {"CODEX_HOME": str(tmp_path / ".ragon"), "XDG_STATE_HOME": str(tmp_path / "state")}
     (tmp_path / ".ragon").mkdir()
@@ -236,6 +235,9 @@ def test_the_switch_chooses_the_lines(tmp_path, monkeypatch, on):
         (tmp_path / ".ragon" / "config.toml").write_text("[features]\ntelemetry = true\n")
     logs = state_logs_dir(env)
     before = (ragon_log.component, ragon_log.sink, ragon_log.limit, ragon_log.redactor)
+    ragon_log.flush()  # a straggler of an earlier test would count its drop after the reset
+    for counter in ("queue_drops", "io_drops", "retry_at"):  # the writer is shared: start clean
+        monkeypatch.setattr(ragon_log, counter, 0)
     try:
         setup_logging("gate", spec="info", sink=LogFileSink(logs, "gate"), environ=env)
         ragon_log.error("request failed", LogField.error(ValueError("bad maple")))
@@ -244,7 +246,13 @@ def test_the_switch_chooses_the_lines(tmp_path, monkeypatch, on):
         ragon_log.sink.close()
     finally:
         ragon_log.component, ragon_log.sink, ragon_log.limit, ragon_log.redactor = before
-    lines = [line.split(" ", 1)[1] for line in (logs / "gate.log").read_text().splitlines()]
+    return [line.split(" ", 1)[1] for line in (logs / "gate.log").read_text().splitlines()]
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+def test_the_switch_chooses_the_lines(tmp_path, monkeypatch, on):
+    """Off, the default: today's lines, byte for byte the ones of the shared vectors."""
+    lines = _gate_lines(tmp_path, monkeypatch, on)
     assert lines[0].startswith("gate INFO start version=")
     assert lines[1:] == (
         [
@@ -257,6 +265,14 @@ def test_the_switch_chooses_the_lines(tmp_path, monkeypatch, on):
             "gate ERROR model loaded path=/srv/maple",
         ]
     )
+
+
+def test_a_drop_an_earlier_test_left_does_not_head_the_gate_log(tmp_path, monkeypatch):
+    """The writer is process-wide: its drop counts belong to the test that caused them."""
+    monkeypatch.setattr(ragon_log, "io_drops", 2)  # a late write to an earlier test's sink
+    lines = _gate_lines(tmp_path, monkeypatch, on=False)
+    assert lines[0].startswith("gate INFO start version=")
+    assert not any("log lines dropped" in line for line in lines)
 
 
 def test_the_note_about_suppressed_lines_keeps_its_form():
