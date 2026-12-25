@@ -1,22 +1,23 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 // Passes every call through, and notes how each child was started.
-const started = vi.hoisted(() => [] as { file: string; args: readonly string[]; options: { stdio?: unknown } }[]);
+const started = vi.hoisted(() => [] as { file: string; args: readonly string[]; options: { stdio?: unknown }; child: import("node:child_process").ChildProcess }[]);
 vi.mock("node:child_process", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:child_process")>();
   return {
     ...real,
     spawn: ((file: string, args: string[], options: { stdio?: unknown }) => {
-      started.push({ file, args, options });
-      return real.spawn(file, args, options as never);
+      const child = real.spawn(file, args, options as never);
+      started.push({ file, args, options, child });
+      return child;
     }) as typeof real.spawn,
   };
 });
 import type { Prefs } from "./prefs";
-import { SshConnections } from "./ssh-connections";
+import { SshConnections, sshConfigDump } from "./ssh-connections";
 
 const folders: string[] = [];
 afterEach(() => folders.splice(0).forEach((folder) => fs.rmSync(folder, { recursive: true, force: true })));
@@ -82,4 +83,70 @@ test("ssh -G starts with stdin ignored, never with a pipe that the child may wai
   const calls = started.filter((call) => call.args.includes("-G"));
   expect(calls).toHaveLength(1);
   expect(calls[0].options.stdio).toEqual(["ignore", "pipe", "pipe"]);
+});
+
+// A stand-in `ssh` with the given shell body, first on PATH.
+function fakeSsh(body: string): string {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ssh-dump-"));
+  folders.push(home);
+  const bin = path.join(home, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "ssh"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+  return home;
+}
+
+const hasShell = process.platform !== "win32";
+const stopped = (child: { exitCode: number | null; signalCode: unknown }) => child.exitCode !== null || child.signalCode !== null;
+
+describe("sshConfigDump", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  test.skipIf(!hasShell)("a run over the time limit is rejected only after the child has closed", async () => {
+    const home = fakeSsh("exec sleep 30");
+    started.length = 0;
+    await expect(sshConfigDump(["-G"], home, { timeoutMs: 100 })).rejects.toThrow(/timed out/);
+    expect(stopped(started[0].child), "the child is gone when the promise settles").toBe(true);
+    expect(started[0].child.stdout?.destroyed).toBe(true);
+  });
+
+  test.skipIf(!hasShell)("a run over the output limit is rejected only after the child has closed", async () => {
+    const home = fakeSsh("yes hostname | head -c 100000; exec sleep 30");
+    started.length = 0;
+    await expect(sshConfigDump(["-G"], home, { maxBytes: 1000 })).rejects.toThrow(/too large/);
+    expect(stopped(started[0].child), "the child is gone when the promise settles").toBe(true);
+    expect(started[0].child.stdout?.destroyed).toBe(true);
+  });
+
+  test.skipIf(!hasShell)("a child that cannot be stopped does not hang the caller beyond the settle bound", async () => {
+    const home = fakeSsh("exec sleep 30");
+    const began = Date.now();
+    // The bound is tested alone: a zero settle time returns even before the child's close.
+    await expect(sshConfigDump(["-G"], home, { timeoutMs: 50, settleMs: 0 })).rejects.toThrow(/timed out/);
+    expect(Date.now() - began).toBeLessThan(5_000);
+  });
+
+  test.skipIf(!hasShell)("a non-zero exit rejects with the exit code", async () => {
+    const home = fakeSsh("echo hostname x; exit 3");
+    await expect(sshConfigDump(["-G"], home)).rejects.toThrow(/exited with 3/);
+  });
+
+  test("a missing ssh rejects with ENOENT", async () => {
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), "ssh-none-"));
+    folders.push(empty);
+    vi.stubEnv("PATH", empty);
+    vi.stubEnv("Path", empty);
+    await expect(sshConfigDump(["-G"], empty)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test.skipIf(!hasShell)("list() returns a null endpoint, and still removes its folder, when ssh is too slow", async () => {
+    const home = fakeSsh("exec sleep 30");
+    fs.mkdirSync(path.join(home, ".ssh"));
+    fs.writeFileSync(path.join(home, ".ssh", "config"), "Host Slow\n    HostName slow.example.invalid\n");
+    const prefs = { read: () => ({ sshConnections: {} }), write: () => undefined } as unknown as Prefs;
+    const before = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("ragon-ssh-"));
+    const listed = await new SshConnections(home, prefs).list();
+    expect(listed).toEqual([{ alias: "Slow", enabled: false, endpoint: null }]);
+    expect(fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("ragon-ssh-"))).toEqual(before);
+  }, 15_000);
 });
