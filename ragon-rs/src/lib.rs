@@ -1076,6 +1076,18 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             let _ = auth::start(&host, &codex_home, false).await?;
             return Ok(with_backend_base_url(args, &host));
         }
+        // The executor registers over TLS at the primary it is paired with: it trusts the CA this
+        // computer pinned for the address given with `--remote`, never that of a node found some other
+        // way, never one pinned at first use, and never by turning the check off (#2419, #2681,
+        // #2761). A primary that is away does not stop the start: the executor's own loop retries,
+        // with the pin for that address (#2685).
+        if std::env::var_os(UPSTREAM_TESTS_ENV).is_some() {
+            exec_server::unchecked_for_upstream_tests();
+        } else if let Some(index) = subcommand.filter(|&index| user_args[index].as_str() == "exec-server" && !user_args[index + 1..].iter().any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V")))
+            && let Some(remote) = option_values(&user_args[index + 1..], &["--remote"]).next()
+        {
+            exec_server::prepare_exec_server_remote(remote, &user_args[index + 1..], &auth::system_resolver).await?;
+        }
         return Ok(args);
     }
     // The compatibility mode, fixed for the session's life; a value naming no mode stops here.

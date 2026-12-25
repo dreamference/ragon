@@ -35,6 +35,7 @@ def test_release_build_runs_remote_conform_and_control_with_zero_skips_enforced(
     assert "tests/test_remote_control_t15.py" in run_script
     assert "tests/test_remote_control_box_proof.py" in run_script
     assert "tests/test_model_gate_exec_registry.py" in run_script
+    assert "tests/test_exec_server_sign_in.py" in run_script
     assert '--junitxml="$junit"' in run_script
     assert "junit_counts(Path(sys.argv[1]))" in run_script
     assert "if tests == 0 or skipped or bad:" in run_script
