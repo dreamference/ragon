@@ -4,6 +4,7 @@
 // refuse, so every read falls back to the defaults.
 
 import * as bridge from "./bridge";
+import { folderViewKey } from "./desk";
 import schemaFile from "./prefs.json";
 import type { Section } from "./threads";
 
@@ -170,6 +171,25 @@ const UNREADABLE_PREFS: Prefs = Object.fromEntries(Object.entries(SCHEMA).map(([
 /** Where a browser keeps them; theme.ts reads the theme from it before the first render. */
 export const STORAGE_KEY = "ragon.prefs";
 
+// 0.9.11 spelled the default folder on Windows with both separators (`D:\p/Documents/Ragon`), and kept it as a
+// worktree's `sourceCwd`, which names the group that is pinned and ordered. Such a folder is respelled, once, as
+// the app server spells it; every other folder stays as it was saved. Only separators change: it is the same folder.
+const mixedSpelling = (cwd: string) => /^([A-Za-z]:\\|\\\\)/.test(cwd) && cwd.includes("/") ? folderViewKey(cwd) : cwd;
+
+/** Where both spellings stand, the first one (the newer pin, the higher place) keeps its place. */
+const respelled = (list: string[], respell: (entry: string) => string) => [...new Set(list.map(respell))];
+
+function carryFolders(prefs: Prefs): Prefs {
+  const links = Object.entries(prefs.worktreeThreads).map(([id, link]) =>
+    [id, typeof link?.sourceCwd === "string" ? { ...link, sourceCwd: mixedSpelling(link.sourceCwd) } : link] as const);
+  return {
+    ...prefs,
+    worktreeThreads: Object.fromEntries(links),
+    pinnedProjects: respelled(prefs.pinnedProjects, mixedSpelling),
+    projectOrder: respelled(prefs.projectOrder, (key) => key.startsWith("folder:") ? `folder:${mixedSpelling(key.slice("folder:".length))}` : key),
+  };
+}
+
 /** Keeps only the keys the schema has, with values of the right kind; a wrong value falls back to its `unreadable`. */
 export function sanitize(stored: unknown): Prefs {
   const result: Record<string, unknown> = { ...DEFAULT_PREFS };
@@ -190,7 +210,7 @@ export function sanitize(stored: unknown): Prefs {
             : typeof value === spec.type;
     result[key] = ok ? value : unreadable(spec);
   }
-  return result as unknown as Prefs;
+  return carryFolders(result as unknown as Prefs);
 }
 
 export async function loadPrefs(): Promise<Prefs> {

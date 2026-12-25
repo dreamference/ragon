@@ -45,6 +45,7 @@ pub mod sidecar;
 pub mod sidecar_log;
 pub mod sidecar_run;
 pub mod seatbelt;
+pub mod service_profile;
 #[cfg(unix)]
 pub mod state_folder;
 #[cfg(windows)]

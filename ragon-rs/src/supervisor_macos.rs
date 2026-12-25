@@ -202,6 +202,10 @@ mod mac {
             Some(std::time::Duration::from_secs(60))
         }
 
+        fn release(&self) -> Option<&str> {
+            crate::update::RAGON_VERSION
+        }
+
         fn engine_port(&mut self) -> Option<u16> {
             self.doors.engine_port()
         }

@@ -489,7 +489,7 @@ try {
     $env:RAGON_FAKE_LOG = $Log
     function New-Fake([string]$Name, [string]$ExitVar) {
         $Path = Join-Path $Temp "$Name.cmd"
-        Set-Content -Path $Path -Encoding ASCII -Value @("@echo off", "echo $Name %* >> `"%RAGON_FAKE_LOG%`"", "if defined FAKE_STDERR echo noise 1>&2", "if `"%2`"==`"--help`" if not defined FAKE_NO_ADVERTISE echo usage server --advertise NODE_ID", "if `"%2`"==`"--help`" if not defined FAKE_NO_JOBS echo usage server [--jobs-dir D]", "if `"%~3`"==`"--install-timer`" mkdir `"%~5\..\night\scheduled-task`"", "if `"%~3`"==`"--remove-timer`" rmdir `"%~5\..\night\scheduled-task`"", "if defined $ExitVar exit /b %$ExitVar%", "exit /b 0")
+        Set-Content -Path $Path -Encoding ASCII -Value @("@echo off", "echo $Name %* >> `"%RAGON_FAKE_LOG%`"", "if defined FAKE_STDERR echo noise 1>&2", "if `"%2`"==`"--help`" if not defined FAKE_NO_ADVERTISE echo usage server --advertise NODE_ID", "if `"%2`"==`"--help`" if not defined FAKE_NO_JOBS echo usage server [--jobs-dir D]", "if `"%~3`"==`"--install-timer`" mkdir `"%~5\..\night\scheduled-task`"", "if `"%~3`"==`"--remove-timer`" rmdir `"%~5\..\night\scheduled-task`"", "if `"%2`"==`"uninstall`" if defined FAKE_UNINSTALL_SAYS echo %FAKE_UNINSTALL_SAYS%", "if defined $ExitVar exit /b %$ExitVar%", "exit /b 0")
         return $Path
     }
     $Tools = @{ Sc = (New-Fake "sc" "FAKE_SC_EXIT"); Icacls = (New-Fake "icacls" "FAKE_ICACLS_EXIT"); Ragon = (New-Fake "ragon" "FAKE_RAGON_EXIT"); Sshd = (New-Fake "sshd" "FAKE_SSHD_EXIT") }
@@ -790,7 +790,11 @@ try {
     # --- uninstall leaves nothing ---
     Set-Content -Path (Join-Path $P.Models "weights.bin") -Value "w"
     Reset-Log
-    $Gone = Uninstall-RagonNode $P $Tools $Hooks $Sshd $false
+    $env:FAKE_UNINSTALL_SAYS = "the profile of the service account stays: C:\Windows\ServiceProfiles\ragon-node (in use); after a restart"
+    $Out = @(Uninstall-RagonNode $P $Tools $Hooks $Sshd $false 6>&1)
+    Remove-Item Env:\FAKE_UNINSTALL_SAYS
+    $Gone = @($Out | Where-Object { $_ -is [string] })
+    Check "a service profile that stays is named to the user" (@($Out | Where-Object { $_ -isnot [string] -and "$_" -like "*stays: C:\Windows\ServiceProfiles\ragon-node (in use)*" }).Count) 1
     Check "uninstall removed the service, the files and the user" ($Gone -join ",") "service,distribution,user"
     Check "the program folder is gone" (Test-Path $P.Root) $false
     Check "the node state is gone" (Test-Path $P.NodeState) $false

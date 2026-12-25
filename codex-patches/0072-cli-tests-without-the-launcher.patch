@@ -1,0 +1,20 @@
+diff --git a/codex-rs/cli/build.rs b/codex-rs/cli/build.rs
+--- a/codex-rs/cli/build.rs
++++ b/codex-rs/cli/build.rs
+@@ -1,2 +1,5 @@
+ fn main() {
++    // `cargo test -p codex-cli` hands this to the tests and the `codex` they start: Ragon's launcher
++    // leaves their command lines alone, so none looks for a node or opens a browser.
++    println!("cargo:rustc-env=RAGON_UPSTREAM_TESTS=1");
+     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+diff --git a/codex-rs/rmcp-client/src/perform_oauth_login.rs b/codex-rs/rmcp-client/src/perform_oauth_login.rs
+--- a/codex-rs/rmcp-client/src/perform_oauth_login.rs
++++ b/codex-rs/rmcp-client/src/perform_oauth_login.rs
+@@ -756,3 +756,6 @@
+ 
+-            if webbrowser::open(auth_url).is_err() {
++            // Codex's own tests sign in to a mock server: no browser for them (see cli/build.rs).
++            if std::env::var_os("RAGON_UPSTREAM_TESTS").is_some()
++                || webbrowser::open(auth_url).is_err()
++            {
+                 if !emit_browser_url {

@@ -554,4 +554,63 @@ ragon_code_layers = "exact"
         std::fs::write(codex.join("config.toml"), config).unwrap();
         assert!(is_trusted_in(&codex, &repo));
     }
+
+    /// #2561: 0.9.11 saved a Windows project's trust under its lower-case path. The same folder is found under
+    /// every spelling; no other folder is.
+    #[cfg(windows)]
+    #[test]
+    fn trust_saved_by_0_9_11_on_windows_is_the_same_folders_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        // As git and a person spell it: without the `\\?\` prefix `canonicalize` adds.
+        let home = home
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string();
+        let codex = dir.path().join("codex");
+        let project = format!(r"{home}\Documents\Ragon");
+        for folder in ["Documents\\Ragon\\sub", "Documents\\Other"] {
+            std::fs::create_dir_all(format!(r"{home}\{folder}")).unwrap();
+        }
+        std::fs::create_dir_all(&codex).unwrap();
+        let junction = |link: &str, target: &str| {
+            let done = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J", link, target])
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        let same = format!(r"{home}\same");
+        let elsewhere = format!(r"{home}\elsewhere");
+        junction(&same, &project);
+        junction(&elsewhere, &format!(r"{home}\Documents\Other"));
+        std::fs::write(
+            codex.join("config.toml"),
+            format!(
+                "[projects.'{}']\ntrust_level = \"trusted\"\n",
+                project.to_ascii_lowercase()
+            ),
+        )
+        .unwrap();
+
+        for spelling in [
+            project.clone(),
+            format!("{home}/Documents/Ragon"),
+            project.to_ascii_uppercase(),
+            format!(r"{project}\"),
+            same,
+        ] {
+            assert!(is_trusted_in(&codex, Path::new(&spelling)), "{spelling}");
+        }
+        for other in [
+            home.clone(),
+            format!(r"{home}\Documents"),
+            format!(r"{project}\sub"),
+            format!(r"{home}\Documents\Other"),
+            format!(r"{home}\Documents\Rago"),
+            elsewhere,
+        ] {
+            assert!(!is_trusted_in(&codex, Path::new(&other)), "{other}");
+        }
+    }
 }

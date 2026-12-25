@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "या नोडवरील आवृत्त्या बदलल्या आहेत. काहीही मागे घेतले नाही. दोन्ही आवृत्त्या तपासा आणि पुन्हा प्रयत्न करा.",
   "admin.updates.updatesText.disabled": "या नोडवर अद्यतन रोलबॅक बंद केले होते. काहीही बदलले नाही.",
   "admin.updates.updatesText.conflict": "या नोडचे अद्यतन किंवा रोलबॅक पूर्ण झालेले नाही. काहीही बदलले नाही.",
-  "admin.updates.updatesText.failed": "रोलबॅक सुरू झाला नाही."
+  "admin.updates.updatesText.failed": "रोलबॅक सुरू झाला नाही.",
+  "admin.messageLog.messageLogText.title": "संदेश लॉग",
+  "admin.messageLog.messageLogText.scope": "प्रायमरी नोडवरील KakaoTalk, WeChat आणि WeCom ब्रिजचे खाजगी संदेश, 30 दिवस ठेवले जातात.",
+  "admin.messageLog.messageLogText.columns.direction": "दिशा",
+  "admin.messageLog.messageLogText.columns.sender": "पाठवणारा",
+  "admin.messageLog.messageLogText.columns.text": "संदेश",
+  "admin.messageLog.messageLogText.directions.in": "मिळाला",
+  "admin.messageLog.messageLogText.directions.out": "पाठवला",
+  "admin.messageLog.messageLogText.none": "या पानावर संदेश नाहीत.",
+  "admin.messageLog.messageLogText.older": "जुने संदेश",
+  "admin.messageLog.messageLogText.newer": "नवे संदेश",
+  "admin.messageLog.messageLogText.loading": "संदेश लॉग वाचत आहे…",
+  "admin.messageLog.messageLogText.failed": "संदेश लॉग वाचता आला नाही."
 }

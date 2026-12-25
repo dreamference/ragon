@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "Các phiên bản trên nút này đã thay đổi. Chưa khôi phục gì cả. Hãy kiểm tra hai phiên bản rồi thử lại.",
   "admin.updates.updatesText.disabled": "Tính năng khôi phục bản cập nhật đã bị tắt trên nút này. Không có gì thay đổi.",
   "admin.updates.updatesText.conflict": "Một bản cập nhật hoặc lần khôi phục của nút này chưa hoàn tất. Không có gì thay đổi.",
-  "admin.updates.updatesText.failed": "Việc khôi phục chưa bắt đầu."
+  "admin.updates.updatesText.failed": "Việc khôi phục chưa bắt đầu.",
+  "admin.messageLog.messageLogText.title": "Nhật ký tin nhắn",
+  "admin.messageLog.messageLogText.scope": "Tin nhắn riêng của các cầu nối KakaoTalk, WeChat và WeCom trên nút chính, được giữ trong 30 ngày.",
+  "admin.messageLog.messageLogText.columns.direction": "Chiều",
+  "admin.messageLog.messageLogText.columns.sender": "Người gửi",
+  "admin.messageLog.messageLogText.columns.text": "Tin nhắn",
+  "admin.messageLog.messageLogText.directions.in": "Đã nhận",
+  "admin.messageLog.messageLogText.directions.out": "Đã gửi",
+  "admin.messageLog.messageLogText.none": "Không có tin nhắn trên trang này.",
+  "admin.messageLog.messageLogText.older": "Tin nhắn cũ hơn",
+  "admin.messageLog.messageLogText.newer": "Tin nhắn mới hơn",
+  "admin.messageLog.messageLogText.loading": "Đang đọc nhật ký tin nhắn…",
+  "admin.messageLog.messageLogText.failed": "Không đọc được nhật ký tin nhắn."
 }

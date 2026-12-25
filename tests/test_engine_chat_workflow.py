@@ -32,9 +32,12 @@ CONTRACTS = (
     "tiny_context_limit",
     "tiny_drafter",
     "tiny_drafter_routes",
+    "tiny_fairness",
     "tiny_http",
+    "tiny_kv_fp8",
     "tiny_kv_pool",
     "tiny_memory_gate",
+    "tiny_prefix_store",
     "tiny_repetition",
     "tiny_request_span",
     "tiny_sessions",
@@ -175,6 +178,12 @@ def _no_release_version(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("RAGON_VERSION", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _one_known_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """List this file's own known failure, whatever the product lists for the engine it pins."""
+    monkeypatch.setattr(hand_run, "KNOWN_FAILURES", {KNOWN: 1314})
+
+
 @functools.cache
 def program_key() -> str:
     """The build key of the program of this checkout."""
@@ -224,7 +233,7 @@ def engine_with(folder: Path, contract: str) -> str:
     return git(folder, "rev-parse", "HEAD")
 
 
-# The one case that may fail, for the bug the script lists with it, and what pytest reports of it.
+# The one case that may fail in these tests, for the bug listed with it, and what pytest reports of it.
 KNOWN = "tests/server/tiny_http.py::test_spec_stats_give_each_drafters_verify_time"
 KNOWN_BUG = (
     "import pytest\n\n@pytest.mark.xfail(strict=True, reason='bug #1314: a gap')\n"
@@ -267,7 +276,12 @@ class HandRun:
     def __init__(self, root: Path, engine: Path) -> None:
         self.root = root
         (root / "scripts").mkdir(parents=True)
-        shutil.copy(SCRIPT, root / "scripts")
+        # The check runs this copy as a process of its own, out of reach of `_one_known_failure`.
+        main = '\nif __name__ == "__main__":\n'
+        script = SCRIPT.read_text()
+        assert script.count(main) == 1
+        listed = f"\nKNOWN_FAILURES = {hand_run.KNOWN_FAILURES!r}\n"
+        (root / "scripts" / SCRIPT.name).write_text(script.replace(main, listed + main))
         shutil.copytree(PLUGIN, root / "scripts" / PLUGIN.name)
         shutil.copytree(engine, root / "ragon-engine")
         self.pin = git(engine, "rev-parse", "HEAD")

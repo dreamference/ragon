@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "اس نوڈ پر ورژن بدل گئے ہیں۔ کچھ واپس نہیں لیا گیا۔ دونوں ورژن دیکھیں اور دوبارہ کوشش کریں۔",
   "admin.updates.updatesText.disabled": "اس نوڈ پر اپ ڈیٹ کی واپسی بند کر دی گئی تھی۔ کچھ تبدیل نہیں ہوا۔",
   "admin.updates.updatesText.conflict": "اس نوڈ کی کوئی اپ ڈیٹ یا واپسی مکمل نہیں ہوئی۔ کچھ تبدیل نہیں ہوا۔",
-  "admin.updates.updatesText.failed": "واپسی شروع نہیں ہوئی۔"
+  "admin.updates.updatesText.failed": "واپسی شروع نہیں ہوئی۔",
+  "admin.messageLog.messageLogText.title": "پیغامات کا لاگ",
+  "admin.messageLog.messageLogText.scope": "پرائمری نوڈ پر KakaoTalk، WeChat اور WeCom برجز کے نجی پیغامات، 30 دن تک محفوظ۔",
+  "admin.messageLog.messageLogText.columns.direction": "سمت",
+  "admin.messageLog.messageLogText.columns.sender": "بھیجنے والا",
+  "admin.messageLog.messageLogText.columns.text": "پیغام",
+  "admin.messageLog.messageLogText.directions.in": "موصول",
+  "admin.messageLog.messageLogText.directions.out": "بھیجا گیا",
+  "admin.messageLog.messageLogText.none": "اس صفحے پر کوئی پیغام نہیں۔",
+  "admin.messageLog.messageLogText.older": "پرانے پیغامات",
+  "admin.messageLog.messageLogText.newer": "نئے پیغامات",
+  "admin.messageLog.messageLogText.loading": "پیغامات کا لاگ پڑھا جا رہا ہے…",
+  "admin.messageLog.messageLogText.failed": "پیغامات کا لاگ پڑھا نہیں جا سکا۔"
 }
