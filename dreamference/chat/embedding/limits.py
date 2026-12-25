@@ -20,6 +20,9 @@ MAX_BODY: Final[int] = 8 << 20
 # Requests worked on at once. The model takes one text at a time anyway, and the vectors of a full
 # request take about 80 MB while its answer is written; more would not fit under the container's cap.
 MAX_REQUESTS: Final[int] = 3
+# Connections the kernel holds until the server accepts them. With the standard library's 5, a sixth
+# caller is lost when the accept thread is late: macOS resets it, Linux leaves it unconnected.
+BACKLOG: Final[int] = 128
 # How long another request waits for a place, unread, before it is told to try again.
 WAIT_SECONDS: Final[float] = 30.0
 READ_SECONDS: Final[float] = 30.0
