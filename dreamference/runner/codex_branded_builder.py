@@ -1177,27 +1177,18 @@ class CodexBrandedBuilder:
                 extra binaries are appended.
             environment (dict): The build environment, in case a target needs a variable set.
         """
-        if BUILDS_SIGNAL:
-            command += ["-p", SIGNAL_PACKAGE, "--bin", SIGNAL_BIN_NAME]
-            installed_names.append((SIGNAL_BIN_NAME, SIGNAL_BIN_NAME))
-        if BUILDS_DELEGATE:
-            command += ["-p", DELEGATE_PACKAGE, "--bin", DELEGATE_BIN_NAME]
-            installed_names.append((DELEGATE_BIN_NAME, DELEGATE_BIN_NAME))
-        if BUILDS_MONITOR:
-            command += ["-p", MONITOR_PACKAGE, "--bin", MONITOR_BIN_NAME]
-            installed_names.append((MONITOR_BIN_NAME, MONITOR_BIN_NAME))
-        if BUILDS_RESCUE:
-            command += ["-p", RESCUE_PACKAGE, "--bin", RESCUE_BIN_NAME]
-            installed_names.append((RESCUE_BIN_NAME, RESCUE_BIN_NAME))
-        if BUILDS_WATCHDOG:
-            command += ["-p", WATCHDOG_PACKAGE, "--bin", WATCHDOG_BIN_NAME]
-            installed_names.append((WATCHDOG_BIN_NAME, WATCHDOG_BIN_NAME))
-        if BUILDS_EXPORT:
-            command += ["-p", EXPORT_PACKAGE, "--bin", EXPORT_BIN_NAME]
-            installed_names.append((EXPORT_BIN_NAME, EXPORT_BIN_NAME))
-        if BUILDS_NAME:
-            command += ["-p", NAME_PACKAGE, "--bin", NAME_BIN_NAME]
-            installed_names.append((NAME_BIN_NAME, NAME_BIN_NAME))
+        for built, package, name in (
+            (BUILDS_SIGNAL, SIGNAL_PACKAGE, SIGNAL_BIN_NAME),
+            (BUILDS_DELEGATE, DELEGATE_PACKAGE, DELEGATE_BIN_NAME),
+            (BUILDS_MONITOR, MONITOR_PACKAGE, MONITOR_BIN_NAME),
+            (BUILDS_RESCUE, RESCUE_PACKAGE, RESCUE_BIN_NAME),
+            (BUILDS_WATCHDOG, WATCHDOG_PACKAGE, WATCHDOG_BIN_NAME),
+            (BUILDS_EXPORT, EXPORT_PACKAGE, EXPORT_BIN_NAME),
+            (BUILDS_NAME, NAME_PACKAGE, NAME_BIN_NAME),
+        ):
+            if built:
+                command += ["-p", package, "--bin", name]
+                installed_names.append((name, name))
         if IS_WINDOWS:
             command += ["-p", WINDOWS_SANDBOX_PACKAGE]
             for helper in WINDOWS_SANDBOX_HELPERS:
