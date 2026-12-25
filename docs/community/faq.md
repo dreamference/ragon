@@ -39,6 +39,10 @@ No cloud account. Your own nodes do ask you to sign in: one node, the primary, k
 
 Only what you or the agent asks for, such as a web search. [Privacy & security](../reference/privacy.md#what-reaches-the-network-and-when) lists every case, and `/airgapped on` turns all of it off.
 
+### Can the page be opened from the internet?
+
+It is off unless switched on. If it is on, anyone with the address and a password reaches the sign-in page, the node's chat and work threads, the admin pages and Full Access. Read [The page on the internet](../nodes/public-page.md) first.
+
 ### Does `/airgapped on` work on a Mac?
 
 Yes, enforced by macOS's own sandbox, with one difference: there the level is set when `ragon` starts (`ragon airgapped default on`, then restart), not switched inside a running session.

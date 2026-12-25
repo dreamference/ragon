@@ -1888,7 +1888,7 @@ Launch Web Canvas UI interactive pair-programming pane.
 
 #### `ragon-admin web public`
 
-The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10).
+The page on the internet: setup, enable, disable, status, renew (docs/nodes/public-page.md).
 
 #### `ragon-admin web public setup`
 
