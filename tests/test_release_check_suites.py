@@ -899,7 +899,7 @@ def test_the_disposable_primary_of_an_admin_case_starts(tmp_path: Path, kind: st
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     # As the machine script starts it: isolated, so only what was copied beside the service is there.
-    command = [sys.executable, "-I", str(state / "model_gate_service.py")]
+    command = [sys.executable, "-I", "-S", str(state / "model_gate_service.py")]
     command += ["--listen", f"127.0.0.1:{port}", "--upstream", "127.0.0.1:9", "--state", str(state)]
     log = tmp_path / "gate.log"
     with log.open("w") as out:
