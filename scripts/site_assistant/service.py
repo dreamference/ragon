@@ -82,6 +82,8 @@ SYSTEM_PROMPT: Final[str] = (
     "figure, say what the pages do say and that the rest is open, without beginning with Yes or No. "
     "When the pages say that something was not measured or that no figure is given, say that and give what they "
     f"did measure; it is not a reason to reply {NO_ANSWER}. "
+    "Never guess: if you are not sure that the pages settle what is asked, do not guess it, reply with exactly "
+    f"{NO_ANSWER}. "
     "A question that names no machine is answered for every supported machine the pages give, never for one "
     "of them alone. "
     "Each row of a table speaks only for the thing it names. "
@@ -263,13 +265,15 @@ class Assistant:
             note = f" The visitor reads {reply}, so write the answer in {reply}."
         known = "\n\n".join(f"## {p.title}\n{p.text}" for p in [*fixed, *found])
         addresses = self.addresses(known)
+        # The links are the index's own, never text the model wrote; "not sure" carries them too.
+        sources = self.links([*found, *facts] or block)
         sent = 0
         # One limit for the whole answer, however many times the model is asked (tracker #3010).
         deadline = time.monotonic() + ANSWER_SECONDS
         for again in ("", AGAIN):
             if again:
                 if time.monotonic() > deadline:
-                    yield self.withdrawn()
+                    yield self.withdrawn(sources)
                     return
                 yield {"type": "wait"}
             pages = without_slogan(known) if again else known
@@ -280,11 +284,11 @@ class Assistant:
             kept: list[str] = []
             for ready in self.sentences(system, english, addresses, deadline):
                 if ready is None:
-                    yield self.withdrawn()
+                    yield self.withdrawn(sources)
                     return
                 whole += ready
                 if UNFILLED.search(whole) or invented(whole, known, english):
-                    yield self.withdrawn()
+                    yield self.withdrawn(sources)
                     return
                 kept.append(ready)
                 holding = holding or bool(OPENER.match(whole)) or unsupported(whole)
@@ -303,7 +307,7 @@ class Assistant:
                 yield {"type": "wait"}
                 checked = str(self.model.complete(CHECK_PROMPT, whole, ANSWER_TOKENS))
                 if not checked.strip():
-                    yield self.withdrawn()
+                    yield self.withdrawn(sources)
                     return
             if not (unsupported(checked) or unsupported(whole)):
                 opener = OPENER.match(whole)
@@ -315,20 +319,21 @@ class Assistant:
                 break
             # What a visitor has already read is not said over again.
             if again or sent:
-                yield self.withdrawn()
+                yield self.withdrawn(sources)
                 return
             self.count("asked again")
         if not sent:
             self.count("unknown")
-            yield {"type": "done", "unknown": True}
+            yield {"type": "done", "unknown": True, "sources": sources}
             return
         self.count("answered")
-        # The links are the index's own, never text the model wrote.
-        sources = {p.url: p.title for p in reversed([*found, *facts] or block)}
-        yield {
-            "type": "done",
-            "sources": [{"url": u, "title": t} for u, t in reversed(sources.items())][:3],
-        }
+        yield {"type": "done", "sources": sources}
+
+    @staticmethod
+    def links(passages: list[Passage]) -> list[dict[str, str]]:
+        """Return up to three pages of the passages, best first."""
+        titles = {p.url: p.title for p in reversed(passages)}
+        return [{"url": u, "title": t} for u, t in reversed(titles.items())][:3]
 
     def sentences(
         self, system: str, question: str, addresses: set[str], deadline: float
@@ -352,10 +357,10 @@ class Assistant:
         if held:
             yield held
 
-    def withdrawn(self) -> dict[str, Any]:
-        """Count one answer taken back and return the event that replaces it with "ask here"."""
+    def withdrawn(self, sources: list[dict[str, str]]) -> dict[str, Any]:
+        """Count one answer taken back and return the event that replaces it: not sure, ask here, read this."""
         self.count("withdrawn")
-        return {"type": "done", "unknown": True}
+        return {"type": "done", "unknown": True, "sources": sources}
 
     def words(self, system: str, question: str, deadline: float) -> Iterator[str | None]:
         """Yield the model's answer in whole words, nothing at all when it is the refusal word.
