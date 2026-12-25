@@ -61,6 +61,17 @@ def test_next_scaffold_ids_appear_in_order_for_every_language(tmp_path: Path) ->
     assert ID_ATTRIBUTE.findall(root) == SECTION_IDS
 
 
+def test_compact_css_drops_only_comments_indentation_and_blank_lines() -> None:
+    """Bug #2858: what no visitor needs is left out of next.css, and quoted text stays as written."""
+    source = (
+        "/* one\n   two's */\n\n.a {\n  content: \"/* kept */  \";\n\tmargin: 0 auto; /* why */\n}\n"
+        ".b::after { content: 'x'; }\n"
+    )
+    assert BUILDER.compact_css(source) == (
+        '.a {\ncontent: "/* kept */  ";\nmargin: 0 auto;\n}\n' ".b::after { content: 'x'; }\n"
+    )
+
+
 def test_next_scaffold_writes_concatenated_css_and_js(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -69,9 +80,8 @@ def test_next_scaffold_writes_concatenated_css_and_js(
     src = WEBSITE / "src" / "next"
     css = (tmp_path / "next" / "next.css").read_text(encoding="utf-8")
     js = (tmp_path / "next" / "next.js").read_text(encoding="utf-8")
-    assert (
-        css
-        == "\n".join(
+    assert css == BUILDER.compact_css(
+        "\n".join(
             p.read_text(encoding="utf-8").rstrip("\n") for p in sorted((src / "css").glob("*.css"))
         )
         + "\n"

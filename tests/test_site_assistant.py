@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import importlib.util
 import json
+import shutil
 import sys
 import threading
 from collections.abc import Iterator
@@ -53,8 +54,6 @@ def test_the_switch_adds_the_panel_to_every_language(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("WEBSITE_ASSISTANT", "1")
-    # The budget belongs to the real build; here the front page growing must not fail a test about the panel.
-    monkeypatch.setattr(sys.modules[BUILDER.__module__], "SIZE_BUDGET_BYTES", 10**9)
     BUILDER.build_next(tmp_path)
     for code in CODES:
         page = (tmp_path / "next" / code / "index.html").read_text(encoding="utf-8")
@@ -76,6 +75,21 @@ def test_the_switch_adds_the_panel_to_every_language(
     monkeypatch.delenv("WEBSITE_ASSISTANT")
     BUILDER.build_next(tmp_path)
     assert not list((tmp_path / "next").glob("assist*"))
+
+
+def test_the_front_pages_with_the_panel_fit_the_size_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bug #2858: every language's front page, with the files it loads, fits the real budget with the panel on."""
+    monkeypatch.setenv("WEBSITE_ASSISTANT", "1")
+    # The budget counts the referenced assets only when they are beside the built pages.
+    for folder in ("assets", "demo"):
+        if (ROOT / "website" / folder).is_dir():
+            shutil.copytree(ROOT / "website" / folder, tmp_path / folder)
+    BUILDER.build_front(tmp_path)
+    for code in CODES:
+        page = (tmp_path / code / "index.html").read_text(encoding="utf-8")
+        assert f'data-panel="/next/assist-{code}.html"' in page, code
 
 
 def test_every_language_has_every_panel_string() -> None:
