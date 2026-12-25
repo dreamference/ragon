@@ -78,7 +78,10 @@ def _ping_through(port: int, plane: socket.socket, attempts: int = 6, wait: floa
 
 def test_the_ping_is_sent_again_when_the_forward_loses_the_first_connection():
     """Bug #2370: the forward lost one connection, the single accept() waited out its time and failed."""
-    with socket.create_server(("127.0.0.1", 0)) as plane, socket.create_server(("127.0.0.1", 0)) as forward:
+    with (
+        socket.create_server(("127.0.0.1", 0)) as plane,
+        socket.create_server(("127.0.0.1", 0)) as forward,
+    ):
         lost = []
 
         def relay():
