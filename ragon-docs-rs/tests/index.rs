@@ -1163,7 +1163,7 @@ fn the_real_models_read_a_scanned_page_of_every_script() {
 
 /// An Arabic line that detection cuts into words comes out with its last word first.
 #[test]
-#[ignore = "bug #NNNN"]
+#[ignore = "bug #3841"]
 fn an_arabic_line_detected_in_pieces_is_read_from_the_right() {
     let (Some(_), Some(_)) = (lib_dir(), std::env::var_os("RAGON_DOCS_OCR_DIR")) else {
         eprintln!("skipped: RAGON_DOCS_LIB_DIR and RAGON_DOCS_OCR_DIR do not name the OCR runtime");
