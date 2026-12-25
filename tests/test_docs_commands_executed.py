@@ -20,7 +20,7 @@ import re
 import shlex
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -59,6 +59,14 @@ def _script_lines():
         if m:
             out.append((str(path), line, m.group(1), shlex.split(m.group(2).split(" #")[0])))
     return out
+
+
+def test_page_names_are_the_same_on_windows(monkeypatch):
+    # The paths a Windows checkout yields: str() of one has backslashes (#2618).
+    monkeypatch.setitem(globals(), "Path", PureWindowsPath)
+    for found in (_install_lines(), _script_lines()):
+        assert found
+        assert not [page for page, *_rest in found if "\\" in page]
 
 
 def _clean_env(tmp_path, extra=None):
