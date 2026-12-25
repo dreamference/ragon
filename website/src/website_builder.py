@@ -6,6 +6,8 @@ in menu order. The English page is written to ``website/index.html`` and, as ``/
 ``website/en/index.html``; every other language goes to ``website/<code>/index.html``.
 
 Run ``python website/src/website_builder.py`` (a test checks that the committed pages are current).
+Law 10.15: ``README.md`` closely matches the built English front page
+(``website/src/site_readme_check.py``); change the README in the same landing as any front-page change.
 """
 
 from __future__ import annotations
