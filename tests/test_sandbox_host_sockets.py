@@ -28,6 +28,7 @@ from typing import Any, Final
 import pytest
 import yaml
 
+from dreamference.node.cluster_door import WEB_SOCKET
 from dreamference.runner.codex_branded_builder import CODEX_SUBMODULE_DIR, CodexBrandedBuilder
 from dreamference.vllm_server.model_gate import RELAY_SOCKET, RUNTIME_DIR
 from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL
@@ -242,6 +243,8 @@ def _disposable_unix_sockets(
     systemd_dir.mkdir(parents=True, exist_ok=True)
     gate_dir = runtime_dir.parent / "home" / GATE_DIR_REL / RUNTIME_DIR
     gate_dir.mkdir(parents=True, exist_ok=True)
+    door_socket = runtime_dir.parent / "home" / WEB_SOCKET.removeprefix("~/")
+    door_socket.parent.mkdir(parents=True, exist_ok=True)
     seal_dir = runtime_dir / "ragon-airgapped"
     seal_dir.mkdir(parents=True, exist_ok=True)
     seal_file = seal_dir / "00000000-0000-0000-0000-000000000107"
@@ -252,6 +255,7 @@ def _disposable_unix_sockets(
         "systemd": systemd_dir / "private",
         "unmasked": runtime_dir / "unmasked-peer.sock",
         "gate": gate_dir / RELAY_SOCKET,
+        "door": door_socket,
     }
     hits = dict.fromkeys(paths, 0)
     with contextlib.ExitStack() as stack:
@@ -406,19 +410,19 @@ def _assert_socket_probe_results(
     hit_counts: dict[str, dict[str, int]],
 ) -> None:
     # At `/airgapped off`, every user-reachable socket connects and exchanges bytes.
-    for name in ("docker", "systemd", "unmasked", "gate"):
+    for name in ("docker", "systemd", "unmasked", "gate", "door"):
         assert results["off"][name]["connected"] is True, results["off"]
         assert results["off"][name]["reply"] == f"SYNTHETIC-ACK:{name}"
         assert results["off"][name]["is_socket"] is True
         assert hit_counts["off"][name] == 1
     assert results["off"]["seal_readable"] is True
 
-    # At `/airgapped on`, the host control sockets (`docker.sock`, `systemd/private` and the model
-    # gate's relay, #2166) are masked
+    # At `/airgapped on`, the host control sockets (`docker.sock`, `systemd/private`, the model
+    # gate's relay, #2166, and the front door's `web.sock`, #2409) are masked
     # by bubblewrap (mode 000 file/tmpfs, not a socket: `is_socket` proves the mask on its own) and
     # connect() is refused with 0 hits, by the mask (EACCES) or by seccomp before it (EPERM).
     allowed_errnos = (errno.errorcode[errno.EACCES], errno.errorcode[errno.EPERM])
-    for name in ("docker", "systemd", "gate"):
+    for name in ("docker", "systemd", "gate", "door"):
         assert results["on"][name]["connected"] is False, results["on"]
         assert hit_counts["on"][name] == 0
         assert results["on"][name]["is_socket"] is False, results["on"][name]
@@ -448,8 +452,12 @@ def test_the_host_control_sockets_are_listed():
     runtime = listed("HOST_SOCKETS_IN_RUNTIME_DIR")
     for name in ("bus", "systemd", "docker.sock", "podman", "ragon"):
         assert name in runtime
-    # The model gate's relays to the app-server and `ragon web` (#2166), where the gate keeps them.
-    assert listed("HOST_SOCKETS_IN_HOME") == [f"{GATE_DIR_REL}/{RUNTIME_DIR}"]
+    # The model gate's relays to the app-server and `ragon web` (#2166), where the gate keeps them,
+    # and the folder of the front door's web socket (#2409), where `cluster_door.py` expects it.
+    assert listed("HOST_SOCKETS_IN_HOME") == [
+        f"{GATE_DIR_REL}/{RUNTIME_DIR}",
+        Path(WEB_SOCKET.removeprefix("~/")).parent.as_posix(),
+    ]
     # The air-gap seals stay readable: commands resolve their level from them.
     assert "ragon-airgapped" not in runtime
 
@@ -644,17 +652,17 @@ def test_disposable_unix_sockets_wakes_and_joins_listener_threads_on_exit() -> N
         with _disposable_unix_sockets(runtime_dir) as (paths, hits, seal_file):
             assert seal_file.is_file()
             during = [t for t in threading.enumerate() if t not in before and t.is_alive()]
-            assert len(during) == 4
+            assert len(during) == 5
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
                 client.settimeout(3.0)
                 client.connect(str(paths["docker"]))
                 reply = client.recv(64)
             assert reply == b"SYNTHETIC-ACK:docker\n"
-            assert hits == {"docker": 1, "systemd": 0, "unmasked": 0, "gate": 0}
+            assert hits == {"docker": 1, "systemd": 0, "unmasked": 0, "gate": 0, "door": 0}
 
         leaked = [t for t in during if t.is_alive()]
         assert leaked == []
-        assert hits == {"docker": 1, "systemd": 0, "unmasked": 0, "gate": 0}
+        assert hits == {"docker": 1, "systemd": 0, "unmasked": 0, "gate": 0, "door": 0}
         for path in paths.values():
             assert not path.exists()
 
