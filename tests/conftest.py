@@ -271,6 +271,15 @@ def _no_boot_target_switch(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_raised_watermark(tmp_path_factory, monkeypatch):
+    # An advisor stage's start ends a raise of the kernel's low watermark by filling the file cache.
+    # What this machine's kernel holds back must not decide a test, nor be changed by one.
+    from dreamference.advisor import start_memory
+
+    monkeypatch.setattr(start_memory, "ZONEINFO", tmp_path_factory.mktemp("zones") / "none")
+
+
+@pytest.fixture(autouse=True)
 def _no_wifi_reading(monkeypatch):
     # Whether this machine is on Wi-Fi with power saving on must not decide a test (`host check`,
     # `host setup`, `node enable` and `node prepare` all read it), and the reading is a real
