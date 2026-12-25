@@ -50,6 +50,7 @@ from dreamference.node.node_settings import NodeSettings
 from dreamference.node.secondary_pairing import SecondaryPairing
 from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.vllm_server import model_gate, model_gate_service
+from dreamference.vllm_server.host_root_helper import HostRootHelper
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.model_gate_service import ModelGateService
@@ -1175,6 +1176,40 @@ def test_a_join_and_a_leave_between_two_looks_leave_the_door_its_own_authority(
         assert until(settled), "it does not ask the root helper on every look"
     finally:
         loop.stop()
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_an_update_of_a_primary_whose_door_runs_refreshes_an_old_root_helper(
+    tmp_path, monkeypatch, stale
+):
+    """#2336: the door units run, so only the services restart, and the helper stays old."""
+    helper = tmp_path / "sbin" / "ragon-node-root"
+    sudoers_d = tmp_path / "sudoers.d"
+    for folder in (helper.parent, sudoers_d):
+        folder.mkdir(mode=0o755)
+        folder.chmod(0o755)
+    monkeypatch.setattr(HostRootHelper, "helper_path", str(helper))
+    monkeypatch.setattr(HostRootHelper, "sudoers_path", str(sudoers_d / "ragon-agents"))
+    monkeypatch.setattr(HostRootHelper, "root_uid", os.getuid())
+    monkeypatch.setattr(HostRootHelper, "root_gid", os.getgid())
+    monkeypatch.setattr(HostRootHelper, "trust_root", str(tmp_path))
+    monkeypatch.setattr(HostRootHelper, "probe", classmethod(lambda cls: False))
+    helper.write_text("#!/bin/sh\n# an earlier build's\n" if stale else HostRootHelper.render())
+    helper.chmod(0o755)
+    asked = []
+
+    def run_privileged(_cls, command, _purpose, yes=False):
+        asked.append(command)
+        return True
+
+    monkeypatch.setattr(ClusterDoor, "open_here", classmethod(lambda cls: True))
+    monkeypatch.setattr(ClusterDoorSetup, "installed", classmethod(lambda cls, user: True))
+    monkeypatch.setattr(ClusterDoorSetup, "restart", classmethod(lambda cls: None))
+    monkeypatch.setattr(ClusterDoorSetup, "opened", classmethod(lambda cls: 0))
+    monkeypatch.setattr(NodeAdvertiser, "avahi_installed", classmethod(lambda cls: True))
+    monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(run_privileged))
+    assert ClusterDoorSetup.install(yes=True) == 0
+    assert asked == ([ClusterDoorSetup.command()] if stale else [])
 
 
 def test_install_and_the_closing_step_need_the_name_on_the_network(network, monkeypatch, capsys):
