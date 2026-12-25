@@ -149,3 +149,52 @@ fn a_pair_stays_silent_as_before() {
     assert!(!setup.chain);
     assert_eq!(ask(&dir, &session(&dir, &setup)), None);
 }
+
+/// Makes `dir` a checkout with one change in it, where git stops at a pipe that nothing writes to until
+/// `released` is over.
+#[cfg(target_os = "linux")]
+fn git_stops_at_a_pipe(dir: &Path, released: Duration) {
+    let run = |program: &str, args: &[&str]| assert!(std::process::Command::new(program).args(args).current_dir(dir).status().unwrap().success());
+    run("git", &["init", "--quiet"]);
+    std::fs::write(dir.join("tracked.txt"), "one\n").unwrap();
+    run("git", &["add", "--", "tracked.txt"]);
+    std::fs::write(dir.join("tracked.txt"), "two\n").unwrap();
+    let pipe = dir.join(".git/info/attributes");
+    let _ = std::fs::remove_file(&pipe);
+    run("mkfifo", &[pipe.to_str().unwrap()]);
+    std::thread::spawn(move || {
+        std::thread::sleep(released);
+        // git opens it more than once.
+        while pipe.exists() {
+            let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
+        }
+    });
+}
+
+/// A hook has one limit for git, the probe and the answer. A chain's consult that ends there is said in the
+/// chain's own sentence, whether git took the whole limit or left a part of it to a question that got no answer.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_chain_consult_that_ends_at_the_hooks_shared_limit_is_said_in_one_sentence() {
+    const LIMIT: Duration = Duration::from_secs(10);
+    for (name, released, asked) in [("git-whole", Duration::from_secs(40), 0), ("git-part", Duration::from_secs(5), 1)] {
+        for (switch, settings) in [("off", ""), ("on", "[features]\nadvisor_time_limit = true")] {
+            let stub = Stub::start(Mode::Never, vec![]);
+            let (dir, setup) = recorded(&format!("{name}-{switch}"), &stub.url(), three());
+            git_stops_at_a_pipe(&dir, released);
+            let mut env = session(&dir, &setup);
+            env.wait = LIMIT;
+            env.probe_timeout = Duration::from_secs(2);
+            let started = std::time::Instant::now();
+            env.set_time_limit(&settings.parse().unwrap(), started);
+
+            let answer = ask(&dir, &env);
+
+            let took = started.elapsed();
+            assert_eq!(said(answer), json!({"systemMessage": LOST}), "{name}, time limit {switch}");
+            assert_eq!(stub.completions(), asked, "{name}, time limit {switch}");
+            // A limit that began again after git would end at 15 s or later.
+            assert!(took >= LIMIT && took < LIMIT + Duration::from_secs(5), "{name}, time limit {switch}: {took:?}");
+        }
+    }
+}
