@@ -179,6 +179,15 @@ jobs:
             sudo chmod go-w /usr/local/lib
           fi
           sudo python3 scripts/ci/primary_watchdog_mac.py "$RAGON_BIN"
+      # The Mac access-list checks that only root can make (a file of root's, opened by an access list
+      # entry): they are #[ignore]d in the ordinary runs, so this is where they run (bug #2402).
+      - name: Root tests of the Mac access lists
+        if: ${{ runner.os == 'macOS' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 20
+        run: |
+          for manifest in ragon-rs/watchdog/Cargo.toml ragon-rs/update-rollback/Cargo.toml; do
+            sudo --preserve-env=PATH,HOME,CARGO_HOME,RUSTUP_HOME cargo test --release --manifest-path "$manifest" -- --ignored access_list
+          done
       - name: Test the web commands
         working-directory: ragon-web-rs
         # rustup's shims sit in ~/.cargo/bin when the build installed it, elsewhere when the
