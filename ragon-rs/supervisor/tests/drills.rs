@@ -861,14 +861,14 @@ mod registered {
         assert!(said.contains("stays") && !said.contains("removed the profile"), "{said}");
 
         let mut words = setup.words("install", true);
-        words.splice(2..2, ["--account".to_string(), "LocalSystem".to_string()]);
+        words.splice(2..2, ["--account".to_string(), r"NT AUTHORITY\LocalService".to_string()]);
         let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
         assert!(install.status.success(), "{}", String::from_utf8_lossy(&install.stderr));
         let said = setup.ok("uninstall", false);
         println!("other account: {said}");
         assert_eq!(sc(&["query", &setup.name]).status.code(), Some(1060), "the service is still registered");
         assert_eq!(profiles(&setup), before, "another account: {said}");
-        assert!(said.contains("LocalSystem") && !said.contains("removed the profile"), "{said}");
+        assert!(said.contains("LocalService") && !said.contains("removed the profile"), "{said}");
     }
 
     /// Tracker #287: the supervisor started by the Task Scheduler.
