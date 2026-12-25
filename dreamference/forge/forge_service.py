@@ -272,7 +272,14 @@ class ForgeService:
         from dreamference.forge.forge_oauth_client import STATE_GATEWAY, ForgeOauthClient
 
         hosts, mounts, environment = ForgeOauthClient.container_arguments()
-        ForgeSettings.update_state(**{STATE_GATEWAY: ForgeOauthClient.closed_port_gateway()})
+        gateway = ForgeOauthClient.closed_port_gateway()
+        ForgeSettings.update_state(**{STATE_GATEWAY: gateway})
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        try:
+            ModelGate.write_forge(gateway)
+        except OSError as error:
+            print(f"⚠️  The model gate was not told of the forge; its Ragon sign-in fails: {error}")
         return ForgeContainer.run_arguments(
             data, addresses, record_address, mounts, hosts, environment
         )

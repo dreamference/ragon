@@ -2582,7 +2582,9 @@ def test_rows_41_43_57_the_user_bus_is_found_without_a_login_session(monkeypatch
 def test_the_forge_restarts_when_the_model_port_is_closed_or_opened_again(monkeypatch):
     """Tracker #2463: the issuer's address is fixed at the container's start."""
     from dreamference.node.node_settings import NodeSettings
+    from dreamference.vllm_server import model_gate
     from dreamference.vllm_server.model_gate import ModelGate
+    from dreamference.vllm_server.model_gate_door import FORGE_FILE
 
     closed = [False]
     monkeypatch.setattr(ModelGate, "local_only", classmethod(lambda cls: closed[0]))
@@ -2612,6 +2614,11 @@ def test_the_forge_restarts_when_the_model_port_is_closed_or_opened_again(monkey
     closed[0] = True
     assert ForgeService.rebind() and restarts == [1]
     assert "primary.local:172.30.0.1" in asked_at()
+    # The gate answers HTTPS at the address it is told here, and nowhere else (#2813).
+    told = model_gate.GATE_DIR / FORGE_FILE
+    assert json.loads(told.read_text()) == {"gateway": "172.30.0.1"}
     assert not ForgeService.rebind() and restarts == [1]
     closed[0] = False
     assert ForgeService.rebind() and restarts == [1, 1]
+    asked_at()
+    assert json.loads(told.read_text()) == {"gateway": ""}
