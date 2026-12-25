@@ -6,5 +6,6 @@
   "hero.demo_pill": "Canlı demo",
   "hero.requirements": "Bilgisayarınızın Ragon’u çalıştırıp çalıştıramayacağını kontrol edin",
   "hero.intro": "Ragon, yapay zekâyı kendi makinenizde, bulut hesabı olmadan çalıştırır.",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.whitepaper": "Teknik incelemeyi okuyun"
 }

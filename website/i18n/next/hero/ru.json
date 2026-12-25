@@ -6,5 +6,6 @@
   "hero.demo_pill": "Живая демонстрация",
   "hero.requirements": "Проверьте, сможет ли ваш компьютер запустить Ragon",
   "hero.intro": "Ragon запускает ИИ на вашей собственной машине, без облачной учётной записи.",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.whitepaper": "Читать технический доклад"
 }

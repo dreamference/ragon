@@ -33,7 +33,7 @@ Runs on DGX Spark, Linux and Windows 11 on AMD Ryzen AI Max, and Apple silicon M
 <img src="images/readme/plate-acemagic.svg" alt="ACEMAGIC" width="128" height="72">
 <img src="images/readme/plate-bosgame.svg" alt="BOSGAME" width="128" height="72">
 
-**Documentation:** [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/)
+**Documentation:** [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/) · [Read the whitepaper (PDF)](https://dreamference.ai/papers/ragon.pdf)
 
 </div>
 
@@ -369,6 +369,8 @@ The email address is on the [product site](https://ragon.dreamference.ai/#compan
 Plans, the feature table with what is planned for which release, reply times, deployment and sizing are on the [For companies page](https://ragon.dreamference.ai/en/companies/).
 
 The company papers: [support terms](https://dreamference.ai/legal/support-terms/), [data processing](https://dreamference.ai/legal/data-processing/), [licences](https://dreamference.ai/legal/licences/) and [lifecycle](https://dreamference.ai/legal/lifecycle/).
+
+[Read the technology whitepaper](https://dreamference.ai/papers/ragon.pdf) (PDF).
 
 ## Your code stays on your desk, and you can check that it does
 

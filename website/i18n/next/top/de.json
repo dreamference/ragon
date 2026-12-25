@@ -38,5 +38,7 @@
   "top.d_proof": "Die Zahlen, mit Angabe, woher sie stammen.",
   "top.discussions": "Diskussionen",
   "top.d_issues": "Melde einen Fehler oder wünsche dir eine Funktion.",
-  "top.d_discussions": "Stelle eine Frage oder teile, wie du Ragon nutzt."
+  "top.d_discussions": "Stelle eine Frage oder teile, wie du Ragon nutzt.",
+  "top.whitepaper": "Whitepaper (als PDF)",
+  "top.d_whitepaper": "Technologie-Whitepaper"
 }
