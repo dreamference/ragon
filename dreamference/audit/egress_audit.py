@@ -42,6 +42,7 @@ from dreamference.audit.ide_editor_session import CREATION_SYSCALLS, IdeEditorSe
 from dreamference.audit.preview_page import PreviewPage
 from dreamference.audit.strace_parser import StraceParser
 from dreamference.audit.tui_session import TuiSession
+from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.ports import SEARXNG_PORT, WEB_PORT
 from dreamference.node.service_key import ServiceKey
 
@@ -1305,6 +1306,8 @@ class EgressAudit:
         for path in paths:
             try:
                 if TelegramBridgeSidecar.first_refused([path]) is not None:
+                    return path
+                if not path.exists() and not ConfigPathResolver.is_missing(path):
                     return path
             except OSError:
                 return path

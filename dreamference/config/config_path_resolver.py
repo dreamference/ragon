@@ -59,6 +59,30 @@ class ConfigPathResolver:
             return GLOBAL_DREAMFERENCE_CONFIG_PATH
         return home / ".config" / "dreamference" / "config.toml"
 
+    @staticmethod
+    def is_missing(path: Path) -> bool:
+        """Whether nothing is at `path`: the nearest thing on the way to it is a folder.
+
+        A link that leads to nothing, or a file where a folder should be, is there and cannot be
+        read. The Rust readers judge the same way (`file_tier` in ragon-rs/airgapped).
+
+        Args:
+            path: The file a setting may be in.
+
+        Returns:
+            bool: False also for a file that is there.
+
+        Raises:
+            OSError: When a folder on the way may not be searched.
+        """
+        for part in (path, *path.parents):
+            try:
+                part.lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            return part != path and part.is_dir()
+        return True
+
     @classmethod
     def is_repository_file(cls, path: Path, custom_path: str | None = None) -> bool:
         """Whether `resolve_path` chose the working folder's own file.
