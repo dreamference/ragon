@@ -133,6 +133,14 @@ def test_a_virtualenv_of_something_else_is_refused_and_kept(install, tmp_path):
     refused(install, other, "it holds other files and is not a virtualenv install.sh made")
 
 
+def test_the_virtualenv_of_a_checkout_is_refused_and_kept(install, tmp_path):
+    venv = tmp_path / "checkout/.venv"
+    our_venv(venv)
+    info = venv / "lib/python3.98/site-packages/dreamference-9.9.8.dist-info"
+    (info / "direct_url.json").write_text('{"dir_info": {"editable": true}, "url": "file:///src"}')
+    refused(install, venv, "its ragon-admin is a checkout's, not the installer's")
+
+
 @pytest.mark.parametrize("ending", ["", "/", "//"])
 @pytest.mark.parametrize("target", ["empty", "ours", "gone"])
 def test_a_link_is_refused_whatever_it_points_to(install, tmp_path, target, ending):

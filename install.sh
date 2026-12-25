@@ -964,7 +964,7 @@ done
 # nothing: it is ours with the mark of a first install that stopped halfway, or as a virtualenv
 # (pyvenv.cfg) that holds our package. pip's own names of a half-replaced package count too.
 venv_refusal() {
-    local dir="$1" real home held
+    local dir="$1" real home held info
     case "$dir/" in
         */../*|*/./*) echo "it is not a full path"; return 0 ;;
         /*) ;;
@@ -986,9 +986,14 @@ venv_refusal() {
         return 0
     fi
     if [ -z "$held" ] || [ -f "$dir/first-install-unfinished" ]; then return 0; fi
-    if [ -f "$dir/pyvenv.cfg" ] && grep -qs '^home *=' "$dir/pyvenv.cfg" \
-        && grep -qsix 'Name: dreamference' "$dir"/lib/python3*/site-packages/*.dist-info/METADATA; then
-        return 0
+    if [ -f "$dir/pyvenv.cfg" ] && grep -qs '^home *=' "$dir/pyvenv.cfg"; then
+        for info in "$dir"/lib/python3*/site-packages/*.dist-info; do
+            grep -qsix 'Name: dreamference' "$info/METADATA" || continue
+            if grep -qs '"dir_info"' "$info/direct_url.json"; then
+                echo "its ragon-admin is a checkout's, not the installer's"
+            fi
+            return 0
+        done
     fi
     echo "it holds other files and is not a virtualenv install.sh made"
 }
