@@ -153,6 +153,7 @@ def replay_landing(
             "lint (ragon-code-rs)",
             "lint (ragon-docs-rs)",
             "lint (ragon-docs-rs/eval/rustpdf)",
+            "lint-watchdog",
         )
     ]
     total = len(rust_jobs) + int(rust_job is not None) + int(incomplete)
@@ -1282,3 +1283,35 @@ def test_a_hosted_job_runs_clippy_on_the_watchdog_crate():
     ]
     assert found, "no clippy step in rust-lint.yml names ragon-rs/watchdog"
     assert "-D warnings" in found[0]["run"]
+
+
+def test_a_landing_waits_for_every_lint_job():
+    """Bug #2606: a landing did not ask for lint-watchdog, so a red or missing one went unseen."""
+    jobs = workflow(WORKFLOW)["jobs"]
+    crates = jobs["lint"]["strategy"]["matrix"]["crate"]
+    others = [name for name in jobs if name not in ("lint", required_ci.SELECT)]
+    expected = [*(f"lint ({crate})" for crate in crates), *others]
+    assert list(required_ci.LANDING_JOBS[WORKFLOW]) == expected
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell")
+@pytest.mark.parametrize("code", [0, 101])
+def test_the_watchdog_lint_puts_the_launchers_manifest_back(tmp_path: Path, code: int):
+    """Bug #2606: the launcher's manifest stayed moved aside, whether clippy was content or not."""
+    steps = workflow(WORKFLOW)["jobs"]["lint-watchdog"]["steps"]
+    [run] = [step["run"] for step in steps if "clippy" in step.get("run", "")]
+    manifest = tmp_path / "ragon-rs" / "Cargo.toml"
+    (tmp_path / "ragon-rs" / "watchdog").mkdir(parents=True)
+    manifest.write_text("launcher")
+    cargo = tmp_path / "bin" / "cargo"
+    cargo.parent.mkdir()
+    # The crate is linted from its own folder, with no launcher's manifest above it.
+    cargo.write_text(
+        f'#!/bin/sh\n[ ! -e ../Cargo.toml ] || exit 9\n[ "${{PWD##*/}}" = watchdog ] || exit 8\nexit {code}\n'
+    )
+    cargo.chmod(0o755)
+    env = {"PATH": f"{cargo.parent}:/usr/bin:/bin"}
+    done = subprocess.run(["bash", "-e", "-c", run], cwd=tmp_path, env=env, check=False)
+    assert done.returncode == code
+    assert manifest.read_text() == "launcher"
+    assert not manifest.with_name("Cargo.toml.launcher").exists()
