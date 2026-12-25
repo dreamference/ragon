@@ -1680,6 +1680,7 @@ class VLLMServerManager:
             float: Approximate GB of file data the eviction was requested for.
         """
         from dreamference.hardware import ModelDownloader
+        from dreamference.hardware.file_cache import FileCache
 
         try:
             snapshot_dir = ModelDownloader.get_model_snapshot_dir(model)
@@ -1688,26 +1689,7 @@ class VLLMServerManager:
         if not snapshot_dir:
             return 0.0
 
-        evicted_bytes = 0
-        for path in sorted(snapshot_dir.rglob("*")):
-            try:
-                if not path.is_file():
-                    continue
-                size = path.stat().st_size
-                fd = os.open(path, os.O_RDONLY)
-            except OSError:
-                continue
-            try:
-                # length 0 means "to end of file"; DONTNEED is advisory and silently declines to
-                # drop pages that are still mapped or dirty, so this can only ever help.
-                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-                evicted_bytes += size
-            except (OSError, AttributeError):
-                pass
-            finally:
-                os.close(fd)
-
-        return evicted_bytes / (1024**3)
+        return FileCache.drop(sorted(snapshot_dir.rglob("*"))) / (1024**3)
 
     @staticmethod
     def _snapshot_size_bytes(snapshot_dir: Path) -> int:
