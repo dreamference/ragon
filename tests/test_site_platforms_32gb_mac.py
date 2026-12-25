@@ -33,4 +33,4 @@ def test_every_language_names_the_mac_case(lang: str) -> None:
 @pytest.mark.parametrize("lang", LANGS)
 def test_the_built_front_page_carries_the_note(lang: str) -> None:
     page = (ROOT / "website" / lang / "index.html").read_text(encoding="utf-8")
-    assert _note(lang).replace("&", "&amp;") in page or "M5" in page.split("hardware-list")[1][:900]
+    assert _note(lang) in page
