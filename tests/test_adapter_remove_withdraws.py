@@ -357,6 +357,63 @@ def test_another_revision_on_a_disk_that_cannot_be_reached_is_not_taken_for_none
     assert not (repo / "snapshots" / RUST).exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no unreadable folders by mode")
+@pytest.mark.parametrize("mode", [0o000, 0o311, 0o444])
+@pytest.mark.parametrize("locked", [".", "blobs", "refs", "snapshots", f"snapshots/{RUST}"])
+@pytest.mark.parametrize("layout", ["copied files", "one revision", "two revisions"])
+def test_an_unrelated_repository_that_cannot_be_read_does_not_stop_the_removal(
+    typed, capsys, layout, locked, mode
+):
+    repo, kept = lay_out(layout)
+    foreign = repo.with_name("models--org--foreign")
+    for folder in ("blobs", "refs", f"snapshots/{RUST}"):
+        (foreign / folder).mkdir(parents=True)
+    # The same commit and the same blob name as the adapter's own.
+    (foreign / "blobs" / "one").write_bytes(b"foreign")
+    (foreign / "snapshots" / RUST / "one.bin").symlink_to("../../blobs/one")
+    (foreign / "refs" / "main").write_text(RUST, encoding="utf-8")
+    before = on_disk(foreign)
+    (foreign / locked).chmod(mode)
+    try:
+        code, out = typed(), capsys.readouterr().out
+    finally:
+        (foreign / locked).chmod(0o755)
+    assert code == 0 and "✅ Removed rust" in out
+    assert on_disk(foreign) == before
+    assert left_behind(repo, kept) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows")
+@pytest.mark.parametrize("other", ["none", "readable", "unreadable"])
+def test_a_file_in_the_librarys_shared_store_goes_only_when_no_repository_may_use_it(typed, other):
+    """The library's store holds a file once for all repositories that have it."""
+    store_module = pytest.importorskip("huggingface_hub.utils._shared_blobs")
+    repo, kept = lay_out("one revision")
+    hub, name = repo.parent, "ab" * 32
+    users = [repo / "blobs" / "one"]
+    foreign = hub / "models--org--foreign"
+    if other != "none":
+        (foreign / "blobs").mkdir(parents=True)
+        users.append(foreign / "blobs" / "one")
+    for blob in users:
+        blob.write_bytes(b"payload")
+        assert store_module.publish_blob_to_shared_store(
+            blob_path=str(blob), xet_hash=name, cache_dir=hub, expected_size=len(b"payload")
+        )
+        assert blob.is_symlink()
+    stored = store_module.shared_blob_path(hub, name)
+    if other == "unreadable":
+        (foreign / "blobs").chmod(0o000)
+    try:
+        code = typed()
+    finally:
+        if other == "unreadable":
+            (foreign / "blobs").chmod(0o755)
+    assert code == 0 and left_behind(repo, kept) == []
+    assert stored.exists() == (other != "none")
+    assert all(blob.read_bytes() == b"payload" for blob in users[1:])
+
+
 def test_a_disk_error_the_library_does_not_catch_is_said_and_keeps_the_record(
     typed, capsys, monkeypatch
 ):
