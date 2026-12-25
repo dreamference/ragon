@@ -146,7 +146,12 @@ pub fn run(args: &[String], airgapped: &dyn Fn() -> bool) -> i32 {
         return 2;
     }
     match verb.as_str() {
-        "submit" => submit(&store, &mut std::io::stdin(), opts.xcode_select, airgapped()),
+        "submit" => submit(
+            &store,
+            &mut std::io::stdin(),
+            opts.xcode_select,
+            airgapped(),
+        ),
         "list" => {
             let mut records = store.records();
             records.sort_by(|a, b| {
@@ -219,7 +224,12 @@ fn tighten(store: &Store, id: &str, airgapped: &dyn Fn() -> bool) -> Result<(), 
     Ok(())
 }
 
-fn submit(store: &Store, input: &mut dyn Read, xcode_select: Option<PathBuf>, airgapped: bool) -> i32 {
+fn submit(
+    store: &Store,
+    input: &mut dyn Read,
+    xcode_select: Option<PathBuf>,
+    airgapped: bool,
+) -> i32 {
     let mut text = String::new();
     if let Err(e) = input.read_to_string(&mut text) {
         eprintln!("cannot read the request: {e}");
@@ -626,7 +636,13 @@ mod tests {
 
     #[test]
     fn verbs_need_an_id() {
-        assert_eq!(run(&args(&["status", "--jobs-dir", "/nonexistent-ragon-jobs"]), &|| false), 2);
+        assert_eq!(
+            run(
+                &args(&["status", "--jobs-dir", "/nonexistent-ragon-jobs"]),
+                &|| false
+            ),
+            2
+        );
         assert_eq!(run(&args(&["bogus"]), &|| false), 2);
         assert_eq!(run(&[], &|| false), 2);
     }
@@ -713,9 +729,20 @@ mod tests {
             let _ = std::fs::remove_dir_all(&root);
             let store = Store::new(root.clone());
             let code = submit(&store, &mut request.as_bytes(), None, on);
-            let level = store.read("20261225-2000-001").map(|r| r.get("airgapped").and_then(Value::as_str).unwrap_or("").to_string());
+            let level = store.read("20261225-2000-001").map(|r| {
+                r.get("airgapped")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            });
             // Windows cannot cut a job's network, so it takes none.
-            let wanted = if !on { (0, Some("off")) } else if cfg!(windows) { (1, None) } else { (0, Some("on")) };
+            let wanted = if !on {
+                (0, Some("off"))
+            } else if cfg!(windows) {
+                (1, None)
+            } else {
+                (0, Some("on"))
+            };
             assert_eq!((code, level.as_deref()), wanted, "air-gapped {on}");
             let _ = std::fs::remove_dir_all(&root);
         }
@@ -731,7 +758,8 @@ mod tests {
             .replace("ID", id)
             .replace("COMMIT", &"a".repeat(40));
         for on in [true, false] {
-            let root = std::env::temp_dir().join(format!("ragon-job-waited-{}", std::process::id()));
+            let root =
+                std::env::temp_dir().join(format!("ragon-job-waited-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             let store = Store::new(root.clone());
             assert_eq!(submit(&store, &mut request.as_bytes(), None, false), 0);
@@ -739,8 +767,15 @@ mod tests {
             // There is no such repository: the job ends right after its start, with its level written.
             run(&args, &|| on);
             let record = store.read(id).unwrap();
-            assert_ne!(jobs::status_of(&record), "queued", "air-gapped {on}: the job never started");
-            assert_eq!(record.get("airgapped").and_then(Value::as_str), Some(if on { "on" } else { "off" }));
+            assert_ne!(
+                jobs::status_of(&record),
+                "queued",
+                "air-gapped {on}: the job never started"
+            );
+            assert_eq!(
+                record.get("airgapped").and_then(Value::as_str),
+                Some(if on { "on" } else { "off" })
+            );
             let _ = std::fs::remove_dir_all(&root);
         }
     }
