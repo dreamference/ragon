@@ -139,6 +139,11 @@ def _text(events: list[dict[str, Any]]) -> str:
     return "".join(event.get("text", "") for event in events)
 
 
+def _bare(event: dict[str, Any]) -> dict[str, Any]:
+    """Return the event without its links."""
+    return {key: value for key, value in event.items() if key != "sources"}
+
+
 def test_a_question_no_page_matches_never_reaches_the_model(tmp_path: Path) -> None:
     assistant = _assistant(tmp_path, ["Paris."])
     events = list(assistant.answer("What is the capital of France?", "en"))
@@ -151,7 +156,7 @@ def test_a_question_no_page_matches_never_reaches_the_model(tmp_path: Path) -> N
 )
 def test_the_refusal_word_is_never_shown(tmp_path: Path, pieces: list[str]) -> None:
     events = list(_assistant(tmp_path, pieces).answer("install Ragon", "en"))
-    assert events == [{"type": "done", "unknown": True}]
+    assert [_bare(e) for e in events] == [{"type": "done", "unknown": True}]
 
 
 def test_an_answer_streams_with_the_index_links(tmp_path: Path) -> None:
@@ -171,7 +176,7 @@ def test_an_address_the_pages_do_not_have_withdraws_the_answer(
 ) -> None:
     assistant = _assistant(tmp_path, ["Run ", address[:6], address[6:], " now"])
     events = list(assistant.answer("install Ragon", "en"))
-    assert events[-1] == {"type": "done", "unknown": True}
+    assert _bare(events[-1]) == {"type": "done", "unknown": True}
     assert address not in _text(events)
     assert assistant.counters["withdrawn"] == 1
 
@@ -327,7 +332,7 @@ def test_an_unfilled_place_enters_neither_the_index_nor_an_answer(tmp_path: Path
         SiteIndex([Passage("Plans", "/", "Business is [[companies_month]] USD a month.")])
     pieces = ["Install for [[companies_", "price]] USD. ", "Then run it."]
     events = list(_assistant(tmp_path, pieces).answer("install Ragon", "en"))
-    assert events[-1] == {"type": "done", "unknown": True}
+    assert _bare(events[-1]) == {"type": "done", "unknown": True}
     assert "[[" not in _text(events)
 
 
@@ -390,7 +395,7 @@ def test_an_amount_the_pages_do_not_have_is_refused(
     model = FakeModel([word + " " for word in answer.split()])
     assistant = service.Assistant(index=site, model=model, leads_file=tmp_path / "leads.jsonl")
     events = list(assistant.answer("What do the plans cost?", "en"))
-    assert events == [{"type": "done", "unknown": True}]
+    assert [_bare(e) for e in events] == [{"type": "done", "unknown": True}]
 
 
 def test_an_amount_the_site_states_is_answered(site: SiteIndex, tmp_path: Path) -> None:
@@ -626,6 +631,7 @@ def test_the_blind_runs_questions_get_the_text_that_answers_them(
         "names no machine",
         "Each row of a table speaks only for",
         "and then give it",
+        "do not guess it",
     ],
 )
 def test_the_rules_for_the_other_faults_are_given(
@@ -694,7 +700,7 @@ def test_a_claim_without_its_exceptions_is_asked_again_and_never_shown(
     assert _text(events).split() == HONEST.split()
     assert len(assistant.model.systems) == 2
     events, assistant = _asked(site, tmp_path, question, claim, claim)
-    assert [e for e in events if e["type"] != "wait"] == [{"type": "done", "unknown": True}]
+    assert [_bare(e) for e in events if e["type"] != "wait"] == [{"type": "done", "unknown": True}]
     assert assistant.counters["withdrawn"] == 1
 
 
@@ -787,7 +793,7 @@ def test_an_answer_in_another_language_is_checked_on_the_english_page(
         index=site, model=Foreign(answer, translated), leads_file=tmp_path / "leads.jsonl"
     )
     events = list(assistant.answer(question, language))
-    assert _text(events) == "" and events[-1] == {"type": "done", "unknown": True}
+    assert _text(events) == "" and _bare(events[-1]) == {"type": "done", "unknown": True}
 
 
 def test_a_held_answer_sends_events_and_has_one_time_limit(
@@ -806,4 +812,19 @@ def test_a_held_answer_sends_events_and_has_one_time_limit(
     model = Slow("Nothing leaves your machine.", HONEST)
     assistant = service.Assistant(index=site, model=model, leads_file=tmp_path / "leads.jsonl")
     events = list(assistant.answer("What leaves my machine?", "en"))
-    assert events[-1] == {"type": "done", "unknown": True} and len(model.systems) == 1
+    assert _bare(events[-1]) == {"type": "done", "unknown": True} and len(model.systems) == 1
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [("NOANSWER",), ("Nothing leaves your machine.", "Nothing leaves your machine.")],
+)
+def test_an_answer_that_is_not_sure_links_the_best_pages(
+    site: SiteIndex, answers: tuple[str, ...], tmp_path: Path
+) -> None:
+    # tracker #2516: when unsure, say so and link the best page
+    events, _ = _asked(site, tmp_path, "What leaves my machine?", *answers)
+    last = events[-1]
+    assert last["unknown"] is True and _text(events) == ""
+    assert 1 <= len(last["sources"]) <= 3
+    assert all(one["url"].startswith("/") and one["title"] for one in last["sources"])
