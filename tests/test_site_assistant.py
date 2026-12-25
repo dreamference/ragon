@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
@@ -550,8 +551,13 @@ def test_the_privacy_block_is_the_docs_own_table_and_texts(
     given = _sent_to_the_model(site, question, tmp_path)
     rows = _rows(_docs("reference/privacy.md"))
     assert len(rows) > 10
-    for row in rows:
-        assert row in given, row
+    names = [cell.strip() for cell in rows[0].strip("|").split("|")]
+    for row in rows[1:]:
+        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        if len(cells) != len(names):
+            continue
+        labelled = "; ".join(f"{name}: {cell}" for name, cell in zip(names[1:], cells[1:]))
+        assert f"- {cells[0]}. {labelled}" in given, row
     for text in ("does not cover", "without opening a port on your router", "relay box never"):
         assert text in " ".join(given.split()), text
     assert "No egress audit" in given
@@ -566,14 +572,15 @@ def test_a_new_row_of_the_privacy_table_reaches_the_model(tmp_path: Path) -> Non
     text = page.read_text(encoding="utf-8")
     page.write_text(text.replace("|---|---|---|\n", "|---|---|---|\n| Zzz | Qqq | Vvv |\n", 1))
     index = SiteIndex.from_repository(copy)
-    assert "| Zzz | Qqq | Vvv |" in _sent_to_the_model(index, "What leaves?", tmp_path)
+    given = _sent_to_the_model(index, "What leaves?", tmp_path)
+    assert "- Zzz. What is sent: Qqq; To: Vvv" in given
 
 
 def test_a_question_plainly_about_prices_gets_no_privacy_block(
     site: SiteIndex, tmp_path: Path
 ) -> None:
     given = _sent_to_the_model(site, "What does the Business plan cost?", tmp_path)
-    assert "| When | What is sent | To |" not in given
+    assert "What is sent:" not in given
 
 
 # The wrong and misleading answers of the blind run of #2948, each with the text that answers it.
@@ -610,7 +617,16 @@ def test_the_blind_runs_questions_get_the_text_that_answers_them(
 
 @pytest.mark.parametrize(
     "rule",
-    ["join several facts", "without beginning with Yes or No", "is about clients", "Dreamference makes"],
+    [
+        "join several facts",
+        "without beginning with Yes or No",
+        "is about clients",
+        "Dreamference makes",
+        "give what they did measure",
+        "names no machine",
+        "Each row of a table speaks only for",
+        "and then give it",
+    ],
 )
 def test_the_rules_for_the_other_faults_are_given(
     site: SiteIndex, rule: str, tmp_path: Path
@@ -654,6 +670,19 @@ HONEST = (
         "It does not send anything to any server.",
         "Your question stays local, never to a cloud server.",
         "You can check this with ragon-admin audit egress.",
+        "Nothing ever leaves your network.",
+        "No data ever leaves your machine.",
+        "None of your data is sent out.",
+        "Your code never leaves your machine.",
+        "Your data stays with you.",
+        "We never see your prompts.",
+        "Nothing is shared with third parties.",
+        "Nothing leaves your machine, not even searches, updates or chats.",
+        # An opening claim is refused even with the exceptions listed after it.
+        "No, Ragon sends nothing to us or anyone else: no telemetry. A web search goes to public "
+        "search engines, updates are downloaded, and mail is read if you connect it.",
+        "Ragon sends nothing about you. A web search goes to public search engines, updates are "
+        "downloaded when you run them, and Gmail is read from Google if you connect it.",
     ],
 )
 @pytest.mark.parametrize("question", ["What leaves my machine?", "How much does it cost?"])
@@ -665,15 +694,15 @@ def test_a_claim_without_its_exceptions_is_asked_again_and_never_shown(
     assert _text(events).split() == HONEST.split()
     assert len(assistant.model.systems) == 2
     events, assistant = _asked(site, tmp_path, question, claim, claim)
-    assert events == [{"type": "done", "unknown": True}]
+    assert [e for e in events if e["type"] != "wait"] == [{"type": "done", "unknown": True}]
     assert assistant.counters["withdrawn"] == 1
 
 
 @pytest.mark.parametrize(
     "answer",
     [
-        "Ragon sends nothing about you. A web search goes to public search engines, updates are "
-        "downloaded when you run them, and Gmail is read from Google if you connect it.",
+        "Ragon has no telemetry. Apart from a web search, updates and Gmail if you connect it, "
+        "nothing is sent.",
         "The egress audit exists for Linux and Windows nodes, not for a Mac.",
     ],
 )
@@ -713,3 +742,68 @@ def test_an_open_matter_is_not_opened_with_yes_or_no(
     # tracker #2948
     events, _ = _asked(site, tmp_path, "What does the Business plan cost?", answer)
     assert _text(events).split() == shown.split()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What happens to the access of an employee who has been let go?",
+        "How do we offboard a colleague?",
+        "A developer is leaving the firm, when are they locked out?",
+    ],
+)
+def test_a_leaver_question_gets_the_offboarding_text(
+    site: SiteIndex, question: str, tmp_path: Path
+) -> None:
+    # tracker #2948
+    given = _sent_to_the_model(site, question, tmp_path)
+    assert "always offboard by disabling the person in the directory" in given
+    assert "4 hours by default" in given
+
+
+class Foreign(Scripted):
+    """A model whose translation of its own answer is what the test gave it."""
+
+    def __init__(self, answer: str, translated: str) -> None:
+        super().__init__(answer, answer)
+        self.translated = translated
+
+    def complete(self, system: str, user: str, tokens: int) -> str:
+        return self.translated if system == service.CHECK_PROMPT else "What leaves my machine?"
+
+
+@pytest.mark.parametrize(
+    ("question", "language", "answer", "translated"),
+    [
+        ("Sale algo de mi red con Ragon?", "en", "No. Nada sale de su red.", "No. Nothing leaves your network."),
+        ("Was verlässt mein Netz?", "de", "Nein. Nichts verlässt Ihr Netzwerk.", ""),
+    ],
+)
+def test_an_answer_in_another_language_is_checked_on_the_english_page(
+    site: SiteIndex, question: str, language: str, answer: str, translated: str, tmp_path: Path
+) -> None:
+    # tracker #3009
+    assistant = service.Assistant(
+        index=site, model=Foreign(answer, translated), leads_file=tmp_path / "leads.jsonl"
+    )
+    events = list(assistant.answer(question, language))
+    assert _text(events) == "" and events[-1] == {"type": "done", "unknown": True}
+
+
+def test_a_held_answer_sends_events_and_has_one_time_limit(
+    site: SiteIndex, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # tracker #3010
+    events, _ = _asked(site, tmp_path, "What leaves my machine?", HONEST)
+    assert events[0] == {"type": "wait"}
+    monkeypatch.setattr(service, "ANSWER_SECONDS", 0.05)
+
+    class Slow(Scripted):
+        def stream(self, system: str, user: str, tokens: int) -> Iterator[str]:
+            time.sleep(0.1)
+            yield from super().stream(system, user, tokens)
+
+    model = Slow("Nothing leaves your machine.", HONEST)
+    assistant = service.Assistant(index=site, model=model, leads_file=tmp_path / "leads.jsonl")
+    events = list(assistant.answer("What leaves my machine?", "en"))
+    assert events[-1] == {"type": "done", "unknown": True} and len(model.systems) == 1
