@@ -3,10 +3,10 @@
 //!
 //! Everything that starts a process goes through the [`Runner`] trait, so the unit tests replace
 //! `git`, the test runners, `ruff`, `systemctl` and `ragon exec` with a script and need no network,
-//! no model and no toolchain. [`SystemRunner`] is the real one: a process group per run, a hard
-//! timeout that kills the group (a Job Object on Windows), an output tail bounded in memory, and, for the heavy runs, the
-//! `ragon-batch.slice` scope at `nice 10` so the owner's browser and the model server stay
-//! responsive.
+//! no model and no toolchain. [`SystemRunner`] is the real one: a process group per run (a Job
+//! Object on Windows), a hard timeout that kills the group, an output tail bounded in memory, and,
+//! for the heavy runs, the `ragon-batch.slice` scope at `nice 10` so the owner's browser and the
+//! model server stay responsive.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -607,10 +607,16 @@ mod tests {
             &["sh", "-c", "sleep 30; exit 0"]
         };
         let started = Instant::now();
-        let slow = SystemRunner.run(&RunSpec::new(waits, &std::env::temp_dir(), 1)).unwrap();
+        let slow = SystemRunner
+            .run(&RunSpec::new(waits, &std::env::temp_dir(), 1))
+            .unwrap();
         assert!(slow.timed_out);
         assert_eq!(slow.exit, None);
-        assert!(started.elapsed() < Duration::from_secs(15), "came back after {:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "came back after {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
