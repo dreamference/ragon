@@ -255,14 +255,9 @@ def test_remove_purge_deletes_the_model(env):
     assert not (env.root / "model").exists()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #2989: a purge that could not delete a file says that the model was deleted",
-)
-def test_a_purge_that_cannot_delete_a_model_file_does_not_report_success(env, monkeypatch):
+def test_a_purge_that_cannot_delete_a_model_file_does_not_report_success(env, monkeypatch, capsys):
+    run(env, "setup", "--half", "0", "--peer", "p")
     held = env.root / "model" / "held-open.bin"
-    held.parent.mkdir(parents=True)
     held.write_bytes(b"weights")
     unlink = os.unlink
 
@@ -271,10 +266,16 @@ def test_a_purge_that_cannot_delete_a_model_file_does_not_report_success(env, mo
             raise PermissionError(13, "in use", str(path))
         return unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "unlink", refused)
-    code = run(env, "remove", "--purge")
-    assert held.exists()
+    capsys.readouterr()
+    with monkeypatch.context() as context:
+        context.setattr(os, "unlink", refused)
+        code = run(env, "remove", "--purge")
+    said = capsys.readouterr().out
+    assert model_files(env) == [held]  # one refusal does not keep the rest
     assert code != 0
+    assert "the model was deleted" not in said and str(held.parent) in said
+    assert not AdvisorState.read(env.root).installed
+    assert run(env, "remove", "--purge") == 0 and not held.parent.exists()
 
 
 def test_a_corrupted_stored_file_is_fetched_again(env):
