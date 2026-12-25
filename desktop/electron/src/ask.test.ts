@@ -410,6 +410,38 @@ describe("incognito questions (DESKTOP_PARITY_CLAUDE §4.3)", () => {
     expect(() => markIncognito(root, "t-unknown")).toThrow(/only an Ask question/);
   });
 
+  it("leaves a folder that Windows keeps to the next sweep, and says so only while a file is left (tracker #2711)", () => {
+    const root = path.join(scratch("held"), "ask");
+    const held = question(root, "t-held");
+    const next = question(root, "t-next");
+    markIncognito(root, "t-held");
+    const real = fs.rmSync;
+    // What Windows does while a process works in the folder: the files go, the folder does not.
+    const busy = (keep: string | null) => vi.spyOn(fs, "rmSync").mockImplementation((place, options) => {
+      if (place !== held) return real(place, options);
+      for (const name of fs.readdirSync(held)) if (name !== keep) real(path.join(held, name));
+      throw Object.assign(new Error("EPERM: folder in use"), { code: "EPERM" });
+    });
+    try {
+      busy("notes.md");
+      expect(() => forgetIncognito(root, "t-held")).toThrow(/in use/);
+      expect(folderOf(root, "t-held")).toBe(held);
+      vi.restoreAllMocks();
+      busy(null);
+      expect(forgetIncognito(root, "t-held")).toBe(true);
+      expect(fs.readdirSync(held)).toEqual([INCOGNITO_MARK]);
+      expect(folderOf(root, "t-held")).toBeNull();
+      // One that is still held does not keep the others from going.
+      markIncognito(root, "t-next");
+      expect(sweepIncognito(root)).toBe(1);
+      expect(fs.existsSync(next)).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(sweepIncognito(root)).toBe(1);
+    expect(fs.existsSync(held)).toBe(false);
+  });
+
   it("sweeps what a closed or crashed app left, keeping every other question", () => {
     const root = path.join(scratch("sweep"), "ask");
     const left = question(root, "t-left");
