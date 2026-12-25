@@ -441,10 +441,10 @@ def _lives(pid: int) -> bool:
     return True
 
 
-def _nightly(
+def _nightly_command(
     tmp_path: Path, proof: str = "ok", old_script: bool = False, *args: str, **engine: str
-) -> subprocess.CompletedProcess[str]:
-    """Run the nightly script, with stand-ins for git, the builder's Python, cargo, brew and cmake."""
+) -> tuple[list[str], dict[str, str]]:
+    """A nightly run's command and environment, with stand-ins for git, cargo, brew and cmake."""
     state, tree, bin_dir = tmp_path / "state", tmp_path / "tree", tmp_path / "bin"
     qa, home = state / "clone" / "scripts" / "qa", tmp_path / "home"
     for folder in (state / "clone" / ".git", qa, state / "venv" / "bin", tree, bin_dir, home):
@@ -476,9 +476,69 @@ def _nightly(
     env |= {"MAC_NIGHTLY_DIR": str(state), "MAC_HOLD_BIN": str(tmp_path / "none"), "PROOF": proof}
     env["MAC_NIGHTLY_ENGINE_REPO"] = "https://example.invalid/engine.git"
     script = ROOT / "scripts" / "qa" / "mac_nightly_launcher.sh"
-    return subprocess.run(
-        ["bash", str(script), *args], env=env | engine, capture_output=True, text=True, timeout=60
-    )
+    return ["bash", str(script), *args], env | engine
+
+
+def _nightly(
+    tmp_path: Path, proof: str = "ok", old_script: bool = False, *args: str, **engine: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the nightly script, with stand-ins for git, the builder's Python, cargo, brew and cmake."""
+    command, env = _nightly_command(tmp_path, proof, old_script, *args, **engine)
+    return subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+
+
+def _nightly_started(tmp_path: Path, *args: str, **engine: str) -> subprocess.Popen[bytes]:
+    """A nightly run as `_nightly` starts it, not waited for; its output is in `nightly.out/.err`.
+
+    It stays in the test's own process group, so that a signal sent to that group still reaches it.
+    """
+    command, env = _nightly_command(tmp_path, *args, **engine)
+    with (tmp_path / "nightly.out").open("wb") as out, (tmp_path / "nightly.err").open("wb") as err:
+        return subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+
+
+def _sid(pid: int) -> int | None:
+    """The session of a process; none for one that just ended."""
+    with contextlib.suppress(OSError):
+        return os.getsid(pid)
+    return None
+
+
+def _build_sessions(launcher: int) -> set[int]:
+    """The sessions that the children of the launcher `launcher` opened: its build has one."""
+    listed = subprocess.run(
+        ["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, check=False
+    ).stdout
+    rows = [tuple(map(int, line.split())) for line in listed.splitlines() if line.strip()]
+    children = [pid for pid, parent in rows if parent == launcher]
+    return {pid for pid in children if _sid(pid) == pid}
+
+
+def _end(runs: list[subprocess.Popen[bytes]], env: dict[str, str], label: str) -> None:
+    """End the launchers this test started and what they built; give back their holds.
+
+    A TERM lets a launcher stop its build and give its hold back by its own trap. One that has not
+    ended in 30 seconds is killed, and so is what lives in its build's session. Only pids that
+    `Popen` returned and the sessions their children opened are signalled, never a name.
+    """
+    sessions = {run: _build_sessions(run.pid) for run in runs if run.poll() is None}
+    for run in sessions:
+        run.terminate()
+    until = time.monotonic() + 30  # one patience for all of them
+    for run, opened in sessions.items():
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            run.wait(timeout=max(0.0, until - time.monotonic()))
+        opened |= _build_sessions(run.pid) if run.poll() is None else set()
+        run.kill()
+        run.wait()
+        for session in opened:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(session, signal.SIGKILL)
+    # A killed launcher kept its hold; releasing the last hold ends the shared keeper too.
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(
+            [env["MAC_HOLD_BIN"], "release", label], env=env, capture_output=True, timeout=15
+        )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
@@ -685,7 +745,8 @@ def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path, ends):
     The second folder also has the lock and the hold of a run that was killed: that hold is given back.
     """
     folders, holds = [tmp_path / "one", tmp_path / "two"], tmp_path / "mac-hold" / "holds"
-    runs: list[threading.Thread] = []
+    label = "mac-nightly-launcher"
+    runs: dict[int, subprocess.Popen[bytes]] = {}  # every launcher the test started, ended at exit
     done: dict[int, subprocess.CompletedProcess[str]] = {}
     env = _mac_hold(tmp_path, folders[0] / "bin")
     _mac_hold(tmp_path, folders[1] / "bin")
@@ -698,8 +759,7 @@ def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path, ends):
         """Start run `n` and return its hold's name once its compiler runs."""
         compilers, before = folders[n] / "home" / "compilers", names()
         args = {"ENGINE": "slow", "COMPILERS": "2"} | env
-        runs.append(threading.Thread(target=lambda: done.update({n: _nightly(folders[n], **args)})))
-        runs[n].start()
+        runs[n] = _nightly_started(folders[n], **args)
         until = time.monotonic() + 30
         while not (compilers.exists() and compilers.read_text()) and time.monotonic() < until:
             time.sleep(0.05)
@@ -709,7 +769,12 @@ def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path, ends):
     def finish(n: int) -> None:
         with (folders[n] / "home" / "compilers").open("a") as file:
             file.write("the time limit\n")
-        runs[n].join()
+        code = runs[n].wait(timeout=60)
+        out, err = (
+            (folders[n] / "nightly.out").read_text(),
+            (folders[n] / "nightly.err").read_text(),
+        )
+        done[n] = subprocess.CompletedProcess(runs[n].args, code, out, err)
 
     def legacy_lock() -> int:
         call = ["lockf", "-k", "-t", "0", env["MAC_HOLD_LEGACY"], "true"]
@@ -718,7 +783,7 @@ def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path, ends):
     try:
         held = [start(0)]
         killed = subprocess.run(
-            [env["MAC_HOLD_BIN"], "hold", "shared", "mac-nightly-launcher", "10"],
+            [env["MAC_HOLD_BIN"], "hold", "shared", label, "10"],
             env=env | path,
             capture_output=True,
             text=True,
@@ -735,9 +800,7 @@ def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path, ends):
         assert legacy_lock() != 0, "the lock is free while the other run still builds"
         finish(1 - ends)
     finally:
-        for n, run in enumerate(runs):
-            if run.is_alive():
-                finish(n)
+        _end(list(runs.values()), env | path, label)
     assert all("time limit of 180 minutes reached" in run.stdout for run in done.values())
     assert not names() and legacy_lock() == 0
 
