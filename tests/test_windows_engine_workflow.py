@@ -255,11 +255,10 @@ class Runner:
     def stage(self, name: str, data: bytes) -> None:
         (self.staged / name).write_bytes(data)
 
-    def run(self, version: str, pinned: str, leave_out: tuple[str, ...] = ()) -> tuple[int, str]:
+    def run(self, version: str, pinned: str) -> tuple[int, str]:
         files = {
             path.name: hashlib.sha256(path.read_bytes()).hexdigest()
             for path in self.staged.iterdir()
-            if path.name not in leave_out
         }
         pin = {
             "version": pinned,
@@ -342,3 +341,36 @@ def test_the_packager_itself_refuses_a_build_without_the_advisors_program(tmp_pa
     )  # fmt: skip
     assert done.returncode != 0 and ADVISOR in done.stdout + done.stderr
     assert not list(tmp_path.glob("out/*.zip"))
+
+
+@needs_pwsh
+def test_only_a_dry_run_may_do_without_the_advisors_program(tmp_path):
+    runner = Runner(tmp_path)
+    for name in (ADVISOR, "link.dll", "crypto.dll"):
+        (runner.staged / name).unlink()
+    code, said = runner.run("0.9.11", "0.9.11")
+    assert code != 0 and f"does not name {ADVISOR}" in said, said
+
+
+@needs_pwsh
+@pytest.mark.parametrize(("ends", "accepted"), [(1, True), (0, False), (53, False)])
+def test_the_packager_starts_a_program_without_the_boxs_own_settings(tmp_path, ends, accepted):
+    """Shell scripts stand in for the programs, which only Windows can start."""
+    text = PACKAGER.read_text(encoding="utf-8")
+    start = text[text.index("function Test-Program") : text.index("if ($VerifyArgs -ne '') {")]
+    stand_in = tmp_path / ADVISOR
+    stand_in.write_text(
+        f'#!/bin/sh\n[ -z "$HIP_PATH$RAGON_ADVISOR_WINDOWS_PAIR" ] || exit 9\nexit {ends}\n'
+    )
+    stand_in.chmod(0o755)
+    (tmp_path / "start.ps1").write_text(
+        f"$ErrorActionPreference = 'Stop'\n$stage = '{tmp_path}'\n$system = '/nowhere'\n{start}\n"
+        f"Test-Program '{ADVISOR}' '' 1\n",
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(tmp_path / "start.ps1")],
+        env={**os.environ, "HIP_PATH": "x", "RAGON_ADVISOR_WINDOWS_PAIR": "1"},
+        capture_output=True, text=True, timeout=120, check=False,
+    )  # fmt: skip
+    assert (done.returncode == 0) is accepted, done.stdout + done.stderr
