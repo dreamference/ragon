@@ -29,6 +29,10 @@ WITHOUT_ADVICE: Final = "Sessions can continue without advice."
 
 OFF_HINT = "ragon-admin advisor text-only off"
 REMOVE_HINT = "ragon-admin advisor remove"
+PURGE_LEFT: Final = (
+    "❌ Advisor removed, but not all of the model could be deleted: {folder}. Close the programs that "
+    f"use it, then run: {REMOVE_HINT} --purge"
+)
 REMOVE_FIRST: Final = (
     "Remove the current Advisor stage before changing its half, peer, or model directory."
 )
@@ -332,18 +336,24 @@ class AdvisorService:
         return self._forget(state, purge)
 
     def _forget(self, state: AdvisorState, purge: bool) -> int:
-        """Records that nothing is set up here; deletes the model with `purge`."""
+        """Records that nothing is set up here; deletes the model with `purge`.
+
+        Returns:
+            int: 0; 1 when a purge left some of the model.
+        """
         for name in LINK_FILES:
             (self.env.root / name).unlink(missing_ok=True)
         state.forget_setup()
         state.write(self.env.root)
-        if purge:
-            self.store.purge()
+        gone = not purge or self.store.purge()
+        if not gone:
+            self.say(PURGE_LEFT.format(folder=self.store.dir))
+        elif purge:
             self.say("✅ Advisor removed; the model was deleted.")
         else:
             self.say("✅ Advisor removed; the model is kept (delete it with --purge).")
         AdvisorServeOnly(self.env.root, self.say).turn_on_again()
-        return 0
+        return 0 if gone else 1
 
     def _windows_setup(self, half: int, peer: str, executable: Path | None) -> int:
         """Setup of a Windows stage: the service manager runs it, not this program's engine.

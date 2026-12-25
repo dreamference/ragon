@@ -945,7 +945,14 @@ def test_a_snapshot_outside_the_hub_is_not_served_by_ragon_serve(monkeypatch, ca
     assert not (AdapterServing.gate_dir() / LIST_FILE).exists()
 
 
-def test_prepare_for_ragon_serve_names_the_engine_and_patches_nothing(verified, monkeypatch):
+def test_prepare_for_ragon_serve_names_the_engine_and_patches_nothing(
+    verified, monkeypatch, tmp_path
+):
+    # The product makes a symbolic link here, which an ordinary Windows user may not (#2872).
+    try:
+        (tmp_path / "may-link").symlink_to(tmp_path, target_is_directory=True)
+    except (OSError, pytest.skip.Exception):
+        pytest.skip("#1706: the product makes a symlink this Windows account may not make")
     monkeypatch.setattr(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: "never called")
     )

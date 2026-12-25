@@ -1,0 +1,125 @@
+// @vitest-environment happy-dom
+// "Revert the turn" in the review pane (tracker #3389), through the whole window: <App /> with a thread of two turns that
+// each edited a file in a real repository, the review tab's Last turn, the button and its confirm. The main process's
+// `git/*` messages are answered by the real git code (desktopMain.testkit.ts); the app-server is the part that is
+// somewhere else, so it is a stand-in that records what it was asked (`thread/revert`).
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import * as realGit from "../../electron/src/git";
+import { installMain, sent } from "./desktopMain.testkit";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-revert-home-"));
+const saved = { HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
+beforeAll(() => {
+  process.env.HOME = scratchHome;
+  process.env.GIT_CONFIG_GLOBAL = path.join(scratchHome, ".gitconfig");
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n");
+});
+afterAll(() => {
+  for (const [key, value] of Object.entries(saved)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  fs.rmSync(scratchHome, { recursive: true, force: true });
+});
+
+const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: realGit.gitEnv() });
+type Request = { id: number; method: string; params: Record<string, unknown> };
+
+let host: HTMLDivElement;
+let root: Root;
+let repo: string;
+beforeEach(() => {
+  localStorage.clear();
+  vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  repo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-revert-")));
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  delete window.electronBridge;
+  delete window.ragonWindowType;
+  sent.length = 0;
+  vi.unstubAllGlobals();
+  fs.rmSync(repo, { recursive: true, force: true });
+});
+
+const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
+
+describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
+  it("undoes the last turn's file changes on disk, keeps the earlier turn's, and tells the server to drop the turn (#3389)", async () => {
+    fs.writeFileSync(path.join(repo, "a.txt"), "alpha\n");
+    fs.writeFileSync(path.join(repo, "b.txt"), "bravo\n");
+    run(repo, "init", "-q");
+    run(repo, "add", ".");
+    run(repo, "commit", "-q", "-m", "first");
+    // Turn one edits a.txt, turn two b.txt; the diffs are what git itself says each edit was.
+    fs.writeFileSync(path.join(repo, "a.txt"), "alpha, edited in turn one\n");
+    const turnOneDiff = run(repo, "diff");
+    run(repo, "add", "a.txt");
+    fs.writeFileSync(path.join(repo, "b.txt"), "bravo, edited in turn two\n");
+    const turnTwoDiff = run(repo, "diff");
+    run(repo, "reset", "-q");
+    const done = (id: string) => ({ id, items: [], status: "completed", error: null });
+    const thread = { id: "thread-1", preview: "edit", cwd: repo, createdAt: 1, updatedAt: 1, name: "edit", turns: [done("turn-1"), done("turn-2")], status: { type: "idle" }, modelProvider: "ragon", source: "vscode" };
+    const requests: Request[] = [];
+    const answers: Record<string, unknown> = {
+      "thread/list": { data: [thread], nextCursor: null }, "thread/resume": { thread }, "thread/revert": {}, "permissionProfile/list": { data: [] },
+      "model/list": { data: [] }, "config/read": { config: {} }, "configRequirements/read": { requirements: null }, "collaborationMode/list": { data: [] }, "fs/readDirectory": { entries: [] },
+    };
+    installMain(null, async (message) => {
+      if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
+      if (message.type === "env/list") return { found: [], problems: [] };
+      if (message.type === "work/target") return { cwd: repo, thread: "thread-1" };
+      if (message.type === "work/send") {
+        const request = message.message as Request;
+        if (request.id === undefined || !request.method) return undefined;
+        requests.push(request);
+        queueMicrotask(() => say({ id: request.id, result: answers[request.method] ?? {} }));
+        return undefined;
+      }
+      return null;
+    });
+    window.location.hash = "#work";
+    vi.resetModules();
+    const { App } = await import("./App");
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("thread/resume"));
+    await act(async () => {
+      say({ method: "turn/diff/updated", params: { threadId: "thread-1", turnId: "turn-1", diff: turnOneDiff } });
+      say({ method: "turn/diff/updated", params: { threadId: "thread-1", turnId: "turn-2", diff: turnTwoDiff } });
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('button.bar-action[aria-label^="Review"]')!.click());
+    const lastTurn = await vi.waitFor(() => {
+      const button = [...host.querySelectorAll<HTMLButtonElement>(".review-scopes button, button")].find((entry) => entry.textContent === "Last turn");
+      expect(button).toBeDefined();
+      return button!;
+    });
+    await act(async () => lastTurn.click());
+    const confirm = vi.fn(() => true);
+    window.confirm = confirm;
+    const revert = await vi.waitFor(() => {
+      const button = [...host.querySelectorAll<HTMLButtonElement>("button")].find((entry) => entry.textContent === "Revert the turn");
+      expect(button).toBeDefined();
+      return button!;
+    });
+    await act(async () => revert.click());
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("thread/revert"));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("bravo\n");
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("alpha, edited in turn one\n");
+    expect(requests.find((request) => request.method === "thread/revert")!.params).toEqual({ threadId: "thread-1", beforeTurnId: "turn-2" });
+    expect(sent.filter((message) => message.type === "git/apply").map((message) => message.reverse)).toEqual([true]);
+  });
+});
