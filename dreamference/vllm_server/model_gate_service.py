@@ -139,6 +139,7 @@ except ImportError:
     gate_cloud = importlib.import_module("model_gate_cloud")
 GateCloud = gate_cloud.CloudTasks
 if TYPE_CHECKING:  # the names annotations use; the module itself is imported above
+    from dreamference.vllm_server.model_gate_door import Handler
     from dreamference.vllm_server.model_gate_placement import Config, Decision, Target
 
 # Answered by the gate itself, never forwarded: what the gate is doing, as JSON.
@@ -4192,9 +4193,36 @@ class ModelGateService:
         await self.start_door(port)
         if self.local_only:
             self.following = asyncio.create_task(
-                GateDoor.follow_docker(port, self.handle, HEAD_LIMIT, self.log)
+                GateDoor.follow_docker(port, self.handle, self.open_bridge, self.log)
             )
         return port
+
+    async def open_bridge(
+        self, address: tuple[str, int], network: str, handler: "Handler"
+    ) -> asyncio.AbstractServer:
+        """Serves the closed port at one of Docker's gateways; HTTPS there is the forge's alone.
+
+        Which gateway is the forge's is read at each handshake: the forge names it when it starts.
+
+        Args:
+            address: The gateway and the port.
+            network: The gateway's network; other callers are closed.
+            handler: Gets the connections.
+
+        Raises:
+            OSError: While the address is not there.
+        """
+        if self.tls_context is None:
+            return await asyncio.start_server(handler, *address, limit=HEAD_LIMIT)
+        record = Path(self.state_dir) / gate_door.FORGE_FILE
+
+        def admits(peer: str, tls: bool) -> bool:
+            if not GateDoor.inside(network, peer):
+                return False
+            named = (self.read_json(record) or {}) if tls else {}
+            return not tls or named.get(gate_door.FORGE_GATEWAY) == address[0]
+
+        return await GateListener.open(address, handler, self.tls_context, HEAD_LIMIT, admits)
 
     async def start_door(self, port: int) -> None:
         """Listens for the primary's door; a gate that cannot still serves its own port."""

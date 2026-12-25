@@ -322,3 +322,53 @@ def test_the_container_trusts_the_authority_that_the_issuers_port_shows(monkeypa
     ForgeSettings.update_state(**{module.STATE_TRUST: issuer})
     _hosts, mounts, _env = ForgeOauthClient.container_arguments()
     assert mounts == [(str(folder / shown), "/etc/ragon-ca/ca.pem")]
+
+
+FORGE_GATEWAY = "172.30.0.1"
+
+
+def forge_network(cls, argv, timeout=120, input_text=None):
+    """`docker network inspect` of the forge's own bridge: its gateway."""
+    assert argv[:2] == ["network", "inspect"] and argv[2] == cls.network
+    return subprocess.CompletedProcess(argv, 0, stdout=f"fd00:30::1\n{FORGE_GATEWAY}\n", stderr="")
+
+
+@pytest.mark.parametrize(
+    ("closed", "pinned", "address"),
+    [
+        (False, None, "192.168.1.5"),
+        (True, None, FORGE_GATEWAY),
+        # A leftover of 0.9.8 on a following node names another machine: never this one's bridge.
+        (True, "p-1", "192.168.1.5"),
+    ],
+)
+def test_with_the_model_port_closed_the_container_asks_the_issuer_at_its_own_gateway(
+    kept, monkeypatch, closed, pinned, address
+):
+    """Tracker #2463: the closed gate listens on loopback and Docker's gateways, not on the LAN."""
+    from dreamference.node.node_settings import NodeSettings
+    from dreamference.vllm_server.model_gate import ModelGate
+
+    monkeypatch.setattr(ModelGate, "local_only", classmethod(lambda c: closed))
+    monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda c: pinned))
+    monkeypatch.setattr(module.ForgeContainer, "docker", classmethod(forge_network))
+    monkeypatch.setattr(ForgeOauthClient, "resolve", classmethod(lambda c, host: "192.168.1.5"))
+    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c, issuer: None))
+    kept.state[module.STATE_TRUST] = ISSUER
+    assert ForgeOauthClient.container_arguments() == ([("primary.local", address)], [], {})
+
+
+def test_a_closed_port_and_no_word_from_docker_adds_no_address_and_says_so(
+    kept, monkeypatch, capsys
+):
+    """Tracker #2463: the LAN address would be refused, so none is given."""
+    monkeypatch.setattr(ForgeOauthClient, "port_closed", classmethod(lambda c: True))
+    monkeypatch.setattr(
+        module.ForgeContainer,
+        "docker",
+        classmethod(lambda c, argv, *a, **k: subprocess.CompletedProcess(argv, 1, "", "no daemon")),
+    )
+    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c, issuer: None))
+    kept.state[module.STATE_TRUST] = ISSUER
+    assert ForgeOauthClient.container_arguments() == ([], [], {})
+    assert "cannot ask primary.local" in capsys.readouterr().out

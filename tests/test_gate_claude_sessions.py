@@ -23,6 +23,7 @@ import time
 import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -47,6 +48,7 @@ AGAIN = "Run the test once more."
 SETTINGS = {"node_id": "node-b", "name": "b", "accounts": True}
 PAGE_S = 20
 AGAIN_S = 3
+SETTLE_S = 1
 
 
 class ClaudeNode(Node):
@@ -620,16 +622,33 @@ class Terminal:
     def wait(self, *words, press=None):
         """Waits for a line with all these words; `press` is a key that leads there.
 
-        A key can come before the page listens, so it is pressed again, but not at once: a second
-        Enter must not answer the next page.
+        The key is sent once: a second one would wait in the terminal for the next page, and Enter
+        on the trust question means "No, exit" (#2311). It goes out when the screen that asks for it
+        has stood still for `SETTLE_S`, so that the page listens.
         """
-        end, due = time.monotonic() + PAGE_S, time.monotonic()
-        while not any(all(word in line for word in words) for line in self.lines()):
-            assert time.monotonic() < end, "\n".join([f"never saw {words}", *self.lines()])
-            if press and time.monotonic() >= due:
+        end, seen, since = time.monotonic() + PAGE_S, None, 0.0
+        while True:
+            lines = self.lines()
+            if any(all(word in line for word in words) for line in lines):
+                return
+            assert time.monotonic() < end, "\n".join([f"never saw {words}", *lines])
+            if lines != seen:
+                seen, since = lines, time.monotonic()
+            elif press and time.monotonic() - since >= SETTLE_S:
                 self.call("send-keys", press)
-                due = time.monotonic() + AGAIN_S
+                press = None
             time.sleep(0.1)
+
+    def nudge(self, key):
+        """Presses a key that answers nothing until the screen moves: the client listens then.
+
+        For the first page, which can be drawn before the client reads its keys.
+        """
+        before, end = self.lines(), time.monotonic() + PAGE_S
+        while self.lines() == before:
+            assert time.monotonic() < end, "\n".join([f"{key} moved nothing", *before])
+            self.call("send-keys", key)
+            time.sleep(AGAIN_S if self.lines() == before else 0)
 
     def enter(self, text):
         """Types a prompt, and sends it once it is in the box."""
@@ -641,6 +660,34 @@ class Terminal:
         subprocess.run([*self.tmux, "kill-server"], capture_output=True, check=False)
 
 
+# A stand-in client for the two pages in front of the trust question. It takes longer than any retry
+# to draw that question; a key sent meanwhile waits in the terminal and answers it (#2311).
+_SLOW_CLIENT = """
+import sys, time, tty
+tty.setcbreak(sys.stdin.fileno())
+print("Press Enter to continue", flush=True)
+sys.stdin.read(1)
+time.sleep(5)
+print("\\x1b[2J\\x1b[HTrust this folder?\\n> No, exit\\n  Yes, I trust this folder", flush=True)
+import select
+if select.select([sys.stdin], [], [], 0.5)[0]:
+    sys.exit(1)
+time.sleep(60)
+"""
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+def test_a_slow_client_is_not_sent_a_second_key_for_one_page(tmp_path):
+    place = SimpleNamespace(folder=tmp_path, home=tmp_path, repo=tmp_path)
+    terminal = Terminal(place, [sys.executable, "-c", _SLOW_CLIENT], {})
+    try:
+        terminal.wait("Trust this folder?", press="Enter")
+        time.sleep(1)
+        assert any("Trust this folder?" in line for line in terminal.lines())
+    finally:
+        terminal.close()
+
+
 def test_an_interactive_session_in_a_terminal(place):
     """First start, the trust question, the task, `/compact`, and one more prompt after it."""
     again = [place.fix()[-1]]
@@ -649,6 +696,7 @@ def test_an_interactive_session_in_a_terminal(place):
     terminal = Terminal(place, place.traced(*command), node.settings())
     try:
         terminal.wait("enter to continue")
+        terminal.nudge("Down")
         terminal.wait("Press Enter to continue", press="Enter")
         terminal.wait("Trust this folder?", press="Enter")
         assert node.prompts == []

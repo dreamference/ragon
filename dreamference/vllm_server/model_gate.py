@@ -28,6 +28,7 @@ from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
 from dreamference.vllm_server.adapter_serving import AdapterServing
+from dreamference.vllm_server.model_gate_door import FORGE_FILE, FORGE_GATEWAY
 from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 from dreamference.vllm_server.model_gate_nodes import PACKAGE_DIR
 from dreamference.vllm_server.model_gate_pdf import LIBRARY_NAME
@@ -1065,6 +1066,20 @@ class ModelGate:
         from dreamference.node.node_settings import NodeSettings
 
         cls._write(GATE_DIR / AUTH_FILE, {"enforce": NodeSettings.auth_enforce()})
+
+    @classmethod
+    def write_forge(cls, gateway: str) -> None:
+        """Tells the closed gate where the forge asks the sign-in, so that HTTPS answers there.
+
+        Args:
+            gateway: The machine's address on the forge's bridge; empty while the port is open.
+
+        Raises:
+            OSError: When the gate's folder cannot be written.
+        """
+        target = GATE_DIR / FORGE_FILE
+        if gateway or target.exists():
+            cls._write(target, {FORGE_GATEWAY: gateway})
 
     @classmethod
     def stop(cls, port: int) -> None:
