@@ -463,6 +463,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** Knowledge files removed in the project dialog, counted: the project's page reads its files again. */
   const [knowledgeChanges, setKnowledgeChanges] = useState(0);
   const [newProject, setNewProject] = useState<string | null>(null);
+  // Where a message would go now, and where one would have gone when a permanent worktree was asked for.
+  const sendPlace = useRef("");
+  sendPlace.current = JSON.stringify([view, state.selected, newProject, newCwd]);
+  const worktreeAskedFrom = useRef<string | null>(null);
   const [projectMenu, setProjectMenu] = useState<string | null>(null);
   /** The thread being exported (exportthread.ts) and the home folder its paths are redacted against. */
   /** The menu on a file's path (DESKTOP §16 B14). */
@@ -1841,6 +1845,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const send = async (text: string, mode: "default" | "steer" | "queue") => {
     const message = text.trim();
     if (sending) return;
+    if (view === "work" && worktreeAskedFrom.current === sendPlace.current) {
+      return notice("The new permanent worktree is still being made. Your message is kept: send it again once the worktree is there.");
+    }
     const slash = parseSlash(message);
     if (slash) {
       setDraft("");
@@ -2833,14 +2840,26 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setDraft((text) => (text.trim() ? `${text.trimEnd()}\n\n${terminalMessage(session.cwd, output)}` : terminalMessage(session.cwd, output)));
   };
 
-  /** A permanent worktree of the project: a project of its own, never cleaned up. */
+  /**
+   * A permanent worktree of the project: a project of its own, never cleaned up. Its new chat opens
+   * once the folder exists; until then `send` refuses what would go to the place the user left, and a
+   * failure changes nothing. A user who went elsewhere meanwhile is left there (#3795).
+   */
   const permanentWorktree = async (project: string) => {
+    if (worktreeAskedFrom.current !== null) return notice("A permanent worktree is already being made.");
+    const from = sendPlace.current;
+    worktreeAskedFrom.current = from;
     try {
       const created = await bridge.worktrees.create(project, null, false, wtSettings.root);
       updatePrefs({ permanentWorktrees: [...prefsRef.current.permanentWorktrees, created.root] });
+      if (sendPlace.current !== from) return;
+      newThread();
+      setNewProject(null);
       setNewCwd(created.cwd);
     } catch (error) {
       notice(error);
+    } finally {
+      worktreeAskedFrom.current = null;
     }
   };
 

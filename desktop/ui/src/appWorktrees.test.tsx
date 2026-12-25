@@ -204,6 +204,56 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(fs.existsSync(path.join(permanent, "a.txt"))).toBe(true);
   });
 
+  /** Holds the main process's `worktree/create` back until the test lets it go, or fails it. */
+  function holdCreate(): { make: () => void; fail: (why: string) => void } {
+    const main = window.electronBridge!;
+    const send = main.sendMessageFromView.bind(main);
+    let make = () => {};
+    let fail = (_why: string) => {};
+    const held = new Promise<void>((resolve, reject) => { make = resolve; fail = (why) => reject(new Error(why)); });
+    main.sendMessageFromView = async (message: unknown) => {
+      if ((message as { type: string }).type === "worktree/create") await held;
+      return send(message);
+    };
+    return { make, fail };
+  }
+  /** Types `text` into the composer and sends it. */
+  async function sendNow(text: string): Promise<HTMLTextAreaElement> {
+    const area = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => type(area, text));
+    await click(host.querySelector('.composer button[aria-label="Send"]'));
+    return area;
+  }
+
+  it("a message sent while the permanent worktree is being made waits for it, and then works there (#3795)", async () => {
+    await open(4);
+    await click(host.querySelector(".project h2"));
+    const creation = holdCreate();
+    await click(host.querySelector('button[aria-label="New permanent worktree"]'));
+    const area = await sendNow("in the new one");
+    await until(() => host.textContent?.includes("still being made"), "the send is refused with its reason");
+    expect(started).toEqual([]);
+    expect(area.value).toBe("in the new one");
+
+    await act(async () => creation.make());
+    await until(() => titled(".project.permanent button", grown()[0]), "the page has the permanent worktree");
+    await sendNow("in the new one");
+    await until(() => requests.some((request) => request.method === "turn/start"), "the message is sent");
+    expect(started.map((chat) => chat.cwd)).toEqual([grown()[0]]);
+  });
+
+  it("a permanent worktree that cannot be made leaves the chat where it was (#3795)", async () => {
+    await open(4);
+    await click(host.querySelector(".project h2"));
+    const creation = holdCreate();
+    await click(host.querySelector('button[aria-label="New permanent worktree"]'));
+    await act(async () => creation.fail("no room for a worktree"));
+    await until(() => host.textContent?.includes("no room for a worktree"), "the failure is said");
+    await sendNow("still here");
+    await until(() => requests.some((request) => request.method === "turn/start"), "the message is sent");
+    expect(started.map((chat) => chat.cwd)).toEqual([repo]);
+  });
+
   it("with the keep count at two, the third worktree chat removes the oldest checkout and keeps the two newest (#3243)", async () => {
     await open(2);
     const one = await chat("Worktree", "one", repo);
