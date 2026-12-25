@@ -640,7 +640,8 @@ def _paid_half(text: str) -> bool:
 
 # Written here a second time on purpose: the words by which the service knows a passage are not asked.
 SAYS_FREE = re.compile(
-    r"costs? nothing|really free|(?:is|are|stays) free(?! (?:at|when|waits)\b)|What is free|only running cost|(?m:^Free$)"
+    r"costs? nothing|really free|(?:is|are|stays) free(?! (?:at|when|waits)\b)|What is free|"
+    r"only running cost|(?m:^Free$)"
 )
 AIR_GAP = re.compile(r"air-?gap", re.IGNORECASE)
 SMALL = re.compile(r"\b32 Gi?B\b")
