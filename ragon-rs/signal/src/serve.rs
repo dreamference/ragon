@@ -872,12 +872,6 @@ impl Daemon {
         let allowed = groups::Groups::load(&self.state_dir);
         let linked = self.linked();
         let decision = groups::decide(&allowed, &mut self.group_memory, linked, self.strangers_on, own, envelope.source_uuid.as_deref(), envelope.timestamp, now_ms(), message);
-        if decision == groups::Decision::Drop(groups::Drop::StrangersOff)
-            && let Some(sender) = envelope.source_uuid.as_deref()
-            && let Some(kind) = self.strangers.turned_away(&message.group_id, sender, now_ms())
-        {
-            groups::log_refusal(&self.state_dir, kind, &message.group_id, sender);
-        }
         if let groups::Decision::Turn { group, sender, role, text, .. } = decision {
             if role == groups::Role::AnswersOnly {
                 self.on_stranger(&group, &sender, &text).await;
@@ -901,7 +895,7 @@ impl Daemon {
     async fn on_stranger(&mut self, group: &str, sender: &str, text: &str) {
         if self.answers_allowed(group) {
             let next = self.strangers.message(group, sender, text, now_ms());
-            if let Some(kind) = self.strangers.take_refused() {
+            if let Some(kind) = self.strangers.refusal_line(group, sender, now_ms()) {
                 groups::log_refusal(&self.state_dir, kind, group, sender);
             }
             self.next_answer(group, next).await;
@@ -1651,11 +1645,13 @@ mod tests {
         }
         assert_eq!(lines("refused-capacity"), 1);
 
-        // Past the hourly limit a try is a line too, though the group is told once.
-        for _ in 0..crate::strangers::USER_PER_HOUR {
+        // Past the hourly limit a try is a line too, though the group is told once. These are the
+        // sender's ten lines of this hour; what comes after them is in the bug_2955 test.
+        for _ in 1..crate::strangers::USER_PER_HOUR {
             daemon.on_stranger("room", "stranger", "secret words").await;
         }
-        assert_eq!(lines("refused-rate-user"), crate::group_turns::WAITING + 2);
+        assert_eq!(lines("refused-rate-user"), crate::group_turns::WAITING + 1);
+        assert_eq!(lines("rate-limit"), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
