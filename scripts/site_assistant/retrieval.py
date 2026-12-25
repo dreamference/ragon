@@ -36,9 +36,9 @@ SITE_PAGES: Final[tuple[tuple[str, str, str], ...]] = (
     ("render_companies", "/en/companies/", "Ragon for companies"),
     ("render_privacy", "/en/privacy/", "Ragon privacy"),
 )
-# Navigation and sample sessions: not statements about the product.
+# Navigation, UI buttons ("Copy") and sample sessions: not statements about the product.
 SKIPPED_TAGS: Final[frozenset[str]] = frozenset(
-    {"header", "footer", "nav", "script", "style", "svg", "head"}
+    {"header", "footer", "nav", "script", "style", "svg", "head", "button"}
 )
 SKIPPED_SECTIONS: Final[frozenset[str]] = frozenset({"hero-demo", "docs-map"})
 # The animated samples: made-up sessions and their output, which must not be answered as facts.
@@ -51,11 +51,23 @@ TOPICS: Final[tuple[tuple[re.Pattern[str], tuple[str, ...]], ...]] = tuple(
         (
             r"pric|cost|pay|paid|fees?\b|charg|cheap|expensive|plans?\b|business|enterprise|community|"
             r"support plan|sla\b|reply|respond|response time|how many nodes|node limit|bill|invoic|discount|"
-            r"refund|trial|quote|contract|subscri|licen|compan",
-            ("/en/companies/#plans", "/en/companies/#replies", "/en/companies/#procurement"),
+            r"refund|trial|quote|contract|subscri|licen|compan|"
+            r"how much\b(?![^?]*\b(?:memory|ram|disk|space|storage|vram)\b)|"
+            r"buy\b|order\b|purchas|free\b(?![^?]*\b(?:disk|space|storage|memory|ram)\b)|"
+            r"open[- ]source|worth\b|money\b|per[- ]token|preinstall|sell\b|"
+            r"contact|talk to|speak\b|lts\b|long[- ]term|lifecycle|certif|soc ?2|iso ?27001|hipaa",
+            (
+                "/en/companies/",
+                "/en/companies/#plans",
+                "/en/companies/#replies",
+                "/en/companies/#procurement",
+                "/en/companies/#lifecycle",
+                "/en/companies/#trust",
+            ),
         ),
         (
             r"sign.?in|log.?in|sso\b|single sign|oidc|openid|saml|ldap|active directory|scim|kerberos|"
+            r"entra|azure|okta|keycloak|auth0|ping\b|adfs|google workspace|idp\b|identity provider|"
             r"accounts?\b|roles?\b",
             ("/en/companies/#features",),
         ),
@@ -65,14 +77,28 @@ TOPICS: Final[tuple[tuple[re.Pattern[str], tuple[str, ...]], ...]] = tuple(
         ),
         (
             r"hardware|machine|computer|memory|ram\b|gpu|chip|spark|apple|mac\b|macs\b|windows|linux|amd|"
-            r"strix|run on|runs? it|requirement|platform",
+            r"strix|run on|runs? it|requirement|platform|disk|storage",
             ("/#platforms",),
         ),
         (
-            r"telemetry|privacy|private|send|sent|leaves?\b|leaving|collect|phone.?home|tracking|my (?:code|data)",
-            ("/en/privacy/#ragon",),
+            r"telemetry|privacy|private|send|sent|leaves?\b|leaving|collect|phon(?:e|es|ing).?home|"
+            r"tracking|audit|verify|(?:my|our) (?:code|data|prompts?|files?|e?mail|repos)",
+            ("/en/privacy/#ragon", "/en/companies/#trust"),
         ),
-        (r"users?\b|people|concurren|at once|same time|simultaneous|team\b", ("/en/companies/#sizing",)),
+        (
+            r"users?\b|people|concurren|at once|same time|simultaneous|team\b",
+            ("/en/companies/#sizing",),
+        ),
+        (
+            r"fast|faster|speed|slow|tok(?:/s|ens? (?:per|a) sec)|tps\b|benchmark|throughput|latenc|"
+            r"first[- ]token|prefill|decode|performan",
+            ("/#benchmarks", "/#fit", "/#faq"),
+        ),
+        (
+            r"fit\.sh|fit\.ps1|fit check|will it run|good enough|before install|"
+            r"check (?:if |whether )?(?:my |our |the |a )?(?:computer|machine|pc|mac|laptop|hardware|box)",
+            ("/#fit",),
+        ),
     )
 )
 # What leaves the machine, taken whole from the documentation when the service starts, never written here.
@@ -84,12 +110,22 @@ PRIVACY_BLOCK: Final[tuple[tuple[str, str], ...]] = (
     ("nodes/remote.md", "Away from home"),
     ("nodes/remote.md", "What does this change about privacy?"),
 )
-# Pages whose statements about the egress audit join the block: where there is none, the page says so.
+# Pages whose statements about the egress audit and data-leak caveats join the block.
 AUDIT_PAGES: Final[tuple[str, ...]] = ("nodes/mac.md",)
+PRIVACY_NOTES: Final[tuple[tuple[str, str, str], ...]] = (
+    ("community/faq.md", "Search query context", "fragments of your context"),
+    (
+        "apps/messengers/telegram.md",
+        "Unencrypted messenger answers",
+        "Answers can include what the agent reads",
+    ),
+)
 ABOUT_PRIVACY: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:priva|send|sent|leav|telemetry|collect|track|phon(?:e|es|ing).?home|my (?:code|data|e?mail|prompts)|"
-    r"internet|network|cloud|server|upload|offline|air.?gap|disconnect|remote|away|travel|relay|search|online|"
-    r"e?mail|gmail|calendar|messenger|telegram|discord|signal\b|matrix|updat|download|audit|encrypt|secur|safe)",
+    r"\b(?:priva|send|sent|leav|telemetry|collect|track|phon(?:e|es|ing).?home|"
+    r"(?:my|our) (?:code|data|e?mail|prompts?|files?|repos)|source code|"
+    r"internet|network|wifi|wi-fi|port 8000|cloud|server|upload|offline|air.?gap|disconnect|"
+    r"remote|away|travel|relay|search|online|e?mail|gmail|calendar|drive\b|"
+    r"messenger|telegram|discord|signal\b|matrix|kakao|wechat|updat|download|audit|verify|encrypt|secur|safe)",
     re.IGNORECASE,
 )
 # A question on one of these is also given these sections of the documentation.
@@ -97,32 +133,78 @@ SECTIONS: Final[tuple[tuple[re.Pattern[str], str, tuple[str, ...]], ...]] = tupl
     (re.compile(rf"\b(?:{words})", re.IGNORECASE), page, headings)
     for words, page, headings in (
         (
-            r"sign.?in|log.?in|sso\b|single sign|oidc|openid|saml|ldap|active directory|scim|entra|azure|okta|"
-            r"keycloak|identity provider",
+            r"sign.?in|log.?in|sso\b|single sign|oidc|openid|saml|ldap|active directory|scim|"
+            r"entra|azure|okta|keycloak|auth0|ping\b|adfs|google workspace|idp\b|identity provider",
             "nodes/enterprise-sign-in.md",
-            ("Enterprise sign-in", "Entra ID and Okta", "The modes", "What a security team should know"),
+            (
+                "Enterprise sign-in",
+                "Entra ID and Okta",
+                "The modes",
+                "What a security team should know",
+            ),
         ),
-        (r"password|forgot|reset|locked.?out", "nodes/accounts.md", ("Admin commands",)),
-        (r"password|forgot|reset", "reference/admin.md", ("`ragon-admin node user reset`",)),
         (
-            r"client|connect|laptop|join",
+            r"sign.?in|log.?in|sso\b|single sign|oidc|openid|entra|azure|okta|keycloak|auth0|ping\b|"
+            r"adfs|google workspace|idp\b|identity provider",
+            "apps/web.md",
+            ("Signing in",),
+        ),
+        (
+            r"password|passphrase|credential|forgot|reset|locked.?out",
+            "nodes/accounts.md",
+            ("A forgotten password", "Admin commands"),
+        ),
+        (
+            r"password|passphrase|credential|forgot|reset",
+            "reference/admin.md",
+            ("`ragon-admin node user reset`",),
+        ),
+        (
+            r"client|connect|laptop|notebook|workstation|desktop pc|join|pair\b",
             "get-started/system-requirements.md",
             ("Connect to a node as a client",),
         ),
         (
-            r"offboard|leaver|lose[sd]? (?:their )?access|let go\b|fired\b|resign|"
+            r"disk|space|storage|32 ?gi?b|36 ?gi?b|48 ?gi?b|64 ?gi?b|128 ?gi?b|"
+            r"(?:how much|minimum) (?:memory|ram)|system requirement",
+            "get-started/system-requirements.md",
+            ("What you need", "Memory tiers and 32 GiB refusal"),
+        ),
+        (
+            r"fit\.sh|fit\.ps1|fit check|will it run|good enough|before install|"
+            r"check (?:if |whether )?(?:my |our |the |a )?(?:computer|machine|pc|mac|laptop|hardware|box)",
+            "get-started/will-it-run.md",
+            ("Will it run on your machine?", "Run the check"),
+        ),
+        (
+            r"offboard|leaver|lose[sd]? (?:their )?access|let go\b|fired\b|resign|terminat\w+|"
+            r"laid off|layoff|dismiss\w+|ex-employ\w+|former (?:staff|employee|colleague|member|worker)|"
             r"(?:leav\w+|left|quits?) (?:the )?(?:company|firm|team|organi[sz]ation)|locked out",
             "nodes/enterprise-sign-in.md",
             ("Offboarding by the re-check", "What a security team should know"),
         ),
         (r"website|web site|cookie|track", "reference/privacy.md", ("This website",)),
-        (r"admin|watch", "nodes/remote-sessions.md", ("Driving a session from another machine",)),
-        (r"revoke|lost|stolen", "nodes/remote.md", ("How do I set it up?",)),
+        (
+            r"admin|watch|manager|supervisor|monitor\b|secretly|snoop",
+            "nodes/remote-sessions.md",
+            ("Driving a session from another machine",),
+        ),
+        (
+            r"revoke|lost|stolen|missing|misplaced|unpair|kick off|cut off",
+            "nodes/accounts.md",
+            ("A lost or stolen phone",),
+        ),
+        (
+            r"revoke|lost|stolen|missing|misplaced|unpair|kick off|cut off",
+            "nodes/remote.md",
+            ("How do I set it up?",),
+        ),
     )
 )
 # Who makes Ragon is said in the site's footer, which is otherwise not read.
 MAKER: Final[re.Pattern[str]] = re.compile(
-    r"\bwho\b.{0,30}\b(?:behind|makes?|made|owns?|are you)|\bcompany behind\b|\bdreamference\b|\bvendor\b",
+    r"\bwho\b.{0,30}\b(?:behind|makes?|made|owns?|are you)|\bcompany behind\b|\bdreamference\b|\bvendor\b|"
+    r"\b(?:which|what) (?:firm|company|team|organization|organisation) (?:built|builds|makes|made|develops|developed|created)\b",
     re.IGNORECASE,
 )
 STOP: Final[frozenset[str]] = frozenset(
@@ -211,6 +293,8 @@ class PageReader(HTMLParser):
                 self._heading, self._level = [], tag
         elif tag == "span" and given.get("data-release"):
             self._planned = True
+        elif tag == "br":
+            self._add(" ")
         elif tag == "table":
             self._head = []
         elif tag == "tr":
@@ -224,10 +308,12 @@ class PageReader(HTMLParser):
             if tag == self._skipped[-1]:
                 self._skipped.pop()
             return
-        if tag == "span" and self._planned:
-            # The site's own note: a row marked with a release is planned and not in Ragon yet.
-            self._planned = False
-            self._add(" (planned, not in Ragon yet)")
+        if tag == "span":
+            if self._planned:
+                # The site's own note: a row marked with a release is planned and not in Ragon yet.
+                self._planned = False
+                self._add(" (planned, not in Ragon yet)")
+            self._add(" ")
         if self._heading is not None and tag == self._level:
             heading = " ".join("".join(self._heading).split())
             self._heading = None
@@ -276,13 +362,19 @@ def doc_url(relative: Path) -> str:
 def section(markdown: str, heading: str) -> str:
     """Return the text under one heading, up to the next heading; a heading that is gone stops the service."""
     body: list[str] | None = None
+    target_level = 0
     for line in markdown.splitlines():
-        found = HEADING.match(line) or re.match(r"^####\s+(.*)$", line)
+        found = re.match(r"^(#{1,4})\s+(.*)$", line)
         if found:
+            level = len(found.group(1))
             if body is not None:
-                break
-            if MARKUP.sub("", found.group(1)).strip() == heading:
+                if level <= target_level:
+                    break
+                body.append(line)
+                continue
+            if MARKUP.sub("", found.group(2)).strip() == heading:
                 body = []
+                target_level = level
         elif body is not None:
             body.append(line)
     if body is None:
@@ -397,7 +489,18 @@ class SiteIndex:
                 for part in re.split(r"\n\s*\n|\n(?=- )", read(page))
                 if "egress audit" in part.lower() and not part.startswith("#")
             ]
+            if not said:
+                raise ValueError(f"the documentation has no egress audit statement in {page!r}")
             block.append(piece(page, "Egress audit", MARKUP.sub(" ", "\n".join(said)).strip()))
+        for page, label, needle in PRIVACY_NOTES:
+            said = [
+                part
+                for part in re.split(r"\n\s*\n", read(page))
+                if needle.lower() in part.lower() and not part.lstrip().startswith("#")
+            ]
+            if not said:
+                raise ValueError(f"the documentation has no {needle!r} note in {page!r}")
+            block.append(piece(page, label, MARKUP.sub(" ", "\n".join(said)).strip()))
         sections = [
             (pattern, piece(page, heading, section(read(page), heading)))
             for pattern, page, headings in SECTIONS
@@ -451,7 +554,12 @@ class SiteIndex:
         """
         wanted = {url for pattern, urls in TOPICS if pattern.search(query) for url in urls}
         found = [passage for passage in self.passages if passage.url in wanted]
-        return found + [passage for pattern, passage in self.sections if pattern.search(query)]
+        extra = [
+            passage
+            for pattern, passage in self.sections
+            if pattern.search(query) and passage not in found
+        ]
+        return found + extra
 
     def privacy(self, query: str, matched: bool) -> list[Passage]:
         """Return the block on what leaves the machine, unless the question is plainly about something else.

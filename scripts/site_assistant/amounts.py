@@ -5,15 +5,43 @@ from __future__ import annotations
 import re
 from typing import Final
 
-WORDS: Final[dict[str, str]] = {
-    word: str(number)
-    for number, word in enumerate("one two three four five six seven eight nine ten".split(), 1)
+_ONES: Final[dict[str, int]] = {
+    word: number
+    for number, word in enumerate(
+        "one two three four five six seven eight nine ten "
+        "eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(),
+        1,
+    )
 }
+_TENS: Final[dict[str, int]] = dict(
+    (
+        ("twenty", 20),
+        ("thirty", 30),
+        ("forty", 40),
+        ("fifty", 50),
+        ("sixty", 60),
+        ("seventy", 70),
+        ("eighty", 80),
+        ("ninety", 90),
+    )
+)
+WORDS: Final[dict[str, str]] = {
+    **{word: str(number) for word, number in _ONES.items()},
+    **{word: str(number) for word, number in _TENS.items()},
+}
+COMPOUND_WORD: Final[re.Pattern[str]] = re.compile(
+    rf"\b({'|'.join(_TENS)})[\s-]+({'|'.join(list(_ONES)[:9])})\b", re.IGNORECASE
+)
 WORD: Final[re.Pattern[str]] = re.compile(rf"\b({'|'.join(WORDS)})\b", re.IGNORECASE)
 # A space, comma or dot before exactly three digits groups thousands; it is not a decimal mark.
 GROUP: Final[re.Pattern[str]] = re.compile(r"(?<=\d)[,.\u00a0\u202f ](?=\d{3}(?!\d))")
 NUMBER: Final[str] = r"(\d+(?:[.,]\d+)?)"
-CURRENCY: Final[str] = r"(?:USD|EUR|US\$|\$|€|dollars?\b|euros?\b)"
+CURRENCY_WORD: Final[str] = (
+    r"\b(?:USD|EUR|GBP|CHF|JPY|CNY|RMB|CAD|AUD|INR|BRL|KRW|"
+    r"dollars?|euros?|pounds?|francs?|franken|yen|yuan|pesos?|reais|rupees?|d[oó]lares?)\b"
+)
+CURRENCY_SIGN: Final[str] = r"(?:US\$|\$|€|£|¥|₩|₹|ドル|円|ユーロ|フラン)"
+CURRENCY: Final[str] = rf"(?:{CURRENCY_WORD}|{CURRENCY_SIGN})"
 MONEY: Final[re.Pattern[str]] = re.compile(
     rf"{CURRENCY}\s*{NUMBER}|{NUMBER}\s*{CURRENCY}", re.IGNORECASE
 )
@@ -22,9 +50,11 @@ UNIT: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 ANY: Final[re.Pattern[str]] = re.compile(NUMBER)
-# The visitor's own machines: an answer may count them as nodes.
+# The visitor's own machines: an answer may count them as nodes (client laptops and phones excluded).
 MACHINES: Final[re.Pattern[str]] = re.compile(
-    rf"{NUMBER}\s*(?:servers?|machines?|box(?:es)?|computers?|sparks?|nodes?)\b", re.IGNORECASE
+    rf"{NUMBER}\s*(?:servers?|machines?|box(?:es)?|computers?|sparks?|nodes?|macs?|pcs?|"
+    r"workstations?|hosts?|systems?|instances?)\b",
+    re.IGNORECASE,
 )
 # The administrator's command and its first two words; a shortened or made-up one is run as it is read.
 COMMAND: Final[re.Pattern[str]] = re.compile(r"\bragon-admin +[a-z][a-z-]* +[a-z][a-z-]*")
@@ -38,7 +68,12 @@ def commands(text: str) -> set[str]:
 
 
 def _plain(text: str) -> str:
-    return GROUP.sub("", WORD.sub(lambda found: WORDS[found.group(1).lower()], text))
+    without_compounds = COMPOUND_WORD.sub(
+        lambda found: str(_TENS[found.group(1).lower()] + _ONES[found.group(2).lower()]),
+        text,
+    )
+    without_words = WORD.sub(lambda found: WORDS[found.group(1).lower()], without_compounds)
+    return GROUP.sub("", without_words)
 
 
 def _value(number: str) -> float:
