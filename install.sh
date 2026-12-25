@@ -364,7 +364,9 @@ MAC_SLOWER_LABEL="$MAC_OLDER_LABEL, and it serves one conversation at a time (a 
 MAC_MIN_MACOS=27.2      # the engine release's floor (the fit table's min_os)
 MAC_TIGHT_GB=48         # a Mac of this size starts with the fit check's little-room warning (its warn_memory_gb)
 MAC_TIGHT_WARNING="This Mac has 48 GB of memory: the model fits, but there is little room for a long conversation."
-# Said to an M5 or later below MAC_TIGHT_GB, which the fit check counts as a client (scripts/fit/fit.sh).
+# Said to an M5 or later from MAC_BY_HAND_MIN_GB to below MAC_TIGHT_GB, which the fit check counts as a
+# client (scripts/fit/fit.sh), when nothing refuses it. Below MAC_BY_HAND_MIN_GB the model does not fit.
+MAC_BY_HAND_MIN_GB=32
 MAC_CLIENT_NOTE="The fit check counts this Mac as client only, because its memory is below 48 GB. Installed as a node by hand, expect one short conversation at a time."
 MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
 MAC_SMALL_WARNING="This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short conversation at a time and refused requests while other apps use memory."
@@ -581,10 +583,6 @@ mac_node_checks() {
     else
         say "  ✅ memory: $gb GB"
     fi
-    if [ "$full_speed" = 1 ] && [ "$gb" -gt 0 ] && [ "$gb" -lt "$MAC_TIGHT_GB" ]; then
-        say "  ℹ️  $MAC_CLIENT_NOTE"
-    fi
-
     cap="$(probe sysctl -n iogpu.wired_limit_mb)"
     case "$cap" in
         ''|0) say "  ✅ GPU working-set cap: macOS's default" ;;
@@ -609,6 +607,11 @@ mac_node_checks() {
         say "  ✅ Command Line Tools"
     else
         refuse_mac "the Command Line Tools are missing (git and python3 for the node): run \`xcode-select --install\`, then this again"
+    fi
+
+    # After the last check that can refuse: a refused Mac is not told it can be installed.
+    if [ -z "$MAC_REFUSALS" ] && [ "$full_speed" = 1 ] && [ "$gb" -ge "$MAC_BY_HAND_MIN_GB" ] && [ "$gb" -lt "$MAC_TIGHT_GB" ]; then
+        say "  ℹ️  $MAC_CLIENT_NOTE"
     fi
 
     batt="$(probe pmset -g batt)"
