@@ -500,10 +500,7 @@ pub fn target_for(arch: &str, os: &str) -> Option<String> {
 fn system_of(target: &str) -> &'static str {
     ["linux", "macos", "windows"]
         .into_iter()
-        .find(|os| {
-            target_for("aarch64", os)
-                .is_some_and(|known| target.ends_with(known.trim_start_matches("aarch64")))
-        })
+        .find(|os| target_for("aarch64", os).is_some_and(|known| target.ends_with(known.trim_start_matches("aarch64"))))
         .unwrap_or(std::env::consts::OS)
 }
 
@@ -1313,12 +1310,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     // With `stage` the installed node is in the copy, and its old folder stays as it is.
     let live = source.install_dir.is_none() && stage.is_none();
     let installed_node = || live.then(crate::node_update::installed).flatten();
-    let installed_mac = || {
-        source
-            .mac_node
-            .clone()
-            .or_else(|| live.then(crate::mac_node_update::installed).flatten())
-    };
+    let installed_mac = || source.mac_node.clone().or_else(|| live.then(crate::mac_node_update::installed).flatten());
     // On a Windows node, `ragon` in a new shell is the node's own copy (C:\Ragon\bin is on the
     // machine PATH); it must not update itself, so it stops before anything is downloaded.
     if let Some(node) = installed_node() {
