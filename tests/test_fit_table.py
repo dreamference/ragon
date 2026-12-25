@@ -258,10 +258,39 @@ def test_the_mac_conversation_counts_are_what_the_node_starts_with():
     for memory_gb, key in ((64, "companies.page_m5pro"), (128, "companies.page_m5max")):
         said = f"{words[METAL_PLANNED_CONVERSATIONS[memory_gb]]} conversations at once"
         assert said in companies[key].lower()
-    front = (root / "website" / "index.html").read_text(encoding="utf-8")
+    pages = [root / "website" / "index.html", *sorted(root.glob("website/*/index.html"))]
+    pages = [page for page in pages if '<table class="fit-table"' in page.read_text("utf-8")]
+    assert len(pages) > len(("root", "en"))
+    for page in pages:
+        front = page.read_text(encoding="utf-8")
+        assert _front_page_mac_counts(front) == METAL_PLANNED_CONVERSATIONS, page
+
+
+def _front_page_mac_counts(front: str) -> dict[int, int]:
+    """Memory size to conversation count, of the Mac rows of a front page's fit table."""
+    counts = {}
     body = front.split('<table class="fit-table"', 1)[1].split("</table>", 1)[0]
     for chip_row in body.split("<tr>"):
-        if "macOS" in chip_row and '<span class="fit-kind">estimated' in chip_row:
-            memory_gb = 64 if "64 GB" in chip_row else 128
-            count = METAL_PLANNED_CONVERSATIONS[memory_gb]
-            assert f'<span class="fit-val">{count}</span>' in chip_row
+        memory = re.search(r'<span class="fit-meta">(\d+)[^<]*macOS', chip_row)
+        cells = chip_row.split("<td")[1:]
+        # The cells after the chip's: tier, reading, writing, conversations, source date.
+        value = re.search(r'<span class="fit-val">(\d+)</span>', cells[3]) if memory else None
+        if value:
+            counts[int(memory[1])] = int(value[1])
+    return counts
+
+
+def test_the_table_inside_fit_sh_states_the_mac_conversation_counts():
+    """fit.sh answers from its own copy of the table when it cannot fetch one (#3706)."""
+    from dreamference.hardware.metal_recipes import METAL_PLANNED_CONVERSATIONS
+
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "scripts" / "fit" / "fit.sh").read_text(encoding="utf-8")
+    block = script.split("# --- fit-table begin ---", 1)[1].split("# --- fit-table end ---", 1)[0]
+    table = json.loads(block[block.index("{") : block.rindex("}") + 1])
+    stated = {
+        row["memory_gb"]: row["conversations"]["value"]
+        for row in table["rows"]
+        if row["os"] == "macos" and "conversations" in row
+    }
+    assert stated == METAL_PLANNED_CONVERSATIONS
