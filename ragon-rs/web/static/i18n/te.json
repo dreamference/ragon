@@ -188,5 +188,21 @@
   "access.js.authorizeAppHost": "{host} లోని {app} మీ Ragon ఖాతాతో సైన్ ఇన్ చేయమని అడుగుతోంది.",
   "access.js.authorizeApp": "{app} మీ Ragon ఖాతాతో సైన్ ఇన్ చేయమని అడుగుతోంది.",
   "access.js.allowNamed": "{app} ను అనుమతించండి",
-  "access.js.wrongAccount": "ఈ ragon web వేరొక ఖాతాకు చెందినది."
+  "access.js.wrongAccount": "ఈ ragon web వేరొక ఖాతాకు చెందినది.",
+  "access.invite.pageTitle": "మీ పాస్‌వర్డ్‌ను ఎంచుకోండి - Ragon",
+  "access.invite.heading": "మీ పాస్‌వర్డ్‌ను ఎంచుకోండి",
+  "access.invite.inviteIntro": "ఈ నోడ్‌లో మీ ఖాతాకు పేరు, పాస్‌వర్డ్ ఎంచుకోండి.",
+  "access.invite.resetIntro": "మీ ఖాతాకు కొత్త పాస్‌వర్డ్ ఎంచుకోండి. మీ తెరిచి ఉన్న సెషన్‌లు ముగుస్తాయి.",
+  "access.invite.codeIntro": "మీ ఆహ్వానం కోడ్‌ను నమోదు చేయండి, లేదా మీకు వచ్చిన లింక్‌ను తెరవండి.",
+  "access.invite.repeat": "పాస్‌వర్డ్‌ను మళ్ళీ నమోదు చేయండి",
+  "access.invite.save": "పాస్‌వర్డ్ సెట్ చేయండి",
+  "access.invite.next": "కొనసాగించు",
+  "access.js.inviteInvalid": "ఈ లింక్ లేదా కోడ్ చెల్లదు, ఇప్పటికే వాడబడింది లేదా గడువు ముగిసింది. కొత్తది అడగండి.",
+  "access.js.inviteLimited": "చాలా ఎక్కువ ప్రయత్నాలు. కొన్ని నిమిషాలు ఆగి మళ్ళీ ప్రయత్నించండి.",
+  "access.js.inviteName": "పేరులో 1 నుండి 32 అక్షరాలు, అంకెలు, చుక్కలు, అండర్‌స్కోర్‌లు లేదా హైఫన్‌లు ఉంటాయి.",
+  "access.js.invitePassword": "ఆ పాస్‌వర్డ్‌ను వాడలేరు. 12 నుండి 256 అక్షరాలు వాడండి, సాధారణ పాస్‌వర్డ్ వద్దు.",
+  "access.js.inviteMismatch": "రెండు పాస్‌వర్డ్‌లు ఒకేలా లేవు.",
+  "access.js.inviteCompany": "బదులుగా మీ కంపెనీ ఖాతాతో సైన్ ఇన్ చేయండి.",
+  "access.js.inviteDone": "మీ పాస్‌వర్డ్ సెట్ అయింది. {name} గా సైన్ ఇన్ చేయండి.",
+  "access.js.inviteElsewhere": "మీ పాస్‌వర్డ్ సెట్ అయింది. మీ సొంత పరికరంలో Ragon యాప్‌లో లేదా ragon login తో {name} గా సైన్ ఇన్ చేయండి."
 }

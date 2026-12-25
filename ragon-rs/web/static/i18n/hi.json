@@ -188,5 +188,21 @@
   "access.js.authorizeAppHost": "{host} पर {app} आपके Ragon अक़ाउंट से साइन इन करना चाहता है।",
   "access.js.authorizeApp": "{app} आपके Ragon अक़ाउंट से साइन इन करना चाहता है।",
   "access.js.allowNamed": "{app} को अनुमति दें",
-  "access.js.wrongAccount": "यह ragon web किसी दूसरे अक़ाउंट का है।"
+  "access.js.wrongAccount": "यह ragon web किसी दूसरे अक़ाउंट का है।",
+  "access.invite.pageTitle": "अपना पासवर्ड चुनें - Ragon",
+  "access.invite.heading": "अपना पासवर्ड चुनें",
+  "access.invite.inviteIntro": "इस नोड पर अपने खाते के लिए एक नाम और पासवर्ड चुनें।",
+  "access.invite.resetIntro": "अपने खाते के लिए नया पासवर्ड चुनें। आपके खुले सत्र समाप्त हो जाएँगे।",
+  "access.invite.codeIntro": "अपने आमंत्रण का कोड डालें, या आपको मिला लिंक खोलें।",
+  "access.invite.repeat": "पासवर्ड दोबारा डालें",
+  "access.invite.save": "पासवर्ड सेट करें",
+  "access.invite.next": "जारी रखें",
+  "access.js.inviteInvalid": "यह लिंक या कोड मान्य नहीं है, इस्तेमाल हो चुका है या इसकी अवधि समाप्त हो गई है। नया माँगें।",
+  "access.js.inviteLimited": "बहुत अधिक प्रयास हुए। कुछ मिनट रुककर फिर प्रयास करें।",
+  "access.js.inviteName": "नाम में 1 से 32 अक्षर, अंक, बिंदु, अंडरस्कोर या हाइफ़न होते हैं।",
+  "access.js.invitePassword": "इस पासवर्ड का उपयोग नहीं हो सकता। 12 से 256 वर्ण रखें और कोई आम पासवर्ड न चुनें।",
+  "access.js.inviteMismatch": "दोनों पासवर्ड एक जैसे नहीं हैं।",
+  "access.js.inviteCompany": "इसके बजाय अपने कंपनी खाते से साइन इन करें।",
+  "access.js.inviteDone": "आपका पासवर्ड सेट हो गया है। {name} के रूप में साइन इन करें।",
+  "access.js.inviteElsewhere": "आपका पासवर्ड सेट हो गया है। अपने डिवाइस पर Ragon ऐप में या ragon login से {name} के रूप में साइन इन करें।"
 }

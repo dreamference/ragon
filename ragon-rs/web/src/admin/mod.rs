@@ -277,16 +277,28 @@ fn extract_accounts_pick(list: &str, fields: &Value) -> Option<Vec<String>> {
     Some(out)
 }
 
-fn invite_base_origin(headers: &HeaderMap) -> Option<String> {
-    if let Some(origin) = header_str(headers, header::ORIGIN).map(str::trim)
-        && (origin.starts_with("https://") || origin.starts_with("http://"))
-    {
-        return Some(origin.trim_end_matches('/').to_string());
+/// What an invite or reset link starts with: the address the admin's page is on (the desktop's own
+/// origin is none, so its `Host`). The person opens the link on another machine, so a loopback
+/// address gives way to `lan`, this server's address on its network.
+fn invite_base_origin(headers: &HeaderMap, lan: Option<String>) -> Option<String> {
+    let page = header_str(headers, header::ORIGIN)
+        .map(|origin| origin.trim().trim_end_matches('/'))
+        .and_then(|origin| ["https://", "http://"].iter().find_map(|scheme| Some((*scheme, origin.strip_prefix(scheme)?))));
+    let (scheme, host) = page.or_else(|| {
+        let host = header_str(headers, header::HOST)?.trim().trim_end_matches('/');
+        (!host.is_empty()).then_some((if loopback_host(host) { "http://" } else { "https://" }, host))
+    })?;
+    lan.filter(|_| loopback_host(host)).or_else(|| Some(format!("{scheme}{host}")))
+}
+
+/// Whether a `Host` (with or without a port) names the machine it is read on.
+fn loopback_host(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(rest),
+        None => host.split(':').next().unwrap_or(host),
     }
-    header_str(headers, header::HOST)
-        .map(str::trim)
-        .filter(|host| !host.is_empty())
-        .map(|host| format!("https://{}", host.trim_end_matches('/')))
+    .to_ascii_lowercase();
+    name == "localhost" || name.ends_with(".localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|address| address.is_loopback())
 }
 
 /// The audit of a node with no home folder: nothing can be written, and that is said once per line.
@@ -3066,7 +3078,7 @@ fn scrub(action: &str, inputs: &Value, result: &Value) -> Value {
     cleaned
 }
 
-fn decorate_once(action: &str, headers: &HeaderMap, mut once: Value) -> Value {
+fn decorate_once(action: &str, headers: &HeaderMap, lan: Option<String>, mut once: Value) -> Value {
     if !matches!(action, "node.user.invite" | "node.user.reset") {
         return once;
     }
@@ -3075,7 +3087,7 @@ fn decorate_once(action: &str, headers: &HeaderMap, mut once: Value) -> Value {
     };
     if let Some(link) = map.get("link").and_then(Value::as_str).map(str::to_string) {
         let full = if link.starts_with('/')
-            && let Some(base) = invite_base_origin(headers)
+            && let Some(base) = invite_base_origin(headers, lan)
         {
             format!("{base}{link}")
         } else {
@@ -4142,7 +4154,7 @@ async fn run(
                 project_forge_status(server, caller, headers, &node, &mut first);
             }
             if ok && (submission.is_none() || caller.key.is_none()) && let Some(once) = once {
-                first["result"]["once"] = decorate_once(&action, headers, once);
+                first["result"]["once"] = decorate_once(&action, headers, server.lan_web(), once);
             }
             answer(StatusCode::OK, first)
         }
@@ -4225,6 +4237,28 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_invite_link_names_an_address_that_another_machine_can_open() {
+        let lan = || Some("https://box.local:3100".to_string());
+        let from = |pairs: &[(header::HeaderName, &'static str)]| {
+            pairs.iter().map(|(name, value)| (name.clone(), header::HeaderValue::from_static(value))).collect::<HeaderMap>()
+        };
+        for (origin, host, with_lan, without) in [
+            ("https://box.example", "box.example", "https://box.example", "https://box.example"),
+            ("http://192.0.2.9:3100", "192.0.2.9:3100", "http://192.0.2.9:3100", "http://192.0.2.9:3100"),
+            ("http://127.0.0.1:3100", "127.0.0.1:3100", "https://box.local:3100", "http://127.0.0.1:3100"),
+            ("http://localhost:3100", "localhost:3100", "https://box.local:3100", "http://localhost:3100"),
+            ("http://[::1]:3100", "[::1]:3100", "https://box.local:3100", "http://[::1]:3100"),
+            ("app://-", "box.local:3100", "https://box.local:3100", "https://box.local:3100"),
+            ("app://-", "127.0.0.1:3100", "https://box.local:3100", "http://127.0.0.1:3100"),
+        ] {
+            let headers = from(&[(header::ORIGIN, origin), (header::HOST, host)]);
+            assert_eq!(invite_base_origin(&headers, lan()).as_deref(), Some(with_lan), "{origin} {host}");
+            assert_eq!(invite_base_origin(&headers, None).as_deref(), Some(without), "{origin} {host}");
+        }
+        assert_eq!(invite_base_origin(&HeaderMap::new(), None), None);
+    }
 
     #[test]
     fn known_unavailable_failure_code_tracks_hop_formatter_strings() {

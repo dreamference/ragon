@@ -188,5 +188,21 @@
   "access.js.authorizeAppHost": "{app} trên {host} yêu cầu đăng nhập bằng tài khoản Ragon của bạn.",
   "access.js.authorizeApp": "{app} yêu cầu đăng nhập bằng tài khoản Ragon của bạn.",
   "access.js.allowNamed": "Cho phép {app}",
-  "access.js.wrongAccount": "Trang ragon web này thuộc về một tài khoản khác."
+  "access.js.wrongAccount": "Trang ragon web này thuộc về một tài khoản khác.",
+  "access.invite.pageTitle": "Chọn mật khẩu của bạn - Ragon",
+  "access.invite.heading": "Chọn mật khẩu của bạn",
+  "access.invite.inviteIntro": "Chọn tên và mật khẩu cho tài khoản của bạn trên nút này.",
+  "access.invite.resetIntro": "Chọn mật khẩu mới cho tài khoản của bạn. Các phiên đang mở sẽ kết thúc.",
+  "access.invite.codeIntro": "Nhập mã lời mời của bạn, hoặc mở liên kết bạn đã nhận.",
+  "access.invite.repeat": "Nhập lại mật khẩu",
+  "access.invite.save": "Đặt mật khẩu",
+  "access.invite.next": "Tiếp tục",
+  "access.js.inviteInvalid": "Liên kết hoặc mã này không hợp lệ, đã được dùng hoặc đã hết hạn. Hãy xin cái mới.",
+  "access.js.inviteLimited": "Quá nhiều lần thử. Hãy đợi vài phút rồi thử lại.",
+  "access.js.inviteName": "Tên gồm 1 đến 32 chữ cái, chữ số, dấu chấm, gạch dưới hoặc gạch nối.",
+  "access.js.invitePassword": "Không thể dùng mật khẩu đó. Hãy dùng 12 đến 256 ký tự và tránh mật khẩu phổ biến.",
+  "access.js.inviteMismatch": "Hai mật khẩu không giống nhau.",
+  "access.js.inviteCompany": "Hãy đăng nhập bằng tài khoản công ty của bạn.",
+  "access.js.inviteDone": "Mật khẩu của bạn đã được đặt. Hãy đăng nhập với tên {name}.",
+  "access.js.inviteElsewhere": "Mật khẩu của bạn đã được đặt. Hãy đăng nhập với tên {name} trong ứng dụng Ragon hoặc bằng ragon login trên thiết bị của bạn."
 }
