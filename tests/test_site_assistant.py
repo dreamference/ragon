@@ -110,7 +110,7 @@ class FakeModel:
         kind: str = "OTHER",
         reads: str | None = None,
         picks: str = "",
-        checks: str | tuple[str, ...] = "YES",
+        checks: str | tuple[str, ...] = "Answer: yes",
     ) -> None:
         self.checks = checks
         self.picks = picks
@@ -406,6 +406,11 @@ def test_no_word_of_the_model_is_ever_shown(site: SiteIndex, question: str, tmp_
             events = list(_assistant(tmp_path, model, site).answer(question, "en"))
             assert _text(events) == "" and _done(events) == UNSURE, (chooses, _text(events))
             assert claim not in json.dumps(events, ensure_ascii=False)
+        # The check may find an answer and write it down: the passage is shown, never what was written.
+        model = FakeModel("1", claim, "OTHER", f"en: {question}", "1", f"Answer: {claim}")
+        events = list(_assistant(tmp_path, model, site).answer(question, "en"))
+        assert _text(events) == f"{site.core[0].title}\n{site.core[0].text}"
+        assert claim not in json.dumps(events, ensure_ascii=False)
 
 
 GUIDE = Passage(
@@ -631,10 +636,11 @@ def test_a_chosen_passage_that_misses_the_question_is_not_shown(
     first, second = site.core[:2]
     question = "Are usage statistics collected?"
     for checks, shown in (
-        (("YES", "NO"), [first]),
-        (("NO", "PART"), [second]),
-        (("NO", "NO"), []),
-        (("Yes, because", "MAYBE"), []),
+        (("Answer: no, they are not", "Answer: none"), [first]),
+        (('Answer: "none".', "Answer: ~/.ragon"), [second]),
+        (("Answer: none", "answer: None, it is on prices"), []),
+        (("Yes", ""), []),
+        (("Answer:", "I think the answer: yes"), []),
     ):
         model = FakeModel(chooses="1, 2", checks=checks)
         events = list(_assistant(tmp_path, model, site).answer(question, "en"))
@@ -655,7 +661,7 @@ def test_a_question_the_search_knows_no_word_of_gets_a_link(
     question = "Reductions, scholarships?"
     assert site.search(question, 5) == []
     number = _number(site, "How is it billed?")
-    model = FakeModel(chooses=str(number), checks="NO", reads=f"en: {question}")
+    model = FakeModel(chooses=str(number), checks="Answer: none", reads=f"en: {question}")
     events = list(_assistant(tmp_path, model, site).answer(question, "en"))
     assert _text(events) == "" and _done(events) == UNSURE
     assert events[-1]["sources"][0]["url"] == "/en/companies/#procurement"
@@ -789,7 +795,7 @@ def model_server() -> Iterator[tuple[service.ModelServer, dict[str, Any]]]:
         def do_POST(self) -> None:
             asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             check = asked["messages"][0]["content"] == getattr(service, "CHECK_PROMPT", None)
-            text = "YES" if check else reply["text"]
+            text = "Answer: yes" if check else reply["text"]
             choice = {"finish_reason": reply["end"], "message": {"content": text}}
             data = json.dumps({"choices": [choice]}).encode()
             self.send_response(200)
