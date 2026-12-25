@@ -1531,6 +1531,8 @@
 /tests/test_mac_engine_stage_cli_pin.py        @dreamference/quality
 /.github/workflows/engine-flags.yml             @dreamference/quality @dreamference/release
 /tests/check_pinned_engine_flags.py             @dreamference/quality
+/scripts/check_model_pins.py                    @dreamference/quality
+/tests/test_check_model_pins.py                 @dreamference/quality
 /tests/test_engine_telemetry_flag.py            @dreamference/quality
 /tests/test_fit_embed_main.py                  @dreamference/quality
 /tests/test_cloud_store_write_failure_sync.py @dreamference/models @dreamference/nodes

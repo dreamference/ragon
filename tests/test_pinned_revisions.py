@@ -7,8 +7,10 @@ and the hub cache is the test's own folder.
 """
 
 import os
+import re
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -194,3 +196,55 @@ def test_a_release_source_is_found_in_any_case_and_handed_out_as_a_copy(monkeypa
         "model.safetensors": files["model.safetensors"]
     }
     assert files
+
+
+ROOT = Path(__file__).resolve().parents[1]
+# A model named as a quoted id, in a Hub URL, or as its folder in the hub cache.
+NAMED_REPO = re.compile(
+    r"models--(?P<org>[\w.-]+?)--(?P<name>[\w.-]+)(?=/)"
+    r"|huggingface\.co/(?P<url>[\w.-]+/[\w.-]+)(?=/resolve/)"
+    r"|(?<![\w./:-])(?P<id>[A-Za-z][\w.-]*/[\w.-]*\w)(?=[\"'`\s]|$)",
+    re.MULTILINE,
+)
+# A commit given as a revision: in full, or cut short in quotes or before an ellipsis.
+NAMED_COMMIT = re.compile(
+    r"(?:\bREV(?:ISION)?\b|[Rr]evision\b|\bcommit\b|\bat\b|@|\||/snapshots/|/resolve/)[^\w\n]{0,24}"
+    r"(?P<commit>[0-9a-f]{40}|[0-9a-f]{7,39}(?=[…`\"]))(?![0-9a-f])"
+)
+
+
+def commits_named_beside(text: str, repos: set[str]) -> list[tuple[int, str, str]]:
+    """Each (line, repository, commit) of `text`, for a commit that follows the name of one of `repos`."""
+    found = [
+        (m.start(), m["id"] or m["url"] or f"{m['org']}/{m['name']}", None)
+        for m in NAMED_REPO.finditer(text)
+    ]
+    found += [(m.start("commit"), None, m["commit"]) for m in NAMED_COMMIT.finditer(text)]
+    named, last = [], None
+    for at, repo, commit in sorted(found, key=lambda item: item[0]):
+        if commit is None:
+            last = repo
+        elif last in repos:
+            named.append((text.count("\n", 0, at) + 1, last, commit))
+    return named
+
+
+def test_every_place_that_names_a_pinned_models_commit_names_the_registrys():
+    pins = {
+        spec.hf_repo_id: ModelMatrixRegistry.pinned_revision(key)
+        for key, spec in ModelMatrixRegistry.MATRIX.items()
+        if ModelMatrixRegistry.pinned_revision(key)
+        and ModelMatrixRegistry.get_release_source(key) is None
+    }
+    seen, wrong = set(), []
+    folders = [ROOT / folder for folder in ("docs", "specs", "scripts", "dreamference")]
+    for path in sorted(path for folder in folders for path in folder.rglob("*") if path.is_file()):
+        if path.suffix not in {".md", ".py", ".sh", ".json"}:
+            continue
+        name = path.relative_to(ROOT).as_posix()
+        for line, repo, commit in commits_named_beside(path.read_text("utf-8"), set(pins)):
+            seen.add(repo)
+            if not pins[repo].startswith(commit):
+                wrong.append(f"{name}:{line}: {repo} at {commit}")
+    assert seen == set(pins), "a pinned model whose commit no file names: the search is broken"
+    assert not wrong, "\n".join(wrong)
