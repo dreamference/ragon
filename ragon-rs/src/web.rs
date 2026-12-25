@@ -74,6 +74,28 @@ pub fn choose_home(args: &mut Vec<String>, windows: bool, node_home: &std::path:
     ))
 }
 
+/// The variables that make `dir` the home folder. Everything this process and its app-server child read
+/// from the home (the air-gap setting, the node's advertisement, the Ragon home) is the node's, not the
+/// service account's profile: on Windows that is what `USERPROFILE` names, and it goes before `HOME`.
+fn node_environment(dir: &Path, windows: bool) -> Vec<(&'static str, PathBuf)> {
+    let mut variables = vec![("HOME", dir.to_path_buf()), ("CODEX_HOME", dir.join(".ragon"))];
+    if windows {
+        variables.push(("USERPROFILE", dir.to_path_buf()));
+    }
+    variables
+}
+
+/// Makes `dir` the home folder of this process and of what it starts.
+///
+/// # Safety
+/// As `std::env::set_var`: no other thread may read the environment meanwhile.
+unsafe fn enter_node_home(dir: &Path) {
+    for (name, value) in node_environment(dir, cfg!(windows)) {
+        // SAFETY: the caller's promise.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
 /// `ragon web …` from a shell. Returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
     let mut args = args.to_vec();
@@ -91,14 +113,9 @@ pub async fn run_cli(args: &[String]) -> i32 {
         }
     };
     if let Home::Node(dir) = home {
-        // Everything this process and its app-server child read from the home (the air-gap
-        // setting, the node's advertisement, the Ragon home) is the node's, not the service
-        // account's profile. SAFETY: set once at the start of the command, before this process
-        // starts any thread of its own that reads the environment.
-        unsafe {
-            std::env::set_var("HOME", &dir);
-            std::env::set_var("CODEX_HOME", dir.join(".ragon"));
-        }
+        // SAFETY: set once at the start of the command, before this process starts any thread of
+        // its own that reads the environment.
+        unsafe { enter_node_home(&dir) };
         return run_in(&args, dir.join(".ragon"), dir).await;
     }
     let args = args.as_slice();
@@ -226,6 +243,65 @@ async fn run_in(args: &[String], codex_home: PathBuf, home: PathBuf) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_windows_nodes_home_goes_before_the_service_profile() {
+        let dir = Path::new("/ProgramData/Ragon/web");
+        let home_of = |windows| {
+            // What the service starts with: its account's profile, and no `HOME`.
+            let mut given = std::collections::BTreeMap::from([("USERPROFILE", PathBuf::from("/service-profile"))]);
+            given.extend(node_environment(dir, windows));
+            let value = |name: &str| given.get(name).map(|value| value.clone().into_os_string());
+            assert_eq!(value("CODEX_HOME"), Some(dir.join(".ragon").into_os_string()));
+            assert_eq!(ragon_airgapped::old_home_from(value("HOME"), value("USERPROFILE"), windows), None);
+            let (first, second) = if windows { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+            ragon_airgapped::home_from(value(first), value(second))
+        };
+        assert_eq!(home_of(true).as_deref(), Some(dir));
+        assert_eq!(home_of(false).as_deref(), Some(dir));
+    }
+
+    /// Run by [`a_node_set_air_gapped_in_admin_is_air_gapped_for_its_web_server`] in a child process.
+    #[test]
+    fn node_home_probe() {
+        let Some(dir) = std::env::var_os("RAGON_NODE_HOME_PROBE").map(PathBuf::from) else {
+            return;
+        };
+        // SAFETY: this child process runs this one test.
+        unsafe { enter_node_home(&dir) };
+        let policy = dir.join(".config/dreamference/config.toml");
+        assert_eq!(ragon_airgapped::user_config_file(), Some(dir.join(".config").join("dreamference").join("config.toml")));
+        assert_eq!(ragon_node_locator::home_dir().as_deref(), Some(dir.as_path()));
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        // The file that Admin's `airgap.set` writes in the home that this server is given.
+        std::fs::write(&policy, "ragon_airgapped = \"on\"\n").unwrap();
+        assert!(ragon_web_server::server::public_airgap_on());
+        assert!(ragon_web_server::server::thread_airgapped_on(None, None));
+        assert!(ragon_airgapped::Open::now(&["thread"], &[&dir]).is_none(), "no turn may leave");
+        std::fs::write(&policy, "ragon_airgapped = \"off\"\n").unwrap();
+        assert!(!ragon_web_server::server::public_airgap_on());
+    }
+
+    #[test]
+    fn a_node_set_air_gapped_in_admin_is_air_gapped_for_its_web_server() {
+        let root = tempfile::tempdir().unwrap();
+        let (node, profile) = (root.path().join("web"), root.path().join("service-profile"));
+        std::fs::create_dir_all(&node).unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        let mut probe = std::process::Command::new(std::env::current_exe().unwrap());
+        probe
+            .args(["--exact", "web::tests::node_home_probe", "--nocapture"])
+            .env("RAGON_NODE_HOME_PROBE", &node)
+            .env("USERPROFILE", &profile)
+            .env_remove("HOME")
+            .env_remove("CODEX_HOME")
+            .env_remove("DREAMFERENCE_CONFIG_PATH")
+            .env_remove(ragon_airgapped::ENV_VAR)
+            .current_dir(root.path());
+        let out = probe.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
 
     #[test]
     fn the_app_server_child_is_pointed_at_the_configured_model_server() {
