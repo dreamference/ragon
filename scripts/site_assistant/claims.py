@@ -19,7 +19,8 @@ NOTHING: Final[re.Pattern[str]] = re.compile(
     r"|\bwe never (?:see|receive|get|collect)\b"
     r"|\bno other (?:data|information) (?:is )?(?:ever )?sent\b"
     r"|\b(?:(?:does|do)(?: not|n't)|never) sends? (?:your )?(?:repositories|code|prompts|chats|files|data)\b"
-    r"[^.]*?\banywhere\b(?! else)"
+    r"[^.]*?\b(?:anywhere\b(?! else)|outside your (?:network|machine)\b)"
+    r"|\bturns? all (?:of )?(?:this|that|it|these) off\b"
     r"|\ball (?:of )?(?:this|that|it|these) (?:is|are) (?:switched |turned )?(?:off|blocked)\b"
     r"|\b(?:(?:does|do|will|would)(?: not|n't)|never) sends? (?:anything|any data|any information)\b"
     r"|\bno (?:data|information) (?:is (?:ever )?)?(?:sent|leaves)\b"
@@ -32,7 +33,8 @@ NOTHING: Final[re.Pattern[str]] = re.compile(
 ABSOLUTE: Final[re.Pattern[str]] = re.compile(
     r"\bor (?:to )?(?:anyone|anybody|anywhere)\b|\bnot even\b|\bitself sends nothing\b"
     r"|\ball (?:of )?(?:this|that|it|these) (?:is|are) (?:switched |turned )?(?:off|blocked)\b"
-    r"|\bno other (?:data|information)\b|\bprompts\b[^.]*\banywhere\b",
+    r"|\bturns? all (?:of )?(?:this|that|it|these) off\b"
+    r"|\bno other (?:data|information)\b|\bprompts\b[^.]*\b(?:anywhere|outside your (?:network|machine))\b",
     re.IGNORECASE,
 )
 # What turns such a claim into the statement of an exception.
