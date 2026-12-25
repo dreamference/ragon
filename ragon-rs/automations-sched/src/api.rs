@@ -606,6 +606,9 @@ impl Api {
         let after = query.get("after").and_then(|value| value.parse::<i64>().ok());
         match self.store.list_runs(None, None) {
             Ok(mut runs) => {
+                for record in &mut runs {
+                    self.refresh_night_run(record);
+                }
                 runs.extend(self.synthesize_legacy_night_runs(&runs));
                 if let Some(floor) = after {
                     runs.retain(|record| Self::stamp(record) > floor);
@@ -668,7 +671,10 @@ impl Api {
 
     fn find_run_with_night(&self, run_id: &str) -> Result<RunRecord, AutomationError> {
         match self.store.find_run(run_id) {
-            Ok(record) => Ok(record),
+            Ok(mut record) => {
+                self.refresh_night_run(&mut record);
+                Ok(record)
+            }
             Err(AutomationError::NotFound(_)) => {
                 if let Some(task_id) = run_id.strip_prefix("night-")
                     && let Some(synthesized) = self.synthesize_night_run_for_task(task_id)
@@ -679,6 +685,25 @@ impl Api {
             }
             Err(err) => Err(err),
         }
+    }
+
+    /// A stored Night Shift run (made when the user marked it read, pinned or archived it) keeps the
+    /// user's marks but takes everything else from the task as it is now: an interrupted task that is
+    /// run again and finishes must not stay "interrupted". A task still queued or running changes nothing.
+    fn refresh_night_run(&self, record: &mut RunRecord) {
+        if record.automation_id != "night-shift" {
+            return;
+        }
+        let Some(task_id) = record.night_task_id.clone() else { return };
+        let Some(fresh) = self.synthesize_night_run_for_task(&task_id) else { return };
+        if fresh.run_id != record.run_id {
+            return;
+        }
+        let (read, archived, pinned) = (record.read, record.archived, record.pinned);
+        *record = fresh;
+        record.read = read;
+        record.archived = archived;
+        record.pinned = pinned;
     }
 
     fn save_run_with_night(&self, record: &RunRecord) -> Result<(), AutomationError> {
