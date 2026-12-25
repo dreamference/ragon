@@ -1,4 +1,10 @@
-"""Render the RBRB chart and badge (Ragon-Builds-Ragon benchmark) from docs/rbrb.json.
+"""Render the RBRB chart and badge (Ragon-Builds-Ragon benchmark) from docs/rbrb.json of the RBRB data checkout.
+
+The public data lives in its own repository, dreamference/rbrb (owner, 2026-12-19: its commits do not belong in the
+main tree). This script writes into a checkout of that repository, the data directory (--data-dir DIR; default
+$RBRB_DATA_DIR, else ~/.cache/rbrb-data): docs/rbrb.json, images/rbrb.svg, images/rbrb-badge.svg and the marked
+"latest" block of README.md. The commit and revert counts come from this repository's history (--ref). The main
+tree's own docs/rbrb.json is the copy of the day of the move; no script writes it any more.
 
 The chart, images/rbrb.svg, has two panels (x = ISO weeks; closed weeks filled,
 the running week hollow): Ragon's share of development tokens in percent, and the
@@ -6,21 +12,22 @@ quality band, the revert rate of Ragon's commits against the others' (the "quali
 data: week, ragon_reverted, ragon_commits, other_reverted, other_commits). The badge,
 images/rbrb-badge.svg, shows the latest share.
 
-python scripts/rbrb.py            # write both svg files
-python scripts/rbrb.py --check    # exit 1 if a committed svg differs from the regenerated one
+python scripts/rbrb.py            # write both svg files into the data directory
+python scripts/rbrb.py --check    # exit 1 if a data directory svg differs from the regenerated one
 python scripts/rbrb.py --closed-week  # print the newest closed ISO week (what the weekly job exports)
 python scripts/rbrb.py --ingest PATH   # upsert the week of the weekly export PATH, then write the files
 python scripts/rbrb.py --ingest PATH --provisional   # the same for the running week, marked provisional
 
 The weekly export (rbrb-gate --export) carries the counts only: week, ragon_generated, other_generated,
 ragon_tasks_attempted, ragon_tasks_landed. --ingest turns it into the week's point, takes the commit and revert
-counts of the week from git, and rewrites docs/rbrb.json, and both svg files (the README no longer carries the benchmark), so that
+counts of the week from git, and rewrites the data directory's docs/rbrb.json, both svg files and README block, so that
 nothing needs a hand. Input fields come from the export; commits and reverts are derived from git.
 """
 
 import argparse
 import datetime
 import json
+import os
 import re
 import subprocess
 import sys
@@ -29,9 +36,12 @@ from collections.abc import Callable
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "docs" / "rbrb.json"
-SVG = ROOT / "images" / "rbrb.svg"
-BADGE = ROOT / "images" / "rbrb-badge.svg"
+DATA_DIR_ENV = "RBRB_DATA_DIR"  # the checkout of dreamference/rbrb the files are written into
+DATA_REL = Path("docs") / "rbrb.json"
+SVG_REL = Path("images") / "rbrb.svg"
+BADGE_REL = Path("images") / "rbrb-badge.svg"
+README_REL = Path("README.md")
+LATEST = re.compile(r"(<!-- rbrb:latest -->).*?(<!-- /rbrb:latest -->)", re.S)
 PARTIAL_NOTE_KEY = "partial_note"  # point key holding a hand-measured partial week
 TASKS_KEY = "ragon_tasks"  # point key holding the landed-task counts
 SHARE_AXIS_MAX_STEPS = 5  # share axis: at most this many ticks
@@ -512,9 +522,19 @@ def latest_line(data: dict[str, Any]) -> str:
     return "".join(parts) + "."
 
 
+def update_readme(text: str, data: dict[str, Any]) -> str:
+    """Replace the marked "latest" block of the data repository's README text."""
+    return LATEST.sub(lambda m: f"{m.group(1)}\n{latest_line(data)}\n{m.group(2)}", text)
+
+
+def data_dir() -> Path:
+    """The RBRB data checkout: $RBRB_DATA_DIR, else ~/.cache/rbrb-data (read at call time, not at import)."""
+    return Path(os.environ.get(DATA_DIR_ENV) or Path.home() / ".cache" / "rbrb-data")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="exit 1 if the committed svg is stale")
+    parser.add_argument("--check", action="store_true", help="exit 1 if a svg is stale")
     parser.add_argument("--ingest", metavar="PATH", help="upsert the week of a weekly export file")
     parser.add_argument(
         "--provisional",
@@ -524,16 +544,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--closed-week", action="store_true", help="print the newest closed ISO week"
     )
+    parser.add_argument(
+        "--data-dir",
+        metavar="DIR",
+        help=f"the RBRB data checkout (default ${DATA_DIR_ENV}, else ~/.cache/rbrb-data)",
+    )
+    parser.add_argument(
+        "--ref",
+        default="HEAD",
+        help="with --ingest: the ref of this repository the week's commits are counted on",
+    )
     args = parser.parse_args(argv)
     if args.closed_week:
         print(closed_week(datetime.datetime.now(datetime.timezone.utc).date()))
         return 0
-    data = json.loads(DATA.read_text(encoding="utf-8"))
+    root = Path(args.data_dir) if args.data_dir else data_dir()
+    data_path, readme = root / DATA_REL, root / README_REL
+    data = json.loads(data_path.read_text(encoding="utf-8"))
     if args.ingest:
         export = json.loads(Path(args.ingest).read_text(encoding="utf-8"))
-        data = ingest(data, export, git_counts(export["week"]), args.provisional)
-        DATA.write_text(dump_json(data), encoding="utf-8")
-    outputs = {SVG: render(data), BADGE: render_badge(data)}
+        data = ingest(data, export, git_counts(export["week"], args.ref), args.provisional)
+        data_path.write_text(dump_json(data), encoding="utf-8")
+        if readme.exists():
+            text = update_readme(readme.read_text(encoding="utf-8"), data)
+            readme.write_text(text, encoding="utf-8")
+    outputs = {root / SVG_REL: render(data), root / BADGE_REL: render_badge(data)}
     if args.check:
         stale = [
             p
@@ -544,6 +579,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"images/{p.name} is stale: run python scripts/rbrb.py", file=sys.stderr)
         return 1 if stale else 0
     for p, text in outputs.items():
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
     return 0
 
