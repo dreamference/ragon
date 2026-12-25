@@ -17,6 +17,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 const TIME_LIMIT: Duration = Duration::from_secs(90);
 const NO_ANSWER: &str = "The advisor did not answer. Continuing without advice.";
+/// The same for a chain of Macs, which is down as soon as one of its machines is.
+const CHAIN_LOST: &str = "The advisor did not answer, so this session goes on without advice.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -66,6 +68,8 @@ pub struct Env {
     /// The wait limit: 3 minutes interactive, 20 minutes for a background task (rulings 76, 77).
     pub wait: Duration,
     pub(crate) deadline: Option<Instant>,
+    /// The advisor is the chain of Macs: a consult that fails is always said (`Setup::chain`).
+    chain: bool,
     /// How long to wait behind another consult before skipping.
     pub queue_wait: Duration,
     pub probe_timeout: Duration,
@@ -101,6 +105,7 @@ impl Env {
             paired: false,
             wait: Duration::from_secs(180),
             deadline: None,
+            chain: false,
             queue_wait: Duration::from_secs(60),
             probe_timeout: Duration::from_secs(2),
             skip_file: home.join("skip"),
@@ -147,6 +152,7 @@ impl Env {
         // compared here with the recorded one, never used as the CA.
         let handed_ca = var("RAGON_ADVISOR_CA").map(PathBuf::from);
         let handed_pair = var("RAGON_ADVISOR_PAIR");
+        env.chain = setup.as_ref().is_some_and(|s| s.chain);
         env.set_up = setup.is_some_and(|s| {
             let recorded_ca = (!s.ca_file.is_empty()).then(|| PathBuf::from(&s.ca_file));
             s.installed && s.pair.is_some() && handed_pair == s.pair && env.url.as_deref() == Some(s.url.as_str()) && handed_ca == recorded_ca
@@ -234,6 +240,9 @@ impl Ended {
     fn notice(&self, env: &Env) -> Option<&str> {
         if self.too_long {
             return Some(&self.reason);
+        }
+        if env.chain {
+            return (!self.user_skipped).then_some(CHAIN_LOST);
         }
         // Words may already be on the screen: their end is said also without the time limit.
         if env.stream && env.deadline.is_none() && self.outcome != "skipped" {
