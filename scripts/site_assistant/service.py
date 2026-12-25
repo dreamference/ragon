@@ -28,14 +28,12 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from freetext import FREE_PROMPT, KIND_PROMPT, NO_ANSWER, OTHER, free_blocks, grounded
 from languages import ENGLISH_ONLY, LANGUAGES, UNKNOWN, in_english
 from limits import Gate, RateLimiter
 from retrieval import Passage, SiteIndex
 
 LOOPBACK: Final[str] = "127.0.0.1"
 QUESTION_CHARS: Final[int] = 500
-ANSWER_TOKENS: Final[int] = 400
 ANSWER_CHARS: Final[int] = 3000
 ANSWER_SECONDS: Final[float] = 60.0
 # The panel gives up on a stream that is silent for 30 seconds; one call to the model takes less.
@@ -194,9 +192,7 @@ class Assistant:
     def answer(self, question: str, language: str) -> Iterator[dict[str, Any]]:
         """Yield the events of one answer: ``wait`` before each call to the model, one ``delta``, ``done``.
 
-        The ``delta`` is passages of the public pages, word for word. The model's own words are in it only when
-        ``free_blocks`` found neither the question nor the pages to be about prices, privacy or hardware, the
-        model says so too, and ``grounded`` finds each sentence in one block of those pages.
+        The ``delta`` is passages of the public pages, word for word; no word the model writes is in it.
         """
         deadline = time.monotonic() + ANSWER_SECONDS
 
@@ -220,23 +216,12 @@ class Assistant:
                 elif code not in ENGLISH_ONLY:
                     code = UNKNOWN
             found = self.index.search(english, SEARCHED)
-            blocks = free_blocks(english, found) if code == "en" else []
-            if blocks:
+            chosen: list[Passage] = []
+            yield {"type": "wait"}
+            for chosen in self.choose(ask, english, found):
+                sources = chosen or sources or found
                 yield {"type": "wait"}
-                if ask(KIND_PROMPT, english, 8) == OTHER:
-                    yield {"type": "wait"}
-                    pages = "\n\n".join(blocks)
-                    text = ask(f"{FREE_PROMPT}\n\nPAGES\n\n{pages}", english, ANSWER_TOKENS)
-                    # The only words of the model a visitor can read, and only when they are the blocks' own.
-                    text = text if NO_ANSWER not in text and grounded(text, blocks) else ""
-                    sources = found
-            if not text:
-                chosen: list[Passage] = []
-                yield {"type": "wait"}
-                for chosen in self.choose(ask, english, found):
-                    sources = chosen or sources or found
-                    yield {"type": "wait"}
-                text = self.quoted(chosen, code)
+            text = self.quoted(chosen, code)
         except TimeoutError:
             text, sources = "", sources or found
         links = self.links(sources, code)
