@@ -220,3 +220,21 @@ def test_a_dropped_output_is_replaced_instead_of_a_summary(account):
     assert "\n2000\n" not in last["call_0"], last["call_0"][:600]
     assert "\n100\n" in last["call_12"], "the newest output stays whole"
     assert "dropped at compaction" in last["call_0"]
+
+
+def test_a_long_output_reaches_the_model_as_a_digest_and_is_kept_whole(account):
+    # A build's output: lines that only progress, one error in the middle.
+    build = (
+        'i=1; while [ $i -le 600 ]; do echo "   Compiling crate$i v0.1.0"; '
+        '[ $i = 300 ] && echo "error[E0308]: mismatched types"; i=$((i+1)); done'
+    )
+    model = Model([build], lambda n: 100)
+    turns = run(account, model, "[digest]\ninside = true\n")
+    given = outputs(turns[1])["call_0"]
+    assert "[digest] 601 lines" in given, given[:2000]
+    assert "Compiling crate450 " not in given, given[:4000]
+    assert "error[E0308]: mismatched types" in given, given[:4000]
+    raw = Path(given.split("the full output is in ", 1)[1].split(" (read lines", 1)[0])
+    assert account / "home" in raw.parents, raw
+    kept = raw.read_text().splitlines()
+    assert len(kept) == 601 and kept[449].endswith("crate449 v0.1.0"), (len(kept), kept[449])
