@@ -6,7 +6,7 @@
   "platforms.tile_mac": "Mac 客户端 · Mac 节点",
   "platforms.tile_windows": "Windows 11 客户端 · AMD 节点",
   "platforms.any_heading": "四大节点平台",
-  "platforms.any_note": "64 GB 统一内存可运行入门节点，128 GB 可运行完整节点。物理内存为 32 GB 的机器会在启动时以清晰的 GiB 提示拒绝运行（请改用客户端模式）。AMD 与 Apple silicon 节点仅处理文本和代码并拒绝图片请求。",
+  "platforms.any_note": "64 GB 统一内存可运行入门节点，128 GB 可运行完整节点。在 Linux 和 Windows 上，物理内存为 32 GB 的机器会在启动时以清晰的 GiB 提示拒绝运行（请改用客户端模式）。32 GB 的 Apple M5 Mac 则会带着内存偏小的警告启动。AMD 与 Apple silicon 节点仅处理文本和代码并拒绝图片请求。",
   "platforms.type0": "NVIDIA DGX Spark（128 GB 统一内存，Linux，支持文本与图片输入）",
   "platforms.type1": "Apple silicon Mac（M5 Max 与 M5 Pro，64 GB 或 128 GB，macOS 27.2+）",
   "platforms.type2": "AMD Ryzen AI Max 上的 Windows 11（Strix Halo，64 GB 或 128 GB）",
