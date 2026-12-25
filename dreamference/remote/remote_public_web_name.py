@@ -1,4 +1,4 @@
-"""`ragon-admin web public name claim|update|release`: a name under the project's domain (PW-17 to PW-19).
+"""`ragon-admin web public name claim|update|release`: a name on a configured name service (PW-17 to PW-19).
 
 The `ragon-name` binary (`ragon-rs/names`, beside `ragon`) keeps the node's name key and talks to the
 name service. Before it is run, `claim` and `update` need `[features] public_names` on, and every
@@ -23,8 +23,9 @@ STATE_DIR: Final[str] = "~/.config/dreamference/name"
 RUN_TIMEOUT_SECONDS: Final[int] = 120
 EXIT_FAILED: Final[int] = 1
 SWITCH_OFF: Final[str] = (
-    "Names under the project's domain are not turned on in this release: add `public_names = true` "
-    "under `[features]` in ~/.config/dreamference/config.toml to use them."
+    "Public web names are not turned on in this release: add `public_names = true` "
+    "under `[features]` in ~/.config/dreamference/config.toml and set the name service "
+    "with `--service https://<host>` or `RAGON_NAME_SERVICE` to use them."
 )
 AIRGAPPED_REFUSAL: Final[str] = (
     "The name service is not used while /airgapped is on: turn it off to claim, update or release a name."
@@ -75,7 +76,7 @@ class PublicWebName:
             return EXIT_FAILED
         command = [str(binary), "--airgapped", AIRGAPPED_OFF]
         command += ["--state", str(Path(STATE_DIR).expanduser())]
-        command += ["--service", service] if service else []
+        command += ["--service", service] if service is not None else []
         command += [verb] + ([name] if name else [])
         command += ["--address", address] if address else []
         try:

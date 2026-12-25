@@ -692,7 +692,7 @@ A `sandbox = …` line left in an older file is ignored: the option was removed.
 | `RAGON_NODE` | (unset) | On a client: the node one `ragon` command uses, by name, address or id, instead of the remembered one |
 | `RAGON_RELEASE_REPO` | `dreamference/ragon` | Where `ragon update` looks for releases, e.g. a fork |
 | `RAGON_RELEASE_API` | GitHub's API | Another API root for `install.sh` (the tests' stand-in server, or a draft release's) |
-| `RAGON_INSTALL_DIR`, `RAGON_VENV` | `~/.local/share/dreamference/ragon`, `~/.local/share/dreamference/venv` | Where `install.sh` puts the binaries and `ragon-admin`'s virtualenv |
+| `RAGON_INSTALL_DIR`, `RAGON_VENV` | `~/.local/share/dreamference/ragon`, `~/.local/share/dreamference/venv` | Where `install.sh` puts the binaries and `ragon-admin`'s virtualenv. `RAGON_VENV` names a folder that is new, empty or the virtualenv of an earlier install; any other is refused before anything is written |
 | `HF_TOKEN` / `DREAMFERENCE_HF_TOKEN` | (unset) | HuggingFace token |
 | `HF_HOME` | `~/.cache/huggingface` | HF cache root (the hub cache is `$HF_HOME/hub`) |
 

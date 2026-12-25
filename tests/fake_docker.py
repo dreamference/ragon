@@ -47,6 +47,9 @@ if argv[0] == "inspect" and argv[-1] == "{{{{.Image}}}}":
 if argv[0] == "inspect" and "Config.Cmd" in argv[-1] and argv[1] in state["containers"]:
     print(json.dumps(state.get("cmd", {{}}).get(argv[1])))
     sys.exit(0)
+if argv[0] == "inspect" and "Config.Labels" in argv[-1] and argv[1] in state["containers"]:
+    print(json.dumps(state.get("labels", {{}}).get(argv[1], {{}})))
+    sys.exit(0)
 if argv[0] == "inspect":
     box = state["containers"].get(argv[1])
     if box is None:
@@ -66,7 +69,9 @@ if argv[0] in ("run", "create"):
         "status": "running" if argv[0] == "run" else "created", "network": network
     }}
     # Beside the containers, whose entries tests compare whole.
-    pairs = zip(argv, argv[1:])
+    pairs = list(zip(argv, argv[1:]))
+    labels = [value.split("=", 1) for flag, value in pairs if flag == "--label"]
+    state.setdefault("labels", {{}})[name] = dict(pair for pair in labels if len(pair) == 2)
     state.setdefault("env", {{}})[name] = [value for flag, value in pairs if flag == "-e"]
     if "--entrypoint" in argv and "-c" in argv:  # what follows the image
         state.setdefault("cmd", {{}})[name] = argv[argv.index("-c", argv.index("--entrypoint")) :]
@@ -75,6 +80,10 @@ if argv[0] == "start":
     if argv[1] not in state["containers"]:
         fail("Error: No such container: " + argv[1])
     state["containers"][argv[1]]["status"] = "running"; save(); sys.exit(0)
+if argv[0] == "stop":
+    if argv[1] not in state["containers"]:
+        fail("Error: No such container: " + argv[1])
+    state["containers"][argv[1]]["status"] = "exited"; save(); sys.exit(0)
 if argv[:2] == ["rm", "-f"]:
     if os.environ.get("FAKE_DOCKER_RM_FAILS"):
         fail("docker: " + os.environ["FAKE_DOCKER_RM_FAILS"])

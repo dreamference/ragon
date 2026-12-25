@@ -264,6 +264,7 @@ async function rig(tag: string, options: { paired?: boolean; status?: boolean; e
     fs.writeFileSync(path.join(dir, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ${JSON.stringify(options.exclude)}\n`);
   }
   process.env.HOME = dir;
+  process.env.USERPROFILE = dir;
   process.env.CODEX_HOME = home;
   process.env.RAGON_BIN = scriptedRagon(dir, path.join(home, "ask"));
   const delivered: ForView[] = [];
@@ -299,7 +300,7 @@ describe("what the host reads", () => {
   it("needs a pairing and a hub the agent found, and never runs in the audit's session", () => {
     const dir = scratch("config");
     const home = path.join(dir, "codex-home");
-    const env = { HOME: dir, CODEX_HOME: home };
+    const env = { HOME: dir, USERPROFILE: dir, CODEX_HOME: home };
     expect(readConfig(env)).toBeNull();
     fs.mkdirSync(path.join(home, "sync"), { recursive: true });
     fs.writeFileSync(path.join(home, "sync", "device.toml"), `# a comment\ndevice = "dev-1"\nsecret = "abc"\nport = 3100\nlocal = true\n`);
@@ -312,6 +313,19 @@ describe("what the host reads", () => {
     fs.mkdirSync(path.join(dir, ".config", "dreamference"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ["~/private", "/home/user/work", "relative"]\n`);
     expect(readConfig(env)?.exclude).toEqual([path.join(dir, "private"), "/home/user/work"]);
+  });
+
+  it("reads the profile folder's config on Windows when HOME names another one", () => {
+    const dir = scratch("config");
+    const home = path.join(dir, "codex-home");
+    fs.mkdirSync(path.join(home, "sync"), { recursive: true });
+    fs.writeFileSync(path.join(home, "sync", "device.toml"), `device = "dev-1"\nsecret = "abc"\n`);
+    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://192.168.50.105:3100" }));
+    const profile = path.join(dir, "profile");
+    fs.mkdirSync(path.join(profile, ".config", "dreamference"), { recursive: true });
+    fs.writeFileSync(path.join(profile, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ["~/private"]\n`);
+    const env = { HOME: path.join(dir, "shell-home"), USERPROFILE: profile, CODEX_HOME: home };
+    expect(readConfig(env, "win32")?.exclude).toEqual([path.join(profile, "private")]);
   });
 
   it("takes a hub only on the user's own network, over plain http", () => {

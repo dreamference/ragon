@@ -1269,3 +1269,16 @@ def test_the_tested_merge_must_be_a_full_commit(capsys: pytest.CaptureFixture[st
     with patch.object(sys, "argv", [*LANDING_ARGS, "--merge", MERGE[:12]]):
         assert required_ci.main() == 1
     assert "full commit SHA of the tested merge" in capsys.readouterr().err
+
+
+def test_a_hosted_job_runs_clippy_on_the_watchdog_crate():
+    """Bug #2566: no hosted job linted ragon-rs/watchdog, so an x86_64 lint failure went unseen."""
+    data = yaml.safe_load((ROOT / ".github/workflows/rust-lint.yml").read_text(encoding="utf-8"))
+    found = [
+        step
+        for job in data["jobs"].values()
+        for step in job.get("steps", [])
+        if "clippy" in step.get("run", "") and "ragon-rs/watchdog" in step.get("run", "")
+    ]
+    assert found, "no clippy step in rust-lint.yml names ragon-rs/watchdog"
+    assert "-D warnings" in found[0]["run"]

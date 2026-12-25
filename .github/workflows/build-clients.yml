@@ -220,6 +220,7 @@ jobs:
           "$RAGON_BIN/ragon-search" --help | head -3
           "$RAGON_BIN/ragon-fetch" --help | head -3
           "$RAGON_BIN/ragon-code" --help | head -3
+          test -x "$RAGON_BIN/ragon-name"
           if [[ "$(uname -s)" == "Linux" ]]; then
             test -x "$RAGON_BIN/ragon-automation-run-one"
             test -x "$RAGON_BIN/ragon-automations"
@@ -313,7 +314,7 @@ jobs:
         run: |
           staging="$RUNNER_TEMP/ragon-client-${{ matrix.target }}"
           mkdir -p "$staging"
-          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one ragon-automations ragon-rescue ragon-primary-watchdog ragon-telemetry-export; do
+          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one ragon-automations ragon-rescue ragon-primary-watchdog ragon-telemetry-export ragon-name; do
             if [[ -f "$RAGON_BIN/$name" ]]; then cp -p "$RAGON_BIN/$name" "$staging/"; fi
           done
           ditto -c -k --keepParent "$staging" "$staging.zip"
