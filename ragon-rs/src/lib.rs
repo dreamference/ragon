@@ -1553,6 +1553,10 @@ async fn with_browser_server(
         browser_first_run::mark_composer(codex_home, state == BrowserUse::OffBySettings);
     }
     let Some(binary) = binary else { return args };
+    // Every call of a declared tool would fail on a machine that cannot drive a browser (#2960).
+    if !can_drive {
+        return args;
+    }
     if state != BrowserUse::On {
         return if composer && state == BrowserUse::OffBySettings && app_server {
             // The chat that `@Browser` switches on has the browser's tools from its first message.
