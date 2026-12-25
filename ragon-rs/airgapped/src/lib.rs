@@ -2640,6 +2640,7 @@ mod tests {
 
         std::fs::remove_dir_all(&real).unwrap();
         std::fs::write(dir.join("file"), "").unwrap();
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut unread = vec![
             dir.join("file/config.toml"),
             through,
