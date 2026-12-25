@@ -1257,6 +1257,37 @@ fn advisor_time_limit_absent_pair_reports_only_an_attempted_consult() {
 }
 
 #[test]
+fn a_pair_that_is_gone_is_said_on_windows_and_the_turn_goes_on() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    for (says, url) in [(true, "http://127.0.0.1:1"), (false, "http://127.0.0.1:1")] {
+        let mut b = session_box(&stub);
+        b.env.url = Some(url.to_owned());
+        b.env.says_failures = says;
+        assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(2), false), None, "nothing was asked");
+        let output = hook(&b, Event::PostToolUse, &failing_rollout(3), false);
+        if says { assert_notice(output) } else { assert_eq!(output, None) }
+        assert_eq!(calls(&b).len(), 1);
+    }
+}
+
+#[test]
+fn only_a_session_with_a_pair_is_told_and_only_on_windows() {
+    let handed = |name: &str| match name {
+        "RAGON_ADVISOR_URL" => Some("http://127.0.0.1:8730".to_owned()),
+        "RAGON_ADVISOR_PAIR" => Some("bound".to_owned()),
+        "HOME" => Some("/nonexistent".to_owned()),
+        _ => None,
+    };
+    let setup = |installed| ragon_advise::setup::Setup {
+        installed, url: "http://127.0.0.1:8730".into(), ca_file: String::new(), pair: Some("bound".into()),
+    };
+    assert_eq!(ragon_advise::Env::from_vars(Some(setup(true)), &handed).says_failures, cfg!(windows));
+    for none in [None, Some(setup(false))] {
+        assert!(!ragon_advise::Env::from_vars(none, &handed).says_failures);
+    }
+}
+
+#[test]
 fn advisor_time_limit_refusal_is_one_notice_without_a_queue_retry() {
     let stub = Stub::start(Mode::Busy, vec![]);
     let mut b = session_box(&stub);
