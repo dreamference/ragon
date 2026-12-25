@@ -12,6 +12,9 @@ import requests
 from dreamference.vllm_server import VLLMServerManager, VLLMStartupMonitor
 from dreamference.vllm_server.vllm_server_manager import DEFAULT_VLLM_IMAGE
 
+# These tests answer `subprocess.run` themselves, the question for the air-gap level included.
+pytestmark = pytest.mark.usefixtures("airgap_off")
+
 
 def test_vllm_build_launch_command_default():
     mgr = VLLMServerManager(host="http://localhost:8000")

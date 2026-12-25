@@ -7,6 +7,9 @@ import pytest
 from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
 from dreamference.vllm_server import VLLMServerManager
 
+# These tests answer `subprocess.run` themselves, the question for the air-gap level included.
+pytestmark = pytest.mark.usefixtures("airgap_off")
+
 SECRET = "hf_review_secret_value"
 
 

@@ -451,6 +451,13 @@ class VLLMServerManager:
         # then launch it believing it was theirs — which, now that recipes can pin their own image,
         # is a live possibility rather than a hypothetical.
         if IMAGE_PATH_SEPARATOR in docker_image:
+            from dreamference.config.airgapped_resolver import AirgappedResolver
+
+            AirgappedResolver.require_fetch(
+                f"the Docker image '{docker_image}'",
+                "load it from a file made elsewhere (`docker load -i`), or lift the air gap "
+                "with `ragon airgapped default off`.",
+            )
             _say(f"📦 Docker image '{docker_image}' not found locally. Pulling...")
             try:
                 subprocess.run(["docker", "pull", docker_image], check=True)
@@ -477,6 +484,14 @@ class VLLMServerManager:
             return False
 
         if dockerfile_path.is_file():
+            from dreamference.config.airgapped_resolver import AirgappedResolver
+
+            # A build fetches its base image and its packages.
+            AirgappedResolver.require_fetch(
+                f"the Docker image '{docker_image}'",
+                "load it from a file made elsewhere (`docker load -i`), or lift the air gap "
+                "with `ragon airgapped default off`.",
+            )
             _say(
                 f"📦 Docker image '{docker_image}' not found locally. Building from {dockerfile_path}..."
             )
@@ -2513,6 +2528,15 @@ class VLLMServerManager:
             tensorize = overrides.get("use_tensorizer", False)
         # A recipe may pin the commits it was measured on; the engine is then told the same
         # revision, so what is served is what was fetched.
+        from dreamference.config.airgapped_resolver import AirgappedResolver
+        from dreamference.hardware.model_downloader import ModelDownloader
+
+        if not ModelDownloader.is_model_downloaded(model, overrides.get("revision")):
+            AirgappedResolver.require_fetch(
+                f"the weights of '{model}'",
+                "copy them into the Hugging Face cache (HF_HOME) from a machine that has "
+                "internet, or lift the air gap with `ragon airgapped default off`.",
+            )
         download_model(
             model, hf_token=hf_token, auto_tensorize=tensorize, revision=overrides.get("revision")
         )

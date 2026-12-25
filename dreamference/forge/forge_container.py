@@ -18,6 +18,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.forge.forge_app_ini import RECORD_ALIAS, WORK_DIR
@@ -161,6 +162,22 @@ class ForgeContainer:
         )
 
     @classmethod
+    def fetch_refusal(cls) -> str | None:
+        """Why the forge's image cannot be brought here, when the air gap forbids the pull.
+
+        Returns:
+            str | None: The sentence that names the image and how to bring it; None when the image
+            is here or the node may pull it.
+        """
+        if cls.docker(["image", "inspect", cls.image], timeout=30).returncode == 0:
+            return None
+        return AirgappedResolver.refuse_fetch(
+            "the forge's image",
+            "load it from a file made elsewhere (`docker load -i`), or lift the air gap with "
+            "`ragon airgapped default off`.",
+        )
+
+    @classmethod
     def ensure_image(cls) -> bool:
         """Make sure the pinned image is present, pulling it when missing.
 
@@ -169,6 +186,10 @@ class ForgeContainer:
         """
         if cls.docker(["image", "inspect", cls.image], timeout=30).returncode == 0:
             return True
+        refusal = cls.fetch_refusal()
+        if refusal:
+            print(f"⚠️  {refusal}")
+            return False
         print(f"⬇️  Pulling the forge's image ({cls.image.split('@')[0]}, pinned by digest)…")
         return cls.docker(["pull", cls.image], timeout=1800).returncode == 0
 

@@ -10,6 +10,7 @@ from dreamference.hardware.model_matrix_registry import (
     DEFAULT_MODEL_ALIAS,
     ModelMatrixRegistry,
 )
+from dreamference.node.node_job import NodeJob
 from dreamference.vllm_server import DEFAULT_VLLM_IMAGE, DiffusionServerManager
 from dreamference.vllm_server.diffusion_server_manager import CONTAINER_SERVICE_PATH
 
@@ -68,6 +69,7 @@ def test_the_sidecar_hands_the_token_to_docker_run_in_its_environment(monkeypatc
         returncode, stderr = 0, ""
 
     monkeypatch.setattr(dsm.subprocess, "run", lambda cmd, **kw: runs.append((cmd, kw)) or Done())
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
     mgr = DiffusionServerManager()
     assert mgr.start_server(
         DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, hf_token="hf_secret"

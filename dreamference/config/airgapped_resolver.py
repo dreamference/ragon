@@ -12,6 +12,8 @@ import subprocess
 from pathlib import Path
 from typing import Final
 
+from dreamference.config.airgap_refusal_error import AirgapRefusalError
+
 AIRGAPPED_OFF: Final[str] = "off"
 AIRGAPPED_ON: Final[str] = "on"
 # What the resolver answers in; no other value is a level.
@@ -22,6 +24,49 @@ RESOLVE_TIMEOUT_SECONDS: Final[float] = 5.0
 
 class AirgappedResolver:
     """Asks the built `ragon` for the level in force, and fails closed."""
+
+    @classmethod
+    def node_is_airgapped(cls) -> bool:
+        """Whether this node is air-gapped, by its own level.
+
+        Returns:
+            bool: True unless the level is `off`.
+        """
+        # Imported here: the node package imports this one.
+        from dreamference.node.node_job import NodeJob
+
+        return NodeJob.node_airgap_level() != AIRGAPPED_OFF
+
+    @classmethod
+    def refuse_fetch(cls, missing: str, how: str) -> str | None:
+        """The sentence that says a download is not made, when this node is air-gapped.
+
+        Args:
+            missing: What is not on the node (for example "the Hugging Face weights of 'x'").
+            how: How to bring it by hand.
+
+        Returns:
+            str | None: One sentence naming what is missing and how to bring it; None when the
+            node is not air-gapped and the download goes ahead.
+        """
+        if not cls.node_is_airgapped():
+            return None
+        return f"This node is air-gapped, so it does not download what is missing, {missing}: {how}"
+
+    @classmethod
+    def require_fetch(cls, missing: str, how: str) -> None:
+        """Lets a download go ahead, or ends the command that needs it with the sentence.
+
+        Args:
+            missing: What is not on the node.
+            how: How to bring it by hand.
+
+        Raises:
+            AirgapRefusalError: When this node is air-gapped, with `refuse_fetch`'s sentence.
+        """
+        refusal = cls.refuse_fetch(missing, how)
+        if refusal:
+            raise AirgapRefusalError(refusal)
 
     @classmethod
     def binary(cls) -> str:

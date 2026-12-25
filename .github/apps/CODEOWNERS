@@ -1666,3 +1666,4 @@
 /tests/test_siglip_replaced_on_update.py  @dreamference/quality
 /website/src/site_readme_check.py @dreamference/docs
 /tests/test_site_readme.py @dreamference/docs
+/tests/test_airgap_fetch_refusals.py @dreamference/quality

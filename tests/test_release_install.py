@@ -3048,6 +3048,11 @@ def test_without_a_terminal_setup_prints_the_commands_and_changes_nothing(
     host, monkeypatch, capsys
 ):
     host["sar"] = False
+    # The level is read through `subprocess.run`, which is stubbed below.
+    monkeypatch.setattr(
+        "dreamference.config.airgapped_resolver.AirgappedResolver.node_is_airgapped",
+        classmethod(lambda cls: False),
+    )
     monkeypatch.setattr(host_safety_setup.sys.stdin, "isatty", lambda: False, raising=False)
     monkeypatch.setattr(
         host_safety_setup.subprocess, "run", lambda *a, **k: pytest.fail("sudo must not run")
@@ -3092,6 +3097,11 @@ def test_setup_with_yes_runs_through_sudo_n_with_no_terminal(host, monkeypatch, 
 
 def test_setup_with_yes_never_asks_for_a_password_even_at_a_terminal(host, monkeypatch, capsys):
     host["sar"] = False
+    # The level is read through `subprocess.run`, which is stubbed below.
+    monkeypatch.setattr(
+        "dreamference.config.airgapped_resolver.AirgappedResolver.node_is_airgapped",
+        classmethod(lambda cls: False),
+    )
     monkeypatch.setattr(host_safety_setup.sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(
         host_safety_setup.subprocess, "run", lambda *a, **k: pytest.fail("sudo must not run")
