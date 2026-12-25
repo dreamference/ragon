@@ -98,12 +98,20 @@ jobs:
   # Gmail-service test hung. The step gates: a pytest failure fails the job, so the daily run is red
   # (and the issue stays open) until the suite collects on Windows. tests/test_windows_qa_gates.py
   # holds the line against a `continue-on-error` or a swallowed exit.
+  # The suite needs about two hours on hosted Windows, so it runs in parts, by file and measured time
+  # (scripts/qa/windows_qa_parts.py), each about 21 minutes there: `needs.python.result` is a success
+  # only when every part is. On the box the parts run one after another.
   python:
     needs: gate
     if: ${{ needs.gate.outputs.run == 'true' }}
     runs-on: ${{ fromJSON((inputs.windows_x64_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.WINDOWS_X64_RUNNER) || '"windows-latest"') }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
     env:
+      PART: ${{ matrix.part }}
       PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8
     steps:
@@ -135,6 +143,11 @@ jobs:
           set -euo pipefail
           python -m venv "$RUNNER_TEMP/qa-venv"
           "$RUNNER_TEMP/qa-venv/Scripts/python" -m pip install -q -e ".[dev]" pytest pytest-timeout
+      - name: Files of this part
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/qa-venv/Scripts/python" scripts/qa/windows_qa_parts.py "$PART" > "$RUNNER_TEMP/pytest-part.args"
       - name: Test suite
         timeout-minutes: 40
         shell: bash
@@ -144,13 +157,14 @@ jobs:
           # and ~219 GB free on D: ($RUNNER_TEMP): keep pytest and tempfile off C: and drop passed tmp_paths.
           tmp_dir="$("$RUNNER_TEMP/qa-venv/Scripts/python" -c 'import os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "pytest-tmp"; p.mkdir(parents=True, exist_ok=True); print(p)')" || exit 1
           export TMP="$tmp_dir" TEMP="$tmp_dir" TMPDIR="$tmp_dir"
-          "$RUNNER_TEMP/qa-venv/Scripts/python" -m pytest tests/ -q -rfE -p no:cacheprovider -o tmp_path_retention_policy=failed --timeout 300 2>&1 | tee "$RUNNER_TEMP/pytest.log"
+          "$RUNNER_TEMP/qa-venv/Scripts/python" -m pytest tests/ "@$RUNNER_TEMP/pytest-part.args" -q -rfE -p no:cacheprovider -o tmp_path_retention_policy=failed --timeout 300 2>&1 | tee "$RUNNER_TEMP/pytest.log"
           code=${PIPESTATUS[0]}
           {
-            echo "### Python test suite on Windows (exit $code; gating)"
+            echo "### Python test suite on Windows, part $PART (exit $code; gating)"
             echo
             echo '```'
-            grep -E '^(FAILED|ERROR) |Error|passed|failed|error' "$RUNNER_TEMP/pytest.log" | tail -25
+            # -a: one failure that prints UTF-16 would make grep call the log binary and drop the count.
+            grep -aE '^(FAILED|ERROR) |Error|passed|failed|error' "$RUNNER_TEMP/pytest.log" | tail -25
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
