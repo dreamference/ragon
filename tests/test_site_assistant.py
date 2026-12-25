@@ -835,9 +835,40 @@ def test_the_example_of_an_option_is_no_answer(site: SiteIndex) -> None:
 def test_a_passage_on_company_sign_in_says_where_it_does_not_work(
     site: SiteIndex, tmp_path: Path
 ) -> None:
-    for title, part in (("What each plan includes", "SAML"), ("Entra ID and Okta", "Okta")):
+    for title, part in (
+        ("What each plan includes", "SAML"),
+        ("Entra ID and Okta", "Okta"),
+        ("The modes", "Company sign-in is offered"),
+    ):
         text = _alone(site, site.core[_number(site, title, part) - 1], tmp_path)
         assert "The web page still asks for a Ragon user name and password" in text
+
+
+def test_a_passage_on_what_stays_comes_with_what_goes_out(site: SiteIndex, tmp_path: Path) -> None:
+    says = re.compile(r"telemetry|processed there|stays? on your own", re.IGNORECASE)
+    passages = [one for one in site.core if says.search(one.text)]
+    assert len(passages) >= 3
+    for one in passages:
+        text = _alone(site, one, tmp_path)
+        assert "What is sent: The search query; To: Public search engines" in text, one.title
+        assert "Telegram" in text and "Hugging Face" in text, one.title
+
+
+def test_the_text_on_this_website_is_no_answer_about_the_program(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    website = ("What this website sets", "How to opt out", "The assistant on this site")
+    titles = " ".join(_titles(site, "Who gets to see our prompts and files?", tmp_path))
+    assert not [title for title in website if title in titles]
+    asked = {
+        "Does your website set cookies?": "What this website sets",
+        "Can I opt out of the advertising?": "How to opt out",
+        "What happens to the questions I type on this site?": "The assistant on this site",
+    }
+    for question, title in asked.items():
+        assert title in " ".join(_titles(site, question, tmp_path)), question
+    # A site without a connection is a place, not the website.
+    assert "Does it work on a disconnected site?" in titles
 
 
 def test_the_table_of_downloads_is_shown_whole(site: SiteIndex, tmp_path: Path) -> None:
