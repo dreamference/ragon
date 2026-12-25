@@ -1,0 +1,22 @@
+diff --git a/codex-rs/app-server-client/src/lib.rs b/codex-rs/app-server-client/src/lib.rs
+--- a/codex-rs/app-server-client/src/lib.rs
++++ b/codex-rs/app-server-client/src/lib.rs
+@@ -16,4 +16,7 @@
+ //! runtime remain bounded; the local consumer event queue is unbounded so
+ //! unread notifications cannot prevent request responses from being delivered.
++
++// Layouts of the app server's request futures nest past rustc's default of 128, as in its own crate.
++#![recursion_limit = "256"]
+ 
+ mod path;
+diff --git a/codex-rs/exec/src/main.rs b/codex-rs/exec/src/main.rs
+--- a/codex-rs/exec/src/main.rs
++++ b/codex-rs/exec/src/main.rs
+@@ -10,4 +10,7 @@
+ //! This allows us to ship a completely separate set of functionality as part
+ //! of the `codex-exec` binary.
++// As in lib.rs: the app server's request futures nest past rustc's default of 128.
++#![recursion_limit = "256"]
++
+ use clap::Parser;
+ use codex_arg0::Arg0DispatchPaths;
