@@ -1,11 +1,15 @@
 // The app-server's process as AppServer runs it, against a stand-in `ragon` (test-ragon.ts).
 
 import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
+import { ChildProcess } from "../../shared/server";
 import type { ForView } from "./api";
+import { command } from "./platform";
 import { AppServer } from "./server";
 import { nodeScript } from "./test-ragon";
 
@@ -319,4 +323,75 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
       await expect(ask("turn/start", turn(":approve-for-me"))).rejects.toThrow("feature switch");
     }, false);
   }, 60_000);
+});
+
+// On Windows a `.cmd` is started through cmd.exe, so the process held here is the shell: killing it
+// alone leaves the program behind it running (ragon-tracker#2533).
+describe("stopping a child that was started through a shell", () => {
+  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  afterEach(() => Object.defineProperty(process, "platform", realPlatform));
+
+  function started(platform: NodeJS.Platform, shell: boolean) {
+    const killed: string[] = [];
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4321,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: () => killed.push("child") > 0,
+    });
+    const process_ = new ChildProcess(
+      { file: "ragon", args: [] },
+      { line: () => {}, stderr: () => {}, exit: () => {} },
+      {
+        launcher: (file, args) => ({ file, args, shell }),
+        spawn: (() => child) as never,
+        killTree: (pid: number) => killed.push(`tree ${pid}`) > 0,
+      },
+    );
+    Object.defineProperty(process, "platform", { ...realPlatform, value: platform });
+    process_.start();
+    process_.stop();
+    return killed;
+  }
+
+  it("ends the whole tree on Windows", () => {
+    expect(started("win32", true)).toEqual(["tree 4321"]);
+  });
+
+  it("kills the child itself where no shell stands between", () => {
+    expect(started("win32", false)).toEqual(["child"]);
+    expect(started("linux", false)).toEqual(["child"]);
+  });
+
+  it.runIf(process.platform === "win32")("leaves no program behind a .cmd", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-tree-"));
+    const pidFile = path.join(dir, "pid");
+    const standIn = nodeScript(dir, "ragon", `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);\n`);
+    const running = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const server = new ChildProcess({ file: standIn, args: [] }, { line: () => {}, stderr: () => {}, exit: () => {} }, { launcher: command });
+    let pid = 0;
+    try {
+      server.start();
+      for (let i = 0; i < 500 && !pid; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        if (fs.existsSync(pidFile)) pid = Number(fs.readFileSync(pidFile, "utf8"));
+      }
+      expect(pid).toBeGreaterThan(0);
+      server.stop();
+      for (let i = 0; i < 250 && running(pid); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(running(pid)).toBe(false);
+    } finally {
+      server.stop();
+      if (pid && running(pid)) process.kill(pid);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
