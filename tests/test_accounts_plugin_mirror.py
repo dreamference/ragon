@@ -481,7 +481,14 @@ def test_http_accounts_service_serves_dumb_git_clone_and_secondary_forwards(
     thread.start()
     try:
         git_url = f"http://127.0.0.1:{port}/ragon/v1/plugins.git"
-        git_env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "GIT_TERMINAL_PROMPT": "0"}
+        # With the system config of Git for Windows (it names a credential helper) the refused clone
+        # never ends, and its children hold the pipes beyond the timeout (tracker #2763).
+        git_env = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+        }
         refused = subprocess.run(
             ["git", "clone", "-q", git_url, str(tmp_path / "refused")],
             check=False,
