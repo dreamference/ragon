@@ -255,7 +255,7 @@ def _overwrite_line(path: Path, line_number: int, replacement: str) -> None:
 
 
 def test_desktop_protocol_drift_script_passes_when_matching_and_fails_on_mutation(
-    tmp_path: Path,
+    tmp_path: Path, real_bash: str
 ) -> None:
     """`desktop_protocol_drift.sh` runs `generate-ts --experimental` hermetically and fails on drift."""
     expected = tmp_path / "expected"
@@ -307,7 +307,7 @@ def test_desktop_protocol_drift_script_passes_when_matching_and_fails_on_mutatio
 
     env = {**os.environ, "HOME": str(caller_home)}
     clean = subprocess.run(
-        ["bash", str(DRIFT_SCRIPT), str(fake_ragon), str(committed)],
+        [real_bash, str(DRIFT_SCRIPT), str(fake_ragon), str(committed)],
         capture_output=True,
         text=True,
         env=env,
@@ -322,7 +322,7 @@ def test_desktop_protocol_drift_script_passes_when_matching_and_fails_on_mutatio
         "export type ThreadStartParams = Record<string, never>;",
     )
     mutated = subprocess.run(
-        ["bash", str(DRIFT_SCRIPT), str(fake_ragon), str(committed)],
+        [real_bash, str(DRIFT_SCRIPT), str(fake_ragon), str(committed)],
         capture_output=True,
         text=True,
         env=env,
@@ -339,7 +339,7 @@ def test_desktop_protocol_drift_script_passes_when_matching_and_fails_on_mutatio
         "export type Extra = 1;\n", encoding="utf-8"
     )
     extra = subprocess.run(
-        ["bash", str(DRIFT_SCRIPT), str(fake_ragon), str(committed)],
+        [real_bash, str(DRIFT_SCRIPT), str(fake_ragon), str(committed)],
         capture_output=True,
         text=True,
         env=env,
