@@ -204,7 +204,7 @@ fn done(result: Result<bool, String>, id: &str, otherwise: &str) -> i32 {
     }
 }
 
-fn submit(store: &Store, input: &mut dyn Read, xcode_select: Option<PathBuf>, _airgapped: bool) -> i32 {
+fn submit(store: &Store, input: &mut dyn Read, xcode_select: Option<PathBuf>, airgapped: bool) -> i32 {
     let mut text = String::new();
     if let Err(e) = input.read_to_string(&mut text) {
         eprintln!("cannot read the request: {e}");
@@ -220,6 +220,9 @@ fn submit(store: &Store, input: &mut dyn Read, xcode_select: Option<PathBuf>, _a
     let mut policy = NodePolicy::default();
     if xcode_select.is_some() {
         policy.xcode_select = xcode_select;
+    }
+    if airgapped {
+        policy.airgap = "on".into();
     }
     match store.submit(&request, &policy, &job_exec::now()) {
         Ok(record) => {
@@ -489,6 +492,9 @@ fn serve_git(store: &Store, service: &str, path: &str) -> Option<i32> {
     }
 }
 
+/// The sender's account may not read the level of a Windows node (its web home is closed to it), so the
+/// record has the level that was asked for; the node's service refuses the job when the node is at `on`
+/// (job_service.rs `hold`).
 fn serve_submit(store: &Store, encoded: &str) -> i32 {
     let request = base64_url_decode(encoded)
         .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "the request is not UTF-8".to_string()))
