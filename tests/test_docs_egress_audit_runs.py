@@ -119,7 +119,10 @@ def test_a_ragon_docs_run_that_connects_out_fails_and_names_where_it_went(
 
 # The real strace, not a stand-in: only ragon-docs is a fake (a shell script), so what is proved is
 # that the audit's trace sees a socket a ragon-docs really opens, and passes one that opens none.
-_REAL_STRACE = pytest.mark.skipif(shutil.which("strace") is None, reason="strace is not installed")
+_REAL_STRACE = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("strace") is None,
+    reason="needs Linux's strace",
+)
 
 
 def _fake_ragon_docs(tmp_path, monkeypatch, connect: bool):
