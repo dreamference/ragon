@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdout, Stdio};
+use std::process::ChildStdout;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -66,7 +66,7 @@ pub struct Env {
     /// The wait limit: 3 minutes interactive, 20 minutes for a background task (rulings 76, 77).
     pub wait: Duration,
     pub(crate) deadline: Option<Instant>,
-    /// When a hook stops collecting what it sends, with or without the time limit.
+    /// When a hook's wait limit ends, with or without the time limit: git, the probe and the answer share it.
     collect_by: Option<Instant>,
     /// How long to wait behind another consult before skipping.
     pub queue_wait: Duration,
@@ -199,7 +199,7 @@ impl Env {
         self.collect_by = Some(self.deadline.unwrap_or(started + self.wait));
     }
 
-    /// When a hook stops collecting what it sends: git is ended then. `None` before the hook's start is known.
+    /// When a hook's wait limit ends, and git with it. `None` before the hook's start is known.
     pub fn collect_by(&self) -> Option<Instant> {
         self.collect_by
     }
@@ -238,12 +238,17 @@ struct Ended {
     user_skipped: bool,
     /// The question was too long to send: the advisor was never asked, so the person is told that.
     too_long: bool,
+    /// Git took the whole wait limit: the advisor was never asked, which is said also without the time limit.
+    in_git: bool,
 }
 
 impl Ended {
     fn notice(&self, env: &Env) -> Option<&str> {
         if self.too_long {
             return Some(&self.reason);
+        }
+        if self.in_git {
+            return Some(NO_ANSWER);
         }
         // Words may already be on the screen: their end is said also without the time limit.
         if env.stream && env.deadline.is_none() && self.outcome != "skipped" {
@@ -254,7 +259,7 @@ impl Ended {
 }
 
 fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
-    Ended { outcome, reason: reason.into(), user_skipped: false, too_long: false }
+    Ended { outcome, reason: reason.into(), user_skipped: false, too_long: false, in_git: false }
 }
 
 fn skipped_by_user() -> Ended {
@@ -295,11 +300,11 @@ fn consult(
         Probe::NotReady(state) => Err(ended("skipped", format!("advisor model not ready ({state})"))),
         Probe::Down(why) => Err(ended("skipped", format!("advisor not answering the probe: {why}"))),
     };
-    // Without the switch the completion budget starts after the probe.
     let limit = env.deadline;
     let probe_timeout = env.probe_timeout;
     let model = if limit.is_none() { Some(probe_model(&endpoint, probe_timeout)?) } else { None };
-    let deadline = limit.unwrap_or_else(|| Instant::now() + env.wait);
+    // What the hook collected before took its part of the wait. A by-hand question's wait starts here.
+    let deadline = limit.or(env.collect_by).unwrap_or_else(|| Instant::now() + env.wait);
     let remaining = move || match limit {
         Some(end) => end.checked_duration_since(Instant::now()).filter(|t| !t.is_zero()).map(Some)
             .ok_or_else(|| ended("timeout", "advisor wait limit reached")),
@@ -398,8 +403,10 @@ fn wait_for_answer<T>(
     }
 }
 
-fn git_head(cwd: &Path) -> String {
-    ragon_safegit::output(cwd, &["rev-parse", "HEAD"]).ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+/// The commit a session starts from; empty when git did not say within 30 s or by `deadline`.
+fn git_head(cwd: &Path, deadline: Option<Instant>) -> String {
+    let limit = deadline.map_or(git_limit(None), |by| by.min(git_limit(None)));
+    git_output(cwd, &["rev-parse", "HEAD"], Some(limit)).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or_default()
 }
 
 fn consult_packet(
@@ -495,54 +502,21 @@ fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
     Ok(Diff { text: head, hash: format!("{hash:016x}"), late: false })
 }
 
-/// The time limit ended before git did.
-struct Late;
-
-/// Hands git's standard output to `keep`; `None` when git failed. At `deadline` git is ended.
+/// What git prints in `cwd`, for the parts of a consult that are collected before it asks: `None`
+/// when git failed or did not end by `deadline` (after 30 s without one).
 ///
 /// The hooks run outside the sandbox in a checkout whose config the agent can write, so git goes
 /// through `ragon_safegit`, which starts none of the programs that config names.
-fn read_git<T: Send + 'static>(
-    cwd: &Path,
-    args: &[&str],
-    deadline: Option<Instant>,
-    keep: impl FnOnce(ChildStdout) -> io::Result<T> + Send + 'static,
-) -> Result<Option<T>, Late> {
-    let Ok(mut child) = ragon_safegit::command(cwd, args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
-        return Ok(None);
-    };
-    let output = child.stdout.take().expect("piped git stdout");
-    let (send, receive) = mpsc::channel();
-    // A read of git's output cannot be given a time limit, so it has its own thread.
-    std::thread::spawn(move || {
-        let _ = send.send(keep(output));
-    });
-    let read = match deadline {
-        None => receive.recv().ok(),
-        Some(end) => match receive.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Late);
-            }
-            read => read.ok(),
-        },
-    };
-    let read = read.and_then(Result::ok);
-    if read.is_none() {
-        let _ = child.kill();
-    }
-    Ok(read.filter(|_| child.wait().is_ok_and(|status| status.success())))
-}
-
-/// What git prints in `cwd`, for the parts of a consult that are collected before it asks: `None`
-/// when git failed or did not end by `deadline`.
 pub fn git_output(cwd: &Path, args: &[&str], deadline: Option<Instant>) -> Option<Vec<u8>> {
     let whole = |mut output: ChildStdout| {
         let mut bytes = Vec::new();
         output.read_to_end(&mut bytes).map(|_| bytes)
     };
-    read_git(cwd, args, deadline, whole).ok().flatten()
+    ragon_safegit::read_by(cwd, args, git_limit(deadline), whole).ok().flatten()
+}
+
+fn git_limit(deadline: Option<Instant>) -> Instant {
+    deadline.unwrap_or_else(|| Instant::now() + ragon_safegit::DEFAULT_TIMEOUT)
 }
 
 fn git_diff(cwd: &Path, head: &str, deadline: Option<Instant>) -> Diff {
@@ -550,9 +524,9 @@ fn git_diff(cwd: &Path, head: &str, deadline: Option<Instant>) -> Diff {
     if !head.is_empty() {
         args.push(head);
     }
-    match read_git(cwd, &args, deadline, |output| capture_diff(output)) {
+    match ragon_safegit::read_by(cwd, &args, git_limit(deadline), |output| capture_diff(output)) {
         Ok(diff) => diff.unwrap_or_default(),
-        Err(Late) => Diff { late: true, ..Diff::default() },
+        Err(error) => Diff { late: error.kind() == io::ErrorKind::TimedOut, ..Diff::default() },
     }
 }
 
@@ -609,6 +583,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     if env.level == Level::Off {
         return None;
     }
+    let started = Instant::now();
     let mut found = env.clone();
     found.note_old_skip();
     let data: Value = serde_json::from_str(input).ok()?;
@@ -617,7 +592,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     let store = Store::new(&env.home);
     if env.level == Level::Verdict && event == Event::PostToolUse {
         // Nothing is asked here; the review at the end of the turn needs the commit from before it.
-        let _ = store.begin(&session, || git_head(&cwd));
+        let _ = store.begin(&session, || git_head(&cwd, env.collect_by));
         return None;
     }
     let rollout_text = match rollout::read(Path::new(data["transcript_path"].as_str()?)) {
@@ -630,7 +605,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     };
     let rollout = rollout::parse(&rollout_text);
     let items = &rollout.items;
-    let state = match store.begin(&session, || git_head(&cwd)) {
+    let state = match store.begin(&session, || git_head(&cwd, env.collect_by)) {
         Ok(state) => state,
         Err(why) => {
             // What was answered before is not known, and nothing can be saved: asking now would ask at every failure.
@@ -686,13 +661,12 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             _ => return None,
         },
         Event::Stop => {
-            let current = diff();
-            if current.late {
-                store.log(&session, "verdict", "timeout", "git did not finish the diff within the wait limit");
-                return Some(json!({"systemMessage": NO_ANSWER}).to_string());
-            }
-            let changed = current.hash != state.diff_hash && !current.text.is_empty();
             let active = data["stop_hook_active"].as_bool().unwrap_or(false);
+            // A turn that is not reviewed whatever the diff says does not wait for git.
+            gate::verdict(items, &state, active, true).ok()?;
+            let current = diff();
+            // A diff that git did not finish may hold a change: the review is due, and ends below.
+            let changed = current.late || (current.hash != state.diff_hash && !current.text.is_empty());
             match gate::verdict(items, &state, active, changed) {
                 Ok(c) => ("verdict", c, 1, packet::QUESTION_VERDICT.to_string(), "Stop"),
                 Err(reason) => {
@@ -715,12 +689,9 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     let env = &found;
     let collecting = Instant::now();
     let current_diff = diff();
-    let ledger_text = ledger(&rollout_text, &cwd);
-    // Git ran into the limit: a question now would outlast the hook, which would end with nothing said.
-    if env.collect_by.is_some_and(|by| collecting < by && Instant::now() >= by) {
-        store.log(&session, kind, "timeout", "git did not finish the diff and the ledger within the wait limit");
-        return Some(json!({"systemMessage": NO_ANSWER}).to_string());
-    }
+    let ledger_text = if current_diff.late { String::new() } else { ledger(&rollout_text, &cwd) };
+    // Git ran into the limit: the consult ends here, as one that got no answer.
+    let in_git = current_diff.late || env.collect_by.is_some_and(|by| collecting < by && Instant::now() >= by);
     // Opened at the first words, after the packet's git commands: a child started while the preview is
     // open would hold its locks, and the terminal would miss the words for that long.
     let mut preview = None;
@@ -734,9 +705,14 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         let _ = preview.append(text);
         Ok(())
     };
-    let (result, millis) = consult_packet(env, items, &question, || packet::build(&Inputs {
-        items, ledger: &ledger_text, diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
-    }), &mut display);
+    let (result, millis) = if in_git {
+        let failure = if env.take_skip() { skipped_by_user() } else { Ended { in_git, ..ended("timeout", "git did not finish the diff and the ledger within the wait limit") } };
+        (Err(failure), started.elapsed().as_millis())
+    } else {
+        consult_packet(env, items, &question, || packet::build(&Inputs {
+            items, ledger: &ledger_text, diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
+        }), &mut display)
+    };
 
     // What the answer leaves for later: the advice about a failing command, or that the turn was sent back.
     let (mut advised, mut blocked) = (None, false);
@@ -771,7 +747,9 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         // was saved while this one waited and had seen more of the session stays the last one.
         if saved.consult_at == state.consult_at || saved.consult_at <= items.len() {
             saved.consult_at = items.len();
-            saved.diff_hash.clone_from(&current_diff.hash);
+            if !current_diff.late {
+                saved.diff_hash.clone_from(&current_diff.hash);
+            }
         }
         if blocked {
             saved.blocked_turns.push(rollout::turn_start(items));
@@ -810,6 +788,8 @@ pub fn ask(env: &Env, question: &str, cwd: &Path) -> Result<String, String> {
 pub fn ask_answer(env: &Env, question: &str, cwd: &Path, mut display: impl FnMut(&str) -> io::Result<()>) -> Result<Answer, String> {
     let mut env = env.clone();
     env.note_old_skip();
+    // Nothing ends a by-hand question from outside: only the time limit counts what came before it.
+    env.collect_by = env.deadline;
     let env = &env;
     let store = Store::new(&env.home);
     let (result, millis) = consult_packet(env, &[], question, || packet::build(&Inputs {

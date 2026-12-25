@@ -1682,7 +1682,11 @@ fn a_review_that_ends_in_git_keeps_the_last_reviewed_diff() {
     let wait = std::mem::replace(&mut b.env.wait, Duration::from_secs(5));
     set_limit(&mut b, "");
     assert_message(hook(&b, Event::Stop, &lines, false), "The advisor did not answer. Continuing without advice.");
-    assert_eq!(calls(&b).len(), 2);
+    let records = calls(&b);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[1]["outcome"], "timeout");
+    // The time that git took, which here came before the search for the node.
+    assert!(records[1]["ms"].as_u64().unwrap() >= 4_000, "{records:?}");
 
     std::fs::remove_file(&pipe).unwrap();
     b.env.wait = wait;

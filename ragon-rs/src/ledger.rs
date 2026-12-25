@@ -308,12 +308,13 @@ fn first_line(command: &str) -> String {
     }
 }
 
-/// `git status --porcelain` in `cwd`, or `None` when it is not a repository or git is missing.
+/// `git status --porcelain` in `cwd`, or `None` when it is not a repository, git is missing or git did not
+/// end within 30 s.
 pub fn git_status(cwd: &Path) -> Option<String> {
     git_status_by(cwd, None)
 }
 
-/// As [`git_status`], with git ended at `deadline`: `None` then too.
+/// As [`git_status`], with git ended at `deadline` where there is one.
 pub fn git_status_by(cwd: &Path, deadline: Option<Instant>) -> Option<String> {
     let args = ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"];
     ragon_advise::git_output(cwd, &args, deadline).map(|output| String::from_utf8_lossy(&output).into_owned())
