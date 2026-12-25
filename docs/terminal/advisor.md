@@ -54,7 +54,7 @@ For one session, set the environment variable `RAGON_ADVISOR_LEVEL` before you s
 | `verdict` | Asks only before it stops. |
 | `off` | Never asks on its own. `ragon advise` still works. |
 
-A node that only announces an advisor on the network is never asked by a session, also when you have paired it. Of the two nodes, only the one that runs the first half (`--half 0`) has an address to ask, so only sessions on that node do so. A session also does not ask on its own when you keep [hooks](hooks.md) in `~/.ragon/hooks.json`.
+A node that only announces an advisor on the network is never asked by a session, also when you have paired it. Of the two nodes, only the one that runs the first half (`--half 0`) has an address to ask on its own. Other machines ask through the primary of the cluster that both nodes belong to; they never connect to the advisor nodes. A session also does not ask on its own when you keep [hooks](hooks.md) in `~/.ragon/hooks.json`.
 
 ## What a consultation sends
 
