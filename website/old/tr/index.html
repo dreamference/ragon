@@ -375,7 +375,7 @@ Networked git commands: none</pre></div>
 <details><summary>Makineden başka neye ihtiyacım var?</summary>
 <p>DGX Spark'ta: DGX OS 7 veya Ubuntu 24.04, NVIDIA Container Toolkit'li Docker, Python 3 ve Git. AMD Ryzen AI Max'li Linux'ta ürün yazılımı GPU ayrımı yapılmış Ubuntu 24.04 ve Docker; Apple silicon Mac'te macOS 27.2+; AMD Ryzen AI Max'li Windows 11'de PowerShell. Eksikleri <code>ragon-admin host check</code> gösterir.</p></details>
 <details><summary>İnternete herhangi bir şey çıkıyor mu?</summary>
-<p>Yalnızca senin ya da ajanın istediği şey, örneğin kendi makinendeki SearXNG üzerinden bir web araması, ve ilk seferdeki indirmeler. <code>/airgapped on</code> bunların hepsini kapatır.</p></details>
+<p>Yalnızca senin ya da ajanın istediği şey, örneğin kendi makinendeki SearXNG üzerinden bir web araması, ve ilk seferdeki indirmeler. <code>/airgapped on</code> ile aracının korumalı alanda çalışan komutlarının ağ erişimi olmaz, web araması ve sayfa getirme kapanır. Her şey kapanmaz: <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">air gap'in neleri kapsamadığına bakın</a>.</p></details>
 <details><summary>Hangi modeli çalıştırıyor?</summary>
 <p>Kendi motorumuz ragon-serve ve drafter adlı küçük yardımcıyla sunulan Qwen3.8-27B (DGX Spark'ta NVFP4; AMD Ryzen AI Max'te HIP, Apple silicon'da varsayılan Q4 projeksiyonları ve Neural Engine ile Metal; SGLang DGX Spark'ta yedek kalır). Sayfalı KV, gerçek çatallama ve yapılandırılmış çıktı yerleşiktir; --auto-prefix varsayılan olarak kapalıdır.</p></details>
 </div>
