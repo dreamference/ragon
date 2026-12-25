@@ -8,3 +8,4 @@
 2871 tests/test_phone_page_browser.py::test_the_cloud_form_starts_a_task_on_the_public_front
 3811 tests/test_cli_controller_server_start.py::test_server_start_num_scheduler_steps_reaches_the_engine
 3830 tests/test_ragon_cloud_attempts.py::test_cloud_status_prints_the_state_the_task_is_in
+3816 desktop/ui/src/AppSend.test.tsx::lists an installed plugin in the add menu (#3529)
