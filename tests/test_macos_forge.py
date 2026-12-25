@@ -155,7 +155,7 @@ def stand_ins(tmp_path: Path, make_body: str = "") -> tuple[dict[str, str], Path
     make = bin_dir / "make"
     make.write_text(
         '#!/bin/sh\n[ "$1" = -C ] && cd "$2" && shift 2\n'
-        + (make_body or 'printf "forge:%s\\n" "$SOURCE_DATE_EPOCH" > forgejo\n'),
+        + (make_body or 'printf "forge:%s\\n" "$SOURCE_DATE_EPOCH" > gitea\n'),
         encoding="utf-8",
     )
     for tool in (curl, make):
@@ -233,7 +233,7 @@ def _read(env: dict[str, str]) -> dict[str, str]:
 @needs_macos_forge_bash
 def test_upstream_tests_run_the_sqlite_target_and_a_failure_fails(tmp_path: Path) -> None:
     env, _ = stand_ins(
-        tmp_path, make_body='echo x > forgejo\necho "make $@" >> "$LOG"\nexit "${MAKE_EXIT:-0}"\n'
+        tmp_path, make_body='echo x > gitea\necho "make $@" >> "$LOG"\nexit "${MAKE_EXIT:-0}"\n'
     )
     work = tmp_path / "w"
     run(

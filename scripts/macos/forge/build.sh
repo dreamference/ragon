@@ -40,7 +40,7 @@ export PATH="$goroot/bin:$PATH" GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGE
 # Forgejo's Makefile builds the frontend, then the binary.
 step make -C "$src" -j4 build TAGS="$FORGE_TAGS" FORGEJO_VERSION="${FORGE_TAG#v}" \
     EXTRA_GOFLAGS="-trimpath -buildvcs=false"
-step install -m 755 "$src/forgejo" "$out/forgejo"
+step install -m 755 "$src/gitea" "$out/forgejo"
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
     echo "+ shasum -a 256 $out/forgejo > $out/forgejo.sha256"
 else
