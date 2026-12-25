@@ -140,6 +140,7 @@ The node's gate serves every path at one base, `https://<node>.local:8000` (owne
 | `/codex/device`, `/oauth/authorize` | redirects to the login page on the primary's `ragon web` (§14.4) | the primary; a secondary forwards |
 | `/.well-known/jwks.json`, `/.well-known/openid-configuration`, `/oauth/userinfo` | the public key, the discovery document Forgejo reads, the claims of a token | the primary; a secondary forwards |
 | `/ragon/v1/info` | node name, node id, primary name, primary id, issuer URL; no credentials needed | every gate |
+| `/ragon/v1/version` | `{"version": "<release>"}`, the node's Ragon release, or `null` when it does not know it; no credentials needed. The desktop's update notice reads it | every gate; on a macOS or Windows node the engine, which its supervisor tells the release (`RAGON_RELEASE`) at each start |
 | `/ragon/v1/ca.pem` | the node's CA certificate for pinning (§6) | every gate |
 | `/ragon/v1/machine-ca.pem` | at the door: the primary machine's own CA certificate, which its model port and its VPN name show (tracker #2321) | the door |
 | `/ragon/v1/users*` | account creation and the user and admin API (§5.6) | the primary; a secondary forwards |

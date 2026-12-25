@@ -411,8 +411,9 @@ fn release_order(version: &str) -> Option<ReleaseOrder> {
 }
 
 /// The stable release running on the desktop's selected node, when it is newer than the app. The
-/// gate says it on its version route; a node without one (the native engine on macOS and Windows)
-/// is asked for through `advertised` ([`crate::node::advertised_version`]), which may block.
+/// gate says it on its version route, and so does the engine of a macOS or Windows node, which its
+/// supervisor tells the release (`NodeHooks::release`). A node that does not say (an older one) is
+/// asked for through `advertised` ([`crate::node::advertised_version`]), which may block.
 pub async fn newer_desktop_version(
     host: &str,
     installed: &str,
@@ -430,7 +431,7 @@ pub async fn newer_desktop_version(
     (latest.pre.is_empty() && latest > installed).then_some(version)
 }
 
-/// What the gate's `/ragon/v1/version` says; `None` from a node without that route.
+/// What `/ragon/v1/version` says; `None` from a node without that route or that does not know.
 async fn gate_version(host: &str) -> Option<String> {
     let client = crate::proxy::direct_client_builder(std::time::Duration::from_secs(2))
         .redirect(reqwest::redirect::Policy::none())
@@ -2985,7 +2986,7 @@ mod tests {
 
     #[test]
     async fn the_desktop_notice_reads_a_native_nodes_advertised_release() {
-        // The native engine on the model port has no version route: it answers 404.
+        // An older engine on the model port has no version route: it answers 404.
         let native = answering("404 Not Found", "{}").await;
         let says = |version: &'static str| move |_: &str| Some(version.to_string());
         assert_eq!(newer_desktop_version(&native, "0.9.11", says("0.9.12")).await.as_deref(), Some("0.9.12"));
@@ -2998,6 +2999,79 @@ mod tests {
         let gate = answering("200 OK", r#"{"version":"0.9.12"}"#).await;
         let unasked = |_: &str| -> Option<String> { panic!("the network was browsed") };
         assert_eq!(newer_desktop_version(&gate, "0.9.11", unasked).await.as_deref(), Some("0.9.12"));
+    }
+
+    /// The engine of [`notice_from_a_silent_node`], in a process of its own: the same test again
+    /// (another one would not get this test's private home), with a `--port`; without one this
+    /// returns. It answers as ragon-serve does: the version route says the release in its
+    /// environment, or null.
+    async fn be_the_engine_if_started_as_one() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let args: Vec<String> = std::env::args().collect();
+        let Some(port) = args.iter().position(|arg| arg == "--port").and_then(|at| args.get(at + 1)) else { return };
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port.parse().unwrap())).await.unwrap();
+        let release = std::env::var("RAGON_RELEASE").ok().filter(|release| !release.is_empty());
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = [0; 2048];
+            let read = stream.read(&mut request).await.unwrap_or(0);
+            let body = if request[..read].starts_with(b"GET /ragon/v1/version ") {
+                serde_json::json!({ "version": release })
+            } else {
+                serde_json::json!({ "object": "list", "data": [{ "id": "m", "object": "model" }] })
+            };
+            let body = body.to_string();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = stream.write_all((head + &body).as_bytes()).await;
+        }
+    }
+
+    struct Node(Option<&'static str>);
+
+    impl ragon_supervisor::cli::NodeHooks for Node {
+        fn release(&self) -> Option<&str> {
+            self.0
+        }
+    }
+
+    /// What a desktop at 0.9.11 is told of by a native node of `release` that it reaches by its
+    /// address: the node's own supervisor runs the engine, and nothing is advertised.
+    async fn notice_from_a_silent_node(release: Option<&'static str>) -> Option<String> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        be_the_engine_if_started_as_one().await;
+        let test = std::fs::read_to_string(std::env::var("RAGON_TEST_CASE_FILE").unwrap()).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+        let state = std::env::temp_dir().join(format!("ragon-silent-node-{}-{port}", std::process::id()));
+        let program = std::env::current_exe().unwrap().display().to_string();
+        let state_dir = state.display().to_string();
+        let words = [
+            "run", "--state-dir", &state_dir, "--port", &port, "--", &program, &test, "--exact",
+            "--include-ignored", "--nocapture", "--", "--port", &port,
+        ];
+        let opts = ragon_supervisor::cli::parse(&words.map(String::from)).unwrap();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let node = std::thread::spawn(move || ragon_supervisor::cli::supervise_with(&opts, &stopped, &mut Node(release)));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while tokio::net::TcpStream::connect(format!("127.0.0.1:{port}")).await.is_err() {
+            assert!(std::time::Instant::now() < until, "the node's engine did not start");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let notice = newer_desktop_version(&format!("http://127.0.0.1:{port}"), "0.9.11", |_: &str| None).await;
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(node.join().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&state);
+        notice
+    }
+
+    #[test]
+    async fn the_desktop_notice_comes_from_a_native_node_that_advertises_nothing() {
+        assert_eq!(notice_from_a_silent_node(Some("0.9.12")).await.as_deref(), Some("0.9.12"));
+        assert_eq!(notice_from_a_silent_node(Some("0.9.11")).await, None);
+    }
+
+    #[test]
+    async fn a_native_node_that_does_not_know_its_release_gives_no_notice() {
+        assert_eq!(notice_from_a_silent_node(None).await, None);
     }
 
     #[test]

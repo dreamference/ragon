@@ -229,10 +229,19 @@ pub trait NodeHooks {
     fn engine_port(&mut self) -> Option<u16> {
         None
     }
+    /// The Ragon release this supervisor belongs to, which the engine answers at `/ragon/v1/version`
+    /// ([`RELEASE_ENV`]); `None`: not known, and the engine says so.
+    fn release(&self) -> Option<&str> {
+        None
+    }
     /// Called after each [`NodeHooks::engine_port`], with the engine at the place it named: `moved`
     /// says that its public port is free, for these hooks to serve.
     fn follow_ports(&mut self, _moved: bool) {}
 }
+
+/// The variable that names the release to the engine. An engine that does not know it ignores it. Set
+/// at each start: the command line of an installed service is the one of its install, before updates.
+pub const RELEASE_ENV: &str = "RAGON_RELEASE";
 
 /// How often the hooks are asked at least where the engine is to listen.
 pub const PORTS_RECHECK: Duration = Duration::from_secs(5);
@@ -657,7 +666,11 @@ fn supervise_engine(
     let args_at = |port: Option<u16>| port.map_or_else(|| own_args.clone(), |port| loopback_args(own_args.clone(), port));
     let mut engine_port = hooks.engine_port();
     let engine = match ChildEngine::new(program, args_at(engine_port), Some(opts.state_dir.join(ENGINE_LOG))) {
-        Ok(engine) => engine,
+        Ok(mut engine) => {
+            // Without one, empty: a value from the supervisor's own environment is not its release.
+            engine.env = vec![(RELEASE_ENV.to_string(), hooks.release().unwrap_or_default().to_string())];
+            engine
+        }
         Err(e) => {
             eprintln!("server run: {e}");
             return 1;
