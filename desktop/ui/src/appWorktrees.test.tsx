@@ -34,6 +34,11 @@ afterAll(() => {
 });
 
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: realGit.gitEnv() });
+/** The folders git has checked out, spelled as this system spells them: git prints `C:/...` on Windows. */
+const checkedOut = () => run(repo, "worktree", "list", "--porcelain").split(/\r?\n/)
+  .filter((line) => line.startsWith("worktree ")).map((line) => path.normalize(line.slice("worktree ".length)));
+/** The element whose title is `title`. Not a `[title="..."]` selector: a Windows path's backslashes are escapes there. */
+const titled = (selector: string, title: string) => [...host.querySelectorAll(selector)].find((element) => element.getAttribute("title") === title) ?? null;
 type Request = { id: number; method: string; params: Record<string, unknown> };
 
 let host: HTMLDivElement;
@@ -110,7 +115,7 @@ async function open(keep: number) {
   vi.resetModules();
   const { App } = await import("./App");
   await act(async () => root.render(<App />));
-  await vi.waitFor(() => expect(host.querySelector(`.project h2[title="${repo}"]`), host.innerHTML.slice(0, 1500)).not.toBeNull(), { timeout: 10_000 });
+  await vi.waitFor(() => expect(titled(".project h2", repo), host.innerHTML.slice(0, 1500)).not.toBeNull(), { timeout: 10_000 });
 }
 const click = async (element: Element | null | undefined, what = "the control") => {
   expect(element, `${what} is on screen: ${host.textContent?.slice(0, 600)}`).toBeTruthy();
@@ -142,7 +147,7 @@ const placeIs = async (row: "Local" | "Worktree") => {
 async function chat(place: "Local" | "Worktree", text: string, from: string | null): Promise<string> {
   const before = started.length;
   await click(host.querySelector(".new-thread-button"));
-  if (from) await click(host.querySelector(`.project h2[title="${from}"]`), "the project");
+  if (from) await click(titled(".project h2", from), "the project");
   await placeIs(place);
   const area = await vi.waitFor(() => {
     const found = host.querySelector<HTMLTextAreaElement>(".composer textarea");
@@ -173,9 +178,9 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await until(() => grown().length === 1, "the permanent worktree is made");
     const [permanent] = grown();
     // The folder is on disk a moment before the page has switched to it, and a chat works where the page is.
-    await until(() => host.querySelector(`.project.permanent button[title="${permanent}"]`), "the page has the permanent worktree");
+    await until(() => titled(".project.permanent button", permanent), "the page has the permanent worktree");
     expect(fs.readFileSync(path.join(permanent, "a.txt"), "utf8")).toBe("alpha\n");
-    expect(run(repo, "worktree", "list", "--porcelain")).toContain(permanent);
+    expect(checkedOut()).toContain(permanent);
     // The oldest checkout on disk: the clean-up would take it first if it did not know it is permanent.
     longAgo(permanent, 2019);
 
@@ -191,7 +196,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await until(() => !fs.existsSync(path.join(first, "a.txt")), "the older managed worktree is cleaned up");
     expect(fs.existsSync(path.join(second, "a.txt"))).toBe(true);
     expect(fs.existsSync(path.join(permanent, "a.txt"))).toBe(true);
-    expect(run(repo, "worktree", "list", "--porcelain")).toContain(permanent);
+    expect(checkedOut()).toContain(permanent);
 
     // Archiving the chat of a managed worktree takes its checkout away, the permanent one is still there.
     await archived(started[started.length - 1].id);
@@ -213,6 +218,6 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await until(() => !fs.existsSync(path.join(one, "a.txt")), "the oldest checkout is removed");
     expect(fs.existsSync(path.join(two, "a.txt"))).toBe(true);
     expect(fs.existsSync(path.join(three, "a.txt"))).toBe(true);
-    expect(run(repo, "worktree", "list", "--porcelain")).not.toContain(one);
+    expect(checkedOut()).not.toContain(one);
   });
 });
