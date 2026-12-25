@@ -2,7 +2,8 @@
 // home with real account stores and answers each read and change through `AdminRunner.run`, the same
 // call `ragon web` hands a page's request to. Only the web server between them is left out: its
 // password step-up is the check in `transport` below. Needs a Python that can import `dreamference`
-// (RAGON_PYTHON, the checkout's .venv, or python3); the tests are skipped without one.
+// (RAGON_PYTHON, the checkout's .venv, or python3/python); the tests are skipped without one,
+// unless RAGON_REQUIRE_REAL=1 (release-build.yml), where a missing one fails the run.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -45,10 +46,18 @@ for line in sys.stdin:
     print("\\x1e" + json.dumps(reply), flush=True)
 `;
 
-export function findPython(): string | undefined {
-  const names = [process.env.RAGON_PYTHON, path.join(REPO, ".venv/bin/python"), "python3"];
-  return names.find((name): name is string => !!name && spawnSync(name, ["-c", "import dreamference.admin.runner"],
-    { env: { ...process.env, PYTHONPATH: REPO } }).status === 0);
+export function findPython(env: NodeJS.ProcessEnv = process.env, repo: string = REPO): string | undefined {
+  const named = env.RAGON_PYTHON?.trim();
+  const names = named ? [named] : [path.join(repo, ".venv/bin/python"), "python3", "python"];
+  const found = names.find((name) =>
+    spawnSync(name, ["-c", "import dreamference.admin.runner"],
+      { env: { ...env, PYTHONPATH: repo } }).status === 0);
+  if (!found && env.RAGON_REQUIRE_REAL === "1") {
+    throw new Error(
+      "RAGON_REQUIRE_REAL=1 but no Python can import dreamference.admin.runner (RAGON_PYTHON, .venv, or PATH)",
+    );
+  }
+  return found;
 }
 
 interface Spec { inputs: Record<string, string>; risk: Action["risk"]; }
