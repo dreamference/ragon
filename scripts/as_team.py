@@ -1762,57 +1762,159 @@ def run_merge(run: Run) -> None:
     print(f"✅ merged as {merged.get('sha', '')}")
 
 
-RBRB_REFRESH_STEP: Final = "rbrb refresh (scripts/rbrb_refresh.py --commit: the running week so far, its own commit, pushed by the flush from a throwaway worktree)"
+RBRB_REFRESH_STEP: Final = (
+    "rbrb refresh (once a day from 21:00 UTC: scripts/rbrb_refresh.py --commit writes the running week so far"
+    " into the RBRB data checkout, and the flush pushes that commit to dreamference/rbrb)"
+)
+RBRB_REPO: Final = "dreamference/rbrb"
+RBRB_REMOTE: Final = f"https://github.com/{RBRB_REPO}.git"
+RBRB_DATA_ENV: Final = "RBRB_DATA_DIR"
+RBRB_REFRESH_HOUR_UTC: Final = 21
 
 
-def refresh_rbrb(root: Path | None = None) -> None:
-    """The flush's first step: refresh the RBRB point in a throwaway worktree and push its commit itself.
+def rbrb_data_dir() -> Path:
+    """The RBRB data checkout, a clone of dreamference/rbrb: $RBRB_DATA_DIR, else ~/.cache/rbrb-data."""
+    return Path(os.environ.get(RBRB_DATA_ENV) or Path.home() / ".cache" / "rbrb-data")
 
-    The worktree sits on a branch ``rbrb-refresh-<UTC stamp>`` made from a fresh origin/main, so the checkout the flush
-    runs from keeps its HEAD, index and working tree. When the refresh committed, the commit goes to origin main with a
-    fast-forward-only push; a refusal or a network failure prints one line and the next flush retries. A failure never
-    stops the flush, and the worktree is removed in every case.
+
+def rbrb_refresh_is_due(
+    git: Callable[..., subprocess.CompletedProcess[str]], now: datetime
+) -> bool:
+    """Whether this flush may write the day's RBRB commit: one a day, at the first flush from 21:00 UTC.
+
+    The flush runs every ten minutes; a commit at each of them is noise (owner, 2026-12-19). The day's commit, the
+    running week's or a closed week's, is found by its subject on the RBRB repository's fetched ``origin/main``, so
+    the rule holds across machines and restarts without a state file.
 
     Args:
-        root: The checkout to branch the worktree from (the repository root by default).
+        git: Runs one git command in the RBRB data checkout and returns its result.
+        now: The current time, in UTC.
+
+    Returns:
+        True when the hour has come and the RBRB repository holds no RBRB commit dated today (UTC).
+    """
+    if now.hour < RBRB_REFRESH_HOUR_UTC:
+        return False
+    since = now.strftime("%Y-%m-%dT00:00:00+00:00")
+    seen = git("log", "origin/main", f"--since={since}", "--format=%s", "--grep=^docs: RBRB ")
+    return seen.returncode == 0 and not seen.stdout.strip()
+
+
+def is_bot_identity(name: str, email: str) -> bool:
+    """Whether a commit's name and email are those of one of the team bots."""
+    logins = {bot_login(team) for team in TeamRegistry().teams}
+    return name in logins and bool(
+        re.fullmatch(rf"\d+\+{re.escape(name)}@users\.noreply\.github\.com", email)
+    )
+
+
+def rbrb_commit_problem(git: Callable[..., subprocess.CompletedProcess[str]]) -> str | None:
+    """Why the data checkout's new commits must not be pushed, or None: exactly one, made by a team bot."""
+    log = git("log", "--format=%an%x00%ae%x00%cn%x00%ce", "origin/main..HEAD")
+    commits = [line.split("\0") for line in log.stdout.splitlines()]
+    if log.returncode != 0 or len(commits) != 1:
+        return "expected exactly one new commit"
+    name, email, committer, committer_email = commits[0]
+    if not (is_bot_identity(name, email) and is_bot_identity(committer, committer_email)):
+        return "the commit is not by a team bot"
+    return None
+
+
+def prepare_rbrb_data(
+    git: Callable[..., subprocess.CompletedProcess[str]], root: Path, data: Path, remote: str
+) -> str | None:
+    """Clone the RBRB data checkout when absent and fetch its main; returns what is wrong, or None.
+
+    A checkout whose origin is any other repository is refused untouched: it would be reset and pushed.
+    """
+    missing = f"{RBRB_REPO} is missing or cannot be read; nothing written"
+    if not (data / ".git").exists():
+        data.parent.mkdir(parents=True, exist_ok=True)
+        if git("clone", "-q", remote, str(data), cwd=data.parent).returncode != 0:
+            return missing
+        # The anonymity scan that guards the pushes from this checkout guards those from the data checkout too.
+        hook = root / git("rev-parse", "--git-path", "hooks/pre-push", cwd=root).stdout.strip()
+        if hook.is_file():
+            hooks = data / ".git" / "hooks"
+            hooks.mkdir(exist_ok=True)
+            shutil.copy2(hook, hooks / "pre-push")
+    urls = git("config", "--get-regexp", r"^remote\.origin\.(push)?url$").stdout.splitlines()
+    if [line.split(" ", 1)[-1] for line in urls] != [remote]:
+        return f"the data checkout is not a clone of {RBRB_REPO}; nothing written"
+    return missing if git("fetch", "origin", "main").returncode != 0 else None
+
+
+def refresh_rbrb(
+    root: Path | None = None,
+    data: Path | None = None,
+    remote: str = RBRB_REMOTE,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> None:
+    """The flush's first step: once a day, write the running RBRB week into dreamference/rbrb and push it there.
+
+    Nothing is written to this repository: the scripts run from a throwaway detached worktree of its fetched
+    origin/main, so the checkout the flush runs from keeps its HEAD, index and working tree. The data checkout is
+    reset to the RBRB repository's main before each refresh, and its one new commit, made by a team bot, goes there
+    with a fast-forward-only push. Anything else (no repository, no permission, a refused push) prints one line, and
+    the next flush retries. A failure never stops the flush, and the worktree is removed in every case.
+
+    Args:
+        root: The checkout the scripts' worktree is made from (the repository root by default).
+        data: The RBRB data checkout (``rbrb_data_dir()`` by default); cloned from ``remote`` when absent.
+        remote: The RBRB repository.
+        now: The current time, in UTC.
     """
     root = root or REPO_ROOT
+    data = data or rbrb_data_dir()
 
-    def git(*args: str, cwd: Path = root) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    def git(*args: str, cwd: Path = data) -> subprocess.CompletedProcess[str]:
+        # No prompt: GitHub asks for a login when a repository is missing, and the flush has nobody to answer.
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env)
 
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    branch = f"rbrb-refresh-{stamp}"
+    print(f"rbrb refresh: {_refresh_rbrb(git, root, data, remote, now())}")
+
+
+def _refresh_rbrb(
+    git: Callable[..., subprocess.CompletedProcess[str]],
+    root: Path,
+    data: Path,
+    remote: str,
+    now: datetime,
+) -> str:
+    """Do what `refresh_rbrb` says and return its one line."""
+    if problem := prepare_rbrb_data(git, root, data, remote):
+        return f"failed ({problem})"
+    if not rbrb_refresh_is_due(git, now):
+        return "skipped (one commit a day, after 21:00 UTC)"
+    if git("fetch", "origin", "main", cwd=root).returncode != 0:
+        return "failed (fetch of this repository)"
+    if git("checkout", "-q", "-f", "-B", "main", "origin/main").returncode != 0:
+        return "failed (checkout)"
     work = Path(tempfile.mkdtemp(prefix="rbrb-refresh-"))
     tree = work / "tree"
     try:
-        if git("fetch", "origin", "main").returncode != 0:
-            print("rbrb refresh: failed (fetch)")
-            return
-        if git("worktree", "add", "-b", branch, str(tree), "origin/main").returncode != 0:
-            print("rbrb refresh: failed (worktree)")
-            return
-        before = git("rev-parse", "HEAD", cwd=tree).stdout.strip()
+        if git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=root).returncode:
+            return "failed (worktree)"
         script = tree / "scripts" / "rbrb_refresh.py"
         done = subprocess.run(
-            [sys.executable, str(script), "--commit"], cwd=tree, capture_output=True, text=True
-        )
-        if done.returncode != 0:
-            print("rbrb refresh: failed")
-            return
-        if git("rev-parse", "HEAD", cwd=tree).stdout.strip() == before:
-            print("rbrb refresh: ok (nothing to commit)")
-            return
-        pushed = git("push", "origin", "HEAD:main", cwd=tree)
-        print(
-            "rbrb refresh: ok, pushed"
-            if pushed.returncode == 0
-            else "rbrb refresh: ok, push refused (next flush retries)"
+            [sys.executable, str(script), "--commit", "--data-dir", str(data)],
+            cwd=tree,
+            capture_output=True,
+            text=True,
         )
     finally:
-        git("worktree", "remove", "--force", str(tree))
-        git("branch", "-D", branch)
+        git("worktree", "remove", "--force", str(tree), cwd=root)
         shutil.rmtree(work, ignore_errors=True)
+    if done.returncode != 0:
+        return f"failed ({(done.stderr.strip().splitlines() or ['no message'])[-1]})"
+    if git("rev-parse", "HEAD").stdout == git("rev-parse", "origin/main").stdout:
+        return "ok (nothing to commit)"
+    if problem := rbrb_commit_problem(git):
+        return f"failed ({problem}; not pushed)"
+    if git("push", "origin", "HEAD:main").returncode != 0:
+        return f"ok, push to {RBRB_REPO} refused (next flush retries)"
+    return f"ok, pushed to {RBRB_REPO}"
 
 
 def run_queue(run: Run) -> None:
