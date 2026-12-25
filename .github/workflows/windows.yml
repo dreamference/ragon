@@ -538,6 +538,14 @@ jobs:
         run: |
           & powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-node.tests.ps1
           if ($LASTEXITCODE -ne 0) { throw "the node installer's tests failed" }
+      # The Night Shift task in the runner's real Task Scheduler, registered and removed by the
+      # installer's own two functions through the built ragon.exe (#3238). The runner is thrown away.
+      - name: The Night Shift scheduled task
+        shell: powershell
+        run: |
+          $ragon = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon.exe"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\night-timer.tests.ps1 -Ragon $ragon -Disposable
+          if ($LASTEXITCODE -ne 0) { throw "the Night Shift task test failed" }
       - name: Air gap and egress audit
         shell: powershell
         run: |
