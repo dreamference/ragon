@@ -6,6 +6,7 @@ a failed `python3 -m venv` leaves everything that was there before.
 Everything runs in the test's own folder, with stand-ins for python3, sudo and mountpoint.
 """
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,10 @@ from tests.test_release_install import (  # noqa: F401 (fixtures)
     release_keys,
     release_server,
     run_install,
+)
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux", reason="only a Linux node's install makes a virtualenv"
 )
 
 WORKING_PYTHON3 = base.FAKE_TOOLS["python3"]
