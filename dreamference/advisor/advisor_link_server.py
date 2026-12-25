@@ -21,7 +21,7 @@ from dreamference.advisor.advisor_http_handler import AdvisorHttpHandler
 from dreamference.advisor.state import AdvisorState
 from dreamference.node.cluster_tls import ClusterTls, ClusterTlsError
 
-BIND: Final[str] = "0.0.0.0"  # noqa: S104 - as a node's link port; only the primary gets past TLS
+BIND: Final[str] = "0.0.0.0"  # as a node's link port; only the primary gets past TLS
 HANDSHAKE_S: Final[float] = 10.0
 # How often a machine without a certificate of a cluster looks whether it has one now.
 FOLLOW_S: Final[float] = 5.0
