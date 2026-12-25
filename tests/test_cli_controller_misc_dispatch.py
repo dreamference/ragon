@@ -181,6 +181,7 @@ def test_other_commands_stay_silent_on_a_wheel_only_install(monkeypatch, tmp_pat
     assert _go(tmp_path, "clear", "model-cache") == 1
     assert "not installed" not in capsys.readouterr().err
 
+
 def _status_stubs(monkeypatch, tmp_path, *, healthy: bool, models: list[str]):
     """The machine, the model server and the agent installs as stand-ins, so `status` runs offline."""
     from rich.console import Console
@@ -214,9 +215,7 @@ def _status_stubs(monkeypatch, tmp_path, *, healthy: bool, models: list[str]):
         "pid": None,
         "loading_status": None,
     }
-    monkeypatch.setattr(
-        VLLMServerManager, "get_server_status", lambda self: status, raising=False
-    )
+    monkeypatch.setattr(VLLMServerManager, "get_server_status", lambda self: status, raising=False)
     monkeypatch.setattr(ctl.VLLMServerManager, "get_server_status", lambda self: status)
     monkeypatch.setattr(ContextEngine, "load_index", lambda self: False)
     for installer, probe in (
@@ -227,7 +226,7 @@ def _status_stubs(monkeypatch, tmp_path, *, healthy: bool, models: list[str]):
     ):
         monkeypatch.setattr(installer, probe, classmethod(lambda cls: True))
     monkeypatch.setattr(SandboxPrerequisite, "gate", classmethod(lambda cls, *a: True))
-    (tmp_path / "d.toml").write_text("vllm_host = \"http://localhost:8000\"\n", encoding="utf-8")
+    (tmp_path / "d.toml").write_text('vllm_host = "http://localhost:8000"\n', encoding="utf-8")
 
 
 def test_status_shows_the_server_online_with_its_models_or_offline_without_them(
