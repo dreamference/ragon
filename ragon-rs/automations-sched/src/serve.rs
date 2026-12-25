@@ -153,17 +153,29 @@ pub fn prepare(
     home: PathBuf,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> (PreparedScheduler, Arc<crate::api::Api>) {
+    prepare_on(std::env::consts::OS, codex_home, home, airgapped)
+}
+
+/// [`prepare`] on `system`, as [`std::env::consts::OS`] spells it: Windows admits a scheduler only
+/// with the elevated sandbox, so until it is started there the API says that nothing runs.
+pub fn prepare_on(
+    system: &str,
+    codex_home: PathBuf,
+    home: PathBuf,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> (PreparedScheduler, Arc<crate::api::Api>) {
     let handle = Handle::default();
     let waker = handle.clone();
     let machine = crate::host::machine_name(&home);
     let settings = Settings::load(&codex_home, machine.clone(), crate::host::local_timezone());
-    let api = Arc::new(crate::api::Api::new(
+    let api = crate::api::Api::new(
         AutomationStore::new(codex_home.clone()),
         machine,
         handle.control.clone(),
         Arc::new(move || waker.wake()),
         airgapped,
-    ));
+    );
+    let api = Arc::new(api.on_system(system));
     api.set_dispatch_available(false);
     (PreparedScheduler { codex_home, home, settings, handle, api: api.clone() }, api)
 }

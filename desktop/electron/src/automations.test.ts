@@ -390,6 +390,32 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  it.skipIf(!hasOpenSsl)("saves nothing itself when `ragon web` on Windows says that nothing runs it", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const why = "Nothing on this PC runs scheduled automations now.";
+    // The scheduler ran a moment ago, so the app's own store would take the automation.
+    fs.mkdirSync(path.join(codexHome, "ragon-automations"), { recursive: true });
+    fs.writeFileSync(path.join(codexHome, "ragon-automations", "scheduler.json"), JSON.stringify({ last_tick_ms: Date.now(), next_due_ms: {} }));
+    const ask = (method: string, route: string, body?: unknown) => automationsRequest(codexHome, home, method, `/api/automations${route}`, body, undefined, "win32");
+    try {
+      const web = await signedInWeb(codexHome, (req) =>
+        req.method === "GET" ? { status: 200, body: { automations: [], not_run_here: why } } : { status: 409, body: { error: `The automation was not saved. ${why}` } },
+      );
+      try {
+        await expect(ask("POST", "", { kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] })).rejects.toThrow(why);
+        await expect(ask("PATCH", "/daily", { status: "ACTIVE" })).rejects.toThrow(why);
+        expect(await ask("GET", "")).toMatchObject({ automations: [], not_run_here: why });
+        expect(web.seen).toHaveLength(3);
+        expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+      } finally {
+        closeLocalWebSession();
+        await web.close();
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
   it.skipIf(!hasOpenSsl)("never answers a run's action from the local store", async () => {
     const { home, codexHome, cleanup } = tempHome();
     fs.writeFileSync(path.join(codexHome, "config.toml"), "[features]\nscheduled_view = true\n");
