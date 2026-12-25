@@ -68,6 +68,7 @@ class ForwardRequest:
         body: The JSON body.
         stream: Whether the client asked for a stream.
         left_out: The names of the body's fields that stayed here, for the log.
+        method: The HTTP method; `POST` for every request a client sends to a model.
     """
 
     path: str
@@ -75,6 +76,7 @@ class ForwardRequest:
     body: bytes
     stream: bool
     left_out: tuple[str, ...]
+    method: str = "POST"
 
     @classmethod
     def build(

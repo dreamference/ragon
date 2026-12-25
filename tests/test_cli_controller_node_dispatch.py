@@ -4,6 +4,7 @@ import importlib
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
+from unittest.mock import call as mock_call
 
 import pytest
 
@@ -353,6 +354,98 @@ def test_remote_commands(monkeypatch, tmp_path):
     assert _go(tmp_path, "remote", "revoke", "p1") == 0
 
 
+def test_remote_code_bundle_options_reach_the_written_bundle(monkeypatch, tmp_path, capsys):
+    """`remote code --bundle-file ... --ttl --join --name --ssh-user` through run_cli writes the options in."""
+    import base64
+
+    from dreamference.remote.remote_control_plane import RemoteControlPlane
+
+    home = tmp_path / "home"
+    remote_folder = home / ".config/dreamference/remote"
+    remote_folder.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    node_id = "00000000-0000-0000-0000-000000000000"
+    (remote_folder / "remote.json").write_text(
+        json.dumps(
+            {"dns_name": "box.example.org", "overlay_name": f"ragon-{node_id}.netbird.selfhosted"}
+        )
+        + "\n"
+    )
+    (remote_folder / "admin-token").write_text("admin-token\n")
+    (home / ".config/dreamference/node-id").write_text(node_id + "\n")
+    # This machine has issued a node CA, so the join line carries it.
+    (home / ".config/dreamference/remote/ca").mkdir()
+    (home / ".config/dreamference/remote/ca/ca.crt").write_text("NODE-CA\n")
+    # The only stand-in: the box's control plane, reached over the overlay from the user's machine.
+    key = MagicMock(side_effect=lambda *a, **k: "setup-key-1")
+    monkeypatch.setattr(RemoteControlPlane, "setup_key", key)
+
+    target = tmp_path / "bundle.txt"
+    # `newbox` and `deploy` differ, so the script shows which option carried which value.
+    assert (
+        _go(
+            tmp_path,
+            "remote",
+            "code",
+            "--bundle-file",
+            str(target),
+            "--ttl",
+            "2h",
+            "--join",
+            "--name",
+            "newbox",
+            "--ssh-user",
+            "deploy",
+        )
+        == 0
+    )
+
+    # One use, two hours: the parsed --ttl, not the ten-minute default.
+    key.assert_called_once_with(
+        "box.example.org", "admin-token", "client newbox", ephemeral=False, minutes=120
+    )
+    # --join writes the one-line join, and --name and --ssh-user sit inside it.
+    out = target.read_text()
+    assert out.startswith(" printf %s '") and out.endswith("| base64 -d | sudo bash -s\n")
+    script = base64.b64decode(out.strip().split("'")[1]).decode()
+    # --name and --ssh-user sit on their own assignment lines, so a mix-up is caught here.
+    assert "PEER=newbox" in script and "SSH_USER=deploy" in script and "setup-key-1" in script
+    # --name named the peer, and the notice fired: --join with the switch off is a legacy pairing.
+    assert (
+        "✅ The join line for an ordinary peer (one use, valid 120 minutes"
+        in capsys.readouterr().out
+    )
+
+
+def test_remote_setup_flags_reach_remote_access_setup(monkeypatch, tmp_path):
+    """`remote setup NAME --ssh --box-only --ca-scope --narrow-ca` hands every flag to RemoteAccess.setup."""
+    r = _patch(monkeypatch, "dreamference.remote.remote_access", "RemoteAccess")["RemoteAccess"]
+    r.setup.return_value = 0
+    assert (
+        _go(
+            tmp_path,
+            "remote",
+            "setup",
+            "box.example.org",
+            "--ssh",
+            "my-box",
+            "--box-only",
+            "--ca-scope",
+            "example.org",
+            "--narrow-ca",
+        )
+        == 0
+    )
+    r.setup.assert_called_once_with(
+        "box.example.org",
+        yes=False,
+        ssh_to="my-box",
+        box_only=True,
+        ca_scope="example.org",
+        narrow_ca=True,
+    )
+
+
 def test_night_commands(monkeypatch, tmp_path, capsys):
     ns = _patch(monkeypatch, "dreamference.night_shift", "NightShiftRunner", "NightShiftScheduler")
     ns["NightShiftScheduler"].enable.return_value = True
@@ -495,6 +588,24 @@ def test_index_web_and_benchmark(monkeypatch, tmp_path):
     wc.start_web_canvas_server.assert_called_once()
 
 
+def test_codex_start_runs_the_daemon_start(monkeypatch, tmp_path, capsys):
+    import subprocess
+
+    from dreamference.cli import dreamference_cli_controller as ctl
+
+    monkeypatch.setattr(ctl.CodexInstaller, "install_if_missing", classmethod(lambda cls: True))
+    monkeypatch.setattr(
+        ctl.CodexInstaller, "get_codex_executable", classmethod(lambda cls: "/x/ragon")
+    )
+    fake_call = MagicMock(return_value=0)
+    monkeypatch.setattr(subprocess, "call", fake_call)
+    DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), "codex", "start"])
+    fake_call.assert_called_once_with(
+        ["/x/ragon", "app-server", "daemon", "start"], stdout=subprocess.DEVNULL
+    )
+    assert "started" in capsys.readouterr().out
+
+
 def test_dreamference_cli_controller_handle_audit_egress_passes_every_flag(monkeypatch, tmp_path):
     # The mode flags are mutually exclusive on the command line, so each mode
     # reaches the same `EgressAudit.run` call with its own flag set.
@@ -550,3 +661,52 @@ def test_node_enable_says_so_when_the_monitor_did_not_start(node, tmp_path, caps
     node["NodeMonitorService"].setup.return_value = True
     assert _go(tmp_path, "node", "enable") == 0
     assert "node monitor is not running" not in capsys.readouterr().out
+
+
+def test_node_door_dispatches_each_operation(monkeypatch, tmp_path, capsys):
+    ctl = importlib.import_module("dreamference.cli.dreamference_cli_controller")
+    monkeypatch.setattr(ctl.sys, "platform", "linux")
+    door = _patch(monkeypatch, "dreamference.node.cluster_door_setup", "ClusterDoorSetup")
+    door["ClusterDoorSetup"].install.return_value = 0
+    door["ClusterDoorSetup"].remove.return_value = 0
+    door["ClusterDoorSetup"].close_model_port.return_value = 0
+    door["ClusterDoorSetup"].status.return_value = 0
+    assert _go(tmp_path, "node", "door", "--install", "--yes") == 0
+    assert _go(tmp_path, "node", "door", "--name", "office") == 0
+    assert _go(tmp_path, "node", "door", "--remove") == 0
+    assert _go(tmp_path, "node", "door", "--close-model-port") == 0
+    assert _go(tmp_path, "node", "door") == 0
+    door["ClusterDoorSetup"].install.assert_has_calls(
+        [
+            mock_call(yes=True, name=None),
+            mock_call(yes=False, name="office"),
+        ]
+    )
+    assert door["ClusterDoorSetup"].install.call_count == 2
+    door["ClusterDoorSetup"].remove.assert_called_once_with(yes=False)
+    door["ClusterDoorSetup"].close_model_port.assert_called_once_with()
+    door["ClusterDoorSetup"].status.assert_called_once_with()
+
+
+def test_remote_remove_purge_and_yes_flags_reach_the_command(monkeypatch, tmp_path):
+    """`remote remove --yes` passes exactly what the flags say, with and without --purge."""
+    from dreamference.cli import dreamference_cli_controller as ctl
+    from dreamference.remote.remote_access import RemoteAccess
+
+    seen = []
+    monkeypatch.setattr(
+        ctl.DreamferenceCLIController,
+        "_legacy_pairing_notice",
+        classmethod(lambda cls, command: seen.append(("notice", command))),
+    )
+    monkeypatch.setattr(
+        RemoteAccess,
+        "remove",
+        classmethod(lambda cls, purge=False, yes=False: seen.append(("remove", purge, yes)) or 0),
+    )
+    assert _go(tmp_path, "remote", "remove", "--yes") == 0
+    assert _go(tmp_path, "remote", "remove", "--purge", "--yes") == 0
+    assert seen == [
+        ("remove", False, True),
+        ("remove", True, True),
+    ]

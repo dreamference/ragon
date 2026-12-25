@@ -1458,6 +1458,9 @@ class ModelGateService:
         if door_ca is not None:
             info["tls"] = True
             info["ca_fingerprint_sha256"] = door_ca
+        # Then a client's sessions ask it here (`ModelGateNodes.answer_advisor`).
+        if self.nodes is not None and self.nodes.advisors():
+            info["advisor"] = True
         return info
 
     def desktop_asset(self, name: str) -> Path | None:
@@ -1602,7 +1605,12 @@ class ModelGateService:
             or await self.answer_cloud_route(reader, writer, request, peer_address)
             or (
                 self.nodes is not None
-                and await self.nodes.answer_queue(writer, request, (peer_address, head))
+                and (
+                    await self.nodes.answer_queue(writer, request, (peer_address, head))
+                    or await self.nodes.answer_advisor(
+                        reader, writer, request, (peer_address, head)
+                    )
+                )
             )
         ):
             return True

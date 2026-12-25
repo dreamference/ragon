@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { confirm, press, type, until } from "../../pageControls";
+import { findPython, startPythonAdmin, type PythonAdmin } from "../../pythonAdmin";
 import { mockPrimary, type Action, type AdminTransport, type NodeInfo, type Result, type Session } from "../../transport";
 import { SigninSection } from "./SigninPage";
 
@@ -52,4 +54,98 @@ describe("sign-in section answers", () => {
     expect(host.querySelector('[role="alert"]')).toBeNull();
     root.unmount();
   });
+});
+
+// The controls of the page against the node's real admin runner and account stores.
+const python = findPython();
+
+// ana signs in through the company; "gone" did too until the account was removed, which left a deny record.
+const SEED = `
+from dreamference.accounts.accounts_enterprise_links import AccountsEnterpriseLinks
+from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
+from dreamference.accounts.lifecycle import AccountLifecycle
+links = AccountsEnterpriseLinks(AccountsEnterpriseStore(store))
+store.create_user("gone", "gone-pass")
+for name in ("ana", "gone"):
+    with store.db:
+        store.db.execute(
+            "INSERT INTO enterprise_links (iss, sub, user_id, client_id, revision, created, deny_digest)"
+            " VALUES ('https://id.example.test', ?, ?, 'ragon', 1, ?, ?)",
+            (name, store.user_by_name(name)["user_id"], time.time(),
+             links.deny_digest("https://id.example.test", name)))
+AccountLifecycle(store).remove("gone", "root")
+`;
+
+describe.skipIf(!python)("sign-in page controls change the node's accounts", () => {
+  let admin: PythonAdmin;
+  let host: HTMLElement;
+  let root: Root;
+  beforeEach(async () => {
+    admin = startPythonAdmin(python!);
+    await admin.python(SEED);
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    await act(async () => root.render(<SigninSection node={node} session={{ accounts: true, role: "admin" } as unknown as Session}
+      transport={admin.transport} openJob={() => {}} />));
+    await until(() => host.querySelector("section"), "the sign-in page");
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    document.body.innerHTML = "";
+    admin.stop();
+  });
+
+  it("gives a linked person a temporary password that signs them in once", async () => {
+    await press(host, '[data-ask-id="node.sso.temp-password"][data-ask-row="ana"]');
+    await confirm(host);
+    const shown = await until(() => host.querySelector("output")?.textContent, "the one-time password");
+    expect(admin.sent).toEqual([{ node: "A", action: "node.sso.temp-password", inputs: { name: "ana" } }]);
+    expect(await admin.python(`value = [bool(store.verify_password("ana", ${JSON.stringify(shown)})),
+    bool(store.user_by_name("ana")["must_change"]), bool(store.verify_password("ana", "member-pass"))]`))
+      .toEqual([true, true, false]);
+  }, 60_000);
+
+  it("clears the deny record of a removed account", async () => {
+    const records = "value = [r['username'] for r in links.deny_records()]";
+    expect(await admin.python(records)).toEqual(["gone"]);
+    await press(host, '[data-ask-id="node.sso.clear-deny"][data-ask-row="gone"]');
+    await confirm(host);
+    await until(() => !host.querySelector('[data-ask-id="node.sso.clear-deny"]'), "the record to leave the page");
+    expect(admin.sent).toEqual([{ node: "A", action: "node.sso.clear-deny", inputs: { name: "gone" } }]);
+    expect(await admin.python(records)).toEqual([]);
+  }, 60_000);
+
+  it("rotates the signing key", async () => {
+    const current = async () => ((await admin.transport.read("A", "node.signing-key.status", {})) as
+      { current: { kid: string }; next: { kid: string } | null });
+    const before = await current();
+    expect(before.next).toBeFalsy();
+    await press(host, '[data-ask-id="node.signing-key.rotate"]');
+    await confirm(host);
+    await until(() => admin.sent.length && !host.querySelector("dialog"), "the rotation");
+    expect(admin.sent).toEqual([{ node: "A", action: "node.signing-key.rotate", inputs: {} }]);
+    const status = await current();
+    expect(status.next?.kid).toBeTruthy();
+    expect(status.next!.kid).not.toBe(before.current.kid);
+    await until(() => host.textContent?.includes(status.next!.kid), "the new key on the page");
+  }, 60_000);
+
+  it("sets automatic rotation and switches it off again", async () => {
+    const days = async () => ((await admin.transport.read("A", "node.signing-key.status", {})) as
+      { auto_days: number | null; auto_off_reason?: string });
+    const field = (name: string) => host.querySelector<HTMLInputElement>(`[data-ask-id="node.signing-key.auto.${name}"]`)!;
+    await type(field("days"), "45");
+    await press(host, '[data-ask-id="node.signing-key.auto"]');
+    await confirm(host);
+    await until(() => admin.sent.length === 1 && !host.querySelector("dialog"), "the interval");
+    expect(admin.sent[0]).toEqual({ node: "A", action: "node.signing-key.auto", inputs: { days: "45" } });
+    expect((await days()).auto_days).toBe(45);
+    await type(field("days"), "off");
+    await type(field("reason"), "audit in progress");
+    await press(host, '[data-ask-id="node.signing-key.auto"]');
+    await confirm(host);
+    await until(() => admin.sent.length === 2 && !host.querySelector("dialog"), "the switch off");
+    expect(admin.sent[1].inputs).toEqual({ days: "off", reason: "audit in progress" });
+    expect(await days()).toMatchObject({ auto_days: null, auto_off_reason: "audit in progress" });
+  }, 60_000);
 });

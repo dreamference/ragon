@@ -4,11 +4,18 @@
 //! commands and read files here, outside any sandbox. As for attaching from another machine
 //! (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §1, row 10), `on` allows it on the user's own network
 //! or overlay only. The transport (`--remote-transport`) makes no difference.
+//!
+//! At every level: the saved sign-in, which Codex sends as a bearer credential, leaves only for a
+//! server this computer has proof of ([`prepare_exec_server_remote`]).
 
 use crate::airgapped::Level;
 use ragon_airgapped::private_ip;
+use crate::{auth, destination, node, proxy};
+use anyhow::{Context as _, bail};
+use rustls::pki_types::{CertificateDer, pem::PemObject as _};
 use std::io;
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The addresses `host` has now, as the connection would look them up.
 pub fn addresses(host: &str, port: u16) -> io::Result<Vec<IpAddr>> {
@@ -43,6 +50,195 @@ fn outside(url: &str, resolve: &impl Fn(&str, u16) -> io::Result<Vec<IpAddr>>) -
             .find(|ip| !private_ip(*ip))
             .map(|ip| if ip.to_string() == host { format!("{host} is not on your own network") } else { format!("{host} is at {ip}, which is not on your own network") }),
     }
+}
+
+/// Where the saved sign-in may go in this process. Kept here and never in a variable, which could be
+/// inherited.
+#[derive(Debug, PartialEq, Eq)]
+enum Allowed {
+    Nowhere,
+    /// The server at this origin; with a primary's id, that primary's account only.
+    At(String, Option<String>),
+    /// Codex's own tests, which run without the launcher's rules (`RAGON_UPSTREAM_TESTS`).
+    Unchecked,
+}
+
+static ALLOWED: Mutex<Allowed> = Mutex::new(Allowed::Nowhere);
+
+fn allow(allowed: Allowed) {
+    *ALLOWED.lock().unwrap_or_else(PoisonError::into_inner) = allowed;
+    codex_http_client::ragon_set_sign_in_check(|server, id_token| {
+        may_go(&ALLOWED.lock().unwrap_or_else(PoisonError::into_inner), server, id_token)
+    });
+}
+
+/// Codex's own tests start `exec-server` without the launcher's part.
+pub(crate) fn unchecked_for_upstream_tests() {
+    allow(Allowed::Unchecked);
+}
+
+/// Codex asks this once it has picked a credential that is not the caller's own key, before it renews
+/// or sends it: may the sign-in with `id_token` go to `server`?
+fn may_go(allowed: &Allowed, server: &str, id_token: Option<&str>) -> Result<(), String> {
+    let (origin, primary) = match allowed {
+        Allowed::Unchecked => return Ok(()),
+        Allowed::At(origin, primary) if parsed(server).is_some_and(|url| url.origin().ascii_serialization() == *origin) => (origin, primary),
+        _ => return Err(refused(parsed(server).as_ref())),
+    };
+    match primary {
+        Some(id) if id_token.and_then(auth::primary_of).as_ref() != Some(id) => {
+            Err(format!("the saved sign-in is not one of the primary at {origin}; sign in there first (ragon login), or give CODEX_API_KEY or --aws-sigv4"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn refused(url: Option<&reqwest::Url>) -> String {
+    let at = url.map_or_else(|| "the --remote address".to_string(), |url| url.origin().ascii_serialization());
+    format!("the saved sign-in is sent only to a primary this computer is paired with over HTTPS, or to this machine, and {at} is neither; pair with it first, or give CODEX_API_KEY or --aws-sigv4")
+}
+
+fn parsed(url: &str) -> Option<reqwest::Url> {
+    reqwest::Url::parse(url.trim()).ok().filter(|url| url.host_str().is_some())
+}
+
+/// The launcher's part of `ragon exec-server --remote <remote>`. Codex sends the saved sign-in as a
+/// bearer credential, so it goes only to the primary it belongs to, or to this machine over plain
+/// HTTP; there it goes past every proxy, and is renewed at that same server.
+///
+/// - A primary this computer is paired with is known by its pin alone ([`auth::paired_primary`]), and a
+///   destination on the VPN is used only after the proof ([`node::overlay_host_session`]), whatever the
+///   credential. When the VPN's network cannot be read, nothing starts.
+/// - Codex picks the credential, after its configuration is read; what the launcher cannot know it
+///   takes for the saved one, and [`may_go`] has the last word.
+///
+/// # Errors
+/// The address cannot be used, or the saved sign-in may not go there. No text shows a user name or
+/// password.
+pub(crate) async fn prepare_exec_server_remote(remote: &str, rest: &[String], resolver: auth::Resolver<'_>) -> anyhow::Result<()> {
+    allow(Allowed::Nowhere);
+    let remote = remote.trim();
+    if remote.is_empty() {
+        bail!("--remote needs the address of the primary, such as https://primary.example:8000");
+    }
+    // `--aws-sigv4` and `--use-agent-identity-auth` never use the saved sign-in. Codex passes over a
+    // blank key; one that is there it may still pass over, when the login method forbids it.
+    let own = rest.iter().any(|arg| matches!(arg.as_str(), "--aws-sigv4" | "--use-agent-identity-auth"));
+    let key = std::env::var(auth::API_KEY_ENV).is_ok_and(|key| !key.trim().is_empty()) || codex_login::is_workload_identity_selected();
+    let saved = !own && !key;
+    let Some(url) = parsed(remote) else {
+        if saved {
+            bail!("{}", refused(None));
+        }
+        return Ok(());
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("--remote takes no user name or password: every request has a credential of its own");
+    }
+    let gate = url.origin().ascii_serialization();
+    let host = url.host_str().unwrap_or_default();
+    let home = || codex_utils_home_dir::find_codex_home().map(|home| home.as_path().to_path_buf()).context("could not resolve CODEX_HOME");
+    if url.scheme() == "http" && is_this_machine(host) {
+        if host.eq_ignore_ascii_case("localhost") {
+            destination::hold(host, vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), SocketAddr::from((Ipv6Addr::LOCALHOST, 0))]);
+        }
+        codex_http_client::ragon_set_primary(host, None);
+        past_proxies(&gate);
+        if !own {
+            renew_at(&gate);
+            allow(Allowed::At(gate, None));
+        }
+        return Ok(());
+    }
+    let home = home()?;
+    let on_vpn = match destination::inspect(&gate, &home) {
+        Ok(found) => matches!(found, destination::Destination::Overlay(_)),
+        Err(error) if error.is::<destination::Unresolved>() => {
+            // The address it gets later was not checked: Codex must not look it up.
+            destination::hold(host, Vec::new());
+            eprintln!("⚠️  {host} has no address now; start this again once it has.");
+            false
+        }
+        Err(error) => return Err(error.context(format!("could not tell whether {gate} is on the VPN, so nothing was started"))),
+    };
+    let secure = url.scheme() == "https";
+    let paired = if on_vpn {
+        if !secure {
+            bail!("{}", auth::NO_PIN_OVERLAY);
+        }
+        // The name on the VPN of the node this computer is paired with, proven under its pin before
+        // anything is sent; any other is refused with the line that says what to do.
+        let known = ragon_node_locator::remembered_at(&home.join(ragon_node_locator::NODE_FILE));
+        node::overlay_host_session(resolver, Some(&home), &gate, known.as_ref()).await?;
+        let bound = proxy::overlay_binding().filter(|bound| bound.covers(&gate)).context(auth::NO_PIN_OVERLAY)?;
+        Some((bound.trust(), bound.node_id, bound.ca_path))
+    } else if secure {
+        auth::paired_primary(&gate, &home)?.map(|(id, path)| {
+            let pem = auth::pin::read_file(&path).map_err(|why| anyhow::anyhow!("{}: {why}", path.display()))?.context("the pin is gone")?;
+            anyhow::Ok((auth::pin::trust(&pem, &id, &gate), id, path))
+        }).transpose()?
+    } else {
+        None
+    };
+    let Some((trust, id, ca)) = paired else {
+        if saved {
+            bail!("{}", refused(Some(&url)));
+        }
+        return Ok(());
+    };
+    let tls = trust.config_at(host, callers_authorities(), !on_vpn).map_err(|why| anyhow::anyhow!("{}: {why}", ca.display()))?;
+    codex_http_client::ragon_set_primary(host, Some(Arc::new(tls)));
+    past_proxies(&gate);
+    if !own {
+        match auth::switcher::set_active(&home, &id) {
+            Ok(()) => {
+                renew_at(&gate);
+                allow(Allowed::At(gate, Some(id)));
+            }
+            Err(error) if saved => return Err(error),
+            Err(_) => {} // The caller's key goes on; the saved sign-in stays here.
+        }
+    }
+    if std::env::var_os(auth::CA_ENV).is_none() {
+        set_env(auth::CA_ENV, &ca);
+    }
+    Ok(())
+}
+
+/// Whether `host`, as in a URL, is this machine by itself: `localhost` or a loopback address.
+fn is_this_machine(host: &str) -> bool {
+    let host = host.trim_matches(['[', ']']);
+    host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
+/// The authorities in the file the caller names, as Codex picks it. They count at every server but the
+/// primary, which an executor calls for its clients; so do the system's, except on the VPN
+/// (REMOTE_ACCESS §16.4.1).
+fn callers_authorities() -> Vec<CertificateDer<'static>> {
+    let file = [auth::CA_ENV, "SSL_CERT_FILE"].iter().find_map(|name| std::env::var_os(name).filter(|path| !path.is_empty()));
+    let pem = file.and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
+    CertificateDer::pem_slice_iter(&pem).flatten().collect()
+}
+
+/// Names `gate` in `NO_PROXY` too, for a client of Codex that reads only the environment.
+fn past_proxies(gate: &str) {
+    let read = |name| std::env::var(name).ok();
+    let merged = proxy::merged(read("NO_PROXY").as_deref(), read("no_proxy").as_deref(), &[gate.to_string()]);
+    set_env("NO_PROXY", &merged);
+    set_env("no_proxy", &merged);
+}
+
+/// Codex renews the saved sign-in, and signs in and out, at `gate` alone.
+fn renew_at(gate: &str) {
+    for (name, value) in auth::codex_env(gate, None, None, None) {
+        set_env(name, value);
+    }
+}
+
+fn set_env(name: &str, value: impl AsRef<std::ffi::OsStr>) {
+    // SAFETY: called from the launcher's start-up path before the Codex session spawns threads of its
+    // own, as `auth::start` does for the same variables.
+    unsafe { std::env::set_var(name, value) }
 }
 
 #[cfg(test)]
@@ -101,5 +297,41 @@ mod tests {
         let rest = ["--remote".to_string(), "http://[2001:db8::1]:8000".to_string()];
         let reason = remote_refusal(&rest, Level::On, "x", addresses).unwrap();
         assert!(reason.contains("2001:db8::1 is not on your own network"), "{reason}");
+    }
+
+    /// Bug #2968: Codex's pick is the last word: no approval, another server or another account refuses.
+    #[test]
+    fn the_saved_sign_in_goes_only_to_the_approved_server_with_its_own_account() {
+        let of = |claims: serde_json::Value| format!("e30.{}.c2ln", base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, claims.to_string()));
+        let one = of(serde_json::json!({"https://ragon.dev/auth": {"org": "one"}}));
+        let foreign = of(serde_json::json!({"email": "a@example.invalid"}));
+        let at = Allowed::At("https://box.local:8000".into(), Some("one".into()));
+        for server in ["https://box.local:8000", " https://BOX.local:8000/ ", "https://box.local:8000/base"] {
+            assert_eq!(may_go(&at, server, Some(&one)), Ok(()), "{server}");
+        }
+        for server in ["https://box.local", "http://box.local:8000", "https://other.local:8000", "https://someone:secret@other.local:8000", "secret", ""] {
+            let refusal = may_go(&at, server, Some(&one)).unwrap_err();
+            assert!(!refusal.contains("secret"), "{refusal}");
+        }
+        let two = Allowed::At("https://box.local:8000".into(), Some("two".into()));
+        assert!(may_go(&two, "https://box.local:8000", Some(&one)).is_err());
+        for token in [None, Some(foreign.as_str()), Some("none")] {
+            assert!(may_go(&at, "https://box.local:8000", token).is_err(), "{token:?}");
+        }
+        assert!(may_go(&Allowed::Nowhere, "https://box.local:8000", Some(&one)).is_err());
+        let here = Allowed::At("http://127.0.0.1:8000".into(), None);
+        assert_eq!(may_go(&here, "http://127.0.0.1:8000", None), Ok(()));
+        assert!(may_go(&here, "http://127.0.0.2:8000", None).is_err());
+        assert_eq!(may_go(&Allowed::Unchecked, "https://any.example", None), Ok(()));
+    }
+
+    #[test]
+    fn only_loopback_is_this_machine() {
+        for host in ["localhost", "LocalHost", "127.0.0.1", "127.8.9.1", "[::1]", "[::ffff:127.0.0.1]"] {
+            assert!(is_this_machine(host), "{host}");
+        }
+        for host in ["localhost.example", "192.0.2.7", "0.0.0.0", "[::]", "[2001:db8::1]", ""] {
+            assert!(!is_this_machine(host), "{host}");
+        }
     }
 }

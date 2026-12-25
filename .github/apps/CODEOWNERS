@@ -206,6 +206,7 @@
 /ragon-rs/advise/src/terminal.rs                     @dreamference/agent
 /ragon-rs/advise/tests/terminal.rs                   @dreamference/agent
 /ragon-rs/src/advise/stream_tests.rs                @dreamference/agent
+/ragon-rs/src/advise/door.rs                        @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/automations/examples/night_cli_probe.rs @dreamference/agent
 /ragon-rs/automations-cli/src/enable.rs          @dreamference/agent
@@ -562,8 +563,14 @@
 /desktop/ui/src/admin/AdminPassword.test.tsx      @dreamference/desktop
 /desktop/ui/src/titletips.ts                     @dreamference/desktop
 /desktop/ui/src/titletips.test.ts                @dreamference/desktop
+/desktop/ui/src/ReviewPaneGit.test.tsx          @dreamference/desktop
+/desktop/ui/src/prsbuttons.test.ts               @dreamference/desktop
+/desktop/ui/src/ReviewPaneStage.test.tsx        @dreamference/desktop
+/desktop/ui/src/ReviewPane.test.tsx             @dreamference/desktop
 /desktop/ui/src/adminPrompt.window.test.tsx       @dreamference/desktop
 /desktop/ui/src/admin/restRequest.ts             @dreamference/desktop
+/desktop/ui/src/admin/pageControls.ts             @dreamference/desktop
+/desktop/ui/src/admin/pythonAdmin.ts              @dreamference/desktop
 /desktop/ui/src/admin/restRequest.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/restRequestEdges.test.ts    @dreamference/desktop
 /desktop/ui/src/admin/v1Send.ts                  @dreamference/desktop
@@ -591,6 +598,7 @@
 /desktop/ui/src/releaseSwitches.ts              @dreamference/desktop
 /desktop/ui/src/admin/pages/labs/LabsPage.tsx     @dreamference/desktop
 /desktop/ui/src/admin/pages/signin/answers.test.tsx @dreamference/desktop
+/desktop/ui/src/admin/pages/fakeNode.testkit.ts @dreamference/desktop
 /desktop/ui/src/admin/pages/labs/labs.test.ts     @dreamference/desktop
 /desktop/ui/src/admin/pages/labs/labsSource.ts    @dreamference/desktop
 /desktop/ui/src/admin/pages/storage/nodeSwitch.test.tsx @dreamference/desktop
@@ -748,6 +756,7 @@
 /dreamference/advisor/ssh_reply.py                @dreamference/nodes
 /dreamference/advisor/advisor_http_handler.py     @dreamference/nodes
 /dreamference/advisor/advisor_http_server.py      @dreamference/nodes
+/dreamference/advisor/advisor_link_server.py      @dreamference/nodes
 /dreamference/advisor/generation_error.py         @dreamference/nodes
 /dreamference/advisor/hf_model_source.py          @dreamference/nodes
 /dreamference/advisor/http_constants.py           @dreamference/nodes
@@ -832,6 +841,8 @@
 /tests/test_group_endpoint_door_parts.py         @dreamference/nodes
 /tests/test_front_door.py                        @dreamference/nodes
 /tests/test_front_door_gate.py                   @dreamference/nodes
+/tests/test_front_door_advisor.py                @dreamference/nodes
+/tests/test_advisor_link_server.py               @dreamference/nodes
 /tests/test_unpaired_node.py                     @dreamference/nodes
 /scripts/frontdoor_two_box.py                    @dreamference/nodes
 /tests/test_frontdoor_two_box.py                 @dreamference/nodes
@@ -1363,6 +1374,7 @@
 /dreamference/vllm_server/model_gate_exec_registry.py @dreamference/models @dreamference/nodes
 /dreamference/vllm_server/model_gate_door.py           @dreamference/models @dreamference/nodes
 /tests/test_model_gate_exec_registry.py          @dreamference/models @dreamference/nodes
+/tests/test_exec_server_sign_in.py               @dreamference/agent
 /tests/test_model_gate_managed.py                @dreamference/models @dreamference/nodes
 /tests/test_model_gate_control_content_length.py @dreamference/models @dreamference/nodes
 /tests/test_advisor_serve_only.py               @dreamference/nodes
@@ -1688,3 +1700,8 @@
 /scripts/qa/windows_qa_parts.py @dreamference/release
 /scripts/qa/windows_qa_launcher.py @dreamference/release
 /tests/test_windows_acl_local_admin_alias.py        @dreamference/nodes @dreamference/security
+/desktop/ui/src/reviewActions.test.tsx           @dreamference/desktop
+/desktop/ui/src/updateNotice.test.tsx            @dreamference/desktop
+/desktop/ui/src/desktopMain.testkit.ts           @dreamference/desktop
+/desktop/ui/src/appRevertTurn.test.tsx           @dreamference/desktop
+/desktop/ui/src/appWorktrees.test.tsx            @dreamference/desktop
