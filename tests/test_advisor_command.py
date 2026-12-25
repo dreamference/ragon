@@ -2538,33 +2538,55 @@ def test_a_command_waits_for_a_wipe_that_has_deregistered_the_stage(env, windows
             FileLock.unlock(wipe)
 
 
-@pytest.mark.parametrize("registered", [False, True])
-@pytest.mark.parametrize("command", ["remove", "stop"])
+@pytest.mark.parametrize("command", ["remove", "stop", "unpair"])
+@pytest.mark.parametrize("command_may", [False, True])
+@pytest.mark.parametrize(
+    ("registered", "wipe_may"), [(True, True), (False, True), (False, False)]
+)  # who is no administrator cannot wipe while a stage is registered
 def test_a_command_beside_a_wipe_opens_nothing_in_the_wiped_folder(
-    env, watch, command, registered, monkeypatch
+    env, watch, command, command_may, registered, wipe_may, monkeypatch
 ):
-    """#2990: it passed the lock of the box and opened the lock file that the wipe was to delete."""
+    """#2990, #3711: it opened the lock file that the wipe was to delete, with rights or without."""
     if not registered:
         assert run(env, "remove") == 0
     monkeypatch.setattr(link_authorization, "BOX_WAIT_S", 0.2)
+    machine, wiper = WindowsServiceManager.machine_folder(), threading.current_thread()
     wipe, codes, opened, real = NodeRemove.wipe_here, [], [], LinkAuthorization._take
 
+    def folder():
+        if not (wipe_may if threading.current_thread() is wiper else command_may):
+            raise PermissionError(errno.EACCES, "access is denied")
+        return machine
+
     def noted(handle, wait_s):
-        opened.append(Path(handle.name).name)
+        opened.append(Path(handle.name))
         real(handle, wait_s)
+
+    def asked() -> None:
+        if command != "unpair":
+            codes.append(run(env, command))
+            return
+        try:
+            with NodeServe.stage_ended(PEER_TAG):
+                codes.append(0)
+        except StageStopError:
+            codes.append(1)
 
     def wiped(keep=()) -> bool:
         done = wipe(keep=keep)
         with monkeypatch.context() as context:
             context.setattr(LinkAuthorization, "_take", staticmethod(noted))
-            beside = threading.Thread(target=lambda: codes.append(run(env, command)))
+            beside = threading.Thread(target=asked)
             beside.start()
             beside.join(30)
         return done
 
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(folder))
     monkeypatch.setattr(NodeRemove, "wipe_here", wiped)
     assert ENDS["wipe"][0](monkeypatch)
-    assert codes == [1, 1] and opened == ["stage.lock"] * 2
+    folders = [Path.home() / each.removeprefix("~/") for each in DATA_FOLDERS]
+    assert codes == [1, 1] and opened
+    assert not [path for path in opened for each in folders if path.is_relative_to(each)]
     assert not env.root.exists()
 
 
@@ -2772,6 +2794,36 @@ def test_a_full_disk_is_not_taken_for_a_missing_right(windows_pair, monkeypatch)
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(_full))
     with pytest.raises(StageStopError, match=FULL):
         LinkAuthorization._box(needed=True)
+
+
+def _sharing_violation() -> OSError:
+    """What Windows raises for a file that another program keeps to itself: no missing right."""
+    error = PermissionError(errno.EACCES, "in use by another process")
+    error.winerror = 32
+    return error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError(errno.ENOSPC, FULL),
+        OSError(errno.EIO, "Input/output error"),
+        OSError(errno.EMFILE, "Too many open files"),
+        _sharing_violation(),
+    ],
+    ids=["full", "input/output", "too many files", "in use"],
+)
+def test_only_a_missing_right_lets_a_command_go_on_without_the_lock_of_the_box(
+    windows_scm, error, monkeypatch
+):
+    """#2990: whatever else fails, a wipe may hold the box."""
+
+    def fails():
+        raise error
+
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(fails))
+    with pytest.raises(StageStopError, match="Could not take the lock"):
+        LinkAuthorization._box(needed=False)
 
 
 def test_unpair_on_a_full_disk_names_the_disk(windows_pair, monkeypatch, capsys):
