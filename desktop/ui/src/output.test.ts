@@ -313,3 +313,114 @@ describe("OutputView as it is driven (G8)", () => {
     expect(broughtIntoView()).toEqual(["0", "2", "1", "0", "1", "2", "0"]);
   });
 });
+
+// The view as the app opens it (App.tsx gives it the store, the target and `onClose`, nothing else),
+// with the system clipboard stood in for through `navigator.clipboard`: what its buttons do when clicked.
+describe("OutputView, as the user drives it (tracker #3504 #3509 #3512)", () => {
+  const output = "Error: failed to compile\nerror: test failed\nERROR: done";
+  let host: HTMLDivElement;
+  let root: Root;
+  /** Puts the page's clipboard back as the test found it; nothing to do until one stands in for it. */
+  let restoreClipboard = () => {};
+
+  beforeEach(() => {
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    restoreClipboard();
+    restoreClipboard = () => {};
+  });
+
+  function show(): OutputViewProps {
+    const props: OutputViewProps = {
+      threads: { "thread-1": makeThread("thread-1", makeCommandItem("cmd-3", "pytest -q", output)) },
+      threadId: "thread-1",
+      itemId: "cmd-3",
+      onClose: vi.fn(),
+    };
+    act(() => root.render(createElement(OutputView, props)));
+    return props;
+  }
+
+  const search = () => host.querySelector<HTMLInputElement>('input[aria-label="Search command output"]')!;
+  /** The counter beside the search box (`"2 of 3"`). */
+  const counter = () => host.querySelector(".output-view-count")?.textContent;
+  /** The current match, by its `data-match-index`. */
+  const current = () => host.querySelector("mark.current")?.getAttribute("data-match-index");
+
+  /** Types `text` into `input` the way a keyboard does, so React sees the change. */
+  function type(input: HTMLInputElement, text: string): void {
+    act(() => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(input, text);
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  }
+
+  /** Stands in for the system clipboard, which the page reaches only through `navigator.clipboard`. */
+  function clipboard() {
+    const before = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true, writable: true });
+    restoreClipboard = () => {
+      if (before) Object.defineProperty(navigator, "clipboard", before);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    };
+    return writeText;
+  }
+
+  it("goes to the next match from the Next button and from Enter, starting again after the last (#3504)", () => {
+    show();
+    const next = host.querySelector<HTMLButtonElement>('button[aria-label="Next match"]')!;
+    expect(next.disabled).toBe(true);
+    type(search(), "error");
+    expect(next.disabled).toBe(false);
+    expect(counter()).toBe("1 of 3");
+    expect(current()).toBe("0");
+
+    act(() => next.click());
+    expect(counter()).toBe("2 of 3");
+    expect(current()).toBe("1");
+    act(() => next.click());
+    expect(counter()).toBe("3 of 3");
+    expect(current()).toBe("2");
+    act(() => next.click());
+    expect(counter()).toBe("1 of 3");
+    expect(current()).toBe("0");
+
+    // Enter in the search box is the Next button's own key (its title says so).
+    const enter = new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    act(() => { search().dispatchEvent(enter); });
+    expect(enter.defaultPrevented).toBe(true);
+    expect(counter()).toBe("2 of 3");
+    expect(current()).toBe("1");
+  });
+
+  it("copies the whole output from the Copy button and says so, or says why it could not (#3509)", async () => {
+    show();
+    const writeText = clipboard();
+    const copy = host.querySelector<HTMLButtonElement>("button.output-view-copy")!;
+    expect(copy.textContent).toBe("Copy");
+    expect(host.querySelector(".output-view-copy-status")).toBeNull();
+
+    await act(async () => { copy.click(); });
+    expect(writeText.mock.calls).toEqual([[output]]);
+    expect(host.querySelector(".output-view-copy-status")?.textContent).toBe("Copied");
+
+    writeText.mockRejectedValueOnce(new Error("Permission denied"));
+    await act(async () => { copy.click(); });
+    expect(writeText.mock.calls).toEqual([[output], [output]]);
+    expect(host.querySelector(".output-view-copy-status")?.textContent).toBe("Copy failed: Permission denied");
+  });
+
+  it("closes from the Close button (#3512)", () => {
+    const props = show();
+    const close = host.querySelector<HTMLButtonElement>("button.output-view-close")!;
+    expect(close.textContent).toBe("Close");
+    act(() => close.click());
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+});
