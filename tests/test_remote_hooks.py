@@ -1040,7 +1040,8 @@ def test_a_rerun_whose_tunnel_fails_leaves_the_name_closed_until_hooks_on(
         assert RemoteSettings.read_private("hooks_secret") == secret, "the skill URL stays"
         assert RemoteHooks.off() == 0
     else:
-        assert RemoteHooks.on() == 1, "what the messages say: it cannot be opened again"
+        assert "remote hooks off" in status, "the way out"
+        assert RemoteHooks.on() == 1, "not before `off` closed it"
 
 
 def test_a_failed_rerun_on_a_full_disk_still_closes_the_box_and_says_what_is_left(
@@ -1148,3 +1149,46 @@ def test_a_certificate_command_never_brings_back_a_hooks_name_closed_meanwhile(
     assert result == [0] and not {"hooks_name", "hooks_cleanup"} & set(record)
     assert bool(record.get("public_certificate")) is (command != "off")
     assert ("relay_name" in record) is (command != "relay-off")
+
+
+# -- a name without its cleanup record (tracker #2811) ------------------------------------------------
+
+
+@pytest.fixture
+def dropped(world):
+    """An open hooks name whose cleanup record a 0.9.11 `remote setup` left out."""
+    world.add({"type": "CAA", "name": HOOKS, "content": '0 iodef "mailto:a@example.org"'})
+    assert RemoteHooks.on() == 0
+    RemoteSettings.write({k: v for k, v in _record().items() if k != "hooks_cleanup"})
+    return world
+
+
+def test_off_closes_a_name_without_cleanup_record_once_its_dns_records_are_gone(dropped, capsys):
+    before = _hooks_records(dropped)
+    assert before and RemoteHooks.renew(_record()) is False
+    assert "remote hooks off" in capsys.readouterr().out, "a failed renewal says the way out"
+    assert RemoteHooks.off() == 1
+    said = capsys.readouterr().out
+    assert _hooks_records(dropped) == before, "nothing proves these records are ragon's"
+    for item in before:
+        assert f"{item['type']} {item.get('content') or json.dumps(item['data'])}" in said
+    assert _listener() is False and dropped.unit_hooks[-1] is False, "the exposure is closed"
+    assert _record()["hooks_name"] == HOOKS
+
+    dropped.records = [r for r in dropped.records if r["name"] != HOOKS]
+    assert RemoteHooks.off() == 0
+    assert "hooks_name" not in _record() and f"{HOOKS} is closed" in capsys.readouterr().out
+    assert RemoteHooks.on() == 0 and RemoteHooks.renew(_record()) is True
+
+
+def test_off_without_cleanup_record_does_not_take_an_unread_dns_list_for_an_empty_one(
+    dropped, monkeypatch
+):
+    dropped.records = [r for r in dropped.records if r["name"] != HOOKS]
+    answer = RemotePublicCertificate._cloudflare
+
+    def cloudflare(cls, method, path, body=None):
+        return (500, {}) if "type=CAA" in path else answer(method, path, body)
+
+    monkeypatch.setattr(RemotePublicCertificate, "_cloudflare", classmethod(cloudflare))
+    assert RemoteHooks.off() == 1 and _record()["hooks_name"] == HOOKS
