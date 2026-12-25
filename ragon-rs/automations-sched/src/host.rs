@@ -428,7 +428,13 @@ fn metrics_pool(body: &[u8]) -> Option<usize> {
 fn reports_no_pool(health: HealthPool, metrics: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(metrics) else { return false };
     let has = |prefix: &str| text.lines().any(|line| line.trim_start().starts_with(prefix));
-    !text.contains("ragon:") && (health == HealthPool::Empty || has("sglang:") || has("vllm:"))
+    !text.contains("ragon:") && (health == HealthPool::Empty || has("sglang:") || has("vllm:") || has("llamacpp:"))
+}
+
+/// LM Studio answers 200 to a route that it does not have, and says so in the body.
+fn says_no_route(body: &[u8]) -> bool {
+    let value = serde_json::from_slice::<Value>(body).ok();
+    value.is_some_and(|value| value["error"].as_str().is_some_and(|error| error.starts_with("Unexpected endpoint or method")))
 }
 
 /// The live engine reports its allocated resident slots in the ragon:sessions gauge.
@@ -456,9 +462,16 @@ fn model_session_pool_for(
     }
     let body = match health {
         Ok((200..300, body)) => body,
+        // Tracker #2514: ragon-serve always has `/health`, so a server without the route (Ollama) has no pool of it.
+        Ok((404, _)) => return SessionPool::NotReported,
         Ok(_) => return SessionPool::Unanswered,
         Err(pool) => return pool,
     };
+    if says_no_route(&body) {
+        return SessionPool::NotReported;
+    }
+    // ragon-serve says a plain `ok`: a server that answers an object may be without `/metrics` (llama.cpp).
+    let object = body.trim_ascii_start().starts_with(b"{");
     let count = match health_pool(&body) {
         None => None,
         Some(HealthPool::Reported(pool)) => Some(pool),
@@ -467,6 +480,8 @@ fn model_session_pool_for(
             Ok((200..300, metrics)) => metrics_pool(&metrics),
             // SGLang without `--enable-metrics` has no such route; ragon-serve always has it.
             Ok((404, _)) if health == HealthPool::Empty => return SessionPool::NotReported,
+            // llama.cpp without `--metrics` says 501.
+            Ok((404 | 501, _)) if object => return SessionPool::NotReported,
             Ok(_) => None,
             Err(pool) => return pool,
         },
