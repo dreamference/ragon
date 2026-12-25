@@ -1389,7 +1389,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // One MCP server per declared app (apps.rs).
     let args = apps::with_servers(command, args, &declared_apps, &codex_home).await;
     let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
-    let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default()).await;
+    let can_drive = ragon_browser::can_drive_browser();
+    let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default(), can_drive).await;
     // `image_search`, when image search is set up on this node and the air gap is not `on` (images.rs).
     let images_server = images::offered(configured.level == airgapped::Level::On, host_is_local(&host));
     let args = images::with_server(args, images_server.as_ref());
@@ -1510,6 +1511,7 @@ async fn with_browser_server(
     tui: bool,
     app_server: bool,
     loader: codex_config::LoaderOverrides,
+    can_drive: bool,
 ) -> Vec<OsString> {
     let user_args = user_args.split(|arg| arg == "--").next().unwrap_or_default();
     let automation = std::env::var_os("RAGON_AUTOMATION_ID").is_some();
@@ -1542,6 +1544,8 @@ async fn with_browser_server(
     let (state, composer) = browser_use_state(codex_home, cwd, user_args, loader)
         .await
         .unwrap_or((BrowserUse::Blocked, false));
+    // Where no browser can be driven, the composer offers nothing: no card, no notice, no `@Browser` (#1228).
+    let composer = composer && can_drive;
     let binary = std::env::current_exe().ok();
     let binary = binary.as_deref().and_then(Path::to_str);
     // Only the desktop launcher publishes app state. A terminal in the same home must leave it alone.
@@ -2868,6 +2872,65 @@ mod tests {
         Ok(())
     }
 
+    /// Runs the browser step for a home with `browser_composer` on, on a machine that can or cannot drive a browser.
+    async fn composer_launch(home: &Path, browser_use: bool, tui: bool, can_drive: bool) -> Vec<OsString> {
+        use codex_config::LoaderOverrides;
+
+        std::fs::write(home.join("config.toml"), format!("[features]\nbrowser_use = {browser_use}\nbrowser_composer = true\n"))
+            .expect("write config");
+        let loader = LoaderOverrides {
+            system_requirements_path: Some(home.join("requirements.toml")),
+            ..LoaderOverrides::without_managed_config_for_tests()
+        };
+        let user_args: Vec<String> = if tui { Vec::new() } else { strings(&["app-server"]) };
+        let args = std::iter::once("ragon".to_string()).chain(user_args.iter().cloned()).map(OsString::from).collect();
+        with_browser_server(args, &user_args, home, tui, !tui, loader, can_drive).await
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_gets_no_terminal_notice() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        composer_launch(home.path(), true, true, false).await;
+        assert!(!home.path().join("browser/first-run").exists());
+        Ok(())
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_gets_no_first_run_card() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        composer_launch(home.path(), true, false, false).await;
+        assert!(!home.path().join("browser/first-run.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_is_not_offered_the_browser_mention() -> anyhow::Result<()> {
+        for browser_use in [true, false] {
+            let home = tempfile::tempdir()?;
+            composer_launch(home.path(), browser_use, false, false).await;
+            assert!(!home.path().join("browser/switchable.json").exists(), "browser_use = {browser_use}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_declares_no_switched_off_server() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        assert_eq!(composer_launch(home.path(), false, false, false).await, ["ragon", "app-server"]);
+        Ok(())
+    }
+
+    /// Asks the real machine, so a native run on each system checks its own answer: nothing on Windows (#1228).
+    #[test]
+    async fn the_browser_mention_follows_what_this_machine_can_drive() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        composer_launch(home.path(), true, false, ragon_browser::can_drive_browser()).await;
+        let offered = cfg!(any(target_os = "linux", target_os = "macos"));
+        assert_eq!(home.path().join("browser/switchable.json").exists(), offered);
+        assert_eq!(home.path().join("browser/first-run.json").exists(), offered);
+        Ok(())
+    }
+
     #[test]
     async fn browser_declaration_is_session_local_and_respects_the_switch() -> anyhow::Result<()> {
         use codex_config::LoaderOverrides;
@@ -2884,7 +2947,7 @@ mod tests {
             let user_args = input.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
             let loader = loader.clone();
             let home = home.path();
-            async move { with_browser_server(args, &user_args, home, tui, app_server, loader).await }
+            async move { with_browser_server(args, &user_args, home, tui, app_server, loader, true).await }
         };
         let app = ["app-server"];
         let declared = declare(&app, false, true).await;
@@ -2943,6 +3006,7 @@ mod tests {
             false,
             true,
             loader.clone(),
+            true,
         )
         .await;
         assert_eq!(
@@ -4552,22 +4616,15 @@ args = ["apps", "serve", "gmail"]
             assert!(failed.is_empty(), "{} cases failed\n{}", failed.len(), failed.join("\n"));
             return;
         };
-        let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
-        // Late: the first question gets no answer at all, so its time limit always ends it.
-        let answer = match case.as_str() {
-            "late" => "[ $(/usr/bin/wc -l < \"$0.asked\") -gt 1 ] || exec /bin/sleep 60\necho '{\"netbirdIp\": \"100.101.102.103/16\", \"fqdn\": \"peer.overlay.invalid\"}'",
-            _ => "exit 1",
-        };
+        // Answered in this process: a stand-in program has to be started within the first question's
+        // two seconds, and a busy machine does not manage that (tracker #2413).
+        let network = serde_json::json!({ "netbirdIp": "100.101.102.103/16", "fqdn": "peer.overlay.invalid" });
         match case.as_str() {
             "no VPN" => destination::without_vpn(),
             "missing" => destination::vpn_program(None),
-            _ => {
-                use std::os::unix::fs::PermissionsExt;
-                let program = home.join("vpn");
-                std::fs::write(&program, format!("#!/bin/sh\necho \"$*\" >> \"$0.asked\"\n{answer}\n")).unwrap();
-                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-                destination::vpn_program(Some(program));
-            }
+            // Late: the first question gets no answer.
+            "late" => destination::vpn_answers(&[None, Some(network)]),
+            _ => destination::vpn_answers(&[None]),
         }
         let listens = [&["--listen", "stdio://"][..], &["--listen=stdio://"], &[]];
         for listen in listens.into_iter().take(if case == "no VPN" { 3 } else { 1 }) {
@@ -4579,9 +4636,12 @@ args = ["apps", "serve", "gmail"]
             let reason = if case.starts_with("failing") { NO_NETWORK } else { node::CLIENT_LEFT };
             assert_eq!(error.to_string(), reason, "{listen:?}");
         }
-        let questions = std::fs::read_to_string(home.join("vpn.asked")).unwrap_or_default();
-        assert!(questions.lines().all(|line| line == "status --json"), "{questions}");
-        assert_eq!(questions.lines().count() >= 2, !["no VPN", "missing"].contains(&case.as_str()), "{questions}");
+        // A question with no answer is asked again with more time; a case without a client asks none.
+        let asked = destination::vpn_questions();
+        match case.as_str() {
+            "no VPN" | "missing" => assert!(asked.is_empty(), "{asked:?}"),
+            _ => assert_eq!(asked[..2], [Duration::from_secs(2), Duration::from_secs(15)], "{asked:?}"),
+        }
     }
 
     #[test]

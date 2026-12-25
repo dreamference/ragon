@@ -164,3 +164,9 @@ def test_a_missing_subcommand_or_pin_is_refused(tmp_path):
     assert no_cmd.value.code == 2
     with pytest.raises((SystemExit, FileNotFoundError)):
         stage.main(["--pin", str(tmp_path / "none.json"), "decide", "--version", VERSION])
+
+
+def test_a_tarball_without_the_serve_binary_does_not_pass(tmp_path):
+    tarball = make_tarball(tmp_path / ASSET, {"bin/other": b"serve"})
+    with pytest.raises(SystemExit, match=rf"{ASSET} has no bin/ragon-serve"):
+        stage.check(tarball, make_pin(tarball))
