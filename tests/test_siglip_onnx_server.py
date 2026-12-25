@@ -285,7 +285,7 @@ def test_body_limit_and_transfer_encoding_refused(server_url, monkeypatch):
 
 
 def test_the_next_request_is_not_told_busy_while_the_last_one_closes(server_url, monkeypatch):
-    from dreamference.chat import siglip_onnx_server, sidecar_http_server
+    from dreamference.chat import sidecar_http_server, siglip_onnx_server
 
     close = sidecar_http_server.SidecarHTTPServer.shutdown_request
 
