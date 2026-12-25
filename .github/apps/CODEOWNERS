@@ -543,6 +543,7 @@
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web
 /dreamference/chat/sidecar_http_server.py       @dreamference/web
+/dreamference/chat/sidecar_request_handler.py   @dreamference/web
 /dreamference/chat/api_sidecars.py              @dreamference/nodes
 /dreamference/chat/api_sidecar.py               @dreamference/nodes
 /dreamference/chat/embedding/                   @dreamference/nodes

@@ -20,11 +20,12 @@ import sys
 from email.parser import BytesParser
 from email.policy import HTTP
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Final
 
 from dreamference.chat.sidecar_http_server import SidecarHTTPServer, discard_unread
+from dreamference.chat.sidecar_request_handler import SidecarRequestHandler
 from dreamference.chat.speech_faster_whisper import MODEL, FasterWhisper
 from dreamference.chat.speech_stand_in import StandInTranscriber
 from dreamference.chat.speech_transcriber import Transcriber
@@ -94,7 +95,7 @@ def parse_multipart(content_type: str, body: bytes) -> dict[str, tuple[str, byte
     return fields
 
 
-class SpeechHandler(BaseHTTPRequestHandler):
+class SpeechHandler(SidecarRequestHandler):
     """Answers `/v1/audio/transcriptions` and `/health`."""
 
     transcriber: Transcriber = StandInTranscriber()
@@ -120,7 +121,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
         if status != HTTPStatus.OK and not self._body_consumed:
             discard_unread(self.connection, self.rfile)
 
-    def do_GET(self) -> None:
+    def do_GET(self) -> None:  # noqa: N802 - base name
         """Answers the health check."""
         if self.path == HEALTH_PATH:
             self._send(200, {"status": "ok", "model": MODEL, "device": "cpu"})
@@ -182,7 +183,7 @@ class SpeechHandler(BaseHTTPRequestHandler):
         prompt = fields.get(PROMPT_FIELD, ("", b""))[1].decode("utf-8", "replace").strip()
         return media, audio, prompt
 
-    def do_POST(self) -> None:
+    def do_POST(self) -> None:  # noqa: N802 - base name
         """Transcribes one recording."""
         if self.path != TRANSCRIPTIONS_PATH:
             self._send(404, {"error": "not found"})
