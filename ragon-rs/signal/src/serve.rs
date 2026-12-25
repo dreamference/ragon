@@ -1644,11 +1644,6 @@ mod tests {
             rows.len()
         };
 
-        // Such tags get no answer: the refusal is still a line (GR-15).
-        daemon.strangers_on = false;
-        daemon.on_group(&from, &tag).await;
-        assert_eq!(lines("not-a-member"), 1);
-
         // One question runs, a few wait, the next is turned away for room.
         daemon.strangers_on = true;
         for _ in 0..=crate::group_turns::WAITING + 1 {
@@ -1656,19 +1651,66 @@ mod tests {
         }
         assert_eq!(lines("refused-capacity"), 1);
 
-        // Past the hourly limit every try is a line, though the group is told once.
+        // Past the hourly limit a try is a line too, though the group is told once.
         for _ in 0..crate::strangers::USER_PER_HOUR {
             daemon.on_stranger("room", "stranger", "secret words").await;
         }
         assert_eq!(lines("refused-rate-user"), crate::group_turns::WAITING + 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
-        // A flood of tags that get no answer cannot grow the file without end.
+    /// A linked daemon with one allowed group, and a tag in it by somebody not named.
+    fn tagged_by_a_stranger(dir: &std::path::Path) -> (Daemon, envelope::Envelope, envelope::GroupMessage) {
+        let mut daemon = fake_daemon(dir, 9);
+        daemon.config.mode = Mode::Linked { own_device: 2 };
+        daemon.config.own_uuid = Some("own".to_string());
+        groups::Groups::apply(&daemon.state_dir, &groups::Change::Allow { group: "room", name: "Group" }).unwrap();
+        let tag = envelope::GroupMessage { group_id: "room".into(), text: "hello".into(), mentions: vec!["own".into()], quote_author: None, quote_timestamp: None, quote_text: None };
+        let from = envelope::Envelope { source_uuid: Some("stranger".into()), source_number: None, source_device: None, timestamp: now_ms(), body: envelope::Body::Group(tag.clone()) };
+        (daemon, from, tag)
+    }
+
+    /// The refusals in the group log, as (kind, sender).
+    fn refusals(state: &std::path::Path) -> Vec<(String, String)> {
+        let log = std::fs::read_to_string(state.join("group-admin.log")).unwrap_or_default();
+        let field = |row: &Value, name: &str| row[name].as_str().unwrap_or_default().to_string();
+        log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|r| r["change"] == "refusal").map(|r| (field(&r, "kind"), field(&r, "user"))).collect()
+    }
+
+    #[tokio::test]
+    async fn bug_2955_a_flood_of_refused_questions_has_an_hourly_limit_of_lines_per_sender_and_per_group() {
+        let dir = std::env::temp_dir().join(format!("signal-refusal-flood-{:032x}", rand::random::<u128>()));
+        let (mut daemon, _, _) = tagged_by_a_stranger(&dir);
+        daemon.strangers_on = true;
+        let state = daemon.state_dir.clone();
+        for _ in 0..200 {
+            daemon.on_stranger("room", "stranger", "hello").await;
+        }
+        let lines = refusals(&state);
+        assert_eq!(lines.iter().filter(|(kind, _)| kind != "rate-limit").count(), strangers::USER_PER_HOUR, "one sender: {} lines", lines.len());
+        assert_eq!(lines.iter().filter(|(kind, _)| kind == "rate-limit").count(), 1, "one line stands for the rest");
+        // Many senders: the group's own limit holds.
+        for n in 0..300 {
+            daemon.on_stranger("room", &format!("other-{n}"), "hello").await;
+        }
+        let lines = refusals(&state);
+        assert_eq!(lines.iter().filter(|(kind, _)| kind != "rate-limit").count(), strangers::GROUP_PER_HOUR, "one group: {} lines", lines.len());
+        assert_eq!(lines.iter().filter(|(kind, _)| kind == "rate-limit").count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bug_2956_a_strangers_tag_leaves_no_line_while_messenger_groups_is_off() {
+        let dir = std::env::temp_dir().join(format!("signal-strangers-off-{:032x}", rand::random::<u128>()));
+        let (mut daemon, from, tag) = tagged_by_a_stranger(&dir);
         daemon.strangers_on = false;
-        for n in 0..100 {
+        let state = daemon.state_dir.clone();
+        for n in 0..3 {
             let again = envelope::Envelope { timestamp: from.timestamp + n, ..from.clone() };
             daemon.on_group(&again, &tag).await;
         }
-        assert_eq!((lines("not-a-member"), lines("rate-limit")), (crate::strangers::USER_PER_HOUR, 1));
+        assert_eq!(refusals(&state), Vec::new());
+        assert!(!std::fs::read_to_string(state.join("group-admin.log")).unwrap().contains("stranger"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1266,3 +1266,58 @@ async fn gr11_a_turn_the_backend_refused_costs_no_allowance() {
     assert_eq!(capacity.len(), 10, "{log}");
     assert!(capacity.iter().all(|v| v["user"] == "99" && v["chat"].as_str().is_some_and(|c| !c.is_empty())), "{log}");
 }
+
+/// The refusals in the group log, as their kinds.
+fn refusal_kinds(rig: &Rig) -> Vec<String> {
+    let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap_or_default();
+    log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|r| r["change"] == "refusal").map(|r| r["kind"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn bug_2955_a_flood_over_the_question_limit_has_an_hourly_limit_of_lines_per_sender_and_per_group() {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    let (mut rig, _answers, _) = rig_answers("flood-rate");
+    at(&mut rig, &clock);
+    rig.allow(&[]);
+    for i in 1..=ragon_chat::grouplog::USER_PER_HOUR {
+        rig.say("99", true, "question").await;
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    for _ in 0..200 {
+        rig.say("99", true, "over").await;
+    }
+    let kinds = refusal_kinds(&rig);
+    assert_eq!(kinds.iter().filter(|k| *k == "refused-rate-user").count(), ragon_chat::grouplog::USER_PER_HOUR, "one sender: {} lines", kinds.len());
+    assert_eq!(kinds.iter().filter(|k| *k == "rate-limit").count(), 1, "one line stands for the rest");
+    // The hour is over: a refusal is a line again.
+    clock.store(1_003_600, std::sync::atomic::Ordering::SeqCst);
+    for i in 11..=20 {
+        rig.say("99", true, "question").await;
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    rig.say("99", true, "over").await;
+    assert_eq!(refusal_kinds(&rig).len(), kinds.len() + 1);
+}
+
+#[tokio::test]
+async fn bug_2955_a_flood_while_every_answer_is_busy_has_an_hourly_limit_of_lines() {
+    let (mut rig, _answers, _) = rig_answers("flood-busy");
+    rig.allow(&[]);
+    for who in 0..ragon_chat::hub::ANSWERS_RUNNING_MAX {
+        rig.say(&format!("{}", 100 + who), true, "hello").await;
+    }
+    let _ = rig.shown();
+    for _ in 0..50 {
+        rig.say("99", true, "hello").await;
+    }
+    // What the group is told does not change.
+    assert_eq!(rig.notices().len(), 50);
+    let kinds = refusal_kinds(&rig);
+    assert_eq!(kinds.iter().filter(|k| *k == "refused-capacity").count(), ragon_chat::grouplog::USER_PER_HOUR, "one sender: {} lines", kinds.len());
+    for who in 0..200 {
+        rig.say(&format!("s{who}"), true, "hello").await;
+    }
+    let kinds = refusal_kinds(&rig);
+    assert_eq!(kinds.iter().filter(|k| *k == "refused-capacity").count(), ragon_chat::grouplog::GROUP_PER_HOUR, "one group: {} lines", kinds.len());
+    assert_eq!(kinds.iter().filter(|k| *k == "rate-limit").count(), 1);
+}
