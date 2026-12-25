@@ -4,7 +4,8 @@ import { act } from "react";
 import { ADMIN_PASSWORD } from "./pythonAdmin";
 
 export async function until<T>(read: () => T | undefined | null | false, what: string): Promise<T> {
-  for (let i = 0; i < 600; i++) {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
     const found = read();
     if (found) return found;
     await act(async () => { await new Promise(done => setTimeout(done, 10)); });
