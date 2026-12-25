@@ -2315,6 +2315,8 @@ class Watch:
         return (0, b"ssh-ed25519 AAAApeer\n") if keep else (limit, b"")
 
     def _run(self, args, **options):
+        if args[0] == "docker":
+            return subprocess.CompletedProcess(args, 0, "", "")  # no model server runs
         if args[0] != "ssh":
             return self.scm.run(args, **options)
         self._ask(args[-1].split()[0])
