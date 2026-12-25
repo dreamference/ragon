@@ -155,6 +155,48 @@ def test_setup_leaves_the_users_forge_switch_alone(box):
     assert not ForgeSettings.config_path().exists()
 
 
+def at_a_terminal(monkeypatch, answer: str) -> list[str]:
+    asked: list[str] = []
+
+    def typed(question: str = "") -> str:
+        asked.append(question)
+        if not answer:
+            raise EOFError
+        return answer
+
+    monkeypatch.setattr("sys.stdin", Mock(isatty=lambda: True))
+    monkeypatch.setattr("builtins.input", typed)
+    return asked
+
+
+@pytest.mark.parametrize("answer", ["n", ""])
+def test_setup_asks_before_the_desktop_goes_off_and_a_no_changes_nothing(
+    box, monkeypatch, capsys, answer
+):
+    asked = at_a_terminal(monkeypatch, answer)
+    assert box.setup() == 1
+    assert len(asked) == 1 and "text-only" in capsys.readouterr().out
+    assert set(box.states().values()) == {"running"} and box.units.on
+    assert box.env.system.default_target() == "graphical.target"
+    assert AdvisorState.read(box.root) == AdvisorState()
+
+
+def test_one_yes_turns_the_desktop_off_and_remove_brings_it_back(box, monkeypatch):
+    asked = at_a_terminal(monkeypatch, "y")
+    assert box.setup() == 0
+    assert len(asked) == 1 and box.env.system.default_target() == "multi-user.target"
+    assert box.setup() == 0
+    assert len(asked) == 1  # it is off already
+    assert run(box.env, "remove") == 0
+    assert box.env.system.default_target() == "graphical.target"
+
+
+def test_setup_that_keeps_the_desktop_asks_nothing(box, monkeypatch):
+    asked = at_a_terminal(monkeypatch, "n")
+    assert run(box.env, "setup", "--half", "0", "--peer", "peer-a", "--keep-desktop") == 0
+    assert not asked and box.env.system.default_target() == "graphical.target"
+
+
 def test_a_setup_that_fails_starts_the_services_again(box, monkeypatch):
     seen = {}
 
@@ -446,6 +488,21 @@ def test_status_of_a_normal_node_has_no_new_row(box, monkeypatch):
     assert not {"Machine Role", "Off Here", "Still Running", "Code Forge Copies"} & set(
         status_rows(monkeypatch)
     )
+
+
+def test_only_half_of_a_pair_is_an_advisor_machine(box):
+    """A single machine that serves a whole advisor model records no half, and runs what it ran."""
+    box.root.mkdir(parents=True)
+    AdvisorState(installed=True, peer="", previous_target="graphical.target").write(box.root)
+    box.server_start()
+    assert set(box.states().values()) == {"running"} and box.units.on
+
+
+def test_status_says_that_the_only_copy_is_the_records_own(box, monkeypatch):
+    ForgeSettings.update_state(role=ROLE_RECORD)
+    ForgeBackup.write_status({"ok": False, "sent_to": [], "error": "reached 0 of 2 nodes"})
+    row = status_rows(monkeypatch)["Code Forge Copies"]
+    assert "only this machine's" in row and "advisor machine" in row
 
 
 def test_status_says_that_too_few_other_nodes_hold_a_copy(box, monkeypatch):
