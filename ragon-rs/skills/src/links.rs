@@ -293,8 +293,8 @@ mod path_tests {
         let folder = crate::testing::scratch("blocked-link");
         let link = folder.join("from-ragon/doc");
         let set = LinkSet {
-            agent: "ragon",
-            source: Source::Within(Vec::new()),
+            agent: "ragon".to_string(),
+            source: Source::Folder(folder.clone()),
             links: BTreeMap::from([("doc".to_string(), folder.clone())]),
         };
         let refused = |_: &Path| Err(io::Error::from_raw_os_error(UNTRUSTED_MOUNT_POINT));
