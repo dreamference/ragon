@@ -3616,7 +3616,7 @@ impl Hub {
                 if let Some(reason) = params.get("reason").and_then(Value::as_str) {
                     text.push_str(&format!(": {}", cut(reason, 500)));
                 }
-                text.push_str(&format!("\n{}", cut(&params.get("permissions").cloned().unwrap_or(Value::Null).to_string(), 600)));
+                text.push_str(&format!("\n{}", literal(&params.get("permissions").cloned().unwrap_or(Value::Null).to_string())));
                 (text, vec!["Approve for this answer".to_string(), "Decline".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
             "item/tool/requestUserInput" => {
@@ -3747,7 +3747,7 @@ impl Hub {
                 text.push_str(&format!("\nTo reach: {}", crate::grouplog::plain(&cut(host, 200))));
             }
             if !params["additionalPermissions"].is_null() {
-                text.push_str(&format!("\nWith more permissions: {}", cut(&params["additionalPermissions"].to_string(), 600)));
+                text.push_str(&format!("\nWith more permissions: {}", literal(&params["additionalPermissions"].to_string())));
             }
             text.push_str(if ask.owner_only { "\nOnly the owner can answer this." } else { "\nOnly the owner or a named member can answer this." });
         }
