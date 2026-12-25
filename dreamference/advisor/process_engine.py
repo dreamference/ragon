@@ -1,4 +1,4 @@
-"""The real advisor engine: one detached process per box over the `ragon-glm53-pair` program."""
+"""The real advisor engine: one detached process per box over the stage program."""
 
 import json
 import os
@@ -16,22 +16,16 @@ from typing import Final
 
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST, MODELS_PATH
 from dreamference.advisor.installed_stage import InstalledStage
-from dreamference.advisor.link_binding import KEY_NAME, PEERS_NAME
-from dreamference.advisor.stage_record import HALVES, StageRecord
+from dreamference.advisor.link_binding import KEY_NAME, NEXT_NAME, PEERS_NAME
+from dreamference.advisor.mac_processes import MACOS, MacProcesses
+from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.start_memory import StartMemory
 from dreamference.advisor.state import AdvisorState
 
-ENGINE_BINARY: Final[str] = "ragon-glm53-pair"
-FIRST_LAYER_OF_HALF_1: Final[int] = 24
-LAST_LAYER: Final[int] = 44
-LAYERS: Final[tuple[str, str]] = (
-    f"0-{FIRST_LAYER_OF_HALF_1 - 1}",
-    f"{FIRST_LAYER_OF_HALF_1}-{LAST_LAYER}",
-)
 LINK_PORT: Final[int] = 7611
 STOP_WAIT_S: Final[float] = 10.0
 KILL_WAIT_S: Final[float] = 60.0  # after SIGKILL the system still frees tens of GB of weights
-START_WAIT_S: Final[float] = 900.0  # half 1 listens only once its weights are loaded
+START_WAIT_S: Final[float] = 900.0  # a stage listens only once its weights are loaded
 POLL_S: Final[float] = 0.1
 LOG_LINE_CHARS: Final[int] = 200
 LOG_TAIL_BYTES: Final[int] = 64 * 1024  # the last message is in there; the log only ever grows
@@ -55,10 +49,10 @@ KILL_SIGNAL: Final[int] = getattr(signal, "SIGKILL", signal.SIGTERM)  # Windows 
 
 
 class ProcessAdvisorEngine:
-    """Starts this box's half as a detached process and finds it again by its pid file.
+    """Starts this box's stage as a detached process and finds it again by its pid file.
 
-    Half 1 is the stage program itself, listening for the link. Half 0 is the loopback HTTP front
-    (`http_server`), which runs the stage-0 program once per question.
+    Stage 0 is the loopback HTTP front (`http_server`), which runs the stage-0 program once per
+    question. Every other stage is the stage program itself, listening for the stage before it.
 
     Setup, status and remove are separate commands, so the engine's identity lives in
     `<root>/engine.pid`, not in this object.
@@ -68,7 +62,7 @@ class ProcessAdvisorEngine:
         self,
         root: Path,
         peer_address: Callable[[], str | None],
-        binary: str = ENGINE_BINARY,
+        binary: str | None = None,
         spawn: Callable[[list[str], Path], int] | None = None,
         alive: Callable[[int], bool] | None = None,
         identity: Callable[[int], str | None] | None = None,
@@ -77,25 +71,33 @@ class ProcessAdvisorEngine:
 
         Args:
             root (Path): The advisor state directory.
-            peer_address (Callable[[], str | None]): The address the peer answers at now.
-            binary (str): The engine's stage program.
+            peer_address (Callable[[], str | None]): The address the next stage answers at now.
+            binary (str | None): The engine's stage program; the layout's when None.
             spawn (Callable | None): Starts argv, logging to a path; returns the pid.
             alive (Callable | None): Whether a pid is a running process.
             identity (Callable | None): The process's start identity (None when it is gone).
         """
         self.root = root
         self.peer_address = peer_address
-        self.binary = binary
+        self.layout = AdvisorState.read(root).layout()  # what the stages run; replaceable
+        self._binary = binary
         self._spawn = spawn or self._spawn_detached
         self._alive = alive or self._pid_alive
         self._identity = identity or self._start_identity
         self.port = DEFAULT_PORT  # the loopback port of half 0's front; replaceable
         self.link_port = LINK_PORT  # the port of the stage link; replaceable
         self.start_wait_s = START_WAIT_S  # how long a start may take; replaceable
-        # Whether half 0 calls the pair ready, asked by half 1; replaceable, "no" until it is set.
+        # Whether stage 0 calls all stages ready, asked by the others, and what the other machines'
+        # stages run; both replaceable, "no" and nothing until they are set.
         self.peer_ready: Callable[[], bool] = lambda: False
+        self.others: Callable[[], dict[int, StageRecord | None]] = dict
         self.memory = StartMemory(root)
         self._held: subprocess.Popen[bytes] | None = None  # spawned, still behind its gate
+
+    @property
+    def binary(self) -> str:
+        """The stage program."""
+        return self._binary or self.layout.program
 
     def unavailable(self) -> str:
         """Why this box has no engine to run, or "" when the stage program is installed."""
@@ -112,6 +114,7 @@ class ProcessAdvisorEngine:
                 stdout=out,
                 stderr=out,
                 start_new_session=True,
+                env={**os.environ, **dict(self.layout.environment)},
             )
         return self._held.pid
 
@@ -159,6 +162,8 @@ class ProcessAdvisorEngine:
             return False
         except PermissionError:
             return True
+        if sys.platform == MACOS:
+            return not MacProcesses().ended(pid)
         try:  # a zombie of ours is not running, unless its other threads still are
             state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
             return state != ZOMBIE or len(list(Path(f"/proc/{pid}/task").iterdir())) > 1
@@ -190,23 +195,29 @@ class ProcessAdvisorEngine:
         """The stage command of `half`.
 
         Raises:
-            RuntimeError: The link key files are missing, or half 0 has no peer address.
+            RuntimeError: The link key files are missing, or the next stage has no address.
         """
-        key, peers = self.root / KEY_NAME, self.root / PEERS_NAME
+        key, peers, behind = (self.root / name for name in (KEY_NAME, PEERS_NAME, NEXT_NAME))
+        layout, last = self.layout, self.layout.stages - 1
         if not (key.is_file() and peers.is_file()):
             raise RuntimeError(f"the pair link files {KEY_NAME} and {PEERS_NAME} are missing")
-        link = ["--link-key", str(key), "--link-peers", str(peers)]
-        base = [self.binary, "--ckpt", str(model_dir), "--stage", str(half)]
-        if half == 1:
-            return [*base, "--layers", LAYERS[1], "--listen", str(self.link_port), *link]
-        address = self.peer_address()
-        if not address:
-            raise RuntimeError("the peer is not on the network")
-        return [*base, "--layers", LAYERS[0], "--peer", f"{address}:{self.link_port}", *link]
+        argv = [self.binary, "--ckpt", str(model_dir), "--stage", str(half)]
+        argv += ["--layers", layout.layers[half]]
+        if last > 1:  # two stages have one cut, and `--layers` says it
+            argv += ["--stage-cuts", ",".join(map(str, layout.firsts[1:]))]
+        if half > 0:
+            argv += ["--listen", str(self.link_port)]
+        if half < last:
+            address = self.peer_address()
+            if not address:
+                raise RuntimeError("the peer is not on the network")
+            argv += ["--peer", f"{address}:{self.link_port}"]
+        argv += ["--link-key", str(key), "--link-peers", str(peers)]
+        return [*argv, "--next-link-peers", str(behind)] if 0 < half < last else argv
 
     def command(self, stage_argv: list[str], model_dir: Path, half: int) -> list[str]:
-        """What is spawned: half 0 runs the HTTP front over the stage command, half 1 the stage itself."""
-        if half == 1:
+        """What is spawned: stage 0 runs the HTTP front over the stage command, any other itself."""
+        if half != 0:
             return stage_argv
         return [
             sys.executable, "-m", "dreamference.advisor.http_server",
@@ -236,6 +247,8 @@ class ProcessAdvisorEngine:
 
     def _group(self, leader: int) -> list[int]:
         """The running processes in the group `leader` started: half 0's stage program is in it."""
+        if sys.platform == MACOS:
+            return list(MacProcesses().group(leader))
         found = []
         for stat in Path("/proc").glob("[0-9]*/stat"):
             try:
@@ -249,6 +262,9 @@ class ProcessAdvisorEngine:
 
     def _left_behind(self, leader: int) -> bool:
         """Whether a stage program outlived its front: its command names this box's link key."""
+        if sys.platform == MACOS:
+            commands = MacProcesses().group(leader).values()
+            return any(str(self.root / KEY_NAME) in command for command in commands)
         key = os.fsencode(self.root / KEY_NAME)
         return any(key in self._arguments(pid) for pid in self._group(leader))
 
@@ -271,7 +287,7 @@ class ProcessAdvisorEngine:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         log = self.root / LOG_NAME
         # Half 0 starts its stage for each question; its front does the same step there.
-        held_back = self.memory.give_back(partial(self._note, log)) if half == 1 else ""
+        held_back = self.memory.give_back(partial(self._note, log)) if half != 0 else ""
         logged = log.stat().st_size if log.exists() else 0
         pid = self._spawn(self.command(argv, model_dir, half), log)
         try:
@@ -297,7 +313,7 @@ class ProcessAdvisorEngine:
         deadline = time.monotonic() + self.start_wait_s
         while self._alive(pid):
             with suppress(OSError):
-                if self._tcp_states(pid, port) & SERVING:
+                if self._serves(pid, port):
                     return
             if time.monotonic() > deadline:
                 raise RuntimeError(
@@ -368,13 +384,20 @@ class ProcessAdvisorEngine:
 
     def identity(self) -> tuple[str, str]:
         """The SHA-256 of the stage program, which the engine compares too, and the layers' split."""
-        return InstalledStage(self.root, self.binary).build(), "/".join(LAYERS)
+        return InstalledStage(self.root, self.binary).build(), self.layout.split
 
     def endpoint(self) -> tuple[str, str]:
-        """Half 0 serves HTTP on loopback (no CA); half 1 only listens for the link, so no address."""
-        if AdvisorState.read(self.root).half == 1:
+        """Stage 0 serves HTTP on loopback (no CA); the others only listen for the link: no address."""
+        if AdvisorState.read(self.root).half != 0:
             return "", ""
         return f"http://{HOST}:{self.port}", ""
+
+    @classmethod
+    def _serves(cls, pid: int, port: int) -> bool:
+        """Whether process `pid` itself listens on local port `port` or holds a connection there."""
+        if sys.platform == MACOS:
+            return MacProcesses().serves(pid, port)
+        return bool(cls._tcp_states(pid, port) & SERVING)
 
     @staticmethod
     def _tcp_states(pid: int, port: int) -> set[str]:
@@ -413,22 +436,32 @@ class ProcessAdvisorEngine:
         """The pid setup recorded, while that very process holds its half's port."""
         pid = self._pid()
         half = AdvisorState.read(self.root).half
-        if pid is None or half not in HALVES or not self._alive(pid):
+        if (
+            pid is None
+            or half is None
+            or half not in range(self.layout.stages)
+            or not self._alive(pid)
+        ):
             return None
         try:
-            return pid if self._tcp_states(pid, self._port(half)) & SERVING else None
+            return pid if self._serves(pid, self._port(half)) else None
         except OSError:
             return None
 
     def record(self) -> StageRecord | None:
-        """What this box's half runs, for the other box; None unless it serves and is whole."""
+        """What this box's stage runs, for the others; None unless it serves and is whole."""
         return InstalledStage(self.root, self.binary).record() if self._serving() else None
 
-    def healthy(self) -> bool:
-        """Whether the pair answers: this box's process serves its half, whole, and so does the other.
+    def stages(self) -> dict[int, StageRecord | None]:
+        """What the stage of every machine runs, by stage; None for one that does not answer."""
+        own = AdvisorState.read(self.root).half
+        return {**self.others(), **({} if own is None else {own: self.record()})}
 
-        Half 0's front asks the peer's stage and compares the two halves (`PairReadiness`); half 1 asks
-        half 0 for that verdict.
+    def healthy(self) -> bool:
+        """Whether the setup answers: this box's process serves its stage, whole, and so do the others.
+
+        Stage 0's front asks the others and compares all stages (`PairReadiness`); the others ask
+        stage 0 for that verdict.
         """
         pid, own = self._serving(), self.record()
         if pid is None or own is None:
