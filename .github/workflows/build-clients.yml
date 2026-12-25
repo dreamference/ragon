@@ -302,6 +302,17 @@ jobs:
           . "$RUNNER_TEMP/launcher-sandbox-env"
           cd "$RAGON_EXPORT"
           RAGON_RELEASE_GATE=1 cargo test --release -p ragon-launcher --test sandbox_workspace_write -- --nocapture
+      # The built ragon under Seatbelt against a loopback stand-in model (#2506, #2754): `ragon exec`
+      # and the terminal interface contact no vendor and never open a ChatGPT sign-in left in ~/.codex,
+      # and the controls check that an unlisted port or a read of ~/.codex kills the process.
+      - name: Check the built ragon contacts no vendor
+        if: runner.os == 'macOS'
+        run: |
+          test -x "$RAGON_BIN/ragon"
+          RAGON_REQUIRE_BUILT=1 RAGON_E2E_RAGON="$RAGON_BIN/ragon" \
+            python -m pytest -q -rs \
+            tests/test_ragon_no_vendor_contact.py \
+            tests/test_ragon_no_vendor_contact_mac.py
       # Apple's notary knows each binary from here on, so Gatekeeper accepts one that arrives with a
       # quarantine mark (downloaded by a browser). A bare binary cannot carry a stapled ticket; the
       # check is online. Notarising does not change the files.
