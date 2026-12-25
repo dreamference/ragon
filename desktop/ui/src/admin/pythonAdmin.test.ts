@@ -81,8 +81,8 @@ describe("findPython order (#3777)", () => {
 });
 
 describe("runnerEnv (#3779)", () => {
-  const person = { PATH: "/bin", SystemRoot: "C:\\Windows", windir: "C:\\Windows", TEMP: "C:\\Users\\p\\Temp",
-    RAGON_TOKEN: "secret", AWS_SECRET_ACCESS_KEY: "k", HOME: "/home/p" } as NodeJS.ProcessEnv;
+  const person = { PATH: "/bin", SystemRoot: "C:\\Windows", windir: "C:\\Windows", TEMP: "C:\\Users\\user\\Temp",
+    RAGON_TOKEN: "secret", AWS_SECRET_ACCESS_KEY: "k", HOME: "/home/user" } as NodeJS.ProcessEnv;
   const home = path.join("scratch", "home");
 
   it("passes the few variables Windows needs, by name, and points TEMP at the scratch home", () => {
