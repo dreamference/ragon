@@ -1,5 +1,7 @@
 """PublicWebTimer unit files and systemd calls; PublicWebNotice outbox call (no systemd, no monitor)."""
 
+import os
+import shlex
 import subprocess
 
 import pytest
@@ -31,10 +33,29 @@ def test_units_wire_the_alert_and_the_six_hour_timer():
     assert set(units) == {SERVICE_UNIT, ALERT_UNIT, TIMER_UNIT}
     assert f"OnFailure={ALERT_UNIT}" in units[SERVICE_UNIT]
     assert "web public renew" in units[SERVICE_UNIT]
-    assert "owner-notify" in units[ALERT_UNIT] and SERVICE_UNIT in units[ALERT_UNIT]
+    assert SERVICE_UNIT in units[ALERT_UNIT]
     assert "OnCalendar=*-*-* 00/6:41:00 UTC" in units[TIMER_UNIT]
     assert "WantedBy=timers.target" in units[TIMER_UNIT]
     assert all(text.startswith(timer_mod.HEADER) for text in units.values())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the unit's command is a POSIX program")
+def test_the_alert_unit_runs_the_node_monitor_that_ragon_installs(tmp_path):
+    """The unit's own command, with only what an install puts into `~/.local/bin` (tracker #2988)."""
+    line = next(
+        text.removeprefix("ExecStart=")
+        for text in PublicWebTimer.units()[ALERT_UNIT].splitlines()
+        if text.startswith("ExecStart=")
+    )
+    argv = shlex.split(line.replace("%h", str(tmp_path)))
+    monitor = tmp_path / ".local" / "bin" / "ragon-node-monitor"
+    monitor.parent.mkdir(parents=True)
+    monitor.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{tmp_path}/said"\n')
+    monitor.chmod(0o755)
+    subprocess.run(argv, check=True, timeout=30)
+    command, option, text = (tmp_path / "said").read_text().splitlines()
+    assert (command, option) == ("notice-add", "--text") and len(text) <= TEXT_LIMIT
+    assert text.startswith("Public page: the certificate renewal failed.")
 
 
 def test_install_writes_units_then_enables_the_timer(tmp_path, monkeypatch):

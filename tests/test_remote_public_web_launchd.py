@@ -246,14 +246,16 @@ def test_the_renewal_runs_every_six_hours_and_tells_the_owner_when_it_fails(mac:
     said = Path.home() / "said"
     folder = Path.home() / ".local" / "bin"
     folder.mkdir(parents=True)
-    for name, code in (("ragon-admin", 1), ("owner-notify", 0)):
+    for name, code in (("ragon-admin", 1), ("ragon-node-monitor", 0)):
         program = folder / name
         program.write_text(f'#!/bin/sh\necho "{name}:$*" >> "{said}"\nexit {code}\n')
         program.chmod(0o755)
     subprocess.run(job["ProgramArguments"], check=True, timeout=30)
     admin, notice = said.read_text().splitlines()
     assert admin == "ragon-admin:web public renew"
-    assert notice.startswith("owner-notify:Public page: the certificate renewal failed.")
+    assert notice.startswith(
+        "ragon-node-monitor:notice-add --text Public page: the certificate renewal failed."
+    )
     (folder / "ragon-admin").write_text("#!/bin/sh\nexit 0\n")
     said.unlink()
     subprocess.run(job["ProgramArguments"], check=True, timeout=30)
