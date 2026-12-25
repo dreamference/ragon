@@ -2121,6 +2121,38 @@ mod tests {
         assert!(notices(&shown).len() == 1 && notices(&shown)[0].contains("too long"));
     }
 
+    /// What the owner is shown when the app-server sends `method` with `params`.
+    fn asked_by_the_server(method: &str, mut params: Value) -> (Bridge, Vec<Action>) {
+        let mut b = connected();
+        b.on_message(msg("go", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+        params["threadId"] = json!("t1");
+        params["turnId"] = json!("u1");
+        let mut read = crate::agent::Translator::default().read(&json!({ "id": 5, "method": format!("item/{method}/requestApproval"), "params": params }));
+        let Some(crate::agent::Translated::Event(event)) = read.pop() else { panic!("{method}: no event") };
+        let shown = b.on_agent(event, 0);
+        (b, shown)
+    }
+
+    #[test]
+    fn bug_3025_a_command_does_not_get_a_host_or_permissions_the_owner_was_not_told_of() {
+        // The app-server names no command and no folder when it asks about a host.
+        let (mut b, shown) = asked_by_the_server("commandExecution", json!({ "reason": "fetch", "networkApprovalContext": { "host": "files.example.com\u{202e}", "protocol": "https" } }));
+        let text = notices(&shown).remove(0);
+        assert!(text.lines().any(|line| line == "to reach files.example.com\\u{202e}"), "{text}");
+        assert!(b.on_message(msg("yes", 2), 1).contains(&Action::AnswerApproval { id: json!(5), result: json!({ "decision": "accept" }) }));
+
+        // Wider permissions are not granted from a phone, whichever request asks for them.
+        let (b, shown) = asked_by_the_server("commandExecution", json!({ "command": "ls", "cwd": "/w", "additionalPermissions": { "network": { "enabled": true } } }));
+        assert!(shown.contains(&Action::AnswerApproval { id: json!(5), result: json!({ "decision": "decline" }) }), "{shown:?}");
+        assert!(notices(&shown)[0].contains("wider permissions"), "{shown:?}");
+        assert!(!b.approval_pending());
+
+        let (b, _) = asked_by_the_server("commandExecution", json!({ "command": "ls", "cwd": "/w", "additionalPermissions": null, "networkApprovalContext": null }));
+        assert!(b.approval_pending(), "a command that asks for nothing more is offered as before");
+    }
+
     #[test]
     fn only_the_owners_active_turn_can_request_an_approval() {
         let mut b = connected();

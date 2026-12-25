@@ -1565,3 +1565,44 @@ async fn bug_2959_a_command_stays_in_its_block_and_the_sentence_outside_it_on_ev
         }
     }
 }
+
+/// The whole card as `messenger` shows it.
+fn card_on(messenger: &str, text: &str) -> String {
+    match messenger {
+        "telegram" | "matrix" => {
+            let html = ragon_chat::render::to_html(text);
+            html.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+        }
+        "discord" => ragon_chat::discord::to_discord(text),
+        "kakao" => ragon_chat::kakao::flatten(text),
+        _ => text.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn bug_3025_a_direct_chat_is_told_the_host_and_the_permissions_a_command_asks_for() {
+    let wanted = json!({ "fileSystem": { "entries": [{ "access": "write", "path": { "pattern": "/data/**/*.key", "type": "glob_pattern" } }], "read": ["/etc/*/a`b`"] }, "network": { "enabled": true } });
+    // The end of a host's name says whose it is.
+    let host = format!("{}.example.com", ["files.example.org"; 13].join("."));
+    for (messenger, limit) in MESSENGERS {
+        let (mut rig, notice, card) = asked(messenger, json!({ "command": "ls", "cwd": "/w", "additionalPermissions": wanted })).await;
+        let Some((id, text)) = card else { panic!("{messenger}: no approval, only {notice}") };
+        let shown = card_on(messenger, &text);
+        assert!(shown.contains("With more permissions:") && shown.contains(&wanted.to_string()), "{messenger}: the permissions, every character of them\n{shown}");
+        assert!(!shown.contains("can answer this"), "{messenger}: a direct chat has one person\n{shown}");
+        rig.hub.on_inbound(Inbound::Answer { chat: format!("{messenger}:7"), approval: id, choice: 0 }).await;
+        assert_eq!(rig.answered().await, vec![(json!(4), json!("accept"))], "{messenger}");
+
+        // The app-server names no command and no folder when it asks about a host.
+        let (_, notice, card) = asked(messenger, json!({ "reason": "fetch", "networkApprovalContext": { "host": host, "protocol": "https" } })).await;
+        let Some((_, text)) = card else { panic!("{messenger}: no approval, only {notice}") };
+        let shown = card_on(messenger, &text);
+        assert!(shown.lines().any(|line| line == format!("To reach: {host}")), "{messenger}: the whole name\n{shown}");
+
+        let many: Vec<String> = (0..2_000).map(|n| format!("/data/part-{n:04}")).collect();
+        let (rig, notice, card) = asked(messenger, json!({ "command": "ls", "additionalPermissions": { "fileSystem": { "write": many } } })).await;
+        assert!(card.is_none(), "{messenger}: offered in {limit}");
+        assert!(notice.contains("too long"), "{messenger}: {notice}");
+        assert_eq!(rig.answered().await, vec![(json!(4), json!("decline"))], "{messenger}");
+    }
+}
