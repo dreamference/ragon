@@ -5,6 +5,7 @@ from dreamference.hardware import (
     model_is_diffusion,
     resolve_model_hf_repo,
 )
+from dreamference.hardware.model_downloader import ModelDownloader
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_DIFFUSION_MODEL_ALIAS,
     DEFAULT_MODEL_ALIAS,
@@ -283,3 +284,16 @@ def test_imports_under_the_main_guard_are_not_load_requirements(tmp_path):
         encoding="utf-8",
     )
     assert _imports_outside_main_guard(str(module)) == {"torch", "transformers", "numpy"}
+
+
+def test_the_diffusion_container_is_offline_when_its_weights_are_cached(monkeypatch):
+    for cached in (True, False):
+        monkeypatch.setattr(
+            ModelDownloader,
+            "is_model_complete",
+            classmethod(lambda c, k, r=None, tokenizer=True, cached=cached: cached),
+        )
+        cmd = DiffusionServerManager().build_launch_command(
+            DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=8001
+        )
+        assert ("HF_HUB_OFFLINE=1" in cmd) is cached

@@ -189,6 +189,7 @@ class DiffusionServerManager:
             "-e",
             f"DREAMFERENCE_DIFFUSION_PORT={port}",
             *TELEMETRY_OPT_OUT_ARGS,
+            *ModelDownloader.offline_env_args(hf_repo),
         ]
         if hf_token:
             # By name only: Docker copies the value from the environment start_server gives the
@@ -225,7 +226,7 @@ class DiffusionServerManager:
                 "with `ragon airgapped default off`.",
             )
         repo = resolve_model_hf_repo(model)
-        if not ModelDownloader.is_model_downloaded(repo):
+        if not ModelDownloader.is_model_complete(repo):
             AirgappedResolver.require_fetch(
                 f"the weights of '{model}' ({repo})",
                 "copy them into the Hugging Face cache (HF_HOME) from a machine that has "
