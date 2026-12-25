@@ -206,6 +206,13 @@ fn set_node_ca(trust: Trust, gate: &str) {
     *NODE_CA.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(trust);
 }
 
+/// Notes what is trusted at `gate` alone: this process's direct clients stay with the node they met.
+pub(crate) fn trust_only_at(gate: &str, trust: Trust) {
+    if let Some(origin) = origin(gate) {
+        MET.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(origin, trust);
+    }
+}
+
 /// What this process trusts of the machine at `gate`, whomever it met since; `None` when it met none there.
 pub(crate) fn trust_at(gate: &str) -> Option<Trust> {
     MET.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&origin(gate)?).cloned()
