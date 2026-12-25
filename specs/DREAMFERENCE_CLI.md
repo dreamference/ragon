@@ -134,7 +134,7 @@ ragon-admin init [--model MODEL] [--draft-model DRAFT_MODEL] [--vllm-host HOST] 
 
 ### 4.2. `ragon-admin main-model` / `diffusion-model`
 
-> **The diffusion model is switched off** (`DIFFUSION_ENABLED` in `hardware/model_matrix_registry.py`). While it is off, `diffusion-model` is not a command, `server start` starts no sidecar and removes a leftover one without a word, `server stop`/`remove` remove a leftover too, `endpoints` prints no diffusion URL, and `model list`/`model download` leave the diffusion model out. The `--diffusion-*` flags are accepted with their help suppressed. Everything about the sidecar in this document describes it switched on.
+> **The diffusion model is switched off** unless the `diffusion_sidecar` lab is on (Admin, Labs; `[labs]` in the user's `config.toml`). While it is off, `diffusion-model` is not a command, `server start` starts no sidecar and removes a leftover one without a word, `server stop`/`remove` remove a leftover too, `endpoints` prints no diffusion URL, and `model list`/`model download` leave the diffusion model out. The `--diffusion-*` flags are accepted with their help suppressed. Everything about the sidecar in this document describes it switched on.
 
 ```bash
 ragon-admin main-model set MODEL
@@ -205,7 +205,7 @@ ragon-admin server start [--model MODEL] [--port 8000] [--engine ragon|sglang] [
 **Behaviour:**
 1. Refuses while a Night Shift run holds its lock (§4.21), then runs the host-safety pre-flight (`check_host_safety`).
 2. Resolves the serving engine (`--engine`, else `server_engine` in the config, else the model's default: `ragon-serve` for the default model since 0.9.0, with SGLang one flag away; when LoRA adapters are installed for the model and `ragon-serve` is resolved without `--engine`, it falls back to SGLang, and an explicit `--engine ragon` is refused). On a node it then starts the Google service, image search and speech-to-text when absent (`ensure_on_node`); a failure is a warning naming the command to retry and never blocks the model.
-3. Starts the diffusion sidecar `dreamference-diffusion-<diffusion-port>` **first**, unless `--no-diffusion`, so that vLLM's free-memory check accounts for it.
+3. Starts the diffusion sidecar `dreamference-diffusion-<diffusion-port>` **first**, unless `--no-diffusion`, so that vLLM's free-memory check accounts for it. When its image is not on the machine, the model starts without it, the image is downloaded once the model serves, and the sidecar starts when the model server is restarted (`server stop`, then `server start`).
 4. Starts the engine in Docker, under the PSI memory-pressure watchdog. It streams logs and memory until the health check passes, runs the correctness and streamed `/v1/responses` tool-call canaries (`ToolCallCanary`), then exits, leaving the server running.
 
 **The model gate** (`RAGON_SWE_BENCH.md` §18). The engine listens on `127.0.0.1:<port + 10000>` and a second container, `dreamference-gate-<port>` (the engine's image, `--network host`, the same restart policy, 256 MiB), serves `<port>` on every interface in front of it. Every client reaches the model through it; it passes everything through untouched unless a SWE-bench run holds it. It starts after the old engine container is removed and before the new one; if it cannot start, the engine serves `<port>` itself, as before. `--no-gate` does the same on purpose. `server stop` and `remove` stop and remove the gate with the engine.
