@@ -966,7 +966,8 @@ class NightShiftAutomations:
     ) -> dict[str, Any] | None:
         task_id = str(task.get("id", "")).strip()
         status = str(task.get("status", ""))
-        if not task_id or not AUTOMATION_ID_RE.fullmatch(task_id) or status == TASK_STATUS_QUEUED:
+        at_work = status in ("", TASK_STATUS_QUEUED, TASK_STATUS_RUNNING)
+        if not task_id or not AUTOMATION_ID_RE.fullmatch(task_id) or at_work:
             return None
         raw_res = task.get("result")
         result: dict[str, Any] = raw_res if isinstance(raw_res, dict) else {}
@@ -977,7 +978,9 @@ class NightShiftAutomations:
             "automation_id": WINDOW_AUTOMATION_ID,
             "scheduled_at_ms": sched_ms,
             "started_at_ms": cls._history_ms(task, TASK_STATUS_RUNNING) or sched_ms,
-            "ended_at_ms": cls._latest_history_ms(task) or now,
+            "ended_at_ms": cls._latest_history_ms(task)
+            or cls._task_file_mtime_ms(night_dir, task_id)
+            or now,
             "state": state,
             "machine": machine,
             "sandbox": "workspace-write",
@@ -1106,6 +1109,14 @@ class NightShiftAutomations:
             if isinstance(at, str) and (ms := cls._parse_iso_ms(at, 0)):
                 return ms
         return None
+
+    @classmethod
+    def _task_file_mtime_ms(cls, night_dir: Path, task_id: str) -> int | None:
+        """When the task's file was written, as the API reads it for a task with no times."""
+        try:
+            return (night_dir / "tasks" / f"{task_id}.json").stat().st_mtime_ns // 1_000_000
+        except OSError:
+            return None
 
     @classmethod
     def _task_moved_on(cls, run_path: Path, record: dict[str, Any]) -> bool:
