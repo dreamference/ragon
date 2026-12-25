@@ -468,7 +468,8 @@ def test_first_reply_times_are_stated_per_plan(code: str) -> None:
     table = page[start : page.index("</table>", start)]
     four = strings["companies.page_four_hours"]
     one = strings["companies.page_one_hour"]
-    rows = re.findall(r"<tr><th scope=\"row\">([^<]*)</th><td>([^<]*)</td><td>([^<]*)</td></tr>", table)
+    cell = r'<td data-label="[^"<]+">([^<]*)</td>'
+    rows = re.findall(rf'<tr><th scope="row">([^<]*)</th>{cell}{cell}</tr>', table)
     assert rows == [
         (strings["companies.business"], four, four),
         (strings["companies.enterprise"], one, four),
