@@ -71,7 +71,7 @@ def test_on_the_engine_gets_the_writers_socket_and_nothing_else_changes(node, tm
     cmd = command(gate=gate)
     assert cmd[-2:] == ["--telemetry", "/ragon-telemetry/engine.sock"]
     volumes = [
-        *("-v", f"{tmp_path}/s/dreamference/logs/telemetry:/ragon-telemetry:ro"),
+        *("-v", f"{tmp_path / 's' / 'dreamference' / 'logs' / 'telemetry'}:/ragon-telemetry:ro"),
         *("--tmpfs", "/ragon-telemetry/traces:ro,size=4k"),
     ]
     assert ModelGate.telemetry_volumes() == volumes
