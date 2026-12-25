@@ -1923,7 +1923,8 @@ def _cli_start(monkeypatch, *flags):
     launches = [
         command
         for command in commands
-        if command[:2] == ["docker", "run"] and any(p.startswith("--oom-score-adj") for p in command)
+        if command[:2] == ["docker", "run"]
+        and any(p.startswith("--oom-score-adj") for p in command)
     ]
     assert len(launches) == 1, commands
     return launches[0], [event for event in events if event[0] in ("gate", "remove gate")]
