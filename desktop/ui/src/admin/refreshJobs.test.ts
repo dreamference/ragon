@@ -51,12 +51,13 @@ describe("a job cancelled while the jobs are being read", () => {
   const id = "0123456789abcdef";
   const running = { id, node: "n1", action: "host.update", state: "running" };
   // `hold` keeps every later answer to `type` back until the function it returns is called.
-  const page = async (cancelled = "cancelled") => {
+  const page = async (cancelled = "cancelled", refused = false) => {
     let listed = running;
     const gates = new Map<string, Promise<void>>();
     const transport = await connectAdmin(async message => {
       if (message.type === "admin/nodes") return { status: 200, body: { primary: "n1", nodes: [{ id: "n1", name: "n1", state: "online" }] } };
       await gates.get(message.type);
+      if (message.type === "admin/v1/cancel" && refused) return { status: 409, body: { error: { message: "The job has already finished" } } };
       if (message.type === "admin/v1/cancel") return { status: 200, body: { id, state: cancelled } };
       if (message.type === "admin/v1/operations") return { status: 200, body: { items: [listed] } };
       if (message.type === "admin/v1/operation") return { status: 200, body: listed };
@@ -96,6 +97,19 @@ describe("a job cancelled while the jobs are being read", () => {
     release();
     expect(await reading).toMatchObject({ state: "cancelled", log: ["a line"] });
     expect(states()).toEqual(["cancelled"]);
+  });
+
+  // Tracker #2315.
+  it("keeps the finished state read while a refused cancel was unanswered", async () => {
+    const { transport, hold, reportState, states } = await page("cancelled", true);
+    const releaseCancel = hold("admin/v1/cancel");
+    const cancelling = transport.cancelJob!(id);
+    reportState("succeeded");
+    await transport.refreshJobs!("n1");
+    expect(states()).toEqual(["done"]);
+    releaseCancel();
+    await expect(cancelling).rejects.toThrow("already finished");
+    expect(states()).toEqual(["done"]);
   });
 
   // A unit that does not stop at once: the node answers the cancel with `cancelling`.
