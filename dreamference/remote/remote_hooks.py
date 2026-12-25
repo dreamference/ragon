@@ -430,6 +430,65 @@ class RemoteHooks:
         return True
 
     @classmethod
+    def reopen(cls, record: dict[str, Any], *, tunnel: bool = True) -> bool:
+        """Gives a redeployed box and tunnel the hooks rule an unchanged `hooks_name` still needs.
+
+        `remote setup` (and `--box-only`) rewrite haproxy's configuration and the tunnel account's
+        line without the hooks rule; the name, its certificate and the node's files stay. A rerun
+        puts the rule back instead of leaving `hooks status` to fail on a name that nothing reaches.
+
+        Args:
+            record: `remote.json` as the rerun wrote it.
+            tunnel: Whether to start the tunnel with its second port (False for `--box-only`, which
+                starts nothing on the node).
+
+        Returns:
+            bool: True when no name is on, or the box and the tunnel took the name again.
+        """
+        name = record.get(RECORD_KEY)
+        if not isinstance(name, str) or not name:
+            return True
+        if not cls.update_box(record, name) or (
+            tunnel and not RemoteTunnel.install(record["dns_name"], hooks=True)
+        ):
+            cls.rollback_reopen(record, name, tunnel=tunnel)
+            return False
+        _say(f"✅ The hooks name {name} is open again on the redeployed box.")
+        return True
+
+    @classmethod
+    def rollback_reopen(cls, record: dict[str, Any], name: str, *, tunnel: bool = True) -> None:
+        """Closes the box rule and restores the plain tunnel after a failed hooks reopen.
+
+        Args:
+            record: `remote.json` or box destination dictionary (`dns_name`, optional `ssh`).
+            name: The hooks name that could not be reopened.
+            tunnel: Whether to restore the plain tunnel on the node.
+        """
+        box_closed = cls.update_box(record, None)
+        tunnel_closed = RemoteTunnel.install(record["dns_name"], hooks=False) if tunnel else True
+        if box_closed and tunnel_closed:
+            _say(
+                f"⚠️  The box or the tunnel did not take the hooks name {name} again after "
+                "the setup: it is closed again. `ragon-admin remote hooks status` says what "
+                "is missing; `ragon-admin remote hooks on` opens it again."
+            )
+        else:
+            failed = " and ".join(
+                part
+                for part, ok in (
+                    ("the box did not confirm its rule is gone", box_closed),
+                    ("the plain tunnel was not restored", tunnel_closed),
+                )
+                if not ok
+            )
+            _say(
+                f"❌ The box or the tunnel did not take the hooks name {name} again after "
+                f"the setup, and the restoration is incomplete ({failed}): "
+                "run `ragon-admin remote hooks off`."
+            )
+
+    @classmethod
     def close_exposure(cls, record: dict[str, Any]) -> bool:
         """The box's backend and `permitlisten` first, then the tunnel's second `-R`.
 
