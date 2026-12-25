@@ -63,24 +63,38 @@ def arguments(tmp_path, name="askconf-a"):
     return [*argv, "--log", str(tmp_path / "node.log"), "--serve", joined, "--wait", "30"]
 
 
+@pytest.fixture
+def ends_by_id():
+    """Skips where Windows refuses to end a process this session started (a reduced token)."""
+    if os.name != "nt":
+        return
+    probe = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        end = ["taskkill", "/T", "/F", "/PID", str(probe.pid)]
+        refused = subprocess.run(end, capture_output=True, check=False).returncode != 0
+    finally:
+        probe.kill()
+        probe.wait()
+    if refused:
+        pytest.skip("this session may not end its own process by id (taskkill: Access denied)")
+
+
 def server_of(home):
     return json.loads(NODE["pid_file"](home).read_text(encoding="utf-8"))[0]
 
 
-def test_a_rebuild_replaces_the_server_and_the_home(tmp_path, monkeypatch, capsys):
+def test_a_rebuild_replaces_the_server_and_the_home(ends_by_id, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("RAGON_ASK_MODEL_URL", "http://127.0.0.1:9")
     argv, home = arguments(tmp_path), tmp_path / "home"
     try:
         assert NODE["main"](argv) == 0
         first, old = json.loads(capsys.readouterr().out), server_of(home)
-        began = NODE["started"](old)
-        assert began
         (home / "left-over").write_text("x", encoding="utf-8")
         assert NODE["main"](argv) == 0
         second = json.loads(capsys.readouterr().out)
         assert not (home / "left-over").exists()
-        assert NODE["started"](old) != began  # Windows may hand the id to a new process at once
+        assert not NODE["started"](old)
         assert first["$step_up_password"] != second["$step_up_password"]
         assert (second["$node_primary"], second["$name_primary"]) == ("n1", "askconf-a")
         assert second["token"] == "token-askconf-owner"
