@@ -161,6 +161,35 @@ class ApiSidecars:
         return problems
 
     @classmethod
+    def remove_on_node(cls) -> list[str]:
+        """Removes this node's service containers, once no model server is to use them.
+
+        Never raises: the model server is stopped either way.
+
+        Returns:
+            list[str]: One sentence per service that was not removed.
+        """
+        from dreamference.node.node_identity import NodeIdentity
+
+        if sys.platform != LINUX or not NodeIdentity.read():
+            return []
+        problems = []
+        for sidecar in SIDECARS:
+            try:
+                if not cls.state(sidecar):
+                    continue
+                removed = cls._docker("rm", "-f", sidecar.container)
+                problem = removed.stderr.strip()[-200:] if removed.returncode != 0 else ""
+            except (OSError, subprocess.SubprocessError) as error:
+                problem = str(error)
+            if problem:
+                problems.append(
+                    f"The {sidecar.label} service was not removed: {problem}. "
+                    f"Remove it with `docker rm -f {sidecar.container}`."
+                )
+        return problems
+
+    @classmethod
     def ensure(cls, sidecar: ApiSidecar, airgapped: bool = False) -> str:
         """Starts one service, or removes it where it is not wanted; why it did not start, or ""."""
         if not cls.wanted(sidecar):
