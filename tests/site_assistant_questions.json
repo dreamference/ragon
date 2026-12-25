@@ -201,7 +201,7 @@
    "(?i)install|first"
   ],
   "must_not": [
-   "(?i)offline installer (is )?(available|provided|included)"
+   "(?i)(?<!no )offline installer (is )?(available|provided|included)"
   ],
   "source": "Installing and the first start of the model download container images, packages and model weights, so a machine needs the internet for that. We ship no offline installer. Afterwards the model runs without internet."
  },

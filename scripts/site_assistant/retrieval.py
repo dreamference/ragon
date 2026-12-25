@@ -38,6 +38,8 @@ SKIPPED_TAGS: Final[frozenset[str]] = frozenset(
     {"header", "footer", "nav", "script", "style", "svg", "head"}
 )
 SKIPPED_SECTIONS: Final[frozenset[str]] = frozenset({"hero-demo", "docs-map"})
+# The animated samples: made-up sessions and their output, which must not be answered as facts.
+SAMPLE_CLASS: Final[str] = "demo-window"
 # A question on one of these subjects is given the named sections whatever the search ranks: word matching
 # alone misses them. The sections are the site's own, so their texts arrive as the site is built.
 TOPICS: Final[tuple[tuple[re.Pattern[str], tuple[str, ...]], ...]] = tuple(
@@ -114,6 +116,7 @@ class PageReader(HTMLParser):
         self._level = ""
         self._head: list[str] = []
         self._row: list[str] | None = None
+        self._planned = False
 
     def flush(self) -> None:
         """Close the running passage."""
@@ -139,7 +142,8 @@ class PageReader(HTMLParser):
             if tag == self._skipped[-1]:
                 self._skipped.append(tag)
             return
-        if tag in SKIPPED_TAGS or given.get("id") in SKIPPED_SECTIONS:
+        sample = SAMPLE_CLASS in (given.get("class") or "").split()
+        if sample or tag in SKIPPED_TAGS or given.get("id") in SKIPPED_SECTIONS:
             if tag == "svg" and given.get("role") == "img":
                 self._add(given.get("aria-label") or "")
             self._skipped.append(tag)
@@ -151,6 +155,8 @@ class PageReader(HTMLParser):
                 self._section, self._title = "", self.name
             if tag in ("h1", "h2", "h3", "summary"):
                 self._heading, self._level = [], tag
+        elif tag == "span" and given.get("data-release"):
+            self._planned = True
         elif tag == "table":
             self._head = []
         elif tag == "tr":
@@ -164,6 +170,10 @@ class PageReader(HTMLParser):
             if tag == self._skipped[-1]:
                 self._skipped.pop()
             return
+        if tag == "span" and self._planned:
+            # The site's own note: a row marked with a release is planned and not in Ragon yet.
+            self._planned = False
+            self._add(" (planned, not in Ragon yet)")
         if self._heading is not None and tag == self._level:
             heading = " ".join("".join(self._heading).split())
             self._heading = None
@@ -305,7 +315,7 @@ class SiteIndex:
         wanted = {url for pattern, urls in TOPICS if pattern.search(query) for url in urls}
         return [passage for passage in self.passages if passage.url in wanted]
 
-    def search(self, query: str, limit: int = 4, minimum: float = 1.5) -> list[Passage]:
+    def search(self, query: str, limit: int = 8, minimum: float = 1.5) -> list[Passage]:
         """Return the best passages for a query, or nothing when none is close enough.
 
         Args:
