@@ -474,6 +474,21 @@ def test_the_codex_submodule_is_committed_as_a_submodule():
     assert listed.stdout.split()[0] == "160000", listed.stdout
 
 
+def test_the_crates_that_embed_the_app_server_raise_the_layout_depth():
+    # The app server's request futures nest one level past rustc's default of 128, so a release build
+    # of codex-app-server-client's tests and of the codex-exec program stopped with "queries overflow
+    # the depth limit" (dreamference/ragon-tracker#2770). The attribute counts per crate root.
+    patch_file = Path(builder_module.CODEX_PATCH_DIR) / "0073-app-server-layout-depth.patch"
+    text = patch_file.read_text(encoding="utf-8")
+    for part, root in zip(
+        text.split("diff --git ")[1:],
+        ("app-server-client/src/lib.rs", "exec/src/main.rs"),
+        strict=True,
+    ):
+        assert f"+++ b/codex-rs/{root}" in part.splitlines()
+        assert '+#![recursion_limit = "256"]' in part.splitlines()
+
+
 def test_the_patches_stay_small():
     # Anything bigger than a hook or a one-line string belongs in ragon-rs/, which Cargo compiles
     # into the same binary; the patches are only the places Codex has to call it or say "Ragon".
@@ -656,6 +671,9 @@ def test_the_patches_stay_small():
     # Tracker #2060: 0070 writes files for the agent through ragon-rs/whole-write, which puts the old
     # text back when a write fails. Its allowance is its own size.
     assert sizes.pop("0070-failed-write-keeps-the-file.patch") <= 5_614
+    # Tracker #2770: 0073 raises rustc's layout depth in two crate roots that upstream left at the
+    # default. Its allowance is its own size.
+    assert sizes.pop("0073-app-server-layout-depth.patch") <= 933
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
