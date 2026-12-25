@@ -14,6 +14,7 @@ import threading
 import time
 import tracemalloc
 import uuid
+import zlib
 from pathlib import Path
 
 import pytest
@@ -32,9 +33,14 @@ from dreamference.advisor import (
     SshLinkKeys,
     SshLinkProbe,
 )
+from dreamference.advisor.windows_service_manager import WindowsServiceManager
 
 # The engine finds its processes and their sockets in /proc; the Advisor's node is a DGX Spark.
 needs_proc = pytest.mark.skipif(sys.platform != "linux", reason="needs /proc, which only Linux has")
+needs_identity = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows gives a process no start identity: its stage is a service, not a process",
+)
 
 
 class Response(io.BytesIO):
@@ -45,6 +51,12 @@ class Response(io.BytesIO):
 
     def __exit__(self, *exc):
         return False
+
+
+@pytest.fixture
+def engine_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A box that runs its stage as the engine's process, with no service manager, on any system."""
+    monkeypatch.setattr(WindowsServiceManager, "here", classmethod(lambda cls: False))
 
 
 def blob(name: str) -> bytes:
@@ -194,7 +206,7 @@ def root(tmp_path: Path) -> Path:
 def test_engine_builds_each_halfs_command(root: Path) -> None:
     engine = ProcessAdvisorEngine(root, lambda: PEER_HOST, binary="stage")
     first = engine.argv(Path("/m"), 1)
-    assert first[:7] == ["stage", "--ckpt", "/m", "--stage", "1", "--layers", "24-44"]
+    assert first[:7] == ["stage", "--ckpt", str(Path("/m")), "--stage", "1", "--layers", "24-44"]
     assert "--listen" in first
     second = engine.argv(Path("/m"), 0)
     assert second[second.index("--peer") + 1] == f"{PEER_HOST}:7611"
@@ -325,12 +337,20 @@ def fixture_ssh(
         if argv[:1] != ["ssh"]:
             return real_popen(argv, *args, **kwargs)
         assert argv == ["ssh", f"u@{PROBE_HOST}", command]
+        # Compressed: Windows takes a command line of 32767 characters at most.
+        err, out = zlib.compress(stderr), zlib.compress(stdout)
         script = (
-            f"import sys; sys.stderr.buffer.write({stderr!r}); sys.stdout.buffer.write({stdout!r})"
+            "import sys, zlib; "
+            f"sys.stderr.buffer.write(zlib.decompress({err!r})); "
+            f"sys.stdout.buffer.write(zlib.decompress({out!r}))"
         )
         return real_popen([sys.executable, "-c", script], *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", popen)
+    # A box whose own node answers the Advisor; a native Windows box refuses before it asks.
+    monkeypatch.setattr(
+        "dreamference.advisor.ssh_link_probe.NativeNode.here", staticmethod(lambda: False)
+    )
 
 
 def test_probe_measures_through_the_pair_link(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -769,7 +789,7 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
 @pytest.mark.parametrize("request_line", ["unpair", "wipe"])
 @pytest.mark.parametrize("failure", [None, OSError, RuntimeError])
 def test_an_incoming_removal_whose_stage_does_not_stop_can_be_repeated(
-    monkeypatch, failure, request_line
+    monkeypatch, engine_stage, failure, request_line
 ) -> None:
     from dreamference.advisor.link_authorization import STATE_REL
     from dreamference.node.node_pairing import NodePairing
@@ -812,7 +832,7 @@ def test_an_incoming_removal_whose_stage_does_not_stop_can_be_repeated(
 
 @pytest.mark.parametrize("target_matches", [False, True])
 def test_a_local_only_cleanup_stops_only_the_stage_of_that_node(
-    monkeypatch, target_matches
+    monkeypatch, engine_stage, target_matches
 ) -> None:
     """Two paired nodes share a display name; the recorded node id tells whose stage runs here."""
     from dreamference.advisor.link_authorization import STATE_REL
@@ -836,6 +856,7 @@ def test_a_local_only_cleanup_stops_only_the_stage_of_that_node(
     assert set(calls) == ({root} if target_matches else set())
 
 
+@needs_identity
 @pytest.mark.parametrize("request_line", ["unpair", pytest.param("wipe", marks=needs_proc)])
 def test_a_running_stage_without_its_peers_key_is_not_left_by_a_removal(
     monkeypatch, tmp_path, request_line, capsys
@@ -871,7 +892,7 @@ def test_a_running_stage_without_its_peers_key_is_not_left_by_a_removal(
         stage.wait()
 
 
-def test_revoking_the_link_clears_the_recorded_address(tmp_path: Path) -> None:
+def test_revoking_the_link_clears_the_recorded_address(engine_stage, tmp_path: Path) -> None:
     from dreamference.advisor.link_authorization import LinkAuthorization
 
     AdvisorState(
@@ -890,6 +911,7 @@ def test_revoking_the_link_clears_the_recorded_address(tmp_path: Path) -> None:
     assert (state.installed, state.url, state.ca_file) == (False, "", "")
 
 
+@needs_identity
 def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> None:
     mine = ProcessAdvisorEngine._start_identity(os.getpid())
     assert mine and mine == ProcessAdvisorEngine._start_identity(os.getpid())
@@ -1431,8 +1453,10 @@ def test_a_purge_between_the_fetch_and_the_start_fails_the_setup(box) -> None:
     assert one.service.setup(0, "peer") == 0, one.lines
 
 
-def test_a_purge_during_the_download_ends_it(box) -> None:
+def test_a_purge_during_the_download_ends_it(box, engine_stage, monkeypatch) -> None:
     one = box()
+    # The download ends before a stage would start, so no stage program has to run here.
+    monkeypatch.setattr(one.engine, "unavailable", lambda: "")
     source = one.service.env.source
     opened, served = source.open, []
 
@@ -1589,7 +1613,7 @@ def test_the_page_states_what_each_box_downloads_from_the_pinned_release(tmp_pat
         def manifest(self) -> list[ManifestEntry]:
             return entries
 
-    page = (Path(__file__).parent.parent / "docs" / "dev" / "advisor.md").read_text()
+    page = (Path(__file__).parent.parent / "docs" / "dev" / "advisor.md").read_text("utf-8")
     for half in (0, 1):
         wanted = ModelStore(tmp_path, MANIFEST_SHA256).wanted(Release(), half)
         size = sum(sizes[entry.name] for entry in wanted)
@@ -1745,7 +1769,11 @@ def test_advisor_cancel_stops_the_silent_pair(streaming_pair):
         peer.settimeout(2)
         _first_word(response)
         response.close()
-        assert peer.recv(1) == b""  # The blocked stage has exited without a release.
+        try:
+            left = peer.recv(1)
+        except ConnectionResetError:  # Windows says so for a socket closed with bytes unread
+            left = b""
+        assert left == b""  # The blocked stage has exited without a release.
     assert busy.acquire(timeout=2)  # The request handler has also released its slot.
     busy.release()
     with ask(False) as following:
