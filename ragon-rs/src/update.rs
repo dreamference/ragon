@@ -1400,6 +1400,20 @@ fn record_version(install_dir: &Path, version: &str) {
     }
 }
 
+/// Whether the folder that holds this `VERSION` is install.sh's: its `bin` is the one `uninstall` takes for an
+/// install (a record, or install.sh's own place and a one-word `VERSION`). Windows installs write no `VERSION`.
+fn is_install_sh_folder(version: &Path) -> bool {
+    #[cfg(not(windows))]
+    {
+        version.parent().is_some_and(|root| crate::uninstall::not_an_install(&root.join("bin")).is_none())
+    }
+    #[cfg(windows)]
+    {
+        let _ = version;
+        false
+    }
+}
+
 /// Notes the new `VERSION` in the install record, as [`note_installed`] does for the programs, and puts it in
 /// place. A `VERSION` that a whole record does not name is another package's: it stays.
 fn replace_version(file: &Path, line: &str) -> std::io::Result<()> {
@@ -1407,6 +1421,10 @@ fn replace_version(file: &Path, line: &str) -> std::io::Result<()> {
     let path = file.with_file_name(install_record::NAME);
     let mut sums = vec![hex_sha256(line.as_bytes())];
     let record = std::fs::read_to_string(&path).ok().and_then(|text| Record::parse(&text).ok());
+    // Without a whole record the folder must still be install.sh's own: another package's `VERSION` stays.
+    if record.is_none() && !is_install_sh_folder(&file) {
+        return Ok(());
+    }
     if let Some(record) = record.filter(|record| !record.made(Path::new("")).contains_key(Path::new("VERSION"))) {
         if record.value_of("older").is_none() {
             return Ok(());
@@ -3910,6 +3928,20 @@ mod tests {
             assert_eq!(std::fs::read_to_string(bin.with_file_name(name)).unwrap(), "another package's\n", "{name}");
             let _ = std::fs::remove_dir_all(&root);
         }
+    }
+
+    /// #2558: a folder with no install record that is not install.sh's place has a `VERSION` of another
+    /// package's: an update leaves it as it is.
+    #[test]
+    async fn an_update_leaves_the_version_of_another_package_alone() {
+        let root = install_scratch("foreign-version");
+        let bin = root.join("opt/pkg/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.with_file_name("VERSION"), "2.3.4\n").unwrap();
+        record_version(&bin, "0.9.12");
+        assert_eq!(std::fs::read_to_string(bin.with_file_name("VERSION")).unwrap(), "2.3.4\n");
+        assert!(!bin.with_file_name(crate::install_record::NAME).exists(), "no record is begun beside it");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A client of before the record gets one from its first update. It names the programs of the update,
