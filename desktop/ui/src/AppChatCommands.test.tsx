@@ -112,13 +112,6 @@ afterEach(() => {
   window.location.hash = "";
 });
 
-/** Sets a textarea the way typing does, so React sees the change. */
-function type(textarea: HTMLTextAreaElement, text: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
-  setter.call(textarea, text);
-  textarea.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
 const composer = () => host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
 const sendButton = () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!;
 /** The chat in front: the sidebar row that is selected; null when the window is on a new chat. */
