@@ -64,11 +64,11 @@ def test_next_scaffold_ids_appear_in_order_for_every_language(tmp_path: Path) ->
 def test_compact_css_drops_only_comments_indentation_and_blank_lines() -> None:
     """Bug #2858: what no visitor needs is left out of next.css, and quoted text stays as written."""
     source = (
-        "/* one\n   two's */\n\n.a {\n  content: \"/* kept */  \";\n\tmargin: 0 auto; /* why */\n}\n"
+        '/* one\n   two\'s */\n\n.a {\n  content: "/* kept */  ";\n\tmargin: 0 auto; /* why */\n}\n'
         ".b::after { content: 'x'; }\n"
     )
     assert BUILDER.compact_css(source) == (
-        '.a {\ncontent: "/* kept */  ";\nmargin: 0 auto;\n}\n' ".b::after { content: 'x'; }\n"
+        ".a {\ncontent: \"/* kept */  \";\nmargin: 0 auto;\n}\n.b::after { content: 'x'; }\n"
     )
 
 
