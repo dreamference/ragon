@@ -878,6 +878,122 @@ def test_this_machines_containers_still_reach_the_closed_port(tmp_path, monkeypa
     assert caller.closed
 
 
+class Accounts(BaseHTTPRequestHandler):
+    """The primary's accounts service: it answers what the forge asks of the sign-in."""
+
+    def answer(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        body = json.dumps({"asked": self.path}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.answer()
+
+    def do_POST(self):
+        self.answer()
+
+    def log_message(self, *_):
+        """Says nothing."""
+
+
+FORGE_AT, OTHER_AT = "127.0.0.2", "127.0.0.3"
+ISSUER_NAME = "primary.local"
+
+
+@pytest.fixture
+def closed_gate(tmp_path, monkeypatch):
+    """A closed gate with the node's certificate; two loopback networks stand in for bridges.
+
+    No caller counts as loopback, as none of a container does.
+    """
+    found = {at: f"{at}/255.255.255.0" for at in (FORGE_AT, OTHER_AT)}
+    monkeypatch.setattr(ModelGateDoor, "docker_gateways", staticmethod(lambda: found))
+    monkeypatch.setattr(ModelGateService, "is_loopback", classmethod(lambda cls, peer: False))
+    folder, state = ModelGateTls.ensure(tmp_path / "tls", [ISSUER_NAME]), tmp_path / "gate"
+    state.mkdir()
+    assert ModelGateTls.stage(folder, state)
+    accounts = ThreadingHTTPServer(("127.0.0.1", 0), Accounts)
+    threading.Thread(target=accounts.serve_forever, daemon=True).start()
+    loop = Loop()
+    try:
+        gate = ModelGateService(
+            ("127.0.0.1", 0),
+            ("127.0.0.1", 9),
+            str(state),
+            accounts=("127.0.0.1", accounts.server_address[1]),
+            tls_dir=str(state / "tls"),
+        )
+        gate.local_only = True
+        port = loop.run(gate.start())
+        until = time.monotonic() + WAIT_S
+        while not all(reach(at, port) for at in found) and time.monotonic() < until:
+            time.sleep(0.05)
+
+        def call(at, path, method="GET", tls=True, source="127.0.0.9"):
+            """One request of a container: the issuer's name, its certificate checked."""
+            with socket.create_connection((at, port), 5, source_address=(source, 0)) as plain:
+                trust = ssl.create_default_context(cafile=str(folder / "ca.pem"))
+                line = trust.wrap_socket(plain, server_hostname=ISSUER_NAME) if tls else plain
+                head = f"{method} {path} HTTP/1.1\r\nHost: {ISSUER_NAME}:{port}\r\n"
+                line.sendall(f"{head}Content-Length: 0\r\nConnection: close\r\n\r\n".encode())
+                answer = b""
+                while chunk := line.recv(65536):
+                    answer += chunk
+                line.close()
+            return int(answer.split(b" ")[1]) if answer else None, answer
+
+        yield SimpleNamespace(call=call, state=state)
+    finally:
+        loop.stop()
+        accounts.shutdown()
+        accounts.server_close()
+
+
+def forge_is_at(state, gateway):
+    """What the forge's start leaves for the gate (`ModelGate.write_forge`)."""
+    (state / "forge.json").write_text(json.dumps({"gateway": gateway}))
+
+
+def test_the_forge_reaches_the_https_issuer_through_the_closed_port(closed_gate):
+    """Tracker #2463, #2813: the bridge spoke plain HTTP only, and the issuer is an https URL."""
+    forge_is_at(closed_gate.state, FORGE_AT)
+    for method, path in (
+        ("GET", "/.well-known/openid-configuration"),
+        ("GET", "/.well-known/jwks.json"),
+        ("POST", "/oauth/token"),
+        ("GET", "/oauth/userinfo"),
+    ):
+        status, answer = closed_gate.call(FORGE_AT, path, method)
+        assert status == 200 and path.encode() in answer
+
+
+def test_plain_http_at_a_bridge_is_served_as_before(closed_gate):
+    forge_is_at(closed_gate.state, FORGE_AT)
+    for at in (FORGE_AT, OTHER_AT):
+        assert closed_gate.call(at, "/ragon-gate", tls=False)[0] == 200
+        # A credential's way still needs HTTPS.
+        assert closed_gate.call(at, "/oauth/token", "POST", tls=False)[0] == 403
+
+
+def test_only_the_forges_own_bridge_answers_https(closed_gate):
+    """Not another network's bridge, not before a forge is named, nor for a caller from outside."""
+    refused = (ssl.SSLError, ConnectionError)
+    with pytest.raises(refused):
+        closed_gate.call(FORGE_AT, "/ragon-gate")
+    forge_is_at(closed_gate.state, FORGE_AT)
+    assert closed_gate.call(FORGE_AT, "/ragon-gate")[0] == 200
+    with pytest.raises(refused):
+        closed_gate.call(OTHER_AT, "/ragon-gate")
+    with pytest.raises(refused):
+        closed_gate.call(FORGE_AT, "/ragon-gate", source="127.0.1.9")
+    with contextlib.suppress(ConnectionError):
+        assert closed_gate.call(FORGE_AT, "/ragon-gate", tls=False, source="127.0.1.9")[0] is None
+
+
 class Docker:
     """Docker with one gate: a container answers on the port while it runs and is not broken."""
 
