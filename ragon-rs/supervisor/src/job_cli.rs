@@ -125,7 +125,7 @@ fn sandbox_of(opts: &JobOptions) -> Result<Sandbox, String> {
 }
 
 /// Runs `server job <args>` and returns the exit code. `airgapped` says whether the node is at `on`;
-/// asked for a `submit` only.
+/// asked when a job is submitted and when it starts.
 pub fn run(args: &[String], airgapped: &dyn Fn() -> bool) -> i32 {
     let Some((verb, rest)) = args.split_first() else {
         eprintln!("{USAGE}");
@@ -170,7 +170,13 @@ pub fn run(args: &[String], airgapped: &dyn Fn() -> bool) -> i32 {
         "fetched" => done(store.mark_fetched(&id, &job_exec::now()), &id, "is not finished"),
         "cancel" => done(store.cancel(&id, &job_exec::now()), &id, "has already finished"),
         "exec" => match sandbox_of(&opts) {
-            Ok(sandbox) => job_exec::execute(&store, &id, &sandbox),
+            Ok(sandbox) => {
+                if let Err(message) = tighten(&store, &id, airgapped) {
+                    eprintln!("{message}");
+                    return 1;
+                }
+                job_exec::execute(&store, &id, &sandbox)
+            }
             Err(message) => {
                 eprintln!("{message}");
                 2
@@ -202,6 +208,15 @@ fn done(result: Result<bool, String>, id: &str, otherwise: &str) -> i32 {
             1
         }
     }
+}
+
+/// Puts a job that is about to start at `on` when the node is there by now. A Windows job cannot run
+/// without the network: its service is kept stopped instead (`job_service::hold`).
+fn tighten(store: &Store, id: &str, airgapped: &dyn Fn() -> bool) -> Result<(), String> {
+    if cfg!(not(windows)) && airgapped() {
+        store.update(id, |record| record.set("airgapped", Value::str("on")))?;
+    }
+    Ok(())
 }
 
 fn submit(store: &Store, input: &mut dyn Read, xcode_select: Option<PathBuf>, airgapped: bool) -> i32 {
