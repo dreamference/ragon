@@ -817,13 +817,11 @@ def test_a_question_that_names_its_machine_is_offered_that_machines_pages(
     assert not [title for title in titles if title.startswith(tuple(others))]
 
 
-def test_what_other_people_on_the_network_can_do_is_always_offered(
-    site: SiteIndex, tmp_path: Path
-) -> None:
+def test_what_the_local_network_lets_others_do_is_offered(site: SiteIndex, tmp_path: Path) -> None:
     offered = _offered(site, "Could a visitor in our building send prompts to the node?", tmp_path)
     assert "Another machine on your network can therefore send it prompts" in offered
     assert "nothing is encrypted on the local network" in _offered(
-        site, "Do prompts cross the cable in clear text?", tmp_path
+        site, "Are prompts encrypted on their way?", tmp_path
     )
 
 
