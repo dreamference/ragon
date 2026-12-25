@@ -589,10 +589,10 @@ BLIND: list[tuple[str, list[str]]] = [
     ("will the price stay at 5000 next year?", ["introductory"]),
     ("Can windows 10 laptop connect to the box?", ["The client runs on **Linux**"]),
     ("how many ppl can use one spark at the same time", ["we give no such figure"]),
-    ("does anything leave my computer at all?", ["| `ragon update` |", "Public search engines"]),
+    ("does anything leave my computer at all?", ["- `ragon update`", "Public search engines"]),
     ("if the agent searches the web where does my question go", ["Public search engines"]),
     ("can it read my gmail, and does that send my mail to the cloud?", ["| Google |"]),
-    ("does it phone home to check for updates", ["| `ragon update` |"]),
+    ("does it phone home to check for updates", ["- `ragon update`"]),
     (
         "i want to use it from my phone when travelling. does my data go thru your servers?",
         ["rented server", "encrypted\nend to end"],

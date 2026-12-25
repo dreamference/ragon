@@ -333,12 +333,15 @@ class Assistant:
     def sentences(
         self, system: str, question: str, addresses: set[str], deadline: float
     ) -> Iterator[str | None]:
-        """Yield the model's answer in whole sentences; None once it writes an address the pages lack."""
+        """Yield the model's answer in whole sentences; None once it has to be withdrawn.
+
+        That is an address the pages lack, or the time limit: half a sentence can claim what the whole does not.
+        """
         held = ""
         for piece in self.words(system, question, deadline):
             # A model can misspell an address, and an install line is run as it is read: only an address
             # the pages spell the same way is shown, or the whole answer is withdrawn.
-            if not self.addresses(piece) <= addresses:
+            if piece is None or not self.addresses(piece) <= addresses:
                 yield None
                 return
             held += piece
@@ -354,8 +357,11 @@ class Assistant:
         self.count("withdrawn")
         return {"type": "done", "unknown": True}
 
-    def words(self, system: str, question: str, deadline: float) -> Iterator[str]:
-        """Yield the model's answer in whole words, nothing at all when it is the refusal word."""
+    def words(self, system: str, question: str, deadline: float) -> Iterator[str | None]:
+        """Yield the model's answer in whole words, nothing at all when it is the refusal word.
+
+        None once the time limit has passed.
+        """
         held = ""
         taken = 0
         released = False
@@ -378,7 +384,10 @@ class Assistant:
                 if cut.start():
                     yield held[: cut.start()]
                     held = held[cut.start() :]
-                if taken >= ANSWER_CHARS or time.monotonic() > deadline:
+                if time.monotonic() > deadline:
+                    yield None
+                    return
+                if taken >= ANSWER_CHARS:
                     break
             if released and held:
                 yield held
