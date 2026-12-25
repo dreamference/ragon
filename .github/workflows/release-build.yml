@@ -1354,6 +1354,12 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon"
           python -m pytest tests/test_desktop_work.py tests/test_desktop_parity.py -q -rs
+      # Commands that need no model, run as a person types them.
+      - name: Test the built ragon's commands
+        run: |
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          export RAGON_BIN="$bin/ragon" RAGON_E2E_RAGON="$bin/ragon" RAGON_REQUIRE_BUILT=1
+          python -m pytest -q -rs tests/test_ragon_commands_built.py
       # Off unless the caller sets check_no_codex_signin: the built ragon, run under strace against a
       # loopback gate, must never read ~/.codex/auth.json and must send no usage analytics. The
       # script fails (never skips) without the binary, strace or rustc.
