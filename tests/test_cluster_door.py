@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import os
+import pwd
 import re
 import shutil
 import socket
@@ -906,9 +907,10 @@ def test_the_step_writes_and_starts_both_units_once(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(
         pwd, "getpwnam", lambda name: pwd.struct_passwd((*entry[:5], home, entry[6]))
     )
+    monkeypatch.setattr(ClusterDoorSetup, "helper_outdated", staticmethod(lambda: False))
     assert ClusterDoorSetup.missing(user)
     assert ClusterDoorSetup.install_as_root() == 0
-    assert calls[0] == ("daemon-reload",)
+    assert calls[:2] == [("is-active", SOCKET_UNIT), ("daemon-reload",)]
     # Enabled only once it runs: see the next test.
     assert calls[-1] == ("enable", SOCKET_UNIT, SERVICE_UNIT)
     assert ClusterDoorSetup.installed(user) and not ClusterDoorSetup.missing(user)
@@ -1193,9 +1195,10 @@ def test_an_update_of_a_primary_whose_door_runs_refreshes_an_old_root_helper(
     monkeypatch.setattr(HostRootHelper, "root_uid", os.getuid())
     monkeypatch.setattr(HostRootHelper, "root_gid", os.getgid())
     monkeypatch.setattr(HostRootHelper, "trust_root", str(tmp_path))
-    monkeypatch.setattr(HostRootHelper, "probe", classmethod(lambda cls: False))
+    monkeypatch.setattr(HostRootHelper, "probe", classmethod(lambda cls: True))
     helper.write_text("#!/bin/sh\n# an earlier build's\n" if stale else HostRootHelper.render())
     helper.chmod(0o755)
+    (sudoers_d / "ragon-agents").write_text("")
     asked = []
 
     def run_privileged(_cls, command, _purpose, yes=False):
@@ -1212,8 +1215,99 @@ def test_an_update_of_a_primary_whose_door_runs_refreshes_an_old_root_helper(
     assert asked == ([ClusterDoorSetup.command()] if stale else [])
 
 
+@pytest.mark.parametrize("fault", ["absent", "no sudoers", "stale", None])
+def test_every_way_to_set_up_a_primary_installs_a_helper_it_cannot_use(
+    tmp_path, monkeypatch, fault
+):
+    """#2629: running door units say nothing about a helper that is gone, old or not allowed."""
+    from dreamference.node.cluster_role import ClusterRole
+
+    helper = tmp_path / "sbin" / "ragon-node-root"
+    sudoers = tmp_path / "sudoers.d" / "ragon-agents"
+    for folder in (helper.parent, sudoers.parent):
+        folder.mkdir(mode=0o755)
+        folder.chmod(0o755)
+    monkeypatch.setattr(HostRootHelper, "helper_path", str(helper))
+    monkeypatch.setattr(HostRootHelper, "sudoers_path", str(sudoers))
+    monkeypatch.setattr(HostRootHelper, "root_uid", os.getuid())
+    monkeypatch.setattr(HostRootHelper, "root_gid", os.getgid())
+    monkeypatch.setattr(HostRootHelper, "trust_root", str(tmp_path))
+    monkeypatch.setattr(
+        HostRootHelper, "probe", classmethod(lambda cls: helper.exists() and sudoers.exists())
+    )
+    if fault != "absent":
+        helper.write_text("#!/bin/sh\n" if fault == "stale" else HostRootHelper.render())
+        helper.chmod(0o755)
+    if fault != "no sudoers":
+        sudoers.write_text("")
+    installs = []
+
+    def install(cls, *, yes=False, name=None):
+        installs.append(name)
+        return 0
+
+    monkeypatch.setattr(ClusterDoor, "open_here", classmethod(lambda cls: True))
+    monkeypatch.setattr(ClusterDoorSetup, "installed", classmethod(lambda cls, user: True))
+    monkeypatch.setattr(ClusterDoorSetup, "restart", classmethod(lambda cls: None))
+    monkeypatch.setattr(ClusterDoorSetup, "opened", classmethod(lambda cls: 0))
+    monkeypatch.setattr(NodeAdvertiser, "avahi_installed", classmethod(lambda cls: True))
+    asked = []
+    monkeypatch.setattr(
+        NodeAdvertiser,
+        "run_privileged",
+        classmethod(lambda cls, command, purpose, yes=False: asked.append(command) or True),
+    )
+    expected = [] if fault is None else [ClusterDoorSetup.command()]
+    # `node door --install`
+    assert ClusterDoorSetup.install(yes=True) == 0
+    assert asked == expected
+    # `node prepare`
+    assert ClusterDoorSetup.missing(pwd.getpwuid(os.getuid()).pw_name) is (fault is not None)
+    # `node primary`
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(ClusterDoorSetup, "install", classmethod(install))
+    assert ClusterRole._open_door(None, yes=True) == 0
+    assert installs == ([] if fault is None else [None])
+
+
+@pytest.mark.parametrize("failing", ["daemon-reload", "restart", "enable", "write"])
+def test_a_refresh_that_fails_leaves_the_running_door_in_place(
+    tmp_path, monkeypatch, capsys, failing
+):
+    """#2630: the step that renews the helper of a running primary must not remove its door."""
+    from dreamference.cli.host_root_helper_cmds import HostRootHelperCommand
+
+    removed = []
+    broken = []
+    entry = pwd.getpwuid(os.getuid())
+    home = os.environ["HOME"]
+
+    def systemctl(*words):
+        if words[0] == "disable":
+            removed.append(words)
+        failed = bool(broken) and words[0] == failing
+        return subprocess.CompletedProcess(words, int(failed), "active\n", "boom")
+
+    monkeypatch.setattr(ClusterDoorSetup, "unit_dir", tmp_path)
+    monkeypatch.setattr(ClusterDoorSetup, "systemctl", staticmethod(systemctl))
+    monkeypatch.setattr(HostRootHelperCommand, "install", classmethod(lambda cls: 0))
+    monkeypatch.setenv("SUDO_USER", entry.pw_name)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        pwd, "getpwnam", lambda name: pwd.struct_passwd((*entry[:5], home, entry[6]))
+    )
+    assert ClusterDoorSetup.install_as_root() == 0
+    broken.append(True)
+    if failing == "write":
+        (tmp_path / f".{SOCKET_UNIT}.tmp").mkdir()
+    assert ClusterDoorSetup.install_as_root() == 1
+    assert removed == []
+    assert {SOCKET_UNIT, SERVICE_UNIT} <= {path.name for path in tmp_path.iterdir()}
+
+
 def test_install_and_the_closing_step_need_the_name_on_the_network(network, monkeypatch, capsys):
     """The door of this machine answers in every case; where the name leads is what differs."""
+    monkeypatch.setattr(ClusterDoorSetup, "helper_outdated", staticmethod(lambda: False))
     monkeypatch.setattr(ClusterDoorSetup, "problem", classmethod(lambda cls, path="": None))
     monkeypatch.setattr(ClusterDoorSetup, "installed", classmethod(lambda cls, user: True))
     monkeypatch.setattr(ClusterDoorSetup, "restart", classmethod(lambda cls: None))
