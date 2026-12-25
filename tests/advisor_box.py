@@ -25,9 +25,10 @@ os.execv({python!r}, [{python!r}, {box!r}, "serve", sys.argv[-1], {tag!r}])
 """
 # A stage that listens speaks the stage link, once the stage behind it takes a connection; stage 0 answers
 # each question at each effort. So does the engine's program. The one of a chain refuses the options that the
-# program refuses (mac_stage_options). The text is the same on all boxes: they must run one build.
+# program refuses (mac_stage_options). As the program does, it skips what `--out` holds and refuses a file of
+# another program with exit code 5. The text is the same on all boxes: they must run one build.
 STAGE = """#!{python}
-import json, os, socket, sys, time
+import hashlib, json, os, socket, sys, time
 sys.path[:0] = {path!r}
 a = sys.argv
 value = lambda flag: a[a.index(flag) + 1]
@@ -52,11 +53,21 @@ if "--listen" in a:
     time.sleep(120)
 else:
     streamed = "--out" not in a and os.environ.get("RAGON_ADVISOR_STREAM_IDS") == "1"
+    run, kept = {{"build": hashlib.sha256(open(a[0], "rb").read()).hexdigest()}}, []
+    if "--out" in a and os.path.exists(value("--out")):
+        kept = [json.loads(line) for line in open(value("--out"))]
+        if any(row["run"] != run for row in kept):
+            print("refused: --out holds answers of another run", file=sys.stderr)
+            sys.exit(5)
+    kept = [(row["prompt_id"], row["effort"]) for row in kept]
     out = open(value("--out"), "a") if "--out" in a else sys.stdout
     limit = int(value("--max-new"))
     for asked in map(json.loads, open(value("--prompts"))):
         for effort in value("--efforts").split(","):
+            if (asked["id"], effort) in kept:
+                continue
             row = {{"prompt_id": asked["id"], "effort": effort, "max_new": limit, "end": "stop"}}
+            row["run"] = run
             row |= {{"ids": [1, 2], "gaps": [1.5, 0.25], "digests": ["1a", "2b"]}}
             row |= {{"prompt_sha256": asked["messages"][-1]["content"], "n_prompt": 3}}
             for token in row["ids"] if streamed else ():

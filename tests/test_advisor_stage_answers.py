@@ -1,0 +1,213 @@
+"""The reference answers of the advisor's gate: three stages on one machine, asked in blocks of time."""
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+# The engine's program as far as this script sees it: the agreed options only, a port that is said once the next
+# stage is there, one answer a question, and exit code 5 for a file of another run.
+STAGE = f"""#!{sys.executable}
+import json, os, socket, sys, time
+sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
+import mac_stage_options as options
+a = sys.argv
+value = lambda flag: a[a.index(flag) + 1]
+stage = value("--stage")
+if refused := options.refusal(a[1:]):
+    sys.exit(f"stage {{stage}}: {{refused}}")
+assert os.environ[options.AGREED["switch"]] == "1"
+assert open(value("--link-key")).read() and open(value("--link-peers")).read().startswith("ssh-ed25519")
+if "--peer" in a:
+    host, port = value("--peer").rsplit(":", 1)
+    socket.create_connection((host, int(port)), 5).close()
+if stage != "0":
+    if os.path.exists(value("--ckpt") + "/broken"):
+        sys.exit("refused: 5996 MB short")
+    server = socket.create_server((value("--listen").split(":")[0], 0))
+    with open(value("--ckpt") + "/pids", "a") as pids:
+        print(os.getpid(), file=pids)
+    print(f"stage {{stage}} listening on port {{server.getsockname()[1]}}", file=sys.stderr, flush=True)
+    time.sleep(100)
+out = value("--out")
+kept = [json.loads(line) for line in open(out)] if os.path.exists(out) else []
+if any(row["run"] != "this" for row in kept):
+    sys.exit(5)
+[asked] = map(json.loads, open(value("--prompts")))
+effort = value("--efforts")
+if (asked["id"], effort) not in [(row["prompt_id"], row["effort"]) for row in kept]:
+    row = {{"prompt_id": asked["id"], "effort": effort, "run": "this", "ids": [1, 2, 3], "end": "stop"}}
+    with open(out, "a") as file:
+        print(json.dumps(row | {{"prefill_ms": 1000, "decode_ms": 100}}), file=file)
+"""
+
+
+@pytest.fixture
+def box(tmp_path: Path) -> Path:
+    """A folder with the program, one whole checkpoint and 60 questions."""
+    program = tmp_path / "ragon-mac-stage"
+    program.write_text(STAGE)
+    program.chmod(program.stat().st_mode | stat.S_IXUSR)
+    (tmp_path / "ckpt").mkdir()
+    (tmp_path / "ckpt/generation_config.json").write_text('{"eos_token_id": [248046, 248044]}')
+    (tmp_path / "ckpt/tokenizer.json").write_text("{}")
+    lines = [json.dumps({"id": f"q-{n:02}", "messages": []}) + "\n" for n in range(60)]
+    (tmp_path / "prompts.jsonl").write_text("".join(lines))
+    return tmp_path
+
+
+def _record(box: Path, *more: str) -> tuple[int, list[str]]:
+    ckpt = str(box / "ckpt")
+    words = ["--program", str(box / "ragon-mac-stage"), "--ckpt", ckpt, ckpt, ckpt]
+    words += ["--prompts", str(box / "prompts.jsonl"), "--out", str(box / "answers.jsonl")]
+    done = subprocess.run(
+        [sys.executable, str(SCRIPTS / "advisor_stage_answers.py"), *words, *more],
+        capture_output=True, text=True, timeout=100, check=False,
+    )  # fmt: skip
+    return done.returncode, (done.stdout + done.stderr).splitlines()
+
+
+def _rows(box: Path) -> list[dict]:
+    return [json.loads(line) for line in (box / "answers.jsonl").read_text().splitlines()]
+
+
+def _none_runs(box: Path) -> bool:
+    """Whether every stage that was started is gone."""
+    pids = [int(pid) for pid in (box / "ckpt/pids").read_text().split()]
+    assert pids
+    for pid in pids:
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            return False
+    return True
+
+
+def test_two_blocks_give_60_answers_at_each_effort(box: Path) -> None:
+    code, said = _record(box, "--minutes", "0")
+    assert (code, said) == (
+        2,
+        [
+            "Time is up. 119 are still to ask: run the same command again.",
+            "1 of 120 answers, 3 tokens, 0 cut at the limit; prompts 1 s, answers 0 s, 20.0 tokens a second",
+        ],
+    )
+    assert _none_runs(box)  # the Mac is free between two blocks
+    code, said = _record(box)
+    assert (code, said) == (
+        0,
+        [
+            "120 of 120 answers, 360 tokens, 0 cut at the limit; prompts 120 s, answers 12 s, 20.0 tokens a second"
+        ],
+    )
+    asked = [(row["prompt_id"], row["effort"]) for row in _rows(box)]
+    assert asked == [(f"q-{n:02}", effort) for effort in ("low", "high") for n in range(60)]
+    assert _none_runs(box)
+
+
+def test_answers_of_another_run_are_not_continued(box: Path) -> None:
+    other = {"prompt_id": "q-00", "effort": "low", "run": "another", "ids": [1], "end": "stop"}
+    (box / "answers.jsonl").write_text(json.dumps(other) + "\n")
+    code, said = _record(box)
+    assert code == 2
+    assert said[0] == "The stage program ended with exit code 5."
+    assert _rows(box) == [other]
+    assert _none_runs(box)
+
+
+def test_a_stage_that_does_not_load_is_said_and_nothing_stays(box: Path) -> None:
+    (box / "other").mkdir()
+    (box / "other/broken").touch()
+    ckpt = str(box / "ckpt")
+    code, said = _record(box, "--ckpt", ckpt, str(box / "other"), ckpt)
+    assert (code, said) == (2, ["stage 1 ended with 1: refused: 5996 MB short"])
+    assert not (box / "answers.jsonl").exists()
+    assert _none_runs(box)
+
+
+@pytest.mark.parametrize(
+    ("missing", "said"),
+    [
+        ("ckpt/generation_config.json", "answers would not end at the end of a turn"),
+        ("question", "there are 59 questions, not 60"),
+    ],
+)
+def test_what_would_waste_the_night_is_refused_first(box: Path, missing: str, said: str) -> None:
+    if missing == "question":
+        lines = (box / "prompts.jsonl").read_text().splitlines(keepends=True)
+        (box / "prompts.jsonl").write_text("".join(lines[1:]))
+    else:
+        (box / missing).unlink()
+    code, lines = _record(box)
+    assert code == 2
+    assert lines[-1].endswith(said)
+    assert not (box / "ckpt/pids").exists()
+
+
+def test_stages_that_run_elsewhere_are_asked(box: Path) -> None:
+    """Three Macs without a setup: this Mac has stage 0 alone and starts nothing else."""
+    for name in ("key", "key.pub"):
+        (box / name).write_text("ssh-ed25519 AAAA")
+    program, ckpt = str(box / "ragon-mac-stage"), str(box / "ckpt")
+    last = [program, "--stage", "2", "--ckpt", ckpt, "--listen", "127.0.0.1:0"]
+    last += ["--link-key", str(box / "key"), "--link-peers", str(box / "key.pub")]
+    with subprocess.Popen(
+        last, stderr=subprocess.PIPE, text=True, env={**os.environ, "RAGON_ADVISOR_MAC_CHAIN": "1"}
+    ) as stage:
+        try:
+            assert stage.stderr is not None
+            peer = f"127.0.0.1:{stage.stderr.readline().split()[-1]}"
+            link = ["--link-key", str(box / "key"), "--link-peers", str(box / "key.pub")]
+            code, said = _record(box, "--ckpt", ckpt, "--peer", peer, *link)
+        finally:
+            stage.kill()
+    assert (code, len(_rows(box))) == (0, 120), said
+    assert len((box / "ckpt/pids").read_text().split()) == 1
+
+
+def test_the_hashes_are_of_the_checkpoints_own_template(tmp_path: Path) -> None:
+    """At `high` the template hears its own word, xhigh, and a hash of another model is replaced."""
+    import hashlib
+
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+
+    words_of = {
+        word: at for at, word in enumerate(("[UNK]", "low", "xhigh", "high", "one", "two", "é"))
+    }
+    tokenizer = Tokenizer(WordLevel(words_of, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "chat_template.jinja").write_text(
+        "{{ reasoning_effort }} {{ messages[0].content }}{% if tools %} {{ tools[0] | tojson }}{% endif %}"
+    )
+    questions = [
+        {"id": "a", "messages": [{"role": "user", "content": "one"}], "render": {"low": {"ids_sha256": "0"}}},
+        {"id": "b", "messages": [{"role": "user", "content": "two"}], "tools": [{"name": "é"}]},
+    ]  # fmt: skip
+    (tmp_path / "in.jsonl").write_text("".join(json.dumps(each) + "\n" for each in questions))
+    words = ["--questions", str(tmp_path / "in.jsonl"), "--model", str(tmp_path)]
+    script = str(SCRIPTS / "advisor_gate_prompts.py")
+    subprocess.run(
+        [sys.executable, script, *words, "--out", str(tmp_path / "out.jsonl")],
+        check=True,
+        timeout=60,
+    )
+    made = [json.loads(line) for line in (tmp_path / "out.jsonl").read_text().splitlines()]
+    for question, text in zip(made, ("{} one", '{} two {{"name": "é"}}'), strict=True):
+        for effort, word in (("low", "low"), ("high", "xhigh")):
+            ids = tokenizer.encode(text.format(word), add_special_tokens=False).ids
+            digest = hashlib.sha256(json.dumps(ids).encode()).hexdigest()
+            assert question["render"][effort] == {"n_tokens": len(ids), "ids_sha256": digest}
+    assert [each["messages"] for each in made] == [each["messages"] for each in questions]
