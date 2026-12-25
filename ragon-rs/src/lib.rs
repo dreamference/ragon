@@ -1084,7 +1084,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             && let Some(index) = subcommand.filter(|&index| user_args[index].as_str() == "exec-server" && !user_args[index + 1..].iter().any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V")))
             && let Some(remote) = option_values(&user_args[index + 1..], &["--remote"]).next()
         {
-            prepare_exec_server_remote(remote, &user_args[index + 1..])?;
+            prepare_exec_server_remote(remote, &user_args[index + 1..], &auth::system_resolver).await?;
         }
         return Ok(args);
     }
@@ -2726,9 +2726,9 @@ fn set_if_absent(table: &mut Table, key: &str, setting: impl Into<toml_edit::Val
 /// is the pin of that address; and the saved sign-in, which Codex sends as a bearer credential, goes
 /// only to the primary it belongs to: one this computer is paired with over HTTPS (the entry made
 /// active), or this machine over plain HTTP. A key or SigV4 given by the caller is not the saved
-/// sign-in. A destination on the VPN is used only after the launcher proved the node under its pin,
-/// which an executor does not do, so the saved sign-in is not sent there ([`auth::NO_PIN_OVERLAY`]).
-fn prepare_exec_server_remote(remote: &str, rest: &[String]) -> anyhow::Result<()> {
+/// sign-in. A destination on the VPN is used only after the launcher proved the node under its pin
+/// ([`node::overlay_host_session`]); any other is refused ([`auth::NO_PIN_OVERLAY`]).
+async fn prepare_exec_server_remote(remote: &str, rest: &[String], resolver: auth::Resolver<'_>) -> anyhow::Result<()> {
     let remote = remote.trim();
     if remote.is_empty() {
         bail!("--remote needs the address of the primary, such as https://primary.example:8000");
@@ -2742,10 +2742,17 @@ fn prepare_exec_server_remote(remote: &str, rest: &[String]) -> anyhow::Result<(
     let mut paired = None;
     if let Some(gate) = &secure {
         let home = codex_home()?;
-        if saved_sign_in && (proxy::is_overlay_host(gate) || destination::require_direct(gate, &home).is_err_and(|error| error.to_string().contains(auth::NO_PIN_OVERLAY))) {
-            bail!("{}", auth::NO_PIN_OVERLAY);
+        let on_vpn = proxy::is_overlay_host(gate) || destination::require_direct(gate, &home).is_err_and(|error| error.to_string().contains(auth::NO_PIN_OVERLAY));
+        if saved_sign_in && on_vpn {
+            // The name on the VPN of the node this computer is paired with, proven under its pin
+            // before anything is sent; any other is refused with the line that says what to do.
+            let known = ragon_node_locator::remembered_at(&home.join(ragon_node_locator::NODE_FILE));
+            node::overlay_host_session(resolver, Some(&home), gate, known.as_ref()).await?;
+            let bound = proxy::overlay_binding().filter(|bound| bound.covers(gate)).context(auth::NO_PIN_OVERLAY)?;
+            paired = Some((bound.node_id, bound.ca_path));
+        } else {
+            paired = auth::paired_primary(gate, &home)?;
         }
-        paired = auth::paired_primary(gate, &home)?;
     }
     if saved_sign_in {
         let loopback = url.as_ref().is_some_and(|url| {

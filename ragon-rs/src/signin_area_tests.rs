@@ -105,6 +105,11 @@ fn openssl(dir: &Path, args: &[&str]) -> bool {
 /// `node_id`) and its CA. A second call with the same `dir` is the node after its authority renewed
 /// its certificate. Returns the server, the address and the CA's path; `None` without openssl.
 fn secure_server(dir: &Path, node_id: &str) -> Option<(Server, String, PathBuf)> {
+    secure_server_named(dir, node_id, "DNS:localhost")
+}
+
+/// [`secure_server`] with the server certificate's names `san` (`DNS:localhost,DNS:<overlay name>`).
+fn secure_server_named(dir: &Path, node_id: &str, san: &str) -> Option<(Server, String, PathBuf)> {
     // The CA's extensions come from a config of its own: `-addext` puts a second basicConstraints
     // beside the one of the system's openssl.cnf on OpenSSL 1.1.1 (GitHub's macOS 15), and every
     // verifier refuses such a CA. SHA-256 is named because the LibreSSL of older Macs signs with
@@ -112,7 +117,7 @@ fn secure_server(dir: &Path, node_id: &str) -> Option<(Server, String, PathBuf)>
     std::fs::write(dir.join("ca.cnf"), "[req]\ndistinguished_name=name\nx509_extensions=ca\n[name]\n[ca]\nbasicConstraints=critical,CA:TRUE\nsubjectKeyIdentifier=hash\n").ok()?;
     let made = (dir.join("ca.key").exists() || openssl(dir, &["req", "-x509", "-sha256", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Test node CA", "-keyout", "ca.key", "-out", "ca.pem", "-config", "ca.cnf"]))
         && openssl(dir, &["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout", "key.pem", "-out", "gate.csr"])
-        && std::fs::write(dir.join("extensions"), "subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n").is_ok()
+        && std::fs::write(dir.join("extensions"), format!("subjectAltName={san}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")).is_ok()
         && openssl(dir, &["x509", "-req", "-sha256", "-in", "gate.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "extensions", "-out", "cert.pem"]);
     if !made {
         return None;
@@ -458,6 +463,34 @@ async fn exec_server_remote_refuses_the_saved_sign_in_at_an_unproven_vpn_destina
     assert!(ca_env().is_none());
     let error = prepare_exec_server("https://ragon-0123456789ab.example.invalid:8000").await.unwrap_err().to_string();
     assert!(error.contains(super::auth::NO_PIN_OVERLAY), "{error}");
+}
+
+/// Bug #2762: a paired primary with a valid pin is reached over the VPN: the launcher proves the node
+/// under its pin (the name bound to the addresses the proof used, the pin the only root), makes its
+/// entry the active one and hands Codex the pin.
+#[test]
+async fn exec_server_remote_reaches_a_paired_primary_over_the_vpn_after_the_proof() {
+    let Some(dir) = in_child("exec_server_remote_reaches_a_paired_primary_over_the_vpn_after_the_proof", "execproof") else {
+        return;
+    };
+    const NAME: &str = "ragon-0123456789ab.netbird.selfhosted";
+    let Some((_server, host, ca)) = secure_server_named(&dir, "t-primary", &format!("DNS:localhost,DNS:{NAME}")) else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let port: u16 = host.rsplit(':').next().unwrap().parse().unwrap();
+    let codex_home = bare_machine(&dir);
+    let pinned = pair_with(&codex_home, NAME, "t-primary", &ca);
+    std::fs::write(codex_home.join("auth.json"), r#"{"version":2,"active":"t-a","entries":{"t-a":{},"t-primary":{}}}"#).unwrap();
+    let remembered = ragon_node_locator::Node { node: "t-primary".into(), name: "primary".into(), remote: NAME.into(), address: NAME.into(), model_port: port, ..Default::default() };
+    std::fs::write(codex_home.join(ragon_node_locator::NODE_FILE), remembered.render()).unwrap();
+    let here = |_: &str, port: u16| vec![std::net::SocketAddr::from(([127, 0, 0, 1], port))];
+    super::destination::fake_vpn_nothing_resolves("netbird.selfhosted", std::net::Ipv4Addr::new(100, 64, 0, 1).into());
+    super::prepare_exec_server_remote(&format!("https://{NAME}:{port}"), &[], &here).await.unwrap();
+    assert_eq!(ca_env(), Some(pinned.into_os_string()));
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(saved["active"], "t-primary");
+    assert!(super::proxy::overlay_binding().is_some_and(|bound| bound.covers(&format!("https://{NAME}:{port}"))));
 }
 
 /// A node's own machine before its first pin (the first account was just made through the form):
