@@ -1214,7 +1214,11 @@ def test_desk_check_pdf_frames_work_reads_only_helper_json(
     options = [os.environ["NODE_OPTIONS"]] if "NODE_OPTIONS" in os.environ else []
     if not (ui / "node_modules" / "vite").is_dir():
         monkeypatch.setattr(sys.modules[__name__], "BIN", _stage_vite_for_real_desk_ts(tmp_path))
-        options.extend(["--no-warnings", "--experimental-transform-types"])
+        options.append("--no-warnings")
+        # Node 22 strips types only when asked; 23.6 and later do by themselves.
+        probe = [shutil.which("node"), "-p", "Boolean(process.features.typescript)"]
+        if subprocess.check_output(probe, text=True).strip() != "true":
+            options.append("--experimental-strip-types")
     hook_js = f"process.stdout.write({json.dumps(before_stdout)});"
     if after_stdout:
         hook_js += f"process.on('exit', () => process.stdout.write({json.dumps(after_stdout)}));"
