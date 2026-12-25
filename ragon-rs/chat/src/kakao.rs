@@ -70,8 +70,8 @@ const MAX_FETCHES: usize = 4;
 const PIECE: usize = 975;
 /// Outputs in one reply (Kakao allows three).
 const OUTPUTS: usize = 3;
-/// An approval's text is cut to this (§5.5).
-const APPROVAL_TEXT: usize = 900;
+/// An approval with a longer text is not offered (§5.5).
+pub(crate) const APPROVAL_TEXT: usize = 900;
 /// At most this many pieces from one message; the last says where it was cut.
 const MAX_PIECES: usize = 120;
 /// Stored items per chat.
@@ -651,9 +651,14 @@ impl Kakao {
                     if !valid_nonce(&id) || options.is_empty() || chat.approvals.len() >= MAX_OUTBOX {
                         return;
                     }
-                    chat.approvals.insert(id.clone(), Approval { choices: options.len(), shown: false });
-                    chat.outbox.push_back(Item::Approval { id, text: cut(&flatten(&text), APPROVAL_TEXT), options });
-                    cap(chat);
+                    let text = flatten(&text);
+                    if text.chars().count() > APPROVAL_TEXT {
+                        push_text(chat, "A request is too long to approve here. Open the app to review it.");
+                    } else {
+                        chat.approvals.insert(id.clone(), Approval { choices: options.len(), shown: false });
+                        chat.outbox.push_back(Item::Approval { id, text, options });
+                        cap(chat);
+                    }
                 }
                 Outbound::ApprovalClosed { id, .. } => {
                     chat.approvals.remove(&id);
@@ -1276,10 +1281,6 @@ fn cap(chat: &mut Chat) {
             chat.approvals.remove(&id);
         }
     }
-}
-
-fn cut(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit { text.to_string() } else { format!("{}…", text.chars().take(limit - 1).collect::<String>()) }
 }
 
 // -- the request ------------------------------------------------------------------------------
@@ -1989,15 +1990,6 @@ mod tests {
         for bad in ["", "a b", "a.b", "a/b", "é", "a\n"] {
             assert!(!valid_nonce(bad), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn a_text_is_cut_on_a_character_count_with_one_ellipsis() {
-        assert_eq!(cut("abc", 3), "abc");
-        assert_eq!(cut("abcd", 3), "ab…");
-        assert_eq!(cut("가나다라", 3), "가나…");
-        assert_eq!(cut("", 1), "");
-        assert_eq!(cut("ab", 1), "…");
     }
 
     #[test]
