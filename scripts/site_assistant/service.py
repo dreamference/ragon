@@ -37,6 +37,9 @@ QUESTION_CHARS: Final[int] = 500
 ANSWER_TOKENS: Final[int] = 400
 ANSWER_CHARS: Final[int] = 3000
 ANSWER_SECONDS: Final[float] = 60.0
+# Search passages beside the fixed ones: with those present, more of them crowd out what they say.
+PASSAGES: Final[int] = 8
+PASSAGES_WITH_FACTS: Final[int] = 4
 JSON_BYTES: Final[int] = 24 * 1024
 AUDIO_BYTES: Final[int] = 1024 * 1024
 LEAD_TURNS: Final[int] = 6
@@ -67,7 +70,8 @@ SYSTEM_PROMPT: Final[str] = (
     "Asked about hardware or platforms, name every supported machine the pages give, each with its chip, "
     "memory size and operating system version. "
     "If a machine cannot run the model as a node, begin with No, then say whether it can be a client. "
-    "A feature marked planned is not in Ragon yet: say so. "
+    "Something marked planned, or available from a release newer than the current one, is not available yet: "
+    "say so and name the release; that answers whether it is available now. "
     "Answer in the language of the question (English unless told otherwise), in plain text without Markdown, in at most 120 words."
 )
 TRANSLATE_PROMPT: Final[str] = (
@@ -127,7 +131,7 @@ class ModelServer:
             "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "max_tokens": tokens,
-            "temperature": 0.2,
+            "temperature": 0.0,
             "stream": stream,
             "chat_template_kwargs": {"enable_thinking": False},
         }
@@ -208,13 +212,14 @@ class Assistant:
         """
         english = self.english(question, language)
         facts = self.index.facts(english)
-        found = self.index.search(english)
+        more = self.index.search(english, PASSAGES + len(facts))
+        found = [p for p in more if p not in facts][: PASSAGES_WITH_FACTS if facts else PASSAGES]
         if not facts and not found:
             self.count("unknown")
             yield {"type": "done", "unknown": True}
             return
         fixed = "\n\n".join(f"## {p.title}\n{p.text}" for p in facts)
-        pages = "\n\n".join(f"## {p.title}\n{p.text}" for p in found if p not in facts)
+        pages = "\n\n".join(f"## {p.title}\n{p.text}" for p in found)
         reply = LANGUAGES.get(language.split("-")[0], "English")
         sent = 0
         held = ""
