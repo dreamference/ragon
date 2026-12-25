@@ -45,6 +45,7 @@ from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
 )
 from tests.test_front_door_gate import CHAT, PRIMARY, Engine, Machine
 from tests.test_node import PLENTY_OF_DISK, SYNC_KEY, model_cache
+from tests.test_node_report import left_running, started  # noqa: F401 - a fixture
 
 MINIMA = "qwen3.8-27b-minima-nvfp4-dflash2"
 # Slow enough that a loaded machine does not halve the speed by itself.
@@ -99,21 +100,27 @@ class Cluster:
         self.started = []  # every machine ever made: a replaced one still has its process
         self.used = ""
         self.front = self.machine(PRIMARY, ClusterTls.directory(), "m")
-        for node_id in (NODE, OTHER):
-            assert made[node_id].certify() == ""
-        NodeCertificate.ensure_primary()
-        monkeypatch.setattr(model_gate, "GATE_DIR", self.front.folder)
-        monkeypatch.setattr(NodeAdvertiser, "model_port", classmethod(lambda cls: self.front.port))
-        monkeypatch.setattr(
-            ModelGate, "engine_port", classmethod(lambda cls, port: self.front.engine.port)
-        )
-        # The stand-ins have no fixed distance between the model's port and the link's.
-        links = lambda cls, port: next(  # noqa: E731
-            (each.link for each in self.machines.values() if each.port == port), port
-        )
-        monkeypatch.setattr(ModelGate, "link_port", classmethod(links))
-        monkeypatch.setattr(NodePairing, "model_probe_addresses", classmethod(self.browse))
-        monkeypatch.setattr(NodePairing, "run", classmethod(self.run))
+        try:
+            for node_id in (NODE, OTHER):
+                assert made[node_id].certify() == ""
+            NodeCertificate.ensure_primary()
+            monkeypatch.setattr(model_gate, "GATE_DIR", self.front.folder)
+            monkeypatch.setattr(
+                NodeAdvertiser, "model_port", classmethod(lambda cls: self.front.port)
+            )
+            monkeypatch.setattr(
+                ModelGate, "engine_port", classmethod(lambda cls, port: self.front.engine.port)
+            )
+            # The stand-ins have no fixed distance between the model's port and the link's.
+            links = lambda cls, port: next(  # noqa: E731
+                (each.link for each in self.machines.values() if each.port == port), port
+            )
+            monkeypatch.setattr(ModelGate, "link_port", classmethod(links))
+            monkeypatch.setattr(NodePairing, "model_probe_addresses", classmethod(self.browse))
+            monkeypatch.setattr(NodePairing, "run", classmethod(self.run))
+        except BaseException:  # the fixture gets no cluster to close (#2979)
+            self.close()
+            raise
 
     def machine(self, node_id, folder, model, key=SYNC_KEY, version=__version__):
         made = Machine(self.tmp_path / f"gate-{node_id}", node_id, Talker(model), folder)
@@ -187,9 +194,26 @@ def test_closing_the_cluster_stops_every_gate_it_started_also_one_a_node_call_re
     first = cluster.machines[NODE]
     cluster.node(NODE, "a")
     assert cluster.machines[NODE] is not first
-    started = [first, cluster.machines[NODE], cluster.front]
+    started = [first, cluster.machines[NODE], cluster.front]  # noqa: F811 - the fixture above
     cluster.close()
     assert [each.process.poll() is not None for each in started] == [True, True, True]
+
+
+def test_a_cluster_that_fails_while_it_is_set_up_stops_its_gate(
+    nodes,  # noqa: F811 - the fixture above
+    tmp_path,
+    monkeypatch,
+    started,  # noqa: F811 - the fixture above
+):
+    """#2979: the fixture never gets the cluster, so the setup itself stops what it started."""
+
+    def broken():
+        raise RuntimeError("no certificate")
+
+    monkeypatch.setattr(NodeCertificate, "ensure_primary", broken)
+    with pytest.raises(RuntimeError, match="no certificate"):
+        Cluster(tmp_path, nodes, monkeypatch)
+    assert left_running(started) == [False]
 
 
 def row(node_id=NODE):
@@ -225,7 +249,7 @@ def test_a_new_node_gets_the_model_and_is_ready_only_after_its_self_test(
         assert request.startswith("model-receive "), request
         return [sys.executable, "-c", receiver, *request.split()[1:]]
 
-    started = []
+    started = []  # noqa: F811 - the fixture above
 
     def first_model(key):
         assert (there / NodeModelSync.folder_name(repos[0])).is_dir(), "started without its files"
