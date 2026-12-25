@@ -70,8 +70,11 @@ fn env() -> &'static Env {
         #[cfg(unix)]
         {
             if let Some((_, _, toolchain_bin)) = plan::Tools::find().rust_analyzer {
-                std::os::unix::fs::symlink(toolchain_bin.join("cargo"), home.join(".cargo/bin/cargo"))
-                    .unwrap();
+                std::os::unix::fs::symlink(
+                    toolchain_bin.join("cargo"),
+                    home.join(".cargo/bin/cargo"),
+                )
+                .unwrap();
             }
         }
         std::env::set_var("HOME", &home);
