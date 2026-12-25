@@ -239,8 +239,12 @@ class CloudTasks:
     # -- the file ---------------------------------------------------------------------------
 
     @staticmethod
-    def read_file(path: Path, limit: int) -> bytes:
+    def read_file(path: Path, limit: int, *, replaceable: bool = False) -> bytes:
         """Read bounded data from the same regular file inspected before opening.
+
+        A file that is read and then removed by its name (a left result) must be that same file,
+        or a newer one would go unread. A `replaceable` one (the state, only ever replaced as a
+        whole by a rename) may be the newer regular file that a writer put there meanwhile.
 
         Raises:
             ValueError: When it is no regular file or is over the limit.
@@ -252,7 +256,10 @@ class CloudTasks:
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(os.open(path, flags), "rb") as stream:
             opened = os.fstat(stream.fileno())
-            if not os.path.samestat(before, opened) or opened.st_size > limit:
+            same = (replaceable and stat.S_ISREG(opened.st_mode)) or os.path.samestat(
+                before, opened
+            )
+            if not same or opened.st_size > limit:
                 raise OSError("cloud file changed")
             data = stream.read(opened.st_size + 1)
         if len(data) != opened.st_size:
@@ -260,10 +267,10 @@ class CloudTasks:
         return data
 
     @classmethod
-    def read_document(cls, path: Path, limit: int) -> Any:  # noqa: ANN401
+    def read_document(cls, path: Path, limit: int, *, replaceable: bool = False) -> Any:  # noqa: ANN401
         """Read a bounded JSON document."""
         try:
-            return json.loads(cls.read_file(path, limit))
+            return json.loads(cls.read_file(path, limit, replaceable=replaceable))
         except RecursionError as error:
             raise ValueError("cloud file nesting exceeds limit") from error
 
@@ -313,7 +320,7 @@ class CloudTasks:
         state: Any = {"environments": {}, "tasks": {}}
         for folder in dict.fromkeys((self.store_dir(), self.state_dir)):
             with contextlib.suppress(FileNotFoundError):
-                state = self.read_document(folder / STATE_FILE, STATE_LIMIT)
+                state = self.read_document(folder / STATE_FILE, STATE_LIMIT, replaceable=True)
                 break
         if not isinstance(state, dict) or not isinstance(state.get("tasks"), dict):
             raise ValueError("cloud state is not usable")
