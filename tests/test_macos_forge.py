@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import plistlib
 import re
@@ -20,7 +21,10 @@ import tarfile
 from pathlib import Path
 
 import pytest
+import sidecar_conformance
 import yaml
+
+from dreamference.forge import forge_settings
 
 ROOT = Path(__file__).resolve().parent.parent
 FORGE = ROOT / "scripts" / "macos" / "forge"
@@ -801,28 +805,72 @@ def test_the_backup_runs_with_only_itself_beside_the_binary(tmp_path: Path) -> N
     assert "publish" in result.stdout
 
 
+STAND_IN_FORGE = """#!{python}
+import http.server, re, sys
+
+if "web" != sys.argv[1]:
+    print("token") if "generate-access-token" in sys.argv else None
+    sys.exit(0)
+config = open(sys.argv[sys.argv.index("--config") + 1]).read()
+port = int(re.search(r"HTTP_PORT = (\\d+)", config).group(1))
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        answers = {{"/api/healthz": '{{"status": "pass"}}', "/api/v1/version": {answer!r}}}
+        self.send_response(200 if self.path in answers else 418)
+        self.end_headers()
+        self.wfile.write(answers.get(self.path, "").encode())
+
+
+http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"""
+
+
 @needs_macos_forge_bash
 @pytest.mark.parametrize(
     ("version", "ok"),
     [
-        ('{"version":"15.0.11+gitea-1.22.0"}', True),
-        ('{"version":"15.0.11"}', True),
-        ('{"version":"15.0.110"}', False),
-        ('{"version":"115.0.11"}', False),
-        ('{"other":"15.0.11"}', False),
+        ("15.0.11+gitea-1.22.0", True),
+        ("15.0.11", False),
+        ("15.0.11+gitea-1.21.0", False),
+        ("15.0.11+gitea-1.22.01", False),
+        ("15.0.110+gitea-1.22.0", False),
+        ("115.0.11+gitea-1.22.0", False),
     ],
 )
-def test_smoke_compares_the_whole_version_component_to_the_pin(version: str, ok: bool) -> None:
-    text = (FORGE / "smoke.sh").read_text()
-    function = re.search(r"^forge_version_matches\(\) \{.*?^\}", text, re.S | re.M)
-    assert function is not None
-    done = subprocess.run(
-        ["bash", "-c", function.group(0) + '\nforge_version_matches "$1" 15.0.11', "x", version],
-        capture_output=True,
-        text=True,
-        check=False,
+def test_smoke_refuses_a_program_that_reports_another_version(
+    tmp_path: Path, version: str, ok: bool
+) -> None:
+    program = tmp_path / "forgejo"
+    answer = json.dumps({"version": version})
+    program.write_text(
+        STAND_IN_FORGE.format(python=sys.executable, answer=answer), encoding="utf-8"
     )
-    assert (done.returncode == 0) is ok
+    program.chmod(0o755)
+    done = run([str(FORGE / "smoke.sh"), str(program)], env=pin(tmp_path / "pin"), check=False)
+    refusal = f"::error::the API reports {answer}, not 15.0.11+gitea-1.22.0"
+    # The stand-in answers nothing past the version: an accepted one fails at the next request.
+    assert done.returncode != 0
+    assert (refusal not in done.stdout) is ok, done.stdout + done.stderr
+    assert ("418" in done.stderr) is ok, done.stdout + done.stderr
+
+
+def test_every_platforms_pin_gives_the_version_the_nodes_report() -> None:
+    mac = dict(
+        line.split("=", 1)
+        for line in (FORGE / "forge.pin").read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    )
+    reported = f"{mac['FORGE_TAG'].removeprefix('v')}+gitea-{mac['FORGE_GITEA_VERSION']}"
+    # What the Linux container and the Windows build report: the conformance cases they pass.
+    cases = (ROOT / "tests/data/sidecar_conformance/cases.json").read_text(encoding="utf-8")
+    assert sidecar_conformance.FORGE_VERSION == reported
+    assert f'"info.version": "{reported}"' in cases
+    windows = (ROOT / "forge/windows/forgejo/forge.pin").read_text(encoding="utf-8")
+    assert f"FORGE_TAG={mac['FORGE_TAG']}\n" in windows
+    image = forge_settings.FORGE_IMAGE.split(":", 1)[1].split("-", 1)[0]
+    assert mac["FORGE_TAG"] == f"v{image}"
 
 
 @needs_macos_forge_bash
