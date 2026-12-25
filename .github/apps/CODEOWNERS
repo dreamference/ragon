@@ -565,6 +565,8 @@
 /desktop/ui/src/titletips.test.ts                @dreamference/desktop
 /desktop/ui/src/adminPrompt.window.test.tsx       @dreamference/desktop
 /desktop/ui/src/admin/restRequest.ts             @dreamference/desktop
+/desktop/ui/src/admin/pageControls.ts             @dreamference/desktop
+/desktop/ui/src/admin/pythonAdmin.ts              @dreamference/desktop
 /desktop/ui/src/admin/restRequest.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/restRequestEdges.test.ts    @dreamference/desktop
 /desktop/ui/src/admin/v1Send.ts                  @dreamference/desktop
