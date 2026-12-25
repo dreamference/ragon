@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 // The sidebar and its rail (tracker #973): the tooltips, the card beside a chat's row, the folding headings, the rows
 // drawn while the chats are read, the First steps card, the groups of the account menu, the tip buttons of the
-// sidebar's header and its foot (test gaps #3541, #3545).
+// sidebar's header and its foot (test gaps #3541, #3545); Recents and Projects folding and staying folded
+// (tracker #3418), and the sections of the activity view (tracker #3421).
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,7 +16,7 @@ import { StatusButton, statusLines } from "./StatusButton";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Sent = { type: string; message?: { id: number; method: string } };
+type Sent = { type: string; message?: { id: number; method: string }; values?: Record<string, unknown> };
 let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
@@ -28,6 +29,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   delete window.electronBridge;
+  window.location.hash = "";
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -36,8 +38,8 @@ const noop = () => undefined;
 
 const thread = (id: string, name: string, cwd: string) => ({ id, name, preview: name, cwd, updatedAt: Math.floor(Date.now() / 1000) - 3600, createdAt: 1, ephemeral: false, turns: [], status: { type: "idle" }, source: "vscode" });
 
-/** The desktop app's main process; `list` answers the read of the chats. */
-function desktop(list: Promise<unknown>): void {
+/** The desktop app's main process; `list` answers the read of the chats. `stored` is what it keeps of the window's preferences (prefs.ts): a start reads it, a write adds to it. */
+function desktop(list: Promise<unknown>, stored: Record<string, unknown> | null = null): void {
   const answers: Record<string, unknown> = {
     "thread/list": list, "permissionProfile/list": { data: [] }, "model/list": { data: [] }, "config/read": { config: {} },
     "configRequirements/read": { requirements: null }, "collaborationMode/list": { data: [] }, "fs/readDirectory": { entries: [] },
@@ -47,6 +49,8 @@ function desktop(list: Promise<unknown>): void {
     sendMessageFromView: async (message: Sent) => {
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return { cwd: null };
+      if (message.type === "prefs/read") return stored ? { ...stored } : null;
+      if (message.type === "prefs/write") return stored && Object.assign(stored, message.values);
       if (message.type === "night/list") return { tasks: [], reports: [] };
       if (message.type === "night/every-list" || message.type === "mcpb/list") return [];
       const request = message.message;
@@ -158,9 +162,123 @@ describe("the sidebar's lists", () => {
     expect(host.querySelector(".nav-line .quick-ask")).not.toBeNull();
   });
 
+  it("folds Recents and Projects when their headings are clicked, and both stay folded after a reload", async () => {
+    window.location.hash = "#work";
+    const chats = { data: [thread("w1", "Tidy the parser", "/scratch/fetcher"), thread("w2", "Fix the clock", "/scratch/keeper")], nextCursor: null };
+    /** What the main process keeps of the window's preferences: Recents open at first; Projects is open by default. */
+    const stored: Record<string, unknown> = { recentsOpen: true };
+    let read: (list: unknown) => void = noop;
+    /** Opens the window in Work, the chats still being read. */
+    const open = async () => {
+      desktop(new Promise((resolve) => { read = resolve; }), stored);
+      await show(<App />);
+      await vi.waitFor(() => expect(host.querySelector(".recents .section-toggle")).not.toBeNull());
+      await vi.waitFor(() => expect(host.querySelector(".skeleton-rows")).not.toBeNull());
+    };
+    /** The main process answers the read of the chats; the rows are drawn once they are in. */
+    const loaded = async () => {
+      await act(async () => read(chats));
+      await vi.waitFor(() => expect(host.querySelector(".skeleton-rows")).toBeNull());
+    };
+    const heading = (name: string) => [...host.querySelectorAll<HTMLElement>(".section-toggle")].find((entry) => entry.textContent === name)!;
+    const rows = (scope: string) => [...host.querySelectorAll(`${scope} .thread-row .thread-label`)].map((row) => row.textContent).sort();
+    const projects = () => rows("section.project:not(.recents)");
+    const recents = () => rows(".recents");
+    const both = ["Fix the clock", "Tidy the parser"];
+
+    await open();
+    await loaded();
+    await vi.waitFor(() => expect(recents()).toEqual(both));
+    expect(projects()).toEqual(both);
+    expect(heading("Projects").getAttribute("aria-expanded")).toBe("true");
+    expect(heading("Recents").getAttribute("aria-expanded")).toBe("true");
+
+    // Each heading folds what is under it, and only that.
+    await act(async () => heading("Projects").click());
+    expect(heading("Projects").getAttribute("aria-expanded")).toBe("false");
+    expect(projects()).toEqual([]);
+    expect(host.querySelector(".no-projects")).toBeNull();
+    expect(recents()).toEqual(both);
+    await act(async () => heading("Recents").click());
+    expect(heading("Recents").getAttribute("aria-expanded")).toBe("false");
+    expect(recents()).toEqual([]);
+
+    // A reload reads what the window wrote: both stay folded with the chats known, until a heading is clicked.
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open();
+    await loaded();
+    expect(heading("Projects").getAttribute("aria-expanded")).toBe("false");
+    expect(heading("Recents").getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector(".thread-row")).toBeNull();
+    await act(async () => heading("Projects").click());
+    expect(projects()).toEqual(both);
+    expect(recents()).toEqual([]);
+    await act(async () => heading("Recents").click());
+    expect(recents()).toEqual(both);
+  });
+
   it("has no First steps once each was done", async () => {
     await show(<FirstSteps steps={[{ id: "a", label: "Ask something", done: true, run: noop }]} onClose={noop} />);
     expect(host.innerHTML).toBe("");
+  });
+});
+
+describe("the activity view in the sidebar", () => {
+  it("folds a section from its options, and it stays folded after a reload", async () => {
+    const chats = { data: [thread("w1", "Tidy the parser", "/scratch/fetcher"), thread("w2", "Fix the clock", "/scratch/keeper")], nextCursor: null };
+    /** The window's preferences as the main process keeps them: one chat unread, the other pinned. */
+    const stored: Record<string, unknown> = { unreadThreads: ["w1"], pinnedThreads: ["w2"] };
+    let read: (list: unknown) => void = noop;
+    /** Opens the window, the chats still being read, then has them read. */
+    const open = async () => {
+      desktop(new Promise((resolve) => { read = resolve; }), stored);
+      await show(<App />);
+      await vi.waitFor(() => expect(host.querySelector(".bell-button")).not.toBeNull());
+      await vi.waitFor(() => expect(host.querySelector(".skeleton-rows")).not.toBeNull());
+      await act(async () => read(chats));
+      await vi.waitFor(() => expect(host.querySelector(".skeleton-rows")).toBeNull());
+    };
+    const side = () => host.querySelector<HTMLElement>(".activity-side");
+    const list = (name: string) => side()?.querySelector(`[aria-label="${name}"]`);
+    const names = (name: string) => [...(list(name)?.querySelectorAll(".activity-summary") ?? [])].map((row) => row.textContent);
+    /** The view's options, opened if clicking one closed them. */
+    const options = async () => {
+      const menu = () => side()?.querySelector<HTMLElement>('[aria-label="Activity options"]');
+      if (!menu()) await act(async () => side()!.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click());
+      return menu()!;
+    };
+    const section = (menu: HTMLElement, name: string) => [...menu.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((item) => item.textContent === name)!;
+    const checked = async () => [...(await options()).querySelectorAll('[role="menuitemcheckbox"]')].map((item) => item.getAttribute("aria-checked"));
+
+    await open();
+    await act(async () => host.querySelector<HTMLButtonElement>(".bell-button")!.click());
+    await vi.waitFor(() => expect(side()).not.toBeNull());
+    // The bell shows what needs the user and the pinned chats, each in its section.
+    await vi.waitFor(() => expect(names("What needs you")).toEqual(["Tidy the parser"]));
+    expect(names("Pinned chats")).toEqual(["Fix the clock"]);
+    expect(await checked()).toEqual(["true", "true", "true"]);
+
+    // Each option folds its section, and only that.
+    await act(async () => section(await options(), "Priority section").click());
+    expect(list("What needs you")).toBeNull();
+    expect(names("Pinned chats")).toEqual(["Fix the clock"]);
+    await act(async () => section(await options(), "Pinned").click());
+    expect(list("Pinned chats")).toBeNull();
+    expect(await checked()).toEqual(["false", "false", "true"]);
+
+    // A reload reads what the window wrote: both sections stay folded, though their chats are known, until an option is clicked.
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open();
+    await act(async () => host.querySelector<HTMLButtonElement>(".bell-button")!.click());
+    await vi.waitFor(() => expect(list("What needs you")).toBeNull());
+    expect(list("Pinned chats")).toBeNull();
+    expect(side()!.textContent).toContain("Needs you");
+    expect(await checked()).toEqual(["false", "false", "true"]);
+    await act(async () => section(await options(), "Priority section").click());
+    expect(names("What needs you")).toEqual(["Tidy the parser"]);
+    expect(list("Pinned chats")).toBeNull();
   });
 });
 
