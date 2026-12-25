@@ -100,10 +100,10 @@ def test_every_python_test_file_is_in_exactly_one_gating_part(capsys):
     assert "if" not in select and "if" not in suite
     assert job["env"]["PART"] == "${{ matrix.part }}"
     assert (
-        'scripts/qa/windows_qa_parts.py "$PART" > "$RUNNER_TEMP/pytest-part.args"' in select["run"]
+        'scripts/qa/windows_qa_parts.py "$PART" > "$RUNNER_TEMP/pytest-part.txt"' in select["run"]
     )
     assert "set -euo pipefail" in select["run"]
-    assert '"@$RUNNER_TEMP/pytest-part.args"' in suite["run"]
+    assert '3< "$RUNNER_TEMP/pytest-part.txt"' in suite["run"]
 
     script = _qa_script("windows_qa_parts")
     on_disk = {
@@ -115,9 +115,7 @@ def test_every_python_test_file_is_in_exactly_one_gating_part(capsys):
     runs = []
     for part in parts:
         script.main([part])
-        ignored = capsys.readouterr().out.splitlines()
-        assert all(line.startswith("--ignore=tests/") for line in ignored)
-        runs += sorted(on_disk - {line.removeprefix("--ignore=") for line in ignored})
+        runs += [f"tests/{file}" for file in capsys.readouterr().out.splitlines()]
     assert sorted(runs) == sorted(on_disk)
 
     # Room for a slow machine: 1.8 times the measured time fits the step, and the step fits the job.
@@ -244,35 +242,13 @@ def _git_bash() -> str:
     return next((str(c) for c in candidates if c.is_file()), "bash")
 
 
-def test_the_python_job_places_temp_files_under_runner_temp_and_drops_passed_tmp_paths(
-    tmp_path: Path,
-) -> None:
+def _run_suite_step(work: Path, runner_temp: Path, c_temp: Path, summary: Path, files: list[str]):
+    """Run the job's own "Test suite" step in `work` for a part of these files."""
     steps = {s.get("name"): s for s in _jobs()["python"]["steps"]}
-    run_script = str(steps["Test suite"]["run"])
-
-    work = tmp_path / "work"
-    (work / "tests").mkdir(parents=True)
-    (work / "tests" / "test_sample.py").write_text(
-        "import pathlib, tempfile\n\n"
-        "def test_passed_writes_temp_and_tmp_path(tmp_path: pathlib.Path) -> None:\n"
-        "    (tmp_path / 'probe.txt').write_text('payload', encoding='utf-8')\n"
-        "    with tempfile.NamedTemporaryFile(delete=False) as handle:\n"
-        "        temp_file = pathlib.Path(handle.name)\n"
-        "    temp_file.unlink(missing_ok=True)\n"
-        "    pathlib.Path('seen_tempdir.txt').write_text(str(temp_file.parent), encoding='utf-8')\n"
-        "    pathlib.Path('passed_tmp_path.txt').write_text(str(tmp_path), encoding='utf-8')\n\n"
-        "def test_second_passed(tmp_path: pathlib.Path) -> None:\n"
-        "    assert (tmp_path / 'x').exists() is False\n",
-        encoding="utf-8",
-        newline="\n",
-    )
-    # A file of another part, which this part must not run.
-    (work / "tests" / "test_other.py").write_text("raise SystemError\n", encoding="utf-8")
-
-    runner_temp = tmp_path / "d_runner_temp"
     scripts_dir = runner_temp / "qa-venv" / "Scripts"
-    scripts_dir.mkdir(parents=True)
-    (runner_temp / "pytest-part.args").write_text("--ignore=tests/test_other.py\n")
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    # Windows's Python ends the lines of a redirected list with CR LF.
+    (runner_temp / "pytest-part.txt").write_bytes("".join(f"{f}\r\n" for f in files).encode())
     helper = scripts_dir / "py_forward.py"
     helper.write_text(
         "import importlib.util, subprocess, sys\n"
@@ -291,9 +267,8 @@ def test_the_python_job_places_temp_files_under_runner_temp_and_drops_passed_tmp
     )
     wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
 
-    c_temp = tmp_path / "c_system_temp"
-    c_temp.mkdir()
-    summary = tmp_path / "step_summary.md"
+    script = runner_temp / "step.sh"
+    script.write_text(str(steps["Test suite"]["run"]), encoding="utf-8", newline="\n")
     env = dict(
         os.environ,
         RUNNER_TEMP=str(runner_temp),
@@ -302,8 +277,9 @@ def test_the_python_job_places_temp_files_under_runner_temp_and_drops_passed_tmp
         TMPDIR=str(c_temp),
         GITHUB_STEP_SUMMARY=str(summary),
     )
-    result = subprocess.run(
-        [_git_bash(), "-c", run_script],
+    # The options GitHub gives a step with `shell: bash`.
+    return subprocess.run(
+        [_git_bash(), "--noprofile", "--norc", "-eo", "pipefail", script.as_posix()],
         cwd=work,
         env=env,
         capture_output=True,
@@ -312,6 +288,34 @@ def test_the_python_job_places_temp_files_under_runner_temp_and_drops_passed_tmp
         errors="replace",
         check=False,
     )
+
+
+def test_the_python_job_places_temp_files_under_runner_temp_and_drops_passed_tmp_paths(
+    tmp_path: Path,
+) -> None:
+    work = tmp_path / "work"
+    (work / "tests").mkdir(parents=True)
+    (work / "tests" / "test_sample.py").write_text(
+        "import pathlib, tempfile\n\n"
+        "def test_passed_writes_temp_and_tmp_path(tmp_path: pathlib.Path) -> None:\n"
+        "    (tmp_path / 'probe.txt').write_text('payload', encoding='utf-8')\n"
+        "    with tempfile.NamedTemporaryFile(delete=False) as handle:\n"
+        "        temp_file = pathlib.Path(handle.name)\n"
+        "    temp_file.unlink(missing_ok=True)\n"
+        "    pathlib.Path('seen_tempdir.txt').write_text(str(temp_file.parent), encoding='utf-8')\n"
+        "    pathlib.Path('passed_tmp_path.txt').write_text(str(tmp_path), encoding='utf-8')\n\n"
+        "def test_second_passed(tmp_path: pathlib.Path) -> None:\n"
+        "    assert (tmp_path / 'x').exists() is False\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    # A file of another part, which this part must not run.
+    (work / "tests" / "test_other.py").write_text("raise SystemError\n", encoding="utf-8")
+    c_temp = tmp_path / "c_system_temp"
+    c_temp.mkdir()
+    runner_temp = tmp_path / "d_runner_temp"
+    summary = tmp_path / "step_summary.md"
+    result = _run_suite_step(work, runner_temp, c_temp, summary, ["test_sample.py"])
     assert result.returncode == 0, result.stdout + result.stderr
     assert "2 passed" in summary.read_text(encoding="utf-8")
     assert list(c_temp.iterdir()) == []
@@ -321,3 +325,30 @@ def test_the_python_job_places_temp_files_under_runner_temp_and_drops_passed_tmp
     passed_tmp = Path((work / "passed_tmp_path.txt").read_text(encoding="utf-8").strip())
     assert passed_tmp.resolve().is_relative_to(runner_temp.resolve())
     assert not passed_tmp.exists()
+
+
+def test_a_file_that_ends_its_pytest_costs_neither_the_others_nor_the_count(tmp_path: Path) -> None:
+    """On Windows a test past pytest-timeout's limit ends the whole pytest process, with no count."""
+    work, runner_temp, c_temp = (tmp_path / name for name in ("work", "runner_temp", "c_temp"))
+    (work / "tests").mkdir(parents=True)
+    c_temp.mkdir()
+    for name, text in {
+        "test_a_killed.py": "import os\n\ndef test_hangs():\n    os._exit(1)\n",
+        "test_b_red.py": "def test_red():\n    assert 0\n\ndef test_green():\n    pass\n",
+        "test_c_empty.py": "",
+        "test_d_green.py": "def test_one():\n    pass\n\ndef test_two():\n    pass\n",
+    }.items():
+        (work / "tests" / name).write_text(text, encoding="utf-8")
+    summary = tmp_path / "summary.md"
+    files = sorted(path.name for path in (work / "tests").iterdir())
+    result = _run_suite_step(work, runner_temp, c_temp, summary, files)
+    assert result.returncode == 1, result.stdout + result.stderr
+    total = (
+        "TOTAL 3 passed, 1 failed, 0 errors, 0 skipped; 4 files, 2 red, 1 of them without a count"
+    )
+    for told in (result.stdout, summary.read_text(encoding="utf-8")):
+        assert "UNFINISHED tests/test_a_killed.py (exit 1)" in told
+        assert "FAILED tests/test_b_red.py::test_red" in told
+        assert total in told
+    # No part may be empty and green.
+    assert _run_suite_step(work, runner_temp, c_temp, summary, []).returncode == 1
