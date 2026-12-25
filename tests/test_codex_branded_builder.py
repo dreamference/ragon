@@ -474,6 +474,21 @@ def test_the_codex_submodule_is_committed_as_a_submodule():
     assert listed.stdout.split()[0] == "160000", listed.stdout
 
 
+def test_the_crates_that_embed_the_app_server_raise_the_layout_depth():
+    # The app server's request futures nest one level past rustc's default of 128, so a release build
+    # of codex-app-server-client's tests and of the codex-exec program stopped with "queries overflow
+    # the depth limit" (dreamference/ragon-tracker#2770). The attribute counts per crate root.
+    patch_file = Path(builder_module.CODEX_PATCH_DIR) / "0073-app-server-layout-depth.patch"
+    text = patch_file.read_text(encoding="utf-8")
+    for part, root in zip(
+        text.split("diff --git ")[1:],
+        ("app-server-client/src/lib.rs", "exec/src/main.rs"),
+        strict=True,
+    ):
+        assert f"+++ b/codex-rs/{root}" in part.splitlines()
+        assert '+#![recursion_limit = "256"]' in part.splitlines()
+
+
 def test_the_patches_stay_small():
     # Anything bigger than a hook or a one-line string belongs in ragon-rs/, which Cargo compiles
     # into the same binary; the patches are only the places Codex has to call it or say "Ragon".
@@ -650,13 +665,44 @@ def test_the_patches_stay_small():
     # Tracker #2009: 0068 keeps the settings of ragon-rs/home_settings.rs out of Codex's warning about
     # ignored settings. Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0068-ragon-home-settings.patch") <= 360
+    # Tracker #2770: 0073 raises rustc's layout depth in two crate roots that upstream left at the
+    # default. Its allowance is its own size.
+    assert sizes.pop("0073-app-server-layout-depth.patch") <= 933
     # Tracker #2147: 0069 lets a damaged value of an opt-in switch in [features] count as off.
     # Its allowance is its own size (1,674 bytes) and gives the rest no extra room.
     assert sizes.pop("0069-feature-switch-values.patch") <= 1_674
+    # Tracker #2771: 0072 has `cargo test -p codex-cli` run its tests and the `codex` they start without
+    # the launcher (three lines in the crate's build script) and without a browser for `mcp login`.
+    # Its allowance is its own size.
+    assert sizes.pop("0072-cli-tests-without-the-launcher.patch") <= 1037
     # Tracker #2060: 0070 writes files for the agent through ragon-rs/whole-write, which puts the old
     # text back when a write fails. Its allowance is its own size.
     assert sizes.pop("0070-failed-write-keeps-the-file.patch") <= 5_614
+    # Tracker #2789: 0071 closes the Windows sandbox account's loopback with the filters of
+    # ragon-rs/windows_loopback.rs. Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0071-sandbox-loopback.patch") <= 8_505
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
+
+
+def test_an_airgapped_windows_command_cannot_start_with_loopback_open():
+    # Tracker #2789. What the filters stop is tested beside them (ragon-rs/windows_loopback.rs) and on
+    # a real Windows by scripts/qa/windows_airgapped_loopback.py; this holds the hooks around them.
+    patch = Path(
+        next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0071-"))
+    ).read_text(encoding="utf-8")
+    added = "\n".join(line[1:].strip() for line in patch.splitlines() if line.startswith("+"))
+    assert '#[path = "../../ragon/windows_loopback.rs"]\nmod loopback;' in added
+    # A setup that could not set the filters fails, whatever the state of the accounts.
+    assert "wfp_result.map_err(|err| {" in added
+    assert "\n-        wfp_result?;\n" in patch
+    # The filters follow the setup's own proxy ports, and are removed with the others.
+    assert "&payload.proxy_ports,\npayload.allow_local_binding," in added
+    assert added.count("delete_loopback_filters(engine.handle)?;") == 2
+    # An air-gapped command never keeps the ports an earlier setup left open.
+    sealed = (
+        "let proxy_settings_mode = if sealed {\ncrate::WindowsSandboxProxySettingsMode::Reconcile"
+    )
+    assert sealed in added
 
 
 # A Rust source naming a file by include_str!, include_bytes!, a module's path or CARGO_MANIFEST_DIR plus a path.
@@ -2955,3 +3001,12 @@ fn main() {
         if "tell Codex what to do" in snap.read_text(encoding="utf-8")
     ]
     assert offending_snaps == []
+
+
+def test_the_docs_name_the_copy_a_move_keeps_as_the_crate_makes_it():
+    root = Path(__file__).resolve().parents[1]
+    crate = (root / "ragon-rs/same-file/src/lib.rs").read_text(encoding="utf-8")
+    assert 'format!(".ragon-{}-{count}", std::process::id())' in crate
+    text = (root / "docs/dev/codex-build.md").read_text(encoding="utf-8")
+    move = next(line for line in text.splitlines() if "`0066-move-to-the-same-file`" in line)
+    assert "keep a copy beside the file (`.ragon-<pid>-<count>`)" in move

@@ -174,6 +174,12 @@ SUITES: tuple[Suite, ...] = (
         needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
+    Suite(
+        "phone-page-browser",
+        ("tests/test_phone_page_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
     # The throwaway Forgejo: private repositories, then a backup restored elsewhere and compared (#150).
     Suite(
         "forge-private",

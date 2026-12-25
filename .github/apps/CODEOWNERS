@@ -66,6 +66,8 @@
 /tests/test_work_composer_browser.py @dreamference/quality
 /tests/test_browser_runtime_folder.py @dreamference/quality
 /tests/work_composer_driver.js @dreamference/quality
+/tests/test_phone_page_browser.py @dreamference/quality
+/tests/phone_page_driver.js @dreamference/quality
 /tests/test_update_rollback_spec.py @dreamference/docs
 /specs/DREAMFERENCE_TEST_COVERAGE.md            @dreamference/docs
 /specs/DREAMFERENCE_PLATFORM_QUALITY.md         @dreamference/docs
@@ -464,12 +466,14 @@
 /codex-patches/0063-node-silence-in-transcript.patch @dreamference/agent
 /codex-patches/0066-move-to-the-same-file.patch  @dreamference/agent
 /codex-patches/0070-failed-write-keeps-the-file.patch @dreamference/agent
+/codex-patches/0071-sandbox-loopback.patch       @dreamference/agent
 /codex-patches/0067-advisor-skip-key.patch @dreamference/agent
 /codex-patches/0065-failed-write-delta.patch     @dreamference/agent
 /codex-patches/0069-feature-switch-values.patch    @dreamference/agent
 /ragon-rs/tests/direct_executor.rs @dreamference/agent
 /ragon-rs/web/src/app_session.rs                  @dreamference/web @dreamference/security
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
+/ragon-rs/web/src/admin/messages.rs               @dreamference/web
 /ragon-rs/web/src/admin/warm_worker.rs            @dreamference/web
 /ragon-rs/web/src/admin/rest_adapters.rs          @dreamference/web
 /ragon-rs/web/src/admin/surfaces.rs               @dreamference/web
@@ -574,6 +578,10 @@
 /desktop/ui/src/SyncedView.test.tsx           @dreamference/desktop
 /desktop/ui/src/SyncedView.useSynced.test.tsx   @dreamference/desktop
 /desktop/ui/src/admin/pages/audit/auditText.test.ts @dreamference/desktop
+/desktop/ui/src/admin/pages/messageLog/MessageLogPage.tsx  @dreamference/desktop
+/desktop/ui/src/admin/pages/messageLog/messageLog.ts  @dreamference/desktop
+/desktop/ui/src/admin/pages/messageLog/messageLogText.ts  @dreamference/desktop
+/desktop/ui/src/admin/pages/messageLog/messageLog.test.ts  @dreamference/desktop
 /desktop/ui/src/admin/developerSmoke.test.ts      @dreamference/desktop
 /desktop/ui/src/admin/palette/paletteKey.test.ts  @dreamference/desktop
 /desktop/ui/src/admin/accountTables.test.ts       @dreamference/desktop
@@ -670,6 +678,7 @@
 /ragon-rs/chat/deploy/relay.conf.example             @dreamference/messengers
 /ragon-rs/chat/src/bin/ragon-kakao-relay.rs          @dreamference/messengers
 /ragon-rs/chat/src/hooks/windows.rs                 @dreamference/messengers
+/ragon-rs/chat/src/msglog.rs                         @dreamference/messengers
 /ragon-rs/chat/src/relay.rs                          @dreamference/messengers
 /ragon-rs/chat/src/relay_client.rs                   @dreamference/messengers
 /ragon-rs/chat/src/wecom.rs                          @dreamference/messengers
@@ -1386,6 +1395,7 @@
 /tests/test_context_budget_replay_helpers.py  @dreamference/quality
 /tests/test_install_wsl_ps1.py                @dreamference/release
 /tests/test_windows_qa_gates.py               @dreamference/release
+/tests/test_windows_qa_launcher_parts.py      @dreamference/release
 /tests/test_box_proofs.py                     @dreamference/quality
 /desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop
 /tests/test_model_gate_cloud_task_store_edges.py    @dreamference/quality
@@ -1670,3 +1680,5 @@
 /website/src/site_readme_check.py @dreamference/docs
 /tests/test_site_readme.py @dreamference/docs
 /tests/test_airgap_fetch_refusals.py @dreamference/quality
+/scripts/qa/windows_qa_parts.py @dreamference/release
+/scripts/qa/windows_qa_launcher.py @dreamference/release

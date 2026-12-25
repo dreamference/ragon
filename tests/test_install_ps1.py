@@ -25,6 +25,7 @@ INSTALL_PS1 = ROOT / "install.ps1"
 WINDOWS_YML = ROOT / ".github" / "workflows" / "windows.yml"
 INSTALLER_NSI = ROOT / "desktop" / "electron" / "windows" / "installer.nsi"
 CODEX_SETUP_RS = ROOT / "codex" / "codex-rs" / "windows-sandbox-rs" / "src" / "setup.rs"
+CODEX_PATCHES = ROOT / "codex-patches"
 
 # One path with a non-ASCII letter (a profile such as C:\Users\Émile) and one plain, with the names
 # the scheme gives them. ragon-rs/src/uninstall.rs's tests carry the same pairs.
@@ -186,16 +187,24 @@ def test_a_sandbox_set_up_earlier_is_not_reported_missing():
     assert '".sandbox\\setup_marker.json", ".sandbox-secrets\\sandbox_users.json"' in text
 
 
-def test_the_setup_version_is_codexs():
-    """install.ps1 reads the setup marker as Codex does.
+def test_the_setup_version_is_the_patched_codexs():
+    """install.ps1 reads the setup marker as the built Codex does (tracker #2789).
 
-    A Codex bump that moves the version or the files must move install.ps1 too.
+    Patch 0071 raises the version, so that a setup without the loopback filters is made again.
     """
+    patch = next(CODEX_PATCHES.glob("0071-*.patch")).read_text(encoding="utf-8")
+    old, new = re.findall(r"^[-+]pub const SETUP_VERSION: u32 = (\d+);$", patch, re.M)
+    assert int(new) == int(old) + 1000
+    assert f"$SandboxSetupVersion = {new}\n" in script()
+
+
+def test_the_setup_files_are_codexs():
+    """A Codex bump that moves the version or the files must move patch 0071 and install.ps1 too."""
     if not CODEX_SETUP_RS.is_file():
         pytest.skip("the codex submodule is not checked out")
     codex = CODEX_SETUP_RS.read_text(encoding="utf-8")
     version = re.search(r"pub const SETUP_VERSION: u32 = (\d+);", codex).group(1)
-    assert f"$SandboxSetupVersion = {version}\n" in script()
+    assert f"$SandboxSetupVersion = {int(version) + 1000}\n" in script()
     assert 'codex_home.join(".sandbox")' in codex and 'codex_home.join(".sandbox-secrets")' in codex
     assert 'join("setup_marker.json")' in codex and 'join("sandbox_users.json")' in codex
 

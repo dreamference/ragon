@@ -2109,5 +2109,17 @@
   "admin.updates.updatesText.stale": "The versions on this node changed. Nothing was rolled back. Check the two versions and try again.",
   "admin.updates.updatesText.disabled": "Update rollback was switched off on this node. Nothing was changed.",
   "admin.updates.updatesText.conflict": "An update or a rollback of this node is not finished. Nothing was changed.",
-  "admin.updates.updatesText.failed": "The rollback did not start."
+  "admin.updates.updatesText.failed": "The rollback did not start.",
+  "admin.messageLog.messageLogText.title": "Message log",
+  "admin.messageLog.messageLogText.scope": "Private messages of the KakaoTalk, WeChat and WeCom bridges on the primary, kept for 30 days.",
+  "admin.messageLog.messageLogText.columns.direction": "Direction",
+  "admin.messageLog.messageLogText.columns.sender": "Sender",
+  "admin.messageLog.messageLogText.columns.text": "Message",
+  "admin.messageLog.messageLogText.directions.in": "Received",
+  "admin.messageLog.messageLogText.directions.out": "Sent",
+  "admin.messageLog.messageLogText.none": "No messages on this page.",
+  "admin.messageLog.messageLogText.older": "Older messages",
+  "admin.messageLog.messageLogText.newer": "Newer messages",
+  "admin.messageLog.messageLogText.loading": "Reading the message log…",
+  "admin.messageLog.messageLogText.failed": "The message log could not be read."
 }

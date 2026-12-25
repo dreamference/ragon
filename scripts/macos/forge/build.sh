@@ -5,7 +5,7 @@
 #
 # Fetches Go at the pinned version and checks its sum, clones the pinned tag and checks the commit
 # against the pin (a moved tag fails), builds with -trimpath, no VCS stamp, a fixed build time
-# (the tag commit's) and the sqlite tags, and writes <out dir>/forgejo and forgejo.sha256.
+# (the tag commit's) and the pin's tags, and writes <out dir>/forgejo and forgejo.sha256.
 # Two runs from the same pin give the same sha-256 (reproduce.sh compares them).
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/common.sh"
@@ -38,9 +38,9 @@ if [[ -z "$epoch" && "${DRY_RUN:-0}" != "1" ]]; then epoch="$(git -C "$src" log 
 export SOURCE_DATE_EPOCH="${epoch:-0}" GOROOT="$goroot" GOTOOLCHAIN=local CGO_ENABLED=1 TZ=UTC
 export PATH="$goroot/bin:$PATH" GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=14.0
 # Forgejo's Makefile builds the frontend, then the binary.
-step make -C "$src" -j4 build TAGS="$FORGE_TAGS" FORGEJO_VERSION="${FORGE_TAG#v}" \
+step make -C "$src" -j4 build TAGS="$FORGE_TAGS" \
     EXTRA_GOFLAGS="-trimpath -buildvcs=false"
-step install -m 755 "$src/forgejo" "$out/forgejo"
+step install -m 755 "$src/gitea" "$out/forgejo"
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
     echo "+ shasum -a 256 $out/forgejo > $out/forgejo.sha256"
 else

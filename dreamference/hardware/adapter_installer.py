@@ -12,10 +12,12 @@ model's are, as a snapshot of the Hugging Face hub cache at the pinned commit.
 
 import dataclasses
 import datetime
+import logging
+import os
 import shutil
 from collections.abc import Callable
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from dreamference.hardware.adapter_catalog import AdapterCatalog
 from dreamference.hardware.adapter_manifest import (
@@ -28,6 +30,9 @@ from dreamference.hardware.adapter_manifest import (
 from dreamference.hardware.adapter_store import TRUST_DREAMFERENCE, TRUST_THIRD_PARTY, AdapterStore
 from dreamference.hardware.adapter_verifier import AdapterVerifier
 from dreamference.hardware.model_downloader import ModelDownloader
+
+if TYPE_CHECKING:
+    from huggingface_hub import DeleteCacheStrategy
 
 GIB: Final[int] = 1024**3
 DISK_MARGIN: Final[int] = 2 * GIB
@@ -174,6 +179,9 @@ class AdapterInstaller:
 
         Returns:
             bool: Whether it was installed.
+
+        Raises:
+            ValueError: When files could not be deleted; the entry stays, for the next run.
         """
         entry = AdapterStore.get(name)
         if entry is None:
@@ -222,39 +230,114 @@ class AdapterInstaller:
         can pick up anywhere: the blobs no other snapshot links to, while this one's links still
         name them, then the snapshot and its refs. A repository with no other snapshot goes whole.
 
+        A step that leaves a file stops the deletion: a blob whose links are gone is found by no
+        later run.
+
         Args:
             repo: The repository.
             commit: The commit whose snapshot goes.
+
+        Raises:
+            ValueError: When files of the snapshot stay; it names them and the reason.
         """
         hub = ModelDownloader.get_hf_cache_dir()
+        folder = hub / f"models--{repo.replace('/', '--')}"
+        if not REVISION.fullmatch(commit) or not cls._on_disk(folder):
+            return
+        snapshot = folder / "snapshots" / commit
+        own = {snapshot}
         try:
             from huggingface_hub import scan_cache_dir
 
-            cache = scan_cache_dir(hub)
-        except (ImportError, OSError, ValueError):
-            return
-        folder = hub / f"models--{repo.replace('/', '--')}"
-        if not REVISION.fullmatch(commit) or not folder.is_dir():
-            return
-        nothing = cache.delete_revisions()
-        snapshot = folder / "snapshots" / commit
-        others = [
-            path for path in snapshot.parent.glob("*") if path.is_dir() and path.name != commit
-        ]
-        blobs = cls._linked_blobs(folder, snapshot).difference(
-            *(cls._linked_blobs(folder, other) for other in others)
-        )
-        for blob in sorted(blobs):
-            dataclasses.replace(nothing, blobs=frozenset({blob})).execute()
-        if not others:
-            dataclasses.replace(nothing, repos=frozenset({folder})).execute()
-            return
-        refs = [path for path in (folder / "refs").rglob("*") if path.is_file()]
-        dataclasses.replace(
-            nothing,
-            snapshots=frozenset({snapshot} if snapshot.is_dir() else ()),
-            refs=frozenset(ref for ref in refs if ref.read_bytes().strip() == commit.encode()),
-        ).execute()
+            nothing = scan_cache_dir(hub).delete_revisions()
+            others = [
+                path for path in snapshot.parent.glob("*") if path.is_dir() and path.name != commit
+            ]
+            blobs = cls._linked_blobs(folder, snapshot).difference(
+                *(cls._linked_blobs(folder, other) for other in others)
+            )
+            refs = {
+                path
+                for path in (folder / "refs").rglob("*")
+                if path.is_file() and path.read_bytes().strip() == commit.encode()
+            }
+            own = {snapshot, *blobs, *refs} if others else {folder}
+            for blob in sorted(blobs):
+                cls._delete(dataclasses.replace(nothing, blobs=frozenset({blob})), [blob])
+            if others:
+                last = dataclasses.replace(
+                    nothing,
+                    snapshots=frozenset({snapshot} if snapshot.is_dir() else ()),
+                    refs=frozenset(refs),
+                )
+                cls._delete(last, [snapshot, *sorted(refs)])
+            else:
+                cls._delete(dataclasses.replace(nothing, repos=frozenset({folder})), [folder])
+        except (ImportError, OSError, ValueError) as error:
+            files = "".join(f"\n    {path}" for path in cls._files_left(own) or [folder])
+            raise ValueError(f"these files could not be deleted ({error}):{files}") from error
+
+    @classmethod
+    def _delete(cls, plan: "DeleteCacheStrategy", paths: list[Path]) -> None:
+        """Has the hub library carry out a deletion, and raises when a path is still there.
+
+        The library logs a refused deletion with its traceback and goes on. That log is kept off
+        the terminal, and deleting what it left once more raises the reason.
+
+        Args:
+            plan: The library's deletion plan.
+            paths: The files and folders the plan names.
+
+        Raises:
+            OSError: The reason a path could not be deleted.
+        """
+        logger = logging.getLogger("huggingface_hub")
+        level = logger.level
+        logger.setLevel(logging.CRITICAL)
+        try:
+            plan.execute()
+        finally:
+            logger.setLevel(level)
+        for path in paths:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            elif cls._on_disk(path):
+                path.unlink()
+
+    @classmethod
+    def _on_disk(cls, path: Path) -> bool:
+        """Whether a path is there, a dangling link included.
+
+        Args:
+            path: The path.
+
+        Returns:
+            bool: False only when it is known to be gone, not when its folder cannot be read.
+        """
+        try:
+            path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError:
+            return True
+        return True
+
+    @classmethod
+    def _files_left(cls, paths: set[Path]) -> list[Path]:
+        """The files still on disk at or under some paths.
+
+        Args:
+            paths: Files and folders.
+
+        Returns:
+            list[Path]: The files; a folder itself when no file in it can be listed.
+        """
+        left: set[Path] = set()
+        for path in paths:
+            if cls._on_disk(path):
+                inside = [Path(root, name) for root, _, names in os.walk(path) for name in names]
+                left.update(inside or [path])
+        return sorted(left)
 
     @classmethod
     def _linked_blobs(cls, folder: Path, snapshot: Path) -> set[Path]:

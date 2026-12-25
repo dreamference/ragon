@@ -1,6 +1,7 @@
 //! A stand-in for the model server, for the supervisor's tests and drills: it answers
 //! `GET /v1/models` with a one-model list, `POST /v1/responses` with a streamed `get_weather` call
-//! (what the tool-call canary asks for) and 404 to anything else, and can be killed on demand
+//! (what the tool-call canary asks for), `GET /ragon/v1/version` with the release it was started with, as
+//! ragon-serve does, and 404 to anything else, and can be killed on demand
 //! (by pid, or `GET /exit` makes it exit with `--exit-code`).
 //!
 //! `ragon-standin-engine --port P [--host H] [--pid-file F] [--exit-code N] [--exit-after-ms MS] [--fail-once F] [--refuse] [--print TEXT] [--read FILE]`
@@ -119,12 +120,17 @@ fn handle(mut stream: TcpStream) -> bool {
         let _ = stream.flush();
         return false;
     }
+    let version = match std::env::var("RAGON_RELEASE") {
+        Ok(release) if !release.is_empty() => format!(r#"{{"version":"{release}"}}"#),
+        _ => r#"{"version":null}"#.to_string(),
+    };
     let (status, body, exit) = match path {
         "/v1/models" => (
             "200 OK",
             r#"{"object":"list","data":[{"id":"standin","object":"model","owned_by":"ragon"}]}"#,
             false,
         ),
+        "/ragon/v1/version" => ("200 OK", version.as_str(), false),
         "/exit" => ("200 OK", r#"{"exiting":true}"#, true),
         _ => ("404 Not Found", r#"{"error":"not found"}"#, false),
     };

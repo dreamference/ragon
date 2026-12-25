@@ -1,5 +1,7 @@
 """Tests for the diffusion model sidecar: registry entry, manager, and serving script."""
 
+import pytest
+
 from dreamference.hardware import (
     get_model_launch_overrides,
     model_is_diffusion,
@@ -80,16 +82,24 @@ def test_the_sidecar_hands_the_token_to_docker_run_in_its_environment(monkeypatc
     assert kw["env"]["HF_TOKEN"] == "hf_secret"
 
 
-def test_sidecar_rides_in_the_main_models_image_not_the_buildable_default():
-    # DEFAULT_VLLM_IMAGE is a bare tag that ensure_docker_image would *build*; on a machine whose
-    # main model pins its own image, that default has plausibly never been built, and falling
-    # back to it would trigger a surprise multi-gigabyte build to serve a 0.6B model. The main
-    # model's image is present by construction wherever the main model serves.
-    main_image = get_model_launch_overrides(DEFAULT_MODEL_ALIAS)["docker_image"]
-    resolved = DiffusionServerManager.resolve_docker_image(
+def test_beside_the_default_model_the_sidecar_takes_the_pinned_image_that_has_torch():
+    # The default model's own image is ragon-serve's: no torch, no transformers, so a sidecar in
+    # it answers 503 for good. The same model's SGLang recipe pins an image with both, and
+    # DEFAULT_VLLM_IMAGE would be a surprise multi-gigabyte build.
+    cmd = DiffusionServerManager().build_launch_command(
         DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS
     )
-    assert resolved == main_image
+    image = cmd[cmd.index("python3") + 1]
+    assert image == get_model_launch_overrides(DEFAULT_MODEL_ALIAS, "sglang")["docker_image"]
+    assert image != get_model_launch_overrides(DEFAULT_MODEL_ALIAS)["docker_image"]
+
+
+@pytest.mark.parametrize(
+    "model", ["qwen3.8-27b-minima-nvfp4-dflash2", "qwen3.8-flash-next-nvfp4-mtp"]
+)
+def test_beside_a_torch_engine_the_sidecar_shares_the_main_models_image(model):
+    own = get_model_launch_overrides(model)["docker_image"]
+    assert DiffusionServerManager.resolve_docker_image(DEFAULT_DIFFUSION_MODEL_ALIAS, model) == own
 
 
 def test_a_diffusion_model_may_pin_its_own_image(monkeypatch):

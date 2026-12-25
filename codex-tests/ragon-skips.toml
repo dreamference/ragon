@@ -14,12 +14,11 @@ package = "codex-code-mode-host"
 test = "stdio"
 reason = "Does not compile at rust-v0.158.0: it builds a ToolDefinition without input_schema_max_bytes, a field the same release added. Upstream's defect; the crate's other test targets run."
 
-# cli-name: 3 tests
+# cli-name: 2 tests
 [[test]]
 reason = """Patch 0001 sets clap's name to `ragon`, so usage lines read `Usage: ragon ...` and `--version` prints `ragon X.Y.Z`; these tests match `codex`."""
 filter = """
-  (binary_id(codex-cli::bin/codex) & test(=exec_server_args_tests::exec_server_help_documents_remote_options))
-| (binary_id(codex-cli::bin/codex) & test(=tests::plugin_marketplace_help_uses_plugin_namespace))
+  (binary_id(codex-cli::bin/codex) & test(=tests::plugin_marketplace_help_uses_plugin_namespace))
 | (binary_id(codex-cli::sandbox_cloud_config) & test(=sandbox_fetches_and_enforces_cloud_managed_permission_profile))
 """
 
@@ -111,26 +110,11 @@ filter = """
 | (binary_id(codex-tui) & test(=chatwidget::tests::slash_commands::slash_pets_with_arg_selects_named_pet))
 """
 
-# cli-cloud-auth: 1 test
-[[test]]
-reason = """Patch 0049 allows `ragon cloud` against the user's primary gate (HTTPS or loopback HTTP) and refuses vendor hosts; upstream's test asserts the opposite (refusing loopback and allowing vendor staging)."""
-filter = """
-  (binary_id(codex-cli::cloud_auth) & test(=cloud_list_only_allows_trusted_credential_destinations))
-"""
-
 # cli-update: 1 tests
 [[test]]
 reason = """Patch 0008 makes `update` Ragon's own updater, which looks up Ragon's GitHub releases; the test expects upstream's debug-build refusal and, run here, reaches GitHub."""
 filter = """
   (binary_id(codex-cli::update) & test(=update_does_not_start_interactive_prompt))
-"""
-
-# cli-doctor: 2 tests
-[[test]]
-reason = """Patch 0016 switches off `doctor`'s reachability, sign-in and update checks, which contact the upstream vendor and GitHub; these tests read the provider-reachability result those checks produce."""
-filter = """
-  (binary_id(codex-cli::doctor_enterprise_network) & test(=invalid_custom_ca_falls_back_to_system_roots))
-| (binary_id(codex-cli::doctor_path_safety) & test(=non_interactive_dumb_terminal_preserves_other_doctor_failures))
 """
 
 # analytics: 102 tests
@@ -255,12 +239,11 @@ filter = """
 | (binary_id(codex-core-plugins) & test(=manager::tests::featured_plugin_ids_for_config_uses_restriction_product_query_param))
 """
 
-# log-store-text: 3 tests
+# log-store-text: 2 tests
 [[test]]
 reason = """Patch 0037 keeps the text of a message out of the log store, `logs_2.sqlite` (specs/DREAMFERENCE_OBSERVABILITY.md O4), and these tests wait for or read a message's text there. `ragon-rs/tests/codex_log_store.rs` checks the same store: a row stays with its level, target, thread and size, and holds no text."""
 filter = """
-  (binary_id(codex-app-server) & test(=request_processors::feedback_processor::feedback_log_snapshot_tests::feedback_includes_flush_and_query_failures_in_the_same_submission))
-| (binary_id(codex-app-server::all) & test(=suite::logging::credentials_stay_out_of_persisted_and_feedback_logs))
+  (binary_id(codex-app-server::all) & test(=suite::logging::credentials_stay_out_of_persisted_and_feedback_logs))
 | (binary_id(codex-core::all) & test(=suite::sqlite_state::tool_call_logs_include_thread_id))
 """
 

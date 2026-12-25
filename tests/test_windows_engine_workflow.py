@@ -109,7 +109,7 @@ def test_a_release_must_match_the_pinned_version_and_a_dry_run_is_let_through():
 
 BOX_JOBS = {
     "windows.yml": ("tools", "ragon", "engine"),
-    "windows-qa.yml": ("python", "launcher", "desktop"),
+    "windows-qa.yml": ("python", "launcher", "launcher-tests", "desktop"),
 }
 CLEAR = "Clear a sparse checkout left in the work tree"
 

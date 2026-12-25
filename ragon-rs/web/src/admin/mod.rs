@@ -28,6 +28,7 @@ pub mod jobs;
 pub mod key_actions;
 pub mod keys;
 mod lock;
+pub mod messages;
 pub mod openapi;
 mod operations;
 pub mod native_runner;
@@ -1478,6 +1479,11 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
     {
         return traces::serve(&server, &caller, &headers, &head.uri, op, params.node.unwrap_or_default(), params.id).await;
     }
+    if let Some((op, params)) = &fixed
+        && op.id == "messageLog"
+    {
+        return message_log_page(&server, &caller, &headers, &head.uri, op, params.node.unwrap_or_default()).await;
+    }
     if let Some((op, _)) = &fixed {
         let discovery_read = matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices");
         let key_reaches = discovery_read || surfaces::is_node_resource(&op.id) || op.id == "getOperation" || operations::handles(&op.id);
@@ -2172,6 +2178,9 @@ fn nodes(server: &Server) -> Response {
     if server.telemetry.store().is_some() {
         body["telemetry"] = Value::Bool(true);
     }
+    if messages::enabled_for(server) && fleet.serves_primary() {
+        body["messageLog"] = Value::Bool(true);
+    }
     // PW-54: while the internet page is on, every Admin page says so. Read live: `/airgapped on` closes
     // the page without a restart.
     if let Some((name, closed)) = server.public_page.get() {
@@ -2190,6 +2199,91 @@ fn nodes(server: &Server) -> Response {
 fn catalogue(server: &Server) -> Response {
     let catalogue = &server.policy.admin_actions;
     answer(StatusCode::OK, json!({ "actions": catalogue.actions(), "messages": catalogue.messages() }))
+}
+
+/// `GET /nodes/{nodeId}/message-log?after=<offset>&limit=<n>` (KW-6): one page of the primary's 30-day
+/// message log, while `[features] message_log` is on. For a signed-in admin only: an admin key, another
+/// node, a node without the primary role and a switch that is off all answer as a path that does not
+/// exist. Every read or refusal is audited without message text, and any read error other than
+/// `NotFound` answers 503 with no detail.
+async fn message_log_page(
+    server: &Arc<Server>,
+    caller: &Caller,
+    headers: &HeaderMap,
+    uri: &axum::http::Uri,
+    op: &registry::Operation,
+    node: &str,
+) -> Response {
+    let fleet = server.admin.parts().fleet.clone();
+    if caller.key.is_some() || authoritative_primary(fleet.as_ref()).as_deref() != Some(node) {
+        return not_found();
+    }
+    if !messages::enabled_for(server) || !fleet.serves_primary() {
+        return not_found();
+    }
+    if let Some(refused) = rate_limited(server, caller, headers, false, &op.id) {
+        return refused;
+    }
+    let audit = |inputs: Value, result: &str| {
+        server.admin.write(
+            caller,
+            Record {
+                node,
+                action: &op.id,
+                inputs,
+                risk: "read",
+                step_up: false,
+                result: result.to_string(),
+                job: None,
+            },
+        );
+    };
+    if uri.query().is_some_and(|query| query.len() > 128) {
+        audit(json!({}), "refused: query");
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    }
+    let query = match Query::<Vec<(String, String)>>::try_from_uri(uri) {
+        Ok(Query(pairs)) if pairs.len() <= 2 => pairs,
+        _ => {
+            audit(json!({}), "refused: query");
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+    };
+    let mut values = std::collections::HashMap::new();
+    for (key, value) in query {
+        if !matches!(key.as_str(), "after" | "limit") || values.insert(key, value).is_some() {
+            audit(json!({}), "refused: query");
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+    }
+    let after = match values.get("after").map(|value| crate::ascii_uint::<u64>(value)) {
+        None => 0,
+        Some(Some(value)) if value <= (1 << 53) - 1 => value,
+        _ => {
+            audit(json!({}), "refused: query");
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+    };
+    let limit = match values.get("limit").map(|value| crate::ascii_uint::<usize>(value)) {
+        None => messages::DEFAULT_PAGE,
+        Some(Some(value)) if (1..=messages::MAX_PAGE).contains(&value) => value,
+        _ => {
+            audit(json!({}), "refused: query");
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+    };
+    let dir = messages::chat_dir(&server.config.codex_home, crate::telegram_app::telegram_node_dir().as_deref());
+    let now = server.admin.clock.now();
+    match tokio::task::spawn_blocking(move || messages::page(&dir, now, after, limit)).await {
+        Ok(Ok(page)) => {
+            audit(json!({ "after": after, "limit": limit }), "ok");
+            answer(StatusCode::OK, page)
+        }
+        _ => {
+            audit(json!({ "after": after, "limit": limit }), "error");
+            failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]

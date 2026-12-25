@@ -98,12 +98,20 @@ jobs:
   # Gmail-service test hung. The step gates: a pytest failure fails the job, so the daily run is red
   # (and the issue stays open) until the suite collects on Windows. tests/test_windows_qa_gates.py
   # holds the line against a `continue-on-error` or a swallowed exit.
+  # The suite needs about two hours on hosted Windows, so it runs in parts, by file and measured time
+  # (scripts/qa/windows_qa_parts.py), each about 21 minutes there, one pytest for each file: `needs.python.result` is a success
+  # only when every part is. On the box the parts run one after another.
   python:
     needs: gate
     if: ${{ needs.gate.outputs.run == 'true' }}
     runs-on: ${{ fromJSON((inputs.windows_x64_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.WINDOWS_X64_RUNNER) || '"windows-latest"') }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
     env:
+      PART: ${{ matrix.part }}
       PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8
     steps:
@@ -135,22 +143,61 @@ jobs:
           set -euo pipefail
           python -m venv "$RUNNER_TEMP/qa-venv"
           "$RUNNER_TEMP/qa-venv/Scripts/python" -m pip install -q -e ".[dev]" pytest pytest-timeout
+      - name: Files of this part
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/qa-venv/Scripts/python" scripts/qa/windows_qa_parts.py "$PART" > "$RUNNER_TEMP/pytest-part.txt"
       - name: Test suite
         timeout-minutes: 40
         shell: bash
         run: |
+          # GitHub starts bash with -e, which would end the step at the first red file, before the count.
+          set +e
           set -o pipefail
           # Hosted Windows runners have ~25 GB free on C: (shared with the runner's _diag blocks)
           # and ~219 GB free on D: ($RUNNER_TEMP): keep pytest and tempfile off C: and drop passed tmp_paths.
           tmp_dir="$("$RUNNER_TEMP/qa-venv/Scripts/python" -c 'import os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "pytest-tmp"; p.mkdir(parents=True, exist_ok=True); print(p)')" || exit 1
           export TMP="$tmp_dir" TEMP="$tmp_dir" TMPDIR="$tmp_dir"
-          "$RUNNER_TEMP/qa-venv/Scripts/python" -m pytest tests/ -q -rfE -p no:cacheprovider -o tmp_path_retention_policy=failed --timeout 300 2>&1 | tee "$RUNNER_TEMP/pytest.log"
+          # One pytest for each file: on Windows a test past --timeout ends its whole pytest process, so in
+          # one process it would take every file after it, and the count, with it.
+          suite() {
+            local file one last files=0 red=0 unfinished=0
+            : > "$RUNNER_TEMP/counts.log"
+            while IFS= read -r file <&3; do
+              file="${file%$'\r'}"
+              files=$((files + 1))
+              echo "== tests/$file"
+              "$RUNNER_TEMP/qa-venv/Scripts/python" -m pytest tests/"$file" -q -rfE -p no:cacheprovider -o tmp_path_retention_policy=failed --timeout 300 2>&1 | tee "$RUNNER_TEMP/one.log"
+              one=${PIPESTATUS[0]}
+              # -a: a failure that prints UTF-16 makes grep call the log binary.
+              last="$(grep -aE '^([0-9]+ [a-z0-9, ]+|no tests ran) in [0-9.]+s' "$RUNNER_TEMP/one.log" | tail -n 1)"
+              echo "$last" >> "$RUNNER_TEMP/counts.log"
+              if [[ -z "$last" ]]; then
+                echo "UNFINISHED tests/$file (exit $one)"
+                unfinished=$((unfinished + 1))
+              fi
+              # 5: the file has no test to run here.
+              if [[ -z "$last" || ( "$one" != 0 && "$one" != 5 ) ]]; then
+                red=$((red + 1))
+                # A file can pass every test and still exit non-zero: name it, or the count has no file.
+                echo "RED tests/$file (exit $one)"
+              fi
+            done 3< "$RUNNER_TEMP/pytest-part.txt"
+            awk -v rest="$files files, $red red, $unfinished of them without a count" '
+              { for (i = 2; i <= NF; i++) if ($(i - 1) ~ /^[0-9]+$/) { w = $i; sub(/,$/, "", w); sub(/^error$/, "errors", w); n[w] += $(i - 1) } }
+              END { printf "TOTAL %d passed, %d failed, %d errors, %d skipped; %s\n", n["passed"], n["failed"], n["errors"], n["skipped"], rest }
+            ' "$RUNNER_TEMP/counts.log"
+            (( files > 0 && red == 0 ))
+          }
+          suite 2>&1 | tee "$RUNNER_TEMP/pytest.log"
           code=${PIPESTATUS[0]}
           {
-            echo "### Python test suite on Windows (exit $code; gating)"
+            echo "### Python test suite on Windows, part $PART (exit $code; gating)"
             echo
             echo '```'
-            grep -E '^(FAILED|ERROR) |Error|passed|failed|error' "$RUNNER_TEMP/pytest.log" | tail -25
+            grep -aE '^(FAILED|ERROR|UNFINISHED) ' "$RUNNER_TEMP/pytest.log" | tail -n 40
+            grep -aE '^(RED|TOTAL) ' "$RUNNER_TEMP/pytest.log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
@@ -159,11 +206,18 @@ jobs:
   # box. Its end-to-end suite needs a display session (DISPLAY, a desktop to open windows on) and
   # drives a POSIX stand-in for `ragon`; the runner is a service in session 0, so it is skipped with a
   # note.
+  # On hosted Windows the 212 end-to-end tests need about 47 minutes after 12 minutes of build and unit
+  # tests, so they run in three parts of whole files (Playwright's --shard), the longest about 18
+  # minutes there. The unit tests run once, in the part whose end-to-end tests are the shortest.
   desktop:
     needs: [gate, python]
     if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
     runs-on: ${{ fromJSON((inputs.windows_x64_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.WINDOWS_X64_RUNNER) || '"windows-latest"') }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1/3", "2/3", "3/3"]
     steps:
       - name: Long paths
         run: git config --global core.longpaths true
@@ -194,8 +248,14 @@ jobs:
           set -euo pipefail
           npm ci
           npm run typecheck
+      - name: Work window frontend tests
+        if: ${{ matrix.part == '3/3' }}
+        working-directory: desktop/ui
+        shell: bash
+        run: |
+          set -euo pipefail
           npm test
-      - name: Main process unit tests and typecheck
+      - name: Main process typecheck
         working-directory: desktop/electron
         shell: bash
         run: |
@@ -203,9 +263,26 @@ jobs:
           npm ci
           node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
           npm run typecheck
+      - name: Main process unit tests
+        if: ${{ matrix.part == '3/3' }}
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
           npm test
-          # The bundles the unit tests cannot see: built, then scanned for credentials (fails when one is missing).
+      # The bundles the unit tests cannot see: built, then scanned for credentials (fails when one is missing).
+      - name: Package
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
           npm run package
+      - name: Bundle tests
+        if: ${{ matrix.part == '3/3' }}
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
           npm run test:bundles
       - name: End-to-end tests
         shell: pwsh
@@ -213,12 +290,14 @@ jobs:
           # An explicit, visible waiver: set the repository variable WINDOWS_QA_E2E_SKIP_OK to 'true' on a
           # runner that has no interactive display session. Without it a skipped e2e suite fails the run.
           E2E_SKIP_OK: ${{ vars.WINDOWS_QA_E2E_SKIP_OK }}
+          PART: ${{ matrix.part }}
         run: |
           $session = (Get-Process -Id $PID).SessionId
           if ([Environment]::UserInteractive -and $session -ne 0) {
             Set-Location desktop/electron
-            npm run e2e
-            if ($LASTEXITCODE -ne 0) { throw "desktop end-to-end tests failed (exit $LASTEXITCODE)" }
+            # Through cmd, so that no npm.ps1 stands between the `--` and npm: without it every part would run every test.
+            cmd /c "npm run e2e -- --shard=$env:PART"
+            if ($LASTEXITCODE -ne 0) { throw "desktop end-to-end tests of part $env:PART failed (exit $LASTEXITCODE)" }
             exit 0
           }
           $note = "desktop e2e NOT RUN: it needs a display session and this runner is a service in session $session (interactive: $([Environment]::UserInteractive))"
@@ -362,9 +441,9 @@ jobs:
           # pwsh ends a step with the last native command's exit code, which is the uninstall's 1 here.
           exit 0
 
-  # The launcher's own tests, as windows.yml's ragon job runs them: the build first (its export, V8
-  # and target directory are what the tests reuse), then `cargo test -p ragon-launcher`. Last, being
-  # the longest, so release work queued meanwhile waits for one job at most.
+  # ragon built as windows.yml's ragon job builds it, and the public web service it installs. The
+  # tests are in launcher-tests: the build alone takes up to 102 minutes on hosted Windows, too long
+  # to compile them in the same job (tracker #2855).
   launcher:
     needs: [gate, install]
     if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
@@ -533,23 +612,83 @@ jobs:
         run: |
           pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/public-tunnel.txt
           python tests/windows/public-tunnel-proof.py "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
-      - name: Launcher test environment
-        run: |
-          python -c "import os; from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR as C, CodexBrandedBuilder as B; src = os.path.join(C, 'src'); env = dict(B.fetch_rusty_v8(src), RAGON_EXPORT=os.path.join(src, 'codex-rs'), CARGO_TARGET_DIR=os.path.join(C, 'target'), CARGO_PROFILE_RELEASE_DEBUG='none', CARGO_PROFILE_RELEASE_STRIP='debuginfo'); open(os.environ['GITHUB_ENV'], 'a').write(''.join(f'{k}={v}\n' for k, v in env.items()))"
-      - name: Launcher tests
+
+  # The launcher's own tests and the public page tests, in parts that fit the limit: each compiles
+  # only its own test programs, from a fresh export, and needs no built ragon. They do not share a
+  # compile cache: the repository's 10 GB of Actions cache is already taken, and a release target
+  # directory is larger. scripts/qa/windows_qa_launcher.py names the parts and counts the tests.
+  launcher-tests:
+    needs: [gate, install]
+    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
+    runs-on: ${{ fromJSON((inputs.windows_x64_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.WINDOWS_X64_RUNNER) || '"windows-latest"') }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1/3", "2/3", "3/3"]
+    env:
+      PART: ${{ matrix.part }}
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - name: Long paths
+        run: git config --global core.longpaths true
+      # The self-hosted runner reuses one work tree for every job of this repository, and
+      # actions/checkout does not undo a non-cone sparse checkout (core.sparseCheckout stays in
+      # .git/config), so a job after one would check out a few files only: cleared before checkout.
+      - name: Clear a sparse checkout left in the work tree
         shell: pwsh
         run: |
-          Set-Location $env:RAGON_EXPORT
-          cargo test --release -p ragon-launcher
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      # The public page's own files on Windows: real access lists, the lock, the page behind them.
-      - name: Public page tests
+          if ((Test-Path .git) -and ((git config --get core.sparseCheckout) -eq 'true' -or (Test-Path .git/info/sparse-checkout))) {
+            Write-Output "::notice::clearing a sparse checkout left in $PWD"
+            git sparse-checkout disable
+            git config --local --unset-all core.sparseCheckout
+            git config --local --unset-all core.sparseCheckoutCone
+            Remove-Item -Force -ErrorAction SilentlyContinue .git/info/sparse-checkout
+          }
+          if ((Test-Path .git) -and (git config --get core.sparseCheckout) -eq 'true') { Write-Output "::error::$PWD is still sparse"; exit 1 }
+          Write-Output "work tree not sparse: $PWD"
+          exit 0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Codex submodule
+        run: git submodule update --init --depth 1 codex
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install the builder
+        run: |
+          pip install --no-deps -e .
+          pip install requests rich "cryptography>=42.0"  # cryptography: dreamference.remote imports it
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: MSVC environment
+        uses: ./codex/.github/actions/setup-msvc-env
+        with:
+          target: x86_64-pc-windows-msvc
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Export
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR as C, CodexBrandedBuilder as B
+          src = os.path.join(C, "src")
+          if not B.prepare_source(src):
+              raise SystemExit("the export failed")
+          v8 = B.fetch_rusty_v8(src)
+          if v8 is None:
+              raise SystemExit("the prebuilt V8 failed")
+          env = dict(v8, RAGON_EXPORT=os.path.join(src, "codex-rs"), CARGO_TARGET_DIR=os.path.join(C, "target"),
+                     CARGO_PROFILE_RELEASE_DEBUG="none", CARGO_PROFILE_RELEASE_STRIP="debuginfo")
+          open(os.environ["GITHUB_ENV"], "a").write("".join(f"{k}={v}\n" for k, v in env.items()))
+          PY
+      - name: Launcher tests and public page tests
         shell: pwsh
         run: |
-          Set-Location $env:RAGON_EXPORT
-          cargo test --release -p ragon-web-server --lib -- public_restart windows_access
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release -p ragon-web-server --test public_windows
+          python scripts/qa/windows_qa_launcher.py "$env:PART"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # The launcher's `#[ignore]` tests that need a real machine, by pinned name (scripts/qa/box_proofs.py
@@ -618,7 +757,7 @@ jobs:
   # its own: opened on the first failure, its body replaced and a comment added on each failure
   # after, closed by the next green run on main. A skipped day leaves it as it is.
   report:
-    needs: [gate, python, desktop, install, launcher, box-proofs]
+    needs: [gate, python, desktop, install, launcher, launcher-tests, box-proofs]
     if: ${{ !cancelled() && (needs.gate.result != 'success' || needs.gate.outputs.run == 'true') }}
     runs-on: ubuntu-latest
     permissions:
@@ -627,7 +766,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      PASSED: ${{ needs.gate.result == 'success' && needs.python.result == 'success' && needs.desktop.result == 'success' && needs.install.result == 'success' && needs.launcher.result == 'success' && needs.box-proofs.result == 'success' }}
+      PASSED: ${{ needs.gate.result == 'success' && needs.python.result == 'success' && needs.desktop.result == 'success' && needs.install.result == 'success' && needs.launcher.result == 'success' && needs.launcher-tests.result == 'success' && needs.box-proofs.result == 'success' }}
       TITLE: Windows QA failing
     steps:
       - name: Open, update or close the issue

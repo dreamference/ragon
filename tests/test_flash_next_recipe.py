@@ -197,7 +197,9 @@ def start(monkeypatch):
         return subprocess.CompletedProcess(a, 0, stdout="", stderr="")
 
     monkeypatch.setattr(vllm_server_manager.subprocess, "run", fake_run)
-    monkeypatch.setattr(vllm_server_manager, "MemoryPressureWatchdog", FakeWatchdog)
+    monkeypatch.setattr(
+        "dreamference.vllm_server.psi_watchdog.MemoryPressureWatchdog", FakeWatchdog
+    )
     FakeWatchdog.started = []
 
     def go(available: float, **launch) -> dict:

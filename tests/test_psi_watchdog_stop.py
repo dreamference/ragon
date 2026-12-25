@@ -15,9 +15,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from psi_threads import running
 
-from dreamference.vllm_server import psi_watchdog
+from dreamference.vllm_server import psi_watchdog, unwaited_thread
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
+from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
 # From the trip to the first kill action when a report destination stalls.
 REPORT_STALL_KILL_S = 2.0
@@ -95,6 +97,13 @@ def test_trip_inbox_is_optional(monkeypatch, present):
     assert watchdog.killed
 
 
+def _fake_unix_socket(monkeypatch, fake: type) -> None:
+    """Puts `fake` where the container service's Unix socket is opened, on Windows too."""
+    # Windows has no AF_UNIX, and without it the watchdog never opens the socket.
+    monkeypatch.setattr(socket, "AF_UNIX", getattr(socket, "AF_UNIX", 1), raising=False)
+    monkeypatch.setattr(socket, "socket", lambda *args: fake())
+
+
 @pytest.mark.parametrize("running", [False, True], ids=["stopped", "running"])
 def test_a_lost_reply_is_checked_only_after_the_fallback_kill(monkeypatch, running):
     requests, commands = [], []
@@ -128,7 +137,7 @@ def test_a_lost_reply_is_checked_only_after_the_fallback_kill(monkeypatch, runni
 
     socket_path = "/run/test-docker.sock"
     monkeypatch.setenv("DOCKER_HOST", f"unix://{socket_path}")
-    monkeypatch.setattr("socket.socket", lambda *args: Socket())
+    _fake_unix_socket(monkeypatch, Socket)
     monkeypatch.setattr("subprocess.run", inspect)
     monkeypatch.setattr("subprocess.Popen", inspect)
     watchdog._unclaimed.clear()  # The reports are not looked at here.
@@ -163,9 +172,8 @@ def full_pipe():
         patch.setattr(sys, "stdout", pipe)
         yield write_fd
     os.close(read_fd)  # The blocked writer gets EPIPE and ends.
-    for thread in threading.enumerate():
-        if thread.name.startswith("psi-"):
-            thread.join(timeout=5)
+    for thread in running():
+        thread.join(timeout=5)
     os.close(write_fd)
 
 
@@ -279,7 +287,7 @@ def test_the_container_calls_before_the_last_kill_share_one_time_limit(monkeypat
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
     monkeypatch.setenv("DOCKER_HOST", "unix:///run/test-docker.sock")
-    monkeypatch.setattr("socket.socket", lambda *args: Socket())
+    _fake_unix_socket(monkeypatch, Socket)
     monkeypatch.setattr("subprocess.run", docker)
     monkeypatch.setattr("subprocess.Popen", docker)
     monkeypatch.setattr(psi_watchdog.time, "monotonic", lambda: clock[0])
@@ -308,14 +316,15 @@ raise SystemExit(psi_watchdog.main(["test-container"]))
 
 
 @linux_only
-def test_the_guard_process_kills_in_time_when_nothing_answers(tmp_path, full_pipe, capfd):
+@pytest.mark.parametrize("status", [0, 1], ids=["killed", "kill fails"])
+def test_the_guard_process_kills_in_time_when_nothing_answers(tmp_path, full_pipe, capfd, status):
     # The unit's own process, with a full journal pipe, a trip file that cannot be opened, an
     # inbox command that hangs and a container service that accepts and never answers.
     os.mkfifo(_trip_file(tmp_path))
     tools = tmp_path / "bin"
     tools.mkdir()
     scripts = {
-        "docker": f'[ "$1" = kill ] && date +%s.%N > "{tmp_path}/killed"\nexit 0\n',
+        "docker": f'[ "$1" = kill ] && date +%s.%N > "{tmp_path}/killed"\nexit {status}\n',
         "coord-inbox": "exec sleep 60\n",
     }
     for name, body in scripts.items():
@@ -346,6 +355,9 @@ def test_the_guard_process_kills_in_time_when_nothing_answers(tmp_path, full_pip
             with capfd.disabled():
                 sys.stderr.write(f"\ntrip to last kill action, nothing answers: {took:.2f} s\n")
             assert took <= WORST_KILL_S
+            if status:  # It ends by itself, although the journal never takes its line.
+                assert guard.wait(timeout=20) == 1
+                return
             guard.terminate()
             assert guard.wait(timeout=10) == 1
         finally:
@@ -357,6 +369,7 @@ FOREGROUND_PROCESS = """
 import signal, sys, threading, time
 from pathlib import Path
 from dreamference.vllm_server import psi_watchdog
+from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
 home, case = Path(sys.argv[1]), sys.argv[2]
 install = signal.signal
@@ -377,7 +390,7 @@ def pressure():
             time.sleep(0.005)
     return 0.0, 27.0 if case == "stop" else 0.0
 
-start, refused = threading.Thread.start, []
+start, refused = UnwaitedThread.start, []
 
 def scheduled(thread):
     start(thread)
@@ -389,7 +402,7 @@ def scheduled(thread):
         time.sleep(0.3)  # The main thread and the new one wait by now and allocate nothing.
         _testcapi.set_nomemory(0, 1)  # The next allocation of this process fails.
 
-signal.signal, threading.Thread.start = observed, scheduled
+signal.signal, UnwaitedThread.start = observed, scheduled
 psi_watchdog.read_memory_pressure_full = pressure
 psi_watchdog.MemoryPressureWatchdog._ensure_cgroup_resolved = lambda guard: None
 if case == "lost":
@@ -608,6 +621,7 @@ CHILD_PROCESS = """
 import json, subprocess, sys, threading, time
 import _testcapi
 from dreamference.vllm_server import psi_watchdog
+from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
 command, room, skip = sys.argv[1], sys.argv[2], int(sys.argv[3])
 source = psi_watchdog.__file__
@@ -615,7 +629,7 @@ LIMIT_S = 0.15
 psi_watchdog.REPORT_HOLD_S = 0.03
 psi_watchdog.DOCKER_CLI_LIMIT_S = psi_watchdog.INBOX_TIMEOUT_S = LIMIT_S
 psi_watchdog.which = lambda command: command
-threading.excepthook = lambda *_: None
+sys.unraisablehook = lambda *_: None
 popen, children = subprocess.Popen, []
 
 def launch(argv, **kwargs):
@@ -623,7 +637,7 @@ def launch(argv, **kwargs):
     return children[-1]
 
 subprocess.Popen = launch
-start = threading.Thread.start
+start = UnwaitedThread.start
 
 def no_room(thread):
     raise RuntimeError("can't start new thread")
@@ -633,10 +647,11 @@ def attempt(cut):
     guard._unclaimed = dict.fromkeys(guard._unclaimed, lambda line: None)
     guard._report_outcome = lambda *_: None
     guard._trip_reading = ("avg60", 27.0, 60.0)
-    threading.Thread.start = start
-    if room == "threads":  # There before the walk: one that runs out of memory as it starts is
-        guard._start_reports()  # another matter.
-    threading.Thread.start = no_room
+    UnwaitedThread.start = start
+    if room == "threads":  # There before the walk; with "room" they start during it.
+        guard._start_reports()
+    if room != "room":
+        UnwaitedThread.start = no_room
     seen = []
     before = len(children)
 
@@ -671,7 +686,7 @@ def attempt(cut):
     guard._reports_due.set()
     guard._kill_over.set()
     for thread in guard._report_threads.values():
-        if thread is not None and thread.ident is not None:
+        if thread is not None:
             thread.join(5)
     return seen, left
 
@@ -690,7 +705,8 @@ print(json.dumps({"cuts": cut - 1, "bad": bad}))
 @linux_only
 @pytest.mark.parametrize("skip", [0, 1, 2, 5])
 @pytest.mark.parametrize(
-    ("command", "room"), [("docker", "threads"), ("docker", "none"), ("inbox", "none")]
+    ("command", "room"),
+    [("docker", "threads"), ("docker", "none"), ("docker", "room"), ("inbox", "none")],
 )
 def test_a_child_is_reaped_at_its_deadline_wherever_memory_runs_out(tmp_path, command, room, skip):
     pytest.importorskip("_testcapi")
@@ -706,6 +722,91 @@ def test_a_child_is_reaped_at_its_deadline_wherever_memory_runs_out(tmp_path, co
     seen = json.loads(walk.stdout)
     assert seen["cuts"] > (10 if command == "docker" else 2)
     assert seen["bad"] == [], "a child that outlived its deadline or was not reaped"
+
+
+# One failed allocation at each point of the start of the threads, their own first steps included.
+START_PROCESS = """
+import faulthandler, json, sys, time
+import _testcapi
+from dreamference.vllm_server import psi_watchdog
+
+faulthandler.dump_traceback_later(30, exit=True)  # What stands still, if anything does.
+sys.unraisablehook = lambda *_: None
+pressure = [0.0, 0.0]
+psi_watchdog.read_memory_pressure_full = lambda: tuple(pressure)
+
+def within(seconds, check):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until and not check():
+        time.sleep(0.001)
+    return check()
+
+def attempt(skip):
+    pressure[1] = 0.0
+    sent = []
+    guard = psi_watchdog.MemoryPressureWatchdog("stand-in", sample_interval_s=0.01)
+    guard._unclaimed = {name: lambda line, name=name: sent.append(name) for name in guard._unclaimed}
+    guard._ensure_cgroup_resolved = lambda: None
+    guard._kill = lambda: True
+    if sys.argv[1] == "reports":
+        _testcapi.set_nomemory(skip, skip + 1)
+        try:
+            guard._start_reports()
+        except MemoryError:  # Before the first thread; every caller goes on after an error.
+            pass
+        time.sleep(0.002)
+        _testcapi.remove_mem_hooks()
+        guard._trip("avg60", 27.0, 60.0)
+        guard._settled.wait(5)
+        return sorted(sent) == ["file", "inbox", "journal"]
+    refused = False
+    _testcapi.set_nomemory(skip, skip + 1)
+    try:
+        guard.start()
+    except (MemoryError, RuntimeError):
+        refused = True
+    time.sleep(0.002)
+    _testcapi.remove_mem_hooks()
+    pressure[1] = 27.0
+    if refused:  # The caller knows that nobody watches.
+        guard.stop()
+        return sent == []
+    return within(5, lambda: guard.sampler_lost() or guard.killed and len(sent) == 3)
+
+print(json.dumps([skip for skip in range(120) if not attempt(skip)]))
+"""
+
+
+@linux_only
+@pytest.mark.parametrize("starts", ["reports", "sampler"])
+def test_a_thread_that_runs_out_of_memory_as_it_starts_holds_up_nobody(tmp_path, starts):
+    pytest.importorskip("_testcapi")
+    walk = subprocess.run(
+        [sys.executable, "-c", START_PROCESS, starts],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"HOME": str(tmp_path), "PATH": str(tmp_path)},
+        cwd=Path(__file__).parents[1],
+    )
+    assert walk.returncode == 0, walk.stderr
+    assert json.loads(walk.stdout) == [], "allocations whose failure cost more than a thread"
+
+
+def test_whoever_waits_for_a_thread_wakes_as_it_ends(monkeypatch):
+    monkeypatch.setattr(unwaited_thread, "LOOK_S", 30.0)  # Not by looking again.
+    go_on = threading.Event()
+    thread = UnwaitedThread(go_on.wait, "psi-test", (10,))
+    assert not thread.is_alive()
+    thread.start()
+    thread.join(timeout=0.05)
+    assert thread.is_alive()
+    threading.Timer(0.2, go_on.set).start()
+    began = time.monotonic()
+    thread.join(timeout=20)
+
+    assert not thread.is_alive()
+    assert time.monotonic() - began < 5
 
 
 GATE_PROCESS = """

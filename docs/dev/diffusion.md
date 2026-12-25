@@ -21,7 +21,7 @@ Default `tiny-a2d-coder-0.5b-diffusion`, the Tiny-A2D bd3lm conversion of Qwen2.
 Three choices are load-bearing:
 
 - Diffusion checkpoints **cannot be served by vLLM** (`ModelSpec.is_diffusion` records it, and `main-model set`/`diffusion-model set` refuse each other's kind).
-- The sidecar rides in the **main model's resolved docker image**, not `DEFAULT_VLLM_IMAGE`, because the default is a bare tag `ensure_docker_image` would *build* and has plausibly never been built on a machine whose main model pins its own image.
+- The sidecar runs in the image of the main model's **first recipe whose engine runs on torch** (`resolve_docker_image`). ragon-serve's image has no torch or transformers, so beside the default model that is the pinned SGLang image, which Docker downloads (about 49 GB unpacked) if it is not there. `DEFAULT_VLLM_IMAGE` is only for a main model without a pin, because it is a bare tag `ensure_docker_image` would *build*. Without such an image (a Strix Halo, or a model with ragon-serve recipes only) the start is refused in one line and the main model starts alone.
 - The sidecar starts **before** the vLLM launch, because vLLM's pre-flight reads current free memory: a resident sidecar is accounted for, where the reverse order lets a marginal KV check pass and then lose the sidecar's memory mid-load.
 
 No PSI watchdog: a fixed `--memory=8g` cap (swap equal) turns the worst case into a contained OOM kill.

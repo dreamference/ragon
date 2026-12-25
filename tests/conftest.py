@@ -18,13 +18,13 @@ import socketserver
 import stat
 import sys
 import tempfile
-import threading
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from weakref import WeakKeyDictionary
 
 import pytest
+from psi_threads import running
 
 
 def _ask_platform_without_wmi() -> None:
@@ -3048,11 +3048,11 @@ def _no_leaked_watchdog(monkeypatch):
     # real /proc/pressure/memory, and the thread's `docker inspect` retries were counted by a
     # later test's fake `subprocess.run`, which then failed only when run after it.
     # A test that starts a watchdog must stop it, or keep it from starting.
-    before = {thread.ident for thread in threading.enumerate() if thread.name == PSI_THREAD_NAME}
+    before = running()
     yield
     leaked = []
-    for thread in threading.enumerate():
-        if thread.name != PSI_THREAD_NAME or thread.ident in before:
+    for thread in running() - before:
+        if thread.name != PSI_THREAD_NAME:
             continue
         thread.join(timeout=LEAK_GRACE_S)  # a stopped watchdog may still be finishing a sample
         if thread.is_alive():
@@ -4154,6 +4154,25 @@ def ask_docker(request, monkeypatch):
     fake = FakeDocker()
     monkeypatch.setattr(stage_a, "_docker", fake)
     return fake
+
+
+@pytest.fixture
+def followed_junction(tmp_path_factory) -> None:
+    """Skips where Windows refuses to follow a junction this account made (Redirection Trust)."""
+    if sys.platform != "win32":
+        return
+    from dreamference import link_or_copy
+
+    folder = tmp_path_factory.mktemp("junction-probe")
+    target, link = folder / "target", folder / "link"
+    target.mkdir()
+    link_or_copy._junction(target, link)
+    try:
+        next(link.iterdir(), None)  # open() would lose the Windows error number
+    except OSError as error:
+        if getattr(error, "winerror", None) != 448:
+            raise
+        pytest.skip("this session does not follow a junction its account made (WinError 448)")
 
 
 @pytest.fixture
