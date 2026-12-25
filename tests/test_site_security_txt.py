@@ -75,7 +75,14 @@ def test_a_windows_checkout_keeps_the_byte_compared_files_lf(tmp_path: Path) -> 
     assert f"website/{SERVED}" in listed
     assert any(name.endswith(".ts") for name in listed)
     windows = ["git", "-c", "core.autocrlf=true", "-c", "core.eol=crlf", "checkout-index"]
-    subprocess.run([*windows, f"--prefix={tmp_path}/", "--", *listed], cwd=ROOT, check=True)
+    # The names go by standard input: a command line of all of them is too long for Windows (#3751).
+    subprocess.run(
+        [*windows, f"--prefix={tmp_path}/", "--stdin"],
+        cwd=ROOT,
+        input="\n".join(listed) + "\n",
+        text=True,
+        check=True,
+    )
     assert [name for name in listed if b"\r\n" in (tmp_path / name).read_bytes()] == []
 
 
