@@ -92,6 +92,11 @@ try {
     if (/^assistant\/|^session\/step-ups$|\/accounts:/.test(path)) sends.push(path);
   });
 
+  const refusals = [];
+  page.on("response", async reply => {
+    if (reply.request().method() === "POST" && reply.status() >= 400) refusals.push(`${reply.status()} ${await reply.text().catch(() => "")}`);
+  });
+
   await page.goto("/?admin=accounts");
   await page.getByTestId("ask-open").click();
 
@@ -116,7 +121,7 @@ try {
   const result = async turn => {
     const shown = turn.getByTestId("ask-result");
     await shown.waitFor();
-    assert.equal(await shown.getAttribute("data-failed"), null, `the change failed: ${await shown.innerText()}`);
+    assert.equal(await shown.getAttribute("data-failed"), null, `the change failed: ${await shown.innerText()} ${refusals.join(" ")}`);
   };
 
   const [invite, remove] = cfg.cases;

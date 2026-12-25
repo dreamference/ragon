@@ -2295,7 +2295,7 @@ async fn ask_s_recorded_answers_are_stepped_up_and_run_by_ragon_admin_on_the_rea
     // The spent token opens nothing for a second review of the same change.
     let card = ask(&cases[1]).await;
     let (status, answer) = run("accounts:remove", &card, 6, body, minted["token"].as_str()).await;
-    assert_eq!(status, 403, "a spent step-up ran: {answer}");
+    assert_eq!(status, 403, "a spent step-up was taken: {answer}");
     let asked = node.asked.lock().unwrap().clone();
     assert!(
         cases
