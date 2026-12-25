@@ -325,4 +325,32 @@ describe("chat commands typed into the composer", () => {
       await vi.waitFor(() => expect(questions()).toEqual([`asked in ${id}`]));
     }
   }, 20_000);
+
+  it.fails("starts Ctrl+Alt+O's chat in no project after New chat in this project (bug #3845)", async () => {
+    window.location.hash = "#work";
+    const project = { id: "project-1", name: "Retry", position: 0, metadata: {}, sources: [{ type: "localDirectory", path: FOLDER }], roots: [{ path: FOLDER }] };
+    const requests = fakeBridge({
+      target: { cwd: null },
+      stored: STORED,
+      answers: { "project/list": { data: [project] } },
+    });
+    const forward = window.electronBridge!.sendMessageFromView;
+    window.electronBridge!.sendMessageFromView = async (message) =>
+      (message as { type: string }).type === "app/home" ? "/home/tester"
+        : (message as { type: string }).type === "project/knowledge-list" ? [] : forward(message);
+    await openWindow(requests);
+    const inProject = await vi.waitFor(() => {
+      const button = host.querySelector<HTMLButtonElement>('button[aria-label="Project Retry"]');
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    await act(async () => { inProject.click(); });
+    const newChat = [...host.querySelectorAll<HTMLButtonElement>('.menu[aria-label="Project Retry"] button')][0];
+    await act(async () => { newChat.click(); });
+    await press("o", document.body, { ctrlKey: true, altKey: true });
+    await typeInComposer("where does this go?");
+    await press("Enter", composer());
+    await vi.waitFor(() => expect(sent(requests, "thread/start")).toHaveLength(1));
+    expect(sent(requests, "thread/start")[0].cwd).toBe("/home/tester");
+  });
 });
