@@ -417,6 +417,35 @@ def test_remote_code_bundle_options_reach_the_written_bundle(monkeypatch, tmp_pa
     )
 
 
+def test_remote_setup_flags_reach_remote_access_setup(monkeypatch, tmp_path):
+    """`remote setup NAME --ssh --box-only --ca-scope --narrow-ca` hands every flag to RemoteAccess.setup."""
+    r = _patch(monkeypatch, "dreamference.remote.remote_access", "RemoteAccess")["RemoteAccess"]
+    r.setup.return_value = 0
+    assert (
+        _go(
+            tmp_path,
+            "remote",
+            "setup",
+            "box.example.org",
+            "--ssh",
+            "my-box",
+            "--box-only",
+            "--ca-scope",
+            "example.org",
+            "--narrow-ca",
+        )
+        == 0
+    )
+    r.setup.assert_called_once_with(
+        "box.example.org",
+        yes=False,
+        ssh_to="my-box",
+        box_only=True,
+        ca_scope="example.org",
+        narrow_ca=True,
+    )
+
+
 def test_night_commands(monkeypatch, tmp_path, capsys):
     ns = _patch(monkeypatch, "dreamference.night_shift", "NightShiftRunner", "NightShiftScheduler")
     ns["NightShiftScheduler"].enable.return_value = True
