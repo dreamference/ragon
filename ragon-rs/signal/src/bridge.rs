@@ -2159,6 +2159,13 @@ mod tests {
     }
 
     #[test]
+    fn bug_3028_a_change_of_files_names_the_folder_it_asks_for() {
+        let (_, shown) = asked_by_the_server("fileChange", json!({ "reason": "tidy\nunder /safe", "grantRoot": "/w\u{2067}\nunder /safe" }));
+        let text = notices(&shown).remove(0);
+        assert_eq!(text.lines().collect::<Vec<_>>(), ["⚠️ Ragon wants to change files.", "under /w\\u{2067}\\nunder /safe", "(tidy under /safe)", "Reply YES or NO."]);
+    }
+
+    #[test]
     fn only_the_owners_active_turn_can_request_an_approval() {
         let mut b = connected();
         b.on_message(msg("question", 1), 0);
