@@ -251,3 +251,95 @@ fn new_job_flags_report_their_own_errors() {
     assert!(code == 2 && err.contains("unknown sandbox \"chroot\" (none, unelevated or seatbelt)"), "{code} {err}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `server job prune` removes what is past its keep (the record folder and the job's refs in its
+/// repository), prints those ids, and leaves every other job alone, however old.
+#[test]
+fn server_job_prune_removes_only_the_jobs_past_their_keep() {
+    let root = temp("prune-verb");
+    let repo = root.join("repos").join("app.git");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("--git-dir")
+            .arg(&repo)
+            .args(args)
+            .envs([
+                ("GIT_AUTHOR_NAME", "a"),
+                ("GIT_AUTHOR_EMAIL", "a@example.invalid"),
+            ])
+            .envs([
+                ("GIT_COMMITTER_NAME", "a"),
+                ("GIT_COMMITTER_EMAIL", "a@example.invalid"),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&["init", "--bare", "--quiet"]);
+    let tree = git(&["mktree"]);
+    let commit = git(&["commit-tree", &tree, "-m", "base"]);
+
+    let old = "2015-01-01T00:00:00Z";
+    let new = ragon_supervisor::job_exec::now();
+    type Job<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+    let jobs: [Job; 6] = [
+        ("20150101-0000-001", "done", &[("finished", old)]),
+        (
+            "20150101-0000-002",
+            "failed",
+            &[("finished", new.as_str()), ("fetched", old)],
+        ),
+        ("20150101-0000-003", "done", &[("finished", new.as_str())]),
+        (
+            "20150101-0000-004",
+            "done",
+            &[("finished", old), ("fetched", new.as_str())],
+        ),
+        ("20150101-0000-005", "running", &[("submitted", old)]),
+        ("20150101-0000-006", "queued", &[("submitted", old)]),
+    ];
+    for (id, status, times) in jobs {
+        let mut fields = vec![
+            ("id".to_string(), Value::str(id)),
+            ("status".to_string(), Value::str(status)),
+            ("repo".to_string(), Value::str("app")),
+        ];
+        fields.extend(
+            times
+                .iter()
+                .map(|(key, at)| (key.to_string(), Value::str(*at))),
+        );
+        Store::new(&root).write(&Value::Object(fields)).unwrap();
+        git(&["update-ref", &format!("refs/jobs/{id}"), &commit]);
+        git(&["update-ref", &format!("refs/heads/job/{id}"), &commit]);
+    }
+
+    let dir = root.display().to_string();
+    let (code, out, err) = job(&["prune", "--jobs-dir", &dir], &[], &[]);
+    assert_eq!(code, 0, "{err}");
+    let mut removed: Vec<&str> = out.lines().collect();
+    removed.sort_unstable();
+    assert_eq!(removed, ["20150101-0000-001", "20150101-0000-002"], "{err}");
+    let refs = git(&["for-each-ref", "--format=%(refname)"]);
+    for (id, _, _) in jobs {
+        let kept = !removed.contains(&id);
+        assert_eq!(root.join(id).is_dir(), kept, "folder of {id}");
+        assert_eq!(
+            refs.contains(&format!("refs/jobs/{id}")),
+            kept,
+            "job ref of {id}:\n{refs}"
+        );
+        assert_eq!(
+            refs.contains(&format!("refs/heads/job/{id}")),
+            kept,
+            "job branch of {id}:\n{refs}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
