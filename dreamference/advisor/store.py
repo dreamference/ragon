@@ -148,8 +148,8 @@ class ModelStore:
             list[str]: The names fetched.
 
         Raises:
-            RuntimeError: The disk has no room for the download (nothing was fetched), or files
-                verified before were deleted meanwhile.
+            RuntimeError: The disk has no room for the download or this box cannot make the files
+                (nothing was fetched), or files verified before were deleted meanwhile.
         """
         self._verified = {}
         wanted = self.wanted(source, half)
@@ -159,6 +159,7 @@ class ModelStore:
             total = sum(entry.size for entry in wanted)
             action, scratch = "download", 0
             if isinstance(source, MakingSource):
+                source.check(missing)
                 action, scratch = "make", source.scratch(missing)
             say(f"The model takes {total / GB:.1f} GB on this box; {size / GB:.1f} GB to {action}.")
             self._need_space(size + scratch, action)
