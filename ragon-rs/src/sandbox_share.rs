@@ -101,6 +101,14 @@ pub fn share_into(source: &[u8], files: &[PathBuf]) -> (usize, Vec<String>) {
     (written, failed)
 }
 
+/// Gives what the setup in `codex_home` just made to every other user under `profiles` set up before.
+/// Returns how many got it and a line for each that could not.
+pub fn share(profiles: &Path, codex_home: &Path) -> (usize, Vec<String>) {
+    let source_file = SECRETS_FILE.iter().fold(codex_home.to_path_buf(), |path, part| path.join(part));
+    let Ok(source) = std::fs::read(&source_file) else { return (0, Vec::new()) };
+    share_into(&source, &targets(profiles, codex_home, &source))
+}
+
 /// Runs the elevated setup as a child, then shares its passwords with the users already set up.
 /// Returns the setup's exit code.
 pub fn run(user_args: &[String]) -> i32 {
@@ -123,12 +131,10 @@ pub fn run(user_args: &[String]) -> i32 {
     let Some(codex_home) = codex_home_of(user_args, std::env::var_os("CODEX_HOME").map(PathBuf::from), home.as_ref().map(|home| home.join(".ragon"))) else {
         return code;
     };
-    let source_file = SECRETS_FILE.iter().fold(codex_home.clone(), |path, part| path.join(part));
-    let (Ok(source), Some(profiles)) = (std::fs::read(&source_file), home.as_deref().and_then(Path::parent)) else {
+    let Some(profiles) = home.as_deref().and_then(Path::parent) else {
         return code;
     };
-    let files = targets(profiles, &codex_home, &source);
-    let (written, failed) = share_into(&source, &files);
+    let (written, failed) = share(profiles, &codex_home);
     if written > 0 {
         println!("The sandbox accounts' new passwords were given to {written} other user(s) of this PC set up before, so their sandbox keeps working.");
     }
@@ -195,6 +201,37 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&source).unwrap(), FILE);
         assert!(!root.join("never").join(".ragon").join(".sandbox-secrets").exists());
         assert!(targets(&root, &admin.join(".ragon"), b"not json").is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn marker(profile: &Path, network: &str) -> PathBuf {
+        let dir = profile.join(".ragon").join(".sandbox");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("setup_marker.json");
+        std::fs::write(&file, format!(r#"{{"version":1005,"offline_username":"CodexSandboxOffline",{network}}}"#)).unwrap();
+        file
+    }
+
+    const CLOSED: &str = r#""proxy_ports":[],"allow_local_binding":false"#;
+
+    /// The two accounts' network filters are the machine's, so a user whose marker still names the
+    /// old ones would log on with the new password and never close them again (tracker #2833).
+    #[test]
+    fn a_user_who_gets_the_new_passwords_also_learns_the_new_network_settings() {
+        let root = std::env::temp_dir().join(format!("ragon-sandbox-share-network-{}", std::process::id()));
+        for network in [r#""proxy_ports":[3128],"allow_local_binding":false"#, r#""proxy_ports":[],"allow_local_binding":true"#] {
+            let _ = std::fs::remove_dir_all(&root);
+            let (bob, alice) = (root.join("bob"), root.join("alice"));
+            secrets(&bob, FILE);
+            marker(&bob, network);
+            let passwords = secrets(&alice, OLD);
+            let known = marker(&alice, CLOSED);
+            assert_eq!(share(&root, &bob.join(".ragon")), (1, vec![]));
+            assert_eq!(std::fs::read_to_string(&passwords).unwrap(), FILE);
+            let known: serde_json::Value = serde_json::from_slice(&std::fs::read(&known).unwrap()).unwrap();
+            let wanted: serde_json::Value = serde_json::from_str(&format!(r#"{{"version":1005,"offline_username":"CodexSandboxOffline",{network}}}"#)).unwrap();
+            assert_eq!(known, wanted);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
