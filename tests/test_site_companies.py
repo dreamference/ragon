@@ -364,3 +364,15 @@ def test_the_page_fits_without_sideways_scroll_in_every_language(
         if found["page"] > 0 or found["wide"]:
             problems.append(f"{code}: {found}")
     assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_the_offer_sentence_heads_the_band_and_the_page(code: str) -> None:
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    assert "[[companies_month]]" in strings["companies.offer"]
+    for html_text, tag in ((_band(code), "h2"), (_page(code), "h1")):
+        heading = re.search(rf"<{tag}[^>]*>([^<]*)</{tag}>", html_text)
+        assert heading is not None
+        amount = re.search(r"5[,. \u00a0]?000", html.unescape(heading.group(1)))
+        assert amount is not None, f"{code}: no price in the {tag}"
+        assert 'class="companies-label"' in html_text[: heading.start()]
