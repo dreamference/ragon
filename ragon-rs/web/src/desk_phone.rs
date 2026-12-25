@@ -220,6 +220,18 @@ pub fn record_thread(codex_home: &Path, thread: &str, folder: &Path) -> std::io:
     let registry = Registry::open(codex_home, true)?;
     #[cfg(unix)]
     rustix::fs::flock(&registry.directory, rustix::fs::FlockOperation::LockExclusive)?;
+    // Windows cannot lock a directory: another web server waits on a file inside it.
+    #[cfg(not(unix))]
+    let _lock = {
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(registry.path.join("threads.lock"))?;
+        lock.lock()?;
+        lock
+    };
     let mut record = registry.load()?;
     let folder = Value::String(folder.to_string_lossy().into_owned());
     if let Some(existing) = record.get(thread) {
@@ -351,6 +363,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.canonicalize().unwrap()
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn a_thread_waits_while_another_web_server_holds_the_registry_lock() {
+        let home = dir("state-lock");
+        record_thread(&home, "0198c5a0-0000-7000-8000-000000000001", &home).unwrap();
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(home.join("desk-phone").join("threads.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let (done, waited) = std::sync::mpsc::channel();
+        let (other_home, thread) = (home.clone(), "0198c5a0-0000-7000-8000-000000000002");
+        let writer = std::thread::spawn(move || done.send(record_thread(&other_home, thread, &other_home)));
+        assert!(
+            waited.recv_timeout(std::time::Duration::from_millis(500)).is_err(),
+            "written while the lock was held"
+        );
+        lock.unlock().unwrap();
+        writer.join().unwrap().unwrap();
+        assert_eq!(recorded_folder(&home, thread).unwrap(), Some(home));
     }
 
     #[test]
