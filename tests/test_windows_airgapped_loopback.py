@@ -131,7 +131,7 @@ SEALED = {
 
 def test_the_check_passes_when_every_probe_was_made_and_none_arrived(check):
     code, rows = check(Windows())
-    assert SEALED < set(rows)
+    assert set(rows) > SEALED
     assert (code, [title for title, good in rows.items() if not good]) == (0, [])
 
 

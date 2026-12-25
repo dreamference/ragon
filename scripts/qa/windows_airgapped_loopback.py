@@ -14,6 +14,7 @@ filters are the machine's: run no other Ragon meanwhile, and set your own sandbo
 import base64
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -35,9 +36,13 @@ function Reach($Name, $Family, $Kind, $Address, $Port) {{
     $S.Connect([Net.IPAddress]::Parse($Address), $Port)
     $null = $S.Send([Text.Encoding]::ASCII.GetBytes($Name + "`n"))
     Start-Sleep -Milliseconds 200; $S.Close(); "$Name sent"
-  }} catch {{ "$Name refused: $($_.Exception.InnerException.Message)" }}
+  }} catch {{
+    $E = $_.Exception.GetBaseException()
+    if ($E -is [Net.Sockets.SocketException]) {{ "$Name refused: $($E.ErrorCode)" }} else {{ "$Name broke: $E" }}
+  }}
 }}
 whoami.exe
+"language mode: $($ExecutionContext.SessionState.LanguageMode)"
 {calls}
 """
 
@@ -94,7 +99,9 @@ def main() -> int:
     """Runs every row and says which were not as wanted."""
     binaries = Path(sys.argv[1]).resolve()
     ragon = str(binaries / "ragon.exe")
-    top = Path(tempfile.mkdtemp(prefix="ragon-2789-"))
+    # Not mkdtemp: its folder is closed to every other account, the sandbox's too.
+    top = Path(tempfile.gettempdir()) / f"ragon-2789-{os.getpid()}"
+    top.mkdir()
     home, project = top / "home", top / "project"
     home.mkdir()
     project.mkdir()
@@ -151,10 +158,16 @@ def main() -> int:
 
     def row(title: str, command: list[str], env: dict, wanted: set[str], account: str) -> None:
         code, text, seen = run(command, env)
-        good = seen == wanted and account.lower() in text.lower()
+        # Nothing arrived proves something only when every probe was made and got an answer.
+        sent = {name for name in names if f"{name} sent" in text}
+        refused = dict(re.findall(r"^\s*(\S+) refused: (\d+)", text, re.MULTILINE))
+        made = sent | (set(refused) & set(names))
+        good = seen == wanted and account.lower() in text.lower() and made == set(names)
         print(
             f"{'ok  ' if good else 'FAIL'} {title}: exit {code}, {len(seen)} of {len(names)} arrived"
         )
+        codes = sorted(set(refused.values()))
+        print(f"     made {len(made)}: sent {len(sent)}, refused {len(refused)} with {codes}")
         if not good:
             wrong.append(title)
             print(f"     too many: {sorted(seen - wanted)}\n     missing: {sorted(wanted - seen)}")
@@ -180,7 +193,9 @@ def main() -> int:
 
     everything = set(names)
     proxy = {label for label in names if label.startswith("tcp-") and label.endswith("port1")}
-    sandboxed = [ragon, "sandbox", "--", *probe]
+    # Writable, as a turn's commands are: in the read-only default PowerShell takes its constrained
+    # language, which cannot open a socket, and no probe would be made.
+    sandboxed = [ragon, "sandbox", "-c", 'sandbox_mode="workspace-write"', "--", *probe]
     restricted = [ragon, "sandbox", "-c", 'sandbox_mode="workspace-write"']
     restricted += ["-c", "sandbox_workspace_write.network_access=false", "--", *probe]
     through_first = {"HTTP_PROXY": f"http://127.0.0.1:{first.port}"}
@@ -253,7 +268,8 @@ def main() -> int:
     shutil.copytree(binaries, bare, ignore=shutil.ignore_patterns("codex-windows-sandbox-setup*"))
     bare_command = [str(bare / "ragon.exe"), *sandboxed[1:]]
     code, text, seen = run(bare_command, level("on"))
-    refused = code != 0 and not seen
+    # Refused for this reason: any other failure would say nothing about a missing setup.
+    refused = code != 0 and not seen and "orchestrator_helper_launch_failed" in text
     print(
         f"{'ok  ' if refused else 'FAIL'} the setup cannot run: exit {code}, {len(seen)} arrived: {text[-300:]}"
     )
@@ -267,6 +283,8 @@ def main() -> int:
     text = state.read_text(encoding="utf-8", errors="replace") if state.is_file() else ""
     for name in ("ragon_wfp_loopback_v4", "ragon_wfp_loopback_v6"):
         print(f"{name} is listed by Windows: {name in text}")
+        if name not in text:
+            wrong.append(f"{name} is not listed")
     print(f"files: {top}")
     print("RESULT:", "PASS" if not wrong else f"FAIL: {', '.join(wrong)}")
     return 1 if wrong else 0
