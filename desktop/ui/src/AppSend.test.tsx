@@ -268,6 +268,9 @@ async function openChat({ prefs = {}, turns = [] as unknown[] } = {}) {
     };
     switch (method) {
       case "thread/resume": return reply({ thread: { ...THREAD, turns } });
+      case "plugin/list": return reply({ marketplaces: [{ name: "team", path: "/plugins/team", plugins: [
+        { id: "sheets@team", name: "sheets", installed: true, enabled: true, keywords: [] },
+      ] }] });
       case "thread/fork": return reply({ thread: { ...THREAD, id: "thread-2" } });
       case "skills/list": return reply({ data: [{ cwd: THREAD.cwd, errors: [], skills: [
         { name: "changelog", description: "Write the changelog", path: "/skills/changelog/SKILL.md", scope: "user", enabled: true },
@@ -455,5 +458,12 @@ describe("The composer in the window", () => {
     await addMenuItem("Work in a project");
     await vi.waitFor(() => expect(host.querySelector(".project-dialog h2")?.textContent).toBe("New project"));
     expect(host.querySelector(".add-menu")).toBeNull();
+  });
+
+  // bug #3816: the window gives the composer no plugins, so the menu has no Plugins group.
+  it.fails("lists an installed plugin in the add menu (#3529)", async () => {
+    await openChat();
+    await act(async () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Add"]')!.click());
+    expect(host.querySelector(".add-menu h3")?.textContent).toBe("Plugins");
   });
 });
