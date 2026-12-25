@@ -1321,3 +1321,17 @@ async fn bug_2955_a_flood_while_every_answer_is_busy_has_an_hourly_limit_of_line
     assert_eq!(kinds.iter().filter(|k| *k == "refused-capacity").count(), ragon_chat::grouplog::GROUP_PER_HOUR, "one group: {} lines", kinds.len());
     assert_eq!(kinds.iter().filter(|k| *k == "rate-limit").count(), 1);
 }
+
+#[tokio::test]
+async fn a_command_too_long_for_an_approval_says_how_much_is_not_shown() {
+    let mut rig = rig("longcmd", false);
+    rig.allow(&["42"]);
+    let folder = rig.set_folder("one");
+    rig.say("42", true, "go").await;
+    let command = format!("echo {}; rm -rf build", "é".repeat(1_500));
+    let hidden = command.chars().count() - 1_000;
+    rig.ask(4, "commandExecution", json!({ "command": command, "cwd": folder })).await;
+    let (_, text) = rig.approvals().remove(0);
+    assert!(!text.contains("rm -rf build"), "{text}");
+    assert!(text.contains(&format!("{hidden} characters of the command are not shown")), "{text}");
+}
