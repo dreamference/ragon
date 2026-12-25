@@ -68,6 +68,8 @@ with Path({str(calls)!r}).open("a", encoding="utf-8") as log:
     print(json.dumps(args), file=log)
 if args == {install_args!r}:
     Path({str(marker)!r}).write_text(args[1], encoding="utf-8")
+if args[:2] == ["image", "inspect"]:
+    sys.exit(1)  # not pulled yet
 """,
         encoding="utf-8",
     )
@@ -130,7 +132,7 @@ with (
         assert argv[:5] == [
             ["ps"],
             ["ps"],
-            ["images", "-q", OPENHANDS_IMAGE],
+            ["image", "inspect", "--format", "{{.Id}}", OPENHANDS_IMAGE],
             ["ps"],
             install_args,
         ]
@@ -199,7 +201,7 @@ def test_a_failed_extension_probe_warns_and_counts_as_not_installed(
 @pytest.fixture
 def docker(monkeypatch):
     """A Docker CLI whose answers the test sets per subcommand; records every call."""
-    answers = {"ps": 0, "images": "", "pull": 0}
+    answers = {"ps": 0, "image": 1, "pull": 0}
     calls = []
 
     def run(cmd, **k):
@@ -218,7 +220,7 @@ def docker(monkeypatch):
 
 def test_an_image_already_pulled_is_not_pulled_again(docker):
     answers, calls = docker
-    answers["images"] = "abc123\n"
+    answers["image"] = "sha256:abc\n"
     assert OpenHandsInstaller.pull_image_if_missing() is True
     assert "pull" not in calls
 
@@ -246,18 +248,20 @@ def test_a_docker_that_does_not_answer_is_unavailable(docker):
     assert "pull" not in calls
 
 
-def test_an_image_list_that_fails_means_not_downloaded(docker):
+def test_an_image_lookup_that_fails_means_not_downloaded(docker):
     answers, _ = docker
-    answers["images"] = OSError("socket closed")
+    answers["image"] = OSError("socket closed")
     assert OpenHandsInstaller.is_image_downloaded() is False
 
 
-def test_the_image_is_looked_up_by_its_pinned_name(docker, monkeypatch):
-    seen = []
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda cmd, **k: seen.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""),
-    )
-    assert OpenHandsInstaller.is_image_downloaded() is False
-    assert seen[-1] == ["docker", "images", "-q", OPENHANDS_IMAGE]
+@pytest.mark.parametrize("present", [True, False], ids=["present", "absent"])
+def test_a_digest_pinned_image_is_found_by_its_pinned_name(docker, monkeypatch, present):
+    def run(cmd, **kwargs):
+        # `docker images -q` lists nothing for a reference by digest, pulled or not (#2376).
+        if cmd == ["docker", "image", "inspect", "--format", "{{.Id}}", OPENHANDS_IMAGE]:
+            code, out = (0, "sha256:abc\n") if present else (1, "")
+            return subprocess.CompletedProcess(cmd, code, out, "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert OpenHandsInstaller.is_image_downloaded() is present

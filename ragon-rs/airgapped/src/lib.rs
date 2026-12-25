@@ -495,13 +495,18 @@ pub fn resolve_read(
     }
 }
 
-/// The user's home folder: `HOME`, or `USERPROFILE` (Windows, where `HOME` is usually unset).
+/// The user's home folder: `HOME`; on Windows `USERPROFILE`, else `HOME`.
 /// The same rule as the node locator's, so the copies cannot disagree.
 pub fn home_dir() -> Option<PathBuf> {
-    home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+    let (home, profile) = (std::env::var_os("HOME"), std::env::var_os("USERPROFILE"));
+    if cfg!(windows) {
+        home_from(profile, home)
+    } else {
+        home_from(home, profile)
+    }
 }
 
-/// [`home_dir`] on given values: the first that is set and not empty.
+/// The first of the two values that is set and not empty, in the order [`home_dir`] gives them.
 pub fn home_from(
     home: Option<std::ffi::OsString>,
     userprofile: Option<std::ffi::OsString>,
@@ -1005,32 +1010,57 @@ fn file_states(files: impl IntoIterator<Item = PathBuf>) -> Vec<FileState> {
     files.into_iter().map(state).collect()
 }
 
-/// The state of the folder that holds, or would hold, `file`: a file that came and went changes when it
-/// was written. The nearest one above stands for a folder that is not there; `None` if that cannot be
-/// read.
-fn folder_state(file: &Path) -> FileState {
-    let file = std::path::absolute(file).ok()?;
-    for folder in file.ancestors().skip(1) {
-        match std::fs::metadata(folder) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+/// The folders in which a change can make `file` another file or none: the one that holds it, or the
+/// nearest one above that is there, and the one that holds each link on the way, of a folder or of the
+/// file. The way is followed name by name, as the system does, so `..` is the folder above the one that
+/// a link led to. `None` when it does not lead to an end: a loop, a folder that may not be read, a link
+/// to a folder that is not there.
+fn watched(file: &Path) -> Option<Vec<PathBuf>> {
+    let parts = |path: &Path| -> Vec<std::ffi::OsString> {
+        path.components()
+            .rev()
+            .map(|part| part.as_os_str().to_owned())
+            .collect()
+    };
+    let mut rest = parts(&std::path::absolute(file).ok()?);
+    // How many of `rest` are names of `file` itself and not of what a link stands for.
+    let mut own = rest.len();
+    let (mut folder, mut folders, mut links) = (PathBuf::new(), Vec::new(), 0);
+    while let Some(name) = rest.pop() {
+        let of_a_link = rest.len() >= own;
+        own = own.min(rest.len());
+        if name == ".." {
+            folder.pop();
+            continue;
+        }
+        let path = folder.join(&name);
+        if Path::new(&name).file_name().is_none() {
+            folder = path;
+            continue;
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_symlink() => {
+                links += 1;
+                // No system follows more than 40.
+                if links > 40 {
+                    return None;
+                }
+                folders.push(folder.clone());
+                rest.extend(parts(&std::fs::read_link(&path).ok()?));
+            }
+            Ok(_) if !rest.is_empty() => folder = path,
+            Ok(_) => folders.push(folder.clone()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if of_a_link && !rest.is_empty() {
+                    return None;
+                }
+                folders.push(folder);
+                break;
+            }
             Err(_) => return None,
-            Ok(_) => return file_states([folder.to_path_buf()]).pop()?,
         }
     }
-    None
-}
-
-/// `file` and, where it is a link, every name on the way to what it stands for: a reader follows it, and
-/// what it names can come and go in another folder. No system follows more than 40 links.
-fn linked(file: PathBuf) -> Vec<PathBuf> {
-    let mut names = vec![file];
-    while names.len() <= 40
-        && let Some(name) = names.last()
-        && let Ok(target) = std::fs::read_link(name)
-    {
-        names.push(name.parent().unwrap_or(Path::new("")).join(target));
-    }
-    names
+    Some(folders)
 }
 
 /// A session whose level was `off`, with nothing unclear about it. [`Open::still`] says whether that
@@ -1069,8 +1099,8 @@ impl Open {
 
     fn folder_states(&self) -> Vec<FileState> {
         let configs = self.folders.iter().flat_map(|folder| config_files(folder));
-        let names = configs.flat_map(linked);
-        names.map(|name| folder_state(&name)).collect()
+        let states = |file: PathBuf| watched(&file).map_or(vec![None], file_states);
+        configs.flat_map(states).collect()
     }
 
     fn files(&self) -> Vec<PathBuf> {
@@ -1548,16 +1578,20 @@ mod tests {
     /// #1693: the user-level file was only compared with itself, and it was away at both looks.
     #[test]
     fn a_user_policy_file_that_came_and_went_in_between_ends_open() {
-        let home = std::env::temp_dir().join(format!("ragon-open-user-{}", std::process::id()));
+        in_a_home_of_its_own("user_policy_probe", "");
+    }
+
+    /// Runs the test `probe` in a child process with a new home folder; `case` is for the probe to read.
+    fn in_a_home_of_its_own(probe: &str, case: &str) {
+        let name = format!("ragon-open-user-{}-{case}", std::process::id());
+        let home = std::env::temp_dir().join(name);
         let _ = std::fs::remove_dir_all(&home);
         for folder in [".config", "work", "run"] {
             std::fs::create_dir_all(home.join(folder)).unwrap();
         }
         let test = module_path!()
             .split_once("::")
-            .map_or("user_policy_probe".to_string(), |(_, path)| {
-                format!("{path}::user_policy_probe")
-            });
+            .map_or(probe.to_string(), |(_, path)| format!("{path}::{probe}"));
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([test.as_str(), "--exact", "--nocapture", "--test-threads=1"])
             .current_dir(home.join("work"))
@@ -1566,6 +1600,7 @@ mod tests {
             .env("XDG_RUNTIME_DIR", home.join("run"))
             .env("LOCALAPPDATA", home.join("run"))
             .env("RAGON_AIRGAPPED_USER_PROBE", &home)
+            .env("RAGON_AIRGAPPED_PROBE_CASE", case)
             .env_remove("CODEX_HOME")
             .env_remove("DREAMFERENCE_CONFIG_PATH")
             .env_remove(ENV_VAR)
@@ -1578,6 +1613,170 @@ mod tests {
             "{said}{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// Run by the tests below in a child process, as [`user_policy_probe`] is: the folder of the
+    /// user-level file is a link.
+    #[cfg(unix)]
+    #[test]
+    fn linked_folder_probe() {
+        use std::fs::{create_dir_all, remove_file, write};
+        use std::os::unix::fs::symlink;
+        let Some(home) = std::env::var_os("RAGON_AIRGAPPED_USER_PROBE").map(PathBuf::from) else {
+            return;
+        };
+        let file = user_config_file().unwrap();
+        assert!(file.starts_with(&home), "never the caller's own settings");
+        let folder = file.parent().unwrap();
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(20));
+        let look = || {
+            tick();
+            Open::now(&["thread-of-no-session"], &[&home.join("work")])
+        };
+        let now = || {
+            let open = look().expect("nothing here is air-gapped");
+            assert!(open.still());
+            tick();
+            open
+        };
+        let on = "ragon_airgapped = \"on\"\n";
+        for name in ["one", "two", "links", "deep/sub", "deep/kept"] {
+            create_dir_all(home.join(name)).unwrap();
+        }
+        write(home.join("two/config.toml"), on).unwrap();
+        // `link` names a folder with a policy for a while.
+        let moves_and_returns = |link: &Path, to: &str, back: &str| {
+            let open = now();
+            remove_file(link).unwrap();
+            symlink(to, link).unwrap();
+            assert!(!open.still());
+            remove_file(link).unwrap();
+            symlink(back, link).unwrap();
+            assert!(!open.still(), "it was on in between, in another folder");
+        };
+        match std::env::var("RAGON_AIRGAPPED_PROBE_CASE")
+            .unwrap()
+            .as_str()
+        {
+            "relative" => {
+                symlink("../deep/sub", folder).unwrap();
+                symlink("../kept/policy.toml", &file).unwrap();
+                let policy = home.join("deep/kept/policy.toml");
+                let open = now();
+                write(&policy, on).unwrap();
+                assert!(!open.still());
+                remove_file(&policy).unwrap();
+                assert!(!open.still(), "it was on in between, behind both links");
+            }
+            "moves" => {
+                symlink("../one", folder).unwrap();
+                moves_and_returns(folder, "../two", "../one");
+            }
+            "chain" => {
+                symlink("../links/first", folder).unwrap();
+                symlink("../one", home.join("links/first")).unwrap();
+                moves_and_returns(&home.join("links/first"), "../two", "../one");
+                moves_and_returns(folder, "../two", "../links/first");
+            }
+            "loop" => {
+                symlink("../links/first", folder).unwrap();
+                symlink("../.config/dreamference", home.join("links/first")).unwrap();
+                assert!(look().is_none(), "nobody can say what the file is");
+            }
+            "missing" => {
+                symlink("../links/gone", folder).unwrap();
+                assert!(look().is_none(), "the folder it names is not there");
+            }
+            case => panic!("{case}"),
+        }
+        println!("user policy probe done");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_policy_behind_a_linked_folder_and_a_relative_link_ends_open() {
+        in_a_home_of_its_own("linked_folder_probe", "relative");
+    }
+
+    /// #2499: only the file's own links were followed, not those of the folders on the way to it.
+    #[cfg(unix)]
+    #[test]
+    fn a_policy_folder_link_that_moved_and_returned_ends_open() {
+        in_a_home_of_its_own("linked_folder_probe", "moves");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_a_chain_that_moved_and_returned_ends_open() {
+        in_a_home_of_its_own("linked_folder_probe", "chain");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_policy_folder_that_links_in_a_loop_is_never_open() {
+        in_a_home_of_its_own("linked_folder_probe", "loop");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_policy_folder_that_links_to_nothing_is_never_open() {
+        in_a_home_of_its_own("linked_folder_probe", "missing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folders_to_watch_are_the_one_of_the_file_and_the_one_of_each_link() {
+        use std::os::unix::fs::symlink;
+        let name = format!("ragon-watched-{}", std::process::id());
+        // The temporary folder is itself behind a link on some systems.
+        let home = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(name);
+        let _ = std::fs::remove_dir_all(&home);
+        for folder in ["plain/dreamference", "bare", "dots/deep/sub", "dots/kept"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let folders = |file: &str, expected: &[&str]| {
+            let expected = expected.iter().map(|name| home.join(name)).collect();
+            assert_eq!(watched(&home.join(file)), Some(expected), "{file}");
+        };
+        // Without links: the folder that holds the file, or the nearest one above that is there.
+        folders("plain/dreamference/config.toml", &["plain/dreamference"]);
+        std::fs::write(home.join("plain/dreamference/config.toml"), "").unwrap();
+        folders("plain/dreamference/config.toml", &["plain/dreamference"]);
+        folders("bare/dreamference/config.toml", &["bare"]);
+        folders(
+            "bare/../plain/dreamference/config.toml",
+            &["plain/dreamference"],
+        );
+        // The same behind a link, and the folder of the link.
+        std::fs::create_dir(home.join("user")).unwrap();
+        symlink("../bare", home.join("user/config")).unwrap();
+        folders("user/config/dreamference/config.toml", &["user", "bare"]);
+        // `..` of the file's link is the folder above the linked one, not above the name of its link.
+        symlink("../dots/deep/sub", home.join("user/deep")).unwrap();
+        symlink(
+            "../../kept/config.toml",
+            home.join("dots/deep/sub/config.toml"),
+        )
+        .unwrap();
+        folders(
+            "user/deep/config.toml",
+            &["user", "dots/deep/sub", "dots/kept"],
+        );
+        symlink(home.join("dots/kept"), home.join("user/whole")).unwrap();
+        folders("user/whole/config.toml", &["user", "dots/kept"]);
+        // No end to come to.
+        symlink("loop", home.join("user/loop")).unwrap();
+        symlink("../gone", home.join("user/gone")).unwrap();
+        for file in [
+            "user/loop/config.toml",
+            "user/loop",
+            "user/gone/config.toml",
+        ] {
+            assert_eq!(watched(&home.join(file)), None, "{file}");
+        }
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

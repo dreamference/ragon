@@ -3838,7 +3838,7 @@ class DreamferenceCLIController:
         """
         name_parser = subparsers.add_parser(
             _ARG_NAME,
-            help="A name under the project's domain (off by default: `[features] public_names`)",
+            help="A name on a configured name service (off by default: `[features] public_names`)",
         )
         verbs = name_parser.add_subparsers(dest="name_command", required=True)
         claim = verbs.add_parser("claim", help="Claim a name for the relay box; names are public")
@@ -3857,7 +3857,7 @@ class DreamferenceCLIController:
             verb_parser.add_argument(
                 "--service",
                 default=None,
-                help="The name service's https address (`RAGON_NAME_SERVICE` by default)",
+                help="The name service's https address (required unless `RAGON_NAME_SERVICE` is set)",
             )
 
     @classmethod
@@ -4466,10 +4466,15 @@ class DreamferenceCLIController:
         unknown = "Unknown"
         is_moe = unknown
         try:
-            hf_resp = requests.get(
-                f"https://huggingface.co/{model_name}/raw/main/config.json", timeout=3
+            # An air-gapped node asks nobody: the name decides.
+            hf_resp = (
+                None
+                if cls._is_airgapped()
+                else requests.get(
+                    f"https://huggingface.co/{model_name}/raw/main/config.json", timeout=3
+                )
             )
-            if hf_resp.status_code == _HTTP_OK:
+            if hf_resp is not None and hf_resp.status_code == _HTTP_OK:
                 model_cfg = hf_resp.json()
                 moe_keys = [
                     "num_experts_per_tok",

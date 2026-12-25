@@ -120,11 +120,16 @@ impl Settings {
 }
 
 fn home() -> Option<PathBuf> {
-    home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+    let (home, profile) = (std::env::var_os("HOME"), std::env::var_os("USERPROFILE"));
+    if cfg!(windows) {
+        home_from(profile, home)
+    } else {
+        home_from(home, profile)
+    }
 }
 
-/// The home folder from given values: `HOME`, else `USERPROFILE` (a Windows account often has
-/// only the latter); the first that is set and not empty.
+/// The home folder from given values, the first that is set and not empty: `HOME` then
+/// `USERPROFILE`, and the other way round on Windows.
 fn home_from(home: Option<std::ffi::OsString>, userprofile: Option<std::ffi::OsString>) -> Option<PathBuf> {
     home.filter(|home| !home.is_empty()).or_else(|| userprofile.filter(|home| !home.is_empty())).map(PathBuf::from)
 }

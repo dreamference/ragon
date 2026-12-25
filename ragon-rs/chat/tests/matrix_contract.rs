@@ -489,7 +489,7 @@ async fn an_unbound_sender_pairs_through_the_primary_and_gets_a_notice() {
                 if good {
                     (StatusCode::OK, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-matrix" })))
                 } else {
-                    (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_code" })))
+                    (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "invalid_code" } })))
                 }
             }
         }),
