@@ -48,6 +48,7 @@ from dreamference.accounts.accounts_enterprise_rate import EnterpriseRate
 from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_forgejo_client import CLIENT_ID_PREFIX, AccountsForgejoClient
+from dreamference.accounts.accounts_invite_routes import AccountsInviteRoutes
 from dreamference.accounts.accounts_jwt import ACCESS_LIFETIME_S, RAGON_AUTH_CLAIM, AccountsJwt
 from dreamference.accounts.accounts_limit_routes import LOCKS_PATH, AccountsLimitRoutes
 from dreamference.accounts.accounts_limiter import DEVICE, AccountsLimiter
@@ -273,6 +274,8 @@ class AccountsOauth:
         # An administrator's read-only watch of a remote-control host (ruling S23).
         self.control_watch = AccountsControlWatch(self)
         self.routes.update(self.control_watch.routes())
+        # The page behind an invite or reset link.
+        self.routes.update(AccountsInviteRoutes(self).routes())
         # Company sign-in; `enterprise.identity` is where other work plugs in.
         self.enterprise = AccountsEnterpriseMemberFlow(
             AccountsEnterpriseStore(store),

@@ -338,6 +338,10 @@ On the primary, `ragon-admin node user` manages accounts (the full list is in
 | `log [--admin]` | the audit lines; `--admin` filters them to [Admin mode](../apps/admin.md) actions |
 | `usage [--days N]` | requests and tokens per user per day |
 
+In [Admin mode](../apps/admin.md), the **Accounts** page makes an invite or a password reset link. The
+person opens the link, chooses a password (and, for an invite, a name) and signs in with it. A link works
+once: an invite lasts as long as the admin chose, a reset one hour, and a reset signs the person out everywhere.
+
 Each node has one account of its own for the unattended jobs (Night Shift, the benchmark harness,
 the egress audit); its key sits in a file under `~/.config/dreamference/`, readable by you alone,
 and it cannot sign in at the screen. `ragon-admin node migrate` sets the accounts up on a node
