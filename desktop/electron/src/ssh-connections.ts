@@ -97,9 +97,12 @@ async function snapshot(configDir: string, folder: string, userHome: string): Pr
 async function resolve(root: string, alias: string): Promise<SshConnection["endpoint"]> {
   try {
     // Config discovery is local. Disable hostname canonicalization, which can do DNS lookups.
-    const { stdout } = await ssh("ssh", ["-G", "-F", root, "-o", "CanonicalizeHostname=no", "--", alias], {
+    const run = ssh("ssh", ["-G", "-F", root, "-o", "CanonicalizeHostname=no", "--", alias], {
       cwd: path.dirname(root), maxBuffer: 128 * 1024, timeout: 2_000, windowsHide: true,
     });
+    // execFile leaves stdin as an open pipe; OpenSSH for Windows waits on it even with -G. Nothing is sent: close it.
+    run.child.stdin?.end();
+    const { stdout } = await run;
     const settings = new Map(stdout.split(/\r?\n/).map((line) => {
       const space = line.indexOf(" ");
       return [line.slice(0, space), line.slice(space + 1)];

@@ -14,8 +14,9 @@ import { received } from "./stand-in";
 test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
-// ${HOME} in a manifest is Electron's home folder; on a Mac that is the account's, whatever HOME says.
-const userHome = (home: string): string => (process.platform === "linux" ? home : os.homedir());
+// ${HOME} in a manifest is Electron's home folder, which the app takes from USERPROFILE on Windows; on a Mac it is the
+// account's, whatever HOME says.
+const userHome = (home: string): string => (process.platform === "darwin" ? os.homedir() : home);
 // The bundle's ${HOME}/notes: joined with a slash, as the app does, whatever the platform.
 const notesFolder = (home: string): string => (process.platform === "win32" ? `${userHome(home)}/notes` : path.join(userHome(home), "notes"));
 

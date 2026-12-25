@@ -115,6 +115,23 @@ fn a_folder_or_a_record_that_a_user_can_write_is_ignored() {
         }
     });
     assert_eq!(why, Some("the record".into()));
+    // Tracker #2497: programs are started from the other folder, with or without a state folder.
+    let generations = |path: &std::path::Path| {
+        if path.ends_with("generations") {
+            Err("the generations".into())
+        } else {
+            Ok(())
+        }
+    };
+    assert_eq!(
+        ignored(layout, generations),
+        None,
+        "there is no such folder"
+    );
+    fs::create_dir_all(&layout.generations).unwrap();
+    assert_eq!(ignored(layout, generations), Some("the generations".into()));
+    fs::remove_dir_all(&layout.state).unwrap();
+    assert!(ignored(layout, only_administrators_write).is_some());
 }
 
 /// Tracker #1327: a sandbox on Linux is a user namespace, where root's folders show the overflow owner.

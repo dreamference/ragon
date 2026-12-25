@@ -14,9 +14,9 @@
 //! same reason.
 
 use anyhow::Context;
-use ragon_update_rollback::machine::{Machine, Place};
+use ragon_update_rollback::machine::{KeptBy, Machine, Place};
 use ragon_update_rollback::{
-    Adopt, Engine, Folders, Host, Installed, Launch, Layout, OFF, Outcome, Stage, UpdateLock, cli,
+    Adopt, Engine, Folders, Host, Installed, Launch, Layout, NOT_SET_UP, OFF, Outcome, Stage, UpdateLock, cli,
     only_administrators_write,
 };
 use std::collections::BTreeMap;
@@ -160,7 +160,7 @@ pub fn run(args: &[String]) -> Option<i32> {
     Some(if has(SET_UP) {
         set_up(args, on, here(), crate::update::RAGON_VERSION, &mut io)
     } else {
-        rollback(args, on, here(), &mut io)
+        rollback_where(args, on, here(), only_administrators_write, &mut io)
     })
 }
 
@@ -168,7 +168,7 @@ pub fn run(args: &[String]) -> Option<i32> {
 fn set_up(
     args: &[String],
     enabled: bool,
-    here: anyhow::Result<Here>,
+    here: anyhow::Result<Option<Here>>,
     version: Option<&str>,
     io: &mut cli::Io,
 ) -> i32 {
@@ -180,7 +180,8 @@ fn set_up(
         _ if !enabled => OFF.to_string(),
         (Err(why), _) => format!("{why:#}. Nothing was changed."),
         (_, None) => "This ragon was built from source, and only a release can be kept. Nothing was changed.".into(),
-        (Ok(mut here), Some(version)) => {
+        (Ok(None), _) => "This ragon is a kept version, and its record is ignored. Nothing was changed.".into(),
+        (Ok(Some(mut here)), Some(version)) => {
             if let Some(manager) = here.place.installed.client.as_deref().and_then(package_manager) {
                 // It replaces the programs itself, which a set-up closes, and brings no `ragon-rescue`.
                 let _ = writeln!(
@@ -213,7 +214,19 @@ fn package_manager(client: &Path) -> Option<&'static str> {
     scoop.then_some("Scoop")
 }
 
+/// A rollback in the folders of a test, which belong to its user.
+#[cfg(all(test, unix))]
 pub(crate) fn rollback(args: &[String], enabled: bool, here: anyhow::Result<Here>, io: &mut cli::Io) -> i32 {
+    rollback_where(args, enabled, here.map(Some), |_| Ok(()), io)
+}
+
+fn rollback_where(
+    args: &[String],
+    enabled: bool,
+    here: anyhow::Result<Option<Here>>,
+    trusted: fn(&Path) -> ragon_update_rollback::Result<()>,
+    io: &mut cli::Io,
+) -> i32 {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut rest: Vec<&str> = args.iter().copied().filter(|arg| *arg != "--rollback").collect();
     rest.sort_unstable();
@@ -225,7 +238,9 @@ pub(crate) fn rollback(args: &[String], enabled: bool, here: anyhow::Result<Here
     let refused = match here {
         // Off is off, whatever else is wrong.
         _ if !enabled => OFF.to_string(),
-        Ok(mut here) => {
+        Ok(None) => NOT_SET_UP.to_string(),
+        Ok(Some(here)) if !counts(&here.layout, trusted) => NOT_SET_UP.to_string(),
+        Ok(Some(mut here)) => {
             return here.with_engine(enabled, |engine| cli::run(&args, engine, "ragon update --rollback", io));
         }
         Err(why) => format!("{why:#}. Nothing was changed."),
@@ -239,20 +254,28 @@ pub(crate) fn rollback(args: &[String], enabled: bool, here: anyhow::Result<Here
     1
 }
 
-/// The installation of the running `ragon` for an update; `None` where the state folder does not count.
+/// The installation of the running `ragon` for an update; `None` where its folders do not count.
 pub fn here_for_update() -> anyhow::Result<Option<Here>> {
-    Ok(Some(here()?).filter(|here| counts(&here.layout, only_administrators_write)))
+    Ok(here()?.and_then(|here| that_counts(here, only_administrators_write)))
 }
 
-/// Whether what the state folder holds may stop or change anything: not if a user could have written it.
-/// Says so, once in a run.
+fn that_counts(here: Here, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Option<Here> {
+    Some(here).filter(|here| counts(&here.layout, trusted))
+}
+
+/// Whether the record and the kept versions may stop, start or change anything: not if a user could have
+/// written one of them. Says so, once in a run.
 fn counts(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> bool {
-    static SAID: std::sync::Once = std::sync::Once::new();
     let ignored = ragon_update_rollback::ignored(layout, trusted);
     if let Some(why) = &ignored {
-        SAID.call_once(|| eprintln!("⚠️  The update record is ignored: {why}."));
+        say_ignored(why);
     }
     ignored.is_none()
+}
+
+fn say_ignored(why: &str) {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| eprintln!("⚠️  The update record is ignored: {why}."));
 }
 
 /// The line of `ragon doctor` about an old path that the boot job found open; `None` when there is none.
@@ -260,11 +283,14 @@ pub fn doctor_line() -> Option<String> {
     if !Folders::here().is_ok_and(|folders| folders.state.exists()) {
         return None;
     }
-    open_line(&here().ok()?.layout, only_administrators_write)
+    open_line(&here().ok()??.layout, only_administrators_write)
 }
 
 fn open_line(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Option<String> {
-    let why = ragon_update_rollback::open_paths(layout).filter(|_| counts(layout, trusted))?;
+    if !counts(layout, trusted) || trusted(&layout.open_report()).is_err() {
+        return None;
+    }
+    let why = ragon_update_rollback::open_paths(layout)?;
     Some(format!(
         "Update rollback, at the last start of this machine: {why}. The services still start the installed version."
     ))
@@ -284,7 +310,7 @@ pub fn undo_before_uninstall() -> Result<Option<Undo>, String> {
     if !Folders::here().is_ok_and(|folders| folders.state.exists()) {
         return Ok(None);
     }
-    let here = here().map_err(|why| format!("{why:#}"))?;
+    let Some(here) = here().map_err(|why| format!("{why:#}"))? else { return Ok(None) };
     if !counts(&here.layout, only_administrators_write) {
         return Ok(None);
     }
@@ -340,24 +366,32 @@ impl Undo {
     }
 }
 
-/// The installation of the running `ragon`.
-pub fn here() -> anyhow::Result<Here> {
+/// The installation of the running `ragon`; `None` for a kept version whose record does not count.
+pub fn here() -> anyhow::Result<Option<Here>> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let folders = Folders::here().map_err(anyhow::Error::msg)?;
-    installation_of(&exe, folders, ragon_airgapped::user_config_file(), crate::node_command::admin_path())
+    let config = ragon_airgapped::user_config_file();
+    installation_of(&exe, folders, config, crate::node_command::admin_path(), only_administrators_write)
 }
 
-/// The installation whose client has the program `exe`; `admin` is its user's `ragon-admin`.
+/// The installation whose client has the program `exe`; `admin` is its user's `ragon-admin`. `None` for a
+/// kept version whose record a user could have written: says so, and does not read it.
 pub(crate) fn installation_of(
     exe: &Path,
     folders: Folders,
     config: Option<PathBuf>,
     admin: Option<PathBuf>,
-) -> anyhow::Result<Here> {
+    trusted: fn(&Path) -> ragon_update_rollback::Result<()>,
+) -> anyhow::Result<Option<Here>> {
     if exe.starts_with(&folders.generations) {
-        let place = Place::of_generation(&folders, exe).map_err(anyhow::Error::msg)?;
-        let place = place.with_context(|| format!("{} belongs to no installation", exe.display()))?;
-        return Ok(Here::new(folders, place));
+        return match Place::of_generation(&folders, exe, trusted).map_err(anyhow::Error::msg)? {
+            KeptBy::Installation(place) => Ok(Some(Here::new(folders, place))),
+            KeptBy::Nobody => anyhow::bail!("{} belongs to no installation", exe.display()),
+            KeptBy::Ignored(why) => {
+                say_ignored(&why);
+                Ok(None)
+            }
+        };
     }
     let client = exe.parent().context("the running ragon has no folder")?;
     let node = if cfg!(windows) {
@@ -372,7 +406,7 @@ pub(crate) fn installation_of(
         venv: admin.filter(|_| cfg!(target_os = "linux")).and_then(|admin| environment(&admin)),
         user: Some(owner(client)?),
     };
-    Ok(Here::new(folders, Place::new(installed, config)))
+    Ok(Some(Here::new(folders, Place::new(installed, config))))
 }
 
 /// The Python environment that a `ragon-admin` belongs to, through its links.
@@ -388,7 +422,7 @@ pub fn hand_over_at_start() {
     if !set_up {
         return;
     }
-    let Ok(here) = here() else { return };
+    let Ok(Some(here)) = here() else { return };
     let own = std::env::current_exe().and_then(|exe| exe.canonicalize());
     let Ok(own) = own else { return };
     let why = match program_to_start(&here.layout, &own, only_administrators_write) {
@@ -443,17 +477,33 @@ fn owner(_client: &Path) -> anyhow::Result<String> {
 mod tests {
     use super::*;
     use ragon_update_rollback::machine::{MISSING, NOT_YET};
-    use ragon_update_rollback::{FORMAT, Generation, NOT_SET_UP, Record, State, atomic_write, build};
+    use ragon_update_rollback::{FORMAT, Generation, Record, State, atomic_write, build};
 
     const N: &str = "0.9.12";
     const N1: &str = "0.9.13";
 
+    type Trusted = fn(&Path) -> ragon_update_rollback::Result<()>;
+
+    fn refuse(path: &Path, name: &str) -> ragon_update_rollback::Result<()> {
+        if path.ends_with(name) { Err(format!("a user can write {name}")) } else { Ok(()) }
+    }
+
     /// The exit code and what was printed.
-    fn asked(args: &[&str], enabled: bool, here: Here) -> (i32, String) {
+    fn asked(args: &[&str], enabled: bool, here: impl Into<Option<Here>>) -> (i32, String) {
+        asked_where(args, enabled, here, |_| Ok(()))
+    }
+
+    fn asked_where(
+        args: &[&str],
+        enabled: bool,
+        here: impl Into<Option<Here>>,
+        trusted: fn(&Path) -> ragon_update_rollback::Result<()>,
+    ) -> (i32, String) {
+        let here = Ok(here.into());
         let args: Vec<String> = args.iter().map(ToString::to_string).collect();
         let mut out = Vec::new();
         let mut io = cli::Io { input: &mut io::empty(), out: &mut out, terminal: false };
-        let code = rollback(&args, enabled, Ok(here), &mut io);
+        let code = rollback_where(&args, enabled, here, trusted, &mut io);
         (code, String::from_utf8(out).unwrap())
     }
 
@@ -535,11 +585,16 @@ mod tests {
         assert_eq!(files(root.path()), before);
     }
 
-    fn asked_to_set_up(args: &[&str], enabled: bool, here: Here, version: Option<&str>) -> (i32, String) {
+    fn asked_to_set_up(
+        args: &[&str],
+        enabled: bool,
+        here: impl Into<Option<Here>>,
+        version: Option<&str>,
+    ) -> (i32, String) {
         let args: Vec<String> = args.iter().map(ToString::to_string).collect();
         let mut out = Vec::new();
         let mut io = cli::Io { input: &mut io::Cursor::new("yes\n"), out: &mut out, terminal: true };
-        let code = set_up(&args, enabled, Ok(here), version, &mut io);
+        let code = set_up(&args, enabled, Ok(here.into()), version, &mut io);
         (code, String::from_utf8(out).unwrap())
     }
 
@@ -605,6 +660,119 @@ mod tests {
         assert!(counts(&layout, |_| Ok(())));
     }
 
+    /// Tracker #2497: nothing is started from, or read in, a folder that a user can write, and nobody is
+    /// locked out by one: it reads as a machine that was never set up.
+    #[test]
+    fn a_folder_that_a_user_can_write_reads_as_not_set_up() {
+        let users: [(&str, Trusted); 5] = [
+            ("generations", |path| refuse(path, "generations/501")),
+            ("state", |path| refuse(path, "state/501")),
+            ("record.json", |path| refuse(path, "record.json")),
+            ("place.json", |path| refuse(path, "place.json")),
+            // As the product asks: all of it belongs to the user of the test.
+            ("everything", only_administrators_write),
+        ];
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let here = || test_install(&root);
+        let layout = here().layout;
+        keep_both(&layout, State::Stable);
+        std::fs::write(layout.state.join("place.json"), "{}").unwrap();
+        let own = layout.old[0].path.join("ragon");
+        let before = files(&root);
+
+        // In folders of an administrator the kept version is started, and all three go on.
+        let kept = program_to_start(&layout, &own, |_| Ok(())).unwrap().unwrap();
+        assert!(kept.starts_with(&layout.generations), "{}", kept.display());
+        assert!(that_counts(here(), |_| Ok(())).is_some());
+
+        let mut wrong = Vec::new();
+        for (name, trusted) in users {
+            let started = program_to_start(&layout, &own, trusted);
+            if started != Ok(None) {
+                wrong.push(format!("{name}: start: {started:?}"));
+            }
+            if that_counts(here(), trusted).is_some() {
+                wrong.push(format!("{name}: update: goes by the record"));
+            }
+            let json = serde_json::json!({ "possible": false, "reason": NOT_SET_UP }).to_string();
+            for (args, line) in [
+                (&["--rollback"] as &[&str], NOT_SET_UP),
+                (&["--rollback", "--yes"], NOT_SET_UP),
+                (&["--rollback", "--check"], NOT_SET_UP),
+                (&["--rollback", "--check", "--json"], &json),
+            ] {
+                let (code, out) = asked_where(args, true, here(), trusted);
+                if (code, out.as_str()) != (1, &format!("{line}\n")) {
+                    wrong.push(format!("{name}: {args:?}: {code} {out}"));
+                }
+            }
+            let (_, out) = asked_where(&["--rollback"], false, here(), trusted);
+            assert_eq!(out, format!("{OFF}\n"), "{name}: off is off");
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert_eq!(files(&root), before, "nothing was written, not even a lock");
+    }
+
+    /// Tracker #2664: a kept version looks for its installation before anything is started, stopped or
+    /// removed. What a user wrote there is not read, neither for it nor for another installation.
+    #[test]
+    fn a_kept_version_finds_its_installation_only_by_what_administrators_write() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let Here { folders, place, layout, .. } = test_install(&root);
+        keep_both(&layout, State::Stable);
+        let own_place = layout.state.join("place.json");
+        let good = serde_json::to_string(&place).unwrap();
+        std::fs::write(&own_place, &good).unwrap();
+        let exe = layout.generation(N1).join("client/ragon");
+        let find = |trusted: Trusted| {
+            let folders = Folders { generations: folders.generations.clone(), state: folders.state.clone() };
+            installation_of(&exe, folders, None, None, trusted)
+        };
+        let mut wrong = Vec::new();
+
+        // Another user's folder, read first by its name, that says it is this installation.
+        let theirs = folders.state.join("000_other");
+        std::fs::create_dir_all(&theirs).unwrap();
+        let elsewhere = Installed { client: Some(root.join("theirs")), ..place.installed.clone() };
+        let spoofed = serde_json::to_string(&Place::new(elsewhere, Some(root.join("theirs.toml")))).unwrap();
+        for (name, text) in [("torn", "{"), ("spoofed", spoofed.as_str())] {
+            std::fs::write(theirs.join("place.json"), text).unwrap();
+            let found = find(|path| refuse(path, "state/000_other"));
+            let found = found.map(|here| here.map(|here| here.place)).map_err(|why| format!("{why:#}"));
+            if found != Ok(Some(place.clone())) {
+                wrong.push(format!("{name} beside it: {found:?}"));
+            }
+        }
+
+        // Its own: the kept program goes on, and there is no record for it.
+        let own: [(&str, Trusted); 3] = [
+            ("state", |path| refuse(path, "state/501")),
+            ("place.json", |path| refuse(path, "place.json")),
+            ("everything", only_administrators_write),
+        ];
+        for (name, trusted) in own {
+            for text in [good.as_str(), "{"] {
+                std::fs::write(&own_place, text).unwrap();
+                match find(trusted) {
+                    Ok(None) => {}
+                    Ok(Some(_)) => wrong.push(format!("{name}: was read")),
+                    Err(why) => wrong.push(format!("{name}: {why:#}")),
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_kept_version_without_a_record_that_counts_is_not_set_up() {
+        assert_eq!(asked(&["--rollback"], true, None::<Here>), (1, format!("{NOT_SET_UP}\n")));
+        assert_eq!(asked(&["--rollback"], false, None::<Here>), (1, format!("{OFF}\n")));
+        let (code, out) = asked_to_set_up(&["--set-up-rollback"], true, None::<Here>, Some(N));
+        assert!(code == 1 && out.contains("its record is ignored. Nothing was changed."), "{out}");
+    }
+
     /// Tracker #1327: nobody reads what the boot job prints, so `ragon doctor` says it.
     #[test]
     fn doctor_names_an_old_path_that_the_boot_job_found_open() {
@@ -617,6 +785,16 @@ mod tests {
         assert!(line.contains("client/ragon can still be changed") && line.lines().count() == 1, "{line}");
         // What a user wrote there is not read out.
         assert_eq!(open_line(&here.layout, only_administrators_write), None);
+        assert_eq!(open_line(&here.layout, |path| refuse(path, "open-paths")), None, "the file itself is a user's");
+        // Tracker #2691: it is read only after the folder was found to be an administrator's.
+        std::fs::remove_file(here.layout.open_report()).unwrap();
+        let line = open_line(&here.layout, |path| {
+            if path.ends_with("state/501") {
+                std::fs::write(path.join("open-paths"), "closed meanwhile\n").unwrap();
+            }
+            Ok(())
+        });
+        assert!(line.is_some_and(|line| line.contains("closed meanwhile")), "read before the check");
         // Undone since then.
         std::fs::remove_file(here.layout.record()).unwrap();
         assert_eq!(open_line(&here.layout, |_| Ok(())), None);

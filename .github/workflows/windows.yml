@@ -816,6 +816,8 @@ jobs:
           # A release's plugin mirror, beside the folder where install.ps1 puts it (#1673).
           $mirror = Join-Path (Split-Path $dir) "plugins-mirror.tar.zst"
           Set-Content -Path $mirror -Value "mirror"
+          # The empty lock that `ragon update` leaves.
+          Set-Content -Path (Join-Path $dir ".install.lock") -Value $null
           & $program uninstall --yes
           if ($LASTEXITCODE -ne 0) { throw "ragon uninstall failed (exit $LASTEXITCODE)" }
           $ErrorActionPreference = "Stop"

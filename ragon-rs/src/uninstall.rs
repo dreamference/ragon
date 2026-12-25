@@ -294,6 +294,11 @@ pub fn cleanup_script(pid: u32, dir: &Path, files: &[String], parent: Option<&Pa
             quoted(file)
         ));
     }
+    // `ragon update` leaves its lock there: it goes when nothing else stays.
+    lines.push(format!(
+        "$Lock = Join-Path $Dir {}; if ((Test-Path -LiteralPath $Lock) -and @(Get-ChildItem -LiteralPath $Dir -Force).Count -eq 1) {{ Remove-Item -LiteralPath $Lock -Force -ErrorAction SilentlyContinue }}",
+        quoted(crate::update::DESTINATION_LOCK_FILE)
+    ));
     lines.push("if ((Test-Path -LiteralPath $Dir) -and -not (Get-ChildItem -LiteralPath $Dir -Force)) { Remove-Item -LiteralPath $Dir -Force -ErrorAction SilentlyContinue }".to_string());
     if let Some(parent) = parent {
         lines.push(format!(
@@ -891,6 +896,7 @@ mod platform {
         let record = app_record(bin);
 
         let mut plan: Vec<String> = links.iter().map(|link| format!("the link {}", link.display())).collect();
+        let venv_given = paths.venv.clone();
         let node_home = home.filter(|_| options.node);
         let node = node_home.map(|home| {
             let venv = paths.venv.unwrap_or_else(|| home.join(".local/share/dreamference/venv"));
@@ -1086,7 +1092,12 @@ mod platform {
         let holds_only = |dir: &Path, only: &Path| {
             std::fs::read_dir(dir).is_ok_and(|mut entries| entries.all(|entry| entry.is_ok_and(|entry| entry.path() == only)))
         };
-        if holds_only(bin, &lock) && install_dir.as_deref().is_some_and(|dir| holds_only(dir, bin)) {
+        // A kept file of a person's in the install folder does not keep it: only a node that remains does.
+        let node_remains = !options.node
+            && home.is_some_and(|home| {
+                venv_given.unwrap_or_else(|| home.join(".local/share/dreamference/venv")).join("bin").join("ragon-admin").exists()
+            });
+        if holds_only(bin, &lock) && (!node_remains || install_dir.as_deref().is_some_and(|dir| holds_only(dir, bin))) {
             let _ = std::fs::remove_file(&lock);
         }
         // Each folder only once it is empty: anything else in it is not the release's.
@@ -1652,6 +1663,32 @@ mod tests {
         assert_eq!(script.matches("-Recurse").count(), 1, "only the purge recurses");
         let kept = cleanup_script(1, Path::new(BIN), &[], None, None, Path::new("left.txt"));
         assert!(!kept.contains("$Home2") && !kept.contains("$Parent"));
+        let lock = script.find("$Lock = Join-Path $Dir '.install.lock';").expect("the lock that an update left goes too");
+        assert!(script.find("'ragon.exe.old'").unwrap() < lock && lock < script.find("-not (Get-ChildItem -LiteralPath $Dir").unwrap());
+    }
+
+    /// The lock of `ragon update` kept the install folder; beside a file that stays, it stays.
+    #[cfg(windows)]
+    #[test]
+    fn the_removal_takes_an_updates_lock_only_when_nothing_else_stays() {
+        for (other, stays) in [(None, false), (Some("another.txt"), true)] {
+            let dir = std::env::temp_dir().join(format!("ragon-uninstall-lock-{}-{stays}", std::process::id()));
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            for name in ["ragon.exe", crate::update::DESTINATION_LOCK_FILE].into_iter().chain(other) {
+                std::fs::write(bin.join(name), "").unwrap();
+            }
+            let script = cleanup_script(0, &bin, &["ragon.exe".to_string()], Some(&dir), None, &dir.with_extension("txt"));
+            let script = script.split_once('\n').unwrap().1;
+            let run = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(script)])
+                .status()
+                .unwrap();
+            let left = (dir.exists(), bin.join(crate::update::DESTINATION_LOCK_FILE).exists(), bin.join("ragon.exe").exists());
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(run.success());
+            assert_eq!(left, (stays, stays, false));
+        }
     }
 
     /// Tracker #1722: `--purge` on Windows removed whatever folder `CODEX_HOME` named.
@@ -1664,6 +1701,22 @@ mod tests {
             assert!(!is_ragons_home(Some(&home), &other), "{} is not Ragon's alone", other.display());
         }
         assert!(!is_ragons_home(None, &own), "without a home folder nothing shows whose it is");
+    }
+
+    /// #2568: a file of a person's in the install folder keeps the folder, not `bin` and its update lock,
+    /// unless a node install remains on the machine.
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_file_in_the_install_folder_does_not_keep_bin_and_its_lock() {
+        let (home, bin) = client_home("kept-file");
+        let dir = bin.parent().unwrap().to_path_buf();
+        std::fs::write(bin.join(crate::update::DESTINATION_LOCK_FILE), "").unwrap();
+        std::fs::write(dir.join("notes.txt"), "a person's").unwrap();
+        let options = Options { yes: true, ..Options::default() };
+        assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 0);
+        assert!(dir.join("notes.txt").is_file(), "the person's file stays");
+        assert!(!bin.exists(), "no lock and no empty bin: {:?}", tree(&dir));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// `~/.ragon` that is a link to Codex's folder: what it leads to is not Ragon's.

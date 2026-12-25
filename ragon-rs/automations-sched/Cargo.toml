@@ -25,6 +25,7 @@ path = "src/main.rs"
 [dependencies]
 toml_edit = "0.24.0"
 iana-time-zone = "0.1.64"
+ragon-airgapped = { path = "../airgapped", features = ["automation-reader"] }
 ragon-automations = { path = "../automations" }
 ragon-node-locator = { path = "../node-locator" }
 ragon-safegit = { path = "../safegit" }

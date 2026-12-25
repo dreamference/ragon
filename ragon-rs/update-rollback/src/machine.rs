@@ -61,6 +61,15 @@ pub struct Place {
     pub config: Option<PathBuf>,
 }
 
+/// Whose generation a program belongs to: see [`Place::of_generation`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeptBy {
+    Installation(Place),
+    Nobody,
+    /// Somebody other than an administrator could have written what says so. It was not read; this is why.
+    Ignored(String),
+}
+
 impl Place {
     /// Links in the folder of `config` are resolved here, by the set-up. None is followed later.
     pub fn new(installed: Installed, config: Option<PathBuf>) -> Self {
@@ -92,16 +101,39 @@ impl Place {
             .is_some_and(|text| switched_on(&text))
     }
 
-    /// The installation whose generation holds the program `own`.
-    pub fn of_generation(folders: &Folders, own: &Path) -> Result<Option<Self>> {
-        for state in folders.installations(PLACE)? {
-            let place = Self::read(&state)?;
-            // <generations>/<generation>/client/ragon
-            if own.ancestors().nth(3) == Some(&place.layout(folders).generations) {
-                return Ok(Some(place));
+    /// The installation whose generation holds the program `own`. Only the folder of that installation is
+    /// read, and only after `trusted` passed it: another one beside it says nothing about this program.
+    pub fn of_generation(
+        folders: &Folders,
+        own: &Path,
+        trusted: fn(&Path) -> Result<()>,
+    ) -> Result<KeptBy> {
+        // <generations>/<generation>/client/ragon
+        let Some(generations) = own.ancestors().nth(3) else {
+            return Ok(KeptBy::Nobody);
+        };
+        let Ok(user) = generations.strip_prefix(&folders.generations) else {
+            return Ok(KeptBy::Nobody);
+        };
+        // Without the slash that an empty `user` leaves: it would follow a link.
+        let state: PathBuf = folders.state.join(user).components().collect();
+        for path in [state.clone(), state.join(PLACE)] {
+            if files::is_gone(&path) {
+                return Ok(KeptBy::Nobody);
+            }
+            if let Err(why) = trusted(&path) {
+                return Ok(KeptBy::Ignored(why));
             }
         }
-        Ok(None)
+        let place = Self::read(&state)?;
+        let layout = place.layout(folders);
+        Ok(
+            if layout.generations == generations && layout.state == state {
+                KeptBy::Installation(place)
+            } else {
+                KeptBy::Nobody
+            },
+        )
     }
 
     /// What the set-up wrote into the folder of a record.
