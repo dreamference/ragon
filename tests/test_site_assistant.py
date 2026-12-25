@@ -756,6 +756,92 @@ def test_the_service_does_not_start_without_a_passage_that_others_need(
         SiteIndex.from_repository(root)
 
 
+# --- What is true of one machine, way in or app only (tracker #2948) ---
+
+
+def _titles(site: SiteIndex, question: str, tmp_path: Path) -> list[str]:
+    """Return the titles the model may choose from for one English question."""
+    return re.findall(r"(?m)^\[\d+\] (.*)$", _offered(site, question, tmp_path))
+
+
+LIMITED = {
+    "mac": ("Apple silicon Mac", "macOS node sidecars", "Does /airgapped on work on a Mac?"),
+    "windows": ("Windows on AMD", "Windows node sidecars", "Installation: Windows"),
+    "amd": ("Linux on AMD",),
+    "away": ("Away from home",),
+    "app": ("Telegram", "Discord", "WeChat", "KakaoTalk", "Signal, in Note", "Ragon in VS Code"),
+}
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Could a visitor in our building send prompts to the node?",
+        "Do prompts cross the cable in clear text?",
+        "Which port does the model listen on?",
+        "Does the server start again after a power cut?",
+        "Are my chat messages kept for long?",
+        "How much memory does the model take?",
+    ],
+)
+def test_a_question_that_names_no_machine_is_offered_general_passages_only(
+    site: SiteIndex, question: str, tmp_path: Path
+) -> None:
+    titles = _titles(site, question, tmp_path)
+    for part in (part for parts in LIMITED.values() for part in parts):
+        assert not [title for title in titles if title.startswith(part) or f": {part}" in title]
+
+
+@pytest.mark.parametrize(
+    ("question", "names"),
+    [
+        ("Which port does the model listen on, on my MacBook?", "mac"),
+        ("Does the server start again after a power cut on Windows?", "windows"),
+        ("How much memory does the model take on a Ryzen machine?", "amd"),
+        ("Do prompts cross the network in clear text when I am travelling?", "away"),
+        ("Are my Telegram messages kept for long?", "app"),
+    ],
+)
+def test_a_question_that_names_its_machine_is_offered_that_machines_pages(
+    site: SiteIndex, question: str, names: str, tmp_path: Path
+) -> None:
+    titles = _titles(site, question, tmp_path)
+    assert [title for title in titles if title.startswith(LIMITED[names])]
+    others = [part for name in LIMITED if name not in (names, "windows") for part in LIMITED[name]]
+    assert not [title for title in titles if title.startswith(tuple(others))]
+
+
+def test_what_other_people_on_the_network_can_do_is_always_offered(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    offered = _offered(site, "Could a visitor in our building send prompts to the node?", tmp_path)
+    assert "Another machine on your network can therefore send it prompts" in offered
+    assert "nothing is encrypted on the local network" in _offered(
+        site, "Is the connection from my laptop to the node encrypted?", tmp_path
+    )
+
+
+def test_the_example_of_an_option_is_no_answer(site: SiteIndex) -> None:
+    assert not [one for one in site.passages if re.search(r"(?m)^Option: .*\be\.g\.", one.text)]
+    assert not [one for one in site.passages if "llama-3.3-70b" in one.text]
+    # The option's neighbours stay.
+    assert [one for one in site.passages if "Option: --port" in one.text]
+
+
+def test_a_passage_on_company_sign_in_says_where_it_does_not_work(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    for title, part in (("What each plan includes", "SAML"), ("Entra ID and Okta", "Okta")):
+        text = _alone(site, site.core[_number(site, title, part) - 1], tmp_path)
+        assert "The web page still asks for a Ragon user name and password" in text
+
+
+def test_the_table_of_downloads_is_shown_whole(site: SiteIndex, tmp_path: Path) -> None:
+    text = _alone(site, site.core[_number(site, "What reaches the network", "PyPI") - 1], tmp_path)
+    for part in ("Downloading a model", "Installing or starting services", "ragon update"):
+        assert part in text
+
+
 # --- Tables (tracker #3687) ---
 
 
