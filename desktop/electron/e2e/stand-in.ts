@@ -817,7 +817,8 @@ export function deleteProjectFolder(home: string, folder: string): string {
   if (path.dirname(place) !== parent || !fs.lstatSync(place).isDirectory() || fs.realpathSync.native(place) !== place) {
     throw new Error(`not a project folder of this test: ${place}`);
   }
-  fs.rmSync(place, { recursive: true });
+  // Windows refuses while a program that has just started works in it: try again until it has ended.
+  fs.rmSync(place, { recursive: true, maxRetries: 20, retryDelay: 100 });
   return place;
 }
 
