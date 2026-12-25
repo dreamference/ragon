@@ -4061,6 +4061,7 @@ LINKS_ONLY_ELSEWHERE = {
     "codex_branded_builder.py",  # the commands in ~/.local/bin; Windows has its folder on PATH
     "run_phone_qa.py",  # systemd's timer
     "report.py",  # the live messenger suite, a systemd timer too
+    "release_asset_plan.py",  # the release job's Ubuntu check step links the checkout as `source`
 }
 
 
