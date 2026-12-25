@@ -32,6 +32,11 @@ COMMAND: Final[re.Pattern[str]] = re.compile(r"\bragon-admin +[a-z][a-z-]* +[a-z
 LARGE: Final[float] = 100
 
 
+def commands(text: str) -> set[str]:
+    """Return the ``ragon-admin`` commands a text names, each by its first two words."""
+    return set(COMMAND.findall(text))
+
+
 def _plain(text: str) -> str:
     return GROUP.sub("", WORD.sub(lambda found: WORDS[found.group(1).lower()], text))
 
@@ -49,11 +54,10 @@ def _units(text: str) -> set[tuple[float, str]]:
 
 
 def invented(answer: str, known: str, question: str = "") -> list[str]:
-    """Return the amounts and commands of an answer that the known text does not state.
+    """Return the amounts of an answer that the known text does not state.
 
     Money must be money in the known text; a node count or a duration must stand there with its unit; any
-    other number from 100 on must be there. An
-    ``ragon-admin`` command's first two words must be a command the text names. What the visitor wrote may be said back, never as money.
+    other number from 100 on must be there. What the visitor wrote may be said back, never as money.
 
     Args:
         answer: What the model wrote.
@@ -70,8 +74,6 @@ def invented(answer: str, known: str, question: str = "") -> list[str]:
         f"{value:g} {unit}"
         for value, unit in _units(answer) - _units(known) - _units(question) - theirs
     ]
-    commands = set(COMMAND.findall(known))
-    found += [f"{command} command" for command in set(COMMAND.findall(answer)) - commands]
     said = {_value(number) for number in ANY.findall(known + " " + question)}
     found += [
         f"{value:g}"

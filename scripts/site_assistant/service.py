@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from amounts import invented  # noqa: E402
+from amounts import commands, invented  # noqa: E402
 from claims import OPEN, OPENER, english as in_english, unsupported, without_slogan  # noqa: E402
 from limits import Gate, RateLimiter  # noqa: E402
 from retrieval import UNFILLED, Passage, SiteIndex  # noqa: E402
@@ -282,7 +282,8 @@ class Assistant:
                     yield self.withdrawn(sources)
                     return
                 whole += ready
-                if UNFILLED.search(whole) or invented(whole, known, english):
+                made_up = commands(whole) - self.index.commands
+                if UNFILLED.search(whole) or made_up or invented(whole, known, english):
                     yield self.withdrawn(sources)
                     return
                 kept.append(ready)
