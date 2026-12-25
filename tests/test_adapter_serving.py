@@ -174,6 +174,21 @@ def test_an_installed_adapter_turns_on_the_recipes_lora_flags_behind_the_gate(
     )
 
 
+@pytest.mark.parametrize("adapters", [False, True])
+def test_sglangs_idle_check_warns_instead_of_ending_the_server(verified, adapters):
+    # Strict (the image's default), one request that fills the context ended the server at idle:
+    # "pool memory leak detected!" over 8 of 390,167 tokens, then about 10 minutes of loading.
+    if adapters:
+        install()
+    cmd = VLLMServerManager().build_launch_command(
+        model=DEFAULT_MODEL_ALIAS, engine=SGLANG, gate=True
+    )
+    assert ("--enable-lora" in cmd) is adapters
+    image = next(i for i, a in enumerate(cmd) if a.startswith("lmsysorg/sglang@sha256:"))
+    setting = cmd.index("SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE=false")
+    assert cmd[setting - 1] == "-e" and setting < image
+
+
 def test_minima_never_serves_adapters(verified):
     # Installed for Minima's own checkpoint: its recipe has no `lora` key, so nothing is chosen.
     base = AdapterVerifier.base_for(MINIMA)
@@ -809,6 +824,15 @@ def test_the_load_endpoints_are_refused_while_a_run_holds_the_gate(
             call(gate["port"], path, {"lora_name": "evil", "lora_path": "/tmp/evil"})
         assert refused.value.code == status
     assert not [entry for entry in Engine.seen if entry[0] == "POST"]
+
+
+@pytest.mark.parametrize("path", ["/server_info", "/get_server_info", "/server_%69nfo"])
+def test_the_routes_that_print_the_engine_settings_never_go_out_with_the_key(gate, path):
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        call(gate["port"], path, method="GET")
+    assert refused.value.code == 403
+    assert b"engine-secret" not in refused.value.read()
+    assert not [entry for entry in Engine.seen if "server" in entry[1]]
 
 
 def test_a_refused_load_request_with_a_large_body_still_gets_a_clean_403(gate):

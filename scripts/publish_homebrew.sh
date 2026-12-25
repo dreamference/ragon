@@ -73,7 +73,9 @@ RUBY
         esac
         printf '\n  on_%s do\n' "$arch"
         asset "ragon-$target.gz" '    '
-        for name in codex-code-mode-host ragon-search ragon-fetch ragon-code; do
+        # Releases before 0.9.12 have no runner of scheduled automations for a Mac.
+        runner="$(awk -v name="ragon-automation-run-one-$target.gz" '$2 == name { print "ragon-automation-run-one" }' "$sums")"
+        for name in codex-code-mode-host ragon-search ragon-fetch ragon-code $runner; do
             printf '\n    resource "%s" do\n' "$name"
             asset "$name-$target.gz" '      '
             printf '    end\n'

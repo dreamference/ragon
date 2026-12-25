@@ -878,11 +878,11 @@ fn project_v1_operation(
         let summary = raw.get("summary").and_then(Value::as_str).unwrap_or("").to_owned();
         json!({ "summary": summary, "changed": false, "move": answer })
     } else if mapped_state == "failed"
-        && effective_action == "update.rollback"
+        && matches!(effective_action, "update.rollback" | "update.run" | "update.roll")
         && let Some(raw) = record.get("result")
         && let Some(changed) = raw.pointer("/fields/changed").and_then(Value::as_bool)
     {
-        // A rollback can fail its health check and still leave the other version installed.
+        // An update or rollback can fail its health check and still leave the other version installed.
         let summary = raw.get("summary").and_then(Value::as_str).unwrap_or("");
         let summary = ask_actions::screen(summary).unwrap_or_default();
         json!({ "summary": summary, "changed": changed })

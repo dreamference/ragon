@@ -2846,6 +2846,8 @@ impl Hub {
         let Some(reports) = value.get("reports").and_then(Value::as_array).cloned() else { return };
         let latest = value.get("latest").and_then(Value::as_i64).unwrap_or(after);
         if seen.is_none() {
+            // `latest` ends one page; what is older than now is not sent, however many pages it is.
+            let latest = value.get("bootstrap_latest").and_then(Value::as_i64).unwrap_or(latest);
             let _ = crate::store::write_private(&seen_file, &latest.to_string());
             return;
         }
@@ -2872,7 +2874,7 @@ impl Hub {
                 }
                 self.send(Outbound::Message { chat: chat.clone(), markdown: markdown.clone() });
             }
-            if let Some(stamp) = report.get("stamp_ms").or_else(|| report.get("ended_at_ms")).and_then(Value::as_i64) {
+            if let Some(stamp) = report.get("cursor").or_else(|| report.get("stamp_ms")).or_else(|| report.get("ended_at_ms")).and_then(Value::as_i64) {
                 next_seen = next_seen.max(stamp);
                 let _ = crate::store::write_private(&seen_file, &next_seen.to_string());
             }

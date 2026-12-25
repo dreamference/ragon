@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import https from "node:https";
@@ -26,6 +26,9 @@ afterEach(() => {
   for (const dir of temporary.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
+const hasOpenssl = spawnSync("openssl", ["version"], { stdio: "ignore" }).status === 0;
+const itWithOpenssl = hasOpenssl ? it : it.skip;
+
 it("keeps local chats available and refuses every remote operation with the switch off", async () => {
   const dir = home();
   const local = vi.fn(async () => ({ result: { status: "local" } }));
@@ -40,7 +43,7 @@ it("keeps local chats available and refuses every remote operation with the swit
 });
 
 // A primary first met at its door shows its machine's own authority, kept beside the pin (tracker #2469).
-it.each(["machine", "cluster"])("sends every code the relay can issue, however typed, and keeps only a desktop's device secret, with the %s's authority pinned", async (held) => {
+itWithOpenssl.each(["machine", "cluster"])("sends every code the relay can issue, however typed, and keeps only a desktop's device secret, with the %s's authority pinned", async (held) => {
   const dir = home();
   const stranger = path.join(dir, "stranger.pem");
   execFileSync("openssl", [
@@ -91,7 +94,7 @@ it.each(["machine", "cluster"])("sends every code the relay can issue, however t
   }
 }, 15_000);
 
-it("pairs and resumes on the chosen computer, streams output and diff, and returns to a local chat", async () => {
+itWithOpenssl("pairs and resumes on the chosen computer, streams output and diff, and returns to a local chat", async () => {
   const dir = home();
   const key = path.join(dir, "key.pem");
   const cert = path.join(dir, "ca.pem");

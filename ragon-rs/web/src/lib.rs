@@ -84,6 +84,7 @@ pub mod web_login;
 pub use cli::Environment;
 pub use cli::RunnerGate;
 pub use cli::RunnerReadyCheck;
+pub use cli::remove_service;
 pub use cli::run_cli;
 pub use cli::run_cli_with_runner_gate;
 

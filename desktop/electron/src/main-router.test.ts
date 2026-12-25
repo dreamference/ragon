@@ -416,9 +416,15 @@ function sshHost({ agent, home }: Fixture) {
   switchOn(agent, "remote_sessions");
   fs.mkdirSync(path.join(home, ".ssh"));
   fs.writeFileSync(path.join(home, ".ssh", "config"), "Host fixture-host\n  HostName ssh.example.invalid\n");
-  desktop.execFile.mockImplementation((file: string, args: string[], _options, callback) => {
+  desktop.spawn.mockImplementation((file: string, args: string[], options: { stdio?: unknown }) => {
     expect([file, args[0], args.at(-1)]).toEqual(["ssh", "-G", "fixture-host"]);
-    callback(null, { stdout: "hostname ssh.example.invalid\nuser fixture\nport 22\n" });
+    expect(options.stdio).toEqual(["ignore", "pipe", "pipe"]);
+    const { child } = fakeChild();
+    queueMicrotask(() => {
+      child.stdout.write("hostname ssh.example.invalid\nuser fixture\nport 22\n");
+      child.emit("close", 0);
+    });
+    return child;
   });
   return { alias: "fixture-host", endpoint: { hostname: "ssh.example.invalid", user: "fixture", port: "22" } };
 }

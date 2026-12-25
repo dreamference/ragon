@@ -1,13 +1,60 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { glob, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import type { SshConnection } from "../../shared/ssh-connection";
 import type { Prefs } from "./prefs";
 
-const ssh = promisify(execFile);
+const SSH_G_TIMEOUT_MS = 2_000;
+const SSH_G_MAX_BYTES = 128 * 1024;
+const SSH_G_SETTLE_MS = 1_000;
+
+export type SshDumpLimits = { timeoutMs?: number; maxBytes?: number; settleMs?: number };
+
+// Runs `ssh -G` and returns its output. Stdin is ignored, not a pipe: OpenSSH for Windows waits on an open pipe
+// even with -G, whether or not it is closed afterwards. As execFile did, a run that is too long or too big is
+// killed and its pipes destroyed, and the promise settles only when the child has closed (on Windows it may hold
+// the folder it runs in until then), or after `settleMs` so that it can never hang. A non-zero exit and a start
+// that fails reject too.
+export function sshConfigDump(args: string[], cwd: string, limits: SshDumpLimits = {}): Promise<string> {
+  const { timeoutMs = SSH_G_TIMEOUT_MS, maxBytes = SSH_G_MAX_BYTES, settleMs = SSH_G_SETTLE_MS } = limits;
+  return new Promise((resolve, reject) => {
+    const child = spawn("ssh", args, { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let failure: Error | null = null;
+    let settled = false;
+    let bound: NodeJS.Timeout | undefined;
+    const settle = (error: Error | null, out = "") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(bound);
+      if (error) reject(error);
+      else resolve(out);
+    };
+    const abort = (error: Error) => {
+      if (failure) return;
+      failure = error;
+      clearTimeout(timer);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      try { child.kill("SIGKILL"); } catch { /* already gone */ }
+      bound = setTimeout(() => settle(error), settleMs);
+    };
+    const timer = setTimeout(() => abort(new Error("ssh -G timed out")), timeoutMs);
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (failure) return;
+      size += chunk.length;
+      if (size > maxBytes) return abort(new Error("ssh -G output too large"));
+      chunks.push(chunk);
+    });
+    child.stderr.on("data", () => undefined);
+    child.on("error", (error) => (child.pid === undefined ? settle(error) : abort(error)));
+    child.on("close", (code) => settle(failure ?? (code === 0 ? null : new Error(`ssh -G exited with ${code}`)), Buffer.concat(chunks).toString("utf8")));
+  });
+}
 const MAX_CONFIG_BYTES = 256 * 1024;
 const MAX_CONFIG_FILES = 64;
 const MAX_ALIASES = 128;
@@ -97,9 +144,7 @@ async function snapshot(configDir: string, folder: string, userHome: string): Pr
 async function resolve(root: string, alias: string): Promise<SshConnection["endpoint"]> {
   try {
     // Config discovery is local. Disable hostname canonicalization, which can do DNS lookups.
-    const { stdout } = await ssh("ssh", ["-G", "-F", root, "-o", "CanonicalizeHostname=no", "--", alias], {
-      cwd: path.dirname(root), maxBuffer: 128 * 1024, timeout: 2_000, windowsHide: true,
-    });
+    const stdout = await sshConfigDump(["-G", "-F", root, "-o", "CanonicalizeHostname=no", "--", alias], path.dirname(root));
     const settings = new Map(stdout.split(/\r?\n/).map((line) => {
       const space = line.indexOf(" ");
       return [line.slice(0, space), line.slice(space + 1)];

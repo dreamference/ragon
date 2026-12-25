@@ -228,7 +228,8 @@ class RemotePublicRoute:
         cls._close_to_others(path.parent)
         descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".route-secret-")
         try:
-            with os.fdopen(descriptor, "w") as handle:
+            # A plain newline on Windows too: `ragon web` reads no more than the secret and one.
+            with os.fdopen(descriptor, "w", newline="\n") as handle:
                 cls._close_to_others(Path(name))
                 handle.write(secret + "\n")
             Path(name).replace(path)

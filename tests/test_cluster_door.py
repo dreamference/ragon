@@ -10,7 +10,6 @@ import asyncio
 import contextlib
 import json
 import os
-import pwd
 import re
 import shutil
 import signal
@@ -64,6 +63,7 @@ from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 from tests.test_cluster_certificates import Authority, authority, primary, pytestmark  # noqa: F401
 
+pwd = pytest.importorskip("pwd")  # else Windows collects no test at all (tracker #2669)
 REPO = Path(__file__).resolve().parents[1]
 HOST = "ragon.local"
 MODEL_PORT = 8000
@@ -754,6 +754,14 @@ def test_the_doors_start_has_older_pairings_checked_without_waiting_for_them(mon
         release.set()
 
 
+def test_the_page_and_the_gate_get_the_path_the_door_judged(door):
+    status, body = door.ask(f"http://{HOST}/%61gain?u=http://x/v1/models")
+    assert (status, json.loads(body)["path"]) == (200, "/again?u=http://x/v1/models")
+    status, body = door.ask("/v1/%6dodels")
+    assert (status, json.loads(body)["path"]) == (200, "/v1/models")
+    assert door.ask("ftp://x/again")[0] == 400
+
+
 def test_what_is_no_request_is_refused(door):
     with door.connect() as link:
         link.sendall(b"hello\r\n\r\n")
@@ -1378,6 +1386,12 @@ def test_every_way_to_set_up_a_primary_installs_a_helper_it_cannot_use(
         helper.chmod(0o755)
     if fault != "no sudoers":
         sudoers.write_text("")
+    # The machine that runs this test may follow a primary itself; its settings must not count.
+    entry = pwd.getpwuid(os.getuid())
+    home = str(tmp_path / "home")
+    monkeypatch.setattr(
+        pwd, "getpwnam", lambda name: pwd.struct_passwd((*entry[:5], home, entry[6]))
+    )
     installs = []
 
     def install(cls, *, yes=False, name=None):

@@ -2,6 +2,7 @@
 //! on a machine where rollback was never set up (§1 of the spec).
 
 use crate::engine::settled;
+use crate::machine::PLACE;
 use crate::record::Record;
 use crate::{Layout, Result, files};
 use std::path::Path;
@@ -13,15 +14,17 @@ pub struct UpdateLock {
     _lock: files::Lock,
 }
 
-/// Why nothing in the state folder of `layout` counts, or `None`: it counts, or there is no such folder.
+/// Why nothing in the folders of `layout` counts, or `None`: it counts, or there are no such folders.
 ///
-/// On Windows every user may create that folder, and what is in it can stop each start of `ragon`, an
-/// update and an uninstall. So all three ask this first, as `ragon-rescue` does. `trusted` says whether
-/// nobody but an administrator can change a path; the real one is [`crate::only_administrators_write`].
+/// On Windows every user may create them. What is in the state folder can stop each start of `ragon`, an
+/// update, a rollback and an uninstall, and the programs in the other one are started. So all four ask
+/// this first, as `ragon-rescue` does. `trusted` says whether nobody but an administrator can change a
+/// path; the real one is [`crate::only_administrators_write`].
 pub fn ignored(layout: &Layout, trusted: fn(&Path) -> Result<()>) -> Option<String> {
-    // The record too: a user's own file stays theirs in a folder that was closed later.
-    [layout.state.clone(), layout.record()]
-        .iter()
+    // The files too: a user's own file stays theirs in a folder that was closed later.
+    let (record, place) = (layout.record(), layout.state.join(PLACE));
+    [&layout.state, &record, &place, &layout.generations]
+        .into_iter()
         .filter(|path| match path.symlink_metadata() {
             Ok(_) => true,
             Err(error) => error.kind() != std::io::ErrorKind::NotFound,

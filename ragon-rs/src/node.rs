@@ -1169,7 +1169,7 @@ fn leads_here(name: &str, own: &[IpAddr]) -> bool {
 fn over_the_vpn(inputs: Inputs) -> Inputs {
     let remembered = inputs.remembered.as_ref();
     let enrolled = inputs.configured.is_none() && !inputs.is_node && inputs.primary.is_none() && remembered.is_some_and(Node::overlay_name_is_its_own);
-    let status = enrolled.then(locator::netbird_status).flatten();
+    let status = enrolled.then(crate::destination::netbird_status).flatten();
     let network_error = status.as_deref().and_then(|status| check_network(remembered, status).err());
     let netbird_connected = network_error.is_none() && status.as_deref().is_some_and(locator::management_connected);
     let overlay = netbird_connected && remembered.is_some_and(|node| resolves(&node.remote));
@@ -1817,7 +1817,7 @@ async fn overlay_proven(
     let saved = locator::remembered_at(&home.join(locator::NODE_FILE));
     let identity = saved.as_ref().filter(|held| held.node == node.node && !held.remote_management.is_empty()).unwrap_or(node);
     if !identity.remote_management.is_empty() {
-        check_network(Some(identity), &locator::netbird_status().unwrap_or_default()).map_err(anyhow::Error::msg)?;
+        check_network(Some(identity), &crate::destination::netbird_status().unwrap_or_default()).map_err(anyhow::Error::msg)?;
     }
     let proof = match pin {
         Some(pin) => crate::auth::prove_overlay_under(resolver, &node.remote, node.model_port, &node.node, pin).await,
@@ -2444,7 +2444,7 @@ fn peers_on_network(remembered: Option<&Node>, status: &str) -> Result<Vec<Node>
 /// NetBird is absent, down or slow (bounded, [`locator::netbird_status`]). Nothing is resolved.
 fn listed_peers() -> Vec<Node> {
     let remembered = locator::remembered();
-    locator::netbird_status()
+    crate::destination::netbird_status()
         .filter(|status| locator::management_connected(status))
         .and_then(|status| match peers_on_network(remembered.as_ref(), &status) {
             Ok(peers) => Some(peers),
@@ -2585,7 +2585,7 @@ pub fn consent(node: &Node, proof: &crate::auth::OverlayProof, replaces: Option<
 /// `ragon node use <overlay name> [--yes]`: adopts a node peer NetBird lists, by explicit choice.
 async fn use_overlay(path: &Path, name: &str, yes: bool) -> i32 {
     let Some(wanted) = locator::node_peer(name) else { return 2 };
-    let Some(status) = locator::netbird_status() else {
+    let Some(status) = crate::destination::netbird_status() else {
         eprintln!("{name}: NetBird's client did not answer (netbird status), so its peer list cannot be read.");
         return 1;
     };
@@ -4186,6 +4186,7 @@ mod tests {
 
     #[test]
     async fn who_holds_the_last_address_is_asked_before_it_is_used() {
+        crate::destination::without_vpn();
         // No browse saw the machine that has the primary's old address: it says itself that it is a node.
         let (at, asked) = machine(serde_json::json!({"node_id": "22222222-2222-4222-8222-222222222222", "name": "spark-2", "follows": "11111111-1111-4111-8111-111111111111"})).await;
         let silent = Fixed::new(Vec::new());
@@ -4263,6 +4264,7 @@ mod tests {
 
     #[test]
     async fn a_session_waits_for_a_primary_that_is_off_and_goes_on_when_it_is_back() {
+        crate::destination::without_vpn();
         // A client that remembers the primary, by its last address; a node of its cluster is in sight.
         let mut every = two_clusters();
         let (node, asked) = machine(serde_json::Value::Null).await;
@@ -4547,6 +4549,7 @@ mod tests {
 
     #[test]
     async fn a_sessions_commands_go_where_the_session_went_however_it_got_there() {
+        crate::destination::without_vpn();
         // tracker #1491: every way to a primary, by whatever node.json says when the command runs.
         let info = |advert: &Advert| serde_json::json!({"node_id": advert.node.node, "name": advert.node.name, "follows": null});
         let (at, _) = machine(info(&spark1())).await;
@@ -4732,6 +4735,7 @@ mod tests {
 
     #[test]
     async fn a_primary_that_comes_back_without_an_advert_is_found_at_its_address() {
+        crate::destination::without_vpn();
         let (other, asked) = machine(serde_json::Value::Null).await;
         let (lab, _) = up_and_off(&spark2(), &other);
         let uses_lab = Inputs { remembered: Some(lab.node.clone()), ..Inputs::default() };
@@ -4799,6 +4803,7 @@ mod tests {
 
     #[test]
     async fn two_machines_that_claim_to_be_the_one_waited_for_end_the_wait_with_the_question() {
+        crate::destination::without_vpn();
         let twin = |last: &str| Advert { addresses: vec![last.into()], node: Node { address: last.into(), ..spark1().node }, ..spark1() };
         let away = Node { address: "127.0.0.1".into(), model_port: free_port(), ..spark1().node };
         let remembers = Inputs { remembered: Some(away), ..Inputs::default() };
@@ -4878,6 +4883,7 @@ mod tests {
 
     #[test]
     async fn an_address_saved_in_another_window_is_tried_beside_the_last_one() {
+        crate::destination::without_vpn();
         // tracker #1465: remembered, off, and saved at a new address while the session waits.
         let id = spark1().node.node;
         let lab = spark2().node.node;
@@ -5089,6 +5095,7 @@ mod tests {
 
     #[test]
     async fn what_waiting_does_not_mend_ends_a_session_at_once() {
+        crate::destination::without_vpn();
         let every = two_clusters();
         let mut mute = every[1].clone();
         mute.follows = Some(String::new());
@@ -6065,6 +6072,18 @@ mod tests {
                 }
                 assert!(asked.is_empty(), "{}", asked.join("\n"));
                 assert_eq!(kept, [true; 3], "each of them keeps the cluster's authority");
+                // Tracker #2417: a certificate names the primary and no address, so a door typed as a number
+                // cannot be asked under it. Only the name is missing: nothing says the primary was replaced.
+                for entry in ["wait", "start", "login"] {
+                    hold("machine.pem");
+                    let _ = std::fs::remove_file(&at_door);
+                    let refused = met(entry, "https://127.0.0.1").await.unwrap_err();
+                    let text = format!("{refused:#}");
+                    assert!(!refused.is::<crate::auth::pin::Replaced>() && !text.contains("reset-pin") && !text.contains("replaced"), "{entry}: {text}");
+                    assert!(text.contains("by its name, not by a number"), "{entry}: {text}");
+                    assert!(holds("machine.pem") && !at_door.exists(), "{entry}");
+                }
+                met("wait", DOOR).await.unwrap();
                 // Somebody in between who passes on what the door says is asked about, and so is another
                 // primary at a name that this computer remembers: neither leaves a trace.
                 let refuses = async |entry: &str| met(entry, DOOR).await.unwrap_err().is::<crate::auth::pin::Replaced>();

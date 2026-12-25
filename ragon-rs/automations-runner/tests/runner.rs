@@ -79,6 +79,8 @@ struct Stub {
     requirements: Value,
     /// `config/read`'s `sandbox_mode`.
     default_mode: &'static str,
+    /// `[windows] sandbox` and what `windowsSandbox/readiness` says; asked on Windows only.
+    windows: (&'static str, &'static str),
     /// The `sandbox` of the `thread/start` or `thread/resume` answer.
     thread_sandbox: Value,
     /// Whether the `config` of `thread/start` reaches the sandbox, as in the app-server.
@@ -106,6 +108,7 @@ impl Stub {
         Stub {
             requirements: Value::Null,
             default_mode: "workspace-write",
+            windows: ("elevated", "ready"),
             thread_sandbox: json!({"type": "workspaceWrite", "networkAccess": false, "writableRoots": []}),
             honours_config: false,
             account: Value::Null,
@@ -179,8 +182,9 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                     {
                         cwd = PathBuf::from(c);
                     }
-                    reply(json!({"config": {"sandbox_mode": stub.default_mode}, "origins": {}}));
+                    reply(json!({"config": {"sandbox_mode": stub.default_mode, "windows": {"sandbox": stub.windows.0}}, "origins": {}}));
                 }
+                "windowsSandbox/readiness" => reply(json!({"status": stub.windows.1})),
                 "thread/read" if resumed && stub.busy_after_resume => {
                     reply(json!({"thread": {"id": active_thread_id, "status": {"type": "active", "activeFlags": []}}}));
                 }
@@ -294,6 +298,9 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                         }
                         Turn::ToolCall => {
                             let _ = to_client.send(json!({"id": 901, "method": "item/tool/call", "params": {"tool": "automation_update"}}));
+                            // The turn ends only after the answer, so the log holds it when the run returns.
+                            let Ok(answer) = from_client.recv() else { return };
+                            seen.lock().unwrap().push(answer);
                             said("done");
                             done("completed", None);
                         }
@@ -405,6 +412,10 @@ fn ms(limit: u64) -> Duration {
 }
 
 fn go(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, airgapped: bool, wait: Option<Duration>) -> (ragon_automations::RunRecord, Log, bool) {
+    go_with_host(fx, auto, stub, &FakeHost { airgapped, desk_work: fx.desk_work }, wait)
+}
+
+fn go_with_host(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, host: &dyn Host, wait: Option<Duration>) -> (ragon_automations::RunRecord, Log, bool) {
     let (transport, log) = spawn_stub(stub);
     let connected = Arc::new(Mutex::new(false));
     let flag = connected.clone();
@@ -418,7 +429,7 @@ fn go(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, airgapped: bool, wait: 
         limits: Limits::new(None, None),
         deadline_override: wait,
     };
-    let rec = run(&input, &FakeHost { airgapped, desk_work: fx.desk_work }, |_cwd, air, unattended_browser| {
+    let rec = run(&input, host, |_cwd, air, unattended_browser| {
         *flag.lock().unwrap() = true;
         LAST_AIRGAPPED.with(|a| a.set(Some(air)));
         LAST_UNATTENDED_BROWSER.with(|value| value.set(Some(unattended_browser)));
@@ -554,7 +565,8 @@ fn a_waiting_request_shows_as_needs_approval_in_the_record() {
 fn under_never_an_approval_that_arrives_anyway_is_refused() {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
-    let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Approval), false, Some(ms(300)));
+    // Long enough that a busy machine gets to the refusal before the run's end.
+    let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Approval), false, Some(ms(3000)));
     let refused = log.lock().unwrap().iter().any(|m| m["id"] == 900 && m.get("error").is_some());
     assert!(refused);
 }
@@ -600,14 +612,76 @@ fn constraining_sandbox_modes_changes_nothing_the_runner_sends() {
 
 #[test]
 fn feature_requirement_off_skips_the_run() {
+    // A switch that is there and is not a plain `true` is off, `null` too.
+    for switch in [json!(false), Value::Null, json!("true")] {
+        let fx = fixture();
+        let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+        let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+        stub.requirements = json!({"featureRequirements": {"in_app_local_automation": switch}});
+        let (rec, log, _) = go(&fx, &auto, stub, false, None);
+        assert_eq!(rec.state, RunState::Skipped, "{switch}");
+        assert_eq!(rec.skip_reason.as_deref(), Some("automations are off by requirements"));
+        assert!(sent(&log, "thread/start").is_none());
+        assert!(sent(&log, "turn/start").is_none());
+    }
+}
+
+/// `/airgapped` at the start of a run, and once its record names its chat.
+struct Levels {
+    start: bool,
+    end: bool,
+    record: PathBuf,
+}
+
+impl Host for Levels {
+    fn airgapped_on(&self, _cwd: &Path) -> bool {
+        let begun = std::fs::read_to_string(&self.record).is_ok_and(|text| text.contains("\"thread_id\": \""));
+        if begun { self.end } else { self.start }
+    }
+    fn airgapped_in_thread(&self, _thread: &str, _cwd: &Path) -> bool { false }
+    fn desk_work_enabled(&self, _codex_home: &Path) -> bool { false }
+    fn now_ms(&self) -> i64 { 1_800_000_000_000 }
+}
+
+#[test]
+fn a_result_goes_to_a_messenger_only_when_the_whole_run_was_off_the_air_gap() {
+    for (start, end, eligible) in [(false, true, false), (true, false, false), (false, false, true)] {
+        let fx = fixture();
+        let auto = automation(&fx, AutomationKind::Cron, "Check.", RunMode::Local);
+        let host = Levels { start, end, record: fx.store.run_record_path(&auto.id, "run-1") };
+        let stub = Stub::new(Turn::Complete { text: "result", touch: false });
+        let (record, _, _) = go_with_host(&fx, &auto, stub, &host, None);
+        assert_eq!(record.state, RunState::Done);
+        let saved = AutomationStore::new(&fx.codex_home).load_run(&auto.id, "run-1").unwrap();
+        assert_eq!(serde_json::to_value(&saved).unwrap()["report_eligible"], json!(eligible), "start {start}, end {end}");
+    }
+}
+
+/// Puts a folder where the run's record is, so that its result cannot be saved.
+struct BlockRecord(PathBuf);
+
+impl Host for BlockRecord {
+    fn airgapped_on(&self, _cwd: &Path) -> bool {
+        if self.0.is_file() {
+            std::fs::remove_file(&self.0).unwrap();
+            std::fs::create_dir(&self.0).unwrap();
+        }
+        false
+    }
+    fn airgapped_in_thread(&self, _thread: &str, _cwd: &Path) -> bool { false }
+    fn desk_work_enabled(&self, _codex_home: &Path) -> bool { false }
+    fn now_ms(&self) -> i64 { 1_800_000_000_000 }
+}
+
+#[test]
+fn a_result_that_cannot_be_saved_fails_the_run() {
     let fx = fixture();
-    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
-    let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
-    stub.requirements = json!({"featureRequirements": {"in_app_local_automation": false}});
-    let (rec, log, _) = go(&fx, &auto, stub, false, None);
-    assert_eq!(rec.state, RunState::Skipped);
-    assert_eq!(rec.skip_reason.as_deref(), Some("automations are off by requirements"));
-    assert!(sent(&log, "thread/start").is_none());
+    let auto = automation(&fx, AutomationKind::Cron, "Check.", RunMode::Local);
+    let host = BlockRecord(fx.store.run_record_path(&auto.id, "run-1"));
+    let stub = Stub::new(Turn::Complete { text: "result", touch: false });
+    let (record, _, _) = go_with_host(&fx, &auto, stub, &host, None);
+    assert_eq!(record.state, RunState::Failed);
+    assert!(record.error.as_deref().unwrap().contains("cannot save the run result"), "{:?}", record.error);
 }
 
 #[test]
@@ -638,6 +712,24 @@ fn airgapped_with_full_access_found_at_thread_start_removes_the_worktree() {
     assert!(sent(&log, "turn/start").is_none());
     assert!(!fx.codex_home.join("session-worktrees").join("run-1").exists());
     assert!(rec.worktree.is_none());
+}
+
+/// Neither a project's nor a chat's automation starts anything where nothing would hold its commands.
+#[cfg(windows)]
+#[test]
+fn a_run_needs_the_elevated_sandbox_on_windows() {
+    for kind in [AutomationKind::Cron, AutomationKind::Heartbeat] {
+        let fx = fixture();
+        let auto = automation(&fx, kind, "p", RunMode::Local);
+        for windows in [("unelevated", "ready"), ("mxc", "ready"), ("elevated", "updateRequired"), ("", "notConfigured")] {
+            let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+            stub.windows = windows;
+            let (rec, log, _) = go(&fx, &auto, stub, false, None);
+            assert_eq!(rec.state, RunState::Skipped, "{windows:?}");
+            assert!(rec.skip_reason.as_deref().unwrap_or_default().contains("elevated Windows sandbox"), "{rec:?}");
+            assert!(sent(&log, "thread/start").is_none() && sent(&log, "turn/start").is_none(), "{windows:?}");
+        }
+    }
 }
 
 #[test]
@@ -863,7 +955,8 @@ fn a_worktree_is_removed_when_the_run_cannot_start_the_turn() {
         while let Ok(msg) = from_client.recv() {
             let (Some(m), Some(id)) = (msg["method"].as_str(), msg.get("id")) else { continue };
             let result = match m {
-                "config/read" => json!({"config": {}}),
+                "config/read" => json!({"config": {"windows": {"sandbox": "elevated"}}}),
+                "windowsSandbox/readiness" => json!({"status": "ready"}),
                 "thread/start" => json!({"sandbox": {"type": "workspaceWrite"}, "approvalPolicy": "never"}),
                 _ => json!({}),
             };
@@ -1397,7 +1490,7 @@ fn an_approval_asked_in_a_heartbeat_is_declined_at_once() {
         let mut stub = Stub::new(Turn::Approval);
         stub.resume_approval = json!("on-request");
         stub.requirements = requirements;
-        let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
+        let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(3000)));
         assert_eq!(rec.error.as_deref(), Some("time limit reached"), "it never waited for a person: {rec:?}");
         let sent = everything_sent(&log);
         let answer = sent.iter().find(|m| m["id"] == 900).expect("the request was answered");
@@ -1830,6 +1923,9 @@ fn in_run_automation_update_enforces_self_only_rule() {
                 "initialize" => {
                     let _ = to_client.send(json!({"id": id, "result": {"userAgent": "stub"}}));
                 }
+                "windowsSandbox/readiness" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"status": "ready"}}));
+                }
                 "configRequirements/read" => {
                     let _ = to_client.send(json!({"id": id, "result": {"requirements": null}}));
                 }
@@ -1848,7 +1944,7 @@ fn in_run_automation_update_enforces_self_only_rule() {
                     }));
                 }
                 "config/read" => {
-                    let _ = to_client.send(json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write"}}}));
+                    let _ = to_client.send(json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write", "windows": {"sandbox": "elevated"}}}}));
                 }
                 "turn/start" => {
                     let _ = to_client.send(json!({"id": id, "result": {"turn": {"id": "t1", "status": "inProgress"}}}));
@@ -2146,6 +2242,9 @@ fn run_one_executes_heartbeat_with_empty_cwds_over_shared_unix_websocket() {
                 "initialize" => {
                     send_ws(&mut writer, 0x1, json!({"id": id, "result": {"userAgent": "ws"}}).to_string().as_bytes());
                 }
+                "windowsSandbox/readiness" => {
+                    send_ws(&mut writer, 0x1, json!({"id": id, "result": {"status": "ready"}}).to_string().as_bytes());
+                }
                 "configRequirements/read" => {
                     send_ws(&mut writer, 0x1, json!({"id": id, "result": {"requirements": null}}).to_string().as_bytes());
                 }
@@ -2179,7 +2278,7 @@ fn run_one_executes_heartbeat_with_empty_cwds_over_shared_unix_websocket() {
                     send_ws(
                         &mut writer,
                         0x1,
-                        json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write"}}})
+                        json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write", "windows": {"sandbox": "elevated"}}}})
                             .to_string()
                             .as_bytes(),
                     );
@@ -2268,6 +2367,9 @@ fn in_run_heartbeat_ignores_foreign_thread_requests_and_refuses_cwds() {
                 "initialize" => {
                     let _ = to_client.send(json!({"id": id, "result": {"userAgent": "stub"}}));
                 }
+                "windowsSandbox/readiness" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"status": "ready"}}));
+                }
                 "configRequirements/read" => {
                     let _ = to_client.send(json!({"id": id, "result": {"requirements": null}}));
                 }
@@ -2286,7 +2388,7 @@ fn in_run_heartbeat_ignores_foreign_thread_requests_and_refuses_cwds() {
                     }));
                 }
                 "config/read" => {
-                    let _ = to_client.send(json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write"}}}));
+                    let _ = to_client.send(json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write", "windows": {"sandbox": "elevated"}}}}));
                 }
                 "turn/start" => {
                     let _ = to_client.send(json!({"id": id, "result": {"turn": {"id": "t1", "status": "inProgress"}}}));
@@ -2719,6 +2821,10 @@ fn with_best_of(fx: &Fixture, best_of: Option<u32>) -> LoadedAutomation {
 
 /// Runs `run_attempts` with one stub turn per attempt; returns the record and the connects made.
 fn go_attempts(fx: &Fixture, auto: &LoadedAutomation, turns: Vec<Turn>, wait: Option<Duration>) -> (ragon_automations::RunRecord, usize) {
+    go_attempts_with_host(fx, auto, turns, &FakeHost { airgapped: false, desk_work: false }, wait)
+}
+
+fn go_attempts_with_host(fx: &Fixture, auto: &LoadedAutomation, turns: Vec<Turn>, host: &dyn Host, wait: Option<Duration>) -> (ragon_automations::RunRecord, usize) {
     let input = RunInput {
         store: &fx.store,
         automation: auto,
@@ -2731,7 +2837,7 @@ fn go_attempts(fx: &Fixture, auto: &LoadedAutomation, turns: Vec<Turn>, wait: Op
     };
     let mut turns = turns.into_iter();
     let mut connects = 0;
-    let rec = run_attempts(&input, &FakeHost { airgapped: false, desk_work: false }, |_, _, _| {
+    let rec = run_attempts(&input, host, |_, _, _| {
         connects += 1;
         let turn = turns.next().expect("more attempts than turns");
         Ok(Client::new(spawn_stub(Stub::new(turn)).0))
@@ -2755,6 +2861,38 @@ fn a_failed_attempt_is_followed_by_the_next_until_one_succeeds() {
     let (rec, connects) = go_attempts(&fx, &auto, turns, None);
     assert_eq!((rec.state, connects, rec.attempts), (RunState::Done, 2, 2));
     assert_eq!(fx.store.load_run(&auto.id, "run-1").unwrap().attempts, 2);
+}
+
+/// A disk that takes no result at the end of the first attempt and is well again at the next one.
+struct FullForOneResult {
+    block: BlockRecord,
+    asked: std::sync::atomic::AtomicBool,
+}
+
+impl Host for FullForOneResult {
+    fn airgapped_on(&self, cwd: &Path) -> bool {
+        !self.asked.load(std::sync::atomic::Ordering::SeqCst) && self.block.airgapped_on(cwd)
+    }
+    fn airgapped_in_thread(&self, _thread: &str, _cwd: &Path) -> bool { false }
+    fn desk_work_enabled(&self, _codex_home: &Path) -> bool { false }
+    fn now_ms(&self) -> i64 {
+        // The time of the result is asked first, then that of the next attempt.
+        if self.block.0.is_dir() && self.asked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            std::fs::remove_dir(&self.block.0).unwrap();
+        }
+        1_800_000_000_000
+    }
+}
+
+/// The turn did its work; only its record is lost. Doing it again would do it twice.
+#[test]
+fn a_finished_turn_whose_result_cannot_be_saved_is_not_run_again() {
+    let fx = fixture();
+    let auto = with_best_of(&fx, Some(3));
+    let host = FullForOneResult { block: BlockRecord(fx.store.run_record_path(&auto.id, "run-1")), asked: false.into() };
+    let turns = vec![Turn::Complete { text: "done", touch: false }, Turn::Complete { text: "again", touch: false }];
+    let (rec, connects) = go_attempts_with_host(&fx, &auto, turns, &host, None);
+    assert_eq!((rec.state, connects), (RunState::Failed, 1), "{:?}", rec.error);
 }
 
 #[test]

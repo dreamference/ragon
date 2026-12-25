@@ -248,17 +248,41 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path, wave2: bool) -> Option<St
     if !wave2 && lock_held(&home.join(".ragon-gpu.lock")) == Some(true) {
         return Some("the GPU lock is held".to_string());
     }
-    let mut cmd = Command::new("systemctl");
-    cmd.args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    if std::env::var_os("HOME").is_some_and(|real_home| Path::new(&real_home) != home) {
-        cmd.env("HOME", home)
-            .env_remove("XDG_RUNTIME_DIR")
-            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+    #[cfg(target_os = "linux")]
+    {
+        // Another home's units are not this user's service manager's to list (tests, a second user).
+        let own_home = std::env::var_os("HOME").is_none_or(|real| Path::new(&real) == home);
+        own_home.then(|| swe_unit_reason(Path::new("systemctl"), user_manager_dir().as_deref())).flatten()
     }
-    let listed = cmd.output().ok()?;
-    (!String::from_utf8_lossy(&listed.stdout).trim().is_empty()).then(|| "a ragon-swe-* unit is active".to_string())
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// What holds the machine when nothing can tell whether a benchmark runs.
+pub const REASON_CANNOT_TELL: &str = "cannot tell whether a benchmark runs";
+
+/// The runtime directory of this user's service manager, or `None` where none runs (a container, a
+/// system without systemd): no benchmark unit can run there.
+#[cfg(target_os = "linux")]
+fn user_manager_dir() -> Option<PathBuf> {
+    let set = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    // SAFETY: getuid has no precondition and cannot fail.
+    let usual = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+    set.into_iter().chain([usual]).find(|dir| dir.join("systemd/private").exists())
+}
+
+/// Whether a `ragon-swe-*` unit is active, asked of `systemctl` when a user service manager runs in
+/// `runtime_dir`. No clear answer holds the machine: starting beside a benchmark spoils it.
+#[cfg(target_os = "linux")]
+pub fn swe_unit_reason(systemctl: &Path, runtime_dir: Option<&Path>) -> Option<String> {
+    let mut cmd = Command::new(systemctl);
+    cmd.args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"]).env("XDG_RUNTIME_DIR", runtime_dir?);
+    match ragon_safegit::run(cmd, Duration::from_secs(5)) {
+        Ok(listed) if listed.status.success() => {
+            (!String::from_utf8_lossy(&listed.stdout).trim().is_empty()).then(|| "a ragon-swe-* unit is active".to_string())
+        }
+        _ => Some(REASON_CANNOT_TELL.to_string()),
+    }
 }
 
 /// What the scheduler itself asks a model server or a node. It sends them nothing else: every other
@@ -625,12 +649,65 @@ fn is_own_address(ip: IpAddr) -> bool {
     vpn::sent_from(ip) == Some(ip)
 }
 
+/// The machine's ProgramData folder from the system's known-folder API, never from the process
+/// environment (`ProgramData` there is the caller's to set, and the machine's requirements are an
+/// administrator's policy). `None` off Windows or when the API fails (the caller falls back to
+/// `C:\ProgramData`).
+#[cfg(windows)]
+pub fn known_program_data() -> Option<PathBuf> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    // FOLDERID_ProgramData {62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}
+    static FOLDERID_PROGRAM_DATA: Guid = Guid(0x62AB5D82, 0xFDC1, 0x4DC3, [0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97]);
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(rfid: *const Guid, flags: u32, token: *mut c_void, path: *mut *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(pv: *mut c_void);
+    }
+    let mut path = std::ptr::null_mut::<u16>();
+    // SAFETY: `path` is a valid out pointer; on success the API returns a NUL-terminated UTF-16
+    // string that is freed with CoTaskMemFree (also when the call failed but returned memory).
+    unsafe {
+        let result = SHGetKnownFolderPath(&FOLDERID_PROGRAM_DATA, 0, std::ptr::null_mut(), &mut path);
+        if path.is_null() {
+            return None;
+        }
+        let directory = if result == 0 {
+            let mut len = 0;
+            while *path.add(len) != 0 {
+                len += 1;
+            }
+            Some(PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len))))
+        } else {
+            None
+        };
+        CoTaskMemFree(path.cast());
+        directory
+    }
+}
+
+#[cfg(not(windows))]
+pub fn known_program_data() -> Option<PathBuf> {
+    None
+}
+
 /// The system `requirements.toml` (`RAGON_REQUIREMENTS_TOML`, else the platform default; empty = none).
-fn system_requirements_path() -> Option<PathBuf> {
+pub fn system_requirements_path() -> Option<PathBuf> {
     match std::env::var("RAGON_REQUIREMENTS_TOML") {
         Ok(val) if val.trim().is_empty() => None,
         Ok(val) => Some(PathBuf::from(val)),
-        Err(_) => Some(if cfg!(windows) { PathBuf::from(r"C:\requirements.toml") } else { PathBuf::from("/etc/codex/requirements.toml") }),
+        // As Codex and the web page read it: on Windows the administrator's file under ProgramData.
+        Err(_) if cfg!(windows) => {
+            let base = known_program_data().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+            Some(base.join("OpenAI").join("Codex").join("requirements.toml"))
+        }
+        Err(_) => Some(PathBuf::from("/etc/codex/requirements.toml")),
     }
 }
 
@@ -643,7 +720,7 @@ fn requirements_disable_automations(path: &Path) -> bool {
     }
     let Ok(raw) = std::fs::read_to_string(path) else { return false };
     let Ok(table) = raw.parse::<toml::Table>() else { return false };
-    table.get("features").and_then(toml::Value::as_table).and_then(|f| f.get("in_app_local_automation")).is_some_and(|value| value.as_bool() != Some(true))
+    table.get("features").or_else(|| table.get("feature_requirements")).and_then(toml::Value::as_table).and_then(|f| f.get("in_app_local_automation")).is_some_and(|value| value.as_bool() != Some(true))
 }
 
 /// The machine the scheduler runs on.
@@ -864,7 +941,6 @@ impl HostMachine {
         std::env::join_paths(entries).unwrap_or_else(|_| OsString::from("/usr/local/bin:/usr/bin:/bin"))
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn require_executable_runner(&self) -> std::io::Result<()> {
         match self.run_one.first() {
             Some(program) if runner_is_executable(Path::new(program)) => Ok(()),
@@ -939,7 +1015,9 @@ impl HostMachine {
         if let Some(best_of) = sidecar.best_of {
             cmd.args(["--best-of", &best_of.to_string()]);
         }
-        cmd.arg(&file.prompt)
+        // After `--`: a prompt that starts with a dash is still the task, never an option.
+        cmd.arg("--")
+            .arg(&file.prompt)
             .current_dir(repo)
             .env("CODEX_HOME", &self.codex_home)
             .env("HOME", &self.home)
@@ -1159,6 +1237,15 @@ impl HostMachine {
 }
 
 impl Machine for HostMachine {
+    fn airgapped(&self, file: Option<&AutomationFile>) -> bool {
+        let on = |resolved: ragon_airgapped::Resolved| resolved.level != ragon_airgapped::Level::Off || !resolved.invalid.is_empty();
+        let folders = file.map(|file| file.cwds.as_slice()).unwrap_or_default();
+        let thread = file.and_then(|file| file.target_thread_id.as_deref());
+        on(ragon_airgapped::resolve_automation_in(&self.home))
+            || folders.iter().any(|folder| on(ragon_airgapped::resolve_automation_in(Path::new(folder))))
+            || thread.is_some_and(|thread| on(ragon_airgapped::resolve_automation_thread_in(thread, &self.home)))
+    }
+
     fn refresh(&mut self) {
         self.held = None;
         self.reap();
@@ -1212,7 +1299,9 @@ impl Machine for HostMachine {
     }
 
     fn benchmark(&self) -> Option<String> {
-        benchmark_reason(&self.night_dir, &self.home, crate::service::wave2_enabled(&self.codex_home))
+        // A Mac's GPU lock is a file only the wave 2 probe reads; without it a run would start beside a benchmark.
+        let probe_locks = cfg!(target_os = "macos") || crate::service::wave2_enabled(&self.codex_home);
+        benchmark_reason(&self.night_dir, &self.home, probe_locks)
     }
 
     fn session_pool(&self) -> SessionPool {
@@ -1799,6 +1888,15 @@ mod probe_tests {
         assert!(gpu_lock_reason(lock.path(), |_| Some(false)).is_none());
         let missing = lock.path().with_extension("absent");
         assert!(gpu_lock_reason(&missing, |_| panic!("missing locks need no probe")).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_a_user_service_manager_there_is_no_benchmark_unit_to_ask_about() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let missing = dir.path().join("no-systemctl");
+        assert_eq!(swe_unit_reason(&missing, None), None);
+        assert_eq!(swe_unit_reason(&missing, Some(dir.path())).as_deref(), Some(REASON_CANNOT_TELL));
     }
 
     #[test]

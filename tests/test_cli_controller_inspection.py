@@ -91,6 +91,27 @@ def test_read_kv_pool_facts():
         assert Ctl._read_kv_pool_facts("c", None) == {}
 
 
+def test_a_pool_leak_sglang_reported_is_shown_with_its_numbers():
+    # The two reports of the bug, as the image prints them; the newest one counts.
+    older = (
+        "pool memory leak detected! [full] total=390167, available=28910, evictable=361249, "
+        "protected=0, session_held=0, uncached=0\n"
+    )
+    newer = (
+        "pool memory leak detected! [full] total=391681, available=6109, evictable=385569, "
+        "protected=0, session_held=0, uncached=0\n"
+        "[mamba] total=96, available=92, evictable=4, protected=0, session_held=0, uncached=0\n"
+    )
+    for log, row in (
+        (older, "full: 8 of 390,167 lost"),
+        (older + newer, "full: 3 of 391,681 lost"),
+        (newer + older, "full: 8 of 390,167 lost"),
+    ):
+        ran = SimpleNamespace(stdout="", stderr="[2026-12-24 08:25:47] " + log)
+        with patch("subprocess.run", return_value=ran):
+            assert Ctl._read_kv_pool_facts("c", None) == {"KV Pool Leak": row}
+
+
 def _drift(running, expected):
     mgr = MagicMock()
     mgr.build_launch_command.return_value = expected
@@ -106,6 +127,40 @@ def test_recipe_drift_match_and_difference():
     assert "differ" in rows["Recipe Match"]
     assert rows["  drift --a"] == "running=9  recipe=1"
     assert rows["  drift --extra"].startswith("running=(set)")
+
+
+def test_an_sglang_container_from_before_an_update_is_not_a_recipe_match():
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    # The container keeps the environment it was created with until `server start` makes a new one.
+    cmd = VLLMServerManager().build_launch_command(
+        model="qwen3.8-27b-nvfp4-dflash2", port=8000, gate=False, engine="sglang"
+    )
+    now = [cmd[i + 1] for i, token in enumerate(cmd) if token == "-e"]
+    name = "SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE"
+    before = [entry for entry in now if not entry.startswith(name)]
+
+    def facts(env):
+        ran = _inspect(cmd)
+        config = json.loads(ran.stdout)
+        config[0]["Config"]["Env"] = env
+        ran.stdout = json.dumps(config)
+        with (
+            patch("subprocess.run", return_value=ran),
+            patch.object(Ctl, "_image_fact", return_value="img"),
+            patch.object(Ctl, "_read_kv_pool_facts", return_value={}),
+            patch.object(Ctl, "_served_key", return_value="qwen3.8-27b-nvfp4-dflash2"),
+        ):
+            return Ctl._collect_engine_facts(8000, "http://h", "alias")
+
+    match = "Running flags match the registry recipe"
+    assert facts(["PATH=/bin", *now])["Recipe Match"] == match
+    assert facts(None)["Recipe Match"] == match  # An environment that was not read says nothing.
+    for env, running in ((before, "absent"), ([*before, f"{name}=true"], "true")):
+        rows = facts(["PATH=/bin", *env])
+        assert "1 setting(s) differ" in rows["Recipe Match"]
+        assert "server stop && ragon-admin server start --engine sglang" in rows["Recipe Match"]
+        assert rows[f"  drift {name}"] == f"running={running}  recipe=false"
 
 
 def test_recipe_drift_engines_and_failures():

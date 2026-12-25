@@ -1211,6 +1211,17 @@ def test_a_mac_gets_the_desktop_app_from_its_own_dmg_with_no_quarantine(
     assert record.read_text(encoding="utf-8") == f"path={app}\nversion=v9.9.9\n"
 
 
+def test_a_mac_gets_the_automations_runner_and_no_linux_sibling(tmp_path, release_server):
+    names = ("ragon", "codex-code-mode-host", "ragon-automation-run-one", "ragon-automations")
+    server = release_server(binaries(names, target="aarch64-apple-darwin"))
+    result = run_install(tmp_path, server, "--no-app", uname_s="Darwin", uname_m="arm64")
+    assert result.returncode == 0, result.stdout + result.stderr
+    installed = tmp_path / ".local/share/dreamference/ragon/bin"
+    assert (installed / "ragon-automation-run-one").is_file()
+    assert not (installed / "ragon-automations").exists()
+    assert not (tmp_path / ".local/bin/ragon-automation-run-one").exists()
+
+
 def test_running_it_again_replaces_the_app_in_place(tmp_path, release_server):
     stale = tmp_path / "Applications/Ragon.app/Contents"
     stale.mkdir(parents=True)
@@ -2761,6 +2772,7 @@ def test_a_fresh_machine_gets_every_fix_the_check_asks_for(host):
         sar=False,
         oom_problem="No userspace OOM handler is running.",
         earlyoom=None,
+        missing={"earlyoom"},
         swap_gb=8.0,
         areas=[{"name": "/swap.img", "type": "file", "size_gb": 8.0, "used_gb": 0.5}],
         sysctl={"vm.min_free_kbytes": 45_056, "vm.watermark_scale_factor": 10},
@@ -2792,6 +2804,22 @@ def test_a_fresh_machine_gets_every_fix_the_check_asks_for(host):
     assert "/etc/fstab" in swap[5]
     assert commands_of(steps[3])[0] == "sysctl -w vm.min_free_kbytes=1048576"
     assert "/etc/sysctl.d/99-dreamference.conf" in commands_of(steps[3])[1]
+
+
+@pytest.mark.parametrize("airgapped", [True, False], ids=["airgapped", "open"])
+def test_an_installed_earlyoom_that_is_stopped_is_armed_without_a_download(
+    host, monkeypatch, airgapped
+):
+    """Bug #2611: the package is there, so an air-gapped node has nothing to fetch either."""
+    monkeypatch.setattr(
+        "dreamference.config.airgapped_resolver.AirgappedResolver.node_is_airgapped",
+        classmethod(lambda cls: airgapped),
+    )
+    host.update(oom_problem="No userspace OOM handler is running.", earlyoom=None)
+    (step,) = HostSafetySetup.steps()
+    assert "manual" not in step and step["name"] == "arm earlyoom"
+    assert "-m 5,2 -s 100 -r 60" in commands_of(step)[0]
+    assert commands_of(step)[1:] == ["systemctl enable earlyoom", "systemctl restart earlyoom"]
 
 
 def test_a_misconfigured_earlyoom_is_rearmed_not_reinstalled(host):
@@ -3048,6 +3076,11 @@ def test_without_a_terminal_setup_prints_the_commands_and_changes_nothing(
     host, monkeypatch, capsys
 ):
     host["sar"] = False
+    # The level is read through `subprocess.run`, which is stubbed below.
+    monkeypatch.setattr(
+        "dreamference.config.airgapped_resolver.AirgappedResolver.node_is_airgapped",
+        classmethod(lambda cls: False),
+    )
     monkeypatch.setattr(host_safety_setup.sys.stdin, "isatty", lambda: False, raising=False)
     monkeypatch.setattr(
         host_safety_setup.subprocess, "run", lambda *a, **k: pytest.fail("sudo must not run")
@@ -3092,6 +3125,11 @@ def test_setup_with_yes_runs_through_sudo_n_with_no_terminal(host, monkeypatch, 
 
 def test_setup_with_yes_never_asks_for_a_password_even_at_a_terminal(host, monkeypatch, capsys):
     host["sar"] = False
+    # The level is read through `subprocess.run`, which is stubbed below.
+    monkeypatch.setattr(
+        "dreamference.config.airgapped_resolver.AirgappedResolver.node_is_airgapped",
+        classmethod(lambda cls: False),
+    )
     monkeypatch.setattr(host_safety_setup.sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(
         host_safety_setup.subprocess, "run", lambda *a, **k: pytest.fail("sudo must not run")

@@ -155,7 +155,14 @@ fn finished(run: &str, automation: &str, at: i64, findings: bool) -> RunRecord {
     record.ended_at_ms = Some(at + 1000);
     record.findings = findings;
     record.final_message = Some("found something".to_string());
-    record
+    eligible(&record)
+}
+
+/// A result that was saved at `/airgapped off`: only such a one goes to a bridge.
+fn eligible(record: &RunRecord) -> RunRecord {
+    let mut value = serde_json::to_value(record).unwrap();
+    value["report_eligible"] = json!(true);
+    serde_json::from_value(value).unwrap()
 }
 
 #[test]
@@ -228,7 +235,7 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
     foreign_machine_run.ended_at_ms = Some(NOW + 20_000);
     rig.store.save_run(&foreign_machine_run).unwrap();
 
-    // Scheduled earlier, ended later: reports follow completion stamp order, not scheduled order.
+    // Reports to a bridge follow the order in which the results were saved, whatever ended first.
     let mut slow = finished("run-slow", "audit-deps", NOW, true);
     slow.ended_at_ms = Some(NOW + 9_000);
     slow.final_message = Some("\n  Two vulnerable crates found  \n\nDetails follow".to_string());
@@ -242,22 +249,22 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
 
     let res = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
     assert_eq!(res.status, 200);
-    assert_eq!(res.body["latest"], NOW + 9_000, "foreign-node and foreign-machine runs do not advance latest");
     let items = res.body["reports"].as_array().unwrap();
     assert_eq!(items.len(), 2, "night kind and foreign runs are excluded from /api/automations/reports");
-    assert_eq!(items[0]["run_id"], "run-fast");
-    assert_eq!(items[1]["run_id"], "run-slow");
+    assert_eq!(items[0]["run_id"], "run-slow");
+    assert_eq!(items[1]["run_id"], "run-fast");
+    assert_eq!(res.body["latest"], items[1]["cursor"]);
 
     // A bridge gets counts and the title, never the run's message (AU-2).
-    assert_eq!(items[0]["text"], "**Audit dependencies** (app, lib)\nDone, findings\nragon://automations/run-fast");
-    assert!(items[0].get("final_message").is_none() && items[0].get("error").is_none());
+    assert_eq!(items[1]["text"], "**Audit dependencies** (app, lib)\nDone, findings\nragon://automations/run-fast");
+    assert!(items[1].get("final_message").is_none() && items[1].get("error").is_none());
 
-    assert_eq!(items[1]["project"], "app, lib");
-    assert_eq!(items[1]["summary"], "Done, 3 files changed, findings");
-    assert_eq!(items[1]["link"], "ragon://automations/run-slow");
-    assert_eq!(items[1]["stamp_ms"], NOW + 9_000);
+    assert_eq!(items[0]["project"], "app, lib");
+    assert_eq!(items[0]["summary"], "Done, 3 files changed, findings");
+    assert_eq!(items[0]["link"], "ragon://automations/run-slow");
+    assert_eq!(items[0]["stamp_ms"], NOW + 9_000);
     assert_eq!(
-        items[1]["text"],
+        items[0]["text"],
         "**Audit dependencies** (app, lib)\nDone, 3 files changed, findings\nragon://automations/run-slow"
     );
 }
@@ -873,9 +880,12 @@ fn a_run_whose_worktree_is_gone_is_still_ours_when_the_home_is_a_symlink() {
         }
         assert!(!git_cmd(&repo, &["branch", "--list", branch]).is_empty(), "the branch is kept");
     };
-    for foreign in [outside.join("run-8"), home.join("away/run-8"), home.join("session-worktrees/run-9"), home.join("session-worktrees/gone/../run-8")] {
+    for foreign in [outside.join("run-8"), home.join("away/run-8"), home.join("session-worktrees/run-9")] {
         refused(foreign);
     }
+    // Windows takes `..` off the name before it looks, so there this names the run's own folder.
+    #[cfg(unix)]
+    refused(home.join("session-worktrees/gone/../run-8"));
     std::fs::remove_dir(home.join("session-worktrees")).unwrap();
     link_dir(&outside, &home.join("session-worktrees"));
     refused(wt);
@@ -1260,4 +1270,210 @@ fn heartbeat_active_cap_of_twenty_and_quiet_no_findings_reports() {
     let report_items = reports.body["reports"].as_array().unwrap();
     assert_eq!(report_items.len(), 1);
     assert_eq!(report_items[0]["run_id"], "run-hb-loud");
+}
+
+/// One request to an API that `serve::prepare_on` made.
+fn ask(api: &Api, method: &str, path: &str, body: Value) -> ApiResponse {
+    let bytes = if body.is_null() { Vec::new() } else { body.to_string().into_bytes() };
+    api.handle(method, path, &HashMap::new(), &bytes, NOW).expect("an automations route")
+}
+
+fn paused(id: &str) -> Value {
+    let mut body = standalone(id);
+    body["status"] = json!("PAUSED");
+    body
+}
+
+/// Tracker #2590: until Windows admits the scheduler (the elevated sandbox), every answer says that
+/// nothing runs automations here and nothing new is saved; once admitted the same API takes them.
+#[tokio::test]
+async fn windows_says_nothing_runs_until_the_scheduler_is_admitted() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    let store = AutomationStore::new(&home);
+    // What was saved before: one active and two paused automations.
+    for body in [standalone("was-active"), paused("was-paused"), paused("to-delete")] {
+        let seed = Api::open(&home, ragon_automations_sched::host::machine_name(&home), Arc::default(), Arc::new(|| {}), Arc::new(|| false));
+        assert_eq!(ask(&seed, "POST", "/api/automations", body).status, 201);
+    }
+    let (prepared, api) = ragon_automations_sched::serve::prepare_on("windows", home.clone(), home.clone(), Arc::new(|| false));
+    let says = |answer: &ApiResponse| answer.body["not_run_here"].as_str().is_some_and(|why| why.contains("Nothing on this PC runs scheduled automations now") && why.contains("sandbox"));
+
+    let listed = ask(&api, "GET", "/api/automations", Value::Null);
+    assert_eq!(listed.status, 200);
+    assert_eq!(listed.body["automations"].as_array().unwrap().len(), 3, "the list stays whole");
+    assert!(says(&listed), "list: {}", listed.body);
+
+    for body in [standalone("new-active"), paused("new-paused")] {
+        let id = body["id"].as_str().unwrap().to_owned();
+        let refused = ask(&api, "POST", "/api/automations", body);
+        // 409 and not 503: the desktop saves in its own store after a 503.
+        assert_eq!(refused.status, 409, "create {id}: {}", refused.body);
+        let why = refused.body["error"].as_str().unwrap();
+        assert!(why.starts_with("The automation was not saved. Nothing on this PC runs"), "{why}");
+        assert!(store.load(&id).is_err(), "{id} was written");
+    }
+
+    let refused = ask(&api, "PATCH", "/api/automations/was-paused", json!({ "status": "ACTIVE", "name": "renamed" }));
+    assert_eq!(refused.status, 409, "resume: {}", refused.body);
+    assert!(refused.body["error"].as_str().unwrap().starts_with("The automation was not resumed. Nothing on this PC runs"), "{}", refused.body);
+    let kept = store.load("was-paused").unwrap().file.unwrap();
+    assert_eq!((kept.status, kept.name.as_str()), (ragon_automations::AutomationStatus::Paused, "was-paused"));
+
+    // An edit, a pause and a delete still work, and say it too.
+    for (id, patch) in [("was-paused", json!({ "name": "renamed" })), ("was-active", json!({ "status": "ACTIVE", "name": "renamed" })), ("was-active", json!({ "status": "PAUSED" }))] {
+        let changed = ask(&api, "PATCH", &format!("/api/automations/{id}"), patch.clone());
+        assert_eq!(changed.status, 200, "{id} {patch}: {}", changed.body);
+        assert!(says(&changed), "patch {id} {patch}: {}", changed.body);
+    }
+    let deleted = ask(&api, "DELETE", "/api/automations/to-delete", Value::Null);
+    assert_eq!(deleted.status, 200);
+    assert!(says(&deleted), "delete: {}", deleted.body);
+    assert_eq!(ask(&api, "POST", "/api/automations/was-active/run", Value::Null).status, 503);
+
+    // Admitted later: the same API object, no restart. This test does not await, so no tick runs.
+    let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
+    let listed = ask(&api, "GET", "/api/automations", Value::Null);
+    assert!(listed.body.get("not_run_here").is_none(), "{}", listed.body);
+    let created = ask(&api, "POST", "/api/automations", standalone("new-active"));
+    assert_eq!(created.status, 201, "{}", created.body);
+    assert!(created.body.get("not_run_here").is_none(), "{}", created.body);
+    let resumed = ask(&api, "PATCH", "/api/automations/was-paused", json!({ "status": "ACTIVE" }));
+    assert_eq!(resumed.status, 200, "{}", resumed.body);
+    assert!(resumed.body.get("not_run_here").is_none(), "{}", resumed.body);
+    handle.stop();
+}
+
+/// Linux and macOS admit the scheduler a moment after `ragon web` starts: their answers stay as they are.
+#[tokio::test]
+async fn linux_and_mac_take_automations_before_the_scheduler_is_admitted() {
+    for system in ["linux", "macos"] {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().to_path_buf();
+        let (_prepared, api) = ragon_automations_sched::serve::prepare_on(system, home.clone(), home, Arc::new(|| false));
+        let created = ask(&api, "POST", "/api/automations", paused("daily-check"));
+        assert_eq!(created.status, 201, "{system}: {}", created.body);
+        let resumed = ask(&api, "PATCH", "/api/automations/daily-check", json!({ "status": "ACTIVE" }));
+        assert_eq!(resumed.status, 200, "{system}: {}", resumed.body);
+        let listed = ask(&api, "GET", "/api/automations", Value::Null);
+        let deleted = ask(&api, "DELETE", "/api/automations/daily-check", Value::Null);
+        for answer in [&created, &resumed, &listed, &deleted] {
+            assert!(answer.body.get("not_run_here").is_none(), "{system}: {}", answer.body);
+        }
+        assert_eq!(ask(&api, "POST", "/api/automations/daily-check/run", Value::Null).status, 503, "{system}");
+    }
+}
+
+fn write_night_task(rig: &Rig, task_id: &str, status: &str) {
+    let tasks = rig.store.codex_home().join("night/tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    std::fs::write(
+        tasks.join(format!("{task_id}.json")),
+        serde_json::to_vec(&json!({
+            "id": task_id,
+            "repo": "/nonexistent/night-repo",
+            "task": "Fix flaky suite",
+            "status": status,
+            "history": [
+                { "at": "2026-12-05T01:00:00+00:00", "status": "queued" },
+                { "at": "2026-12-05T01:05:00+00:00", "status": status }
+            ],
+            "result": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+// Bug #2359.
+#[test]
+fn a_night_task_queued_by_a_repeating_automation_gets_a_run_with_its_result() {
+    let rig = rig();
+    let task_id = "20261205-0100-abc";
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone("nightly-fix")).status, 201);
+    // What the scheduler saves when a repeating automation queues a task: a finished, archived run that names the task.
+    let mut template_run = finished("run-tmpl-1", "nightly-fix", NOW, false);
+    template_run.archived = true;
+    template_run.final_message = Some(format!("Queued {task_id}"));
+    template_run.night_task_id = Some(task_id.to_owned());
+    rig.store.save_run(&template_run).unwrap();
+    write_night_task(&rig, task_id, "done");
+
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    let runs = listed.body["runs"].as_array().unwrap();
+    let night: Vec<&Value> = runs.iter().filter(|run| run["run_id"] == format!("night-{task_id}")).collect();
+    assert_eq!(night.len(), 1, "the task's own run with its result: {runs:?}");
+    assert_eq!(night[0]["state"], "done");
+    assert_eq!(night[0]["findings"], true);
+}
+
+// Bug #2360.
+#[test]
+fn a_read_interrupted_night_run_takes_the_final_state_of_the_finished_task() {
+    let rig = rig();
+    let task_id = "20261205-0100-int";
+    let run_id = format!("night-{task_id}");
+    write_night_task(&rig, task_id, "interrupted");
+    let marked = call(&rig, "POST", &format!("/api/automations/runs/{run_id}/read"), &[], json!({ "value": true }));
+    assert_eq!(marked.status, 200, "{:?}", marked.body);
+    assert_eq!(marked.body["run"]["state"], "timed_out");
+
+    write_night_task(&rig, task_id, "done");
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    let runs = listed.body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["state"], "done", "{:?}", runs[0]);
+    assert!(runs[0]["error"].is_null(), "{:?}", runs[0]);
+    assert_eq!(runs[0]["read"], false, "the finished result is unread again: {:?}", runs[0]);
+    assert_eq!(runs[0]["archived"], false, "{:?}", runs[0]);
+}
+
+// Bug #2360: an archived interrupted run that finishes with a result is unarchived; pinned stays.
+#[test]
+fn an_archived_pinned_interrupted_night_run_that_finishes_is_unarchived_and_stays_pinned() {
+    let rig = rig();
+    let task_id = "20261205-0100-arc";
+    let run_id = format!("night-{task_id}");
+    write_night_task(&rig, task_id, "interrupted");
+    for action in ["read", "archive", "pin"] {
+        let done = call(&rig, "POST", &format!("/api/automations/runs/{run_id}/{action}"), &[], json!({ "value": true }));
+        assert_eq!(done.status, 200, "{action}: {:?}", done.body);
+    }
+    write_night_task(&rig, task_id, "done");
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    let runs = listed.body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["state"], "done", "{:?}", runs[0]);
+    assert_eq!(runs[0]["read"], false, "{:?}", runs[0]);
+    assert_eq!(runs[0]["archived"], false, "{:?}", runs[0]);
+    assert_eq!(runs[0]["pinned"], true, "{:?}", runs[0]);
+}
+
+// Bug #2651: a read of an unchanged task neither brings back a discarded branch nor rewrites the machine.
+#[test]
+fn a_read_of_an_unchanged_night_task_keeps_a_discarded_branch_gone_and_the_stored_machine() {
+    let rig = rig();
+    let task_id = "20261205-0100-dis";
+    let run_id = format!("night-{task_id}");
+    write_night_task(&rig, task_id, "done");
+    let path = rig.store.codex_home().join(format!("night/tasks/{task_id}.json"));
+    let mut task: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    task["result"] = json!({ "branch": format!("night/{task_id}") });
+    std::fs::write(&path, serde_json::to_vec(&task).unwrap()).unwrap();
+    let marked = call(&rig, "POST", &format!("/api/automations/runs/{run_id}/read"), &[], json!({ "value": true }));
+    assert_eq!(marked.status, 200, "{:?}", marked.body);
+    assert_eq!(marked.body["run"]["branch"], format!("night/{task_id}"), "{:?}", marked.body);
+    // What a discard leaves: no branch, no worktree; and the run was stored by another machine.
+    let mut stored = rig.store.load_run("night-shift", &run_id).unwrap();
+    stored.branch = None;
+    stored.worktree = None;
+    stored.machine = Some("box-b".to_owned());
+    rig.store.save_run(&stored).unwrap();
+
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    let runs = listed.body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(runs[0]["branch"].is_null(), "the discarded branch is not back: {:?}", runs[0]);
+    assert_eq!(runs[0]["machine"], "box-b", "{:?}", runs[0]);
+    assert_eq!(runs[0]["read"], true, "{:?}", runs[0]);
 }

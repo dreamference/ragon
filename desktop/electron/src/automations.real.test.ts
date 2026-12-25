@@ -12,9 +12,9 @@
 //    `ragon automations` accepts (`valid: true`, `validation_error: null`), preserving comments,
 //    unknown `extra` keys, `sidecar`, multi-line prompt and schedule across an in-place
 //    PATCH (`patchTomlPreservingFormat`).
-// Skipped where any required binary is absent, unless RAGON_REQUIRE_REAL=1. On macOS and Windows
-// `ragon web` runs no scheduler and the release has no `ragon-automations`: there the last test
-// expects the bridge to refuse a new automation (tracker #1296), and needs no binary.
+// Skipped where any required binary is absent, unless RAGON_REQUIRE_REAL=1. The last
+// tests need no binary: where no `ragon web` runs on a Mac or on Windows, the bridge refuses a new
+// automation (tracker #1296). They name the platform, so they run on every one.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
@@ -24,7 +24,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { automationsRequest, closeLocalWebSession } from "./automations";
+import { automationsRequest, closeLocalWebSession, nothingRunsHere } from "./automations";
 import { realRagon, requireReal } from "./real-ragon";
 
 const ragon = realRagon();
@@ -423,14 +423,14 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
   }, 90_000);
 });
 
-describe.skipIf(process.platform === "linux")("the Automations bridge on macOS and Windows", () => {
+describe.each(["darwin", "win32"] as const)("the Automations bridge without a scheduler (%s)", (platform) => {
   it("refuses a new automation, which nothing here would run, and writes nothing", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-auto-real-"));
     const codexHome = path.join(home, ".ragon");
     fs.mkdirSync(codexHome);
     try {
-      await expect(automationsRequest(codexHome, home, "POST", "/api/automations", BODY)).rejects.toThrow(/run on Linux only/);
-      expect(await automationsRequest(codexHome, home, "GET", "/api/automations")).toMatchObject({ automations: [], not_run_here: expect.any(String) });
+      await expect(automationsRequest(codexHome, home, "POST", "/api/automations", BODY, undefined, platform)).rejects.toThrow(nothingRunsHere(platform));
+      expect(await automationsRequest(codexHome, home, "GET", "/api/automations", undefined, undefined, platform)).toMatchObject({ automations: [], not_run_here: nothingRunsHere(platform) });
       expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });

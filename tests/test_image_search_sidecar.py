@@ -25,7 +25,14 @@ from dreamference.chat.image_search_sidecar import (
     ImageSearchSidecar,
 )
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK
-from dreamference.chat.speech_sidecar import STT_CONTAINER_NAME, SpeechSidecar
+from dreamference.chat.speech_sidecar import (
+    STT_BOOT_SCRIPT,
+    STT_CONTAINER_NAME,
+    SpeechSidecar,
+)
+from dreamference.node.node_job import NodeJob
+
+STT_COMMAND = ["uvicorn", "--factory", "speaches.main:create_app"]  # the speech image's own
 
 
 class FakeDocker:
@@ -58,9 +65,14 @@ class FakeDocker:
                 command = ImageSearchSidecar.siglip_command()
                 value = json.dumps(command[command.index(image_search_sidecar.SIGLIP_IMAGE) + 1 :])
                 value = json.dumps(self.siglip_cmd) if self.siglip_cmd is not None else value
+                if name == STT_CONTAINER_NAME:
+                    value = json.dumps(["-c", STT_BOOT_SCRIPT, *STT_COMMAND])
             return subprocess.CompletedProcess(
                 argv, 0 if name in self.states else 1, value + "\n", ""
             )
+        if argv[:3] == ["docker", "image", "inspect"]:
+            value = json.dumps({"Entrypoint": None, "Cmd": STT_COMMAND})
+            return subprocess.CompletedProcess(argv, 0, value, "")
         if argv[:3] == ["docker", "network", "inspect"]:
             return subprocess.CompletedProcess(
                 argv, 0 if self.network_exists else 1, f"{SIDECAR_NETWORK}\n", ""
@@ -89,6 +101,9 @@ def real_starts(monkeypatch):
 
     monkeypatch.setattr(ImageSearchSidecar, "start", REAL_IMAGE_SEARCH_START)
     monkeypatch.setattr(SpeechSidecar, "start", REAL_SPEECH_START)
+    # Not air-gapped, and no probe of the speech volume: the Docker calls are counted below.
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
+    monkeypatch.setattr(SpeechSidecar, "weights_in_volume", classmethod(lambda cls: False))
     # These tests exercise the Docker (Linux) path; the launchd path has its own suites.
     monkeypatch.setattr(sys, "platform", "linux")
 

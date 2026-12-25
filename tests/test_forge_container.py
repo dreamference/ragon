@@ -19,6 +19,14 @@ from dreamference.forge import forge_container
 from dreamference.forge.forge_container import LABEL, ForgeContainer
 
 
+@pytest.fixture(autouse=True)
+def _open_node(monkeypatch):
+    """These tests are about the download itself: the node is not air-gapped."""
+    from dreamference.node.node_job import NodeJob
+
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
+
+
 @pytest.fixture
 def docker(monkeypatch):
     """Docker answering each command by its first words, recording every argv and timeout."""
