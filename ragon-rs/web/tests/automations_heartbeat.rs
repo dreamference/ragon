@@ -1,5 +1,9 @@
 //! Same-machine chat heartbeat integration tests across `ragon web`, `ragon_automations_sched`,
 //! and the shared `app-server` WebSocket (`specs/DREAMFERENCE_RAGON_AUTOMATIONS.md` §§4.4, 4.5, 4.9, 5, Q9).
+//!
+//! Windows runs what Windows does: the answers before the scheduler is admitted, and the pause of a
+//! heartbeat whose chat was archived. The other two start runs through `#!/bin/sh` stand-ins and, for
+//! the cold start, a Unix socket, so they are not built there.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -33,7 +37,9 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let dir = PathBuf::from("/tmp").join(format!("lw-autop9-{tag}-{}", std::process::id()));
+    // `/tmp` on Unix: a socket below a long temporary directory passes the length limit.
+    let base = if cfg!(windows) { std::env::temp_dir() } else { PathBuf::from("/tmp") };
+    let dir = base.join(format!("lw-autop9-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     Scratch(dir)
@@ -662,7 +668,6 @@ run_file.write_text(json.dumps(rec))
 
 /// Archives `thr-chat-1` from a signed-in page, over the page's own socket, on an app-server that
 /// takes the archive, refuses it or goes away before it answers.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_heartbeat_is_paused_only_when_its_chat_was_really_archived() {
     use std::time::Duration;
