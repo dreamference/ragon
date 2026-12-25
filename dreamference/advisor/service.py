@@ -21,6 +21,7 @@ from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.state import PEER_RE, AdvisorState
 from dreamference.advisor.store import CHANGED, ModelStore
 from dreamference.advisor.system import TEXT_TARGET
+from dreamference.advisor.windows_pair_files import WindowsPairFiles
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 
 WINDOWS_DISABLED: Final = "Enable [features] advisor_windows_pair for Windows Advisor Preview."
@@ -359,13 +360,16 @@ class AdvisorService:
         """Setup of a Windows stage: the service manager runs it, not this program's engine.
 
         What may refuse is asked first, then the peer and the download without the lock, and then
-        all of it again under the lock that lasts until the stage has started.
+        all of it again under the lock that lasts until the stage has started. This box offers its
+        half before it asks the peer: each of the two boxes needs the other's key, so the first of
+        the two setups ends at the peer that offers nothing yet and is run again after the second.
         """
         root = self.env.root
         try:
             manager = self._windows_manager(peer)
             with LinkAuthorization.lock(root, installing=True):
                 peer_node, _ = self._windows_setup_allowed(manager, half, peer, executable)
+                WindowsPairFiles(manager).offer(self.env.keys.own_public())
             prepared = self._fetch(half, peer)
             if prepared is None:
                 return 1
@@ -467,7 +471,10 @@ class AdvisorService:
         state.write(root)
 
     def windows_control(self, operation: str) -> int:
-        """Run a local Windows service action, allowing stop with the preview disabled."""
+        """Run a local Windows service action, allowing stop with the preview disabled.
+
+        A start offers the half to the paired peer; a stop with the preview disabled ends the offer.
+        """
         manager = self.env.windows_service
         if manager is None or (operation != _STOP and not self.env.windows_pair_enabled):
             self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
@@ -484,12 +491,31 @@ class AdvisorService:
                 if refusal:
                     self.say(f"{refusal} {WITHOUT_ADVICE}")
                     return 1
+                if operation != _STOP:
+                    self._offer_to_peer(manager)
                 actions[operation]()
+                if not self.env.windows_pair_enabled:
+                    manager.withdraw()
         except OSError as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
         self.say(f"Windows Advisor stage: {operation} complete.")
         return 0
+
+    def _offer_to_peer(self, manager: WindowsServiceManager) -> None:
+        """Lets the other half's key ask how this one is.
+
+        Raises:
+            OSError: A key could not be read, or the offer not be written.
+        """
+        from dreamference.node.node_serve import NodeServe
+
+        try:
+            peer = NodeServe.key_tag((self.env.root / PEERS_NAME).read_text("utf-8"))
+            own = self.env.keys.own_public()
+        except (RuntimeError, IndexError, UnicodeError) as error:
+            raise OSError(f"The keys of the pair could not be read: {error}") from error
+        WindowsPairFiles(manager).offer(own, peer)
 
     @staticmethod
     def _not_ours(stage: OwnStage) -> str:
