@@ -739,6 +739,68 @@ fn a_policy_file_of_admin_that_cannot_be_read_counts_as_on() {
     assert_eq!(run.says(), "ready");
 }
 
+/// A link to nothing in place of the name of Admin's file, of a policy file or of the configuration is
+/// not the same as none.
+#[cfg(unix)]
+#[test]
+fn a_link_to_nothing_on_a_policy_path_holds_the_export() {
+    use std::os::unix::fs::symlink;
+    let home = Home::new();
+    let other = tempfile::tempdir().unwrap();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    let held = |what: &str| {
+        let run = Running::of(&mut home.from(other.path(), "run"));
+        let said = run.says();
+        assert!(said.starts_with("held: "), "{what}: {said}");
+        run.has_no_socket();
+    };
+    let at = |path: &str| home.0.path().join(path);
+    let gone = at("gone");
+    home.admin_sets("off");
+    let run = Running::of(&mut home.from(other.path(), "run"));
+    assert_eq!(run.says(), "ready");
+    drop(run);
+
+    let policy = at(".config/dreamference/config.toml");
+    std::fs::remove_file(&policy).unwrap();
+    symlink(&gone, &policy).unwrap();
+    held("the policy file");
+    home.policy("ragon_airgapped = \"off\"\n");
+
+    let name = at(&format!(
+        "{STATE}/dreamference/logs/telemetry-export/admin-policy"
+    ));
+    std::fs::remove_file(&name).unwrap();
+    symlink(&gone, &name).unwrap();
+    held("the name of Admin's file");
+    home.admin_sets("off");
+
+    let config = at(".ragon/config.toml");
+    std::fs::remove_file(&config).unwrap();
+    symlink(&gone, &config).unwrap();
+    let mut run = home.from(other.path(), "run");
+    let out = run.stdin(Stdio::null()).output().unwrap();
+    assert_eq!(error(&out), "the configuration cannot be read");
+}
+
+/// The same for the notes in which Admin and the export say that an air gap is not settled.
+#[cfg(unix)]
+#[test]
+fn a_note_that_links_to_nothing_holds_the_export() {
+    let said = ["air-gap-not-confirmed", "air-gap-unanswered", "moved"].map(|note| {
+        let home = Home::new();
+        assert!(home.enable("https://192.0.2.7").status.success());
+        let state = format!("{STATE}/dreamference/logs/telemetry-export");
+        let note = home.0.path().join(state).join(note);
+        std::os::unix::fs::symlink(home.0.path().join("gone"), note).unwrap();
+        Running::of(&mut home.command("run")).says()
+    });
+    assert!(
+        said.iter().all(|said| said.starts_with("held: ")),
+        "{said:?}"
+    );
+}
+
 /// Admin's own home folder moved: the last change of the air gap names the file that counts, and the old
 /// one, which is gone, holds nothing any more.
 #[test]

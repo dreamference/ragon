@@ -753,14 +753,15 @@ pub fn seal_file(id: &str) -> Option<PathBuf> {
 /// wherever this process works: [`seal_dir`] judges by the working directory where seals may be
 /// written, and Codex's sandbox helper runs in each command's own folder, which the model
 /// chooses, so a command started in `/` would not have seen the seal `ragon` wrote. A seal only
-/// ever tightens the level, so one is honoured wherever it could have come from.
+/// ever tightens the level, so one is honoured wherever it could have come from, and one that cannot
+/// be read counts too.
 pub fn sealed(ids: &[&str]) -> bool {
     let Some(seals) = runtime_dir().map(|dir| dir.join(SEAL_DIR)) else {
         return false;
     };
     ids.iter()
         .filter(|id| seal_file_name(id))
-        .any(|id| seals.join(id).is_file())
+        .any(|id| read_file(&seals.join(id)).is_some())
 }
 
 /// Whether a seal written by process `pid` holds a session at `on`. A seal's content is its
@@ -894,14 +895,20 @@ pub fn resolve_guarded_read(
 }
 
 /// Reads a tier's file: `None` when it does not exist, its text, or why it could not be read.
+/// A link that leads to nothing, in the file's place or on the way to it, is not a missing file:
+/// somebody put a setting there, and it cannot be read.
 pub fn read_file(path: &Path) -> Option<FileRead> {
-    file_tier(std::fs::read_to_string(path))
+    file_tier(path, std::fs::read_to_string(path))
 }
 
-fn file_tier(result: std::io::Result<String>) -> Option<FileRead> {
+fn file_tier(path: &Path, result: std::io::Result<String>) -> Option<FileRead> {
+    let dangling = |part: &Path| part.is_symlink() && !part.exists();
     match result {
         Ok(text) => Some(Ok(text)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => path
+            .ancestors()
+            .any(dangling)
+            .then(|| Err("a link on the way to it leads to nothing".into())),
         Err(err) => Some(Err(err.to_string())),
     }
 }
@@ -911,7 +918,7 @@ fn file_tier(result: std::io::Result<String>) -> Option<FileRead> {
 pub const AUTOMATION_CONFIG_LIMIT: usize = 256 * 1024;
 
 /// Reads one tier without blocking on a pipe or device. A link is followed, as every other reader
-/// of these files does, but a link to nothing is an unreadable tier here.
+/// of these files does.
 #[cfg(feature = "automation-reader")]
 fn read_automation_file(path: &Path) -> Option<FileRead> {
     use std::io::{Error, Read};
@@ -928,15 +935,7 @@ fn read_automation_file(path: &Path) -> Option<FileRead> {
             use std::os::windows::fs::OpenOptionsExt;
             options.security_qos_flags(0); // SECURITY_ANONYMOUS
         }
-        let file = options.open(path).map_err(|err| {
-            // A link to nothing, here or on the way here, is not a tier that is absent.
-            let dangling = |part: &Path| part.is_symlink() && !part.exists();
-            if err.kind() == std::io::ErrorKind::NotFound && path.ancestors().any(dangling) {
-                Error::other("automation configuration is a dangling link")
-            } else {
-                err
-            }
-        })?;
+        let file = options.open(path)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(Error::other(
@@ -953,7 +952,7 @@ fn read_automation_file(path: &Path) -> Option<FileRead> {
         }
         Ok(text)
     };
-    file_tier(read())
+    file_tier(path, read())
 }
 
 /// A scheduled run has no interactive session tier. An invalid environment value and an
@@ -1786,17 +1785,23 @@ mod tests {
         std::fs::rename(&aside, &file).unwrap();
         assert!(!open.still(), "it was on before the old file came back");
 
-        // The file is a link: what it names comes and goes in a folder of its own.
+        // The file is a link: what it names changes in a folder of its own.
         #[cfg(unix)]
         {
-            let kept = home.join("kept");
-            std::fs::create_dir_all(&kept).unwrap();
-            std::fs::remove_file(&file).unwrap();
+            let kept = home.join("kept/policy.toml");
+            std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+            std::fs::rename(&file, &kept).unwrap();
             std::os::unix::fs::symlink("../../kept/policy.toml", &file).unwrap();
             let open = now();
-            std::fs::write(kept.join("policy.toml"), on).unwrap();
+            std::fs::rename(&kept, &aside).unwrap();
+            std::fs::write(&kept, on).unwrap();
             assert!(!open.still());
-            std::fs::remove_file(kept.join("policy.toml")).unwrap();
+            std::fs::remove_file(&kept).unwrap();
+            assert!(!open.still(), "it is gone, and the link leads to nothing");
+            tick();
+            let look = Open::now(&["thread-of-no-session"], &[&home.join("work")]);
+            assert!(look.is_none(), "what it says cannot be read");
+            std::fs::rename(&aside, &kept).unwrap();
             assert!(!open.still(), "it was on in between, behind the link");
         }
         now();
@@ -2061,10 +2066,12 @@ mod tests {
                 symlink("../deep/sub", folder).unwrap();
                 symlink("../kept/policy.toml", &file).unwrap();
                 let policy = home.join("deep/kept/policy.toml");
+                assert!(look().is_none(), "the file it names is not there");
+                write(&policy, "ragon_airgapped = \"off\"\n").unwrap();
                 let open = now();
                 write(&policy, on).unwrap();
                 assert!(!open.still());
-                remove_file(&policy).unwrap();
+                write(&policy, "ragon_airgapped = \"off\"\n").unwrap();
                 assert!(!open.still(), "it was on in between, behind both links");
             }
             "moves" => {
@@ -2583,6 +2590,67 @@ mod tests {
             (Level::On, Source::ConfigFile(binary))
         );
         assert_eq!(resolved.invalid.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A folder that is a link to `target`: a junction on Windows, which needs no right to make.
+    fn link_folder(target: &Path, at: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, at).unwrap();
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([at, target])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[test]
+    fn a_link_to_nothing_on_the_way_to_a_tier_is_a_tier_that_cannot_be_read() {
+        let dir =
+            std::env::temp_dir().join(format!("ragon-airgapped-dangling-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let real = dir.join("real");
+        std::fs::create_dir_all(real.join("inner")).unwrap();
+        std::fs::write(
+            real.join("inner/config.toml"),
+            "ragon_airgapped = \"off\"\n",
+        )
+        .unwrap();
+        link_folder(&real, &dir.join("folder"));
+        let through = dir.join("folder/inner/config.toml");
+        assert!(
+            matches!(read_file(&through), Some(Ok(_))),
+            "a link that leads somewhere"
+        );
+        assert_eq!(read_file(&dir.join("folder/inner/absent.toml")), None);
+
+        std::fs::remove_dir_all(&real).unwrap();
+        let mut unread = vec![through, dir.join("folder/config.toml"), dir.join("folder")];
+        #[cfg(unix)]
+        {
+            let file = dir.join("config.toml");
+            std::os::unix::fs::symlink(dir.join("gone.toml"), &file).unwrap();
+            unread.push(file);
+            // A link to a link to nothing, and one that leads to itself.
+            std::os::unix::fs::symlink(dir.join("config.toml"), dir.join("second")).unwrap();
+            unread.push(dir.join("second"));
+            std::os::unix::fs::symlink(dir.join("itself"), dir.join("itself")).unwrap();
+            unread.push(dir.join("itself/config.toml"));
+        }
+        for path in unread {
+            let read = read_file(&path).unwrap_or_else(|| panic!("{} is no tier", path.display()));
+            assert!(read.is_err(), "{}: {read:?}", path.display());
+            let resolved = resolve_read(None, None, &[(path.clone(), read)]);
+            assert_eq!(
+                (resolved.level, resolved.source),
+                (Level::On, Source::ConfigFile(path))
+            );
+            assert_eq!(resolved.invalid.len(), 1);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
