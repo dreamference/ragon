@@ -1,10 +1,10 @@
 //! `/api/airgapped?thread=<id>`: one thread's air-gap level, for the phone bridges, which may not
 //! use a thread at `on` (specs/DREAMFERENCE_RAGON_SIGNAL.md §11). A test binary of its own:
-//! it points `HOME` and `CODEX_HOME` at a scratch folder and sets the air-gap variables, which the
-//! tests in server.rs would see if they shared the process.
+//! it points the home folder (`HOME`, and `USERPROFILE`, which goes first on Windows) and
+//! `CODEX_HOME` at a scratch folder and sets the air-gap variables, which the tests in server.rs
+//! would see if they shared the process.
 
 use std::path::Path;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -60,12 +60,13 @@ async fn sign_in(server: &Arc<Server>) -> String {
 /// user-level answer an older `ragon web` would give; a malformed id gets no level at all.
 #[tokio::test]
 async fn one_threads_air_gap_is_the_strictest_of_its_own_its_folders_and_the_users() {
-    let dir = PathBuf::from("/tmp").join(format!("lw-airgap-thread-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lw-airgap-thread-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // SAFETY: this binary holds this one test, so nothing else reads the environment meanwhile.
     unsafe {
         std::env::set_var("HOME", dir.join("home"));
+        std::env::set_var("USERPROFILE", dir.join("home"));
         std::env::set_var("CODEX_HOME", dir.join("home/.ragon"));
         std::env::remove_var(ragon_airgapped::ENV_VAR);
         std::env::remove_var("DREAMFERENCE_CONFIG_PATH");
