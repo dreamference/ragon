@@ -71,6 +71,11 @@ DIFF_SUFFIX: Final[str] = ".diff"
 STATE_FILE: Final[str] = "cloud-state.json"
 # Windows locks this empty file in the store folder, for it cannot open a folder; it stays there.
 LOCK_FILE: Final[str] = ".cloud-store.lock"
+# A Windows host and a gate in a Linux container lock different things, and no lock of one system
+# reaches the other. Where LOCK_FILE shows that a Windows host uses the store, the holder of its own
+# side's lock also creates this file (tracker #2581).
+CLAIM_FILE: Final[str] = ".cloud-store.claim"
+CLAIM_STALE_S: Final[float] = 120.0  # a claim of the other side this old was left by a dead process
 NOTICES_FILE: Final[str] = "cloud-notices.json"
 NOTICES_MAX: Final[int] = 200
 NOTICES_LIMIT: Final[int] = 256 << 10
@@ -1182,9 +1187,11 @@ class CloudTasks:
                 held = False
             else:
                 stack.callback(os.close, lock)
+                end = time.monotonic() + wait
                 held = self._lock(lock, wait)
                 if held:
                     stack.callback(self._unlock, lock)
+                    held = self._claim_shared(stack, end)
             self._turn.held = held
             stack.callback(setattr, self._turn, "held", False)
             yield held
@@ -1197,8 +1204,6 @@ class CloudTasks:
         """
         folder = self.store_dir()
         if fcntl is None:
-            # A gate in a Linux container on a Windows machine locks the folder and does not see
-            # this lock (tracker #2581).
             return os.open(folder / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
         return os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
 
@@ -1247,6 +1252,60 @@ class CloudTasks:
             msvcrt: Any = importlib.import_module("msvcrt")
             with contextlib.suppress(OSError):
                 msvcrt.locking(lock, msvcrt.LK_UNLCK, 1)
+
+    def _claim_shared(self, stack: contextlib.ExitStack, end: float) -> bool:
+        """Claim a store that a Windows host shares; True at once for any other store."""
+        folder = self.store_dir()
+        if not (folder / LOCK_FILE).exists():
+            return True
+        if not self._claim(folder / CLAIM_FILE, end):
+            return False
+        stack.callback(self._drop_claim, folder / CLAIM_FILE)
+        return True
+
+    @classmethod
+    def _claim(cls, claim: Path, end: float) -> bool:
+        """Create the claim file that the other system sees; False when it cannot be had by `end`.
+
+        Called with this side's lock held, so a claim of this side was left by a dead process.
+
+        Raises:
+            OSError: The store cannot be written.
+        """
+        side = b"windows" if fcntl is None else b"linux"
+        while True:
+            try:
+                descriptor = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except (FileExistsError, PermissionError):  # Windows: a file being removed
+                if cls._remove_dead_claim(claim, side):
+                    continue
+                if time.monotonic() >= end:
+                    return False
+                time.sleep(STORE_RETRY_S)
+            else:
+                with os.fdopen(descriptor, "wb") as handle:
+                    handle.write(side)
+                return True
+
+    @staticmethod
+    def _remove_dead_claim(claim: Path, side: bytes) -> bool:
+        """Remove a claim of this side, or an old one of the other; True when it is gone."""
+        with contextlib.suppress(OSError):
+            old = time.time() - claim.stat().st_mtime > CLAIM_STALE_S
+            if old or claim.read_bytes() == side:
+                claim.unlink()
+                return True
+        return False
+
+    @staticmethod
+    def _drop_claim(claim: Path) -> None:
+        """Remove the claim; Windows refuses while the other side reads it, so try a few times."""
+        for _ in range(50):
+            try:
+                claim.unlink(missing_ok=True)
+                return
+            except PermissionError:
+                time.sleep(STORE_RETRY_S)
 
     def _has_turn(self) -> bool:
         """Whether this thread holds the lock of `_starts`."""
