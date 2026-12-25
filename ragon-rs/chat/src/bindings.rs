@@ -370,6 +370,9 @@ pub struct Primary {
     pub ca_pem: Option<Vec<u8>>,
 }
 
+/// What a person reads when their code was not judged, so it was not counted.
+pub const CODE_NOT_CHECKED: &str = "I could not check that code: the accounts server did not answer, or it refused this node. It was not counted as a wrong code. Try again in a moment, or ask the node's owner.";
+
 /// Why a code did not bind.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {

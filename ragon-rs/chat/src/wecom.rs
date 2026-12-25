@@ -877,11 +877,14 @@ impl Handler {
                 Err(refused) => {
                     // Only a code the primary refused is a wrong guess: an accounts service that is
                     // down must not lock a member out, or the whole bridge, until restart.
-                    if matches!(refused, crate::bindings::Refused::Invalid) {
+                    let line = if matches!(refused, crate::bindings::Refused::Invalid) {
                         self.wrong_codes.insert(message.from.clone(), tried + 1);
                         self.wrong_total += 1;
-                    }
-                    self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NotPaired, self.lang(text)));
+                        Line::NotPaired
+                    } else {
+                        Line::CodeNotChecked
+                    };
+                    self.replier.say_if_free(&chat, &message.req_id, &render(&line, self.lang(text)));
                 }
             }
         } else if crate::bindings::hint_due(&self.dir, &chat, store::now_secs()) {
