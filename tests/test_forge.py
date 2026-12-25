@@ -2577,3 +2577,41 @@ def test_rows_41_43_57_the_user_bus_is_found_without_a_login_session(monkeypatch
     assert ForgeService.user_bus_environment()["XDG_RUNTIME_DIR"] == "/run/user/4242"
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     assert ForgeService.user_bus_environment()["XDG_RUNTIME_DIR"] == str(tmp_path)
+
+
+def test_the_forge_restarts_when_the_model_port_is_closed_or_opened_again(monkeypatch):
+    """Tracker #2463: the issuer's address is fixed at the container's start."""
+    from dreamference.node.node_settings import NodeSettings
+    from dreamference.vllm_server.model_gate import ModelGate
+
+    closed = [False]
+    monkeypatch.setattr(ModelGate, "local_only", classmethod(lambda cls: closed[0]))
+    monkeypatch.setattr(NodeSettings, "advertised", classmethod(lambda cls: False))
+    monkeypatch.setattr(ForgeAppIni, "write", classmethod(lambda cls, *a: None))
+    monkeypatch.setattr(ForgeAnonymity, "write_patterns", classmethod(lambda cls, *a: None))
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
+    monkeypatch.setattr(
+        ForgeContainer,
+        "docker",
+        classmethod(
+            lambda cls, argv, *a, **k: subprocess.CompletedProcess(argv, 0, "172.30.0.1\n", "")
+        ),
+    )
+    restarts = []
+    monkeypatch.setattr(
+        ForgeService, "restart", classmethod(lambda cls: restarts.append(1) or True)
+    )
+    ForgeSettings.update_state(role="record", oauth_trust_issuer="https://primary.local:8000")
+
+    def asked_at():
+        argv = ForgeService.run_arguments()
+        return [argv[i + 1] for i, word in enumerate(argv[:-1]) if word == "--add-host"]
+
+    asked_at()
+    assert not ForgeService.rebind() and not restarts
+    closed[0] = True
+    assert ForgeService.rebind() and restarts == [1]
+    assert "primary.local:172.30.0.1" in asked_at()
+    assert not ForgeService.rebind() and restarts == [1]
+    closed[0] = False
+    assert ForgeService.rebind() and restarts == [1, 1]

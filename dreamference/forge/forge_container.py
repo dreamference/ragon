@@ -41,6 +41,8 @@ LABEL: Final[str] = "dreamference.forge=1"
 RUNNING_TRUE: Final[str] = "true"
 # The character that starts a URL's query.
 QUERY_START: Final[str] = "?"
+# What an IPv4 address has and an IPv6 one has not.
+IPV4_MARK: Final[str] = "."
 
 
 class ForgeContainer:
@@ -160,6 +162,27 @@ class ForgeContainer:
             cls.docker(["network", "create", "--label", LABEL, cls.network], timeout=60).returncode
             == 0
         )
+
+    @classmethod
+    def gateway(cls) -> str | None:
+        """Return the machine's IPv4 address on the forge's own bridge.
+
+        Returns:
+            str | None: The gateway, or None when docker does not say.
+        """
+        result = cls.docker(
+            [
+                "network",
+                "inspect",
+                cls.network,
+                "--format",
+                "{{range .IPAM.Config}}{{println .Gateway}}{{end}}",
+            ],
+            timeout=30,
+        )
+        if result.returncode != 0:
+            return None
+        return next((word for word in (result.stdout or "").split() if IPV4_MARK in word), None)
 
     @classmethod
     def fetch_refusal(cls) -> str | None:

@@ -11,7 +11,9 @@ Forgejo's local login stays on for `forge-admin`, `owner` and `mirror`.
 Forgejo fetches the discovery document itself, so its container must reach the issuer and trust
 the CA that signs it: the issuer is kept as `oauth_trust_issuer` and the forge restarted with the
 CA mounted and the issuer's address added before the source is added (it can never be added from
-a container that does not trust the gate). In 0.9.9 only the primary's forge takes the source; a
+a container that does not trust the gate). With the model port closed to the network the
+container asks the issuer's name at the gateway of the forge's own bridge, and is restarted when
+the port is closed or opened. In 0.9.9 only the primary's forge takes the source; a
 secondary's Forgejo keeps its local sign-in until 0.9.10 (owner ruling of 2026-11-25).
 """
 
@@ -53,6 +55,8 @@ STATE_ISSUER: Final[str] = "oauth_issuer"
 STATE_CLIENT: Final[str] = "oauth_client_id"
 # The issuer the container was (re)started to reach: its CA and address are in the container.
 STATE_TRUST: Final[str] = "oauth_trust_issuer"
+# The bridge address the container was started to ask the issuer at; empty while the port is open.
+STATE_GATEWAY: Final[str] = "oauth_gateway_at_start"
 SOURCE_ATTEMPTS: Final[int] = 3
 SOURCE_PAUSE_S: Final[float] = 10.0
 IPV6_MARK: Final[str] = ":"
@@ -384,6 +388,30 @@ class ForgeOauthClient:
         return usable[0] if usable else None
 
     @classmethod
+    def port_closed(cls) -> bool:
+        """Whether the issuer is this machine's gate with its model port closed to the network."""
+        from dreamference.node.node_settings import NodeSettings
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        return ModelGate.local_only() and NodeSettings.pinned_primary() is None
+
+    @classmethod
+    def closed_port_gateway(cls) -> str:
+        """Return where the container has to ask the issuer while the model port is closed.
+
+        The closed gate listens on loopback and on the gateways of Docker's networks, not on the
+        machine's LAN address.
+
+        Returns:
+            str: The gateway of the forge's bridge; empty while the port is open, without an
+            issuer, or when docker does not say.
+        """
+        state = ForgeSettings.state()
+        if not (state.get(STATE_TRUST) or state.get(STATE_ISSUER)) or not cls.port_closed():
+            return ""
+        return ForgeContainer.gateway() or ""
+
+    @classmethod
     def container_arguments(
         cls,
     ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], dict[str, str]]:
@@ -398,7 +426,13 @@ class ForgeOauthClient:
             return [], [], {}
         hosts: list[tuple[str, str]] = []
         name = urllib.parse.urlsplit(issuer).hostname
-        address = cls.resolve(name) if name else None
+        address = None
+        if name and cls.port_closed():
+            address = cls.closed_port_gateway() or None
+            if address is None:
+                print(f"⚠️  Docker did not say the forge's gateway: it cannot ask {name} yet.")
+        elif name:
+            address = cls.resolve(name)
         if name and address:
             hosts.append((name, address))
         ca = cls.ca_file(issuer)
