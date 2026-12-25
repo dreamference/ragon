@@ -1136,6 +1136,252 @@ fn macos_launchd_registration_records_one_run() {
     assert!(runs[0].scheduled_at_ms > created_ms, "the schedule started it: {runs:?}");
 }
 
+/// Pieces of [`windows_service_registration_records_one_run`]. Everything lives in a private home
+/// and under a service name no installation has.
+#[cfg(windows)]
+mod service_smoke {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+    use std::time::{Duration, Instant};
+
+    use ragon_automations_sched::service::{ServiceSpec, WINDOWS_SERVICE_NAME, windows_service_commands};
+
+    /// What `sc.exe query` exits with for a service that does not exist.
+    const NO_SUCH_SERVICE: Option<i32> = Some(1060);
+    /// The stand-in's answer, which only the runner can put in a record.
+    pub const ANSWER: &str = "The smoke run is done.";
+
+    /// `ragon app-server` as the runner talks to it: one turn that completes at once, on a machine
+    /// whose sandbox is set up.
+    const APP_SERVER: &str = r##"
+use std::io::BufRead;
+
+fn main() {
+    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        let Some(id) = line.strip_prefix("{\"id\":").and_then(|rest| rest.split(',').next()) else { continue };
+        let asks = |method: &str| line.contains(&format!("\"method\":\"{method}\""));
+        let result = if asks("configRequirements/read") {
+            r#"{"requirements":null}"#
+        } else if asks("config/read") {
+            r#"{"config":{"sandbox_mode":"read-only","windows":{"sandbox":"elevated"}},"origins":{}}"#
+        } else if asks("windowsSandbox/readiness") {
+            r#"{"status":"ready"}"#
+        } else if asks("thread/start") {
+            r#"{"thread":{"id":"smoke"},"sandbox":{"type":"readOnly"},"approvalPolicy":"never"}"#
+        } else if asks("turn/start") {
+            r#"{"turn":{"id":"turn","status":"inProgress"}}"#
+        } else {
+            "{}"
+        };
+        println!("{{\"id\":{id},\"result\":{result}}}");
+        if asks("turn/start") {
+            println!(r#"{{"method":"item/completed","params":{{"threadId":"smoke","item":{{"type":"agentMessage","text":"ANSWER"}}}}}}"#);
+            println!(r#"{{"method":"turn/completed","params":{{"threadId":"smoke","turn":{{"id":"turn","status":"completed"}}}}}}"#);
+        }
+    }
+}
+"##;
+
+    fn run(program: &str, args: &[&str]) -> Output {
+        Command::new(program).args(args).output().unwrap()
+    }
+
+    fn done(program: &str, args: &[&str]) {
+        let output = run(program, args);
+        assert!(output.status.success(), "{program} {args:?}: {output:?}");
+    }
+
+    /// One registered service. Dropping it, also in a panic, stops and deletes that service and no
+    /// other.
+    pub struct Service {
+        name: String,
+    }
+
+    impl Service {
+        /// Registers what `windows_service_commands` says, under a name of the test's own, and
+        /// starts it. Its virtual account needs no password, is no administrator and goes with it.
+        pub fn start(mut spec: ServiceSpec, model: &str) -> Service {
+            let name = format!("RagonAutomationsSmoke{}", std::process::id());
+            let account = format!(r"NT SERVICE\{name}");
+            spec.account = Some(account.clone());
+            assert_eq!(run("sc.exe", &["query", &name]).status.code(), NO_SUCH_SERVICE, "{name} exists already");
+            eprintln!("registering {name}; by hand: sc.exe stop {name} & sc.exe delete {name}");
+            let service = Service { name };
+            let name = service.name.as_str();
+            for command in windows_service_commands(&spec).unwrap() {
+                assert_eq!(command[1], WINDOWS_SERVICE_NAME, "{command:?}");
+                // Two services may not share the name a person sees either.
+                let command: Vec<&str> = command
+                    .iter()
+                    .map(|word| if word == WINDOWS_SERVICE_NAME || word == "Ragon automations" { name } else { word })
+                    .collect();
+                done("sc.exe", &command);
+            }
+            // The installer's part: the account may use the folder that holds the store.
+            done("icacls.exe", &[&spec.home, "/grant", &format!("{account}:(OI)(CI)F"), "/Q"]);
+            // The service gets no environment of this process, so its own names the stand-in model.
+            let key = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{name}");
+            let model = format!("DREAMFERENCE_VLLM_HOST={model}");
+            done("reg.exe", &["add", &key, "/v", "Environment", "/t", "REG_MULTI_SZ", "/d", &model, "/f"]);
+            done("sc.exe", &["start", name]);
+            service
+        }
+
+        /// What the service manager says of it, for a failure's message.
+        pub fn state(&self) -> String {
+            String::from_utf8_lossy(&run("sc.exe", &["queryex", &self.name]).stdout).into_owned()
+        }
+
+        fn remove(&self) -> bool {
+            // Deleted first, so that no restart after a failure can bring it back.
+            let _ = run("sc.exe", &["delete", &self.name]);
+            let _ = run("sc.exe", &["stop", &self.name]);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while run("sc.exe", &["query", &self.name]).status.code() != NO_SUCH_SERVICE {
+                if Instant::now() > deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            true
+        }
+    }
+
+    impl Drop for Service {
+        fn drop(&mut self) {
+            let gone = self.remove();
+            if !gone {
+                eprintln!("{0} is still there; run: sc.exe stop {0} & sc.exe delete {0}", self.name);
+            }
+            assert!(gone || std::thread::panicking(), "the registration was not removed");
+        }
+    }
+
+    /// The real runner, built from the sibling crate against the real store.
+    fn build_runner() -> PathBuf {
+        let profile_dir = Path::new(env!("CARGO_BIN_EXE_ragon-automations-serve")).parent().unwrap();
+        let mut build = Command::new(env!("CARGO"));
+        build
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../automations-runner"))
+            .args(["build", "--bin", "ragon-automation-run-one", "--target-dir"])
+            .arg(profile_dir.parent().unwrap());
+        if profile_dir.ends_with("release") {
+            build.arg("--release");
+        }
+        assert!(build.status().unwrap().success(), "the runner did not build");
+        profile_dir.join("ragon-automation-run-one.exe")
+    }
+
+    /// Puts the scheduler, the runner and the stand-in `ragon.exe` side by side, as an installation
+    /// has them, and returns the scheduler.
+    pub fn install(bin: &Path) -> PathBuf {
+        std::fs::create_dir(bin).unwrap();
+        let serve = bin.join("ragon-automations-serve.exe");
+        std::fs::copy(env!("CARGO_BIN_EXE_ragon-automations-serve"), &serve).unwrap();
+        std::fs::copy(build_runner(), bin.join("ragon-automation-run-one.exe")).unwrap();
+        let source = bin.with_file_name("ragon.rs");
+        std::fs::write(&source, APP_SERVER.replace("ANSWER", ANSWER)).unwrap();
+        let built = Command::new("rustc").args(["--edition", "2024", "-o"]).arg(bin.join("ragon.exe")).arg(&source).output().unwrap();
+        assert!(built.status.success(), "{built:?}");
+        serve
+    }
+
+    /// A model server that answers every request, so the run does not wait for a real one.
+    pub fn model() -> String {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"session_pool\":3}");
+            }
+        });
+        address
+    }
+}
+
+/// The commands of `windows_service_commands`, carried out on the real service manager: the
+/// scheduler it starts fires an every-minute automation and the real runner records the run
+/// (tracker #1017, #295). Only the service's names differ, and `ragon app-server` and the model are
+/// stand-ins.
+///
+/// It turns red when the registration breaks (drop the `--service` word from the command line in
+/// src/service.rs) and when the runner does (drop `.arg(&record.run_id)` in `HostMachine::start`,
+/// src/host.rs).
+#[cfg(windows)]
+#[test]
+#[ignore = "registers a Windows service, which takes an administrator; windows.yml runs it by name"]
+fn windows_service_registration_records_one_run() {
+    use ragon_automations_sched::serve::now_ms;
+    use ragon_automations_sched::service::ServiceSpec;
+    use std::time::{Duration, Instant};
+
+    // Declared before the service, so the folder outlives the registration. The space is for the
+    // quoting of the command line.
+    let root = TempDir::with_prefix("ragon smoke ").unwrap();
+    let path = |name: &str| root.path().join(name).to_str().unwrap().to_owned();
+    let serve = service_smoke::install(&root.path().join("bin"));
+    // Not `<home>\.ragon`, the default: the store is found only through the registration.
+    let store = AutomationStore::new(path("store"));
+    for folder in ["project", "store"] {
+        std::fs::create_dir(path(folder)).unwrap();
+    }
+    std::fs::write(path(r"store\config.toml"), "[features]\nautomations_wave2 = true\n").unwrap();
+
+    let created_ms = now_ms();
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("smoke".to_string()),
+            kind: AutomationKind::Cron,
+            name: "smoke".to_string(),
+            prompt: "Say that the smoke run is done.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "RRULE:FREQ=MINUTELY;INTERVAL=1".to_string(),
+            cwds: vec![path("project")],
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: BTreeMap::new(),
+        },
+        created_ms,
+    )
+    .unwrap();
+    store.create(&file, None).unwrap();
+
+    let service = service_smoke::Service::start(
+        ServiceSpec {
+            program: serve.to_str().unwrap().to_owned(),
+            args: Vec::new(),
+            codex_home: path("store"),
+            home: root.path().to_str().unwrap().to_owned(),
+            account: None,
+            log_dir: String::new(),
+        },
+        &service_smoke::model(),
+    );
+    // The first due time is at most a minute away; the rest is for a slow machine.
+    let deadline = Instant::now() + Duration::from_secs(150);
+    let runs = loop {
+        // A record that is being replaced reads as an error; the next look has it.
+        let runs = store.list_runs(Some("smoke"), None).unwrap_or_default();
+        if runs.iter().any(|run| run.ended_at_ms.is_some()) || Instant::now() > deadline {
+            break runs;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let state = service.state();
+    drop(service);
+
+    assert_eq!(runs.len(), 1, "{runs:?}\n{state}");
+    assert_eq!(runs[0].state, RunState::Done, "{runs:?}\n{state}");
+    assert_eq!(runs[0].final_message.as_deref(), Some(service_smoke::ANSWER), "{runs:?}");
+    assert!(runs[0].scheduled_at_ms > created_ms, "the schedule started it: {runs:?}");
+}
+
 #[test]
 fn a_run_over_the_machines_cap_waits_under_one_id_and_starts_when_a_place_is_free() {
     let mut rig = rig(HOURLY);

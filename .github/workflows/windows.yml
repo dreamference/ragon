@@ -146,7 +146,7 @@ jobs:
           set -euo pipefail
           mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
           trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml' EXIT
-          for crate in automations-runner automations-sched; do
+          for crate in automations automations-runner automations-sched; do
             cargo test --release --no-fail-fast --manifest-path "ragon-rs/$crate/Cargo.toml"
           done
       - name: Test the Windows sidecars for the nightly gate
@@ -279,6 +279,23 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           python -c "import os; from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR as C, CodexBrandedBuilder as B; src = os.path.join(C, 'src'); env = dict(B.fetch_rusty_v8(src), RAGON_EXPORT=os.path.join(src, 'codex-rs'), CARGO_TARGET_DIR=os.path.join(C, 'target'), CARGO_PROFILE_RELEASE_DEBUG='none', CARGO_PROFILE_RELEASE_STRIP='debuginfo'); open(os.environ['GITHUB_ENV'], 'a').write(''.join(f'{k}={v}\n' for k, v in env.items()))"
+      # The phone page on the three routes, and that a Windows node offers no "Phone on the overlay"
+      # button (tracker #1017, #848). A filter that matches nothing passes, so the results are counted.
+      - name: Phone page tests
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Set-Location $env:RAGON_EXPORT
+          cargo test --release -p ragon-web-server --test phone | Tee-Object -Variable page
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($name in "the_page_is_served_on_the_lan_and_the_overlay_and_the_internet_only_when_switched_on",
+                            "the_page_drives_attach_approval_and_a_task_on_each_route") {
+            if ($page -notcontains "test $name ... ok") { throw "$name did not run" }
+          }
+          $button = "a_windows_remote_access_node_is_not_offered_the_phone_button"
+          cargo test --release -p ragon-web-server --lib -- $button | Tee-Object -Variable lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($lib -notcontains "test cli::tests::$button ... ok") { throw "$button did not run" }
       - name: Launcher tests
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -535,6 +552,21 @@ jobs:
             throw "the scheduler does not run"
           }
           Get-Content $tick
+      # The scheduler as a service of its own, registered under a name no installation has: one run of
+      # an every-minute automation is recorded and the service is gone again (tracker #1017, #295).
+      - name: Scheduler service registration
+        if: ${{ !cancelled() }}
+        shell: powershell
+        timeout-minutes: 25
+        run: |
+          $name = "windows_service_registration_records_one_run"
+          Rename-Item ragon-rs\Cargo.toml Cargo.toml.launcher
+          cargo test --release --manifest-path ragon-rs\automations-sched\Cargo.toml --test scheduler -- --ignored --exact $name | Tee-Object -Variable said
+          $code = $LASTEXITCODE
+          Rename-Item ragon-rs\Cargo.toml.launcher Cargo.toml
+          if ($code -ne 0) { throw "the scheduler's service did not record its run (exit $code)" }
+          if ($said -notcontains "test $name ... ok") { throw "$name did not run" }
+          if (Get-Service "RagonAutomationsSmoke*") { throw "the test left its service" }
       # What the sandbox refuses (tests/test_sandbox_binary.py is the Linux one): under
       # workspace-write a command writes inside its workspace and not beside it, and a path the
       # permission profile denies cannot be read. The same commands with the sandbox off must do
