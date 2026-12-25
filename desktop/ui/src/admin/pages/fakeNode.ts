@@ -62,10 +62,13 @@ export async function typeInto(el: HTMLInputElement, value: string) {
 export async function settled(node: { events: string[] }, before: number, reread: string) {
   for (let turn = 0; turn < 400; turn++) {
     const ran = node.events.findIndex((event, at) => at >= before && event.startsWith("do:"));
-    if (ran >= 0 && node.events.slice(ran).includes(`read:${reread}`)) break;
+    if (ran >= 0 && node.events.slice(ran).includes(`read:${reread}`)) {
+      await act(async () => undefined);
+      return;
+    }
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
   }
-  await act(async () => undefined);
+  throw new Error(`no change followed by read:${reread}; events since the press: ${node.events.slice(before).join(", ") || "none"}`);
 }
 
 /** The confirmation dialog of a dangerous action: the password, the node's name where it is asked, then the confirming button. */
