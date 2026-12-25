@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, ClassVar, Final, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Final, TypeVar
 
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
@@ -49,7 +49,6 @@ from dreamference.hardware.model_matrix_registry import (
     require_pinned_image,
 )
 from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
-from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
 from dreamference.vllm_server.ragon_serve_launch_builder import (
     RAGON_SERVE_PROGRAM,
     TELEMETRY_FLAG,
@@ -59,6 +58,9 @@ from dreamference.vllm_server.ragon_serve_launch_builder import (
 from dreamference.vllm_server.sglang_launch_builder import SGLangLaunchBuilder
 from dreamference.vllm_server.vllm_log_streamer import VLLMLogStreamer
 from dreamference.vllm_server.vllm_server_status import VLLMServerStatus
+
+if TYPE_CHECKING:
+    from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
 
 _T = TypeVar("_T")
 
@@ -2804,6 +2806,9 @@ class VLLMServerManager:
         self.watchdog = None
         self.psi_guard_running = False
         if cmd and cmd[0] == DOCKER_BINARY:
+            # Not at the top: the unit runs that module with `python -m`, and Python warns on
+            # every start of it when the package has already imported it.
+            from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
 
             def _report(reason: str, pressure: float, window_s: float) -> None:
                 _say(

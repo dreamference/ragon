@@ -1,6 +1,11 @@
 """The `ragon-psi-guard` user unit: started with the server, stopped with it; systemd mocked."""
 
+import os
+import shlex
 import subprocess
+from pathlib import Path
+
+import pytest
 
 from dreamference.vllm_server import psi_guard_unit, psi_watchdog
 from dreamference.vllm_server.psi_guard_unit import PSI_GUARD_UNIT, PsiGuardUnit
@@ -117,3 +122,17 @@ def test_server_stop_stops_the_unit(monkeypatch, tmp_path):
 
 def test_main_needs_exactly_one_container():
     assert psi_watchdog.main([]) == 2
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a systemd unit")
+def test_the_units_command_starts_without_a_word_on_standard_error():
+    # Whatever Python says there stands in the journal at every start of the guard.
+    text = PsiGuardUnit.unit_text("c1")
+    command = next(line for line in text.splitlines() if line.startswith("ExecStart="))
+    argv = shlex.split(command.partition("=")[2])
+    assert argv.pop() == "c1"  # Without a container it says how to use it and ends.
+    ended = subprocess.run(
+        argv, capture_output=True, text=True, timeout=60, cwd=Path(__file__).parents[1]
+    )
+    assert (ended.returncode, ended.stderr) == (2, "")
+    assert ended.stdout.startswith("usage:")

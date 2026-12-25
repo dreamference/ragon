@@ -164,9 +164,7 @@ def test_the_start_says_once_that_an_engine_does_not_take_the_flag(
         raise LaunchedError
 
     monkeypatch.setattr("dreamference.vllm_server.vllm_server_manager.subprocess.run", run)
-    monkeypatch.setattr(
-        "dreamference.vllm_server.vllm_server_manager.MemoryPressureWatchdog.start", guard
-    )
+    monkeypatch.setattr("dreamference.vllm_server.psi_watchdog.MemoryPressureWatchdog.start", guard)
     node(text, features)
     with pytest.raises(LaunchedError):
         mgr.start_server(
