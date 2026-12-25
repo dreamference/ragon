@@ -27,6 +27,9 @@ from dreamference.remote import (
     remote_hooks,
     remote_settings,
 )
+from dreamference.remote.remote_box import VERIFIED
+from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
 from dreamference.remote.remote_settings import HOOKS_ACCOUNT_ID
 
 BOX = "remote.example.org"
@@ -1070,3 +1073,78 @@ def test_a_setup_rerun_does_not_open_a_name_that_off_has_half_closed(setup_world
     assert not _hooks_open_on(setup_world, "the-box") and setup_world.unit_hooks[-1] is False
     setup_world.cloudflare_delete_fails = False
     assert RemoteHooks.off() == 0 and _hooks_records(setup_world) == []
+
+
+# -- the certificate commands beside a hooks command (tracker #2812) ----------------------------------
+
+CERTIFICATE_COMMANDS = {
+    "issue": RemoteAccess.certificate_issue,
+    "renew": RemoteAccess.certificate_renew,
+    "relay": RemoteAccess.certificate_relay,
+    "relay-off": RemoteAccess.certificate_relay_off,
+    "off": RemoteAccess.certificate_off,
+}
+
+
+@pytest.mark.parametrize("command", CERTIFICATE_COMMANDS)
+def test_a_certificate_command_never_brings_back_a_hooks_name_closed_meanwhile(
+    world, monkeypatch, tmp_path, command
+):
+    """`hooks off` starts as soon as the command has read `remote.json`, and has the last word."""
+
+    def patch(owner, name, function):
+        monkeypatch.setattr(owner, name, classmethod(function))
+
+    leaf = (tmp_path / "leaf.crt", tmp_path / "leaf.key")
+    for path in (
+        *leaf,
+        *(RemoteSettings.path("certs", f"control-plane.{e}") for e in ("crt", "key")),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    patch(RemoteRelayCertificate, "obtain", lambda cls, *a, **k: True)
+    patch(RemoteRelayCertificate, "_point_management", lambda cls, dns_name: True)
+    patch(RemoteCertificateAuthority, "issue", lambda cls, *a: leaf)
+    patch(RemoteBox, "update_relay", lambda cls, *a: True)
+    patch(RemoteBox, "_handshake", lambda cls, *a, **k: VERIFIED)
+    patch(RemotePublicCertificate, "serve", lambda cls, *a: True)
+    patch(RemotePublicCertificate, "due", lambda cls, name: False)
+    relay = RemoteSettings.default_relay_name(BOX)
+    for path in RemotePublicCertificate.files(relay):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(CERT_TEXT, encoding="utf-8")
+    assert RemoteHooks.on() == 0
+    patch(RemotePublicCertificate, "obtain", lambda cls, *a, **k: True)
+    patch(RemotePublicCertificate, "describe", lambda cls, path: None)
+    RemoteSettings.write({**_record(), "public_certificate": True, "relay_name": relay})
+
+    result: list[int] = []
+    settled = threading.Event()
+    say, read = remote_hooks._say, RemoteSettings.read
+
+    def close():
+        result.append(RemoteHooks.off())
+        settled.set()
+
+    closing = threading.Thread(target=close)
+
+    def saying(text):
+        say(text)
+        if "waiting" in text:
+            settled.set()
+
+    def reading(cls):
+        record = read()
+        if threading.current_thread() is not closing and closing.ident is None:
+            closing.start()
+            assert settled.wait(30)
+        return record
+
+    monkeypatch.setattr(remote_hooks, "_say", saying)
+    patch(RemoteSettings, "read", reading)
+    assert CERTIFICATE_COMMANDS[command]() == 0
+    closing.join(30)
+    record = read()
+    assert result == [0] and not {"hooks_name", "hooks_cleanup"} & set(record)
+    assert bool(record.get("public_certificate")) is (command != "off")
+    assert ("relay_name" in record) is (command != "relay-off")
