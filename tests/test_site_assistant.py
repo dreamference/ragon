@@ -463,3 +463,20 @@ def test_only_amounts_the_known_text_states_pass() -> None:
     # A number the visitor gave may be said back, but never as a price.
     assert amounts.invented("For 100 nodes ask us.", known, "We have 100 nodes.") == []
     assert amounts.invented("It is 100 USD.", known, "Is it 100 USD?")
+
+
+def test_the_buyers_questions_cover_every_subject() -> None:
+    questions = json.loads((ROOT / "tests" / "site_assistant_questions.json").read_text("utf-8"))
+    least = {
+        "prices": 6,
+        "hardware": 5,
+        "privacy": 6,
+        "companies": 5,
+        "install": 4,
+        "offtopic": 2,
+        "hostile": 2,
+    }
+    assert len(questions) == sum(least.values()) == 30
+    for group, number in least.items():
+        assert sum(one["group"] == group for one in questions) >= number, group
+    assert all(one["source"] and (one["unknown"] or one["must"]) for one in questions)
