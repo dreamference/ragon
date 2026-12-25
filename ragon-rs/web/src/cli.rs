@@ -672,18 +672,28 @@ fn end_windows_server(state: &Path) -> Result<bool, String> {
 /// `CODEX_HOME`: it belongs to the user's own `.ragon`, and only that home may take it away.
 const FOREIGN_HOME: &str = "CODEX_HOME names another folder than your own .ragon";
 
-/// Stops the server of one home on Windows or macOS. `own`: the home is the user's own `.ragon`; any
-/// other leaves the start at the sign-in alone. On macOS that is the only server there is to stop.
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code, reason = "Windows and macOS only; tested everywhere"))]
+/// The refusal of `ragon web start` for a home that is not the user's own: the one agent (macOS) or
+/// unit (Linux) carries no `CODEX_HOME`, so it would restart the user's own server and serve nothing
+/// of the folder named. Windows starts that home's server beside the task.
+fn start_refusal(system: &str, own: bool) -> Option<String> {
+    (!own && system != "windows").then(|| {
+        format!(
+            "Nothing was started: {FOREIGN_HOME}, and the server that starts in the background belongs to your own. Run `ragon web serve --port <port>` to serve that folder, or `ragon web start` without CODEX_HOME for your own."
+        )
+    })
+}
+
+/// Stops the server of one home. `own`: the home is the user's own `.ragon`; any other leaves the
+/// start at the sign-in alone. On macOS and Linux that is the only server there is to stop.
 fn stop_server(
     system: &str,
     own: bool,
     remove_sign_in: impl FnOnce() -> Result<bool, String>,
     end_server: impl FnOnce() -> Result<bool, String>,
 ) -> Result<(), String> {
-    if !own && system == "macos" {
+    if !own && system != "windows" {
         return Err(format!(
-            "Nothing was stopped: {FOREIGN_HOME}, and the server that starts at your sign-in belongs to your own. Run `ragon web stop` without CODEX_HOME to stop that one."
+            "Nothing was stopped: {FOREIGN_HOME}, and the server that starts in the background belongs to your own. Run `ragon web stop` without CODEX_HOME to stop that one."
         ));
     }
     // The start at the sign-in first: it would start the server again.
@@ -814,19 +824,22 @@ fn stop(environment: &Environment) -> i32 {
     #[cfg(windows)]
     let result = stop_windows(environment);
     #[cfg(not(windows))]
-    let result = if cfg!(target_os = "macos") {
+    let result = {
         let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
-        let target = format!("{}/{LAUNCHD_LABEL}", launchd_domain());
-        stop_server("macos", own, || launchctl(&["bootout", &target]).map(|()| true), || Ok(false))
-    } else {
-        let stopped = systemctl(&["stop", UNIT_NAME]);
-        // A server that had already failed stays "failed" after a stop, and the node monitor would
-        // take it for one to repair.
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "reset-failed", UNIT_NAME])
-            .stderr(std::process::Stdio::null())
-            .status();
-        stopped
+        let service = || {
+            if cfg!(target_os = "macos") {
+                return launchctl(&["bootout", &format!("{}/{LAUNCHD_LABEL}", launchd_domain())]).map(|()| true);
+            }
+            let stopped = systemctl(&["stop", UNIT_NAME]);
+            // A server that had already failed stays "failed" after a stop, and the node monitor would
+            // take it for one to repair.
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "reset-failed", UNIT_NAME])
+                .stderr(std::process::Stdio::null())
+                .status();
+            stopped.map(|()| true)
+        };
+        stop_server(std::env::consts::OS, own, service, || Ok(false))
     };
     match result {
         Ok(()) => {
@@ -1689,6 +1702,11 @@ fn start(args: &[String], environment: &Environment) -> i32 {
     };
     if lan && !advertised_web(&environment.home) {
         eprintln!("{}", lan_refusal(cfg!(windows)));
+        return 1;
+    }
+    let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
+    if let Some(refused) = start_refusal(std::env::consts::OS, own) {
+        eprintln!("{refused}");
         return 1;
     }
     if !cfg!(target_os = "linux") && taken_by_another(&environment.state_dir(), port) {
