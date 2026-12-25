@@ -143,6 +143,7 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/cancel": { method: "POST", path: "cancel" },
   "admin/logTicket": { method: "POST", path: "logTicket" },
   "admin/audit": { method: "GET", path: "audit" },
+  "admin/messageLog": { method: "GET", path: "message-log" },
   "admin/pick": { method: "GET", path: "pick" },
 };
 

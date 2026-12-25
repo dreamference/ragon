@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "ఈ నోడ్‌లోని వెర్షన్‌లు మారాయి. ఏదీ రోల్ బ్యాక్ కాలేదు. రెండు వెర్షన్‌లను తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.",
   "admin.updates.updatesText.disabled": "ఈ నోడ్‌లో అప్‌డేట్ రోల్‌బ్యాక్ ఆఫ్ చేయబడింది. ఏదీ మారలేదు.",
   "admin.updates.updatesText.conflict": "ఈ నోడ్ అప్‌డేట్ లేదా రోల్‌బ్యాక్ పూర్తి కాలేదు. ఏదీ మారలేదు.",
-  "admin.updates.updatesText.failed": "రోల్‌బ్యాక్ ప్రారంభం కాలేదు."
+  "admin.updates.updatesText.failed": "రోల్‌బ్యాక్ ప్రారంభం కాలేదు.",
+  "admin.messageLog.messageLogText.title": "సందేశాల లాగ్",
+  "admin.messageLog.messageLogText.scope": "ప్రైమరీ నోడ్‌లోని KakaoTalk, WeChat, WeCom బ్రిడ్జ్‌ల ప్రైవేట్ సందేశాలు, 30 రోజులు ఉంచబడతాయి.",
+  "admin.messageLog.messageLogText.columns.direction": "దిశ",
+  "admin.messageLog.messageLogText.columns.sender": "పంపినవారు",
+  "admin.messageLog.messageLogText.columns.text": "సందేశం",
+  "admin.messageLog.messageLogText.directions.in": "అందింది",
+  "admin.messageLog.messageLogText.directions.out": "పంపబడింది",
+  "admin.messageLog.messageLogText.none": "ఈ పేజీలో సందేశాలు లేవు.",
+  "admin.messageLog.messageLogText.older": "పాత సందేశాలు",
+  "admin.messageLog.messageLogText.newer": "కొత్త సందేశాలు",
+  "admin.messageLog.messageLogText.loading": "సందేశాల లాగ్ చదువుతోంది…",
+  "admin.messageLog.messageLogText.failed": "సందేశాల లాగ్ చదవలేకపోయింది."
 }

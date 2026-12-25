@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "このノードのバージョンが変わりました。ロールバックは行われていません。2 つのバージョンを確認して、もう一度お試しください。",
   "admin.updates.updatesText.disabled": "このノードでは更新のロールバックがオフになっています。何も変更されていません。",
   "admin.updates.updatesText.conflict": "このノードの更新またはロールバックが完了していません。何も変更されていません。",
-  "admin.updates.updatesText.failed": "ロールバックは開始されませんでした。"
+  "admin.updates.updatesText.failed": "ロールバックは開始されませんでした。",
+  "admin.messageLog.messageLogText.title": "メッセージログ",
+  "admin.messageLog.messageLogText.scope": "プライマリノード上の KakaoTalk、WeChat、WeCom ブリッジの個人メッセージ。30 日間保存されます。",
+  "admin.messageLog.messageLogText.columns.direction": "方向",
+  "admin.messageLog.messageLogText.columns.sender": "送信者",
+  "admin.messageLog.messageLogText.columns.text": "メッセージ",
+  "admin.messageLog.messageLogText.directions.in": "受信",
+  "admin.messageLog.messageLogText.directions.out": "送信",
+  "admin.messageLog.messageLogText.none": "このページにメッセージはありません。",
+  "admin.messageLog.messageLogText.older": "古いメッセージ",
+  "admin.messageLog.messageLogText.newer": "新しいメッセージ",
+  "admin.messageLog.messageLogText.loading": "メッセージログを読み込み中…",
+  "admin.messageLog.messageLogText.failed": "メッセージログを読み込めませんでした。"
 }

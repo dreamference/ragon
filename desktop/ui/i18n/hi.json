@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "इस नोड पर संस्करण बदल गए हैं। कुछ भी वापस नहीं लिया गया। दोनों संस्करण जाँचें और फिर कोशिश करें।",
   "admin.updates.updatesText.disabled": "इस नोड पर अपडेट रोलबैक बंद कर दिया गया था। कुछ भी नहीं बदला गया।",
   "admin.updates.updatesText.conflict": "इस नोड का कोई अपडेट या रोलबैक पूरा नहीं हुआ है। कुछ भी नहीं बदला गया।",
-  "admin.updates.updatesText.failed": "रोलबैक शुरू नहीं हुआ।"
+  "admin.updates.updatesText.failed": "रोलबैक शुरू नहीं हुआ।",
+  "admin.messageLog.messageLogText.title": "संदेश लॉग",
+  "admin.messageLog.messageLogText.scope": "प्राइमरी नोड पर KakaoTalk, WeChat और WeCom ब्रिज के निजी संदेश, 30 दिन तक रखे जाते हैं।",
+  "admin.messageLog.messageLogText.columns.direction": "दिशा",
+  "admin.messageLog.messageLogText.columns.sender": "भेजने वाला",
+  "admin.messageLog.messageLogText.columns.text": "संदेश",
+  "admin.messageLog.messageLogText.directions.in": "प्राप्त",
+  "admin.messageLog.messageLogText.directions.out": "भेजा गया",
+  "admin.messageLog.messageLogText.none": "इस पेज पर कोई संदेश नहीं है।",
+  "admin.messageLog.messageLogText.older": "पुराने संदेश",
+  "admin.messageLog.messageLogText.newer": "नए संदेश",
+  "admin.messageLog.messageLogText.loading": "संदेश लॉग पढ़ा जा रहा है…",
+  "admin.messageLog.messageLogText.failed": "संदेश लॉग पढ़ा नहीं जा सका।"
 }

@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "The versions for this node don change. Nothing go back. Check the two versions and try again.",
   "admin.updates.updatesText.disabled": "Dem don off update rollback for this node. Nothing change.",
   "admin.updates.updatesText.conflict": "One update or rollback for this node never finish. Nothing change.",
-  "admin.updates.updatesText.failed": "The rollback no start."
+  "admin.updates.updatesText.failed": "The rollback no start.",
+  "admin.messageLog.messageLogText.title": "Messages wey we keep",
+  "admin.messageLog.messageLogText.scope": "Private messages of KakaoTalk, WeChat and WeCom bridges for the primary node, we dey keep dem for 30 days.",
+  "admin.messageLog.messageLogText.columns.direction": "Which way",
+  "admin.messageLog.messageLogText.columns.sender": "Person wey send am",
+  "admin.messageLog.messageLogText.columns.text": "Wetin dem write",
+  "admin.messageLog.messageLogText.directions.in": "E don enter",
+  "admin.messageLog.messageLogText.directions.out": "E don go",
+  "admin.messageLog.messageLogText.none": "No message dey for this page.",
+  "admin.messageLog.messageLogText.older": "Messages wey old pass",
+  "admin.messageLog.messageLogText.newer": "Messages wey new pass",
+  "admin.messageLog.messageLogText.loading": "We dey read the messages…",
+  "admin.messageLog.messageLogText.failed": "We no fit read the messages."
 }

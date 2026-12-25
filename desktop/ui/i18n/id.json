@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "Versi pada node ini berubah. Tidak ada yang dikembalikan. Periksa kedua versi dan coba lagi.",
   "admin.updates.updatesText.disabled": "Pengembalian pembaruan dimatikan pada node ini. Tidak ada yang diubah.",
   "admin.updates.updatesText.conflict": "Pembaruan atau pengembalian node ini belum selesai. Tidak ada yang diubah.",
-  "admin.updates.updatesText.failed": "Pengembalian tidak dimulai."
+  "admin.updates.updatesText.failed": "Pengembalian tidak dimulai.",
+  "admin.messageLog.messageLogText.title": "Log pesan",
+  "admin.messageLog.messageLogText.scope": "Pesan pribadi dari jembatan KakaoTalk, WeChat, dan WeCom di node primer, disimpan selama 30 hari.",
+  "admin.messageLog.messageLogText.columns.direction": "Arah",
+  "admin.messageLog.messageLogText.columns.sender": "Pengirim",
+  "admin.messageLog.messageLogText.columns.text": "Pesan",
+  "admin.messageLog.messageLogText.directions.in": "Diterima",
+  "admin.messageLog.messageLogText.directions.out": "Dikirim",
+  "admin.messageLog.messageLogText.none": "Tidak ada pesan di halaman ini.",
+  "admin.messageLog.messageLogText.older": "Pesan lebih lama",
+  "admin.messageLog.messageLogText.newer": "Pesan lebih baru",
+  "admin.messageLog.messageLogText.loading": "Membaca log pesan…",
+  "admin.messageLog.messageLogText.failed": "Log pesan tidak dapat dibaca."
 }
