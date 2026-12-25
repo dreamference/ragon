@@ -174,8 +174,8 @@ fn automations_enabled_in(paths: &[PathBuf]) -> bool {
             .get("features")
             .or_else(|| parsed.get("feature_requirements"))
             .and_then(|features| features.get("in_app_local_automation"))
-            .and_then(toml::Value::as_bool)
-            == Some(false);
+            // Present but not `true` (a string, a number) is off, never absent.
+            .is_some_and(|value| value.as_bool() != Some(true));
         if disabled {
             return false;
         }
@@ -576,6 +576,17 @@ if [ "$5" = large ]; then head -c 17000 /dev/zero; else echo '{"results":[]}'; f
         assert!(!configured_automations_enabled(&home));
         std::fs::write(home.join("requirements.toml"), "[features]\nin_app_local_automation = true\n").unwrap();
         assert!(configured_automations_enabled(&home));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    // Bug #2462.
+    #[test]
+    fn a_requirements_switch_that_is_not_plain_true_turns_the_gate_off() {
+        let home = scratch("requirements-values");
+        for (value, enabled) in [("true", true), ("false", false), ("\"true\"", false), ("1", false), ("[true]", false)] {
+            std::fs::write(home.join("requirements.toml"), format!("[features]\nin_app_local_automation = {value}\n")).unwrap();
+            assert_eq!(configured_automations_enabled(&home), enabled, "value {value}");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 

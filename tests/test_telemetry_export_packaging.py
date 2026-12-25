@@ -25,6 +25,7 @@ def test_the_client_build_makes_it_beside_ragon(monkeypatch, built):
         "AUTOMATIONS_CLI",
         "RESCUE",
         "WATCHDOG",
+        "NAME",
     ):
         monkeypatch.setattr(cbb, f"BUILDS_{name}", False)
     monkeypatch.setattr(cbb, "IS_WINDOWS", False)
@@ -51,7 +52,7 @@ def test_every_step_from_the_build_to_the_installation_names_it(path):
 
 
 def test_a_mac_installs_it_beside_ragon_and_not_on_the_path():
-    sh = (ROOT / "install.sh").read_text()
+    sh = (ROOT / "install.sh").read_text(encoding="utf-8")
     line = rf'^\[ "\$\(uname -s\)" = Darwin \] && OPTIONAL="\$OPTIONAL {PROGRAM}"$'
     assert re.search(line, sh, re.M)
     unlinked = re.search(r'case "\$name" in ([a-z|-]+)\) ;; \*\) link', sh).group(1)

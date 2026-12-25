@@ -275,6 +275,24 @@ PRODUCERS = {
         "scripts/package_ragon.sh",
         "names=(ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-rescue)",
     ),
+    "ragon-telemetry-export-x86_64-pc-windows-msvc.gz": (
+        "windows.yml",
+        "ragon-windows-${{ matrix.target }}",
+        ".github/scripts/package_ragon.py",
+        '"ragon-telemetry-export"',
+    ),
+    "ragon-telemetry-export-aarch64-apple-darwin.gz": (
+        "build-clients.yml",
+        "ragon-client-${{ matrix.target }}",
+        "scripts/package_ragon.sh",
+        "ragon-primary-watchdog ragon-telemetry-export",
+    ),
+    "ragon-telemetry-export-x86_64-apple-darwin.gz": (
+        "build-clients.yml",
+        "ragon-client-${{ matrix.target }}",
+        "scripts/package_ragon.sh",
+        "ragon-primary-watchdog ragon-telemetry-export",
+    ),
     "ragon-rescue-${machine}-unknown-linux-gnu.gz": (
         "release-build.yml",
         "ragon-binaries",

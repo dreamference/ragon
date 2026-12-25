@@ -200,10 +200,19 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(code) => code,
         Err(error) => {
+            // The error stream of a status-only run is dropped: the log still says it failed.
+            if status_only_log() {
+                println!("outcome=failed");
+            }
             eprintln!("ragon-docs: {error:#}");
             ExitCode::from(1)
         }
     }
+}
+
+/// Whether this is a background run whose log takes status records only.
+fn status_only_log() -> bool {
+    std::env::var_os(ragon_docs::session::STATUS_ONLY_LOG).is_some()
 }
 
 /// Whether a session process keeps the index (it holds `docs/session.lock`).
@@ -621,8 +630,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 env.worker_args.push("--test-embedder".into());
             }
             let mut failed = false;
+            let status_only = status_only_log();
             for (name, outcome) in index::run(&env, &docs, collection.as_deref(), rebuild)? {
-                writeln!(out, "{name}: {}", outcome.status())?;
+                if status_only {
+                    let status = match outcome {
+                        index::Outcome::Failed(_) => "failed",
+                        index::Outcome::Deferred(_) => "deferred",
+                        _ => "ok",
+                    };
+                    writeln!(out, "outcome={status}")?;
+                } else {
+                    writeln!(out, "{name}: {}", outcome.status())?;
+                }
                 failed |= matches!(outcome, index::Outcome::Failed(_));
             }
             if failed {

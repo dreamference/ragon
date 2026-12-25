@@ -18,10 +18,17 @@ from dreamference.runner.codex_branded_builder import EXE_SUFFIX, IS_WINDOWS, Co
 
 REQUIRED = ("ragon", "codex-code-mode-host")
 OPTIONAL = ("ragon-search", "ragon-fetch", "ragon-code")
-# Without them: no update rollback, no watchdog of the primary, no scheduled automation.
-WINDOWS_REQUIRED = ("ragon-rescue", "ragon-primary-watchdog", "ragon-automation-run-one")
+# The update rollback cannot be set up without the first, nor the primary's watchdog without the second,
+# the node's supervisor starts the third, the public name commands start the fourth, and the scheduler
+# starts the fifth.
+WINDOWS_REQUIRED = (
+    "ragon-rescue",
+    "ragon-primary-watchdog",
+    "ragon-telemetry-export",
+    "ragon-name",
+    "ragon-automation-run-one",
+)
 WINDOWS_ONLY = ("codex-windows-sandbox-setup", "codex-command-runner")
-WINDOWS_OPTIONAL = ("ragon-telemetry-export",)
 
 
 def main() -> None:
@@ -30,7 +37,7 @@ def main() -> None:
     target = CodexBrandedBuilder.host_target()
     bin_dir = os.path.dirname(CodexBrandedBuilder.executable_path())
     required = REQUIRED + (WINDOWS_REQUIRED if IS_WINDOWS else ())
-    names = required + OPTIONAL + (WINDOWS_ONLY + WINDOWS_OPTIONAL if IS_WINDOWS else ())
+    names = required + OPTIONAL + (WINDOWS_ONLY if IS_WINDOWS else ())
     packaged = []
     for name in names:
         binary = os.path.join(bin_dir, name + EXE_SUFFIX)

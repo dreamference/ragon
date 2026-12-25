@@ -61,7 +61,7 @@ pub const REASON_ALREADY_QUEUED_PREFIX: &str = "already queued on ";
 pub enum SessionPool {
     /// ragon-serve reports this many sessions.
     Known(usize),
-    /// The engine answers and never reports a pool (SGLang, vLLM): `max_parallel` is the limit.
+    /// The engine answers and never reports a pool (SGLang, vLLM, llama.cpp, Ollama, LM Studio): `max_parallel` is the limit.
     NotReported,
     /// Nobody may ask it here: the server is inside the VPN, where only a run's own `ragon` proves who is there,
     /// or it refuses a caller without a token. `max_parallel` is the limit, as no later try learns more.

@@ -120,13 +120,13 @@ class ClusterDoorSetup:
 
     @classmethod
     def missing(cls, user: str) -> bool:
-        """Tells root whether `user`'s machine is to have a door and has none yet."""
+        """Tells root whether `user`'s machine is to have a door and lacks it or a current helper."""
         settings = Path(pwd.getpwnam(user).pw_dir, NODE_SETTINGS)
         try:
             follows = json.loads(settings.read_text()).get("primary")
         except (OSError, ValueError, AttributeError):
             follows = None
-        return not follows and not cls.installed(user)
+        return not follows and (not cls.installed(user) or cls.helper_outdated())
 
     @classmethod
     def command(cls) -> list[str]:
@@ -156,6 +156,8 @@ class ClusterDoorSetup:
             return 0
         if HostRootHelperCommand.install() != 0:
             return 1
+        # A door that runs already stays when its refresh fails; only a new one is taken down.
+        was_open = cls.state(SOCKET_UNIT) == ACTIVE
         try:
             for name, text in cls.units(user).items():
                 path = cls.unit_dir / name
@@ -165,7 +167,7 @@ class ClusterDoorSetup:
                 staging.replace(path)
         except (OSError, ValueError) as error:
             cls._say(f"❌ The door's units could not be written: {error}")
-            cls._take_down()
+            cls._give_up(was_open)
             return 1
         for words in (
             ("daemon-reload",),
@@ -180,10 +182,18 @@ class ClusterDoorSetup:
                     cls._say(
                         f"   `sudo ss -ltnp 'sport = :{DOOR_PORT}'` shows what holds the port."
                     )
-                cls._take_down()
+                cls._give_up(was_open)
                 return 1
         cls._say(f"✅ The door listens on port {DOOR_PORT}.")
         return 0
+
+    @classmethod
+    def _give_up(cls, was_open: bool) -> None:
+        """Takes down a door that never ran; says that one which did is still there."""
+        if was_open:
+            cls._say("   The door that was running stays in place.")
+        else:
+            cls._take_down()
 
     @classmethod
     def _take_down(cls) -> None:
@@ -267,11 +277,25 @@ class ClusterDoorSetup:
         ):
             cls._say("❌ Without Avahi no machine finds the door by its name; it was not opened.")
             return 1
-        if os.geteuid() != 0 and cls.installed(pwd.getpwuid(os.getuid()).pw_name):
+        running = os.geteuid() != 0 and cls.installed(pwd.getpwuid(os.getuid()).pw_name)
+        if running:
             cls.restart()
-        elif not NodeAdvertiser.run_privileged(cls.command(), "open the cluster's door", yes=yes):
+        # Running door units say nothing about the root helper, so it is looked at on its own.
+        purpose = "refresh the root helper" if running else "open the cluster's door"
+        if (not running or cls.helper_outdated()) and not NodeAdvertiser.run_privileged(
+            cls.command(), purpose, yes=yes
+        ):
             return 1
         return cls.opened()
+
+    @staticmethod
+    def helper_outdated() -> bool:
+        """Whether the root helper has to be installed: absent, old, or sudo does not run it."""
+        from dreamference.vllm_server.host_root_helper import HostRootHelper
+
+        status = HostRootHelper.status()
+        # Root runs any helper, so there the missing drop-in shows only as `sudoers` False.
+        return status["current"] is not True or status["sudoers"] is False or not status["works"]
 
     @staticmethod
     def _tell_nodes() -> None:
@@ -345,7 +369,11 @@ class ClusterDoorSetup:
 
     @classmethod
     def restart(cls) -> None:
-        """Ends the running door, which is this user's own process; systemd starts it again."""
+        """Ends the running door, which is this user's own process; systemd starts it again.
+
+        A door that is still there after `ANSWER_S` is killed: a certificate it is just getting can
+        hold it for a minute, and the unit's time limit counts only when systemd stops the door.
+        """
         found = cls.systemctl("show", "-p", "MainPID", "--value", SERVICE_UNIT)
         pid = (found.stdout or "").strip()
         if pid.isdecimal() and int(pid) > 1:
@@ -355,7 +383,10 @@ class ClusterDoorSetup:
                 cls._say(f"⚠️  The door was not restarted: {error}")
                 return
             # What it still says of the name on its way out is not the new one's.
-            cls._wait(lambda: pid if Path("/proc", pid).exists() else None, ANSWER_S)
+            if cls._wait(lambda: pid if Path("/proc", pid).exists() else None, ANSWER_S):
+                with contextlib.suppress(OSError):
+                    os.kill(int(pid), signal.SIGKILL)
+                cls._wait(lambda: pid if Path("/proc", pid).exists() else None, ANSWER_S)
 
     @classmethod
     def problem(cls, path: str = INFO_PATH) -> str | None:

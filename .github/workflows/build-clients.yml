@@ -184,9 +184,27 @@ jobs:
       - name: Root tests of the Mac access lists
         if: ${{ runner.os == 'macOS' && runner.environment == 'github-hosted' }}
         timeout-minutes: 20
+        # Cargo builds as the runner's user and only the test programs run as root, so the checkout and
+        # ~/.cargo keep their owner. Without the launcher's manifest above it, each crate builds alone;
+        # later steps read that manifest and copy its neighbours, so everything is put back (bug #2603).
         run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          work="$(mktemp -d "$RUNNER_TEMP/access-list.XXXXXX")"
+          export CARGO_TARGET_DIR="$work/target"
+          put_back() {
+            if [ -e ragon-rs/Cargo.toml.launcher ]; then mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml; fi
+            rm -f ragon-rs/watchdog/Cargo.lock ragon-rs/update-rollback/Cargo.lock
+            sudo rm -rf "$work"
+          }
+          trap put_back EXIT
+          mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
           for manifest in ragon-rs/watchdog/Cargo.toml ragon-rs/update-rollback/Cargo.toml; do
-            sudo --preserve-env=PATH,HOME,CARGO_HOME,RUSTUP_HOME cargo test --release --manifest-path "$manifest" -- --ignored access_list
+            cargo test --release --config "target.'cfg(unix)'.runner = 'sudo'" --manifest-path "$manifest" \
+              -- --ignored access_list 2>&1 | tee "$work/tests.log"
+            # A name that matches nothing passes: a test must have run in each crate (bug #2604).
+            grep -qE '^test result: ok\. [1-9][0-9]* passed;' "$work/tests.log" \
+              || { echo "::error::no access_list test ran in $manifest"; exit 1; }
           done
       - name: Test the web commands
         working-directory: ragon-web-rs
@@ -203,6 +221,7 @@ jobs:
           "$RAGON_BIN/ragon-fetch" --help | head -3
           "$RAGON_BIN/ragon-code" --help | head -3
           test -x "$RAGON_BIN/ragon-automation-run-one"
+          test -x "$RAGON_BIN/ragon-name"
           if [[ "$(uname -s)" == "Linux" ]]; then
             test -x "$RAGON_BIN/ragon-automations"
             "$RAGON_BIN/ragon-automations" --help | head -3
@@ -295,7 +314,7 @@ jobs:
         run: |
           staging="$RUNNER_TEMP/ragon-client-${{ matrix.target }}"
           mkdir -p "$staging"
-          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one ragon-automations ragon-rescue ragon-primary-watchdog ragon-telemetry-export; do
+          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one ragon-automations ragon-rescue ragon-primary-watchdog ragon-telemetry-export ragon-name; do
             if [[ -f "$RAGON_BIN/$name" ]]; then cp -p "$RAGON_BIN/$name" "$staging/"; fi
           done
           ditto -c -k --keepParent "$staging" "$staging.zip"

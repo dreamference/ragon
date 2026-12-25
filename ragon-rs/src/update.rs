@@ -138,9 +138,13 @@ pub const WATCHDOG_COMMAND: &str = "ragon-primary-watchdog";
 /// the node's supervisor. In the Mac and Windows releases only.
 pub const EXPORT_COMMAND: &str = "ragon-telemetry-export";
 
+/// The node's name-service client (`ragon-rs/names/`, every system). `ragon-admin web public name`
+/// invokes it beside `ragon`; never linked onto PATH.
+pub const NAME_COMMAND: &str = "ragon-name";
+
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 12] {
+pub fn optional_commands() -> [&'static str; 13] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
@@ -154,6 +158,7 @@ pub fn optional_commands() -> [&'static str; 12] {
         RESCUE_COMMAND,
         WATCHDOG_COMMAND,
         EXPORT_COMMAND,
+        NAME_COMMAND,
     ]
 }
 
@@ -187,6 +192,7 @@ pub fn linked_onto_path(name: &str) -> bool {
             | RESCUE_COMMAND
             | WATCHDOG_COMMAND
             | EXPORT_COMMAND
+            | NAME_COMMAND
     )
 }
 
@@ -481,7 +487,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 12] {
+pub fn optional_asset_names(target: &str) -> [String; 13] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -948,7 +954,7 @@ async fn update_release_from(mut source: ReleaseSource) -> anyhow::Result<()> {
 /// REST asset `url` when authenticated (private repositories require Bearer auth on the API host,
 /// and `sends_token` never sends a token elsewhere) or when a stand-in omits
 /// `browser_download_url`.
-fn asset_download_url(asset: &serde_json::Value, authenticated: bool) -> Option<&str> {
+pub(crate) fn asset_download_url(asset: &serde_json::Value, authenticated: bool) -> Option<&str> {
     let non_empty = |key: &str| asset[key].as_str().filter(|url| !url.is_empty());
     if authenticated {
         non_empty("url")
@@ -1312,7 +1318,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             crate::node_update::put_into_copy(copy, &live, tag, &assets, &download, &all_sums, &node_binaries).await?;
         } else {
             let engine = crate::mac_node_update::fetch_engine(tag, &assets, &download, &all_sums).await?;
-            crate::mac_node_update::put_into_copy(copy, ragon, &engine)?;
+            crate::mac_node_update::put_into_copy(copy, ragon, &node_binaries, &engine)?;
         }
     }
     let staged_mirror = match stage_plugin_mirror(install_dir, plugin_mirror) {
@@ -3023,6 +3029,7 @@ mod tests {
             "ragon-rescue",
             "ragon-primary-watchdog",
             "ragon-telemetry-export",
+            "ragon-name",
         ];
         const WINDOWS: [&str; 9] = [
             "ragon-search",
@@ -3032,6 +3039,7 @@ mod tests {
             "ragon-rescue",
             "ragon-primary-watchdog",
             "ragon-telemetry-export",
+            "ragon-name",
             "codex-windows-sandbox-setup",
             "codex-command-runner",
         ];
@@ -3063,7 +3071,8 @@ mod tests {
                 "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-rescue-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-primary-watchdog-aarch64-unknown-linux-gnu.gz".to_string(),
-                "ragon-telemetry-export-aarch64-unknown-linux-gnu.gz".to_string()
+                "ragon-telemetry-export-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-name-aarch64-unknown-linux-gnu.gz".to_string()
             ]
         );
         // `ragon signal setup` and the automations scheduler/CLI find their sibling binaries beside
@@ -3076,6 +3085,7 @@ mod tests {
         assert!(!linked_onto_path("ragon-rescue"));
         assert!(!linked_onto_path("ragon-primary-watchdog"));
         assert!(!linked_onto_path("ragon-telemetry-export"));
+        assert!(!linked_onto_path("ragon-name"));
         assert!(optional_commands().contains(&"ragon-node-monitor"));
         assert!(linked_onto_path("ragon-node-monitor"));
         assert!(linked_onto_path("ragon-delegate"));

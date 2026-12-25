@@ -391,9 +391,12 @@ if [ "$1 $2" = "-m venv" ]; then
         echo "The virtual environment was not created successfully because ensurepip is not available." >&2; exit 1
     fi
     mkdir -p "$3/bin"
+    echo "home = /usr/bin" > "$3/pyvenv.cfg"
     cat > "$3/bin/python" <<EOF
 #!/bin/sh
 echo "\$*" >> "\$HOME/pip.log"
+mkdir -p "$3/lib/python3.12/site-packages/dreamference-9.9.9.dist-info"
+echo "Name: dreamference" > "$3/lib/python3.12/site-packages/dreamference-9.9.9.dist-info/METADATA"
 cat > "$3/bin/ragon-admin" <<'ADMIN'
 #!/bin/sh
 echo "\$*" >> "\$HOME/admin.log"
@@ -2346,6 +2349,7 @@ def test_a_node_installs_the_real_wheel_and_the_real_ragon_admin_runs(tmp_path, 
     # packages as the offline wheelhouse of a release bundle would hand it the dependencies.
     venv = tmp_path / "venv"
     subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True)
+    (venv / "first-install-unfinished").touch()  # install.sh's own mark: the venv is one of its own
     site = next((venv / "lib").glob("python*/site-packages"))
     (site / "deps.pth").write_text(
         "\n".join(p for p in sys.path if p.endswith("site-packages")) + "\n"

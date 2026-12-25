@@ -25,7 +25,7 @@ def test_the_binary_is_in_the_branded_build_list_and_the_release():
     builder = (REPO / "dreamference" / "runner" / "codex_branded_builder.py").read_text(
         encoding="utf-8"
     )
-    assert '"-p", MONITOR_PACKAGE, "--bin", MONITOR_BIN_NAME' in builder
+    assert "(BUILDS_MONITOR, MONITOR_PACKAGE, MONITOR_BIN_NAME)" in builder
     assert 'MONITOR_PACKAGE: Final[str] = "ragon-node-monitor"' in builder
     release = (REPO / ".github" / "workflows" / "release-build.yml").read_text(encoding="utf-8")
     assert '"$bin/ragon-node-monitor"' in release
@@ -36,7 +36,7 @@ def test_the_binary_is_in_the_branded_build_list_and_the_release():
     assert "MONITOR_COMMAND," in update
     # The expected asset list and the non-Linux skip name it too (a shorter list does not compile).
     assert '"ragon-node-monitor-aarch64-unknown-linux-gnu.gz".to_string()' in update
-    assert "[String; 12]" in update
+    assert "[String; 13]" in update
     assert re.search(r'\| MONITOR_COMMAND[^=]*=> os == "linux"', update)
 
 
