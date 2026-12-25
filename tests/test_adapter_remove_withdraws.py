@@ -4,11 +4,14 @@ The command, the installed set, the hub cache, the published list and the gate a
 only the engine behind the gate is a stand-in. The gate is never restarted or told: it has to read
 the withdrawal from its list.
 
-A removal that is killed at any change it makes to the disk is finished by running it again.
+A removal that is killed at any change it makes to the disk is finished by running it again, and
+one that cannot delete every file says which stayed and keeps the record for the next run.
 """
 
 import argparse
+import errno
 import json
+import logging
 import os
 import shutil
 import sys
@@ -19,9 +22,13 @@ import pytest
 from test_adapter_serving import BASE, Engine, call, gate, install  # noqa: F401 - fixture
 
 from dreamference.cli.adapter_command import AdapterCommand
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.config import DreamferenceConfig
 from dreamference.hardware.adapter_installer import AdapterInstaller
 from dreamference.hardware.adapter_store import AdapterStore
+from dreamference.hardware.adapter_verifier import AdapterVerifier
 from dreamference.hardware.model_downloader import ModelDownloader
+from dreamference.node.node_identity import NodeIdentity
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.adapter_serving import AdapterServing
 
@@ -208,3 +215,93 @@ def test_a_removal_killed_at_any_step_is_finished_by_running_it_again(
     # The gate's list, at least one file, its folders and the installed set.
     assert step > 5
     assert unfinished == {}
+
+
+# -- a removal that cannot delete ------------------------------------------------------------------
+
+
+@pytest.fixture
+def typed(monkeypatch, tmp_path):
+    """`ragon-admin adapter remove rust` as a person types it, on a node with rust and cpp."""
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate")
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: object()))
+    monkeypatch.setattr(AdapterVerifier, "served_base", classmethod(lambda cls, host, model: None))
+    adapters = [install("rust", commit=RUST), install("cpp", commit="4" * 40)]
+    AdapterServing.publish(BASE, adapters, {"max_loaded_loras": 2})
+    args = DreamferenceCLIController.build_parser().parse_args(["adapter", "remove", "rust"])
+    return lambda: AdapterCommand.run(args, DreamferenceConfig())
+
+
+@pytest.fixture
+def library_log():
+    """What the hub library would print on the person's terminal, tracebacks included."""
+    records = []
+    handler = logging.Handler()
+    handler.emit = records.append
+    logger = logging.getLogger("huggingface_hub")
+    logger.addHandler(handler)
+    yield records
+    logger.removeHandler(handler)
+
+
+@pytest.mark.xfail(strict=True, reason="bug #2794: Removed is printed although the files stay")
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no read-only folders")
+@pytest.mark.parametrize(
+    ("layout", "locked", "stays"),
+    [
+        ("copied files", f"snapshots/{RUST}", f"snapshots/{RUST}/adapter_model.safetensors"),
+        ("one revision", f"snapshots/{RUST}", f"snapshots/{RUST}/one.bin"),
+        ("one revision", "blobs", "blobs/one"),
+        ("two revisions", f"snapshots/{RUST}", f"snapshots/{RUST}/one.bin"),
+        ("two revisions", "blobs", "blobs/one"),
+        ("two revisions", "refs", "refs/main"),
+        ("two revisions", "snapshots", ""),
+    ],
+)
+def test_files_that_cannot_be_deleted_are_named_and_the_next_run_finishes(
+    typed, capsys, library_log, layout, locked, stays
+):
+    repo, kept = lay_out(layout)
+    # Read-only; the folder of every revision cannot even be listed.
+    (repo / locked).chmod(0o000 if locked == "snapshots" else 0o555)
+    try:
+        code, out = typed(), capsys.readouterr().out
+    finally:
+        (repo / locked).chmod(0o755)
+    assert code == 1
+    assert str(repo / stays) in out and "Permission denied" in out
+    assert "✅" not in out and "ragon-admin adapter remove rust" in out
+    # Another revision's files are neither deleted nor said to be this adapter's.
+    assert all(path.exists() and str(path) not in out for path in kept)
+    assert library_log == []
+    assert (repo / stays).exists() or (repo / stays).is_symlink()
+    assert AdapterStore.get("rust") is not None
+    assert typed() == 0
+    assert left_behind(repo, kept) == []
+
+
+@pytest.mark.xfail(strict=True, reason="bug #2794: OSError: [Errno 30] Read-only file system")
+def test_a_disk_error_the_library_does_not_catch_is_said_and_keeps_the_record(
+    typed, capsys, monkeypatch
+):
+    repo, kept = lay_out("copied files")
+
+    def read_only(path, *args, **kwargs):
+        raise OSError(errno.EROFS, "Read-only file system", str(path))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", read_only)
+        assert typed() == 1
+    out = capsys.readouterr().out
+    assert "adapter_model.safetensors" in out and "Read-only file system" in out
+    assert AdapterStore.get("rust") is not None
+    assert typed() == 0
+    assert left_behind(repo, kept) == []
+
+
+@pytest.mark.xfail(strict=True, reason="bug #2823: CacheNotFound: Cache directory not found")
+def test_without_a_hub_cache_folder_there_is_nothing_to_delete_and_the_record_goes(typed, capsys):
+    shutil.rmtree(ModelDownloader.get_hf_cache_dir())
+    assert typed() == 0
+    assert "✅ Removed rust" in capsys.readouterr().out
+    assert list(AdapterStore.entries()) == ["cpp"]
