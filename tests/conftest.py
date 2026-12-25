@@ -312,6 +312,21 @@ def _no_host_strix_sysfs(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_advisor_machine_folder(tmp_path_factory, monkeypatch):
+    # Every unpairing on Windows takes the lock of the box in the Windows folder: a test run by an
+    # administrator would make that folder, and would wait for a command that runs there.
+    from dreamference.advisor.windows_service_manager import WindowsServiceManager
+
+    made = []
+
+    def folder():
+        made[:] = made or [tmp_path_factory.mktemp("advisor-machine-folder")]
+        return made[0]
+
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(folder))
+
+
+@pytest.fixture(autouse=True)
 def _skip_sandbox_gate(monkeypatch):
     monkeypatch.setattr(
         SandboxPrerequisite, "gate", classmethod(lambda cls, command, subcommand: True)
