@@ -33,6 +33,18 @@ AUDIT: Final[re.Pattern[str]] = re.compile(r"\baudit egress\b|\begress audit\b",
 AUDITED: Final[tuple[str, ...]] = ("linux", "windows")
 
 
+# A bare yes or no in front of an answer that itself says the matter is not settled.
+OPENER: Final[re.Pattern[str]] = re.compile(r"\s*(?:Yes|No)\.\s+")
+OPEN: Final[re.Pattern[str]] = re.compile(
+    r"\bmay (?:differ|change)\b|\bpages? (?:do|does) not (?:state|say|describe|specify)\b", re.IGNORECASE
+)
+
+
+def without_slogan(pages: str) -> str:
+    """Return the pages without the lines that claim nothing is sent, which a model copies bare."""
+    return "\n".join(line for line in pages.split("\n") if not NOTHING.search(line))
+
+
 def unsupported(answer: str) -> bool:
     """Return True when the answer claims more than the privacy pages do.
 
