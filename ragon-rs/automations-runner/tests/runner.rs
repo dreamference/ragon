@@ -631,7 +631,7 @@ impl Host for Levels {
         if begun { self.end } else { self.start }
     }
     fn airgapped_in_thread(&self, _thread: &str, _cwd: &Path) -> bool { false }
-    fn desk_work_enabled(&self) -> bool { false }
+    fn desk_work_enabled(&self, _codex_home: &Path) -> bool { false }
     fn now_ms(&self) -> i64 { 1_800_000_000_000 }
 }
 
@@ -661,7 +661,7 @@ impl Host for BlockRecord {
         false
     }
     fn airgapped_in_thread(&self, _thread: &str, _cwd: &Path) -> bool { false }
-    fn desk_work_enabled(&self) -> bool { false }
+    fn desk_work_enabled(&self, _codex_home: &Path) -> bool { false }
     fn now_ms(&self) -> i64 { 1_800_000_000_000 }
 }
 
@@ -2838,7 +2838,7 @@ impl Host for FullForOneResult {
         !self.asked.load(std::sync::atomic::Ordering::SeqCst) && self.block.airgapped_on(cwd)
     }
     fn airgapped_in_thread(&self, _thread: &str, _cwd: &Path) -> bool { false }
-    fn desk_work_enabled(&self) -> bool { false }
+    fn desk_work_enabled(&self, _codex_home: &Path) -> bool { false }
     fn now_ms(&self) -> i64 {
         // The time of the result is asked first, then that of the next attempt.
         if self.block.0.is_dir() && self.asked.swap(true, std::sync::atomic::Ordering::SeqCst) {
