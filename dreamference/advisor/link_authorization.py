@@ -22,7 +22,7 @@ STATE_REL: Final[str] = ".local/share/dreamference/advisor"
 LOCK_NAME: Final[str] = "link.lock"
 BOX_LOCK_NAME: Final[str] = "stage.lock"
 # In `~/.ssh`, which a wipe leaves: it holds this lock while it deletes the folder of `link.lock`.
-GATE_LOCK_NAME: Final[str] = ".ragon-advisor.lock"
+GATE_REL: Final[str] = ".ssh/.ragon-advisor.lock"
 ACCESS_DENIED: Final[int] = 5  # Windows has the same Python error for a file that is in use
 # Longer than one stop or start of the service, which the service manager gives 20 seconds.
 BOX_WAIT_S: Final[float] = 60.0
@@ -228,7 +228,7 @@ class LinkAuthorization:
     @classmethod
     def _gate(cls) -> IO[bytes]:
         """The open lock file of this profile that no wipe deletes and that needs no administrator."""
-        path = Path.home() / ".ssh" / GATE_LOCK_NAME
+        path = Path.home() / GATE_REL
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             return path.open("a+b")
