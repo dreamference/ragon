@@ -765,6 +765,34 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// Tracker #2699: the system gives the real path of a running program, `\\?\C:\...` on Windows and one without
+    /// links elsewhere. The folder of the kept versions is written another way there.
+    #[test]
+    fn a_kept_version_is_known_by_its_real_path() {
+        let folder = tempfile::tempdir().unwrap();
+        let real = folder.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let written = crate::uninstall::strip_verbatim(&real);
+        #[cfg(unix)]
+        let written = {
+            std::fs::create_dir(real.join("real")).unwrap();
+            std::os::unix::fs::symlink(real.join("real"), real.join("link")).unwrap();
+            real.join("link")
+        };
+        let Here { folders, mut place, .. } = test_install(&written);
+        // As the set-up writes it down: the user who runs this.
+        place.installed.user = Some(owner(&real).unwrap());
+        let layout = Layout { reserve_bytes: 0, ..place.layout(&folders) };
+        keep_both(&layout, State::Stable);
+        std::fs::write(layout.state.join("place.json"), serde_json::to_string(&place).unwrap()).unwrap();
+        let exe = layout.generation(N1).join("client/ragon").canonicalize().unwrap();
+        assert!(!exe.starts_with(&folders.generations), "{}", exe.display());
+        let here = installation_of(&exe, folders, None, None, |_| Ok(())).unwrap().unwrap();
+        // It would start itself without end.
+        assert_eq!(program_to_start(&here.layout, &exe, |_| Ok(())), Ok(None));
+        assert_eq!(here.place, place);
+    }
+
     #[test]
     fn a_kept_version_without_a_record_that_counts_is_not_set_up() {
         assert_eq!(asked(&["--rollback"], true, None::<Here>), (1, format!("{NOT_SET_UP}\n")));

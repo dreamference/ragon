@@ -164,15 +164,19 @@ fn update_with_probe(
     here: Option<crate::update_rollback::Here>,
     app_running: fn() -> bool,
 ) -> anyhow::Result<()> {
-    let source = ReleaseSource {
+    update_from(ReleaseSource {
         api: release.api.clone(),
         install_dir: Some(bin.to_path_buf()),
         extra_keys: parse_keys_for_test(signer),
         offer_prerelease,
         running: Some(OLD),
         here,
+        generations: None,
         app_running,
-    };
+    })
+}
+
+fn update_from(source: ReleaseSource) -> anyhow::Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -560,6 +564,41 @@ fn an_update_with_nothing_due_writes_the_running_version_not_the_tag() {
         std::fs::write(root.path().join("VERSION"), "v0.0.1\n").unwrap();
         update(&serve(&tag, false, &key, false), &bin, &key, false).expect("nothing is due");
         assert_eq!(std::fs::read_to_string(root.path().join("VERSION")).unwrap(), format!("v{OLD}\n"), "{tag}");
+    }
+}
+
+/// Tracker #2700: a kept version is what a rollback goes back to. An update that was started from one and does
+/// not go through the record, because that does not count or is gone, leaves it as it is.
+#[test]
+fn an_update_started_from_a_kept_version_does_not_change_it() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let release = serve("v0.9.11", false, &key, false);
+    for (name, has_folders) in [("the record does not count", false), ("the record is gone", true)] {
+        let (root, bin) = installed_old();
+        let root = root.path().canonicalize().unwrap();
+        let folders = ragon_update_rollback::Folders { generations: root.join("generations"), state: root.join("state") };
+        let kept = folders.generations.join("501/0.9.10/client");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::rename(&bin, &kept).unwrap();
+        let generations = Some(folders.generations.clone());
+        let installed = ragon_update_rollback::Installed { user: Some("501".into()), ..Default::default() };
+        let place = ragon_update_rollback::machine::Place::new(installed, None);
+        let here = has_folders.then(|| crate::update_rollback::Here::new(folders, place));
+        let updated = update_from(ReleaseSource {
+            api: release.api.clone(),
+            install_dir: Some(kept.clone()),
+            extra_keys: parse_keys_for_test(&key),
+            offer_prerelease: false,
+            running: Some(OLD),
+            here,
+            generations,
+            app_running: || false,
+        });
+        assert_eq!(version_of(&kept), OLD, "{name}");
+        let files = std::fs::read_dir(&kept).unwrap().count();
+        assert_eq!(files, 1, "{name}: nothing was added");
+        let why = format!("{:#}", updated.unwrap_err());
+        assert!(why.contains("kept version") && why.contains("nothing was changed"), "{name}: {why}");
     }
 }
 
