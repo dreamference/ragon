@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::night_send::{Real, Record, Reply, SSH_FAILED};
+use crate::night_send::{Real, Record, Reply, SSH_FAILED, fitting};
 use crate::node_pairing::is_node_id;
 use crate::node_records::{Entry, Records, is_paired, may_have, names_other, own_ended, same_pairing, text};
 
@@ -205,11 +205,7 @@ fn try_unpair(records: &Records, home: &Path, typed: &str, local_only: bool) -> 
         eprintln!("Name the node whose pairing ends, by its name or id: `ragon node unpair <node>`. Nothing was removed.");
         return Ok(false);
     }
-    let mut found: Vec<Record> = records.on_record().iter().filter_map(known).filter(|record| record.named(&wanted)).collect();
-    // An id is one node's, whatever the others are called.
-    if found.iter().any(|record| record.node.to_lowercase() == wanted) {
-        found.retain(|record| record.node.to_lowercase() == wanted);
-    }
+    let found = fitting(records.on_record().iter().filter_map(known), &wanted);
     let found = match found.as_slice() {
         [] => return unpair_without_record(records, typed.trim(), local_only),
         [one] => one,

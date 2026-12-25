@@ -115,16 +115,20 @@ impl Record {
     }
 }
 
-/// Puts a record in place, whole or not at all, through a new file whose name nothing has: the folder may
-/// be shared, and what is in it is not Ragon's to write over.
-fn put(record: &Path, text: &str) -> std::io::Result<()> {
-    let dir = record.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-    let mut new = tempfile::Builder::new().prefix("ragon-install-record.").tempfile_in(dir)?;
+/// Puts a record, or `VERSION` beside it, in place, whole or not at all, through a new file whose name nothing
+/// has: the folder may be shared, and what is in it is not Ragon's to write over.
+pub fn put(file: &Path, text: &str) -> std::io::Result<()> {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    let mut prefix = name.to_os_string();
+    prefix.push(".");
+    let mut new = tempfile::Builder::new().prefix(&prefix).tempfile_in(dir)?;
     new.write_all(text.as_bytes())?;
     // Whatever the umask: the uninstaller reads it, and refuses a record that others can write.
     #[cfg(unix)]
     new.as_file().set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
-    new.persist(record).map(drop).map_err(|error| error.error)
+    new.persist(file).map(drop).map_err(|error| error.error)
 }
 
 /// Begins the record of an install that was made before there was one, with these lines, an `older`

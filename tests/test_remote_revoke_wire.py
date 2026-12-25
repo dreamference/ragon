@@ -436,8 +436,8 @@ def _enrol_over_https(port: int, pin: str) -> dict[str, Any]:
         else:
             raise TimeoutError("Pairing fixture did not start listening")
         assert isinstance(client.sock, ssl.SSLSocket)
-        digest = hashlib.sha256(client.sock.getpeercert(binary_form=True)).digest()
-        assert base64.urlsafe_b64encode(digest).decode().rstrip("=") == pin
+        cert_der = client.sock.getpeercert(binary_form=True)
+        assert RemoteEnrolment.certificate_pin(cert_der) == pin
         client.request("POST", "/ragon/enrol", body, {"Content-Type": "application/json"})
         with client.getresponse() as reply:
             assert reply.status == 200
