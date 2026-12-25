@@ -8,6 +8,7 @@ request with nothing in it lets the node go: the certificate is deleted, and the
 its primary (model_gate_report.py) closes.
 """
 
+import contextlib
 import hashlib
 import json
 import sys
@@ -174,10 +175,18 @@ class NodeCertificateReceiver:
             key_pem = (folder / PENDING_KEY).read_bytes()
             if cls._load_key(key_pem).public_key() != leaf.public_key():
                 raise ClusterTlsError("the certificate is for another key")
+            before = (folder / NODE_FILE).read_bytes() if (folder / NODE_FILE).is_file() else None
             ClusterTls.write(folder / NODE_FILE, key_pem + certificate.encode("ascii"))
         else:
-            cls.check((folder / NODE_FILE).read_text(encoding="ascii"), trust, node_id)
-        ClusterTls.write(folder / TRUST_FILE, trust.encode("ascii"))
+            before = (folder / NODE_FILE).read_bytes()
+            cls.check(before.decode("ascii"), trust, node_id)
+        try:
+            ClusterTls.write(folder / TRUST_FILE, trust.encode("ascii"))
+        except OSError:
+            # Beside the trust of an earlier pairing the new certificate would close the ports.
+            if before is None:
+                (folder / NODE_FILE).unlink(missing_ok=True)
+            raise
         if certificate:
             (folder / PENDING_KEY).unlink(missing_ok=True)
         NodePrimaryOnly.apply()
@@ -223,6 +232,7 @@ class NodeCertificateReceiver:
         """
         try:
             if operation == READ_OPERATION:
+                cls._close_if_paired()
                 sys.stdout.write(json.dumps(cls.read()) + "\n")
                 return 0
             sent = json.loads(source.read(MAX_BYTES))
@@ -239,6 +249,17 @@ class NodeCertificateReceiver:
             return 1
         sys.stdout.write("installed\n")
         return 0
+
+    @staticmethod
+    def _close_if_paired() -> None:
+        """Closes a machine that an earlier build paired and left open.
+
+        The primary asks once it has saved a pairing, and sends no certificate when the one here
+        fits. What this starts may print, and the primary reads its answer on stdout.
+        """
+        if NodePrimaryOnly.on():
+            with contextlib.redirect_stdout(sys.stderr):
+                NodePrimaryOnly.apply()
 
     @classmethod
     def _authorised(cls, sent: object) -> tuple[str, str]:

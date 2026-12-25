@@ -1278,8 +1278,22 @@ class NodeServe:
             "mem_available": available,
             "mem_total": total,
             "runner": NightShiftQueue.runner_holder(),
-            FOLLOWS: NodeSettings.pinned_primary(),
+            FOLLOWS: cls._follows(),
         }
+
+    @staticmethod
+    def _follows() -> str | None:
+        """The primary this node follows, also without a role; empty when its key names nobody."""
+        from dreamference.node.node_admin_hop import NodeAdminHop
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        if NodeSettings.auth_primary():
+            return NodeSettings.pinned_primary()
+        try:
+            named = NodeAdminRuntime.followed()
+        except (OSError, ValueError):
+            return ""
+        return named if named or NodeAdminHop.primary_key_path().is_file() else None
 
     @classmethod
     def linger(cls) -> bool | None:

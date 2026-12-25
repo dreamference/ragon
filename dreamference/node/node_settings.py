@@ -29,6 +29,8 @@ NODE_ID_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 MAX_ROLE_JSON_DEPTH: Final[int] = 32
 DISPLAY_NAME_RECORD: Final[str] = "display-name"
+# The primary of a machine whose key of it holds no id.
+UNNAMED_PRIMARY: Final[str] = "the primary"
 DISPLAY_NAME_SEPARATORS: Final[str] = " -_"
 NODE_PAIRING_V2: Final[str] = "node_pairing_v2"
 # On a node: which of its pairings with the primary this is. The primary's record has the same id.
@@ -294,7 +296,9 @@ class NodeSettings:
 
     @classmethod
     def primary_name(cls, timeout: int = PRIMARY_BROWSE_TIMEOUT_S) -> str:
-        """Returns the pinned primary's advertised node name from a <=2 s browse, else its short id.
+        """Returns the primary's advertised node name from a <=2 s browse, else its short id.
+
+        That is the pinned primary, or the one that a machine without a role accepts alone.
 
         Args:
             timeout: Seconds for the mDNS browse, clamped to at most 2 s per spec §2.2.
@@ -302,9 +306,13 @@ class NodeSettings:
         Returns:
             str: The primary's explicitly advertised display name, or `node-<8 hex>`.
         """
-        pinned = cls.pinned_primary() or ""
-        clamped = max(0, min(timeout, PRIMARY_BROWSE_TIMEOUT_S))
         from dreamference.node.node_browser import NodeBrowser
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
+        pinned = cls.pinned_primary() or NodePrimaryOnly.primary()
+        if not pinned:
+            return UNNAMED_PRIMARY
+        clamped = max(0, min(timeout, PRIMARY_BROWSE_TIMEOUT_S))
 
         for entry in NodeBrowser.browse(timeout=clamped):
             if entry.get("node") == pinned:

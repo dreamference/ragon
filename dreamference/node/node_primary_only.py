@@ -1,12 +1,17 @@
 """A paired node's own ports accept only its primary (specs/DREAMFERENCE_FRONTDOOR.md R35, R36, R58).
 
-A node is paired when it follows a primary and holds the cluster certificate that pairing gives it.
+A node is paired when it holds its primary's key and the cluster certificate that pairing gives it.
 From then on the primary reaches its model over mutual TLS on the link port, and the public model
 port and the search service serve this machine alone. A node that was paired before 0.9.12 has no
 certificate and stays as it is until it gets one (R57). So do a single box and a primary.
 
-The gate reads the same two facts at every request (`ModelGateService.primary_only`), so its port
-closes without a restart. The search service has no such check: it moves to loopback. So does a forge
+`ragon-admin node add` gives a machine that did not wait for a primary the key and the certificate
+and no role: the settings name no primary, so its person keeps the web page, the model and `ragon`
+there. It accepts only its primary all the same (tracker #3746), as a Mac or Windows node does, whose
+rule is this one (`primary` in ragon-rs/remote-node/src/primary_only.rs).
+
+The gate reads the same at every request (`ModelGateService.primary_only`), so its port closes
+without a restart. The search service has no such check: it moves to loopback. So does a forge
 that is a read-only mirror (`ForgeBind.advertised_addresses`).
 """
 
@@ -47,13 +52,33 @@ class NodePrimaryOnly:
 
     @classmethod
     def on(cls) -> bool:
-        """Whether this machine follows a primary and holds the certificate of its cluster."""
+        """Whether this machine accepts only its primary."""
+        return cls.primary() is not None
+
+    @classmethod
+    def primary(cls) -> str | None:
+        """The id of the one primary this machine accepts; None when it accepts everybody.
+
+        It is empty when the key of that primary names nobody or is damaged: only a key that is
+        missing means that there is no primary.
+        """
+        from dreamference.node.node_admin_hop import NodeAdminHop
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
         from dreamference.node.node_settings import NodeSettings
 
         folder = ClusterTls.directory()
-        return NodeSettings.pinned_primary() is not None and all(
-            (folder / name).is_file() for name in (NODE_FILE, TRUST_FILE)
-        )
+        if not all((folder / name).is_file() for name in (NODE_FILE, TRUST_FILE)):
+            return None
+        if pinned := NodeSettings.pinned_primary():
+            return pinned
+        if NodeSettings.auth_primary():
+            return None
+        try:
+            return NodeAdminRuntime.read_pin(NodeAdminHop.primary_key_path())[0]
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            return ""
 
     @classmethod
     def apply(cls) -> None:
@@ -74,6 +99,8 @@ class NodePrimaryOnly:
         try:
             if GATE_DIR.is_dir():
                 ModelGate.write_node_info()
+            if on != closed:
+                NodeSettings.advertise()  # as a node of that primary, or as a machine of its own
             search, moved = cls._move_search()
         except Exception as error:  # noqa: BLE001 - see above
             fault = error

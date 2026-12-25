@@ -80,10 +80,12 @@ class ClusterUpgrade:
     @classmethod
     def decide(cls) -> int:
         """Settles this machine's role; returns 0, or `NO_DOOR` when it is to open none."""
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
         if not NodeSettings.readable():
             sys.stderr.write(UNREADABLE.format(path=NodeSettings.path()))
             return NO_DOOR
-        if cls._waits() or NodeSettings.pinned_primary():
+        if cls._waits() or NodeSettings.pinned_primary() or NodePrimaryOnly.on():
             return NO_DOOR
         if NodeSettings.primary_unchosen():
             if cls._has_people():
@@ -103,9 +105,13 @@ class ClusterUpgrade:
     @classmethod
     def tell(cls) -> int:
         """Says what this machine is now, and what is left to do; nothing when nothing is."""
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
         if cls._waits():
             return 0
-        if NodeSettings.pinned_primary():
+        # A node that an earlier build paired and left open closes here: its primary has the link.
+        NodePrimaryOnly.apply()
+        if NodeSettings.pinned_primary() or NodePrimaryOnly.on():
             cls._tell_node()
             return 0
         if NodeSettings.read_value(NOTICE_OWED) is True:
