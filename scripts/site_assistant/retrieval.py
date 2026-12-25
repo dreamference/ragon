@@ -13,6 +13,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Final
 
+from amounts import commands
+
 # What the published site leaves out (mkdocs.yml exclude_docs), and the release notes, whose old
 # facts would be answered as current ones.
 EXCLUDED: Final[tuple[str, ...]] = ("dev", "overrides", "releases")
@@ -324,6 +326,9 @@ class SiteIndex:
             if UNFILLED.search(f"{passage.title} {passage.text}"):
                 raise ValueError(f"unfilled place in the passage {passage.title!r} ({passage.url})")
         self.passages = passages
+        # Every command the public texts name: an answer may write no other.
+        every = [*passages, *self.block, *(one for _, one in self.sections)]
+        self.commands = commands("\n".join(f"{p.title}\n{p.text}" for p in every))
         self._terms = [Counter(self.words(f"{p.title} {p.title} {p.text}")) for p in passages]
         self._lengths = [sum(counts.values()) for counts in self._terms]
         self._average = (sum(self._lengths) / len(self._lengths)) if passages else 1.0
