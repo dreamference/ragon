@@ -119,12 +119,11 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
         '.replace("codex --remote", "ragon --remote").replace("codex agents", "ragon agents"));'
     ) in cli_main
     assert 'println!("{line}");\n        }\n    }\n    if is_fatal' not in cli_main
-    # The --remote dial trusts CODEX_CA_CERTIFICATE (the primary's node CA) beside the native roots,
-    # with the HTTP client's own loader; unset, it dials exactly as before (0044).
+    # The launcher says whom the --remote dial trusts: the primary under its own id, any other server
+    # by CODEX_CA_CERTIFICATE beside the native roots; unset, it dials exactly as before (0044).
     client = tmp_path / "src" / "codex-rs" / "app-server-client"
     remote = (client / "src" / "remote.rs").read_text(encoding="utf-8")
-    assert "codex_http_client::maybe_build_rustls_client_config_with_custom_ca()" in remote
-    assert ".map(tokio_tungstenite::Connector::Rustls)" in remote
+    assert "ragon_launcher::remote_default::dial_tls(&websocket_url)?" in remote
     assert "/*disable_nagle*/ false,\n            connector," in remote
     assert "connect_async_with_config(" not in remote
     # Both Noise rendezvous dialers trust the same CA; unset, they dial as before (0052).
@@ -135,7 +134,7 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
     executor = (exec_server / "remote.rs").read_text(encoding="utf-8")
     assert "client_transport::rendezvous_tls_mode()" in executor
     assert "TungsteniteDefault" not in executor
-    assert "codex-http-client = { workspace = true }" in (client / "Cargo.toml").read_text(
+    assert 'ragon-launcher = { path = "../ragon" }' in (client / "Cargo.toml").read_text(
         encoding="utf-8"
     )
     # The managed daemon's updater fetches the primary's install script (the gate named in

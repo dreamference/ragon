@@ -6528,6 +6528,27 @@ mod tests {
                     let nobody: crate::auth::Resolver<'_> = &|_, _| panic!("no VPN name is asked for");
                     info(crate::relay_cmd::relay_client(url, &account, nobody).await.unwrap().1, &gate).await
                 }
+                // The connection that carries the session (tracker #2548), as `connect_websocket_endpoint` in Codex's
+                // app-server-client makes it: here with the authority that a session's start hands to Codex.
+                "Codex's own connection" | "Codex's own connection to a typed address" => {
+                    let address = format!("wss://{host}:{port}/");
+                    let plan = crate::remote_attach::prepare(std::env::consts::OS, &home, "fixture-id", &address, Some("a-key"), None).unwrap();
+                    if client == "Codex's own connection" {
+                        crate::remote_default::hand_over(Some(&plan), Some(&plan.pin.ca_path), None);
+                    } else {
+                        // SAFETY: this process runs this one test, on one thread.
+                        unsafe { std::env::set_var(crate::auth::CA_ENV, &pin) };
+                    }
+                    // Codex takes the address as a URL writes it, without the default port.
+                    let address = reqwest::Url::parse(&address).unwrap().to_string();
+                    let tls = crate::remote_default::dial_tls(&address).unwrap();
+                    match tokio_tungstenite::connect_async_tls_with_config(&address, None, false, tls).await {
+                        // The fixture answers in HTTP/1.0 and speaks no WebSocket: whoever passed was asked, and answers that.
+                        Ok(_) | Err(tokio_tungstenite::tungstenite::Error::Protocol(tokio_tungstenite::tungstenite::error::ProtocolError::WrongHttpVersion)) => true,
+                        Err(tokio_tungstenite::tungstenite::Error::Io(_) | tokio_tungstenite::tungstenite::Error::Tls(_)) => false,
+                        Err(other) => panic!("{address}: {other}"),
+                    }
+                }
                 "the relay's forwarder" => {
                     let (id, tls) = crate::relay_forward::primary_tls(url.as_str()).unwrap();
                     assert_eq!(id, "fixture-id");
@@ -6539,7 +6560,7 @@ mod tests {
             }
         };
         let mut passed = Vec::new();
-        for client in ["a remote session", "a relay command", "the relay's forwarder", "the desktop installer"] {
+        for client in ["Codex's own connection to a typed address", "Codex's own connection", "a remote session", "a relay command", "the relay's forwarder", "the desktop installer"] {
             for (host, port) in [("fixture.local", 443), ("ragon.local", 443), ("fixture.local", port), ("ragon.local", port)] {
                 assert!(reached(client, host, port).await, "{client} reaches the primary itself at {host}:{port}");
                 std::fs::write(home.join("former"), "").unwrap();
