@@ -53,7 +53,7 @@ mod bound_record {
     }
 
     fn installed(url: &str, ca: &str) -> Setup {
-        Setup { installed: true, url: url.into(), ca_file: ca.into(), pair: Some("pair-1".into()) }
+        Setup { installed: true, url: url.into(), ca_file: ca.into(), pair: Some("pair-1".into()), chain: false }
     }
 
     fn env() -> ragon_advise::Env {
