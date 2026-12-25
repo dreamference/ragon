@@ -18,9 +18,10 @@
 //! too; this is the layer for the ones that do not.
 
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{ChildStdout, Command, Output, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Keys pinned on the command line. Every value is either inert or what git does by default.
@@ -83,15 +84,20 @@ pub const FIXED_ENV: &[(&str, &str)] = &[
 /// driver name as written. The user's global and the system config are trusted and left alone, so a
 /// user's own git-lfs filter keeps working. Empty when git cannot say.
 fn checkout_config(dir: &Path) -> Vec<(String, String)> {
+    run(config_command(dir), Duration::from_secs(10)).ok().filter(|o| o.status.success()).map(|o| checkout_entries(&o.stdout)).unwrap_or_default()
+}
+
+fn config_command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     // `safe.directory=*` only so that git reads the config of a checkout another user owns (it
     // runs nothing); the command the caller then runs decides for itself.
     cmd.args(["-c", "safe.directory=*", "-C"]).arg(dir).args(["config", "--list", "--null", "--show-scope"]);
     apply_env(&mut cmd);
-    let Some(out) = run(cmd, Duration::from_secs(10)).ok().filter(|o| o.status.success()) else {
-        return Vec::new();
-    };
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    cmd
+}
+
+fn checkout_entries(listed: &[u8]) -> Vec<(String, String)> {
+    let text = String::from_utf8_lossy(listed);
     let mut fields = text.split('\0');
     let mut entries = Vec::new();
     while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
@@ -105,8 +111,12 @@ fn checkout_config(dir: &Path) -> Vec<(String, String)> {
 
 /// The `-c key=` pairs that blank every driver program the agent's config names in `dir`.
 pub fn driver_overrides(dir: &Path) -> Vec<String> {
+    blanked(checkout_config(dir))
+}
+
+fn blanked(entries: Vec<(String, String)>) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    for (key, _) in checkout_config(dir) {
+    for (key, _) in entries {
         let Some((family, rest)) = key.split_once('.') else { continue };
         let Some((name, variable)) = rest.rsplit_once('.') else { continue };
         let blank = match (family, variable.to_ascii_lowercase().as_str()) {
@@ -131,16 +141,18 @@ pub fn driver_overrides(dir: &Path) -> Vec<String> {
 /// Everything that goes after `git` and before the caller's own arguments: `--no-pager` and the
 /// `-c` pairs, the fixed ones and (when `dir` is a repository) the driver overrides.
 pub fn config_args(dir: Option<&Path>) -> Vec<String> {
+    pinned(dir.map(driver_overrides).unwrap_or_default())
+}
+
+fn pinned(overrides: Vec<String>) -> Vec<String> {
     let mut out = vec!["--no-pager".to_string()];
     for pair in FIXED_CONFIG {
         out.push("-c".to_string());
         out.push((*pair).to_string());
     }
-    if let Some(dir) = dir {
-        for pair in driver_overrides(dir) {
-            out.push("-c".to_string());
-            out.push(pair);
-        }
+    for pair in overrides {
+        out.push("-c".to_string());
+        out.push(pair);
     }
     out
 }
@@ -266,6 +278,186 @@ pub fn run(mut cmd: Command, timeout: Duration) -> std::io::Result<Output> {
 /// `git -C dir args…`, hardened, with the default timeout.
 pub fn output(dir: &Path, args: &[&str]) -> std::io::Result<Output> {
     run(command(dir, args), DEFAULT_TIMEOUT)
+}
+
+/// `git -C dir args…`, hardened, with its standard output handed to `keep` as it comes; `None` when git
+/// failed. At `deadline` git ends with every program it started, and the error is `TimedOut`; the look at
+/// the checkout's config counts too, and a checkout whose config was not read in time gets no git.
+pub fn read_by<T: Send + 'static>(
+    dir: &Path,
+    args: &[&str],
+    deadline: Instant,
+    keep: impl FnOnce(ChildStdout) -> io::Result<T> + Send + 'static,
+) -> io::Result<Option<T>> {
+    let listed = collect(config_command(dir), deadline, |mut output| {
+        let mut bytes = Vec::new();
+        output.read_to_end(&mut bytes).map(|_| bytes)
+    })?;
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(dir).args(pinned(blanked(checkout_entries(&listed.unwrap_or_default())))).args(safe_flags(args));
+    apply_env(&mut cmd);
+    collect(cmd, deadline, keep)
+}
+
+/// How long the reader of an ended git may take to see the end of the pipe.
+const PIPE_CLOSES: Duration = Duration::from_secs(1);
+
+fn collect<T: Send + 'static>(
+    mut cmd: Command,
+    deadline: Instant,
+    keep: impl FnOnce(ChildStdout) -> io::Result<T> + Send + 'static,
+) -> io::Result<Option<T>> {
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let late = || io::Error::new(io::ErrorKind::TimedOut, "git did not end by its time limit");
+    if left().is_zero() {
+        return Err(late());
+    }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let tree = tree::Tree::of(&child);
+    let output = child.stdout.take().expect("piped git stdout");
+    let (send, receive) = mpsc::channel();
+    // A read of git's output cannot be given a time limit, so it has its own thread.
+    let reader = std::thread::spawn(move || {
+        let _ = send.send(keep(output));
+    });
+    let mut read = receive.recv_timeout(left());
+    let mut status = None;
+    if matches!(read, Ok(Ok(_))) {
+        // The output has ended; git itself may still be waiting for a program it started.
+        loop {
+            status = child.try_wait().ok().flatten();
+            if status.is_some() || left().is_zero() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let timed_out = status.is_none() && !matches!(read, Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected));
+    if status.is_none() {
+        // Before the wait, which frees the number that names the group.
+        tree.kill();
+        let _ = child.kill();
+        let _ = child.wait();
+        if matches!(read, Err(mpsc::RecvTimeoutError::Timeout)) {
+            read = receive.recv_timeout(PIPE_CLOSES);
+        }
+    }
+    // Only a program that left git's process group can still hold the pipe. It is not waited for.
+    if !matches!(read, Err(mpsc::RecvTimeoutError::Timeout)) {
+        let _ = reader.join();
+    }
+    if timed_out {
+        return Err(late());
+    }
+    Ok(read.ok().and_then(Result::ok).filter(|_| status.is_some_and(|status| status.success())))
+}
+
+/// A child and every program it started.
+#[cfg(unix)]
+mod tree {
+    pub struct Tree(i32);
+
+    impl Tree {
+        /// `child` leads a process group of its own.
+        pub fn of(child: &std::process::Child) -> Self {
+            Self(child.id() as i32)
+        }
+
+        /// Only while the child has not been waited for.
+        pub fn kill(&self) {
+            unsafe extern "C" {
+                fn killpg(group: i32, signal: i32) -> i32;
+            }
+            const SIGKILL: i32 = 9;
+            // SAFETY: a plain system call.
+            unsafe { killpg(self.0, SIGKILL) };
+        }
+    }
+}
+
+/// A child and every program it started, in a Job Object: as `git_job` in `web/src/chat_repos.rs`.
+#[cfg(windows)]
+mod tree {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attrs: *const c_void, name: *const u16) -> *mut c_void;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    /// Null when Windows refuses: the caller then ends the child alone.
+    pub struct Tree(*mut c_void);
+
+    impl Tree {
+        pub fn of(child: &std::process::Child) -> Self {
+            // SAFETY: no attributes and no name; the child's handle is valid while `child` lives.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if !job.is_null() && AssignProcessToJobObject(job, child.as_raw_handle()) == 0 {
+                    CloseHandle(job);
+                    return Self(std::ptr::null_mut());
+                }
+                Self(job)
+            }
+        }
+
+        pub fn kill(&self) {
+            if !self.0.is_null() {
+                // SAFETY: the job handle is this value's own.
+                unsafe { TerminateJobObject(self.0, 1) };
+            }
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: closed once, here.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Bug #2969: the pipe closes only when the program that the child started has ended too.
+    #[test]
+    fn at_the_limit_the_pipe_and_its_reader_end_with_the_whole_tree() {
+        #[cfg(unix)]
+        let (shell, args) = ("sh", ["-c", "echo started; sleep 600 & wait"]);
+        #[cfg(windows)]
+        let (shell, args) = ("cmd", ["/C", "echo started& ping -n 600 127.0.0.1"]);
+        let mut cmd = Command::new(shell);
+        cmd.args(args);
+        let ended = Arc::new(AtomicBool::new(false));
+        let seen = ended.clone();
+        let error = collect(cmd, Instant::now() + Duration::from_secs(3), move |mut output| {
+            let mut bytes = Vec::new();
+            let read = output.read_to_end(&mut bytes);
+            seen.store(true, Ordering::SeqCst);
+            read
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(ended.load(Ordering::SeqCst), "the reader still waits at the pipe");
+    }
+
+    #[test]
+    fn past_the_limit_nothing_starts() {
+        let error = collect(Command::new("no-such-program"), Instant::now(), |_| Ok(())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
 }
 
 #[cfg(all(test, unix))]
