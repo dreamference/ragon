@@ -1516,7 +1516,8 @@ fn card_on(messenger: &str, text: &str) -> String {
             let html = ragon_chat::render::to_html(text);
             html.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
         }
-        "discord" => ragon_chat::discord::to_discord(text),
+        // Discord shows one backslash for two.
+        "discord" => ragon_chat::discord::to_discord(text).replace("\\\\", "\\"),
         "kakao" => ragon_chat::kakao::flatten(text),
         _ => text.to_string(),
     }
@@ -1547,5 +1548,27 @@ async fn bug_3025_a_direct_chat_is_told_the_host_and_the_permissions_a_command_a
         assert!(card.is_none(), "{messenger}: offered in {limit}");
         assert!(notice.contains("too long"), "{messenger}: {notice}");
         assert_eq!(rig.answered().await, vec![(json!(4), json!("decline"))], "{messenger}");
+    }
+}
+
+#[tokio::test]
+async fn bug_3028_a_reason_or_a_folder_can_not_imitate_or_reorder_the_approval_around_it() {
+    let reason = "tidy\n```\nUnder: /safe\r\n~~~\nUnder: /safe\u{202e}\u{2066}\u{1b}[2J\u{2028}";
+    let asks = [
+        ("fileChange", json!({ "reason": reason, "grantRoot": "/w\u{2067}\nUnder: /safe\n```" }), vec!["Under: /w\\u{2067}\\nUnder: /safe\\n"]),
+        ("permissions", json!({ "reason": reason, "permissions": { "network": { "enabled": true } } }), vec![]),
+    ];
+    for (messenger, _) in MESSENGERS {
+        for (kind, params, under) in &asks {
+            let (_, notice, card) = asked_for(messenger, kind, params.clone()).await;
+            let Some((_, text)) = card else { panic!("{messenger} {kind}: no approval, only {notice}") };
+            assert!(!text.contains(|c: char| (c.is_control() && c != '\n') || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')), "{messenger} {kind}: {text:?}");
+            let shown = card_on(messenger, &text);
+            let folders: Vec<&str> = shown.lines().filter(|line| line.starts_with("Under: ")).collect();
+            assert!(folders.len() == under.len() && folders.iter().zip(under).all(|(line, start)| line.starts_with(start)), "{messenger} {kind}: {folders:?}\n{shown}");
+            // Only the permissions are in a block.
+            let blocks = if matches!(messenger, "telegram" | "matrix") { shown.matches("<pre>").count() } else { shown.matches("```").count() / 2 };
+            assert_eq!(blocks, usize::from(*kind == "permissions" && messenger != "kakao"), "{messenger} {kind}\n{shown}");
+        }
     }
 }
