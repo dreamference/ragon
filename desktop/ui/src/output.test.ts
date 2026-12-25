@@ -1,19 +1,28 @@
+// @vitest-environment happy-dom
 // Tests for the full-screen read-only command output view and its pure search helper (specs/DREAMFERENCE_RAGON_CHAT_REPOS.md §10 G8).
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   copyOutputText,
   findCommandItem,
   findMatches,
   formatMatchCount,
+  type OutputViewProps,
   OutputView,
   stepMatchIndex,
 } from "./OutputView";
 import type { Thread } from "./protocol/v2/Thread";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
 import { initialState, reduce } from "./store";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: Root;
+let scrolled: Element[];
 
 function makeCommandItem(id: string, command: string, aggregatedOutput: string | null): Extract<ThreadItem, { type: "commandExecution" }> {
   return {
@@ -165,5 +174,142 @@ describe("OutputView (G8)", () => {
     };
     expect(await copyOutputText("hello world", failing)).toBe("Copy failed: Permission denied");
     expect(await copyOutputText("hello world", null)).toBe("Copy failed: clipboard unavailable");
+  });
+});
+
+/** An output with three case-insensitive matches for "error" and two for "done". */
+const OUTPUT = "Error: failed to compile\nerror: test failed\nok: build done\nERROR: done";
+
+// The view as its user has it: mounted, with its search box, its buttons and its keys driven.
+describe("OutputView as it is driven (G8)", () => {
+  beforeEach(() => {
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    scrolled = [];
+    // happy-dom does not scroll: remember each match the view asks to bring into view.
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+
+  async function mount(output: string): Promise<OutputViewProps> {
+    const props: OutputViewProps = {
+      threads: { "thread-1": makeThread("thread-1", makeCommandItem("cmd-3", "cargo test", output)) },
+      threadId: "thread-1",
+      itemId: "cmd-3",
+      onClose: vi.fn(),
+    };
+    await act(async () => { root.render(createElement(OutputView, props)); });
+    return props;
+  }
+
+  const searchBox = () => host.querySelector<HTMLInputElement>('input[aria-label="Search command output"]') as HTMLInputElement;
+  const matchButton = (label: "Previous" | "Next") => host.querySelector<HTMLButtonElement>(`button[aria-label="${label} match"]`) as HTMLButtonElement;
+  const marks = () => Array.from(host.querySelectorAll<HTMLElement>("mark.output-match"));
+  /** Which match is the current one, and what the counter says; both from the markup the user sees. */
+  const shown = () => [host.querySelector("mark.output-match.current")?.getAttribute("data-match-index") ?? null, host.querySelector(".output-view-count")?.textContent ?? null];
+  /** The matches the view asked to bring into view, in order. */
+  const broughtIntoView = () => scrolled.map((element) => element.getAttribute("data-match-index"));
+
+  async function typeInto(query: string): Promise<void> {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      setter?.call(searchBox(), query);
+      searchBox().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  const pressEnter = (shiftKey = false) => act(async () => { searchBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey, bubbles: true, cancelable: true })); });
+  const clickMatchButton = (label: "Previous" | "Next") => act(async () => { matchButton(label).click(); });
+
+  it("closes on Escape pressed in the view or anywhere in the window, and stops listening once it is gone", async () => {
+    const props = await mount(OUTPUT);
+    // In the search box: the view's own key handler answers, and keeps the key to itself.
+    const inside = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => { searchBox().dispatchEvent(inside); });
+    expect(inside.defaultPrevented).toBe(true);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    // Anywhere else in the window (the page behind the view has the focus): the key listener the view left on the window answers.
+    const outside = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+    window.dispatchEvent(outside);
+    expect(outside.defaultPrevented).toBe(true);
+    expect(props.onClose).toHaveBeenCalledTimes(2);
+    // Any other key is left to the page.
+    const other = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
+    window.dispatchEvent(other);
+    expect(other.defaultPrevented).toBe(false);
+    expect(props.onClose).toHaveBeenCalledTimes(2);
+    // The listener always closes through the view's current onClose.
+    const next = vi.fn();
+    await act(async () => { root.render(createElement(OutputView, { ...props, onClose: next })); });
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    expect(props.onClose).toHaveBeenCalledTimes(2);
+    expect(next).toHaveBeenCalledTimes(1);
+    // Closed: the listener is gone with the view.
+    await act(async () => { root.render(null); });
+    expect(host.querySelector(".output-view")).toBeNull();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("highlights what is typed in the search box as it is typed, whatever its case, and counts the matches", async () => {
+    await mount(OUTPUT);
+    expect(marks()).toEqual([]);
+    expect(shown()).toEqual([null, null]);
+    expect(matchButton("Previous").disabled).toBe(true);
+    expect(matchButton("Next").disabled).toBe(true);
+    await typeInto("error");
+    expect(marks().map((mark) => [mark.getAttribute("data-match-index"), mark.textContent])).toEqual([["0", "Error"], ["1", "error"], ["2", "ERROR"]]);
+    expect(shown()).toEqual(["0", "1 of 3"]);
+    expect(matchButton("Previous").disabled).toBe(false);
+    expect(matchButton("Next").disabled).toBe(false);
+    // The output reads as before, the matches in their places.
+    expect(host.querySelector(".output-view-log")?.textContent).toBe(OUTPUT);
+    await clickMatchButton("Next");
+    expect(shown()).toEqual(["1", "2 of 3"]);
+    // A change in the box searches again, case or no case, from the first match.
+    await typeInto("ERROR");
+    expect(marks().map((mark) => mark.textContent)).toEqual(["Error", "error", "ERROR"]);
+    expect(shown()).toEqual(["0", "1 of 3"]);
+    await typeInto("done");
+    expect(marks().map((mark) => mark.textContent)).toEqual(["done", "done"]);
+    expect(shown()).toEqual(["0", "1 of 2"]);
+    // Nothing found says so, and offers nothing to step through.
+    await typeInto("missing");
+    expect(marks()).toEqual([]);
+    expect(shown()).toEqual([null, "0 of 0"]);
+    expect(matchButton("Previous").disabled).toBe(true);
+    expect(matchButton("Next").disabled).toBe(true);
+    await pressEnter(true);
+    expect(shown()).toEqual([null, "0 of 0"]);
+    // An emptied box is as it was before the search.
+    await typeInto("");
+    expect(marks()).toEqual([]);
+    expect(shown()).toEqual([null, null]);
+    expect(host.querySelector(".output-view-log")?.textContent).toBe(OUTPUT);
+  });
+
+  it("steps back with Previous and Shift+Enter from the first match to the last, bringing each one into view", async () => {
+    await mount(OUTPUT);
+    await typeInto("error");
+    expect(shown()).toEqual(["0", "1 of 3"]);
+    await clickMatchButton("Previous");
+    expect(shown()).toEqual(["2", "3 of 3"]);
+    await clickMatchButton("Previous");
+    expect(shown()).toEqual(["1", "2 of 3"]);
+    // Shift+Enter in the search box is the same key.
+    await pressEnter(true);
+    expect(shown()).toEqual(["0", "1 of 3"]);
+    expect(broughtIntoView()).toEqual(["0", "2", "1", "0"]);
+    // Enter and Next go the other way, wrapping at the last match.
+    await pressEnter();
+    expect(shown()).toEqual(["1", "2 of 3"]);
+    await clickMatchButton("Next");
+    expect(shown()).toEqual(["2", "3 of 3"]);
+    await clickMatchButton("Next");
+    expect(shown()).toEqual(["0", "1 of 3"]);
+    expect(broughtIntoView()).toEqual(["0", "2", "1", "0", "1", "2", "0"]);
   });
 });
