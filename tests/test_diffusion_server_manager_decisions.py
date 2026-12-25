@@ -1,18 +1,23 @@
 """What the diffusion sidecar manager decides from Docker and the sidecar's health endpoint.
 
 A `docker run` that fails is a failed start, with Docker's reason shown; a sidecar is healthy
-only when /health answers 200; its load error is reported as the sidecar wrote it; and the stop
+only when /health answers 200; a machine without an image that has torch gets one plain sentence
+and no container; its load error is reported as the sidecar wrote it; and the stop
 and remove commands reach only the container on the port asked for.
 """
 
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 import requests
 
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_DIFFUSION_MODEL_ALIAS,
     DEFAULT_MODEL_ALIAS,
+    ENGINE_RAGON,
+    ModelMatrixRegistry,
 )
 from dreamference.vllm_server import DiffusionServerManager
 from dreamference.vllm_server import diffusion_server_manager as dsm
@@ -71,6 +76,48 @@ def test_a_docker_run_that_succeeds_is_a_start(monkeypatch, capsys):
     mgr = DiffusionServerManager()
     assert mgr.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS) is True
     assert "'dreamference-diffusion-8001' started" in capsys.readouterr().out
+
+
+def _start_as_server_start_does(monkeypatch):
+    monkeypatch.setattr(ModelMatrixRegistry, "diffusion_enabled", classmethod(lambda cls: True))
+    args = SimpleNamespace(
+        model=DEFAULT_MODEL_ALIAS, diffusion_model=None, no_diffusion=False, diffusion_port=8001
+    )
+    config = SimpleNamespace(diffusion_model=DEFAULT_DIFFUSION_MODEL_ALIAS, hf_token=None)
+    return DreamferenceCLIController._start_diffusion_sidecar(args, config)
+
+
+def test_server_start_runs_the_sidecar_in_the_image_it_names_first(monkeypatch, capsys):
+    # Docker may have to download the image, and says nothing while it does.
+    runs = _docker(monkeypatch)
+    assert _start_as_server_start_does(monkeypatch) is not None
+    image = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, "sglang")["docker_image"]
+    assert runs[-1][:2] == ["docker", "run"] and image in runs[-1]
+    out = capsys.readouterr().out
+    assert out.index(image) < out.index("started") and "downloads" in out
+
+
+@pytest.mark.parametrize("why", ["platform", "recipes"])
+@pytest.mark.parametrize("airgap", ["off", "on"])
+def test_without_an_image_that_has_torch_no_container_starts_and_one_sentence_says_so(
+    monkeypatch, capsys, why, airgap
+):
+    if why == "platform":  # the pinned images with torch are NVIDIA's
+        monkeypatch.setenv("DREAMFERENCE_PLATFORM", "strix-halo-linux")
+    else:
+        spec = ModelMatrixRegistry.get_spec(DEFAULT_MODEL_ALIAS)
+        monkeypatch.setattr(spec, "engine_recipes", {})
+        assert ModelMatrixRegistry.engines(DEFAULT_MODEL_ALIAS) == [ENGINE_RAGON]
+    monkeypatch.setattr(
+        dsm.AirgappedResolver, "node_is_airgapped", classmethod(lambda cls: airgap == "on")
+    )
+    runs = _docker(monkeypatch)
+    assert _start_as_server_start_does(monkeypatch) is None
+    # One from an older Ragon, which can never load, goes; nothing is started.
+    assert runs == [["docker", "rm", "-f", "dreamference-diffusion-8001"]]
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1
+    assert "Diffusion sidecar not started: " in lines[0] and "PyTorch" in lines[0]
 
 
 @pytest.mark.parametrize(
