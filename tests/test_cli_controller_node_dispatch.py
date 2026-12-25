@@ -354,6 +354,49 @@ def test_remote_commands(monkeypatch, tmp_path):
     assert _go(tmp_path, "remote", "revoke", "p1") == 0
 
 
+def test_remote_code_bundle_options_reach_the_written_bundle(monkeypatch, tmp_path, capsys):
+    """`remote code --bundle-file ... --ttl --join --name --ssh-user` through run_cli writes the options in."""
+    import base64
+
+    from dreamference.remote.remote_control_plane import RemoteControlPlane
+
+    home = tmp_path / "home"
+    remote_folder = home / ".config/dreamference/remote"
+    remote_folder.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    node_id = "00000000-0000-0000-0000-000000000000"
+    (remote_folder / "remote.json").write_text(
+        json.dumps(
+            {"dns_name": "box.example.org", "overlay_name": f"ragon-{node_id}.netbird.selfhosted"}
+        )
+        + "\n"
+    )
+    (remote_folder / "admin-token").write_text("admin-token\n")
+    (home / ".config/dreamference/node-id").write_text(node_id + "\n")
+    # This machine has issued a node CA, so the join line carries it.
+    (home / ".config/dreamference/remote/ca").mkdir()
+    (home / ".config/dreamference/remote/ca/ca.crt").write_text("NODE-CA\n")
+    # The only stand-in: the box's control plane, reached over the overlay from the user's machine.
+    key = MagicMock(side_effect=lambda *a, **k: "setup-key-1")
+    monkeypatch.setattr(RemoteControlPlane, "setup_key", key)
+
+    target = tmp_path / "bundle.txt"
+    # `newbox` and `deploy` differ, so the script shows which option carried which value.
+    assert _go(tmp_path, "remote", "code", "--bundle-file", str(target), "--ttl", "2h",
+               "--join", "--name", "newbox", "--ssh-user", "deploy") == 0
+
+    # One use, two hours: the parsed --ttl, not the ten-minute default.
+    key.assert_called_once_with("box.example.org", "admin-token", "client newbox",
+                                ephemeral=False, minutes=120)
+    # --join writes the one-line join, and --name and --ssh-user sit inside it.
+    out = target.read_text()
+    assert out.startswith(" printf %s '") and out.endswith("| base64 -d | sudo bash -s\n")
+    script = base64.b64decode(out.strip().split("'")[1]).decode()
+    # --name and --ssh-user sit on their own assignment lines, so a mix-up is caught here.
+    assert "PEER=newbox" in script and "SSH_USER=deploy" in script and "setup-key-1" in script
+    # --name named the peer, and the notice fired: --join with the switch off is a legacy pairing.
+    assert "✅ The join line for an ordinary peer (one use, valid 120 minutes" in capsys.readouterr().out
+
 def test_night_commands(monkeypatch, tmp_path, capsys):
     ns = _patch(monkeypatch, "dreamference.night_shift", "NightShiftRunner", "NightShiftScheduler")
     ns["NightShiftScheduler"].enable.return_value = True
