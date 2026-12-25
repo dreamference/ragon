@@ -584,6 +584,17 @@ ragon_code_layers = "exact"
         let elsewhere = format!(r"{home}\elsewhere");
         junction(&same, &project);
         junction(&elsewhere, &format!(r"{home}\Documents\Other"));
+        // Redirection Trust can refuse to follow a junction this account made (WinError 448, #1382).
+        let followed = match std::fs::read_dir(&same) {
+            Ok(_) => true,
+            Err(error) if error.raw_os_error() == Some(448) => {
+                eprintln!(
+                    "junction spellings left out, this session does not follow them: {error}"
+                );
+                false
+            }
+            Err(error) => panic!("{same}: {error}"),
+        };
         std::fs::write(
             codex.join("config.toml"),
             format!(
@@ -593,23 +604,27 @@ ragon_code_layers = "exact"
         )
         .unwrap();
 
-        for spelling in [
+        let mut spellings = vec![
             project.clone(),
             format!("{home}/Documents/Ragon"),
             project.to_ascii_uppercase(),
             format!(r"{project}\"),
-            same,
-        ] {
-            assert!(is_trusted_in(&codex, Path::new(&spelling)), "{spelling}");
-        }
-        for other in [
+        ];
+        let mut others = vec![
             home.clone(),
             format!(r"{home}\Documents"),
             format!(r"{project}\sub"),
             format!(r"{home}\Documents\Other"),
             format!(r"{home}\Documents\Rago"),
-            elsewhere,
-        ] {
+        ];
+        if followed {
+            spellings.push(same);
+            others.push(elsewhere);
+        }
+        for spelling in spellings {
+            assert!(is_trusted_in(&codex, Path::new(&spelling)), "{spelling}");
+        }
+        for other in others {
             assert!(!is_trusted_in(&codex, Path::new(&other)), "{other}");
         }
     }
