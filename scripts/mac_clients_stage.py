@@ -47,9 +47,10 @@ ARCH = {"aarch64-apple-darwin": "arm64", "x86_64-apple-darwin": "x64"}
 TARGETS = (LINUX, *ARCH)
 # The binaries scripts/package_ragon.sh packs on every target (the Linux-only ones never on a Mac).
 BINARIES = ("ragon", "codex-code-mode-host", "ragon-search", "ragon-fetch", "ragon-code")
-# The program of the update rollback and the runner of scheduled automations are in the clients
-# from this version on.
-SINCE_0_9_12 = ("ragon-rescue", "ragon-automation-run-one")
+# The program of the update rollback, the runner of scheduled automations and the telemetry
+# exporter are in the clients from this version on.
+SINCE_0912 = ("ragon-rescue", "ragon-automation-run-one", "ragon-telemetry-export")
+SINCE = (0, 9, 12)
 HEX64 = re.compile(r"[0-9a-f]{64}")
 KEYS = ("version", "staged_release", "files", "minos", "built_on")
 BUILT_ON = "our own Mac (Apple M5), not a GitHub runner"
@@ -66,7 +67,7 @@ def sums(target: str) -> str:
 def binaries(version: str) -> tuple[str, ...]:
     """The commands of a Mac client of `version`."""
     number = tuple(int(part) for part in re.findall(r"\d+", version)[:3])
-    return BINARIES + (SINCE_0_9_12 if number >= (0, 9, 12) else ())
+    return BINARIES + (SINCE_0912 if number >= SINCE else ())
 
 
 def owner(name: str, version: str) -> str:

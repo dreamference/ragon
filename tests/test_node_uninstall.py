@@ -21,6 +21,9 @@ from test_release_install import binaries, run_install, sign
 from test_release_install import release_keys as release_keys
 from test_release_install import release_server as release_server
 
+from dreamference.cli import code_index_setup
+from dreamference.runner import docs_index_setup
+
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux node installer")
 
 RELEASE_BINARIES = (
@@ -39,6 +42,7 @@ RELEASE_BINARIES = (
 MIRROR = "plugins-mirror.tar.zst"
 STATE = Path("fixture-state")
 INSTALL = Path(".local/share/dreamference/ragon")
+VENV = Path(".local/share/dreamference/venv")
 NODE_ID = "00000000-0000-4000-8000-000000000001"
 HAND = "To remove the rest by hand, look at it first, then: "
 INSTALL_CALLS = ["node id", "docs setup", "model download", "server start"]
@@ -54,6 +58,7 @@ set -eu
 printf '%s\n' "$*" >> "$FAKE_ADMIN_LOG"
 state="$HOME/.config/dreamference"
 log_state="${{XDG_STATE_HOME:-$HOME/.local/state}}/dreamference"
+[ "$*" != "${{FAKE_ADMIN_FAILS:-}}" ] || {{ echo "no container" >&2; exit 1; }}
 mkdir -p "$log_state/logs"
 touch "$log_state/log-salt" "$log_state/logs/admin.log"
 case "$*" in
@@ -64,9 +69,10 @@ case "$*" in
         ;;
     "docs setup")
         install="$HOME/{INSTALL.as_posix()}"
-        for asset in lib/ragon-docs models/snowflake-arctic-embed-m-v2.0-int8 models/rapidocr-3.9.2; do
-            mkdir -p "$install/$asset"
-            touch "$install/$asset/runtime"
+        for asset in lib/ragon-docs/libpdfium.so models/snowflake-arctic-embed-m-v2.0-int8/model.onnx \\
+            models/rapidocr-3.9.2/tessdata/osd.traineddata; do
+            mkdir -p "$(dirname "$install/$asset")"
+            touch "$install/$asset"
         done
         ;;
     "node disable")
@@ -106,6 +112,20 @@ def node_assets(release_keys):
     return sign(assets)
 
 
+def real_venv(venv):
+    """Make the stand-in venv one of this Python's, with `ragon-admin`'s package as pip lists it."""
+    (venv / "bin/python").unlink()
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True)
+    site = next((venv / "lib").glob("python*/site-packages"))
+    info = site / "dreamference-9.9.9.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.4\nName: dreamference\n")
+    (info / "REQUESTED").touch()
+    names = ("METADATA", "REQUESTED", "RECORD")
+    lines = ["../../../bin/ragon-admin", *(f"{info.name}/{name}" for name in names)]
+    (info / "RECORD").write_text("".join(f"{line},,\n" for line in lines))
+
+
 @pytest.fixture
 def node_home(tmp_path, release_server, node_assets):
     """Install in a scratch home with local release assets and stand-in admin services."""
@@ -137,21 +157,23 @@ def node_home(tmp_path, release_server, node_assets):
     assert (home / STATE / "dreamference/logs/admin.log").is_file()
     # Optional code setup installs indexers under the same prefix.
     indexers = home / INSTALL / "indexers"
-    indexers.mkdir()
-    (indexers / "runtime").touch()
+    (indexers / "node_modules").mkdir(parents=True)
+    (indexers / "node_modules/runtime").touch()
     # Updates and sibling repair leave a lock. Interrupted updates can also leave a staged mirror.
     (home / INSTALL / "bin/.install.lock").touch()
     (home / INSTALL / f".{MIRROR}.new").write_bytes(b"staged mirror")
+    real_venv(home / VENV)
     # Keep the installation harness's own inputs and logs outside the tree being tested.
     for name in ("fakebin", "fakepci", "gh.log", "pip.log"):
         (home / name).rename(tmp_path / name)
     return home
 
 
-def uninstall(home, *args, as_root=False, ragon=None, **env):
+def uninstall(home, *args, as_root=False, ragon=None, mounted=None, **env):
     """Invoke the installed CLI in an isolated filesystem and network namespace.
 
-    `as_root` maps the test's user to root in there, so the test's files are root's.
+    `as_root` maps the test's user to root in there, so the test's files are root's. `mounted` is a
+    folder that is a mount point in there, of the same file system.
     """
     # Keep the scratch home outside TMPDIR so arg0 would use ~/.ragon if it ran.
     temp_dir = home.parent / "tmp"
@@ -176,6 +198,7 @@ def uninstall(home, *args, as_root=False, ragon=None, **env):
         "--bind",
         str(home.parent),
         str(home.parent),
+        *(("--bind", str(mounted), str(mounted)) if mounted else ()),
     ]
     for store in ("/usr/local/share/ca-certificates", "/etc/pki/ca-trust/source/anchors"):
         if Path(store).is_dir():
@@ -262,6 +285,106 @@ def test_node_uninstall_removes_node_and_keeps_user_data(node_home):
     ).read_text().splitlines() == INSTALL_CALLS + UNINSTALL_CALLS
     for relative, content in preserved.items():
         assert (node_home / relative).read_text() == content
+
+
+def switch_on(home):
+    """Turn the user switch on and return the files that a finished uninstall leaves."""
+    config = home / ".config/dreamference/config.toml"
+    config.write_text("[features]\nnode_uninstall = true\n")
+    return {config.relative_to(home)}
+
+
+def files(home):
+    """Name every file and link."""
+    return {path for path in home_tree(home) if not (home / path).is_dir()}
+
+
+def test_node_uninstall_keeps_a_folder_of_others_that_the_variable_names(node_home):
+    """Issue #2540: `RAGON_VENV` names a folder with other files, which is not the node's venv."""
+    switch_on(node_home)
+    work = node_home / "work"
+    work.mkdir()
+    (work / "thesis.txt").write_text("mine")
+    before = home_tree(node_home)
+
+    result = uninstall(node_home, RAGON_VENV=str(work))
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"RAGON_VENV={node_home / VENV}" in result.stderr
+    assert home_tree(node_home) == before
+
+
+def test_node_uninstall_keeps_what_others_put_in_the_venv(node_home):
+    """Issue #2540: only what the installer put in the venv goes, and what stays is named."""
+    stays = switch_on(node_home) | {VENV / "bin/mytool", VENV / "thesis/chapter.txt"}
+    (node_home / VENV / "thesis").mkdir()
+    (node_home / VENV / "bin/mytool").write_text("mine")
+    (node_home / VENV / "thesis/chapter.txt").write_text("mine")
+
+    result = uninstall(node_home)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert files(node_home) == stays
+    for path in (VENV / "bin/mytool", VENV / "thesis"):
+        assert f"Kept: {node_home / path} " in result.stdout
+
+
+def test_node_uninstall_does_not_enter_a_mount_point(node_home):
+    """Issue #2540: a bind mount of the same file system, which has the same device number."""
+    stays = switch_on(node_home) | {path for path in files(node_home) if path.is_relative_to(VENV)}
+
+    result = uninstall(node_home, mounted=node_home / VENV)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Kept: {node_home / VENV} (it is a mount point)." in result.stdout
+    assert files(node_home) == stays | {Path(".local/bin/ragon-admin")}
+
+
+@pytest.mark.parametrize("step", ["server stop", "node disable"])
+def test_node_uninstall_with_a_failed_step_can_be_run_again(node_home, step):
+    """Issue #2541: the node id, `ragon` and `ragon-admin` stay, and the second run finishes."""
+    stays = switch_on(node_home)
+    before = files(node_home)
+
+    failed = uninstall(node_home, FAKE_ADMIN_FAILS=step)
+
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert f"ragon-admin {step}: no container" in failed.stderr
+    assert "you can run `ragon uninstall --node` again" in failed.stderr
+    assert before <= files(node_home)
+    again = uninstall(node_home)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert files(node_home) == stays
+
+
+def test_the_uninstall_knows_every_file_of_the_set_ups():
+    """The names in `uninstall_venv.rs` are those that the docs and code set-ups write."""
+    source = (Path(__file__).parents[1] / "ragon-rs/src/uninstall_venv.rs").read_text()
+    table = source.split("pub const TREES", 1)[1].split("\n];", 1)[0]
+    rows = re.findall(r'\("([^"]+)", &\[(.*?)\]\)', table, re.S)
+    known = {folder: set(re.findall(r'"([^"]+)"', names)) for folder, names in rows}
+    root = Path(docs_index_setup.INSTALL_DIR)
+    libraries = (docs_index_setup.LIBRARIES, docs_index_setup.TESSERACT_PACKAGES)
+    assert known == {
+        "indexers": {
+            "package.json",
+            "package-lock.json",
+            "node_modules",
+            "node",
+            code_index_setup.DOTNET_TOOL_DIR,
+            *code_index_setup.TOOLCHAIN_OF.values(),
+            *code_index_setup.BUILD_TOOLS,
+        },
+        str(Path(docs_index_setup.DOCS_LIB_DIR).relative_to(root)): {
+            row[3] for table in libraries for row in table["aarch64"] + table["x86_64"]
+        },
+        str(Path(docs_index_setup.DOCS_MODEL_DIR).relative_to(root)): {
+            row[2] for row in docs_index_setup.MODEL_FILES
+        },
+        str(Path(docs_index_setup.OCR_DIR).relative_to(root)): {
+            row[2] for row in docs_index_setup.OCR_FILES
+        },
+    }
 
 
 MAC_LABELS = (
