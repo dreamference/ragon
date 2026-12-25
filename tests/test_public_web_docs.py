@@ -22,12 +22,17 @@ def _flat(path: Path) -> str:
     return " ".join(path.read_text(encoding="utf-8").split())
 
 
-def _bash_lines() -> list[str]:
-    """The lines of the page's first bash block."""
+def _bash_blocks() -> list[list[str]]:
+    """The lines of each of the page's bash blocks."""
     raw = PAGE.read_text(encoding="utf-8")
-    block = re.search(r"^( *)```bash\n(.*?)^\1```", raw, re.MULTILINE | re.DOTALL)
-    assert block is not None
-    return [line.strip() for line in block.group(2).splitlines() if line.strip()]
+    blocks = re.findall(r"^( *)```bash\n(.*?)^\1```", raw, re.MULTILINE | re.DOTALL)
+    assert len(blocks) == raw.count("```bash")
+    return [[line.strip() for line in body.splitlines() if line.strip()] for _, body in blocks]
+
+
+def _bash_lines() -> list[str]:
+    """The lines of the page's first bash block, the recipe."""
+    return _bash_blocks()[0]
 
 
 def _public_commands() -> dict:
@@ -73,9 +78,10 @@ def test_the_command_lines_of_the_page_parse() -> None:
     name = re.fullmatch(r'name="([^"]+)"', lines[0])
     assert name is not None
     parser = DreamferenceCLIController.build_parser()
-    for line in lines[1:]:
+    for line in lines[1:] + [line for block in _bash_blocks()[1:] for line in block]:
         words = shlex.split(line.replace("$name", name.group(1)), comments=True)
-        if words and words[0] == "ragon-admin":
+        if words:
+            assert words[0] == "ragon-admin", line
             parser.parse_args(words[1:])
 
 
