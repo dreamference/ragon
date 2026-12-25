@@ -117,10 +117,24 @@ def _only_zombies(pgid: int) -> bool:
     return True
 
 
+def end_on_windows(pid: int) -> None:
+    """End the server with its children, or raise PermissionError where Windows refuses to.
+
+    A session with a reduced token may not end it, and two servers can share a port there: a new
+    one beside it would look like a rebuild.
+    """
+    began = started(pid)
+    asked = ["taskkill", "/T", "/F", "/PID", str(pid)]
+    ended = subprocess.run(asked, capture_output=True, text=True, check=False)
+    # It also fails when only a child was already gone, so the server itself is looked at.
+    if ended.returncode != 0 and began and started(pid) == began:
+        raise PermissionError(f"the server (process {pid}) still runs: {ended.stderr.strip()}")
+
+
 def end(pid: int, seconds: float = 20) -> None:
     """End the server with its children, by force when it has not gone in time."""
     if os.name == WINDOWS:
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False)
+        end_on_windows(pid)
         return
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pid, signal.SIGTERM)
