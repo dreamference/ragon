@@ -82,19 +82,33 @@ def test_a_sha256sums_changed_after_signing_does_not_verify(tmp_path):
     assert _verify(assets, work) != 0
 
 
-def test_windows_yml_installs_a_signed_release_and_refuses_a_tampered_one():
-    data = yaml.safe_load(WINDOWS_YML.read_text())
-    found = [
-        s
-        for job in data["jobs"].values()
-        for s in job.get("steps", [])
-        if "sign_fake_release.py" in s.get("run", "")
-    ]
+def _signing_step(job: str) -> dict:
+    """The one step of ``job`` in windows.yml that signs a stand-in release."""
+    steps = yaml.safe_load(WINDOWS_YML.read_text())["jobs"][job]["steps"]
+    found = [s for s in steps if "sign_fake_release.py" in s.get("run", "")]
     assert len(found) == 1
-    step = found[0]
+    return found[0]
+
+
+def test_windows_yml_installs_a_signed_release_and_refuses_a_tampered_one():
+    step = _signing_step("checks")
     assert step["shell"] == "powershell"
     run = step["run"]
     assert '"signed", "tampered"' in run and "--tamper" in run
     assert '-File (Join-Path $work "$case-keys\\install.ps1")' in run
     assert 'throw "a correctly signed release did not install"' in run
     assert 'throw "a release whose SHA256SUMS changed after signing installed"' in run
+
+
+def test_windows_yml_updates_the_published_release_to_the_programs_it_packaged():
+    """The `ragon` job updates to its own build, and a candidate changed after signing is refused."""
+    steps = [s.get("name") for s in yaml.safe_load(WINDOWS_YML.read_text())["jobs"]["ragon"]["steps"]]
+    step = _signing_step("ragon")
+    assert steps.index("Package") < steps.index(step["name"])
+    run = step["run"]
+    assert 'foreach ($case in "changed after signing", "signed")' in run and "--tamper" in run
+    assert "Copy-Item -Recurse dist $assets" in run
+    test = re.search(r'\$test = "update::(\w+)::(\w+)"', run)
+    assert test is not None
+    source = (ROOT / "ragon-rs" / "src" / "update.rs").read_text(encoding="utf-8")
+    assert f"mod {test[1]} {{" in source and f"fn {test[2]}()" in source

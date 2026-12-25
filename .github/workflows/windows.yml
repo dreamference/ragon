@@ -295,6 +295,83 @@ jobs:
           # Who may read or write the hooks secret: a Windows access list, so only this job compiles the test.
           cargo test --release -p ragon-chat --lib hooks::tests::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The published release installed as a user has it, then `ragon update` to the programs this job
+      # packaged (tracker #1021, #699). First a candidate changed after it was signed: it must change
+      # nothing. The release key never leaves its owner, so the updater is this build's, in a test that
+      # also trusts the key made here; the published ragon.exe could only refuse the stand-in.
+      - name: Update from the published release to this build
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $work = Join-Path $env:RUNNER_TEMP "update-candidate"
+          Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          $bin = Join-Path $work "Ragon\bin"
+          $published = (Invoke-RestMethod "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/latest" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }).tag_name
+          if (-not $published) { throw "no published release to update from" }
+          # A build without a version is newer than any release.
+          $tag = if ($env:CANDIDATE) { "v$env:CANDIDATE" } else { "v999.0.0" }
+          $env:RAGON_INSTALL_DIR = $bin
+          & powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Version $published -NoPath -NoSandbox -NoApp -NoWeb
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Version $published failed (exit $LASTEXITCODE)" }
+          function Get-Programs {
+            $programs = @{}
+            Get-ChildItem $bin -Filter *.exe | ForEach-Object { $programs[$_.Name] = (Get-FileHash $_.FullName).Hash }
+            return $programs
+          }
+          # What the packaged archives hold, by the name each has once installed.
+          $wanted = @{}
+          Get-ChildItem dist -Filter "*-$env:TARGET.gz" | ForEach-Object {
+            $archive = [IO.Compression.GZipStream]::new([IO.File]::OpenRead($_.FullName), [IO.Compression.CompressionMode]::Decompress)
+            try { $hash = (Get-FileHash -InputStream $archive).Hash } finally { $archive.Dispose() }
+            $wanted[$_.Name.Replace("-$env:TARGET.gz", ".exe")] = $hash
+          }
+          if ($wanted.Count -lt 5) { throw "dist holds only $($wanted.Count) programs" }
+          $before = Get-Programs
+          Write-Host "installed $published`: $(& (Join-Path $bin 'ragon.exe') --version | Select-Object -Last 1)"
+          if ($before["ragon.exe"] -eq $wanted["ragon.exe"]) { throw "$published already is this build" }
+          $test = "update::windows_candidate::the_installed_release_updates_to_the_candidate"
+          foreach ($case in "changed after signing", "signed") {
+            $assets = Join-Path $work "assets"
+            Remove-Item -Recurse -Force $assets -ErrorAction SilentlyContinue
+            Copy-Item -Recurse dist $assets
+            $flags = @(if ($case -ne "signed") { "--tamper" })
+            python .github/scripts/sign_fake_release.py $assets (Join-Path $work "keys") @flags
+            if ($LASTEXITCODE -ne 0) { throw "signing the stand-in release failed" }
+            $port = if ($case -eq "signed") { 8792 } else { 8791 }
+            $server = Start-Process -PassThru -NoNewWindow python -ArgumentList ".github\scripts\fake_release.py", "`"$assets`"", $port, "dreamference/ragon", $tag
+            try {
+              for ($i = 0; $i -lt 30 -and -not (Test-NetConnection 127.0.0.1 -Port $port -InformationLevel Quiet -WarningAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+              $env:RAGON_UPDATE_TEST_FOLDER = $bin
+              $env:RAGON_UPDATE_TEST_KEY = Join-Path $work "keys\release-key.pub"
+              $env:RAGON_UPDATE_TEST_API = "http://127.0.0.1:$port/"
+              Push-Location $env:RAGON_EXPORT
+              cargo test --release -p ragon-launcher --lib -- --ignored --exact $test | Tee-Object -Variable said
+              $code = $LASTEXITCODE
+              Pop-Location
+            } finally { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
+            $after = Get-Programs
+            if ($case -ne "signed") {
+              if ($code -eq 0 -or -not ($said -match "not updated: .*signature")) { throw "a candidate changed after signing was not refused for its signature" }
+              foreach ($name in @($before.Keys) + @($after.Keys)) {
+                if ($before[$name] -ne $after[$name]) { throw "a refused candidate changed $name" }
+              }
+              continue
+            }
+            if ($code -ne 0 -or $said -notcontains "test $test ... ok") { throw "$published did not update to this build (exit $code)" }
+            foreach ($name in $wanted.Keys) {
+              if ($after[$name] -ne $wanted[$name]) { throw "$name is not this build's after the update" }
+            }
+            $version = & (Join-Path $bin "ragon.exe") --version | Select-Object -Last 1
+            if ($LASTEXITCODE -ne 0) { throw "the updated ragon.exe does not run" }
+            Write-Host "updated $published to $tag`: $version"
+          }
+          Remove-Item -Recurse -Force $work
+          exit 0
       # The desk PATH through a real Windows sandbox (tracker #277). The gate fails the test instead of
       # skipping it when there is no ragon.
       - name: Desk sandbox against the built ragon
