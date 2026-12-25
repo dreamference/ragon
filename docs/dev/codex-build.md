@@ -189,6 +189,8 @@ One patch is counted outside the cap: `0055-ragon-shared-realtime` (5,699 bytes;
 
 `0076-hook-after-a-shell-patch` (472 bytes; tracker #2645) has an allowance of its own too. When the model runs `apply_patch` in its shell tool, Codex applies the patch itself and returned a result without the command, which is what the `PostToolUse` hook is given, so the hook never ran although `PreToolUse` had. The result now carries the command, and the hook sees the same `Bash` call as before the tool.
 
+`0077-failed-copy-keeps-the-file` (806 bytes; tracker #2635) has an allowance of its own too. `fs/copy` cut an existing destination before it wrote the copy. It now calls `ragon_whole_write::copy`, which works as the writes of 0070 do, piece by piece and in place: what needs new space goes first, the old bytes go back when the copy fails, and half of a new file is removed. It keeps at most 64 MiB of old bytes; a longer file is still safe from a full disk, except on a file system that needs new space to write over old bytes, and the error then says that the file is damaged.
+
 ### V8 is not denoland's
 
 Codex needs V8 built with pointer compression and the sandbox on, which denoland does not publish for aarch64 Linux, so the `v8` crate's own download 404s. `fetch_rusty_v8()` does what the submodule's `.github/actions/setup-rusty-v8` does: it fetches the upstream vendor's `rusty-v8-v<version>` release assets, checks them against `third_party/v8/rusty_v8_*_release_manifests.sha256` from the submodule, and passes them to Cargo as `RUSTY_V8_ARCHIVE` / `RUSTY_V8_SRC_BINDING_PATH`.
