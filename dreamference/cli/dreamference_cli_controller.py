@@ -3800,7 +3800,7 @@ class DreamferenceCLIController:
         web_subparsers = web_parser.add_subparsers(dest="web_command")
         web_public_parser = web_subparsers.add_parser(
             _ARG_PUBLIC,
-            help="The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10)",
+            help="The page on the internet: setup, enable, disable, status, renew (docs/nodes/public-page.md)",
         )
         web_public_subparsers = web_public_parser.add_subparsers(dest="public_command")
         setup_public = web_public_subparsers.add_parser(
