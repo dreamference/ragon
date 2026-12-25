@@ -375,7 +375,7 @@ Networked git commands: none</pre></div>
 <details><summary>Apa yang saya butuhkan selain mesinnya?</summary>
 <p>Di DGX Spark: DGX OS 7 atau Ubuntu 24.04, Docker beserta NVIDIA Container Toolkit, Python 3, dan Git. Di Linux AMD Ryzen AI Max perlu Ubuntu 24.04 beserta alokasi GPU firmware dan Docker; di Mac Apple silicon perlu macOS 27.2 ke atas; di Windows 11 AMD Ryzen AI Max perlu PowerShell. <code>ragon-admin host check</code> memberi tahu apa yang kurang.</p></details>
 <details><summary>Apakah ada yang pernah menjangkau internet?</summary>
-<p>Hanya yang Anda atau agen minta, seperti pencarian web lewat SearXNG di mesin Anda sendiri, dan unduhan pertama kali. <code>/airgapped on</code> mematikan semuanya.</p></details>
+<p>Hanya yang Anda atau agen minta, seperti pencarian web lewat SearXNG di mesin Anda sendiri, dan unduhan pertama kali. Dengan <code>/airgapped on</code>, perintah agen di dalam sandbox tidak punya jaringan, serta pencarian web dan pengambilan halaman dimatikan. Tidak semuanya dimatikan: <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">lihat apa yang tidak dicakup air gap</a>.</p></details>
 <details><summary>Model apa yang dijalankannya?</summary>
 <p>Qwen3.8-27B, dilayani mesin kami ragon-serve bersama pembantu kecil bernama drafter (NVFP4 di DGX Spark; HIP di AMD Ryzen AI Max, dan Metal memakai proyeksi Q4 serta Neural Engine bawaan di Apple silicon; SGLang tetap sebagai cadangan di DGX Spark). KV berhalaman, fork sejati, dan keluaran terstruktur sudah terpasang, sementara --auto-prefix tetap nonaktif secara bawaan.</p></details>
 </div>

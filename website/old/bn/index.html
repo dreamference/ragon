@@ -375,7 +375,7 @@ Networked git commands: none</pre></div>
 <details><summary>মেশিন ছাড়া আর কী লাগবে?</summary>
 <p>DGX Spark-এ: DGX OS 7 বা Ubuntu 24.04, NVIDIA Container Toolkit-সহ Docker, Python 3 ও Git। AMD Ryzen AI Max-সহ Linux-এ ফার্মওয়্যার GPU কার্ভ-আউটসহ Ubuntu 24.04 ও Docker; Apple silicon Mac-এ macOS 27.2 বা নতুন; AMD Ryzen AI Max-সহ Windows 11-এ PowerShell। কী ঘাটতি আছে তা <code>ragon-admin host check</code> জানিয়ে দেয়।</p></details>
 <details><summary>কিছু কি কখনো ইন্টারনেটে পৌঁছায়?</summary>
-<p>শুধু যা আপনি বা এজেন্ট চায়, যেমন আপনার নিজের মেশিনের SearXNG দিয়ে ওয়েব সার্চ, এবং প্রথমবারের ডাউনলোড। <code>/airgapped on</code> এসব বন্ধ করে দেয়।</p></details>
+<p>শুধু যা আপনি বা এজেন্ট চায়, যেমন আপনার নিজের মেশিনের SearXNG দিয়ে ওয়েব সার্চ, এবং প্রথমবারের ডাউনলোড। <code>/airgapped on</code> দিলে সহকারীর স্যান্ডবক্সে চলা কমান্ডগুলো নেটওয়ার্ক পায় না, আর ওয়েব সার্চ ও পেজ আনা বন্ধ থাকে। তবে এতে সবকিছু বন্ধ হয় না: <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">এয়ার গ্যাপ কী কী আটকায় না তা দেখুন</a>।</p></details>
 <details><summary>এটি কোন মডেল চালায়?</summary>
 <p>Qwen3.8-27B, আমাদের নিজস্ব ইঞ্জিন ragon-serve দ্বারা চালিত, সঙ্গে drafter নামের ছোট অনুমান সহায়ক (DGX Spark-এ NVFP4; AMD Ryzen AI Max-এ HIP, এবং Apple silicon-এ ডিফল্ট Q4 প্রজেকশন ও Neural Engine-সহ Metal; DGX Spark-এ SGLang ফলব্যাক হিসেবে থাকে)। পেজড KV, সত্যিকারের ফর্ক ও স্ট্রাকচার্ড আউটপুট বিল্ট-ইন, এবং --auto-prefix ডিফল্টভাবে বন্ধ থাকে।</p></details>
 </div>
