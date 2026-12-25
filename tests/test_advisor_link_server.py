@@ -234,7 +234,12 @@ def test_a_client_that_leaves_ends_a_streamed_answer_at_the_advisor(pair):
     cluster, front = pair  # noqa: F811
     NodePoolCheck().look()
     with sent(cluster.front, "POST", CHAT, {**QUESTION, "stream": True}) as link:
-        assert b"adv" in link.recv(65536) + link.recv(65536)
+        seen, until = b"", time.monotonic() + 8  # the head and the text may come in one piece
+        while b"adv" not in seen:
+            link.settimeout(max(0.1, until - time.monotonic()))
+            more = link.recv(65536)
+            assert more, seen
+            seen += more
         assert not front.generator.left.is_set(), "it writes for a client that is there"
     assert front.generator.left.wait(10)
 
