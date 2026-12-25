@@ -15,6 +15,12 @@
 //! name the same two accounts. A folder or file that is a link or junction is skipped, so a user
 //! cannot point the administrator's write somewhere else. A `CODEX_HOME` outside `~\.ragon`
 //! is not found; such a user runs setup again.
+//!
+//! The accounts' network filters are the machine's too, and each user's `.sandbox\setup_marker.json`
+//! says which ones that user's Codex believes in place. So the new settings go into the marker first:
+//! an air-gapped command then sees that they are not its own and has them closed again (tracker
+//! #2833). A user whose marker cannot be brought up to date does not get the passwords either, and
+//! so cannot log on past a filter nobody told them about.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -24,6 +30,10 @@ pub const CHILD_ENV: &str = "DREAMFERENCE_RAGON_SANDBOX_SETUP_CHILD";
 
 /// The passwords file, relative to a `CODEX_HOME`.
 const SECRETS_FILE: [&str; 2] = [".sandbox-secrets", "sandbox_users.json"];
+
+/// What a setup last did, relative to a `CODEX_HOME`, and its fields for the accounts' network filters.
+const MARKER_FILE: [&str; 2] = [".sandbox", "setup_marker.json"];
+const NETWORK_FIELDS: [&str; 2] = ["proxy_ports", "allow_local_binding"];
 
 /// Whether `user_args`, with the subcommand at `index`, are an elevated sandbox setup.
 pub fn is_elevated_setup(user_args: &[String], index: usize) -> bool {
@@ -85,20 +95,34 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Writes `source` into each target in place (truncating, so the file keeps its ACL). Returns
-/// how many were written and a line for each that could not be.
-pub fn share_into(source: &[u8], files: &[PathBuf]) -> (usize, Vec<String>) {
+fn write_in_place(file: &Path, text: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let mut written = 0;
-    let mut failed = Vec::new();
-    for file in files {
-        let result = std::fs::OpenOptions::new().write(true).truncate(true).open(file).and_then(|mut handle| handle.write_all(source));
-        match result {
-            Ok(()) => written += 1,
-            Err(err) => failed.push(format!("{}: {err}", file.display())),
-        }
+    // Truncating, so the file keeps its ACL.
+    std::fs::OpenOptions::new().write(true).truncate(true).open(file)?.write_all(text)
+}
+
+/// Brings the marker in `home` up to the network settings of `source`, the marker of the setup that
+/// just ran. A home without a readable marker needs none: its next command runs the setup anyway.
+fn share_network(source: Option<&serde_json::Value>, home: &Path, profiles: &Path) -> std::io::Result<()> {
+    let file = MARKER_FILE.iter().fold(home.to_path_buf(), |path, part| path.join(part));
+    let text = match std::fs::read(&file) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    let Ok(serde_json::Value::Object(mut marker)) = serde_json::from_slice(&text) else { return Ok(()) };
+    if through_a_link(&file, profiles) {
+        return Err(std::io::Error::other("its setup marker is reached through a link"));
     }
-    (written, failed)
+    let before = marker.clone();
+    for field in NETWORK_FIELDS {
+        let value = source.and_then(|source| source.get(field)).ok_or_else(|| std::io::Error::other("this setup's network settings could not be read"))?;
+        marker.insert(field.to_string(), value.clone());
+    }
+    if marker == before {
+        return Ok(());
+    }
+    write_in_place(&file, &serde_json::to_vec_pretty(&marker)?)
 }
 
 /// Gives what the setup in `codex_home` just made to every other user under `profiles` set up before.
@@ -106,7 +130,19 @@ pub fn share_into(source: &[u8], files: &[PathBuf]) -> (usize, Vec<String>) {
 pub fn share(profiles: &Path, codex_home: &Path) -> (usize, Vec<String>) {
     let source_file = SECRETS_FILE.iter().fold(codex_home.to_path_buf(), |path, part| path.join(part));
     let Ok(source) = std::fs::read(&source_file) else { return (0, Vec::new()) };
-    share_into(&source, &targets(profiles, codex_home, &source))
+    let marker_file = MARKER_FILE.iter().fold(codex_home.to_path_buf(), |path, part| path.join(part));
+    let marker = std::fs::read(marker_file).ok().and_then(|text| serde_json::from_slice(&text).ok());
+    let mut written = 0;
+    let mut failed = Vec::new();
+    for file in targets(profiles, codex_home, &source) {
+        // `<home>/.sandbox-secrets/sandbox_users.json`.
+        let Some(home) = file.ancestors().nth(SECRETS_FILE.len()) else { continue };
+        match share_network(marker.as_ref(), home, profiles).and_then(|()| write_in_place(&file, &source)) {
+            Ok(()) => written += 1,
+            Err(err) => failed.push(format!("{}: {err}", file.display())),
+        }
+    }
+    (written, failed)
 }
 
 /// Runs the elevated setup as a child, then shares its passwords with the users already set up.
@@ -194,7 +230,9 @@ mod tests {
         std::fs::create_dir_all(root.join("never").join(".ragon")).unwrap();
         let files = targets(&root, &admin.join(".ragon"), FILE.as_bytes());
         assert_eq!(files, vec![earlier.clone()]);
-        assert_eq!(share_into(FILE.as_bytes(), &files), (1, vec![]));
+        // The other user set up before has no marker: their next command runs the setup anyway.
+        assert_eq!(share(&root, &admin.join(".ragon")), (1, vec![]));
+        assert!(!root.join("earlier").join(".ragon").join(".sandbox").exists());
         assert_eq!(std::fs::read_to_string(&earlier).unwrap(), FILE);
         assert!(std::fs::read_to_string(&other_accounts).unwrap().contains("\"X\""));
         assert_eq!(std::fs::read_to_string(&not_json).unwrap(), "not json");
@@ -232,6 +270,41 @@ mod tests {
             let wanted: serde_json::Value = serde_json::from_str(&format!(r#"{{"version":1005,"offline_username":"CodexSandboxOffline",{network}}}"#)).unwrap();
             assert_eq!(known, wanted);
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_user_whose_marker_cannot_follow_does_not_get_the_passwords() {
+        let root = std::env::temp_dir().join(format!("ragon-sandbox-share-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (bob, alice) = (root.join("bob"), root.join("alice"));
+        // This setup's own marker is missing, so nobody knows which filters are in place.
+        secrets(&bob, FILE);
+        let passwords = secrets(&alice, OLD);
+        let known = marker(&alice, CLOSED);
+        let before = std::fs::read_to_string(&known).unwrap();
+        let (written, failed) = share(&root, &bob.join(".ragon"));
+        assert_eq!((written, failed.len()), (0, 1), "{failed:?}");
+        assert_eq!(std::fs::read_to_string(&passwords).unwrap(), OLD);
+        assert_eq!(std::fs::read_to_string(&known).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_marker_behind_a_link_is_not_written_and_that_user_gets_no_passwords() {
+        let root = std::env::temp_dir().join(format!("ragon-sandbox-share-marker-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (bob, alice, elsewhere) = (root.join("p").join("bob"), root.join("p").join("alice"), root.join("elsewhere"));
+        secrets(&bob, FILE);
+        marker(&bob, r#""proxy_ports":[3128],"allow_local_binding":false"#);
+        let passwords = secrets(&alice, OLD);
+        let outside = marker(&elsewhere, CLOSED);
+        let before = std::fs::read_to_string(&outside).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join(".ragon").join(".sandbox"), alice.join(".ragon").join(".sandbox")).unwrap();
+        assert_eq!(share(&root.join("p"), &bob.join(".ragon")).0, 0);
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&passwords).unwrap(), OLD);
         let _ = std::fs::remove_dir_all(&root);
     }
 
