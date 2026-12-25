@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 import test_ragon_no_vendor_contact as check
+import yaml
 from test_ragon_no_vendor_contact import StandIn, mac_tui_session, on_mac, sandboxed, vendor_home
 
 from dreamference.audit.egress_audit import CHATGPT_BLACKHOLE_PORT, EgressAudit
@@ -111,3 +112,42 @@ def test_the_sandbox_kills_a_read_of_the_vendor_sign_in(tmp_path):
     assert run("test", "-d", str(codex)).returncode == 0
     assert cat(codex / "auth.json").returncode == -signal.SIGKILL
     assert cat(codex / "sessions" / "old.jsonl").returncode == -signal.SIGKILL
+
+
+def test_build_clients_runs_macos_no_vendor_contact_check_before_packaging():
+    """Bug #2754: build-clients.yml gates macOS packaging on the built-client no-vendor check."""
+    root = Path(__file__).resolve().parent.parent
+    workflow = root / ".github" / "workflows" / "build-clients.yml"
+    doc = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    assert isinstance(doc, dict)
+    triggers = doc.get("on") or doc.get(True)
+    assert isinstance(triggers, dict)
+    assert "pull_request" not in triggers
+    assert "pull_request_target" not in triggers
+
+    steps = doc["jobs"]["build"]["steps"]
+    names = [step.get("name") for step in steps]
+    step_name = "Check the built ragon contacts no vendor"
+    matches = [step for step in steps if step.get("name") == step_name]
+    assert len(matches) == 1
+    step = matches[0]
+
+    assert names.index("Sign the binaries with the Developer ID") < names.index(step_name)
+    assert names.index("Seatbelt takes the network away") < names.index(step_name)
+    assert names.index(step_name) < names.index("Notarise the binaries")
+    assert names.index(step_name) < names.index("Package")
+
+    assert step.get("if") == "runner.os == 'macOS'"
+    assert "continue-on-error" not in step
+    run = str(step["run"])
+    assert 'test -x "$RAGON_BIN/ragon"' in run
+    assert "RAGON_REQUIRE_BUILT=1" in run
+    assert 'RAGON_E2E_RAGON="$RAGON_BIN/ragon"' in run
+    assert "python -m pytest" in run and "-rs" in run
+    assert "tests/test_ragon_no_vendor_contact.py" in run
+    assert "tests/test_ragon_no_vendor_contact_mac.py" in run
+    assert "|| true" not in run and "--skip" not in run and " -k " not in run
+
+    reqs = (root / ".github" / "ci-requirements" / "build-clients.txt").read_text(encoding="utf-8")
+    for package in ("argon2-cffi==", "cryptography==", "pexpect==", "pyte==", "pytest=="):
+        assert package in reqs, package
