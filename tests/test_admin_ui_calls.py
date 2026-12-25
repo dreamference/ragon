@@ -12,7 +12,8 @@ LEGACY = re.compile(r'"admin/[A-Za-z]+"|/api/admin/(?!v1)|"/ragon/v1/')
 # re-exports a helper.
 HELPER_IMPORT = re.compile(
     r"""["'`](?:[^"'`\n]*testkit[^"'`\n]*|"""
-    r"""\.{0,2}/[^"'`\n]*\.(?:test(?:\.[cm]?[jt]sx?)?|e2e\.mjs)(?:[?#][^"'`\n]*)?)["'`]""")
+    r"""\.{0,2}/[^"'`\n]*\.(?:test(?:\.[cm]?[jt]sx?)?|e2e\.mjs)(?:[?#][^"'`\n]*)?)["'`]"""
+)
 TEST_FILE = re.compile(r"\.(?:test|testkit)\.[cm]?[jt]sx?$|\.e2e\.mjs$")
 # Everything of the desktop app that ships, wherever in it the import stands.
 SHIPPED = ("desktop/ui/src", "desktop/electron/src", "desktop/shared")
@@ -44,8 +45,10 @@ def test_no_file_of_the_app_imports_a_test_helper():
         path.relative_to(ROOT).as_posix()
         for folder in SHIPPED
         for path in (ROOT / folder).rglob("*")
-        if path.suffix in SOURCES and "node_modules" not in path.parts
-        and not _is_for_tests(path) and HELPER_IMPORT.search(path.read_text(encoding="utf-8"))
+        if path.suffix in SOURCES
+        and "node_modules" not in path.parts
+        and not _is_for_tests(path)
+        and HELPER_IMPORT.search(path.read_text(encoding="utf-8"))
     ]
     assert importers == []
 
