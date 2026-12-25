@@ -1105,6 +1105,31 @@ fn a_purge_after_an_uninstall_removes_the_watchdogs_folder_of_this_node_only() {
     assert!(other.mac.watchdog_data.join("key").exists());
 }
 
+/// #2501: with the watchdog's program gone, `--purge` removes a folder at its data path and nothing else: a link or
+/// a file there stays, and is named.
+#[test]
+fn a_purge_leaves_a_link_or_a_file_at_the_watchdogs_data_path_and_names_it() {
+    let purge = Options { node: true, yes: true, purge: true };
+    for link in [true, false] {
+        let node = node();
+        let data = node.mac.watchdog_data.clone();
+        let target = node.root().join("somebody-elses");
+        write(&target.join("key"), "theirs");
+        std::fs::create_dir_all(data.parent().unwrap()).unwrap();
+        if link {
+            std::os::unix::fs::symlink(&target, &data).unwrap();
+        } else {
+            write(&data, "a person's file");
+        }
+        assert!(!node.mac.watchdog.exists());
+        let left = node.mac.remove(Path::new("/x"), true).left;
+        assert!(left.iter().any(|line| names_path(line, &data)), "link: {link}: {left:?}");
+        assert_eq!(run(&node.mac, &purge, Path::new("/x"), None), Some(1), "link: {link}");
+        assert_eq!(std::fs::read_to_string(target.join("key")).unwrap(), "theirs", "link: {link}");
+        assert!(is(&data) == if link { Is::Link } else { Is::File }, "link: {link}");
+    }
+}
+
 #[test]
 fn a_file_beside_the_record_stays_when_the_record_is_written_again() {
     let node = node();

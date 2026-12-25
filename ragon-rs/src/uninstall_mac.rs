@@ -599,6 +599,10 @@ impl Mac {
         self.delete(&self.plist(WATCHDOG_LABEL), report);
         if purge && is(&self.watchdog_data) != Is::Absent {
             let data = self.watchdog_data.to_string_lossy();
+            // The watchdog's own folder is a real folder. A link or a file there is somebody's: it stays, named.
+            if is(&self.watchdog_data) != Is::Folder {
+                return report.left.push(format!("the key and the records of the primary's watchdog, {data}: it is not a folder, so it may not be Ragon's; it stays"));
+            }
             let removed = self.root(&["rm", "-rf", &data]);
             if is(&self.watchdog_data) != Is::Absent {
                 let why = removed.err().unwrap_or_else(|| "it is still there".into());
