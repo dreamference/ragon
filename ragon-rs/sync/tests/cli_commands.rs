@@ -8,11 +8,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Once;
 
+use ragon_sync::Environment;
 use ragon_sync::agent::Agent;
 use ragon_sync::client::HubClient;
 use ragon_sync::config::DeviceFile;
 use ragon_sync::config::Settings;
-use ragon_sync::Environment;
 use ragon_sync::run_cli;
 use ragon_web_server::auth;
 use ragon_web_server::server;
