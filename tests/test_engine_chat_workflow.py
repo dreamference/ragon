@@ -10,9 +10,9 @@ import socket
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 import yaml
@@ -167,6 +167,10 @@ def test_required_set_must_equal_the_engines_own_list(tmp_path: Path, change: st
 # What `ragon` is built from, and the builder.
 PROGRAM_SOURCE = ("codex-patches", "contracts", "desktop", "dreamference", "ragon-rs")
 PROGRAM = hashlib.sha256(b"program").hexdigest()
+# What a build or a package manager leaves under it. The builder's key leaves it out, and so does the copy below.
+BUILD_OUTPUT: Final = ("target", "__pycache__", "node_modules", "dist")
+# How often the copy may be taken: a file that another test takes away can vanish under it.
+COPIES: Final = 3
 
 
 @pytest.fixture(autouse=True)
@@ -184,9 +188,58 @@ def _one_known_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hand_run, "KNOWN_FAILURES", {KNOWN: 1314})
 
 
+@pytest.fixture(scope="module")
+def program_source(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """This run's own copy of what `ragon` is built from, as one commit that pins `codex` as this checkout does.
+
+    `checkout_key()` reads the checkout its file lies in, every time it is asked: here in the worker's own
+    process, and again in the process of the workflow's step, which reaches the same folders through the links
+    of its checkout. Taken from the repository itself, the two answers drift apart under `pytest -n auto`: a
+    file that another test adds to or takes out of `ragon-rs/` or `desktop/ui/` between two asks makes the step
+    report the checkout's own program as stale, and a run refuse to start. So the repository is read once. Every
+    worker copies it at its first case here, without the output of builds, and every key comes from that copy.
+    It is too large to leave behind with the other temporaries of a run, and goes when the last case here ends;
+    a worker that comes back here after another module takes a new one, and asks the key anew.
+    """
+    program_key.cache_clear()
+    folder = tmp_path_factory.mktemp("program-source")
+    for attempt in range(COPIES):
+        try:
+            for name in PROGRAM_SOURCE:
+                shutil.copytree(
+                    ROOT / name,
+                    folder / name,
+                    symlinks=True,
+                    ignore=shutil.ignore_patterns(*BUILD_OUTPUT),
+                )
+        except OSError:  # a file that another test took away vanished under the copy
+            if attempt == COPIES - 1:
+                raise
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir()
+        else:
+            break
+    git(folder, "init", "-q")
+    pin = git(ROOT, "rev-parse", "HEAD:codex")
+    git(folder, "update-index", "--add", "--cacheinfo", f"160000,{pin},codex")
+    git(folder, "commit", "--allow-empty", "-qm", "what ragon is built from")
+    yield folder
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _own_checkout(monkeypatch: pytest.MonkeyPatch, program_source: Path) -> None:
+    """The script asks the copy for the key, in this process as in the step's."""
+    monkeypatch.setattr(hand_run, "ROOT", program_source)
+
+
 @functools.cache
 def program_key() -> str:
-    """The build key of the program of this checkout."""
+    """The build key of the program of `program_source`, this run's own copy of the checkout.
+
+    Kept from the first ask: a case writes the record and the stamp with it, and its run and its step must be
+    asked with the same key.
+    """
     return hand_run.checkout_key()
 
 
@@ -273,7 +326,14 @@ LINE = "next/0.9.12"
 class HandRun:
     """A product line, and on it the change that pins an engine with one recorded hand run."""
 
-    def __init__(self, root: Path, engine: Path) -> None:
+    def __init__(self, root: Path, engine: Path, source: Path) -> None:
+        """Build the line for the program of `source`, a checkout of what `ragon` is built from (`program_source`).
+
+        Its links lead there, not to this repository: the step's own process finds the copy through them, and so
+        computes the key this process does, whatever another test does to the repository meanwhile.
+        """
+        self.source = source
+        self.key = program_key()
         self.root = root
         (root / "scripts").mkdir(parents=True)
         # The check runs this copy as a process of its own, out of reach of `_one_known_failure`.
@@ -288,8 +348,8 @@ class HandRun:
         git(root, "init", "-q")
         git(root, "symbolic-ref", "HEAD", "refs/heads/work")
         for name in PROGRAM_SOURCE:
-            (root / name).symlink_to(ROOT / name)
-        codex = git(ROOT, "rev-parse", "HEAD:codex")
+            (root / name).symlink_to(source / name)
+        codex = git(source, "rev-parse", "HEAD:codex")
         git(root, "update-index", "--add", "--cacheinfo", f"160000,{codex},codex")
         self.move_pin(OTHER)
         self.before = self.commit()
@@ -337,7 +397,7 @@ class HandRun:
     def write(self, results: bytes, runs: object = None, **changes: object) -> None:
         """Record these results, with a true checksum unless a change says otherwise; None leaves a field out."""
         pytests = json.dumps([pytest_run(name) for name in CONTRACTS] if runs is None else runs)
-        program = {"ragon_build_key": program_key(), "ragon_sha256": PROGRAM}
+        program = {"ragon_build_key": self.key, "ragon_sha256": PROGRAM}
         proven = " ".join(str((program | changes)[name]) for name in program)
         self.sha256 = hashlib.sha256(results + f"{pytests}{proven}\n".encode()).hexdigest()
         record = (
@@ -365,7 +425,7 @@ class HandRun:
         """Give this product one more patch than the program was built with."""
         patches = self.root / "codex-patches"
         patches.unlink()
-        shutil.copytree(ROOT / "codex-patches", patches)
+        shutil.copytree(self.source / "codex-patches", patches)
         (patches / "9999-new.patch").write_text("new")
 
     def gate(
@@ -428,9 +488,9 @@ class HandRun:
 
 
 @pytest.fixture
-def recorded(tmp_path: Path) -> HandRun:
+def recorded(tmp_path: Path, program_source: Path) -> HandRun:
     engine_with(tmp_path / "engine", FOUR_CASES)
-    run = HandRun(tmp_path / "product", tmp_path / "engine")
+    run = HandRun(tmp_path / "product", tmp_path / "engine", program_source)
     run.write(report(PASSES))
     return run
 
@@ -649,14 +709,14 @@ def test_a_new_branch_that_cannot_be_compared_needs_the_key(recorded: HandRun, m
     ],
 )
 def test_new_branch_cases_pass_when_git_defaults_to_main(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, program_source: Path
 ) -> None:
     gitconfig = tmp_path / "gitconfig"
     gitconfig.write_text("[init]\n\tdefaultBranch = main\n", encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     engine_with(tmp_path / "engine", FOUR_CASES)
-    run = HandRun(tmp_path / "product", tmp_path / "engine")
+    run = HandRun(tmp_path / "product", tmp_path / "engine", program_source)
     run.write(report(PASSES))
     if case in ("missing", "without a common commit"):
         test_a_new_branch_that_cannot_be_compared_needs_the_key(run, case)
@@ -1074,14 +1134,14 @@ def test_python_bytecode_under_ragon_rs_does_not_change_the_build_key(
     ragon_rs = tmp_path / "ragon-rs"
     # A copy of its own: the test writes into it, and the key's walk does not follow linked folders.
     shutil.copytree(
-        ROOT / "ragon-rs",
+        recorded.source / "ragon-rs",
         ragon_rs,
         symlinks=True,
         ignore=shutil.ignore_patterns("__pycache__", "target"),
     )
     (recorded.root / "ragon-rs").unlink()
     (recorded.root / "ragon-rs").symlink_to(ragon_rs)
-    assert recorded.gate() is None, "the copy must have the checkout's key before the bytecode"
+    assert recorded.gate() is None, "the copy must have the run's key before the bytecode"
     bytecode = ragon_rs / "desk-env/bin/__pycache__/desk_limits.cpython-312.pyc"
     py_compile.compile(
         str(ragon_rs / "desk-env/bin/desk_limits.py"),
@@ -1112,10 +1172,8 @@ class Build:
 
     def register(self, names: tuple[str, ...] = CONTRACTS, options: str = "") -> None:
         python = Path(sys.executable).as_posix()
-        cmake_path = shutil.which("cmake")
-        if cmake_path is None:
-            pytest.skip("the engine chat build fixture needs cmake")
-        cmake = Path(cmake_path).as_posix()
+        # The name it is called by when the machine has none: such a case stops before CTest (needs_ctest).
+        cmake = Path(shutil.which("cmake") or "cmake").as_posix()
         (self.build / "server/CTestTestfile.cmake").write_text(
             "\n".join(
                 # The engine registers its contracts through CMake's env, which starts Python as a child.
@@ -1134,7 +1192,7 @@ class Build:
 
     def gate(self) -> str | None:
         """The workflow's own check of what the last run left, whatever that run itself decided about it."""
-        product = HandRun(self.build.parent / "product", self.engine)
+        product = HandRun(self.build.parent / "product", self.engine, hand_run.ROOT)
         shutil.copytree(self.build / "attempt" / self.commit, product.folder, dirs_exist_ok=True)
         return product.gate()
 
@@ -1146,7 +1204,9 @@ CONTRACT = (
     "def test_reply(text):\n    pass\n\n"
     "def test_contract():\n    print('x' * 2048, Path.home(), socket.gethostname())\n"
 )
-needs_ctest = pytest.mark.skipif(shutil.which("ctest") is None, reason="CTest is not installed")
+# A hand run is CTest's, and each of its contracts starts through `cmake -E env` (Build.register).
+LACKING: Final = [tool for tool in ("ctest", "cmake") if shutil.which(tool) is None]
+needs_ctest = pytest.mark.skipif(LACKING, reason="not installed: " + ", ".join(LACKING))
 
 
 @needs_ctest
