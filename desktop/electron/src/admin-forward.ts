@@ -134,6 +134,7 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/v1/operationLog": { method: "GET", path: "v1/operationLog" },
   "admin/v1/traces": { method: "GET", path: "v1/traces" },
   "admin/v1/trace": { method: "GET", path: "v1/trace" },
+  "admin/v1/messageLog": { method: "GET", path: "v1/messageLog" },
   "admin/v1/cancel": { method: "POST", path: "v1/cancel" },
   // Built by `sendOnV1` with the node in the path; the paths here are never dialled.
   "admin/v1/pairingRequests": { method: "GET", path: "v1/pairing-requests" },
@@ -143,7 +144,6 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/cancel": { method: "POST", path: "cancel" },
   "admin/logTicket": { method: "POST", path: "logTicket" },
   "admin/audit": { method: "GET", path: "audit" },
-  "admin/messageLog": { method: "GET", path: "message-log" },
   "admin/pick": { method: "GET", path: "pick" },
 };
 
@@ -293,8 +293,9 @@ export class AdminForwarder {
     const operationList = route.path === "v1/operations" && typeof fields.node === "string";
     const operationLog = route.path === "v1/operationLog" && typeof fields.node === "string" && typeof fields.job === "string";
     const traceRead = (route.path === "v1/traces" || route.path === "v1/trace") && typeof fields.node === "string";
+    const messageLogRead = route.path === "v1/messageLog" && typeof fields.node === "string";
     const operationCancel = route.path === "v1/cancel" && typeof fields.node === "string" && typeof fields.job === "string" && typeof fields.nonce === "string";
-    const onV1 = operationRead || operationList || operationLog || operationCancel || traceRead || reviewedRun ? null : sendOnV1(type, fields, async (request) => {
+    const onV1 = operationRead || operationList || operationLog || operationCancel || traceRead || messageLogRead || reviewedRun ? null : sendOnV1(type, fields, async (request) => {
       const answer = await this.exchange(target, ca, request.method, request.url, request.headers, request.body ?? null);
       // A primary also answers 404 to a caller it does not admit: it is an old one only if it has
       // no v1 session either and still serves the old route.
@@ -330,6 +331,9 @@ export class AdminForwarder {
       } else if (traceRead) {
         base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/traces${typeof fields.trace === "string" ? `/${encodeURIComponent(fields.trace)}` : ""}`;
         if (route.path === "v1/traces") base.search = new URLSearchParams({ days: String(fields.days) }).toString();
+      } else if (messageLogRead) {
+        base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/message-log`;
+        base.search = new URLSearchParams(["after", "limit"].flatMap((name) => (typeof fields[name] === "number" ? [[name, String(fields[name])]] : []))).toString();
       } else if (operationCancel) {
         base.pathname = `/api/admin/v1/nodes/${encodeURIComponent(String(fields.node))}/operations/${encodeURIComponent(String(fields.job))}:cancel`;
         headers["Idempotency-Key"] = String(fields.nonce);

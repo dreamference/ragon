@@ -1,4 +1,4 @@
-/** The Admin view of the 30-day message log (KW-6): the primary's `message-log` route, read a page at a time. */
+/** The Admin view of the 30-day message log (KW-6): the primary's `messageLog` v1 operation, read a page at a time. */
 export const MESSAGE_LOG_PAGE = 50;
 export const MESSAGE_LOG_MAX_PAGE = 200;
 
@@ -26,9 +26,9 @@ export function parseMessageLogPage(answer: unknown, limit: number = MESSAGE_LOG
 }
 
 /** The message the host sends to the primary for one page; the same bounds as `policy.json`. */
-export function messageLogRequest(after: number, limit: number): { type: "admin/messageLog"; after: number; limit: number } {
+export function messageLogRequest(node: string, after: number, limit: number): { type: "admin/v1/messageLog"; node: string; after: number; limit: number } {
   if (!count(after) || !Number.isInteger(limit) || limit < 1 || limit > MESSAGE_LOG_MAX_PAGE) throw new Error("messageLog");
-  return { type: "admin/messageLog", after, limit };
+  return { type: "admin/v1/messageLog", node, after, limit };
 }
 
 export interface MessageLogView { records: MessageLogRecord[]; keepDays: number; hasPrevious: boolean; hasNext: boolean; failed: boolean }

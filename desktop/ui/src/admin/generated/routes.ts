@@ -302,6 +302,7 @@ export const ADMIN_ROUTES = {
   "fleetLimits": {"method": "GET", "path": "/nodes/{nodeId}/fleet-limits", "binding": "resource"},
   "localTraces": {"method": "GET", "path": "/nodes/{nodeId}/traces", "binding": "resource"},
   "localTrace": {"method": "GET", "path": "/nodes/{nodeId}/traces/{id}", "binding": "resource"},
+  "messageLog": {"method": "GET", "path": "/nodes/{nodeId}/message-log", "binding": "resource"},
   "regularKeys": {"method": "GET", "path": "/nodes/{nodeId}/regular-keys", "binding": "resource"},
   "forgeAdminLink": {"method": "GET", "path": "/nodes/{nodeId}/forge/admin-link", "binding": "resource"},
   "feedback": {"method": "GET", "path": "/nodes/{nodeId}/feedback", "binding": "resource"},

@@ -218,6 +218,10 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
     return v1Fetch(restRequest({ operation: "localTrace", node: fields.node, params: { id: fields.trace } }), token);
   }
 
+  if (type === "admin/v1/messageLog" && typeof fields.node === "string" && typeof fields.after === "number" && typeof fields.limit === "number") {
+    return v1Fetch(restRequest({ operation: "messageLog", node: fields.node, inputs: { after: fields.after, limit: fields.limit } }), token);
+  }
+
   if (type === "admin/v1/cancel" && typeof fields.node === "string" && typeof fields.job === "string" && typeof fields.nonce === "string") {
     return v1Fetch(restRequest({ operation: "cancelOperation", node: fields.node, params: { id: fields.job }, nonce: fields.nonce }), token);
   }
@@ -239,11 +243,6 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
     });
     const body: unknown = reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : null;
     return { status: reply.status, body };
-  }
-
-  if (type === "admin/messageLog") {
-    const query = new URLSearchParams({ after: String(fields.after), limit: String(fields.limit) });
-    return v1Fetch({ url: `/api/admin/message-log?${query}`, method: "GET", headers: {} }, token);
   }
 
   const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs)$/.exec(type);
@@ -1436,7 +1435,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       throw Error(en.failed);
     },
     messageLogOn: () => messageLogOn,
-    messageLog: async (after, limit) => successful(await call(messageLogRequest(after, limit))),
+    messageLog: async (after, limit) => successful(await call(messageLogRequest(primary, after, limit))),
     telemetry: () => telemetry,
     traces: async days => successful(await call({ type: "admin/v1/traces", node: primary, days })),
     trace: async id => successful(await call({ type: "admin/v1/trace", node: primary, trace: id })),
