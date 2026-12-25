@@ -261,9 +261,10 @@ def test_the_diffusion_sidecar_starts_nothing_that_would_fetch(level, missing, m
             start(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS)
         assert {argv[2] for argv in runs} == {"inspect"}  # it only looked
     else:
-        assert start(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS) is True
-        assert [argv[1] for argv in runs] == ["rm", "run"]
-        assert "--pull=never" not in runs[1]
+        # Only a missing image keeps it from starting here (it is fetched after the main model).
+        assert start(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS) is (missing != "image")
+        ran = ["rm", "image"] if missing == "image" else ["rm", "image", "run"]
+        assert [argv[1] for argv in runs] == ran
 
 
 @pytest.mark.parametrize("missing", ["image", "weights"])
@@ -317,7 +318,7 @@ def test_a_diffusion_sidecar_with_everything_here_starts_and_never_pulls(level, 
     )
     manager = diffusion_module.DiffusionServerManager()
     assert manager.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS) is True
-    assert ("--pull=never" in runs[-1]) is (level == "on")
+    assert runs[-1][:2] == ["docker", "run"] and "--pull=never" in runs[-1]
 
 
 # -- #2609: the command says what is missing ---------------------------------------------

@@ -50,6 +50,7 @@ from dreamference.runner import (
 )
 from dreamference.vllm_server import (
     DEFAULT_DIFFUSION_PORT,
+    DEFAULT_VLLM_IMAGE,
     DiffusionServerManager,
     VLLMServerManager,
 )
@@ -5206,15 +5207,19 @@ class DreamferenceCLIController:
             )
 
     @classmethod
-    def _start_diffusion_sidecar(cls, args: argparse.Namespace, config: DreamferenceConfig):
+    def _start_diffusion_sidecar(
+        cls, args: argparse.Namespace, config: DreamferenceConfig, engine: str | None = None
+    ):
         """Start the diffusion sidecar when it is switched on, and remove a leftover when it is not.
 
         Args:
             args: The parsed `server start` command line.
             config: Active DreamferenceConfig, used for the sidecar's model and the HF token.
+            engine (str | None): The engine the main model is about to run on (None: its default).
 
         Returns:
-            The sidecar's manager, or None when no sidecar was started.
+            The sidecar's manager; None when no sidecar was started, unless only its image is
+            missing (the manager's `missing_image`), which is fetched once the main model serves.
         """
         # The diffusion sidecar starts *before* the vLLM launch on purpose: vLLM's
         # pre-flight reads current free memory, so a sidecar already resident is
@@ -5230,6 +5235,9 @@ class DreamferenceCLIController:
         elif not args.no_diffusion:
             diffusion_model = args.diffusion_model or config.diffusion_model
             diffusion_mgr = DiffusionServerManager(host=f"http://localhost:{args.diffusion_port}")
+            from dreamference.hardware import get_model_launch_overrides
+
+            recipe = get_model_launch_overrides(args.model, engine)
             try:
                 # A False return is a docker failure already reported by the manager;
                 # nulling the handle here is what keeps the post-launch health poll from
@@ -5239,8 +5247,10 @@ class DreamferenceCLIController:
                     main_model=args.model,
                     port=args.diffusion_port,
                     hf_token=config.hf_token,
+                    main_image=getattr(args, "docker_image", None)
+                    or recipe.get("docker_image", DEFAULT_VLLM_IMAGE),
                 ):
-                    diffusion_mgr = None
+                    diffusion_mgr = diffusion_mgr if diffusion_mgr.missing_image else None
             except Exception as exc:  # noqa: BLE001
                 print(f"⚠️  Diffusion sidecar failed to start: {exc}")
                 diffusion_mgr = None
@@ -5405,7 +5415,7 @@ class DreamferenceCLIController:
             monitor: The model loading monitor, which holds the load time.
             args: The parsed `server start` command line.
             engine (str | None): The engine serving the model.
-            diffusion_mgr: The diffusion sidecar's manager, None when none was started.
+            diffusion_mgr: What `_start_diffusion_sidecar` returned.
         """
         from dreamference.node import NodeAdvertiser
 
@@ -5432,7 +5442,7 @@ class DreamferenceCLIController:
         # only place a transformers-version mismatch with the checkpoint's remote
         # code surfaces — but never fails the start: the model keeps loading in
         # the background and the endpoint comes up when it does.
-        if diffusion_mgr is not None:
+        if diffusion_mgr is not None and not diffusion_mgr.missing_image:
             cls._report_diffusion_state(diffusion_mgr, args.diffusion_port)
 
     @classmethod
@@ -5473,7 +5483,7 @@ class DreamferenceCLIController:
             NodeAdvertiser.on_server_starting(args.model, args.port)
             cls._ensure_node_sidecars(config, args.model)
 
-            diffusion_mgr = cls._start_diffusion_sidecar(args, config)
+            diffusion_mgr = cls._start_diffusion_sidecar(args, config, engine)
 
             # Start monitoring thread before server launch
             from dreamference.hardware import get_model_launch_overrides
@@ -5558,6 +5568,7 @@ class DreamferenceCLIController:
         except KeyboardInterrupt:
             print("\n⏹️  Shutting down server...")
             cls._terminate_server_process(vllm_mgr)
+            diffusion_mgr = None  # no download for someone who is leaving
         finally:
             monitor.stop()
             # Whatever ended the start without a ready server (a refused pre-flight, a
@@ -5567,6 +5578,9 @@ class DreamferenceCLIController:
                 NodeAdvertiser.on_server_stopped()
         if fallback_reason:
             cls._fall_back_to_sglang(vllm_mgr, args, fallback_reason, raw_argv)
+        elif diffusion_mgr is not None and monitor.server_ready:
+            # Out here, a Ctrl-C ends the download and not the server.
+            diffusion_mgr.fetch_missing_image()
 
     @classmethod
     def _handle_model_list(cls, console: "Console") -> None:
