@@ -36,7 +36,17 @@
 .cp-from { display: inline-block; margin-inline-start: 6px; padding: 0 8px; border: 1px solid var(--color-line); border-radius: var(--radius-pill); font-size: 12px; color: var(--color-ink-soft); white-space: nowrap; }
 .cp-replies col:first-child { width: 24%; }
 .cp-replies col:nth-child(n+2) { width: 38%; }
-.cp-levels col:first-child { width: 22%; }
+.cp-levels col:first-child { width: 28%; }
+/* On a phone three columns break plan names inside words: each plan becomes a block with labelled lines. */
+@media (max-width: 599px) {
+  #companies-page .cp-replies, #companies-page .cp-replies tbody, #companies-page .cp-replies tr, #companies-page .cp-replies th, #companies-page .cp-replies td { display: block; }
+  .cp-replies colgroup { display: none; }
+  .cp-replies thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #companies-page .cp-replies tr { padding: 10px 0; border-bottom: 1px solid var(--color-line); }
+  #companies-page .cp-replies th, #companies-page .cp-replies td { padding: 2px 8px; border: 0; }
+  #companies-page .cp-replies tbody th { font-weight: 600; }
+  .cp-replies td::before { content: attr(data-label); display: block; font-size: 13px; color: var(--color-ink-soft); }
+}
 .cp-sizing col:first-child { width: 28%; }
 .cp-sizing col:nth-child(2) { width: 18%; }
 .cp-life col:first-child { width: 36%; }
