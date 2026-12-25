@@ -427,7 +427,12 @@ def loaded(primary, kept, monkeypatch, tmp_path):
     monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c, i: primary["ca"]))
     kept.state.update({module.STATE_TRUST: issuer, module.STATE_ISSUER: issuer})
     kept.state[module.STATE_CLIENT] = "forgejo-n1"
-    primary["gate"] = gate
+    primary["listing"] = "ID  Name   Type\n1   ragon  OAuth2\n"
+    monkeypatch.setattr(
+        module.ForgeContainer,
+        "forgejo",
+        classmethod(lambda c, a, timeout=300: fake_forgejo([], primary["listing"])(a)),
+    )
     yield primary
     gate.shutdown()
     gate.server_close()
@@ -451,6 +456,15 @@ def test_a_forge_that_started_without_the_node_is_restarted_once_the_node_answer
     assert ticks()[1]
     loaded["page"].broken = False
     assert ticks() == ([], False)
+
+
+def test_a_forge_that_lost_its_source_gets_it_again(loaded, kept):
+    """A restart alone would never bring it back."""
+    loaded["page"].broken, loaded["listing"] = True, "ID  Name   Type\n"
+    lines, changed = ticks()
+    assert changed and "offers sign-in" in lines[0]
+    assert loaded["sources"] == [kept.state[module.STATE_ISSUER]]
+    assert module.STATE_RELOAD not in kept.state
 
 
 @pytest.mark.parametrize("fault", ["down", "another CA", "no address"])
