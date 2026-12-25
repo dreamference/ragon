@@ -165,6 +165,11 @@ describe("the card", () => {
     expect(markup).not.toContain("<pre>rm -f budget.xlsx</pre>");
     for (const label of ["Allow", "Allow for this task", "Don&#x27;t allow"]) expect(markup).toContain(`>${label}</button>`);
   });
+  it("shows the wider permissions, the host and another folder without Show details", () => {
+    const view = cmd("ls", { cwd: "/srv/other", networkApprovalContext: { host: "files.example", protocol: "https" }, additionalPermissions: { network: null, fileSystem: { read: ["/srv/in"], write: null } } });
+    const markup = renderToStaticMarkup(createElement(DeskApprovalCard, { view, onAnswer: () => {} }));
+    for (const word of ["/srv/other", "files.example (https)", "May read", "/srv/in"]) expect(markup).toContain(word);
+  });
 });
 
 describe("a command line cannot make the card say less than it does", () => {
@@ -239,10 +244,12 @@ describe("a command line cannot make the card say less than it does", () => {
     expect(change.sentence).toContain("/etc/hosts");
   });
   it("reads the paths in fileSystem.entries too", () => {
-    const view = cmd("python3 x.py", { additionalPermissions: { fileSystem: { read: null, write: null, entries: [{ path: { type: "path", path: "/etc/x" }, access: "write" }, { path: { type: "glob_pattern", pattern: "/var/**" }, access: "read" }, { path: { type: "special", value: {} }, access: "write" }] } } });
+    const view = cmd("python3 x.py", { additionalPermissions: { fileSystem: { read: null, write: null, entries: [{ path: { type: "path", path: "/etc/x" }, access: "write" }, { path: { type: "glob_pattern", pattern: "/var/**" }, access: "read" }, { path: { type: "special", value: { kind: "tmpdir" } }, access: "write" }] } } });
     expect(view.sentence).toContain("/etc/x");
     expect(view.details).toContainEqual({ label: "Wants to write in", value: "/etc/x\n~a special place" });
     expect(view.undoNote).toBeNull();
+    // A place that cannot be named is not offered here: the developer card says what it cannot show.
+    expect(plainApproval("item/commandExecution/requestApproval", { command: "ls", additionalPermissions: { fileSystem: { read: null, write: null, entries: [{ path: { type: "special", value: {} }, access: "write" }] } } }, ROOT)).toBeNull();
   });
   it("leaves a request with no answerable decision to the developer card", () => {
     expect(plainApproval("item/commandExecution/requestApproval", { command: "ls", availableDecisions: [] }, ROOT)).toBeNull();
@@ -266,5 +273,13 @@ describe("a command line cannot make the card say less than it does", () => {
     }
     for (const path of ["{a,b}", "a!b", "\"a", "'a"]) expect(isInside(ROOT, path)).toBe(false);
     expect(cmd("echo hi > \"a.txt\"").undoNote).not.toBeNull();
+  });
+  it("keeps the wider permissions, the host and another folder on the card, and leaves an unknown field to the developer card", () => {
+    const run = (params: Record<string, unknown>) => plainApproval("item/commandExecution/requestApproval", { command: "ls", cwd: ROOT, ...params }, ROOT);
+    expect(run({})!.scope).toEqual([]);
+    expect(run({ cwd: "/srv" })!.scope).toEqual([{ label: "In folder", value: "/srv" }]);
+    expect(run({ additionalPermissions: { network: null, fileSystem: { read: ["/srv/in"], write: null } } })!.scope).toEqual([{ label: "May read", value: "/srv/in" }]);
+    expect(plainApproval("item/fileChange/requestApproval", { grantRoot: "/srv" }, ROOT, ["a.ts"])!.scope).toEqual([{ label: "Write anywhere under, until this session ends", value: "/srv" }]);
+    expect(run({ deviceAccess: ["usb"] })).toBeNull();
   });
 });

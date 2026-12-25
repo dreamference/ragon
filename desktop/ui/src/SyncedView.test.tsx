@@ -155,6 +155,57 @@ describe("SyncedView", () => {
     expect(host.textContent!.split(reason).length - 1).toBe(1);
   });
 
+  /** Opens the thread with `request` waiting on its device, after the item it is about. */
+  async function waiting(request: { id: number; method: string; params: Record<string, unknown> }, item: Record<string, unknown> = {}) {
+    const live = {
+      events: [{ seq: 1, message: { method: "item/started", params: { threadId: "t1", item: { id: "i1", ...item } } } }],
+      next: 2, reset: false, running: true, turn: "u", pending: [request], queued: [], owner: "laptop", owner_name: "Laptop", online: true, last_seen: 0, models: [],
+    };
+    const answered = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/sync/live/t1?after=0&wait=0") return reply(live);
+      if (url.startsWith("/api/sync/live/")) return new Promise(() => {});
+      if (url === "/api/sync/commands") {
+        calls.push({ url, init });
+        return reply({ command: { id: 1, state: "done" } });
+      }
+      return answered(input, init);
+    });
+    await render("control");
+    await act(async () => { buttons("Fix the build")[0].click(); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  }
+  const RUN = "item/commandExecution/requestApproval";
+  const CHANGE = "item/fileChange/requestApproval";
+  const files = { type: "fileChange", changes: [{ path: "src/a.ts", kind: { type: "update", move_path: "/srv/a.ts" }, diff: "" }] };
+  const permissions = { network: { enabled: true }, fileSystem: { read: ["/srv/in"], write: ["/srv/out"] } };
+
+  it.each([
+    ["the folder", RUN, { command: "make", cwd: "/work/other" }, ["make", "/work/other"]],
+    ["the host", RUN, { command: null, networkApprovalContext: { host: "files.example", protocol: "https" } }, ["files.example"]],
+    ["the wider permissions", RUN, { command: "ls", additionalPermissions: permissions }, ["Network access", "/srv/in", "/srv/out"]],
+    ["the granted folder and the files", CHANGE, { grantRoot: "/srv/shared", reason: "to share" }, ["/srv/shared", "src/a.ts", "/srv/a.ts", "to share"]],
+  ])("shows %s of a waiting approval, and answers it", async (_name, method, params, words) => {
+    await waiting({ id: 7, method, params: { threadId: "t1", turnId: "u", itemId: "i1", startedAtMs: 1, ...params } }, files);
+    for (const word of words) expect(host.querySelector(".approval")!.textContent).toContain(word);
+    await act(async () => { buttons("Approve")[0].click(); });
+    const body = calls.map((call) => String(call.init?.body ?? "")).find((text) => text.includes('"approve"'))!;
+    expect(JSON.parse(body)).toEqual({ kind: "approve", thread: "t1", request: 7, decision: "accept" });
+  });
+
+  it.each([
+    ["a field it does not know", RUN, { command: "ls", deviceAccess: ["usb"] }, files],
+    ["a command it does not know", RUN, {}, {}],
+    ["files it does not know", CHANGE, {}, {}],
+  ])("sends the person to the device for %s", async (_name, method, params, item) => {
+    await waiting({ id: 8, method, params: { threadId: "t1", turnId: "u", itemId: "i1", startedAtMs: 1, ...params } }, item);
+    expect(host.querySelector(".approval")!.textContent).toContain("Answer this on Laptop.");
+    expect(buttons("Approve")).toEqual([]);
+    await act(async () => { buttons("Decline")[0].click(); });
+    expect(calls.some((call) => String(call.init?.body ?? "").includes('"decline"'))).toBe(true);
+  });
+
   it("tells the user so when no other device has synced a chat", async () => {
     vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
       const url = String(input);

@@ -177,6 +177,10 @@ process.stdin.on("end", () => process.exit(0)).once("data", (request) => {
   const project = new SshProject(dir, vi.fn(), said);
   cleanups.push(() => project.close());
   expect(await project.open(ssh, "box", "/work")).toBe("/work");
+  // The window shows the wider permissions an approval asks for, so the host must be asked to send them.
+  const write = vi.spyOn(project as unknown as { write(message: unknown): void }, "write");
+  project.send({ id: 0, method: "initialize", params: { capabilities: null } });
+  expect(write.mock.calls[0]?.[0]).toMatchObject({ method: "initialize", params: { capabilities: { experimentalApi: true } } });
   const all = parts({ sshProjects: new Map([[1, project]]) });
   applyRemoteSwitch(all);
   expect(() => project.send({ id: 1, method: "thread/list", params: {} })).not.toThrow();
