@@ -83,7 +83,7 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 
 An advisor machine needs no desktop session and runs nothing beside its half of the model: no search, image search, speech-to-text, mail, embedding or text-to-speech service, and never the [code forge](forge.md). Updates, the watchdog and status go on. Setup stops these services before the model loads and says so in one line, and `ragon-admin server start` stops one that runs all the same. `ragon-admin status` and `ragon-admin advisor status` show what is off. Containers are stopped, not removed, and the forge's data stays on the disk.
 
-`ragon-admin advisor remove` starts exactly what ran before, and so does the end of the pairing. A service that does not start is tried again at the next `ragon-admin server start`. This follows from the setup; there is no switch for it. A single machine that serves a whole advisor model is no half of a pair and keeps its services.
+`ragon-admin advisor remove` starts exactly what ran before and sets the desktop back for the next boot, and so does the end of the pairing. A service that does not start is tried again at the next `ragon-admin server start`. This follows from the setup; there is no switch for it. A single machine that serves a whole advisor model is no half of a pair and keeps its services. A Windows half, which is not released yet, does not stop its Windows services.
 
 The text-only mode takes effect at the next boot. To end a desktop session that runs now, without a reboot, run `sudo systemctl isolate multi-user.target`; this closes every program in it. `ragon-admin advisor text-only off` brings the desktop back at the next boot. Ragon changes the boot target only, never the display manager.
 
