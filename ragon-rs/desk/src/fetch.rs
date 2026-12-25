@@ -263,6 +263,12 @@ mod tests {
         assert!(follow_allowed(loopback, "http://127.0.0.1:9090/b"));
         assert!(follow_allowed(loopback, "https://objects.example/b"));
         assert!(!follow_allowed(loopback, "http://example.com/b"));
+        // A target that is not usable is never followed, and an origin that is not usable
+        // cannot vouch for clear text to this machine.
+        assert!(!follow_allowed(https, "nonsense"));
+        assert!(!follow_allowed(https, "file:///etc/passwd"));
+        assert!(!follow_allowed("http://example.com/a", "http://127.0.0.1:8080/b"));
+        assert!(!follow_allowed("nonsense", "http://127.0.0.1:8080/b"));
     }
 
     #[test]
