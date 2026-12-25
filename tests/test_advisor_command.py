@@ -2771,7 +2771,7 @@ def test_a_full_disk_is_not_taken_for_a_missing_right(windows_pair, monkeypatch)
     """#1454: the lock file of the Windows box could not be made."""
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(_full))
     with pytest.raises(StageStopError, match=FULL):
-        LinkAuthorization._box(installing=True)
+        LinkAuthorization._box(needed=True)
 
 
 def test_unpair_on_a_full_disk_names_the_disk(windows_pair, monkeypatch, capsys):
