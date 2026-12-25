@@ -884,3 +884,61 @@ def test_host_check_reports_and_setup_applies_against_a_fake_system_root(  # noq
     assert any("sysctl -w vm.min_free_kbytes=" in line for line in log.read_text().splitlines())
     # The fake sudo cannot install packages or create swap, so some items remain: exit 1.
     assert setup_code == 1
+
+
+def test_searxng_status_reports_each_engine_state_from_the_container(monkeypatch, tmp_path, capsys):
+    import io
+    import json
+    import subprocess
+    from datetime import UTC, datetime, timedelta
+
+    from dreamference.chat import searxng_status
+
+    config = {
+        "engines": [
+            {"name": "brave", "enabled": True, "categories": ["general", "web"]},
+            {"name": "duckduckgo web", "enabled": True, "categories": ["general", "web"]},
+            {"name": "wikipedia", "enabled": False, "categories": ["general"]},
+        ]
+    }
+
+    def fake_urlopen(url, **_kw):
+        assert url == "http://127.0.0.1:8888/config"
+        return io.BytesIO(json.dumps(config).encode())
+
+    def fake_run(cmd, **_kw):
+        if cmd[:2] == ["docker", "inspect"]:
+            assert cmd[2] == "dreamference-searxng"
+            assert cmd[3:] == ["--format", "{{.State.Running}} {{.State.StartedAt}}"]
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="true 2026-12-24T00:00:00Z", stderr=""
+            )
+        if cmd[:3] == ["docker", "logs", "--timestamps"]:
+            assert cmd[4] == "2026-12-24T00:00:00Z"
+            assert cmd[-1] == "dreamference-searxng"
+            at = datetime.now(UTC) - timedelta(seconds=60)
+            stamp = at.strftime("%Y-%m-%dT%H:%M:%S") + "Z"
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    f"{stamp} {stamp} "
+                    "WARNING:searx.engines.duckduckgo web: CAPTCHA hit "
+                    "(suspended_time=900)\n"
+                ),
+                stderr="",
+            )
+        raise AssertionError(f"unexpected docker command: {cmd}")
+
+    monkeypatch.setattr(
+        searxng_status, "subprocess", type("S", (), {"run": staticmethod(fake_run)})
+    )
+    monkeypatch.setattr(searxng_status.urllib.request, "urlopen", fake_urlopen)
+    code = _go(tmp_path, "searxng", "status")
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "SearXNG at http://127.0.0.1:8888, general search engines:" in out
+    assert "✅ brave" in out and "ok" in out.split("brave")[1]
+    assert "⏸️  duckduckgo web" in out and "suspended" in out.split("duckduckgo web")[1]
+    assert "·  wikipedia" in out and "off" in out
+    assert "No web engine is answering" not in out
