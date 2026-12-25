@@ -16,6 +16,8 @@ import pytest
 
 from dreamference.cli import main
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
+from dreamference.config.dreamference_config import DreamferenceConfig
 
 
 def test_ragon_admin_still_reads_sys_argv():
@@ -504,3 +506,116 @@ def test_init_leaves_a_settings_file_it_cannot_read(run_init, tmp_path):
 
     assert "could not be read, so it was not changed" in str(stopped.value.code)
     assert config.read_text() == "marker_key = = 7\n"
+
+
+@pytest.fixture
+def init_on_a_fresh_home(run_init, tmp_path):
+    """Runs `ragon-admin init --vllm-host` where no settings file exists."""
+    config = tmp_path / "dreamference.toml"
+    out, started = run_init("--config", str(config), "init", "--vllm-host", INIT_HOST)
+    return config, started, out
+
+
+def test_init_with_vllm_host_runs_its_first_steps_against_that_server(init_on_a_fresh_home):
+    _, started, out = init_on_a_fresh_home
+    assert f"Target Host:     {INIT_HOST}" in out
+    # Another machine's server: nothing is downloaded or started here.
+    assert out.count(f"skipped: the model server is {INIT_HOST}, not this machine") == 2
+    assert [shown.split('"')[0].strip() for shown, _ in started] == [
+        "ragon-admin host check",
+        "ragon exec",
+    ]
+    assert started[-1][1] == INIT_HOST
+
+
+def test_init_with_vllm_host_writes_that_server_into_the_config(init_on_a_fresh_home):
+    config, _, _ = init_on_a_fresh_home
+    assert INIT_HOST in config.read_text(encoding="utf-8")
+    assert DreamferenceConfig(config_file=str(config)).vllm_host == INIT_HOST
+
+
+def test_init_keeps_every_option_it_was_given(run_init, tmp_path):
+    config = tmp_path / "named.toml"
+
+    run_init(
+        *("--config", str(config), "--agent", "cline", "--hf-token", "hf_example", "init"),
+        *("--vllm-host", INIT_HOST, "--model", "org/model", "--draft-model", "org/draft"),
+    )
+
+    saved = ConfigFileStorageManager.parse_config_file(config)
+    assert saved == {
+        "agent_runner": "cline",
+        "hf_token": "hf_example",
+        "vllm_host": INIT_HOST,
+        "model": "org/model",
+        "draft_model": "org/draft",
+    }
+    if os.name == "posix":
+        # A file that holds a token is its owner's alone.
+        assert config.stat().st_mode & 0o777 == 0o600
+
+
+def test_init_copies_an_existing_file_before_it_changes_it(run_init, tmp_path):
+    config = tmp_path / "named.toml"
+    config.write_text(SETTINGS)
+    config.chmod(0o600)
+    first, second = tmp_path / "named.toml.bak", tmp_path / "named.toml.bak.1"
+    argv = ("--config", str(config), "init", "--vllm-host")
+
+    out, _ = run_init(*argv, INIT_HOST)
+
+    assert ConfigFileStorageManager.parse_config_file(config) == {
+        "marker_key": 7,
+        "vllm_host": INIT_HOST,
+    }
+    assert first.read_text() == SETTINGS
+    assert f"Changed vllm_host in {config}; the file as it was is in {first}" in out
+    if os.name == "posix":
+        assert {path.stat().st_mode & 0o777 for path in (config, first)} == {0o600}
+
+    changed = config.read_text()
+    out, _ = run_init(*argv, INIT_HOST)
+    assert "kept as it is" in out and not second.exists()
+
+    run_init(*argv, "http://192.0.2.11:8000")
+    assert first.read_text() == SETTINGS
+    assert second.read_text() == changed
+
+
+def test_init_leaves_the_old_file_whole_when_the_write_breaks(run_init, tmp_path, monkeypatch):
+    config = tmp_path / "named.toml"
+    config.write_text(SETTINGS)
+
+    def half(data, handle):
+        handle.write("marker")
+        raise OSError("disk full")
+
+    monkeypatch.setattr("toml.dump", half)
+    with pytest.raises(SystemExit) as stopped:
+        run_init("--config", str(config), "init", "--model", "org/model")
+
+    assert "disk full" in str(stopped.value.code)
+    assert config.read_text() == SETTINGS
+    assert (tmp_path / "named.toml.bak").read_text() == SETTINGS
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_init_writes_the_server_into_the_users_file_not_a_repositorys(run_init, tmp_path):
+    repository = tmp_path / "dreamference.toml"
+    repository.write_text(SETTINGS)
+
+    run_init("init", "--vllm-host", INIT_HOST)
+
+    assert repository.read_text() == SETTINGS
+    saved = ConfigFileStorageManager.parse_config_file(tmp_path / "home" / "config.toml")
+    assert saved["vllm_host"] == INIT_HOST
+    assert DreamferenceConfig().vllm_host == INIT_HOST
+
+
+@pytest.mark.parametrize("flag", ["--vllm-host", "--model", "--draft-model"])
+def test_init_refuses_an_empty_option(run_init, tmp_path, flag):
+    with pytest.raises(SystemExit) as stopped:
+        run_init("init", flag, "")
+
+    assert f"{flag} was given an empty value" in str(stopped.value.code)
+    assert not (tmp_path / "dreamference.toml").exists()
