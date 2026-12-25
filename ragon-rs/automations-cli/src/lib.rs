@@ -84,9 +84,7 @@ pub fn running_web_port(codex_home: &Path) -> u16 {
 impl Environment {
     /// Builds [`Environment`] from the current process environment.
     pub fn from_process() -> Result<Self, String> {
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
+        let home = ragon_node_locator::home_dir()
             .ok_or_else(|| "HOME is not set.".to_string())?;
         let codex_home = std::env::var_os("CODEX_HOME")
             .filter(|val| !val.is_empty())

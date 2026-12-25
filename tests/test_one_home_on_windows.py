@@ -1,0 +1,58 @@
+"""On Windows every part of Ragon takes one home folder: `USERPROFILE`, and `HOME` only without it (#2623).
+
+Git Bash sets a `HOME` of its own. The rule stands in `ragon_node_locator::home_dir` and its twin
+`ragon_airgapped::home_dir`; a part that reads `HOME` by itself looks in another folder than the rest.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+CRATES = Path(__file__).resolve().parents[1] / "ragon-rs"
+READS_HOME = re.compile(r"""\bvar(?:_os)?\(\s*"HOME"\s*\)""")
+#: Product code that may read `HOME` itself, and why.
+MAY_READ_HOME = {
+    "airgapped/src/lib.rs": "the rule",
+    "node-locator/src/lib.rs": "the rule",
+    "automations-sched/src/host.rs": "the rule, and a check on Linux",
+    "sync/src/config.rs": "the rule",
+    "web/src/admin/runtime.rs": "the rule for a given system",
+    "src/auth/pin.rs": "not compiled for Windows",
+    "src/supervisor_macos.rs": "macOS",
+    "supervisor/src/cli.rs": "the service's own command",
+    "supervisor/src/job_cli.rs": "the service's own command",
+    "supervisor/src/job_exec.rs": "Linux and macOS jobs",
+    "remote-node/src/paths.rs": "Windows ignores HOME there",
+    "names/src/name_main.rs": "the node's name service",
+    "node-monitor/src/main.rs": "the node's monitor",
+    "node-monitor/src/host.rs": "the node's monitor",
+    "log/src/writer.rs": "diagnostics, in LOCALAPPDATA on Windows",
+    "log/src/telemetry/mod.rs": "diagnostics, in LOCALAPPDATA on Windows",
+    "log/src/redact.rs": "what is taken out of a log line",
+    "browser/src/downloads.rs": "the browser's folder",
+    "skills/src/install.rs": "a `~` in a path that was typed",
+    "advise/src/hook.rs": "Codex's own folder",
+    "advise/src/setup.rs": "Codex's own folder",
+}
+
+
+def _product(text: str) -> str:
+    """The source without its test module and its comments."""
+    text = re.split(
+        r"#\[cfg\((?:all\()?test\b[^\n]*\n(?:#\[[^\n]*\n)*(?:pub(?:\([a-z]+\))? )?mod ", text
+    )[0]
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def test_no_part_reads_home_by_a_rule_of_its_own() -> None:
+    found = set()
+    for source in CRATES.glob("**/src/**/*.rs"):
+        name = source.relative_to(CRATES).as_posix()
+        if "/target/" in name or name.endswith("_tests.rs"):
+            continue
+        if READS_HOME.search(_product(source.read_text(encoding="utf-8"))):
+            found.add(name)
+    assert len(found) > 5, "the search no longer finds the rule itself"
+    assert sorted(found - MAY_READ_HOME.keys()) == []
+    assert sorted(MAY_READ_HOME.keys() - found) == [], "no longer needed here"

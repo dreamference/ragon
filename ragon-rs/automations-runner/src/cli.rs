@@ -132,7 +132,7 @@ pub fn resolve_run(
 
 /// Runs `run-one`; returns the exit code.
 pub fn main_with(args: &[String]) -> i32 {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = ragon_airgapped::home_dir();
     let parsed = match parse_args(args, std::env::var("CODEX_HOME").ok(), home.clone()) {
         Ok(a) => a,
         Err(e) => {

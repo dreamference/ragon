@@ -58,10 +58,7 @@ pub struct TaskEnv {
 
 impl TaskEnv {
     pub fn from_env() -> Self {
-        let codex_home = std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".ragon")))
-            .unwrap_or_else(|| PathBuf::from(".ragon"));
+        let codex_home = ragon_airgapped::codex_home().unwrap_or_else(|| PathBuf::from(".ragon"));
         let max_parallel = std::env::var("DREAMFERENCE_DELEGATE_MAX_PARALLEL")
             .ok()
             .and_then(|v| v.trim().parse::<f64>().ok())
@@ -73,7 +70,7 @@ impl TaskEnv {
         let user_config = std::env::var_os("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .or_else(|| ragon_airgapped::home_dir().map(|h| h.join(".config")))
             .map(|c| c.join("dreamference").join("config.toml"));
         Self {
             codex_home,

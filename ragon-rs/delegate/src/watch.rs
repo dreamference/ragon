@@ -614,14 +614,7 @@ pub struct SystemProbe {
 
 impl SystemProbe {
     pub fn new() -> Self {
-        let codex_home = std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .or_else(|| std::env::var_os("USERPROFILE"))
-                    .map(|h| PathBuf::from(h).join(".ragon"))
-            })
-            .unwrap_or_else(|| PathBuf::from(".ragon"));
+        let codex_home = ragon_airgapped::codex_home().unwrap_or_else(|| PathBuf::from(".ragon"));
         Self {
             start_instant: std::time::Instant::now(),
             codex_home,

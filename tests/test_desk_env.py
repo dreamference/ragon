@@ -366,6 +366,27 @@ def test_soffice_discovers_opt_in_layouts(desk, monkeypatch, platform, layout, c
     assert office_command() == expected
 
 
+@pytest.mark.parametrize(("windows", "expected"), [(True, "profile"), (False, "shell-home")])
+def test_ragon_docs_is_looked_for_in_the_launchers_home(desk, monkeypatch, windows, expected):
+    """On Windows the profile folder counts, whatever HOME a shell set (#2623)."""
+    namespace = runpy.run_path(str(desk.root / "bin" / "desk_tool.py"))
+    monkeypatch.setitem(namespace["docs_command"].__globals__, "WINDOWS", windows)
+    monkeypatch.delenv("RAGON_DOCS_BIN", raising=False)
+    homes = {"HOME": "shell-home", "USERPROFILE": "profile"}
+    for variable, folder in homes.items():
+        home = desk.root.parent / folder
+        program = (
+            home / ".local/share/dreamference/ragon/bin" / f"ragon-docs{'.exe' if windows else ''}"
+        )
+        program.parent.mkdir(parents=True)
+        program.write_text("")
+        program.chmod(0o755)
+        monkeypatch.setenv(variable, str(home))
+    found = namespace["docs_command"]()
+    assert found is not None
+    assert found.is_relative_to(desk.root.parent / expected)
+
+
 def test_soffice_uses_private_profile_and_forwards_status(desk):
     desk.host_tool(
         "soffice",
