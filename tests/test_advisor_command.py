@@ -1175,7 +1175,8 @@ def test_windows_gives_the_service_its_key_before_the_start_and_no_other_account
     admins = ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"]
     service = f"*{windows_scm.SID}"
     reads = [*admins, f"{service}:(OI)(CI)RX"]
-    assert (machine / "link" / "link.key", reads) in written, "closed before the key is in it"
+    keys = [grants for path, grants in written if path.name == "link.key"]
+    assert keys == [reads], "written once, in a folder that was closed before"
     assert windows_scm.opened == {
         str(machine / "pair"): [*admins, "RagonJob:(OI)(CI)RX"],
         str(machine / "pair" / "state.json"): [f"{service}:(R,W)"],
