@@ -265,12 +265,29 @@ fn sibling_missing_beside(install_dir: &Path, command: &str) -> bool {
         && !ragon_automations_sched::host::runner_is_executable(&install_dir.join(installed_name(command)))
 }
 
+/// Whether `ragon update` looks at release `tag` for the installed Mac node: one older than the release, or on
+/// it without the telemetry exporter (the 0.9.11 updater, which did not know it, leaves that; tracker #2640).
 fn mac_node_due(mac: &crate::mac_node_update::MacNode, tag: &str) -> bool {
-    mac_node_older(mac, tag)
+    mac_node_older(mac, tag) || same_release(&mac.version, tag) && !mac.exporter().is_file()
 }
 
-fn mac_node_still_due(mac: &crate::mac_node_update::MacNode, tag: &str, _assets: &HashMap<&str, &str>, _target: &str) -> bool {
-    mac_node_older(mac, tag)
+/// [`mac_node_due`] once the release's `assets` are known: one without the exporter for `target` would be
+/// installed again in every run.
+fn mac_node_still_due(mac: &crate::mac_node_update::MacNode, tag: &str, assets: &HashMap<&str, &str>, target: &str) -> bool {
+    mac_node_older(mac, tag) || mac_node_due(mac, tag) && carries_exporter(assets, target)
+}
+
+fn carries_exporter(assets: &HashMap<&str, &str>, target: &str) -> bool {
+    assets.contains_key(format!("{EXPORT_COMMAND}-{target}.gz").as_str())
+}
+
+fn same_release(installed: &str, tag: &str) -> bool {
+    installed.trim_start_matches('v') == tag.trim_start_matches('v')
+}
+
+/// The same for a Windows node.
+fn node_lacks_exporter(node: &crate::node_update::NodeInstall, tag: &str) -> bool {
+    same_release(&node.tag, tag) && !node.ragon().with_file_name(format!("{EXPORT_COMMAND}.exe")).is_file()
 }
 
 fn mac_node_older(mac: &crate::mac_node_update::MacNode, tag: &str) -> bool {
@@ -305,21 +322,23 @@ fn node_older(node: &crate::node_update::NodeInstall, tag: &str) -> bool {
 }
 
 /// Whether `ragon update` reads release `tag`'s signed sums for the installed node, before it may
-/// return early: a node older than the release, or one on it whose tree describes no sidecars (the
-/// state the updater from before them leaves). Whether the release has sidecars for it is known
+/// return early: a node older than the release, or one on it whose tree describes no sidecars or has no
+/// telemetry exporter (the state the updater from before them leaves). Whether the release has sidecars for it is known
 /// only from the signed sums ([`node_still_due`]), so the asset list alone never ends the run.
 fn node_due(node: &crate::node_update::NodeInstall, tag: &str) -> bool {
-    node_older(node, tag) || crate::node_update::lacks_release_sidecars(node, tag, true)
+    node_older(node, tag) || crate::node_update::lacks_release_sidecars(node, tag, true) || node_lacks_exporter(node, tag)
 }
 
 /// After the signed sums (`all_sums`, the verified SHA256SUMS): a node on the release without
 /// sidecars is updated to its own tag only when the release has a sidecar archive, among its
 /// `assets` or listed in the signed sums (listed and not carried, the node update refuses and says
-/// so); an older node always is.
-fn node_still_due(node: &crate::node_update::NodeInstall, tag: &str, assets: &HashMap<&str, &str>, all_sums: &[u8], _target: &str) -> bool {
+/// so); one without the exporter only when the release has it for `target`; an older node always is.
+fn node_still_due(node: &crate::node_update::NodeInstall, tag: &str, assets: &HashMap<&str, &str>, all_sums: &[u8], target: &str) -> bool {
     let archive = crate::node_update::sidecar_asset(tag);
     let has = || assets.contains_key(archive.as_str()) || parse_sums(&String::from_utf8_lossy(all_sums)).contains_key(&archive);
-    node_older(node, tag) || crate::node_update::lacks_release_sidecars(node, tag, has())
+    node_older(node, tag)
+        || crate::node_update::lacks_release_sidecars(node, tag, has())
+        || node_lacks_exporter(node, tag) && carries_exporter(assets, target)
 }
 
 fn say_current(decision: &Decision, latest: &str) {
@@ -1083,8 +1102,8 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     // them): it is updated to its own tag, which adds the signed archive.
     let node = installed_node().filter(|node| node_due(node, tag));
     // A Mac node (install.sh --role node), older than the release: its engine and the daemon's
-    // ragon move with the client.
-    let mac = installed_mac().filter(|mac| mac_node_older(mac, tag));
+    // ragon move with the client. Or one on it without the telemetry exporter.
+    let mac = installed_mac().filter(|mac| mac_node_due(mac, tag));
     let has_node = |node: &Option<crate::node_update::NodeInstall>| node.is_some() || mac.is_some();
 
     let runner_missing = runner_missing_beside(install_dir);
@@ -1116,9 +1135,9 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     let mut binaries_due = match version_decision {
         Decision::UpToDate if sibling_missing => false,
         Decision::UpToDate | Decision::NewerThanRelease => {
-            // A node on the release without its sidecars is announced after the signed sums,
+            // A node on the release without its sidecars or its exporter is announced after the signed sums,
             // which decide whether it is updated at all.
-            let older = mac.is_some() || node.as_ref().is_some_and(|node| node_older(node, tag));
+            let older = mac.as_ref().is_some_and(|mac| mac_node_older(mac, tag)) || node.as_ref().is_some_and(|node| node_older(node, tag));
             if older || app.is_some() {
                 println!("⬆️  ragon is current; updating {} to {latest}", if older { "the node" } else { "the desktop app" });
             }
@@ -1172,15 +1191,17 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true)
             .await?;
 
-    // The node kept for the signed sums: on the release without sidecars, it is updated only when
-    // the release has them.
+    // The node kept for the signed sums: on the release without sidecars or the exporter, it is updated
+    // only when the release has them.
     let node = node.filter(|node| node_still_due(node, tag, &assets, &all_sums, &target));
+    let mac = mac.filter(|mac| mac_node_still_due(mac, tag, &assets, &target));
+    let has_node = |node: &Option<crate::node_update::NodeInstall>| node.is_some() || mac.is_some();
     if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), has_node(&node)) {
         say_current(&version_decision, latest);
         return Ok(None);
     }
-    if node.as_ref().is_some_and(|node| !node_older(node, tag)) {
-        println!("⬆️  the node is on {latest} without its sidecars; adding the release's sidecar archive");
+    if node.as_ref().is_some_and(|node| !node_older(node, tag)) || mac.as_ref().is_some_and(|mac| !mac_node_older(mac, tag)) {
+        println!("⬆️  the node is on {latest} without all of its programs; installing the release's again");
     }
 
     let mirror_wanted = mirror_missing
