@@ -12,7 +12,9 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
+import types
 import urllib.error
 from pathlib import Path
 
@@ -45,8 +47,6 @@ def roomy_disk(monkeypatch):
 
     The check reads the real disk, and a CI runner has less free than an adapter's margin.
     """
-    import types
-
     monkeypatch.setattr(
         "dreamference.node.node_adapter_sync.shutil.disk_usage",
         lambda path: types.SimpleNamespace(total=4 << 40, used=2 << 40, free=2 << 40),
@@ -1529,3 +1529,70 @@ def test_a_flipped_byte_in_an_installed_snapshot_fails_adapter_verify_with_the_f
     assert stopped.value.code == 1
     out = capsys.readouterr().out
     assert "rust" in out and "adapter_model.safetensors" in out
+
+
+# -- the command: `ragon-admin adapter install`, the consent and the exit code (#3149) -----------------
+
+
+class _Typed(io.StringIO):
+    """What a person types at a terminal."""
+
+    def isatty(self):
+        return True
+
+
+def test_the_command_installs_a_third_party_adapter_only_once_its_name_is_typed(
+    keys, tmp_path, monkeypatch, capsys
+):
+    source = tmp_path / "remote"
+    make_adapter(source, keys, key="stranger")
+    base_snapshot()
+    asked = []
+
+    def snapshot_download(repo_id, revision, allow_patterns, token):
+        asked.append((repo_id, revision, list(allow_patterns), token))
+        folder = ModelDownloader.get_hf_cache_dir() / f"models--{repo_id.replace('/', '--')}"
+        snapshot = folder / "snapshots" / revision
+        snapshot.mkdir(parents=True, exist_ok=True)
+        for name in allow_patterns:
+            shutil.copyfile(source / name, snapshot / name)
+        return str(snapshot)
+
+    # The Hugging Face library is the outside service; the installer's own fetch is real.
+    monkeypatch.setitem(
+        sys.modules, "huggingface_hub", types.SimpleNamespace(snapshot_download=snapshot_download)
+    )
+    monkeypatch.setenv("HF_TOKEN", "hub-token")
+    # Nothing answers there, so the base is the configured model's.
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", "http://127.0.0.1:9/v1")
+    identity = Path.home() / ".config" / "dreamference" / "node-id"
+    identity.parent.mkdir(parents=True, exist_ok=True)
+    identity.write_text("12345678-1234-1234-1234-123456789abc\n", encoding="utf-8")
+    argv = ["adapter", "install", "--repo", f"{ADAPTER_REPO}@{COMMIT}", "--third-party"]
+
+    def run(typed):
+        monkeypatch.setattr(sys, "stdin", _Typed(typed))
+        with pytest.raises(SystemExit) as ended:
+            DreamferenceCLIController.run_cli(argv)
+        return ended.value.code, capsys.readouterr().out
+
+    code, out = run("no\n")
+    assert code == 1 and "not confirmed" in out and "Nothing was installed" in out, out
+    assert AdapterStore.entries() == {}
+    # Refused before the weights: only the manifest and its signature were asked for.
+    assert [files for _, _, files, _ in asked] == [["manifest.json", "manifest.json.sig"]]
+
+    code, out = run("rust\n")
+    assert code == 0 and "as `rust` (third-party)" in out, out
+    assert AdapterStore.entries()["rust"]["trust"] == "third-party"
+    assert {(repo, commit, token) for repo, commit, _, token in asked} == {
+        (ADAPTER_REPO, COMMIT, "hub-token")
+    }
+    weights = (
+        ModelDownloader.get_hf_cache_dir()
+        / "models--dreamference--ragon-rust"
+        / "snapshots"
+        / COMMIT
+        / "adapter_model.safetensors"
+    )
+    assert weights.read_bytes() == (source / "adapter_model.safetensors").read_bytes()

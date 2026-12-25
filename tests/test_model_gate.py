@@ -28,9 +28,10 @@ from pathlib import Path
 import pytest
 from conftest import REAL_GATE_PROBE
 
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.hardware import get_model_launch_overrides
 from dreamference.vllm_server import model_gate, model_gate_service
-from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.model_gate import ENGINE_BIND_ADDRESS, ModelGate
 from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 from dreamference.vllm_server.model_gate_guard import ModelGateGuard as GateGuard
 from dreamference.vllm_server.model_gate_service import (
@@ -1865,3 +1866,85 @@ def test_primary_serves_only_staged_desktop_distribution_assets(live, monkeypatc
     with pytest.raises(urllib.error.HTTPError) as secondary:
         urllib.request.urlopen(f"{base}/{asset}", timeout=5)
     assert secondary.value.code == 404
+
+
+# -- `ragon-admin server start --port` / `--no-gate`, down to the `docker run` line (#3035, #3059) ---
+
+
+class _LoadFailed:
+    """A loading monitor whose server never comes up, which ends the start after the launch."""
+
+    server_ready = False
+    fatal = "model load failed"
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+
+def _cli_start(monkeypatch, *flags):
+    """`server start` as typed, with docker recorded in place of run.
+
+    Returns the engine's `docker run` command and the gate's calls.
+    """
+    mgr = VLLMServerManager()
+    _built, events = _quiet_start(monkeypatch, mgr, gate_starts=True)
+    # The command line builds its own manager, so what `_quiet_start` set on the one above is set
+    # on the class; `build_launch_command` stays the real one.
+    for name, value in (
+        ("is_docker_available", lambda self: True),
+        ("ensure_docker_image", lambda self, image: True),
+        ("check_host_safety", lambda self: None),
+        ("_evict_model_page_cache", lambda self, model: 0.0),
+        ("_reset_stale_compile_cache", lambda self, *a, **k: None),
+        ("stop_server", lambda self, port=8000: None),
+        ("remove_server", lambda self, port=8000: None),
+    ):
+        monkeypatch.setattr(VLLMServerManager, name, value)
+    monkeypatch.setattr(
+        "dreamference.cli.dreamference_cli_controller.create_model_loading_monitor",
+        lambda *a, **k: _LoadFailed(),
+    )
+    monkeypatch.setattr(
+        "dreamference.vllm_server.diffusion_server_manager.DiffusionServerManager.remove_leftover",
+        classmethod(lambda cls, port=8001: None),
+    )
+    commands = []
+
+    def docker(command, **kwargs):
+        commands.append([str(part) for part in command])
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("subprocess.run", docker)
+    with pytest.raises(SystemExit):
+        DreamferenceCLIController.run_cli(["server", "start", "--engine", "sglang", *flags])
+    launches = [
+        command
+        for command in commands
+        if command[:2] == ["docker", "run"] and any(p.startswith("--oom-score-adj") for p in command)
+    ]
+    assert len(launches) == 1, commands
+    return launches[0], [event for event in events if event[0] in ("gate", "remove gate")]
+
+
+def _value_after(command, flag):
+    return command[command.index(flag) + 1]
+
+
+def test_server_start_port_reaches_the_container_and_its_gate(monkeypatch):
+    command, gate = _cli_start(monkeypatch, "--port", "8123")
+    assert _value_after(command, "--name") == "dreamference-vllm-8123", command
+    # A gated engine listens on loopback, 10000 above the public port the gate holds.
+    assert _value_after(command, "--port") == "18123", command
+    assert ("gate", 8123) in gate
+
+
+def test_server_start_no_gate_serves_the_port_from_the_engine(monkeypatch):
+    gated, gate = _cli_start(monkeypatch)
+    assert ("gate", 8000) in gate
+    assert ENGINE_BIND_ADDRESS in " ".join(gated)
+    open_port, gate = _cli_start(monkeypatch, "--no-gate")
+    assert ENGINE_BIND_ADDRESS not in " ".join(open_port), open_port
+    assert [name for name, _port in gate] == ["remove gate"], gate
