@@ -465,21 +465,27 @@ fn model_session_pool_for(
     node_file: &Path,
 ) -> SessionPool {
     let ask = |question, limit| probe_response_for(question, host, port, limit, known, node_file);
-    let Some((200..300, body)) = ask(Question::Health, HEALTH_BODY_MAX) else { return SessionPool::Unanswered };
+    let body = match ask(Question::Health, HEALTH_BODY_MAX) {
+        Ok((200..300, body)) => body,
+        Ok(_) => return SessionPool::Unanswered,
+        Err(pool) => return pool,
+    };
     let count = match health_pool(&body) {
         None => None,
         Some(HealthPool::Reported(pool)) => Some(pool),
         Some(health) => match ask(Question::Metrics, METRICS_BODY_MAX) {
-            Some((200..300, metrics)) if reports_no_pool(health, &metrics) => return SessionPool::NotReported,
-            Some((200..300, metrics)) => metrics_pool(&metrics),
+            Ok((200..300, metrics)) if reports_no_pool(health, &metrics) => return SessionPool::NotReported,
+            Ok((200..300, metrics)) => metrics_pool(&metrics),
             // SGLang without `--enable-metrics` has no such route; ragon-serve always has it.
-            Some((404, _)) if health == HealthPool::Empty => return SessionPool::NotReported,
-            _ => None,
+            Ok((404, _)) if health == HealthPool::Empty => return SessionPool::NotReported,
+            Ok(_) => None,
+            Err(pool) => return pool,
         },
     };
     count.filter(|count| *count <= configured.unwrap_or(SESSION_POOL_MAX)).map_or(SessionPool::Unanswered, SessionPool::Known)
 }
 
+/// The status and the body of the answer to `question`, else what is known of the pool without one.
 fn probe_response_for(
     question: Question,
     host: &str,
@@ -487,19 +493,21 @@ fn probe_response_for(
     limit: u64,
     known: &[Option<&Node>],
     node_file: &Path,
-) -> Option<(u16, Vec<u8>)> {
+) -> Result<(u16, Vec<u8>), SessionPool> {
     let base = host_base(host, port);
-    let urls = asked_at(question, &base, known, |url| vpn::leads_to(url, node_file))?;
-    let client = asker(question)?;
-    let url = urls.into_iter().next()?;
-    let response = client.get(url).send().ok()?;
+    let urls = asked_at(question, &base, known, |url| vpn::leads_to(url, node_file)).ok_or(SessionPool::MayNotAsk)?;
+    let sent = urls.into_iter().next().zip(asker(question)).and_then(|(url, client)| client.get(url).send().ok());
+    let response = sent.ok_or(SessionPool::Unanswered)?;
     let status = response.status().as_u16();
-    let mut body = Vec::new();
-    response.take(limit + 1).read_to_end(&mut body).ok()?;
-    if body.len() as u64 > limit {
-        return None;
+    // It wants to know who asks, and nobody is told that before `ragon` has proved who is there.
+    if matches!(status, 401 | 403) {
+        return Err(SessionPool::MayNotAsk);
     }
-    Some((status, body))
+    let mut body = Vec::new();
+    match response.take(limit + 1).read_to_end(&mut body) {
+        Ok(_) if body.len() as u64 <= limit => Ok((status, body)),
+        _ => Err(SessionPool::Unanswered),
+    }
 }
 
 /// Reads at most `limit` bytes of `body` as UTF-8 text. `None` when it is longer than `limit`, not
