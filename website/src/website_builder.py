@@ -496,6 +496,18 @@ class WebsiteBuilder:
         ]
         return "\n".join(parts) + "\n"
 
+    @staticmethod
+    def strip_css_comments(css: str) -> str:
+        """Leave the comments out of a shipped stylesheet: they count against the page's size budget.
+
+        Args:
+            css: The stylesheet's text; none of its strings holds a comment opener.
+
+        Returns:
+            The text without comments and without the lines they leave empty.
+        """
+        return re.sub(r"\n{2,}", "\n", re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)).lstrip("\n")
+
     @classmethod
     def render_next(cls, language: dict[str, Any], languages: list[dict[str, Any]]) -> str:
         """Render one page of the new front page from ``website/src/next/page.html``.
@@ -659,7 +671,7 @@ class WebsiteBuilder:
         """
         languages = cls.languages()
         next_dir = out_dir / NEXT_DIR
-        css_text = cls.concat_files(NEXT_SRC_DIR / "css", ".css")
+        css_text = cls.strip_css_comments(cls.concat_files(NEXT_SRC_DIR / "css", ".css"))
         skip = frozenset() if cls.cookies_enabled() else frozenset({COOKIE_SCRIPT})
         js_text = cls.front_links(cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip))
         fresh: list[tuple[Path, str]] = []
@@ -1158,7 +1170,7 @@ class WebsiteBuilder:
         languages = cls.languages()
         next_dir = out_dir / NEXT_DIR
         next_dir.mkdir(parents=True, exist_ok=True)
-        css_text = cls.concat_files(NEXT_SRC_DIR / "css", ".css")
+        css_text = cls.strip_css_comments(cls.concat_files(NEXT_SRC_DIR / "css", ".css"))
         skip = frozenset() if cls.cookies_enabled() else frozenset({COOKIE_SCRIPT})
         js_text = cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip)
         css = next_dir / "next.css"
