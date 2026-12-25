@@ -76,6 +76,8 @@ const APPROVAL_TEXT: usize = 900;
 const MAX_PIECES: usize = 120;
 /// Stored items per chat.
 const MAX_OUTBOX: usize = 240;
+/// The most approvals one chat has registered at once.
+const MAX_APPROVALS: usize = 32;
 /// Unpaired keys remembered for the once-a-day line; past this, strangers get nothing.
 const MAX_STRANGERS: usize = 1024;
 /// Request replies kept for duplicates (§5.2).
@@ -333,6 +335,8 @@ pub struct Options {
     pub tick: Duration,
     /// Wrong pairing codes tolerated before `/pair` stops answering.
     pub pairing_attempts: u32,
+    /// How long after the last wrong code the attempt count is forgotten.
+    pub pairing_window: Duration,
     /// How long a reply waits for the primary to redeem an account pairing code (the listener's deadline is 4 s).
     pub pair_wait: Duration,
     pub callback_ok: CallbackPolicy,
@@ -357,6 +361,7 @@ impl Options {
             duplicate_window: Duration::from_secs(10),
             tick: Duration::from_secs(1),
             pairing_attempts: 10,
+            pairing_window: Duration::from_secs(60 * 60),
             pair_wait: Duration::from_secs(3),
             callback_ok: callback_policy(&config.callback_hosts),
             client: None,
@@ -417,6 +422,13 @@ impl Chat {
             }
         }
     }
+
+    /// Drops one approval nonce that is no longer queued (its text was shown); false when every
+    /// registered nonce is still waiting in the outbox.
+    fn make_room_for_an_approval(&mut self) -> bool {
+        let shown = self.approvals.keys().find(|nonce| !self.outbox.iter().any(|item| matches!(item, Item::Approval { id, .. } if id == *nonce))).cloned();
+        shown.is_some_and(|nonce| self.approvals.remove(&nonce).is_some())
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -439,8 +451,34 @@ struct State {
     strangers: HashMap<String, Instant>,
     seen: VecDeque<Seen>,
     wrong_codes: u32,
+    /// When the last wrong code was tried; the count lapses a pairing window after it.
+    wrong_at: Option<Instant>,
     pending_redemptions: u32,
     media: Live,
+}
+
+impl State {
+    /// Whether `/pair` has stopped answering: `max` wrong codes inside the window. The lock lapses
+    /// `window` after the last wrong try, so a stranger who holds the path secret and the bot id can
+    /// hold pairing shut for an hour at a time, but not until the node restarts, and ten tries an hour
+    /// is all a guesser gets.
+    fn pairing_locked(&mut self, max: u32, window: Duration) -> bool {
+        if self.wrong_at.is_some_and(|at| at.elapsed() >= window) {
+            self.wrong_codes = 0;
+            self.wrong_at = None;
+        }
+        self.wrong_codes.saturating_add(self.pending_redemptions) >= max
+    }
+
+    fn wrong_code(&mut self) {
+        self.wrong_codes = self.wrong_codes.saturating_add(1);
+        self.wrong_at = Some(Instant::now());
+    }
+
+    fn right_code(&mut self) {
+        self.wrong_codes = 0;
+        self.wrong_at = None;
+    }
 }
 
 /// The images that have a live URL: token to image, each with its expiry.
@@ -648,7 +686,12 @@ impl Kakao {
                 Outbound::Notice { text, .. } => push_text(chat, &flatten(&text)),
                 Outbound::RepoTypedRefusal { .. } => push_text(chat, "Repo work happens in the app."),
                 Outbound::Approval { id, text, options, .. } => {
-                    if !valid_nonce(&id) || options.is_empty() || chat.approvals.len() >= MAX_OUTBOX {
+                    if !valid_nonce(&id) || options.is_empty() {
+                        return;
+                    }
+                    // Bounded: a nonce already shown (no longer in the outbox) makes room first; with none to
+                    // spare the approval is not registered, so it stays answerable in the app only.
+                    if chat.approvals.len() >= MAX_APPROVALS && !chat.make_room_for_an_approval() {
                         return;
                     }
                     chat.approvals.insert(id.clone(), Approval { choices: options.len(), shown: false });
@@ -730,8 +773,8 @@ impl Reservation {
         let mut state = self.shared.lock();
         state.pending_redemptions -= 1;
         match &result {
-            Ok(_) => state.wrong_codes = 0,
-            Err(crate::bindings::Refused::Invalid) => state.wrong_codes = state.wrong_codes.saturating_add(1),
+            Ok(_) => state.right_code(),
+            Err(crate::bindings::Refused::Invalid) => state.wrong_code(),
             Err(_) => {}
         }
         drop(state);
@@ -788,7 +831,11 @@ impl Shared {
                 }
                 chat.outbox.push_front(item);
             }
-            chat.outbox.truncate(MAX_OUTBOX);
+            while chat.outbox.len() > MAX_OUTBOX {
+                if let Some(Item::Approval { id, .. }) = chat.outbox.pop_back() {
+                    chat.approvals.remove(&id);
+                }
+            }
         }
     }
 
@@ -856,15 +903,15 @@ impl Shared {
             // Not a pairing attempt: a stranger like any other, once a day.
             return self.stranger_line(&mut state, &request).and_then(|bytes| serde_json::from_slice(&bytes).ok());
         }
-        if state.wrong_codes >= self.options.pairing_attempts {
+        if state.pairing_locked(self.options.pairing_attempts, self.options.pairing_window) {
             return None;
         }
         let code = code.trim();
         if code.is_empty() || !take_pairing_code(&self.dir, code) {
-            state.wrong_codes += 1;
+            state.wrong_code();
             return say(Line::WrongCode);
         }
-        state.wrong_codes = 0;
+        state.right_code();
         config.users.insert(request.user.clone());
         if config.save(&self.dir).is_err() {
             return say(Line::Failed);
@@ -889,10 +936,10 @@ impl Shared {
         let code = code.trim().to_ascii_uppercase();
         let reservation = {
             let mut state = self.lock();
-            if state.wrong_codes.saturating_add(state.pending_redemptions) >= self.options.pairing_attempts
+            if state.pairing_locked(self.options.pairing_attempts, self.options.pairing_window)
                 || state.pending_redemptions >= 16 { return None; }
             if !crate::bindings::looks_like_code(&code) || !valid_user_key(&request.user) {
-                state.wrong_codes = state.wrong_codes.saturating_add(1);
+                state.wrong_code();
                 return say(Line::WrongCode);
             }
             Reservation::new(self, &mut state)

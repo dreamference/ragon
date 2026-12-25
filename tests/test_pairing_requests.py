@@ -972,6 +972,18 @@ def _assert_secondary_membership(pair, adapter, options):
     assert not NodeServe.authorized_keys().read_text()
 
 
+def _ssh_only(stub):
+    """Stands `stub` in for ssh alone: on Windows other programs make a file private."""
+    run = subprocess.run
+
+    def call(argv, **kwargs):
+        if not any(arg.startswith("UserKnownHostsFile=") for arg in argv):
+            return run(argv, **kwargs)
+        return stub(argv, **kwargs)
+
+    return call
+
+
 @pytest.mark.parametrize("interruption", ["probe", "record", "reply"])
 def test_completion_retries_with_one_locked_pairing(
     completion_pair,
@@ -1012,7 +1024,7 @@ def test_completion_retries_with_one_locked_pairing(
     monkeypatch.setattr(NodePairing, "save_approved_peer", save_then_interrupt)
     monkeypatch.setattr(NodePairing, "_advertised", lambda _node: {"address": "fixture.invalid"})
     monkeypatch.setattr(NodeServe, "admin_executable", lambda: A_RAGON_ADMIN)
-    monkeypatch.setattr(subprocess, "run", record_ssh)
+    monkeypatch.setattr(subprocess, "run", _ssh_only(record_ssh))
     monkeypatch.setattr(NodeServe, "run_admin", lambda _operation: pytest.fail("unexpected action"))
     with _node_home(monkeypatch, pair.secondary_home):
         adapter = PairingCompletion(pair.primary_id, post)

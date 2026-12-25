@@ -109,7 +109,8 @@ docker run --ipc=host --network host --restart unless-stopped \
   -v <$HF_HOME or ~/.cache/huggingface>:/root/.cache/huggingface \
   -v ~/.cache/dreamference:/root/.cache/dreamference \
   -e VLLM_NO_USAGE_STATS=1 -e DO_NOT_TRACK=1 [-e HF_TOKEN=<token>] [recipe env] \
-  -e HF_HUB_OFFLINE=1 -e TORCHINDUCTOR_CACHE_DIR=/root/.cache/dreamference/sglang/inductor \
+  -e HF_HUB_OFFLINE=1 -e SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE=false \
+  -e TORCHINDUCTOR_CACHE_DIR=/root/.cache/dreamference/sglang/inductor \
   [SGLangRuntimePatcher mounts] \
   lmsysorg/sglang@sha256:… python3 -m sglang.launch_server --model-path <snapshot dir> … [recipe extra_args] [AdapterServing args]
 ```

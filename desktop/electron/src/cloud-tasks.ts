@@ -8,7 +8,6 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { parse } from "smol-toml";
 
 import type {
   CloudCreateInput,
@@ -23,6 +22,7 @@ import type {
 import { gateCaFrom } from "./admin-connection";
 import { remoteSessionsEnabled } from "./bridge";
 import { pinnedHttps, type AdminReply, type AdminRequest, type AdminTransport } from "./admin-forward";
+import { parseToml } from "./toml";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8000/backend-api";
 const CLOUD_URL_ENV = "CODEX_CLOUD_TASKS_BASE_URL";
@@ -68,12 +68,12 @@ function readText(file: string): string | null {
   }
 }
 
-function readConfig(codexHome: string | null): Record<string, unknown> | null {
+export function readConfig(codexHome: string | null): Record<string, unknown> | null {
   if (!codexHome) return null;
   const raw = readText(path.join(codexHome, "config.toml"));
   if (raw === null) return null;
   try {
-    const parsed = parse(raw);
+    const parsed = parseToml(raw);
     return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : null;
   } catch {
     return null;

@@ -128,3 +128,21 @@ def test_ensure_replaces_corrupt_file_with_new_uuid(
 
     assert NodeIdentity.ensure() == str(GENERATED_UUID)
     assert target.read_text() == f"{GENERATED_UUID}\n"
+
+
+def test_read_returns_none_when_file_is_not_utf8(isolated_home: Path) -> None:
+    """Tracker #2563: the door's handshake callback asks this for every client naming a VPN host."""
+    path = NodeIdentity.path()
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xff\xfe\x00not text")
+    assert NodeIdentity.read() is None
+
+
+def test_the_machines_vpn_name_is_none_when_node_id_is_not_utf8(isolated_home: Path) -> None:
+    """Tracker #2563: ModelGateTls.vpn_name runs in the door's sni callback, outside any suppress."""
+    from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+    path = NodeIdentity.path()
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\xff\xfe\x00not text")
+    assert ModelGateTls.vpn_name() is None

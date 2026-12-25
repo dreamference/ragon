@@ -14,20 +14,13 @@ import { promisify } from "node:util";
 import { Bonjour } from "bonjour-service";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { findRagon } from "../../ui/src/admin/liveRagon";
 import { needsNodeChoice } from "../../ui/src/nodechoice";
 import { Nodes } from "./nodes";
 
-function findRagon(): string | null {
-  const configured = process.env.RAGON_BIN;
-  if (configured) return fs.existsSync(configured) ? configured : null;
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-    const candidate = path.join(dir, process.platform === "win32" ? "ragon.exe" : "ragon");
-    if (dir && fs.existsSync(candidate)) return candidate;
-  }
-  return null;
-}
-
+// A live test takes an installed ragon only when it was built from this checkout (tracker #2333).
 const RAGON = findRagon();
+if (!RAGON) console.info("nodes.discovery.real: skipped: no ragon built from this checkout (RAGON_BIN, or one on PATH carrying this checkout's build key)");
 const isolated = process.env.RAGON_NODE_TEST_ISOLATED === "1";
 const run = promisify(execFile);
 const FIXTURE_ADDRESS = "192.0.2.1";

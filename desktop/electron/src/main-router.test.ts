@@ -109,12 +109,6 @@ vi.mock("electron", () => ({
 // Even an accidentally broadened fixture must never start an installed program or connect.
 vi.mock("node:child_process", () => {
   const block = () => { throw new Error("unexpected subprocess in IPC fixture"); };
-  // Like the real execFile, the promisified form also hands out the child, whose stdin the caller may close.
-  const promised = (...args: unknown[]) => Object.assign(
-    new Promise((resolve, reject) => { desktop.execFile(...args, (error: unknown, result: unknown) => (error ? reject(error) : resolve(result))); }),
-    { child: { stdin: { end: () => {} } } },
-  );
-  Object.assign(desktop.execFile, { [Symbol.for("nodejs.util.promisify.custom")]: promised });
   const methods = { execFile: desktop.execFile, execFileSync: block, exec: block, execSync: block, spawn: desktop.spawn, spawnSync: block };
   return { ...methods, default: methods };
 });
@@ -422,9 +416,15 @@ function sshHost({ agent, home }: Fixture) {
   switchOn(agent, "remote_sessions");
   fs.mkdirSync(path.join(home, ".ssh"));
   fs.writeFileSync(path.join(home, ".ssh", "config"), "Host fixture-host\n  HostName ssh.example.invalid\n");
-  desktop.execFile.mockImplementation((file: string, args: string[], _options, callback) => {
+  desktop.spawn.mockImplementation((file: string, args: string[], options: { stdio?: unknown }) => {
     expect([file, args[0], args.at(-1)]).toEqual(["ssh", "-G", "fixture-host"]);
-    callback(null, { stdout: "hostname ssh.example.invalid\nuser fixture\nport 22\n" });
+    expect(options.stdio).toEqual(["ignore", "pipe", "pipe"]);
+    const { child } = fakeChild();
+    queueMicrotask(() => {
+      child.stdout.write("hostname ssh.example.invalid\nuser fixture\nport 22\n");
+      child.emit("close", 0);
+    });
+    return child;
   });
   return { alias: "fixture-host", endpoint: { hostname: "ssh.example.invalid", user: "fixture", port: "22" } };
 }

@@ -1,6 +1,7 @@
 import policyFile from "../../../../ragon-rs/web/policy.json";
 import { POLICY, adminEffective, vetAdminInputs } from "../../../shared/policy";
 import { catalogueText, type Area } from "./english";
+import { messageLogRequest } from "./pages/messageLog/messageLog";
 import { reported, WEB_HEADER, type Authority } from "./pages/nodes/authority/authority";
 import { night as nightText } from "./pages/night/english";
 import { storageText } from "./pages/storage/english";
@@ -215,6 +216,10 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
 
   if (type === "admin/v1/trace" && typeof fields.node === "string" && typeof fields.trace === "string") {
     return v1Fetch(restRequest({ operation: "localTrace", node: fields.node, params: { id: fields.trace } }), token);
+  }
+
+  if (type === "admin/v1/messageLog" && typeof fields.node === "string" && typeof fields.after === "number" && typeof fields.limit === "number") {
+    return v1Fetch(restRequest({ operation: "messageLog", node: fields.node, inputs: { after: fields.after, limit: fields.limit } }), token);
   }
 
   if (type === "admin/v1/cancel" && typeof fields.node === "string" && typeof fields.job === "string" && typeof fields.nonce === "string") {
@@ -902,6 +907,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   let nodes: NodeInfo[] = [{ id: "primary", name: "Primary", state: "unknown" }];
   let primary = "primary";
   let telemetry = false;
+  let messageLogOn = false;
   let actions: ObjectValue = {};
   let available: Action[] = [];
   let bootstrapPending = false;
@@ -1019,6 +1025,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     nodes = nextNodes;
     setAskMode(nextInventory.askMode === "acting" ? "acting" : "advisor");
     telemetry = nextInventory.telemetry === true;
+    messageLogOn = nextInventory.messageLog === true;
     primary = nextNodes.some(node => node.id === nextInventory.primary)
       ? String(nextInventory.primary)
       : nextNodes[0].id;
@@ -1427,6 +1434,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       }
       throw Error(en.failed);
     },
+    messageLogOn: () => messageLogOn,
+    messageLog: async (after, limit) => successful(await call(messageLogRequest(primary, after, limit))),
     telemetry: () => telemetry,
     traces: async days => successful(await call({ type: "admin/v1/traces", node: primary, days })),
     trace: async id => successful(await call({ type: "admin/v1/trace", node: primary, trace: id })),

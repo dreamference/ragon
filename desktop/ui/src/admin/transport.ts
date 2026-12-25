@@ -307,6 +307,10 @@ export interface AdminTransport {
   /** The primary's traces of the last days, and one trace by its id, as its routes answer them. */
   traces?(days: number): Promise<unknown>;
   trace?(id: string): Promise<unknown>;
+  /** The primary offers its 30-day message log (`[features] message_log` was on at connect). */
+  messageLogOn?(): boolean;
+  /** One page of that log, as its route answers it; the primary checks that an admin asks. */
+  messageLog?(after: number, limit: number): Promise<unknown>;
   downloadBundle?(node: string, jobId: string): Promise<DownloadedBundle>;
   /** The primary's certificate authority, the file `/ragon/v1/ca.pem` serves. */
   authority?(): Promise<Authority>;

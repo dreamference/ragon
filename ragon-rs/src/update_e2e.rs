@@ -119,6 +119,25 @@ fn installed_old() -> (tempfile::TempDir, PathBuf) {
     (root, bin)
 }
 
+/// The folder of the tests above, at the place install.sh uses, so that a `VERSION` with no record is install.sh's
+/// (#2558: elsewhere it is another package's, and an update leaves it).
+struct InstallShRoot(tempfile::TempDir, PathBuf);
+
+impl InstallShRoot {
+    fn path(&self) -> &Path {
+        &self.1
+    }
+}
+
+fn installed_by_install_sh() -> (InstallShRoot, PathBuf) {
+    let (guard, old) = installed_old();
+    let root = guard.path().join("dreamference/ragon");
+    std::fs::create_dir_all(&root).unwrap();
+    let bin = root.join("bin");
+    std::fs::rename(&old, &bin).unwrap();
+    (InstallShRoot(guard, root), bin)
+}
+
 fn version_of(bin: &Path) -> String {
     installed_launcher_version(bin, "ragon").unwrap()
 }
@@ -345,7 +364,7 @@ fn an_unfinished_update_or_rollback_stops_the_update_before_it_asks_for_a_releas
     let (root, bin) = installed_old();
     let here = || {
         let folders = Folders { generations: root.path().join("generations"), state: root.path().join("state") };
-        installation_of(&bin.join("ragon"), folders, None, None).unwrap()
+        installation_of(&bin.join("ragon"), folders, None, None, |_| Ok(())).unwrap().unwrap()
     };
     let layout = here().layout;
     std::fs::create_dir_all(&layout.state).unwrap();
@@ -373,7 +392,7 @@ fn an_unfinished_update_or_rollback_stops_the_update_before_it_asks_for_a_releas
 #[test]
 fn an_update_names_the_installed_release_in_version_and_leaves_it_on_failure() {
     let key = SigningKey::from_bytes(&[7; 32]);
-    let (root, bin) = installed_old();
+    let (root, bin) = installed_by_install_sh();
     let version_file = root.path().join("VERSION");
     let named = || std::fs::read_to_string(&version_file).unwrap();
     std::fs::write(&version_file, format!("v{OLD}\n")).unwrap();
@@ -407,7 +426,7 @@ fn update_in_between(bin: &Path, signer: &SigningKey, tag: &'static str) {
 #[test]
 fn an_older_update_that_finishes_last_leaves_version_at_the_newer_release() {
     let key = SigningKey::from_bytes(&[7; 32]);
-    let (root, bin) = installed_old();
+    let (root, bin) = installed_by_install_sh();
     let version_file = root.path().join("VERSION");
     std::fs::write(&version_file, format!("v{OLD}\n")).unwrap();
     update_in_between(&bin, &key, "v0.9.12");
@@ -420,7 +439,7 @@ fn an_older_update_that_finishes_last_leaves_version_at_the_newer_release() {
 #[test]
 fn an_update_with_nothing_due_leaves_version_to_a_newer_release_that_got_in_first() {
     let key = SigningKey::from_bytes(&[7; 32]);
-    let (root, bin) = installed_old();
+    let (root, bin) = installed_by_install_sh();
     let version_file = root.path().join("VERSION");
     std::fs::write(&version_file, "v0.0.1\n").unwrap();
     update_in_between(&bin, &key, "v0.9.11");
@@ -433,7 +452,7 @@ fn an_update_with_nothing_due_leaves_version_to_a_newer_release_that_got_in_firs
 #[test]
 fn an_update_with_nothing_due_mends_a_version_file_left_behind() {
     let key = SigningKey::from_bytes(&[7; 32]);
-    let (root, bin) = installed_old();
+    let (root, bin) = installed_by_install_sh();
     let version_file = root.path().join("VERSION");
     std::fs::write(&version_file, "v0.0.1\n").unwrap();
     update(&serve(&format!("v{OLD}"), false, &key, false), &bin, &key, false).expect("nothing is due");
@@ -457,9 +476,8 @@ fn an_update_writes_no_version_file_where_none_was_and_survives_one_it_cannot_wr
     mode(0o755);
     updated.expect("the programs are in place, so the update succeeded");
     assert_eq!(version_of(&bin), "0.9.11");
-    // SAFETY: geteuid takes nothing and cannot fail. Root writes in the folder all the same.
-    let named = if unsafe { libc::geteuid() } == 0 { "v0.9.11\n".to_string() } else { format!("v{OLD}\n") };
-    assert_eq!(std::fs::read_to_string(root.path().join("VERSION")).unwrap(), named);
+    // Not install.sh's place and no record (#2558): the `VERSION` is another package's, whoever runs this.
+    assert_eq!(std::fs::read_to_string(root.path().join("VERSION")).unwrap(), format!("v{OLD}\n"));
 }
 
 /// What is staged for `VERSION` in the install folder, or was left there.
@@ -538,7 +556,7 @@ fn an_update_leaves_a_version_file_that_the_record_does_not_name() {
 fn an_update_with_nothing_due_writes_the_running_version_not_the_tag() {
     let key = SigningKey::from_bytes(&[7; 32]);
     for tag in [format!("vvvv{OLD}"), format!("v{OLD}.0"), OLD.to_string()] {
-        let (root, bin) = installed_old();
+        let (root, bin) = installed_by_install_sh();
         std::fs::write(root.path().join("VERSION"), "v0.0.1\n").unwrap();
         update(&serve(&tag, false, &key, false), &bin, &key, false).expect("nothing is due");
         assert_eq!(std::fs::read_to_string(root.path().join("VERSION")).unwrap(), format!("v{OLD}\n"), "{tag}");
@@ -553,7 +571,7 @@ fn an_update_writes_version_over_no_other_file_and_through_no_link() {
     let key = SigningKey::from_bytes(&[7; 32]);
     let release = serve("v0.9.11", false, &key, false);
     for link in [false, true] {
-        let (root, bin) = installed_old();
+        let (root, bin) = installed_by_install_sh();
         let at = |name: &str| root.path().join(name);
         std::fs::write(at("VERSION"), format!("v{OLD}\n")).unwrap();
         let theirs = if link { "theirs" } else { ".VERSION.new" };
@@ -749,7 +767,7 @@ mod through_the_record {
         fn here(&self) -> Here {
             let folders = Folders { generations: self.at("generations"), state: self.at("state") };
             let mut here =
-                installation_of(&self.ragon(), folders, Some(self.at("config.toml")), Some(self.at("bin/ragon-admin"))).unwrap();
+                installation_of(&self.ragon(), folders, Some(self.at("config.toml")), Some(self.at("bin/ragon-admin")), |_| Ok(())).unwrap().unwrap();
             if self.node.is_some() {
                 here.place.installed.node.clone_from(&self.node);
                 here = Here::new(Folders { generations: self.at("generations"), state: self.at("state") }, here.place);
@@ -1084,7 +1102,7 @@ mod through_the_record {
         let folders = Folders { generations: node.at("generations"), state: node.at("state") };
         // A `ragon-admin` outside an environment does not make a node.
         std::fs::remove_file(node.at("share/venv/pyvenv.cfg")).unwrap();
-        let here = installation_of(&node.ragon(), folders, None, Some(node.at("bin/ragon-admin"))).unwrap();
+        let here = installation_of(&node.ragon(), folders, None, Some(node.at("bin/ragon-admin")), |_| Ok(())).unwrap().unwrap();
         let user = std::fs::metadata(node.ragon()).unwrap().uid().to_string();
         assert_eq!(here.layout.state, node.at("state").join(&user));
         assert_eq!(here.layout.generations, node.at("generations").join(user));

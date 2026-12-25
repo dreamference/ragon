@@ -20,9 +20,9 @@ from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedIOBase
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
-from dreamference.chat.sidecar_http_server import SidecarHTTPServer
+from dreamference.chat.sidecar_http_server import SidecarHTTPServer, discard_unread
 from dreamference.chat.siglip_backend import SiglipBackend
 from dreamference.chat.siglip_embedder_error import EmbedderError
 from dreamference.chat.siglip_onnx_backend import CPU_PROVIDER, OnnxSiglipBackend
@@ -140,6 +140,7 @@ def make_handler(backend: SiglipBackend) -> type[BaseHTTPRequestHandler]:
 
         def _send(self, status: int, body: dict[str, Any]) -> None:
             raw = json.dumps(body).encode()
+            cast("SidecarHTTPServer", self.server).answering()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
@@ -157,10 +158,12 @@ def make_handler(backend: SiglipBackend) -> type[BaseHTTPRequestHandler]:
             """Embeddings."""
             if self.path != EMBEDDINGS_PATH:
                 self._send(404, {"error": "not found"})
+                discard_unread(self.connection, self.rfile)
                 return
             length = content_length(self.headers)
             if length <= 0 or length > MAX_BODY_BYTES:
                 self._send(413 if length > MAX_BODY_BYTES else 400, {"error": "bad body size"})
+                discard_unread(self.connection, self.rfile)
                 return
             try:
                 payload = _read_payload(self.rfile, length)

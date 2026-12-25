@@ -521,6 +521,20 @@ pub(crate) fn without_vpn() {
     tests::NO_VPN.with(|slot| slot.set(true));
 }
 
+/// What `netbird status --json` prints. A test that called [`without_vpn`] sees a computer whose
+/// client says nothing, and never runs the host's own `netbird` from the PATH (tracker #2511).
+pub(crate) fn netbird_status() -> Option<String> {
+    #[cfg(all(test, unix))]
+    if tests::NO_VPN.with(std::cell::Cell::get) {
+        return None;
+    }
+    locator::netbird_status()
+}
+
+/// Windows tests run no VPN client of the host's either way: nothing to switch off.
+#[cfg(all(test, not(unix)))]
+pub(crate) fn without_vpn() {}
+
 /// This thread's test finds `program` as the installed VPN client, or none, and never the host's own.
 #[cfg(all(test, unix))]
 pub(crate) fn vpn_program(program: Option<PathBuf>) {
@@ -568,6 +582,13 @@ mod tests {
         pub(super) static VPN_PROGRAM: std::cell::RefCell<Option<Option<PathBuf>>> = const { std::cell::RefCell::new(None) };
         pub(super) static FAKE_ADDRESS: std::cell::Cell<Option<IpAddr>> = const { std::cell::Cell::new(None) };
         pub(super) static FAKE_NETWORK: std::cell::RefCell<Option<Network>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_test_without_a_vpn_never_asks_the_hosts_netbird_client() {
+        super::without_vpn();
+        assert_eq!(super::netbird_status(), None);
     }
 
     // Each entry point runs in a fresh process with a private home and a synthetic NetBird view.

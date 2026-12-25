@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "এই নোডের সংস্করণগুলো বদলে গেছে। কিছুই রোল ব্যাক করা হয়নি। দুটি সংস্করণ দেখে আবার চেষ্টা করুন।",
   "admin.updates.updatesText.disabled": "এই নোডে আপডেট রোলব্যাক বন্ধ করা হয়েছে। কিছুই বদলানো হয়নি।",
   "admin.updates.updatesText.conflict": "এই নোডের একটি আপডেট বা রোলব্যাক শেষ হয়নি। কিছুই বদলানো হয়নি।",
-  "admin.updates.updatesText.failed": "রোলব্যাক শুরু হয়নি।"
+  "admin.updates.updatesText.failed": "রোলব্যাক শুরু হয়নি।",
+  "admin.messageLog.messageLogText.title": "বার্তা লগ",
+  "admin.messageLog.messageLogText.scope": "প্রাইমারি নোডে KakaoTalk, WeChat ও WeCom ব্রিজের ব্যক্তিগত বার্তা, 30 দিন রাখা হয়।",
+  "admin.messageLog.messageLogText.columns.direction": "দিক",
+  "admin.messageLog.messageLogText.columns.sender": "প্রেরক",
+  "admin.messageLog.messageLogText.columns.text": "বার্তা",
+  "admin.messageLog.messageLogText.directions.in": "প্রাপ্ত",
+  "admin.messageLog.messageLogText.directions.out": "পাঠানো",
+  "admin.messageLog.messageLogText.none": "এই পাতায় কোনো বার্তা নেই।",
+  "admin.messageLog.messageLogText.older": "পুরোনো বার্তা",
+  "admin.messageLog.messageLogText.newer": "নতুন বার্তা",
+  "admin.messageLog.messageLogText.loading": "বার্তা লগ পড়া হচ্ছে…",
+  "admin.messageLog.messageLogText.failed": "বার্তা লগ পড়া যায়নি।"
 }

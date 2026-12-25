@@ -49,7 +49,6 @@ import signal
 import socket
 import subprocess
 import sys
-import threading
 import time
 from collections.abc import Callable
 from queue import Empty, SimpleQueue
@@ -58,6 +57,7 @@ from typing import Final
 
 from dreamference.config.container_restart import ContainerRestart
 from dreamference.vllm_server.open_once_gate import OpenOnceGate
+from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
 PSI_MEMORY_PATH: Final[str] = "/proc/pressure/memory"
 # Percentage of wall time during which *every* runnable task was stalled on memory. The `full`
@@ -215,7 +215,7 @@ class MemoryPressureWatchdog:
         self._unsent = set(self._unclaimed)
         # Only the sampler thread touches this, so no report is ever given two threads.
         # Every name is there from the start, so that noting a thread needs no memory.
-        self._report_threads: dict[str, threading.Thread | None] = dict.fromkeys(self._unclaimed)
+        self._report_threads: dict[str, UnwaitedThread | None] = dict.fromkeys(self._unclaimed)
         # Set once the kill is out, or just before its last and slowest path. On that path the
         # reports then hold back for REPORT_HOLD_S, or until _hold_over.
         self._reports_due = OpenOnceGate()
@@ -230,7 +230,7 @@ class MemoryPressureWatchdog:
         self._decided = OpenOnceGate()
         self.stop_requested = False
         self._stop = OpenOnceGate()  # Only ends the sampler's wait between two samples.
-        self._thread: threading.Thread | None = None
+        self._thread: UnwaitedThread | None = None
         # Resolved lazily while the host is healthy, so that tripping never has to fork.
         self._cgroup_procs: str | None = None
         self._resolve_attempts = 0
@@ -254,7 +254,7 @@ class MemoryPressureWatchdog:
             return False
         if self.stop_requested:
             return True
-        self._thread = threading.Thread(target=self._run, name="psi-watchdog", daemon=True)
+        self._thread = UnwaitedThread(self._run, "psi-watchdog")
         try:
             self._thread.start()
         except BaseException:
@@ -270,6 +270,11 @@ class MemoryPressureWatchdog:
         """True if the sampler has ended by itself: no trip, no stop, and nobody watches any more."""
         ended = self._thread is not None and not self._thread.is_alive()
         return ended and not self.tripped and not self.stop_requested
+
+    def kill_failed(self) -> bool:
+        """True once a trip is over, reports included, and no path reported a kill."""
+        ended = self._thread is not None and not self._thread.is_alive()
+        return ended and self.tripped and not self.killed
 
     def stop(self) -> None:
         """Stops watching. Safe to call whether or not the watchdog was started or has fired.
@@ -448,15 +453,14 @@ class MemoryPressureWatchdog:
         the watchdog, because a new thread needs memory; one that could not start is tried again
         once the kill is out or its last command runs. On the sampler thread only: with a second
         caller two threads could go to one report. Each is noted before it starts, so that it counts
-        as soon as it runs, even if memory runs out after it began.
+        as soon as it runs, even if memory runs out after it began. Nobody waits for one to begin:
+        one that dies as it starts has no thread, and one that is never let run costs its report.
         """
         with contextlib.suppress(Exception):
             for name in tuple(self._unclaimed):
                 if self._has_thread(name):
                     continue
-                thread = threading.Thread(
-                    target=self._await_report, args=(name,), name="psi-report", daemon=True
-                )
+                thread = UnwaitedThread(self._await_report, "psi-report", (name,))
                 self._report_threads[name] = thread
                 thread.start()
 
@@ -773,7 +777,8 @@ def main(argv: list[str] | None = None) -> int:
 
     Returns:
         int: 0 when stopped, 1 when the watchdog fired, 2 on a usage error or without PSI,
-        EXIT_SAMPLER_LOST when nobody watches any more, so that the unit starts the guard again.
+        EXIT_SAMPLER_LOST when nobody watches any more. After a kill it stays until it is stopped;
+        after one that failed it ends by itself, so that the unit starts the guard again.
     """
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
@@ -809,6 +814,8 @@ def main(argv: list[str] | None = None) -> int:
             if watchdog.sampler_lost():
                 sys.stdout.write("the memory watchdog stopped sampling; it has to start again\n")
                 return EXIT_SAMPLER_LOST
+            if watchdog.kill_failed():
+                break  # Without a word: the reports are out, and the journal may be what blocks.
     finally:
         watchdog.stop()  # Also after an error: a trip under way gets its kill and its reports out.
     return 1 if watchdog.tripped else 0

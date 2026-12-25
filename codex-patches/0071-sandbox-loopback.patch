@@ -1,0 +1,180 @@
+diff --git a/codex-rs/windows-sandbox-rs/src/setup.rs b/codex-rs/windows-sandbox-rs/src/setup.rs
+--- a/codex-rs/windows-sandbox-rs/src/setup.rs
++++ b/codex-rs/windows-sandbox-rs/src/setup.rs
+@@ -51,3 +51,4 @@
+ 
+-pub const SETUP_VERSION: u32 = 5;
++// Ragon: Codex's version plus 1000, so that a setup made before the loopback filters runs again.
++pub const SETUP_VERSION: u32 = 1005;
+ pub const OFFLINE_USERNAME: &str = "CodexSandboxOffline";
+diff --git a/codex-rs/windows-sandbox-rs/src/setup_provisioning.rs b/codex-rs/windows-sandbox-rs/src/setup_provisioning.rs
+--- a/codex-rs/windows-sandbox-rs/src/setup_provisioning.rs
++++ b/codex-rs/windows-sandbox-rs/src/setup_provisioning.rs
+@@ -766,2 +766,4 @@
+         &payload.offline_username,
++        &payload.proxy_ports,
++        payload.allow_local_binding,
+         payload.otel.as_ref(),
+@@ -771,6 +773,11 @@
+     );
++    // Ragon: only these filters close loopback, so without them the setup fails, leaves no marker and
++    // no command starts. Recovery must not reopen logons without them either.
++    wfp_result.map_err(|err| {
++        anyhow::Error::new(SetupFailure::new(
++            SetupErrorCode::HelperFirewallRuleCreateOrAddFailed,
++            format!("set the sandbox account's network filters failed: {err}"),
++        ))
++    })?;
+     if repairing_disabled_accounts {
+-        // Ordinary setup keeps its best-effort WFP behavior. Recovery must not reopen logons
+-        // after cleanup removed protections unless restoring those protections succeeded.
+-        wfp_result?;
+         for username in [&payload.offline_username, &payload.online_username] {
+diff --git a/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs b/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs
+--- a/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs
++++ b/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs
+@@ -182,2 +182,8 @@
+     let network_proxy_restricting_sid = network_proxy_restricting_sid.filter(|_| !sealed);
++    // The settings kept from an earlier setup may leave a proxy's port or all of loopback open.
++    let proxy_settings_mode = if sealed {
++        crate::WindowsSandboxProxySettingsMode::Reconcile
++    } else {
++        proxy_settings_mode
++    };
+     let permissions =
+diff --git a/codex-rs/windows-sandbox-rs/src/wfp.rs b/codex-rs/windows-sandbox-rs/src/wfp.rs
+--- a/codex-rs/windows-sandbox-rs/src/wfp.rs
++++ b/codex-rs/windows-sandbox-rs/src/wfp.rs
+@@ -1,2 +1,4 @@
+ mod filter_specs;
++#[path = "../../ragon/windows_loopback.rs"]
++mod loopback;
+ 
+@@ -17,4 +19,6 @@
+ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_ACTION_BLOCK;
++use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_ACTION_PERMIT;
+ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_ACTRL_MATCH_FILTER;
+ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_BYTE_BLOB;
++use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_CONDITION_FLAG_IS_LOOPBACK;
+ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_CONDITION_VALUE0;
+@@ -23,2 +27,3 @@
+ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_MATCH_EQUAL;
++use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_MATCH_FLAGS_ALL_SET;
+ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_SECURITY_DESCRIPTOR_TYPE;
+@@ -26,3 +31,5 @@
+ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_UINT16;
++use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_UINT32;
+ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_VALUE0;
++use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWP_VALUE0_0;
+ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_ACTION0;
+@@ -30,2 +37,3 @@
+ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_CONDITION_ALE_USER_ID;
++use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_CONDITION_FLAGS;
+ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_CONDITION_IP_PROTOCOL;
+@@ -83,3 +91,7 @@
+ /// before re-enabling accounts left disabled by interrupted cleanup.
+-pub fn install_wfp_filters_for_account(account: &str) -> Result<usize> {
++pub fn install_wfp_filters_for_account(
++    account: &str,
++    proxy_ports: &[u16],
++    allow_local_binding: bool,
++) -> Result<usize> {
+     let engine = Engine::open(INFINITE)?;
+@@ -93,5 +105,13 @@
+         delete_filter_if_present(engine.handle, &spec.key)?;
+-        add_filter(engine.handle, spec, &user_condition)?;
++        add_filter(engine.handle, spec, &user_condition, None)?;
+         installed_filter_count += 1;
+     }
++    delete_loopback_filters(engine.handle)?;
++    let (blocks, permits) = loopback::wanted(proxy_ports, allow_local_binding);
++    for (specs, permitted_ports) in [(blocks, None), (permits, Some(proxy_ports))] {
++        for spec in specs {
++            add_filter(engine.handle, spec, &user_condition, permitted_ports)?;
++            installed_filter_count += 1;
++        }
++    }
+ 
+@@ -108,2 +128,3 @@
+     }
++    delete_loopback_filters(engine.handle)?;
+     for (result, operation, missing) in [
+@@ -294,3 +315,10 @@
+ 
+-/// Adds one blocking WFP filter from the static filter spec list.
++fn delete_loopback_filters(engine: HANDLE) -> Result<()> {
++    loopback::BLOCKS
++        .iter()
++        .chain(loopback::PROXY_PERMITS)
++        .try_for_each(|spec| delete_filter_if_present(engine, &spec.key))
++}
++
++/// Adds one WFP filter: a block, or with `permitted_ports` a permit for them that outweighs it.
+ fn add_filter(
+@@ -299,2 +327,3 @@
+     user_condition: &UserMatchCondition,
++    permitted_ports: Option<&[u16]>,
+ ) -> Result<()> {
+@@ -303,2 +332,9 @@
+     let mut filter_conditions = build_conditions(spec.conditions, user_condition);
++    // Conditions on one field that follow each other are alternatives.
++    for port in permitted_ports.unwrap_or_default() {
++        filter_conditions.extend(build_conditions(
++            &[ConditionSpec::RemotePort(*port)],
++            user_condition,
++        ));
++    }
+     let provider_key = PROVIDER_KEY;
+@@ -315,3 +351,10 @@
+         subLayerKey: SUBLAYER_KEY,
+-        weight: empty_value(),
++        weight: match permitted_ports {
++            // The highest weight range; a filter without a weight of its own is in the lowest.
++            Some(_) => FWP_VALUE0 {
++                r#type: FWP_UINT8,
++                Anonymous: FWP_VALUE0_0 { uint8: 15 },
++            },
++            None => empty_value(),
++        },
+         numFilterConditions: filter_conditions.len() as u32,
+@@ -319,3 +362,6 @@
+         action: FWPM_ACTION0 {
+-            r#type: FWP_ACTION_BLOCK,
++            r#type: match permitted_ports {
++                Some(_) => FWP_ACTION_PERMIT,
++                None => FWP_ACTION_BLOCK,
++            },
+             Anonymous: FWPM_ACTION0_0 {
+@@ -353,2 +399,12 @@
+             },
++            ConditionSpec::Loopback => FWPM_FILTER_CONDITION0 {
++                fieldKey: FWPM_CONDITION_FLAGS,
++                matchType: FWP_MATCH_FLAGS_ALL_SET,
++                conditionValue: FWP_CONDITION_VALUE0 {
++                    r#type: FWP_UINT32,
++                    Anonymous: FWP_CONDITION_VALUE0_0 {
++                        uint32: FWP_CONDITION_FLAG_IS_LOOPBACK,
++                    },
++                },
++            },
+             ConditionSpec::Protocol(protocol) => FWPM_FILTER_CONDITION0 {
+diff --git a/codex-rs/windows-sandbox-rs/src/wfp/filter_specs.rs b/codex-rs/windows-sandbox-rs/src/wfp/filter_specs.rs
+--- a/codex-rs/windows-sandbox-rs/src/wfp/filter_specs.rs
++++ b/codex-rs/windows-sandbox-rs/src/wfp/filter_specs.rs
+@@ -11,2 +11,3 @@
+     User,
++    Loopback,
+     Protocol(u8),
+diff --git a/codex-rs/windows-sandbox-rs/src/wfp_setup.rs b/codex-rs/windows-sandbox-rs/src/wfp_setup.rs
+--- a/codex-rs/windows-sandbox-rs/src/wfp_setup.rs
++++ b/codex-rs/windows-sandbox-rs/src/wfp_setup.rs
+@@ -131,2 +131,4 @@
+     offline_username: &str,
++    proxy_ports: &[u16],
++    allow_local_binding: bool,
+     otel: Option<&StatsigMetricsSettings>,
+@@ -138,3 +140,3 @@
+     let metric = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+-        install_wfp_filters_for_account(offline_username)
++        install_wfp_filters_for_account(offline_username, proxy_ports, allow_local_binding)
+     })) {

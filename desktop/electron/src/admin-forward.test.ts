@@ -1,6 +1,6 @@
 // The Admin forwarder (row A24): a message the catalogue does not list never reaches the transport; one it
 // lists goes to the route with the token and the pin; the pin is compared before a byte is written.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import https from "node:https";
 import os from "node:os";
@@ -31,6 +31,9 @@ const listOf = (address: string) => {
   const url = new URL(address);
   return /\/choices\/([^/]+)$/.exec(url.pathname)?.[1] ?? url.searchParams.get("list");
 };
+
+const hasOpenssl = spawnSync("openssl", ["version"], { stdio: "ignore" }).status === 0;
+const itWithOpenssl = hasOpenssl ? it : it.skip;
 
 describe("the forwarder checks in the main process", () => {
   it("refuses an unlisted message type before anything is sent", async () => {
@@ -112,6 +115,16 @@ describe("the forwarder checks in the main process", () => {
     const { seen, forwarder } = recorder();
     await forwarder.forward({ type: "admin/audit", days: 7 });
     expect(seen[0].url).toBe("https://primary.example:3100/api/admin/audit?days=7");
+  });
+
+  it("forwards a page of the message log as a GET with its cursor, and refuses one the policy does not allow", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/v1/messageLog", node: NODE, after: 4096, limit: 50 });
+    expect(seen[0]).toMatchObject({ method: "GET", url: `https://primary.example:3100/api/admin/v1/nodes/${NODE}/message-log?after=4096&limit=50`, body: null });
+    for (const bad of [{ limit: 201 }, { limit: 0 }, { after: -1 }, { after: 1.5 }, { chat: "wechat:u" }]) {
+      await expect(forwarder.forward({ type: "admin/v1/messageLog", node: NODE, ...bad })).rejects.toThrow();
+    }
+    expect(seen).toHaveLength(1);
   });
 
   it("lists a node's operations and cancels one on the v1 routes, the cancel with its request key", async () => {
@@ -665,7 +678,7 @@ describe("the session and the trust root", () => {
     }
   });
 
-  it.each(["its own machine", "a stranger"])("sends the password to the page of a primary met at its door only when it is %s", async (who) => {
+  itWithOpenssl.each(["its own machine", "a stranger"])("sends the password to the page of a primary met at its door only when it is %s", async (who) => {
     const { home } = accountFixture();
     const dir = path.join(home, "tls");
     fs.mkdirSync(dir);

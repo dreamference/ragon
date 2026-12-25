@@ -1,6 +1,7 @@
 """The Windows voice step's cached vcpkg checkout recovers from a stopped run (#2254)."""
 
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -26,6 +27,13 @@ def git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), *who, *args], check=True, capture_output=True, text=True
     ).stdout.strip()
+
+
+def remove_tree(folder: Path) -> None:
+    """Remove a folder with git's objects in it, which are read-only and so stay on Windows."""
+    for path in folder.rglob("*"):
+        path.chmod(path.stat().st_mode | stat.S_IWRITE)
+    shutil.rmtree(folder)
 
 
 class Cache:
@@ -128,13 +136,13 @@ def test_a_half_written_file_is_restored_without_a_new_clone(cache: Cache) -> No
 
 def test_a_clone_stopped_before_its_objects_arrived_is_made_again(cache: Cache) -> None:
     cache.healthy()
-    shutil.rmtree(cache.folder / ".git" / "objects")
+    remove_tree(cache.folder / ".git" / "objects")
     cache.run()
 
 
 def test_a_clone_stopped_before_git_wrote_its_folder_is_made_again(cache: Cache) -> None:
     cache.healthy()
-    shutil.rmtree(cache.folder / ".git")
+    remove_tree(cache.folder / ".git")
     cache.run()
 
 

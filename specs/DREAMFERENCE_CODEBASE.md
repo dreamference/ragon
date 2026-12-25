@@ -419,7 +419,7 @@ The output of `VLLMServerManager.build_launch_command("qwen3.8-27b-nvfp4-dflash2
 | :--- | :--- | :--- |
 | Docker image | `lmsysorg/sglang@sha256:b1259f3ea327…` (v0.5.21) | `launch_overrides["docker_image"]`, pinned by digest |
 | Container limits | `--cpus=14.0 --memory=85g --memory-swap=85g --oom-score-adj=800`, `--restart unless-stopped` | Derived from the host, `gpu_memory_utilization` 0.5 and the recipe's `container_headroom_gb` 24 |
-| Container env | `VLLM_NO_USAGE_STATS=1`, `DO_NOT_TRACK=1`, `HF_HUB_OFFLINE=1`, `TORCHINDUCTOR_CACHE_DIR=/root/.cache/dreamference/sglang/inductor` | The launcher |
+| Container env | `VLLM_NO_USAGE_STATS=1`, `DO_NOT_TRACK=1`, `HF_HUB_OFFLINE=1`, `SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE=false`, `TORCHINDUCTOR_CACHE_DIR=/root/.cache/dreamference/sglang/inductor` | The launcher |
 | Runtime patches | patched copy of `serving_responses.py` (`SGLANG_PHASE_MERGE_PATCH`, `SGLANG_STREAM_PHASE_PATCH`) mounted read-only | `SGLangRuntimePatcher`, from `launch_overrides["runtime_patches"]` |
 | Entry | `python3 -m sglang.launch_server` | `SGLangLaunchBuilder` |
 | `--model-path` | the checkpoint's **snapshot directory** under the mounted HF cache, at the pinned revision | `hf_repo_id` and `revision` |

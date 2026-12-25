@@ -464,12 +464,14 @@
 /codex-patches/0063-node-silence-in-transcript.patch @dreamference/agent
 /codex-patches/0066-move-to-the-same-file.patch  @dreamference/agent
 /codex-patches/0070-failed-write-keeps-the-file.patch @dreamference/agent
+/codex-patches/0071-sandbox-loopback.patch       @dreamference/agent
 /codex-patches/0067-advisor-skip-key.patch @dreamference/agent
 /codex-patches/0065-failed-write-delta.patch     @dreamference/agent
 /codex-patches/0069-feature-switch-values.patch    @dreamference/agent
 /ragon-rs/tests/direct_executor.rs @dreamference/agent
 /ragon-rs/web/src/app_session.rs                  @dreamference/web @dreamference/security
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
+/ragon-rs/web/src/admin/messages.rs               @dreamference/web
 /ragon-rs/web/src/admin/warm_worker.rs            @dreamference/web
 /ragon-rs/web/src/admin/rest_adapters.rs          @dreamference/web
 /ragon-rs/web/src/admin/surfaces.rs               @dreamference/web
@@ -574,6 +576,10 @@
 /desktop/ui/src/SyncedView.test.tsx           @dreamference/desktop
 /desktop/ui/src/SyncedView.useSynced.test.tsx   @dreamference/desktop
 /desktop/ui/src/admin/pages/audit/auditText.test.ts @dreamference/desktop
+/desktop/ui/src/admin/pages/messageLog/MessageLogPage.tsx  @dreamference/desktop
+/desktop/ui/src/admin/pages/messageLog/messageLog.ts  @dreamference/desktop
+/desktop/ui/src/admin/pages/messageLog/messageLogText.ts  @dreamference/desktop
+/desktop/ui/src/admin/pages/messageLog/messageLog.test.ts  @dreamference/desktop
 /desktop/ui/src/admin/developerSmoke.test.ts      @dreamference/desktop
 /desktop/ui/src/admin/palette/paletteKey.test.ts  @dreamference/desktop
 /desktop/ui/src/admin/accountTables.test.ts       @dreamference/desktop
@@ -590,6 +596,7 @@
 /desktop/ui/src/admin/accessLive.test.ts          @dreamference/desktop
 /desktop/electron/src/nodes.real.test.ts          @dreamference/desktop
 /desktop/electron/src/nodes.discovery.real.test.ts @dreamference/desktop
+/desktop/electron/src/nodes.discovery.pick.test.ts @dreamference/desktop
 /desktop/electron/src/real-packaged.test.ts       @dreamference/desktop
 /desktop/ui/src/admin/accessDevices.test.ts       @dreamference/desktop
 /dreamference/config/labs_registry.py             @dreamference/agent
@@ -669,6 +676,7 @@
 /ragon-rs/chat/deploy/relay.conf.example             @dreamference/messengers
 /ragon-rs/chat/src/bin/ragon-kakao-relay.rs          @dreamference/messengers
 /ragon-rs/chat/src/hooks/windows.rs                 @dreamference/messengers
+/ragon-rs/chat/src/msglog.rs                         @dreamference/messengers
 /ragon-rs/chat/src/relay.rs                          @dreamference/messengers
 /ragon-rs/chat/src/relay_client.rs                   @dreamference/messengers
 /ragon-rs/chat/src/wecom.rs                          @dreamference/messengers
@@ -1669,3 +1677,4 @@
 /website/src/site_readme_check.py @dreamference/docs
 /tests/test_site_readme.py @dreamference/docs
 /tests/test_airgap_fetch_refusals.py @dreamference/quality
+/scripts/qa/windows_qa_parts.py @dreamference/release

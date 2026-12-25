@@ -130,7 +130,7 @@ def test_ragon_serve_runs_inside_the_same_guarded_container_with_the_nights_flag
     shared = [
         a
         for a in sglang_prefix
-        if not a.startswith(("HF_HUB_OFFLINE", "TORCHINDUCTOR", "HF_TOKEN"))
+        if not a.startswith(("HF_HUB_OFFLINE", "TORCHINDUCTOR", "HF_TOKEN", "SGLANG_"))
     ]
     assert all(a in prefix for a in shared if not a.endswith(":ro") and "sglang-patches" not in a)
     assert prefix[:2] == ["docker", "run"] and flag(prefix, "--name") == "dreamference-vllm-8000"

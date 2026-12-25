@@ -1,7 +1,7 @@
 // Tracker #2522: a former primary of the cluster keeps a certificate that the cluster's authority
 // signed, with the role and with the cluster's own name. No client of the app sends it anything.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import dns from "node:dns";
 import fs from "node:fs";
 import https from "node:https";
@@ -17,6 +17,10 @@ import { RemoteSessions } from "./remote-sessions";
 
 const NAME = "ragon.local";
 const PINNED = "node-pinned";
+const hasOpenssl = spawnSync("openssl", ["version"], { stdio: "ignore" }).status === 0;
+const itWithOpenssl = hasOpenssl ? it : it.skip;
+const describeWithOpenssl = hasOpenssl ? describe : describe.skip;
+
 const host = "srv_0123456789abcdef01234567";
 
 let dir = "";
@@ -37,6 +41,7 @@ function certificate(node: string, role: string | null): Shown {
 }
 
 beforeAll(() => {
+  if (!hasOpenssl) return;
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "primary-trust-"));
   openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=cluster", "-keyout", "ca.key", "-out", "ca.pem");
   authority = read("ca.pem");
@@ -44,7 +49,7 @@ beforeAll(() => {
   former = certificate("node-former", "ragon-primary");
 });
 
-afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+afterAll(() => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); });
 
 beforeEach(() => {
   const lookup = dns.lookup;
@@ -104,7 +109,7 @@ const remote = (origin: string) => {
   return new RemoteSessions(() => folder, async () => {}, vi.fn(), true);
 };
 
-describe.each([
+describeWithOpenssl.each([
   ["Admin", admin, "GET /api/admin/nodes"],
   ["a cloud task", cloudTask, "POST /backend-api/wham/tasks"],
   ["a remote session's request", (origin: string) => remote(origin).handle(1, { action: "claim", code: "WLRE93HS" }), "POST /ragon/v1/control/pair/claim"],
@@ -130,7 +135,7 @@ function paired(origin: string): RemoteSessions {
   return new RemoteSessions(() => folder, async () => {}, vi.fn(), true);
 }
 
-it.each([["the pinned primary", true], ["a former primary", false]])("opens a remote session's socket to %s only when it is the pinned one", async (_who, isPinned) => {
+itWithOpenssl.each([["the pinned primary", true], ["a former primary", false]])("opens a remote session's socket to %s only when it is the pinned one", async (_who, isPinned) => {
   // The name answers the question for the hosts as the pinned primary, then shows another certificate.
   const primary = await serve(pinned, () => {
     if (!isPinned) primary.server.setSecureContext(former);
@@ -140,7 +145,7 @@ it.each([["the pinned primary", true], ["a former primary", false]])("opens a re
   expect(primary.seen).toEqual(["GET /ragon/v1/control/hosts", ...(isPinned ? ["UPGRADE /"] : [])]);
 });
 
-it("gives up a remote session whose primary never answers the upgrade", async () => {
+itWithOpenssl("gives up a remote session whose primary never answers the upgrade", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     const primary = await serve(pinned, () => ({ hosts: [{ server_id: host, connected: true, name: "other" }] }));
@@ -160,7 +165,7 @@ it("gives up a remote session whose primary never answers the upgrade", async ()
 });
 
 // The table of the launcher's own test (`only_the_primary_of_that_id_passes_with_a_role_or_at_the_door`).
-it.each([false, true])("passes only the pinned primary's certificate, at a door: %s", async (atDoor) => {
+itWithOpenssl.each([false, true])("passes only the pinned primary's certificate, at a door: %s", async (atDoor) => {
   const passes = async (shown: Shown, node: string | null) => {
     const server = tls.createServer(shown, (link) => link.on("error", () => {}));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

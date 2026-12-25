@@ -104,6 +104,19 @@ fn wait_ready(state: &Path, id: &str, secs: u64, want: &str) -> Result<String, P
     }
 }
 
+/// `sidecars-state.json` once it holds `want`.
+fn wait_for_cards(state: &Path, secs: u64, want: &str) -> String {
+    let until = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let cards = std::fs::read_to_string(state.join("sidecars-state.json")).unwrap_or_default();
+        if cards.contains(want) {
+            return cards;
+        }
+        assert!(Instant::now() < until, "no {want} within {secs} s: {cards}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn wait_for(state: &Path, id: &str, secs: u64, want: &str) -> String {
     let until = Instant::now() + Duration::from_secs(secs);
     loop {
@@ -195,7 +208,8 @@ fn a_described_sidecar_runs_on_the_set_port_is_restarted_after_a_kill_and_obeys_
     assert!(running.starts_with(&format!("Stand-in (standin): running, port {port}")), "{running}");
     // Its output goes to <data root>/logs/standin.log through the supervisor.
     assert!(state.parent().unwrap().join("logs").is_dir());
-    let cards = std::fs::read_to_string(state.join("sidecars-state.json")).unwrap();
+    // The supervisor replaces sidecars.txt first: the cards may still be the older snapshot.
+    let cards = wait_for_cards(&state, 10, "\"state\": \"running\"");
     assert!(cards.contains("\"id\": \"standin\"") && cards.contains(&format!("\"port\": {port}")), "{cards}");
     assert!(cards.contains("\"state\": \"running\"") && cards.contains("\"pid\": "), "{cards}");
     // `server status` prints it after the engine's lines.
