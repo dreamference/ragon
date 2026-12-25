@@ -29,11 +29,11 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
 4. **What a visitor reads is passages of the pages, word for word, under their titles.** The model chooses them
    by number. It is offered every passage on prices, privacy and hardware (`CORE_DOCS` and the site's pages in
    `retrieval.py`; they stand first, so the model server reads them once) and the 12 the search finds. It names
-   up to six likely ones, then up to three of those that answer, or `NONE`, and then says of each one alone
-   whether it answers (`YES`, `PART`, `NO`). A passage without a `YES` or `PART` is dropped, and a reply that is
-   anything else counts as `NONE` or `NO`. **Nothing it writes is shown**, on any
-   subject: the service holds no text of the model that could be cut, wrong or in the wrong language.
-   Sentences of the pages that say more than is true are listed with their tracker issues (`BLANKET`), and the
+   up to six likely ones, then up to three of those that answer, or `NONE`, and then writes for each one alone
+   the answer it finds in it, or `Answer: none`. That line only decides whether the passage is shown and is then
+   dropped. A reply in any other form counts as `NONE`. **Nothing it writes is shown**, on any subject: the
+   service holds no text of the model that could be cut, wrong or in the wrong language. Sentences of the pages
+   that say more than is true, or read as if they did, are listed with their tracker issues (`BLANKET`), and the
    passages that hold them are left out; a test fails when a page is put right and its line can go.
 5. A question that is not English is translated by the model to search and to choose with; the translation is
    not shown. The visitor gets the passage from the page in their language. Where the site has none, or its
