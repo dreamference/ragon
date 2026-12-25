@@ -69,7 +69,7 @@ SYSTEM_PROMPT: Final[str] = (
     "Never invent commands, numbers, prices, dates or promises. "
     "Asked about hardware or platforms, name every supported machine the pages give, each with its chip, "
     "memory size and operating system version. "
-    "A Mac node also needs a minimum macOS version: always give it. "
+    "When you say which Macs can be a node, give the macOS version they need. "
     "If a machine cannot run the model as a node, begin with No, then say whether it can be a client. "
     "A feature marked planned is not in Ragon yet: say so and name its release. A support plan available from a "
     "later release cannot be bought yet; its terms still answer questions about it. "

@@ -504,3 +504,13 @@ def test_the_passage_that_answers_is_among_those_sent(
 ) -> None:
     # tracker #2859
     assert expected in _sent_to_the_model(site, question, tmp_path)
+
+
+def test_the_check_of_question_16_rejects_the_wrong_answer_that_passed() -> None:
+    # tracker #2859: said on a real run, and the first check let it through.
+    wrong = (
+        "No, a Mac node requires a minimum macOS version, which is not specified in the provided pages. "
+        "Company sign-in can use a provider inside your network."
+    )
+    item = json.loads((ROOT / "tests" / "site_assistant_questions.json").read_text("utf-8"))[15]
+    assert [pattern for pattern in item["must_not"] if re.search(pattern, wrong)]
