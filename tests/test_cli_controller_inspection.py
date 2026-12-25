@@ -146,9 +146,11 @@ def test_recipe_drift_match_and_difference():
     assert rows["  drift --extra"].startswith("running=(set)")
 
 
-def test_an_sglang_container_from_before_an_update_is_not_a_recipe_match():
+def test_an_sglang_container_from_before_an_update_is_not_a_recipe_match(monkeypatch):
     from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
+    # #2782: the command is only built, never run, so this needs no Docker daemon.
+    monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
     # The container keeps the environment it was created with until `server start` makes a new one.
     cmd = VLLMServerManager().build_launch_command(
         model="qwen3.8-27b-nvfp4-dflash2", port=8000, gate=False, engine="sglang"
