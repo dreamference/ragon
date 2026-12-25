@@ -159,6 +159,7 @@ nav:
       - Air gap: nodes/air-gap.md
       - Enterprise sign-in: nodes/enterprise-sign-in.md
       - Away from home: nodes/remote.md
+      - The page on the internet: nodes/public-page.md
       - Sessions on the primary: nodes/remote-sessions.md
       - Monitoring: nodes/monitoring.md
       - Apple silicon Mac: nodes/mac.md

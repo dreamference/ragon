@@ -1,0 +1,118 @@
+# The page on the internet
+
+Your node's Ragon page can be put on the internet, at a name of your own, through a relay box you
+run. It is off unless switched on.
+
+!!! danger "Read this first"
+    With password-only sign-in and nothing refused from the internet, anyone who learns or guesses one admin's password from anywhere on the internet gets the admin pages and Full Access on the node (arbitrary commands as the node's user, the user's files and connected Apps). The only guards are the password length, the rate limits and lockout of §8, the logging, and the hard security review gate row; there is no second factor.
+
+    An expired certificate keeps serving: every visitor's browser warns, a returning visitor cannot click through, and nothing forces a lapsed renewal to be fixed.
+
+`§8` is a section of the specification, `specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md`.
+
+## What it exposes
+
+To anyone who knows or guesses the address and a password:
+
+- the sign-in page,
+- the node's chat and work threads,
+- the admin pages and Full Access.
+
+## Who sees what
+
+- The relay box sees each connection (time, source address, bytes each way, duration) and the name it
+  asks for, and nothing inside it.
+- The name's DNS servers and the certificate authority see the name. Certificates are public, so
+  anyone can find it.
+
+## Before you start
+
+- **A node that runs Linux or macOS.** It must be the primary node. On a Mac the page is unreachable
+  while the Mac sleeps, and after a restart until you sign in.
+- **The switch.** Add `public_web = true` under `[features]` in `~/.config/dreamference/config.toml`:
+
+    ```toml
+    [features]
+    public_web = true
+    ```
+
+- **A relay box you can reach over SSH.** It needs `root` or passwordless `sudo`, `apt` or `dnf`, and
+  an `ssh-ed25519` host key. If [remote access](remote.md) is set up, it is the same box. If not,
+  name the box with `--box`. If you log in to it under another address, add `--ssh`.
+- **A name of your own.** A full DNS name in lower case, such as `chat.example.net`: at least two
+  labels; only letters, digits, hyphens and dots; no dot at the end; not an IP address. It must
+  differ from the relay box's own name.
+- **DNS and ports.** The name must point to the relay box, with ports 80 and 443 open there.
+- **An account with a password of 12 characters or more.** A service account does not count, nor
+  does one you have barred from the internet.
+- **`/airgapped` is off.**
+
+If you want the web page on your LAN or on another port, run `ragon web start` with those options
+before `enable`. `enable` restarts the installed web service and keeps its options. With no service
+yet, it starts one with the defaults.
+
+## Turn it on
+
+Run these on the node, at a terminal. Put your own name in the first line:
+
+```bash
+name="chat.example.net"
+ragon-admin web public setup --name "$name"    # sets up the relay box over your SSH
+ragon-admin web public enable --name "$name"   # asks before it opens the page
+```
+
+If remote access is not set up, add `--box` and the relay box's name to `setup`.
+
+`enable` does this:
+
+1. Asks for one account and its password, to show that someone can sign in from the internet.
+2. Shows the two risks above and asks you to type `I accept this risk`. A script cannot answer: it
+   is read from a terminal only.
+3. Writes the setting, starts the tunnel to the relay box, restarts the web server, gets the
+   certificate, restarts the web server again and installs the renewal timer.
+
+There is nothing else to run. Your acceptance is saved in `~/.config/dreamference/web-public-accepted`.
+Later runs of `enable` still ask for an account, but do not show the risks again. A change to either
+risk text asks again.
+
+## While it is on
+
+Every Admin page shows a banner with the public address, what it exposes and the command that closes
+it. It also warns when the certificate's renewal failed or the certificate expired.
+
+```bash
+ragon-admin web public status        # the certificate, the setting, the timer
+ragon-admin web public renew         # what the renewal timer runs
+ragon-admin web public deny alice    # this account may not sign in from the internet
+ragon-admin web public allow alice   # lift that again
+```
+
+`renew` renews the certificate when it is due. A notice that it is due or expired goes to the node
+monitor. When the timer's renewal fails, `owner-notify` is run.
+
+`deny` ends the account's internet sessions at their next request. The account still works on your
+LAN. `allow` lets it sign in again; it does not bring back the ended sessions.
+
+## Turn it off
+
+```bash
+ragon-admin web public disable            # close the page and end every internet session
+ragon-admin web public disable --forget   # also delete the certificate and key
+```
+
+!!! warning
+    Setting `public_web = false` again does not close a page that is on. Run `disable`.
+
+`disable --forget` keeps your acceptance. To be shown the risks and asked again, delete
+`~/.config/dreamference/web-public-accepted`.
+
+`/airgapped on` closes the page at once. It stays off until you run `enable` again.
+
+To take the page's route off the relay box:
+
+```bash
+ragon-admin web public remove
+```
+
+It closes the page first, and gives a box that also serves remote access its remote access back. If
+the box no longer exists, add `--box-gone`.
