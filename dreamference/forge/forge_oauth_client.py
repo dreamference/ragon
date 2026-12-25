@@ -18,9 +18,11 @@ secondary's Forgejo keeps its local sign-in until 0.9.10 (owner ruling of 2026-1
 """
 
 import hashlib
+import http.client
 import json
 import re
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -37,7 +39,8 @@ from dreamference.forge.forge_settings import ForgeSettings
 SOURCE_NAME: Final[str] = "ragon"
 PROVIDER: Final[str] = "openidConnect"
 SCOPES: Final[str] = "openid profile email"
-CALLBACK_PATH: Final[str] = f"/user/oauth2/{SOURCE_NAME}/callback"
+SIGN_IN_PATH: Final[str] = f"/user/oauth2/{SOURCE_NAME}"
+CALLBACK_PATH: Final[str] = f"{SIGN_IN_PATH}/callback"
 DISCOVERY_PATH: Final[str] = "/.well-known/openid-configuration"
 ID_SECRET: Final[str] = "oauth-client-id"
 SECRET_SECRET: Final[str] = "oauth-client-secret"
@@ -47,6 +50,7 @@ LIST_ROW: Final[re.Pattern] = re.compile(r"^\s*(\d+)\s+(\S+)\s+")
 ACCOUNTS_URL: Final[str] = f"http://127.0.0.1:{ACCOUNTS_PORT}"
 REGISTER_PATH: Final[str] = "/ragon/v1/nodes/forgejo"
 HTTP_TIMEOUT_S: Final[float] = 10.0
+HTTPS_PORT: Final[int] = 443
 # Inside the container: the CA that signs the primary's gate, beside the image's own roots.
 CA_MOUNT_DIR: Final[str] = "/etc/ragon-ca"
 CA_MOUNT_FILE: Final[str] = f"{CA_MOUNT_DIR}/ca.pem"
@@ -57,6 +61,10 @@ STATE_CLIENT: Final[str] = "oauth_client_id"
 STATE_TRUST: Final[str] = "oauth_trust_issuer"
 # The bridge address the container was started to ask the issuer at; empty while the port is open.
 STATE_GATEWAY: Final[str] = "oauth_gateway_at_start"
+# When the forge was last restarted because its sign-in page failed, and the least time between two
+# such restarts: one that does not help must not be repeated at every tick.
+STATE_RELOAD: Final[str] = "oauth_reloaded_at"
+RELOAD_PAUSE_S: Final[int] = 3600
 SOURCE_ATTEMPTS: Final[int] = 3
 SOURCE_PAUSE_S: Final[float] = 10.0
 IPV6_MARK: Final[str] = ":"
@@ -287,9 +295,10 @@ class ForgeOauthClient:
         """Register the client on the primary and keep Forgejo's `ragon` source in line.
 
         Safe to run at every start and tick: the client record is written only when it changed,
-        and Forgejo is touched only when the issuer or the client id changed. When the container
-        does not yet trust the issuer, the issuer is kept and a restart asked for first; the
-        caller restarts and calls again, which then adds the source.
+        and Forgejo is touched only when the issuer or the client id changed, or when its sign-in
+        page fails (`reload`). When the container does not yet trust the issuer, the issuer is kept
+        and a restart asked for first; the caller restarts and calls again, which then adds the
+        source.
 
         Args:
             node_id: This node's id.
@@ -318,8 +327,84 @@ class ForgeOauthClient:
             ], False
         state = ForgeSettings.state()
         if state.get(STATE_ISSUER) == issuer and state.get(STATE_CLIENT) == record.client_id:
-            return [], False
+            return cls.reload(issuer)
         return cls.load_source(issuer, record.client_id)
+
+    @classmethod
+    def reload(cls, issuer: str) -> tuple[list[str], bool]:
+        """Ask for a restart when the forge's sign-in page fails and a new start would mend it.
+
+        Forgejo asks the issuer again whenever the page is opened, but its container keeps the
+        address and the CA it was started with: started before the node had them, it fails for good.
+
+        Args:
+            issuer: The primary gate's issuer URL.
+
+        Returns:
+            tuple[list[str], bool]: Lines to print, and whether the forge must restart.
+        """
+        if cls.sign_in_status() != HTTPStatus.INTERNAL_SERVER_ERROR:
+            return [], False
+        last, now = ForgeSettings.state().get(STATE_RELOAD) or 0, int(time.time())
+        # abs(): a clock that was set back must not hold the restart off for longer.
+        if abs(now - last) < RELOAD_PAUSE_S or not cls.reachable_from_a_new_container(issuer):
+            return [f"⚠️  The forge's sign-in with Ragon fails. {RETRIED}"], False
+        ForgeSettings.update_state(**{STATE_RELOAD: now})
+        return [
+            "🔁 The forge's sign-in with Ragon fails although the node answers; restarting the "
+            "forge, so it asks the node with today's address and CA."
+        ], True
+
+    @classmethod
+    def sign_in_status(cls) -> int:
+        """Return what the forge's own page for the sign-in with Ragon answers, on loopback.
+
+        Returns:
+            int: The HTTP status (a redirect to the primary when it works, never followed); 0
+            when nothing answered.
+        """
+        page = http.client.HTTPConnection(
+            "127.0.0.1", ForgeContainer.http_port, timeout=HTTP_TIMEOUT_S
+        )
+        try:
+            page.request("GET", SIGN_IN_PATH)
+            return page.getresponse().status
+        except (OSError, http.client.HTTPException):
+            return 0
+        finally:
+            page.close()
+
+    @classmethod
+    def reachable_from_a_new_container(cls, issuer: str) -> bool:
+        """Whether a container started now would read the issuer's discovery document.
+
+        Args:
+            issuer: The primary gate's issuer URL.
+
+        Returns:
+            bool: Whether the address and the CA it would be given now lead to the document.
+        """
+        parts = urllib.parse.urlsplit(issuer)
+        hosts, mounts, _ = cls.container_arguments()
+        if not hosts:
+            return False
+        ((name, address),) = hosts
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        gate = http.client.HTTPSConnection(
+            name, parts.port or HTTPS_PORT, timeout=HTTP_TIMEOUT_S, context=context
+        )
+        try:
+            context.load_default_certs()
+            for ca, _ in mounts:
+                context.load_verify_locations(ca)
+            plain = socket.create_connection((address, gate.port), HTTP_TIMEOUT_S)
+            with plain, context.wrap_socket(plain, server_hostname=name) as gate.sock:
+                gate.request("GET", parts.path.rstrip("/") + DISCOVERY_PATH)
+                return gate.getresponse().status == HTTPStatus.OK
+        except (OSError, http.client.HTTPException):
+            return False
+        finally:
+            gate.close()
 
     @classmethod
     def load_source(cls, issuer: str, client_id: str) -> tuple[list[str], bool]:
