@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from amounts import invented  # noqa: E402
-from claims import OPEN, OPENER, unsupported, without_slogan  # noqa: E402
+from claims import OPEN, OPENER, english as in_english, unsupported, without_slogan  # noqa: E402
 from limits import Gate, RateLimiter  # noqa: E402
 from retrieval import UNFILLED, Passage, SiteIndex  # noqa: E402
 
@@ -80,8 +80,12 @@ SYSTEM_PROMPT: Final[str] = (
     "answer the part they settle. "
     "A matter the pages leave open is still answered: when something may differ, was not measured or has no "
     "figure, say what the pages do say and that the rest is open, without beginning with Yes or No. "
-    "When the pages say that something was not measured or that no figure is given, answer exactly that; it is "
-    f"not a reason to reply {NO_ANSWER}. "
+    "When the pages say that something was not measured or that no figure is given, say that and give what they "
+    f"did measure; it is not a reason to reply {NO_ANSWER}. "
+    "A question that names no machine is answered for every supported machine the pages give, never for one "
+    "of them alone. "
+    "Each row of a table speaks only for the thing it names. "
+    "Do not say that the pages lack something and then give it: give it. "
     "The software is free for companies too: asked about commercial or business use, say what the pages say "
     "is free and under which licence. "
     "A question about connecting a computer to a node is about clients: name the client systems the pages give, "
@@ -95,7 +99,8 @@ SYSTEM_PROMPT: Final[str] = (
 )
 AGAIN: Final[str] = (
     "\n\nAN EARLIER DRAFT WAS REFUSED: it claimed that nothing is sent, or named the egress audit without its "
-    "platforms. Answer the question without that claim: name what the thing asked about does send. "
+    "platforms. Answer the question without that claim: name what the thing asked about does send, and begin "
+    "with that. "
     "Name the audit only together with the platforms it exists for."
 )
 CHECK_PROMPT: Final[str] = (
@@ -259,14 +264,21 @@ class Assistant:
         known = "\n\n".join(f"## {p.title}\n{p.text}" for p in [*fixed, *found])
         addresses = self.addresses(known)
         sent = 0
+        # One limit for the whole answer, however many times the model is asked (tracker #3010).
+        deadline = time.monotonic() + ANSWER_SECONDS
         for again in ("", AGAIN):
+            if again:
+                if time.monotonic() > deadline:
+                    yield self.withdrawn()
+                    return
+                yield {"type": "wait"}
             pages = without_slogan(known) if again else known
             system = f"{SYSTEM_PROMPT}{note}{again}\n\nPAGES\n\n{pages}"
             # With the privacy block, or in a language the check cannot read, nothing is shown unchecked.
             holding = bool(block) or code != "en"
             whole = ""
             kept: list[str] = []
-            for ready in self.sentences(system, english, addresses):
+            for ready in self.sentences(system, english, addresses, deadline):
                 if ready is None:
                     yield self.withdrawn()
                     return
@@ -276,15 +288,24 @@ class Assistant:
                     return
                 kept.append(ready)
                 holding = holding or bool(OPENER.match(whole)) or unsupported(whole)
-                if not holding and len(whole) >= OPENER_CHARS:
+                holding = holding or not in_english(whole)
+                if holding:
+                    # The panel gives up on a silent stream; it ignores this event.
+                    yield {"type": "wait"}
+                elif len(whole) >= OPENER_CHARS:
                     for one in kept:
                         sent += len(one)
                         yield {"type": "delta", "text": one}
                     kept = []
             checked = whole
-            if whole and code != "en":
+            # The page's language does not say the answer's: a question in another one is answered in it.
+            if whole and (code != "en" or not in_english(whole)):
+                yield {"type": "wait"}
                 checked = str(self.model.complete(CHECK_PROMPT, whole, ANSWER_TOKENS))
-            if not unsupported(checked):
+                if not checked.strip():
+                    yield self.withdrawn()
+                    return
+            if not (unsupported(checked) or unsupported(whole)):
                 opener = OPENER.match(whole)
                 if opener and not sent and OPEN.search(whole):
                     kept = [whole[opener.end() :]]
@@ -309,10 +330,12 @@ class Assistant:
             "sources": [{"url": u, "title": t} for u, t in reversed(sources.items())][:3],
         }
 
-    def sentences(self, system: str, question: str, addresses: set[str]) -> Iterator[str | None]:
+    def sentences(
+        self, system: str, question: str, addresses: set[str], deadline: float
+    ) -> Iterator[str | None]:
         """Yield the model's answer in whole sentences; None once it writes an address the pages lack."""
         held = ""
-        for piece in self.words(system, question):
+        for piece in self.words(system, question, deadline):
             # A model can misspell an address, and an install line is run as it is read: only an address
             # the pages spell the same way is shown, or the whole answer is withdrawn.
             if not self.addresses(piece) <= addresses:
@@ -331,9 +354,8 @@ class Assistant:
         self.count("withdrawn")
         return {"type": "done", "unknown": True}
 
-    def words(self, system: str, question: str) -> Iterator[str]:
+    def words(self, system: str, question: str, deadline: float) -> Iterator[str]:
         """Yield the model's answer in whole words, nothing at all when it is the refusal word."""
-        deadline = time.monotonic() + ANSWER_SECONDS
         held = ""
         taken = 0
         released = False
