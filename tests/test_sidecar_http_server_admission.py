@@ -3,7 +3,9 @@
 import json
 import socket
 import struct
+import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler
 
 import pytest
@@ -41,11 +43,13 @@ def _has_full_reply(raw: bytes) -> bool:
     return False
 
 
-def _read_reply(conn: socket.socket) -> bytes:
+def _read_reply(conn: socket.socket, got_data: threading.Event | None = None) -> bytes:
     chunks: list[bytes] = []
     try:
         while chunk := conn.recv(4096):
             chunks.append(chunk)
+            if got_data is not None:
+                got_data.set()
             if _has_full_reply(b"".join(chunks)):
                 break
     except ConnectionResetError:
@@ -54,10 +58,10 @@ def _read_reply(conn: socket.socket) -> bytes:
     return b"".join(chunks)
 
 
-def _ask(address: tuple[str, int]) -> bytes:
+def _ask(address: tuple[str, int], got_data: threading.Event | None = None) -> bytes:
     with socket.create_connection(address, timeout=3) as conn:
         conn.sendall(REQUEST)
-        return _read_reply(conn)
+        return _read_reply(conn, got_data)
 
 
 def test_busy_reply_is_a_well_formed_503_with_matching_length():
@@ -123,13 +127,19 @@ def test_lock_is_released_when_the_handler_fails(monkeypatch):
         serving.join(3)
 
 
-def _serve_and_reset(listener: socket.socket, payload: bytes) -> None:
+def _serve_and_reset(
+    listener: socket.socket, payload: bytes, client_got_data: threading.Event
+) -> None:
     conn, _ = listener.accept()
     with conn:
         conn.settimeout(3)
         conn.recv(1, socket.MSG_PEEK)
         if payload:
             conn.sendall(payload)
+            if sys.platform == "win32":
+                # Windows drops what a reset finds unread (WinError 10054 at the first read, #3642):
+                # the reset waits until the client holds the reply. Elsewhere it comes at once.
+                assert client_got_data.wait(3), "the client never read the reply"
         conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
 
 
@@ -137,17 +147,168 @@ def test_ask_reads_busy_reply_when_unread_request_resets_close():
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
-        peer = threading.Thread(target=_serve_and_reset, args=(listener, BUSY), daemon=True)
+        got_data = threading.Event()
+        peer = threading.Thread(
+            target=_serve_and_reset, args=(listener, BUSY, got_data), daemon=True
+        )
         peer.start()
-        assert _ask(listener.getsockname()) == BUSY
+        assert _ask(listener.getsockname(), got_data) == BUSY
         peer.join(3)
 
     truncated = BUSY[: len(BUSY) - 4]
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
-        peer = threading.Thread(target=_serve_and_reset, args=(listener, truncated), daemon=True)
+        got_data = threading.Event()
+        peer = threading.Thread(
+            target=_serve_and_reset, args=(listener, truncated, got_data), daemon=True
+        )
         peer.start()
         with pytest.raises(ConnectionResetError):
-            _ask(listener.getsockname())
+            _ask(listener.getsockname(), got_data)
         peer.join(3)
+
+
+def _busy_server(monkeypatch):
+    monkeypatch.setattr(sidecar_http_server, "ADMISSION_SECONDS", 0.05)
+    entered, release = threading.Event(), threading.Event()
+    server = SidecarHTTPServer(("127.0.0.1", 0), _handler(entered, release))
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    first = threading.Thread(target=lambda: _ask(server.server_address), daemon=True)
+    first.start()
+    assert entered.wait(3)
+    return server, release, serving
+
+
+def _stop(server, release, serving):
+    release.set()
+    server.shutdown()
+    server.server_close()
+    serving.join(3)
+
+
+def _unread(request: socket.socket) -> bytes:
+    """The first byte the server has not read, or nothing. Portable: Windows has no MSG_DONTWAIT."""
+    try:
+        request.setblocking(False)
+        return request.recv(1, socket.MSG_PEEK)
+    except OSError:
+        return b""
+
+
+def test_a_refused_client_that_reads_late_still_gets_the_503_and_a_clean_close(monkeypatch):
+    # bug #3764: the refusal was closed with the request unread, which resets the connection; a
+    # Windows client then loses the 503 (WinError 10054). A Linux client keeps the data it was
+    # sent before the reset, so the test also looks at what the server left unread when it closed.
+    # bug #3807: the look must work without the POSIX-only flag, as on Windows.
+    monkeypatch.delattr(socket, "MSG_DONTWAIT", raising=False)
+    unread: list[bytes] = []
+    closed = threading.Event()
+
+    class Recording(SidecarHTTPServer):
+        def shutdown_request(self, request):
+            unread.append(_unread(request))
+            super().shutdown_request(request)
+            closed.set()
+
+    monkeypatch.setattr(sidecar_http_server, "ADMISSION_SECONDS", 0.05)
+    entered, release = threading.Event(), threading.Event()
+    server = Recording(("127.0.0.1", 0), _handler(entered, release))
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    threading.Thread(target=lambda: _ask(server.server_address), daemon=True).start()
+    try:
+        assert entered.wait(3)
+        unread.clear()
+        closed.clear()
+        with socket.create_connection(server.server_address, timeout=3) as conn:
+            conn.sendall(b"POST / HTTP/1.0\r\nContent-Length: 100000\r\n\r\n" + b"x" * 100000)
+            time.sleep(0.5)  # reads late
+            raw = b""
+            while chunk := conn.recv(65536):
+                raw += chunk
+        assert raw == BUSY
+        assert closed.wait(3)
+        assert unread == [b""], "the refused request was closed with bytes unread"
+    finally:
+        _stop(server, release, serving)
+
+
+def test_a_refused_endless_sender_neither_blocks_the_accept_loop_nor_is_kept(monkeypatch):
+    monkeypatch.setattr(sidecar_http_server, "DRAIN_SECONDS", 0.5)
+    server, release, serving = _busy_server(monkeypatch)
+    try:
+        with socket.create_connection(server.server_address, timeout=3) as slow:
+            slow.sendall(b"POST / HTTP/1.0\r\n")
+            started = time.monotonic()
+            assert _ask(server.server_address) == BUSY  # the loop still answers at once
+            assert time.monotonic() - started < 0.4
+            slow.settimeout(3)
+            # the slow sender is let go after the drain limit, its 503 already read
+            assert slow.recv(4096) == BUSY
+            assert slow.recv(4096) == b""
+            assert time.monotonic() - started < 2.5
+    finally:
+        _stop(server, release, serving)
+
+
+def _read_all(conn: socket.socket) -> bytes:
+    raw = b""
+    while chunk := conn.recv(65536):
+        raw += chunk
+    return raw
+
+
+def test_refusals_in_flight_are_bounded(monkeypatch):
+    # Long enough that only the client's close can end a drain within this test.
+    monkeypatch.setattr(sidecar_http_server, "DRAIN_SECONDS", 30.0)
+    monkeypatch.setattr(sidecar_http_server, "MAX_REFUSALS", 2)
+    server, release, serving = _busy_server(monkeypatch)
+    drain = server._drain_refusal
+    close = server.shutdown_request
+    draining: list[int] = []
+    closed: list[int] = []
+    drained = threading.Semaphore(0)
+
+    def recording_drain(request):
+        draining.append(request.getpeername()[1])
+        drain(request)
+        drained.release()
+
+    def recording_close(request):
+        try:
+            port = request.getpeername()[1]
+        except OSError:
+            port = 0  # a drain ends after the client has left
+        close(request)
+        closed.append(port)
+
+    monkeypatch.setattr(server, "_drain_refusal", recording_drain)
+    monkeypatch.setattr(server, "shutdown_request", recording_close)
+    held: list[socket.socket] = []
+
+    def refused() -> int:
+        # One at a time, each answer read before the next connects: the backlog holds only 5.
+        conn = socket.create_connection(server.server_address, timeout=3)
+        held.append(conn)
+        assert _read_all(conn) == BUSY
+        return conn.getsockname()[1]
+
+    try:
+        ports = [refused() for _ in range(6)]
+        # the accept thread handles one connection at a time: a seventh answer means the sixth is done
+        ports.append(refused())
+        assert draining == ports[:2]
+        assert closed[:4] == ports[2:6], "past the limit a refusal is closed at once"
+        for conn in held:
+            conn.close()
+        assert drained.acquire(timeout=3)
+        assert drained.acquire(timeout=3)
+        # the places are free again: the next refusal is drained, not closed at once
+        later = refused()
+        assert draining == [*ports[:2], later]
+    finally:
+        for conn in held:
+            conn.close()
+        _stop(server, release, serving)

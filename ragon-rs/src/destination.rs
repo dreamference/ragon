@@ -451,7 +451,18 @@ pub(crate) fn inspect(url: &str, home: &Path) -> Result<Destination> {
     Ok(destination)
 }
 
+/// Codex's clients use `addresses` for `host` in this process and never look it up; with none, they
+/// cannot reach it.
+pub(crate) fn hold(host: &str, addresses: Vec<SocketAddr>) {
+    DIRECT.lock().expect("destination bindings").insert(host.to_owned(), addresses);
+    codex_http_client::ragon_set_routes(apply);
+}
+
 fn resolve(host: &str, port: u16) -> Vec<SocketAddr> {
+    #[cfg(test)]
+    if tests::NOTHING_RESOLVES.with(std::cell::Cell::get) {
+        return Vec::new();
+    }
     #[cfg(test)]
     if let Some(ip) = tests::FAKE_ADDRESS.with(std::cell::Cell::get) {
         return vec![SocketAddr::new(ip, port)];
@@ -523,6 +534,18 @@ pub(crate) fn require_direct(url: &str, home: &Path) -> Result<CheckedRoute> {
 #[cfg(all(test, unix))]
 pub(crate) fn without_vpn() {
     tests::NO_VPN.with(|slot| slot.set(true));
+}
+
+/// This thread's stand-in VPN for a test, as [`fake_vpn`], on which no name resolves: a machine
+/// that is off takes its own name with it.
+#[cfg(test)]
+pub(crate) fn fake_vpn_nothing_resolves(domain: &str, ip: IpAddr) {
+    let network = Network {
+        addresses: vec![format!("{ip}/32")],
+        domain: domain.into(),
+    };
+    tests::FAKE_NETWORK.with(|slot| *slot.borrow_mut() = Some(network));
+    tests::NOTHING_RESOLVES.with(|slot| slot.set(true));
 }
 
 /// What `netbird status --json` prints. A test that called [`without_vpn`] sees a computer whose
@@ -600,6 +623,7 @@ mod tests {
         pub(super) static VPN_ANSWERS: std::cell::RefCell<Option<(Vec<Option<serde_json::Value>>, Vec<std::time::Duration>)>> = const { std::cell::RefCell::new(None) };
         pub(super) static VPN_PROGRAM: std::cell::RefCell<Option<Option<PathBuf>>> = const { std::cell::RefCell::new(None) };
         pub(super) static FAKE_ADDRESS: std::cell::Cell<Option<IpAddr>> = const { std::cell::Cell::new(None) };
+        pub(super) static NOTHING_RESOLVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         pub(super) static FAKE_NETWORK: std::cell::RefCell<Option<Network>> = const { std::cell::RefCell::new(None) };
     }
 

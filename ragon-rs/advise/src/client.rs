@@ -13,6 +13,8 @@ use std::time::Duration;
 
 // Allow room for the JSON envelope, model metadata and HTTP framing around short advice.
 const MAX_REPLY_BYTES: u64 = 256 * 1024;
+/// Where a cluster's primary answers for its advisor, in front of the server's own paths (FRONTDOOR R34).
+pub const DOOR: &str = "/ragon/v1/advisor";
 const REPLY_TOO_LARGE: &str = "advisor reply exceeds the byte limit";
 
 #[derive(Debug, Clone)]
@@ -25,6 +27,8 @@ pub struct Endpoint {
     pub ca_pem: Option<String>,
     /// The id of the paired node whose CA that is, when it is known.
     pub node: Option<String>,
+    /// What stands in front of the server's paths: nothing, or [`DOOR`].
+    pub base: &'static str,
 }
 
 /// `http://host:port` or `https://host:port` (a path is ignored). `None` for anything else.
@@ -50,7 +54,7 @@ pub fn parse_url(url: &str, token: Option<String>) -> Option<Endpoint> {
             None => (authority, default_port),
         }
     };
-    (!host.is_empty()).then(|| Endpoint { host: host.to_string(), port, token, https, ca_pem: None, node: None })
+    (!host.is_empty()).then(|| Endpoint { host: host.to_string(), port, token, https, ca_pem: None, node: None, base: "" })
 }
 
 /// A loopback address literal: the one place plain `http` and a bare token are allowed, because
@@ -119,7 +123,7 @@ fn request_tls(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, time
         .timeout(timeout)
         .build()
         .map_err(|e| e.to_string())?;
-    let url = format!("https://{host}:{}{path}", ep.port);
+    let url = format!("https://{host}:{}{}{path}", ep.port, ep.base);
     let mut call = if method == "GET" { client.get(url) } else { client.post(url).header("Content-Type", "application/json").body(body.unwrap_or("").to_string()) };
     if let Some(token) = &ep.token {
         call = call.bearer_auth(token);
@@ -149,7 +153,8 @@ fn request(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout:
     let auth = ep.token.as_ref().map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
     let payload = body.unwrap_or("");
     let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "{method} {}{path} HTTP/1.1\r\nHost: {}:{}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        ep.base,
         ep.host,
         ep.port,
         payload.len()

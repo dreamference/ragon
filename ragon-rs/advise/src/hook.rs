@@ -63,6 +63,9 @@ pub struct Env {
     /// The address is a paired node's: the launcher took it from the paired list (the node channel's
     /// pinned identity), not from an advertisement or a hand-set variable.
     pub paired: bool,
+    /// The address is the gate of the cluster's primary, which asks the cluster's advisor (FRONTDOOR
+    /// R34). The launcher has then filled in the address, the token, the CA and the id already.
+    pub door: bool,
     /// The wait limit: 3 minutes interactive, 20 minutes for a background task (rulings 76, 77).
     pub wait: Duration,
     pub(crate) deadline: Option<Instant>,
@@ -101,6 +104,7 @@ impl Env {
             level: Level::Auto,
             airgap: false,
             paired: false,
+            door: false,
             wait: Duration::from_secs(180),
             deadline: None,
             collect_by: None,
@@ -283,11 +287,15 @@ fn consult(
         return Err(ended("skipped", "air-gap is on: only the paired local node is consulted"));
     }
     let mut endpoint: Endpoint = client::parse_url(url, env.token.clone()).ok_or_else(|| ended("skipped", "advisor address is not an http(s) node address"))?;
-    if env.airgap && !crate::lan::is_local(&endpoint.host) {
+    let local = |at: &Endpoint| if env.door { crate::lan::is_local_gate(&at.host, at.port) } else { crate::lan::is_local(&at.host) };
+    if env.airgap && !local(&endpoint) {
         return Err(ended("skipped", "air-gap is on: the paired advisor address is outside the local network"));
     }
     endpoint.ca_pem = env.ca_file.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
     endpoint.node = env.node.clone();
+    if env.door {
+        endpoint.base = client::DOOR;
+    }
     if let Err(why) = client::check(&endpoint) {
         return Err(ended("skipped", why));
     }

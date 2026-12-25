@@ -853,17 +853,59 @@ class EgressAudit:
         from dreamference.chat.telegram_bridge_sidecar import (
             DEFAULT_WINDOWS_PROGRAM_DATA,
             WINDOWS_PLATFORM_PREFIX,
+            TelegramBridgeSidecar,
         )
 
         raw = os.environ.get("RAGON_NODE_DIR", "").strip()
         if raw:
             return Path(raw)
+        # Whatever CODEX_HOME says (`ragon` exports it to what it runs): the node's bridge sends
+        # from this machine either way.
         if sys.platform.startswith(WINDOWS_PLATFORM_PREFIX):
             program_data = os.environ.get("PROGRAMDATA") or DEFAULT_WINDOWS_PROGRAM_DATA
             candidate = Path(program_data) / "Ragon"
-            if (candidate / "node-id").exists() or (candidate / "node").is_dir():
+            # A folder this account may not look into is a node too.
+            probe = TelegramBridgeSidecar.node_probe
+            if (
+                probe(candidate / "node-id") is not False
+                or probe(candidate / "node", directory=True) is not False
+            ):
                 return candidate
         return None
+
+    @classmethod
+    def unreadable_node_line(cls) -> str | None:
+        """Say that a supervised node is here and its exceptions could not be read.
+
+        Returns:
+            str | None: The line; None without a node or when this account may look into it.
+        """
+        from dreamference.chat.telegram_bridge_sidecar import (
+            SIDECAR_ID,
+            SUPERVISOR_STATE_FILES,
+            TelegramBridgeSidecar,
+        )
+
+        node_dir = cls._supervised_node_dir()
+        if node_dir is None:
+            return None
+        state_dir = node_dir / "node"
+        refused = TelegramBridgeSidecar.first_refused(
+            [
+                node_dir,
+                node_dir / "node-id",
+                state_dir,
+                node_dir / SIDECAR_ID,
+                *TelegramBridgeSidecar.node_token_paths(node_dir),
+                *(state_dir / name for name in SUPERVISOR_STATE_FILES),
+            ]
+        )
+        if refused is None:
+            return None
+        return (
+            f"Not checked: a Ragon node is installed in {node_dir} and this account may not read "
+            f"{refused}, so whether its Telegram bridge runs is not known. Run the audit as an administrator."
+        )
 
     @classmethod
     def telegram_configured(cls, include_node: bool = True) -> bool:
@@ -1216,8 +1258,8 @@ class EgressAudit:
             # No systemd (Windows, macOS): a supervised node's running Telegram bridge still counts.
             telegram = cls.supervised_telegram_running()
             supervised = [cls._telegram_line(supervised=True)] if telegram else []
-            return supervised + cls.node_lines() + cls.phone_push_lines()
-        lines = cls._bridge_exceptions()
+            return supervised + cls._unread_lines() + cls.node_lines() + cls.phone_push_lines()
+        lines = cls._bridge_exceptions() + cls._unread_lines()
         if cls._unit_enabled(REMOTE_TUNNEL_UNIT, user=True):
             from dreamference.remote.remote_settings import RemoteSettings
 
@@ -1232,6 +1274,19 @@ class EgressAudit:
         lines += cls.node_lines()
         lines += cls.phone_push_lines()
         return lines
+
+    @classmethod
+    def _unread_lines(cls) -> list[str]:
+        line = cls.unreadable_node_line()
+        return [line] if line else []
+
+    @classmethod
+    def _with_node_doubt(cls, verdict: EgressVerdict) -> EgressVerdict:
+        """A pass is no pass while a node's exceptions could not be read."""
+        line = cls.unreadable_node_line()
+        if line and verdict.status == PASS:
+            return EgressVerdict(TRACE_FAILED, [line])
+        return verdict
 
     @classmethod
     def phone_push_lines(cls) -> list[str]:
@@ -1569,12 +1624,14 @@ class EgressAudit:
                     "it reached for example.com, .org and .net by picture, script, stylesheet, fetch, "
                     "prefetch hints and a link"
                 )
+            traced = verdict
+            verdict = cls._with_node_doubt(verdict)
             for line in cls.render(trace, verdict, allowed):
                 _say(line)
             cls._say_declared(cluster)
             if web:
                 _say(f"{INFO}  Image search turn: {cls.image_turn}")
-            if verdict.status == TRACE_FAILED:
+            if traced.status == TRACE_FAILED:
                 if tui and cls.tui_stage == TUI_STAGE_COMPOSER:
                     _say("💡 The interface opened and took the prompt, but no reply was recorded.")
                 if app:
@@ -1683,12 +1740,13 @@ class EgressAudit:
                 verdict = EgressVerdict(
                     TRACE_FAILED, ["the extension's `ragon` never reached the model server"]
                 )
-            verdict = cluster.apply(verdict)
+            traced = cluster.apply(verdict)
+            verdict = cls._with_node_doubt(traced)
             for line in cls.render(trace, verdict, allowed, node):
                 _say(line)
             _say(f"{INFO}  {IdeEditorSession.outside_line(outside)}")
             cls._say_declared(cluster)
-            if verdict.status == TRACE_FAILED:
+            if traced.status == TRACE_FAILED:
                 _say(
                     f"💡 The session needs the model server at {vllm_host}: `ragon-admin server start`."
                 )

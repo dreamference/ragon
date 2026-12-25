@@ -260,7 +260,8 @@ def set_windows_acl(path: Path, *, private: bool = True, administrators_only: bo
             str(path), SE_FILE_OBJECT, PROTECTED_DACL_INFO, None, None, dacl.value, None
         )
         if rc != 0:
-            raise OSError(rc, f"SetNamedSecurityInfoW failed: {rc}")
+            # The code is Windows' own, so that a missing right is a PermissionError.
+            raise OSError(None, f"SetNamedSecurityInfoW failed: {rc}", None, rc)
     finally:
         k32.LocalFree(sd.value)
 

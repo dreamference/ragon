@@ -78,3 +78,15 @@ def test_the_desktop_job_runs_first_account_and_sign_out_against_a_real_node():
         "python -m pip install --no-deps -e ." in s.get("run", "").splitlines()
         for s in steps[: at[0]]
     )
+
+
+def test_the_work_window_step_runs_the_admin_runner_tests_against_python():
+    """AccountsRunner.test.tsx and signin/answers.test.tsx must run and fail without Python."""
+    steps = yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["desktop"][
+        "steps"
+    ]
+    at = next(i for i, s in enumerate(steps) if s.get("name") == "Work window frontend")
+    assert str(steps[at].get("env", {}).get("RAGON_REQUIRE_REAL")) == "1"
+    before = [s for s in steps[:at] if "python -m pip install --no-deps -e ." in s.get("run", "")]
+    assert before
+    assert "python -m pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'" in before[-1]["run"]

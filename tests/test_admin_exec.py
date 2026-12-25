@@ -28,6 +28,12 @@ except ImportError:
 
 
 @pytest.fixture(autouse=True)
+def _no_node_of_this_machine(monkeypatch, tmp_path):
+    """A node installed here is not the test's: Windows looks for one in `%ProgramData%` (#3479)."""
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "ProgramData"))
+
+
+@pytest.fixture(autouse=True)
 def _no_wired_steps_leak(monkeypatch):
     """`wire_here` registers into a class attribute; each test starts with none registered."""
     from dreamference.node.move_primary import MovePrimary

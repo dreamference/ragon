@@ -9,6 +9,12 @@ from dreamference.forge.forge_github_mirror import ForgeGithubMirror
 from dreamference.forge.forge_settings import ROLE_RECORD, ForgeSettings
 
 
+@pytest.fixture(autouse=True)
+def _no_node_of_this_machine(monkeypatch, tmp_path):
+    """A node installed here is not the test's: Windows looks for one in `%ProgramData%` (#3479)."""
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "ProgramData"))
+
+
 def forge(monkeypatch, enabled=True, role=ROLE_RECORD, mirror=True, airgapped=False, hosts=("gh",)):
     monkeypatch.setattr(EgressAudit, "_unit_enabled", classmethod(lambda cls, unit, user: enabled))
     monkeypatch.setattr(ForgeSettings, "role", classmethod(lambda cls: role))

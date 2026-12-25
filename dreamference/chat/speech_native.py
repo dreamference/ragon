@@ -19,11 +19,12 @@ import plistlib
 import sys
 from email.parser import BytesParser
 from email.policy import HTTP
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Final
 
-from dreamference.chat.sidecar_http_server import SidecarHTTPServer
+from dreamference.chat.sidecar_http_server import SidecarHTTPServer, discard_unread
 from dreamference.chat.speech_faster_whisper import MODEL, FasterWhisper
 from dreamference.chat.speech_stand_in import StandInTranscriber
 from dreamference.chat.speech_transcriber import Transcriber
@@ -48,7 +49,6 @@ ROLE_ACCOUNT: Final[str] = "_ragon"
 # platform entry may override it when the plist is built.
 DEFAULT_MEMORY_LIMIT_BYTES: Final[int] = 2 * 1024**3
 MAX_UPLOAD_BYTES: Final[int] = 100 * 1024 * 1024
-DRAIN_LIMIT_BYTES: Final[int] = 64 * 1024
 SIDECAR_UNAVAILABLE: Final[str] = "not available on this node"
 BOUNDARY_MARKER: Final[str] = "boundary="
 HEALTH_PATH: Final[str] = "/health"
@@ -98,31 +98,17 @@ class SpeechHandler(BaseHTTPRequestHandler):
     """Answers `/v1/audio/transcriptions` and `/health`."""
 
     transcriber: Transcriber = StandInTranscriber()
+    _body_consumed: bool = False
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         """Stays quiet: the daemon's log is launchd's, and audio never goes into it."""
 
-    def _drain_request(self) -> None:
-        """Reads (a bounded part of) an unread request body before an error answer.
-
-        Closing a socket with unread bytes makes Windows reset the connection, and the client
-        then loses the answer (WinError 10053).
-        """
-        if getattr(self, "_body_consumed", False):
-            return
-        self._body_consumed = True
-        try:
-            pending = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            return
-        # A body larger than the bound is refused unread: its sender may never finish it.
-        if 0 < pending <= DRAIN_LIMIT_BYTES:
-            self.rfile.read(pending)
-
     def _send(self, status: int, payload: dict[str, object]) -> None:
-        self._drain_request()
         data = json.dumps(payload).encode()
+        # Only the answer is left: the next request is admitted while this one's rest is dropped.
+        if isinstance(self.server, SidecarHTTPServer):
+            self.server.answering()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -130,6 +116,9 @@ class SpeechHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
         self.close_connection = True
+        # An error answer may leave the body unread, and closing on it resets the connection.
+        if status != HTTPStatus.OK and not self._body_consumed:
+            discard_unread(self.connection, self.rfile)
 
     def do_GET(self) -> None:
         """Answers the health check."""
