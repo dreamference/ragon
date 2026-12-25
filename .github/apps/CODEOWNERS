@@ -206,6 +206,7 @@
 /ragon-rs/advise/src/terminal.rs                     @dreamference/agent
 /ragon-rs/advise/tests/terminal.rs                   @dreamference/agent
 /ragon-rs/src/advise/stream_tests.rs                @dreamference/agent
+/ragon-rs/src/advise/door.rs                        @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/automations/examples/night_cli_probe.rs @dreamference/agent
 /ragon-rs/automations-cli/src/enable.rs          @dreamference/agent
