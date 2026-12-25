@@ -47,6 +47,7 @@ needs nothing beyond the package's own dependencies.
 import argparse
 import base64
 import ctypes
+import functools
 import html
 import http.server
 import json
@@ -163,14 +164,21 @@ class CodeOwners:
         Returns:
             True when the pattern names the path or a folder that holds it.
         """
+        return CodeOwners._matcher(pattern)(path)
+
+    @staticmethod
+    @functools.lru_cache(maxsize=None)
+    def _matcher(pattern: str):
+        """Return the compiled test for one pattern (built once, not once per path)."""
         if pattern == "*":
-            return True
+            return lambda path: True
         anchored = pattern.startswith("/") or "/" in pattern.rstrip("/")
         body = pattern.lstrip("/")
         if body.endswith("/"):
             if anchored:
-                return path.startswith(body)
-            return f"/{body}" in f"/{path}"
+                return lambda path: path.startswith(body)
+            needle = f"/{body}"
+            return lambda path: needle in f"/{path}"
         regex = ""
         index = 0
         while index < len(body):
@@ -182,9 +190,8 @@ class CodeOwners:
             regex += "[^/]*" if char == "*" else "[^/]" if char == "?" else re.escape(char)
             index += 1
         full = rf"{regex}(/.*)?"
-        if anchored:
-            return re.fullmatch(full, path) is not None
-        return re.fullmatch(rf"(.*/)?{full}", path) is not None
+        compiled = re.compile(full if anchored else rf"(.*/)?{full}")
+        return lambda path: compiled.fullmatch(path) is not None
 
     def owners(self, path: str) -> tuple[str, ...]:
         """Return the owners of the last rule that matches the path (empty when none does)."""

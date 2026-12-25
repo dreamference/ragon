@@ -3,6 +3,7 @@
 //! caller's (the same device credentials as `/api/night/*`).
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -26,6 +27,10 @@ pub const MAX_ACTIVE_STANDALONE: usize = 50;
 pub const MAX_ACTIVE_HEARTBEATS: usize = 20;
 /// The character cap of a report text (§4.7, the same as the morning report).
 pub const REPORT_CHARS: usize = 3_500;
+/// Each free text of a report is cut at this many characters.
+pub const REPORT_FIELD_CHARS: usize = 4_000;
+/// The byte cap of one answer to a bridge; what does not fit comes with its next look.
+const REPORT_PAGE_BYTES: usize = 1024 * 1024;
 const ROUTE: &str = "/api/automations";
 const SNAPSHOTS_REF_PREFIX: &str = "refs/ragon/snapshots";
 const DIFF_LIMIT_BYTES: usize = 512 * 1024;
@@ -606,6 +611,9 @@ impl Api {
         let after = query.get("after").and_then(|value| value.parse::<i64>().ok());
         match self.store.list_runs(None, None) {
             Ok(mut runs) => {
+                for record in &mut runs {
+                    self.refresh_night_run(record);
+                }
                 runs.extend(self.synthesize_legacy_night_runs(&runs));
                 if let Some(floor) = after {
                     runs.retain(|record| Self::stamp(record) > floor);
@@ -668,7 +676,10 @@ impl Api {
 
     fn find_run_with_night(&self, run_id: &str) -> Result<RunRecord, AutomationError> {
         match self.store.find_run(run_id) {
-            Ok(record) => Ok(record),
+            Ok(mut record) => {
+                self.refresh_night_run(&mut record);
+                Ok(record)
+            }
             Err(AutomationError::NotFound(_)) => {
                 if let Some(task_id) = run_id.strip_prefix("night-")
                     && let Some(synthesized) = self.synthesize_night_run_for_task(task_id)
@@ -678,6 +689,32 @@ impl Api {
                 Err(AutomationError::NotFound(format!("run '{run_id}'")))
             }
             Err(err) => Err(err),
+        }
+    }
+
+    /// A stored Night Shift run (made when the user marked it read, pinned or archived it) keeps the
+    /// user's marks but takes everything else from the task as it is now: an interrupted task that is
+    /// run again and finishes must not stay "interrupted". A task still queued or running changes nothing.
+    fn refresh_night_run(&self, record: &mut RunRecord) {
+        if record.automation_id != "night-shift" {
+            return;
+        }
+        let Some(task_id) = record.night_task_id.clone() else { return };
+        let Some(fresh) = self.synthesize_night_run_for_task(&task_id) else { return };
+        if fresh.run_id != record.run_id {
+            return;
+        }
+        // A read refreshes the stored record only when the task has moved on since it was stored. An unchanged task
+        // must not undo what the record holds: a discarded branch (#2651), the machine that stored it, the person's marks.
+        if fresh.state == record.state && fresh.ended_at_ms == record.ended_at_ms {
+            return;
+        }
+        // A new result is unread and, when it has findings, unarchived again (#2360); the pin stays.
+        let (pinned, machine) = (record.pinned, record.machine.take());
+        *record = fresh;
+        record.pinned = pinned;
+        if machine.as_deref().is_some_and(|m| !m.is_empty()) {
+            record.machine = machine;
         }
     }
 
@@ -862,6 +899,7 @@ impl Api {
             sandbox: Some("workspace-write".to_owned()),
             approval_policy: Some("never".to_owned()),
             findings,
+            report_eligible: false,
             read: false,
             archived: !findings || dropped,
             pinned: false,
@@ -1475,15 +1513,78 @@ impl Api {
         text.chars().take(REPORT_CHARS).collect()
     }
 
-    /// Runs worth a push to the bridges after `?after=<ms>` (§4.7): findings, or all, or none, as
-    /// each automation's `notify` says, and the inbox item of three skips. None at `/airgapped on`.
+    /// A free text of a report, cut at [`REPORT_FIELD_CHARS`].
+    fn bounded_field(text: &str) -> String {
+        let mut chars = text.chars();
+        let mut cut: String = chars.by_ref().take(REPORT_FIELD_CHARS).collect();
+        if chars.next().is_some() {
+            cut.push('\u{2026}');
+        }
+        cut
+    }
+
+    /// Runs worth a notification after `?after=` (§4.7): findings, or all, or none, as each
+    /// automation's `notify` says, and the inbox item of three skips. None at `/airgapped on`.
+    /// The desktop app's own notifications ask with `desktop=1`; the bridges do not (AU-2).
     fn reports(&self, query: &HashMap<String, String>) -> ApiResponse {
         let after = query.get("after").and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
-        // The desktop app's own notifications ask with `desktop=1`; the bridges do not (AU-2).
         let desktop = query.get("desktop").is_some_and(|value| value == "1");
         if (self.airgapped)() {
-            return reply(200, json!({ "reports": [], "latest": after, "airgapped": true }));
+            return Self::reports_held(after);
         }
+        let answer = if desktop { self.desktop_reports(after) } else { self.bridge_reports(after) };
+        // Switched on while the reports were gathered: none of them leaves.
+        if (self.airgapped)() { Self::reports_held(after) } else { answer }
+    }
+
+    fn reports_held(after: i64) -> ApiResponse {
+        reply(200, json!({ "reports": [], "latest": after, "airgapped": true }))
+    }
+
+    /// Whether this machine reports the run at all: a finished one of its own automations. Night
+    /// Shift has its own reports.
+    fn reports_run(&self, record: &RunRecord) -> bool {
+        matches!(record.state, RunState::Done | RunState::Failed | RunState::TimedOut | RunState::NeedsApproval | RunState::Skipped)
+            && record.automation_id != "night-shift"
+            && record.night_task_id.is_none()
+            && record.machine.as_deref().is_none_or(|machine| machine == self.machine)
+    }
+
+    fn reports_automation(&self, automation: &LoadedAutomation) -> bool {
+        !automation.sidecar.is_night() && automation.sidecar.node.as_deref().is_none_or(|node| node == self.machine)
+    }
+
+    fn report_wanted(automation: &LoadedAutomation, record: &RunRecord) -> bool {
+        let inbox_skip = record.state == RunState::Skipped && !record.archived;
+        match automation.sidecar.effective_notify() {
+            NotifyPolicy::Never => false,
+            NotifyPolicy::Always => record.state != RunState::Skipped || inbox_skip,
+            NotifyPolicy::Findings => record.findings || inbox_skip || record.state == RunState::NeedsApproval,
+        }
+    }
+
+    fn report_item(automation: &LoadedAutomation, record: &RunRecord, summary: &str) -> Value {
+        let name = automation.file.as_ref().map(|file| Self::bounded_field(&file.name));
+        let display_name = name.as_deref().filter(|name| !name.is_empty()).unwrap_or(&record.automation_id);
+        let project = Self::bounded_field(&automation.file.as_ref().map(|file| Self::project_names(&file.cwds)).unwrap_or_default());
+        let summary = Self::bounded_field(summary);
+        let link = format!("ragon://automations/{}", record.run_id);
+        json!({
+            "run_id": record.run_id,
+            "automation_id": record.automation_id,
+            "name": name,
+            "state": record.state,
+            "findings": record.findings,
+            "ended_at_ms": record.ended_at_ms,
+            "project": project,
+            "summary": summary,
+            "link": link,
+            "text": Self::format_report_text(display_name, &project, &summary, &link),
+            "stamp_ms": Self::stamp(record),
+        })
+    }
+
+    fn desktop_reports(&self, after: i64) -> ApiResponse {
         let (mut runs, automations) = match (self.store.list_runs(None, Some(after)), self.store.list()) {
             (Ok(runs), Ok(automations)) => (runs, automations),
             (Err(err), _) | (_, Err(err)) => return from_store(&err),
@@ -1491,59 +1592,73 @@ impl Api {
         runs.sort_by(|a, b| (Self::stamp(a), &a.run_id).cmp(&(Self::stamp(b), &b.run_id)));
         let mut latest = after;
         let mut reports = Vec::new();
-        for record in runs {
-            let finished = matches!(record.state, RunState::Done | RunState::Failed | RunState::TimedOut | RunState::NeedsApproval | RunState::Skipped);
-            if !finished {
-                continue;
-            }
-            if record.automation_id == "night-shift" || record.night_task_id.is_some() {
-                continue;
-            }
+        for record in runs.iter().filter(|record| self.reports_run(record)) {
             let Some(automation) = automations.iter().find(|automation| automation.id == record.automation_id) else { continue };
-            if automation.sidecar.is_night()
-                || automation.sidecar.node.as_deref().is_some_and(|node| node != self.machine)
-                || record.machine.as_deref().is_some_and(|machine| machine != self.machine)
-            {
+            if !self.reports_automation(automation) {
                 continue;
             }
-            let wanted = (desktop || automation.sidecar.effective_bridge())
-                && match automation.sidecar.effective_notify() {
-                NotifyPolicy::Never => false,
-                NotifyPolicy::Always => record.state != RunState::Skipped || !record.archived,
-                NotifyPolicy::Findings => {
-                    let inbox_skip = record.state == RunState::Skipped && !record.archived;
-                    record.findings || inbox_skip || record.state == RunState::NeedsApproval
-                }
-            };
-            latest = latest.max(Self::stamp(&record));
-            if wanted {
-                let display_name = automation.file.as_ref().map(|file| file.name.clone()).filter(|name| !name.is_empty()).unwrap_or(record.automation_id.clone());
-                let project = Self::project_names(&automation.file.as_ref().map(|f| f.cwds.clone()).unwrap_or_default());
-                let summary = if desktop { Self::report_summary(&record) } else { Self::bridge_summary(&record) };
-                let link = format!("ragon://automations/{}", record.run_id);
-                let stamp = Self::stamp(&record);
-                let mut item = json!({
-                    "run_id": record.run_id,
-                    "automation_id": record.automation_id,
-                    "name": automation.file.as_ref().map(|file| file.name.clone()),
-                    "state": record.state,
-                    "findings": record.findings,
-                    "ended_at_ms": record.ended_at_ms,
-                    "project": project,
-                    "summary": summary,
-                    "link": link,
-                    "text": Self::format_report_text(&display_name, &project, &summary, &link),
-                    "stamp_ms": stamp,
-                });
-                if desktop {
-                    item["final_message"] = json!(record.final_message);
-                    item["error"] = json!(record.error);
-                    item["skip_reason"] = json!(record.skip_reason);
+            latest = latest.max(Self::stamp(record));
+            if Self::report_wanted(automation, record) {
+                let mut item = Self::report_item(automation, record, &Self::report_summary(record));
+                for (key, text) in [("final_message", &record.final_message), ("error", &record.error), ("skip_reason", &record.skip_reason)] {
+                    item[key] = json!(text.as_deref().map(Self::bounded_field));
                 }
                 reports.push(item);
             }
         }
         reply(200, json!({ "reports": reports, "latest": latest }))
+    }
+
+    fn sidecar_reads(&self, id: &str) -> bool {
+        match std::fs::read_to_string(self.store.sidecar_toml_path(id)) {
+            Ok(text) => Sidecar::parse(&text).is_ok(),
+            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+
+    /// One page for a messenger bridge. `after`, `latest` and each report's `cursor` are places in the
+    /// store's report index, so older runs are not read. `head` is the newest place: a bridge that looks
+    /// for the first time starts there (`bootstrap_latest`).
+    fn bridge_reports(&self, after: i64) -> ApiResponse {
+        // The store's own words may hold text of a run.
+        let unverified = || error(503, "the automation reports could not be verified");
+        let Ok(page) = self.store.report_page(after) else { return unverified() };
+        let mut automations: HashMap<&str, Option<LoadedAutomation>> = HashMap::new();
+        let mut reports = Vec::new();
+        let mut latest = page.latest;
+        let (mut passed, mut size) = (after, 0);
+        for (cursor, record) in page.runs.iter().filter(|(_, record)| self.reports_run(record)) {
+            let automation = match automations.entry(&record.automation_id) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(new) => new.insert(match self.store.load(&record.automation_id) {
+                    // Its settings say whether a messenger may have it; unread, they say nothing.
+                    Ok(automation) if automation.validation_error.is_some() && !self.sidecar_reads(&automation.id) => return unverified(),
+                    Ok(automation) => Some(automation),
+                    Err(AutomationError::NotFound(_)) => None,
+                    Err(_) => return unverified(),
+                }),
+            };
+            if let Some(automation) = automation
+                && self.reports_automation(automation)
+                && automation.sidecar.effective_bridge()
+                && Self::report_wanted(automation, record)
+            {
+                let mut item = Self::report_item(automation, record, &Self::bridge_summary(record));
+                item["cursor"] = json!(cursor);
+                size += item.to_string().len() + 1;
+                if size > REPORT_PAGE_BYTES && !reports.is_empty() {
+                    latest = passed;
+                    break;
+                }
+                reports.push(item);
+            }
+            passed = *cursor;
+        }
+        let mut body = json!({ "reports": reports, "latest": latest });
+        if after == 0 {
+            body["bootstrap_latest"] = json!(page.head);
+        }
+        reply(200, body)
     }
 }
 

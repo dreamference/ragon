@@ -36,6 +36,7 @@ TRAVERSE_SYNC_MASK: Final[str] = "0X100020"
 SYSTEM_SID: Final[str] = "S-1-5-18"
 ADMINS_SID: Final[str] = "S-1-5-32-544"
 OWNER_RIGHTS_SID: Final[str] = "S-1-3-4"
+LOCAL_ADMIN_RID: Final[str] = "-500"
 NULL_DACL_TOKEN: Final[str] = "NO_ACCESS_CONTROL"
 ALLOW_ACE_TYPES: Final[frozenset[str]] = frozenset({"A", "XA"})
 ACE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\(([^()]*)\)")
@@ -149,6 +150,8 @@ def _sddl_allows_only_owner(sddl: str, user_sid: str) -> bool:
     if NULL_DACL_TOKEN in sddl:
         return False
     allowed = {"SY", "BA", "OW", SYSTEM_SID, ADMINS_SID, OWNER_RIGHTS_SID, user_sid}
+    if user_sid.endswith(LOCAL_ADMIN_RID):  # Windows writes the built-in Administrator by its alias
+        allowed.add("LA")
     for ace in ACE_PATTERN.findall(sddl):
         parts = ace.split(";")
         if len(parts) != ACE_FIELD_COUNT or parts[0] not in ALLOW_ACE_TYPES:

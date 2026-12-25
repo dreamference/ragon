@@ -407,6 +407,37 @@ fn the_production_air_gap_reader_reads_the_chats_own_level() {
     }
 }
 
+/// A restriction of the wrong type is "nothing allowed", never "no restriction" (dreamference/ragon#264, D10).
+#[test]
+fn a_malformed_approval_restriction_allows_nothing() {
+    for bad in [json!("on-request"), json!({"0": "on-request"}), json!(7), json!([5, null]), json!(["never", 5])] {
+        let req = Requirements::from_response(&json!({"requirements": {"allowedApprovalPolicies": bad.clone()}}));
+        assert!(approval_policy_param(&req).is_none(), "allowedApprovalPolicies = {bad} was read as unrestricted");
+    }
+    let absent = Requirements::from_response(&json!({"requirements": {"allowedApprovalPolicies": null}}));
+    assert_eq!(approval_policy_param(&absent), Some("never"));
+}
+
+/// The switch under either spelling, once present, is on only as a real `true` (D10; `null` too, #462).
+#[test]
+fn a_malformed_feature_requirement_turns_automations_off() {
+    for key in ["in_app_local_automation", "inAppLocalAutomation"] {
+        for bad in [json!("false"), json!(0), json!({"enabled": false}), json!(null), json!(false)] {
+            let req = Requirements::from_response(&json!({"requirements": {"featureRequirements": {key: bad.clone()}}}));
+            assert!(req.automations_disabled(), "{key} = {bad}");
+        }
+        let on = Requirements::from_response(&json!({"requirements": {"featureRequirements": {key: true}}}));
+        assert!(!on.automations_disabled(), "{key} = true");
+    }
+    let mixed = Requirements::from_response(&json!({"requirements": {"featureRequirements": {
+        "inAppLocalAutomation": true, "in_app_local_automation": null
+    }}}));
+    assert!(mixed.automations_disabled());
+    for none in [json!({}), json!({"featureRequirements": null}), json!({"featureRequirements": {}})] {
+        assert!(!Requirements::from_response(&json!({"requirements": none})).automations_disabled());
+    }
+}
+
 #[test]
 fn only_the_elevated_windows_sandbox_that_is_set_up_holds_a_run() {
     let holds = |config: serde_json::Value, status: &str| windows_sandbox_holds(&json!({"config": config}), &json!({"status": status}));

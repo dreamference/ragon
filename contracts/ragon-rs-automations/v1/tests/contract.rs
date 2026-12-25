@@ -945,6 +945,7 @@ fn sidecar_defaults_invalid_files_import_runs_and_trash() {
         ended_at_ms: Some(1_000_000),
         state: RunState::Done,
         findings: true,
+        report_eligible: false,
         final_message: Some("Found 1 regression.".to_owned()),
         ..RunRecord::starting(
             "run-old-unpinned",

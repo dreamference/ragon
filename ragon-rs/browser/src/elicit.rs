@@ -1875,15 +1875,18 @@ mod tests {
         let (guard, _) = elicitor.begin_call(Some(json!(1)), scope(Some("thr-1"), Some("turn-1")));
         let worker_elicitor = elicitor.clone();
         let worker_prompt = prompt.clone();
+        // The question is registered before it is sent, so the worker's send is the signal that it is open.
+        let (open_tx, open_rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             let mut wire = Vec::new();
             let outcome = worker_elicitor.authorize(&guard, &worker_prompt, |msg| {
                 wire.push(msg.clone());
+                open_tx.send(()).unwrap();
                 Ok(())
             });
             (outcome, wire)
         });
-        std::thread::sleep(Duration::from_millis(15));
+        open_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let cancelled = elicitor.end_turn("turn-1");
         assert_eq!(cancelled, vec!["ragon-elicit-1"]);
         let (outcome, wire) = worker.join().unwrap();
@@ -1912,10 +1915,14 @@ mod tests {
         // Case 2: new turn arrives on thr-1 (no turn_ended) while turn-2's elicitation is open.
         let worker_elicitor2 = elicitor.clone();
         let worker_prompt2 = prompt.clone();
+        let (open_tx2, open_rx2) = std::sync::mpsc::channel();
         let worker2 = std::thread::spawn(move || {
-            worker_elicitor2.authorize(&next_guard, &worker_prompt2, |_| Ok(()))
+            worker_elicitor2.authorize(&next_guard, &worker_prompt2, |_| {
+                open_tx2.send(()).unwrap();
+                Ok(())
+            })
         });
-        std::thread::sleep(Duration::from_millis(15));
+        open_rx2.recv_timeout(Duration::from_secs(5)).unwrap();
         let (_turn3_guard, superseded_ids) =
             elicitor.begin_call(Some(json!(3)), scope(Some("thr-1"), Some("turn-3")));
         assert_eq!(superseded_ids, vec!["ragon-elicit-2"]);

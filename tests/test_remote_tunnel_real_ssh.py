@@ -12,6 +12,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import threading
 import time
 
 import pytest
@@ -42,6 +43,80 @@ def _exec_argv(unit: str) -> list[str]:
 def _free(port: int) -> bool:
     with socket.socket() as probe:
         return probe.connect_ex(("127.0.0.1", port)) != 0
+
+
+def _read_ping(inbound: socket.socket) -> bool:
+    """Whether one forwarded connection carries `ping` (the readiness probe's is empty)."""
+    with inbound:
+        inbound.settimeout(5)
+        try:
+            return inbound.recv(4) == b"ping"
+        except OSError:
+            return False
+
+
+def _ping_arrived(plane: socket.socket, wait: float) -> bool:
+    """Whether `ping` arrives at the listener within `wait` seconds."""
+    end = time.time() + wait
+    while time.time() < end:
+        plane.settimeout(max(end - time.time(), 0.1))
+        try:
+            inbound, _ = plane.accept()
+        except TimeoutError:
+            return False
+        if _read_ping(inbound):
+            return True
+    return False
+
+
+def _ping_once(port: int, plane: socket.socket, wait: float) -> bool:
+    """One fresh connection through the forward, `ping` sent, the listener watched."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+            client.sendall(b"ping")
+            return _ping_arrived(plane, wait)
+    except OSError:
+        time.sleep(0.5)
+        return False
+
+
+def _ping_through(port: int, plane: socket.socket, attempts: int = 6, wait: float = 10) -> bytes:
+    """Send `ping` through the forward until the listener at its far end has received it.
+
+    The readiness probe also came through, empty, and a connection that the forward loses (a
+    loaded machine, a probe closed before the tunnel connected it) must not end the test: each
+    attempt opens a fresh connection and waits `wait` seconds for it (#2370).
+    """
+    if any(_ping_once(port, plane, wait) for _ in range(attempts)):
+        return b"ping"
+    raise AssertionError("ping never reached the control-plane listener through the tunnel")
+
+
+def test_the_ping_is_sent_again_when_the_forward_loses_the_first_connection():
+    """Bug #2370: the forward lost one connection, the single accept() waited out its time and failed."""
+    with (
+        socket.create_server(("127.0.0.1", 0)) as plane,
+        socket.create_server(("127.0.0.1", 0)) as forward,
+    ):
+        lost = []
+
+        def relay():
+            while True:
+                try:
+                    conn, _ = forward.accept()
+                except OSError:
+                    return
+                if not lost:  # the first connection goes nowhere, as under a loaded machine
+                    lost.append(conn)
+                    continue
+                with conn, socket.create_connection(plane.getsockname()) as onward:
+                    onward.sendall(conn.recv(4))
+
+        threading.Thread(target=relay, daemon=True).start()
+        port = forward.getsockname()[1]
+        with pytest.raises(AssertionError, match="never reached"):
+            _ping_through(port, plane, attempts=1, wait=1)  # the old single try
+        assert _ping_through(port, plane, wait=2) == b"ping"
 
 
 def test_the_rendered_units_command_line_is_accepted_by_the_real_ssh_client():
@@ -109,15 +184,7 @@ def test_the_rendered_unit_opens_a_real_reverse_forward_against_a_loopback_sshd(
                 assert tunnel.poll() is None, tunnel.stderr.read()
                 time.sleep(0.2)
             assert not _free(BOX_TUNNEL_PORT), "the box's loopback tunnel port never opened"
-            with socket.create_connection(("127.0.0.1", BOX_TUNNEL_PORT), timeout=10) as client:
-                client.sendall(b"ping")
-                received = b""
-                while not received:  # the readiness probe above also came through, empty
-                    inbound, _ = plane.accept()
-                    with inbound:
-                        inbound.settimeout(10)
-                        received = inbound.recv(4)
-                assert received == b"ping"
+            assert _ping_through(BOX_TUNNEL_PORT, plane) == b"ping"
         finally:
             for proc in (tunnel, daemon):
                 if proc and proc.poll() is None:
