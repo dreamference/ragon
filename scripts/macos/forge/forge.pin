@@ -9,5 +9,6 @@ FORGE_COMMIT=753f7edc775a97e66cd13d410404d5edc99b6b04
 GO_VERSION=1.26.10
 GO_DARWIN_ARM64_SHA256=0b5183492292ada170f9b561a834863808dd02edba599e4ad0e89899330020b3
 NODE_MAJOR=24
-# SQLite, as the node uses it; the tags upstream's own sqlite test target uses.
-FORGE_TAGS="sqlite sqlite_unlock_notify"
+# The tags of the Linux image's binary: the program carries its own files (bindata, timetzdata)
+# and uses SQLite, as the node does.
+FORGE_TAGS="bindata timetzdata sqlite sqlite_unlock_notify"
