@@ -2709,11 +2709,7 @@ class VLLMServerManager:
         # Step 3: Cleanup potential container name conflicts prior to launch
         if cmd and cmd[0] == DOCKER_BINARY:
             container_name = f"dreamference-vllm-{port}"
-            subprocess.run(
-                ["docker", "rm", "-f", container_name],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            self._remove_old_engine(container_name, port)
             # The model gate takes the public port once the old engine has let go of it; the engine
             # then listens behind it on loopback. A gate that cannot start must not leave the model
             # unreachable, so the engine then serves the port itself, as before the gate. Not with
@@ -2834,6 +2830,45 @@ class VLLMServerManager:
         # Unconditional: `server stop` runs in a new process, not the one that started the unit.
         PsiGuardUnit.stop()
         self.psi_guard_running = False
+
+    def _remove_old_engine(self, container_name: str, port: int) -> None:
+        """Removes an earlier engine's container, and makes sure that it is gone.
+
+        One that stays may still hold the public port, where it answers without the gate's check.
+
+        Args:
+            container_name: The engine's container on this port.
+            port: The public port of the launch.
+
+        Raises:
+            SystemExit: The removal failed and docker does not say the container is gone.
+        """
+        removed = subprocess.run(
+            ["docker", "rm", "-f", container_name], capture_output=True, text=True, check=False
+        )
+        if removed.returncode == 0:
+            return
+        listed = subprocess.run(
+            ["docker", "ps", "-a", "-q", "--filter", f"name=^/{container_name}$"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if listed.returncode == 0 and not listed.stdout.strip():
+            return
+        from dreamference.node.node_settings import NodeSettings
+
+        try:
+            enforced = NodeSettings.auth_enforce()
+        except SystemExit:
+            enforced = True  # the file that says so cannot be read
+        unchecked = " without a sign-in" if enforced else ""
+        raise SystemExit(
+            f"❌ The engine was not started: the old engine container {container_name} could not "
+            f"be removed, so it may still answer on port {port}{unchecked}. Docker said: "
+            f"{removed.stderr.strip()[-200:] or removed.returncode}. Remove it with "
+            f"`docker rm -f {container_name}`, then run `ragon-admin server start` again."
+        )
 
     def _refuse_without_gate(self, port: int) -> None:
         """Ends a start whose gate did not start, unless the engine may serve without its check.

@@ -198,6 +198,7 @@ def test_a_failed_docker_run_takes_down_the_gate_and_the_watchdog(monkeypatch, b
     def run(cmd, **kwargs):
         if cmd[:2] == ["docker", "run"]:
             raise subprocess.CalledProcessError(125, cmd)
+        return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(vsm.subprocess, "run", run)
     with pytest.raises(subprocess.CalledProcessError):
