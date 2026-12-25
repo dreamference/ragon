@@ -361,6 +361,8 @@ struct Readers {
     open: bool,
     /// Whether people who come later can read what was said before.
     history: bool,
+    /// Whether somebody besides the bot was in the room and is gone.
+    former: bool,
 }
 
 /// Asks the homeserver who can read `room`. An answer that does not say all of it is an error.
@@ -370,16 +372,19 @@ async fn readers(api: &MatrixApi, room: &str, bot: &str) -> Result<Readers, Matr
     let state = answer.as_array().ok_or_else(unknown)?;
     let setting = |kind: &str, key: &str| state.iter().find(|event| event["type"] == kind && event["state_key"] == "").and_then(|event| event["content"][key].as_str());
     let mut people = BTreeSet::new();
+    let mut former = false;
     for event in state.iter().filter(|event| event["type"] == "m.room.member") {
         if !matches!(event["content"]["membership"].as_str(), Some("leave" | "ban" | "knock")) {
             people.insert(event["state_key"].as_str().ok_or_else(unknown)?.to_string());
+        } else {
+            former |= event["state_key"] != bot;
         }
     }
     if !people.remove(bot) {
         return Err(unknown());
     }
     let open = !matches!(setting("m.room.join_rules", "join_rule").ok_or_else(unknown)?, "invite" | "knock" | "private");
-    Ok(Readers { people, open, history: !matches!(setting(HISTORY, "history_visibility"), Some("invited" | "joined")) })
+    Ok(Readers { people, open, history: !matches!(setting(HISTORY, "history_visibility"), Some("invited" | "joined")), former })
 }
 
 /// Makes what is said in `room` from now on unreadable for people who come later. False: the bot may not.
@@ -419,12 +424,25 @@ fn is_group(dir: &Path, room: &str) -> bool {
 async fn private_reader(api: &MatrixApi, dir: &Path, bot: &str, room: &str) -> Result<Option<String>, MatrixError> {
     let readers = readers(api, room, bot).await?;
     let allowed = MatrixConfig::load(dir).map(|config| config.allowed).unwrap_or_default();
-    let peers = peers(dir, room);
+    let mut peers = peers(dir, room);
+    // An older direct chat names nobody. It is the one allowed person's when they and the bot are
+    // all the room has had, and that is recorded.
+    let older = peers.is_empty() && is_direct(dir, room) && !readers.former;
+    if older {
+        peers.extend(readers.people.first().cloned());
+    }
     let private = !readers.open && readers.people.len() == 1 && readers.people.iter().all(|user| peers.contains(user) && allowed.contains(user));
     if !private || (readers.history && !close_history(api, room).await?) {
         return Ok(None);
     }
-    Ok(readers.people.into_iter().next())
+    let person = readers.people.into_iter().next();
+    if let Some(person) = person.as_ref().filter(|_| older) {
+        let saved = MatrixState::update(dir, |state| state.peers.insert(room.to_string(), person.clone()).as_ref() != Some(person));
+        if let Err(err) = saved {
+            eprintln!("ragon chat: Matrix: could not save matrix-state.json: {err}");
+        }
+    }
+    Ok(person)
 }
 
 /// Who a room's new events are from and for.
@@ -438,6 +456,7 @@ enum Audience {
 
 const ONE_TO_ONE: &str = "Ragon talks one to one only, so it is leaving this room.";
 const OTHERS_HERE: &str = "This room is somebody's direct chat with Ragon, so Ragon leaves it now that others are here. Start a new direct chat with it, and invite it to another room for the group.";
+const UNKNOWN_OWNER: &str = "This direct chat is from before an update, and Ragon cannot tell for certain whose it is, so it leaves. Start a new direct chat with it.";
 const LATER_READERS: &str = "People who join this room later could read what is said here, so Ragon is leaving it. Write to it in the direct chat it opened with you.";
 
 const LIKE_A_GROUP: &str = "People who join this room later could read what is said here, so Ragon treats it as a group and reads only messages that mention it. For a private answer, write in the direct chat it opened with you.";
@@ -513,10 +532,19 @@ impl Syncer {
         let mut readers = readers(&self.api, room, &config.user_id).await?;
         let peers = peers(&self.dir, room);
         let direct = is_direct(&self.dir, room);
-        // An older direct chat names nobody: whose it is, is known only when one person is allowed.
-        let unnamed = peers.is_empty() && (!direct || config.allowed.len() == 1);
+        // An older direct chat names nobody: whose it is, is known only when one person is allowed,
+        // or when an allowed person and the bot are all the room has had.
+        let only_one_ever = !readers.former && readers.people.len() == 1 && readers.people.iter().all(|user| config.allowed.contains(user));
+        let unnamed = peers.is_empty() && (!direct || config.allowed.len() == 1 || only_one_ever);
         if readers.people.len() > 1 || !(unnamed || readers.people.is_subset(&peers)) {
-            return Ok(self.shared(room, direct, if self.groups { OTHERS_HERE } else { ONE_TO_ONE }));
+            let why = if direct && peers.is_empty() && readers.people.len() == 1 {
+                UNKNOWN_OWNER
+            } else if self.groups {
+                OTHERS_HERE
+            } else {
+                ONE_TO_ONE
+            };
+            return Ok(self.shared(room, direct, why));
         }
         // The bot is alone: there is nobody to read or answer.
         let Some(person) = readers.people.pop_first() else { return Ok(Audience::Direct(String::new())) };
@@ -541,10 +569,7 @@ impl Syncer {
 
     /// Changes the state file when `change` says it did something.
     fn remember(&self, change: impl FnOnce(&mut MatrixState) -> bool) {
-        let mut state = MatrixState::load(&self.dir);
-        if change(&mut state)
-            && let Err(err) = state.save(&self.dir)
-        {
+        if let Err(err) = MatrixState::update(&self.dir, change) {
             eprintln!("ragon chat: Matrix: could not save matrix-state.json: {err}");
         }
     }
@@ -616,9 +641,10 @@ impl Syncer {
                     let first = state.next_batch.is_none();
                     self.handle(&config, &body, first).await;
                     if let Some(next) = body.get("next_batch").and_then(Value::as_str) {
-                        let mut state = MatrixState::load(&self.dir);
-                        state.next_batch = Some(next.to_string());
-                        let _ = state.save(&self.dir);
+                        let _ = MatrixState::update(&self.dir, |state| {
+                            state.next_batch = Some(next.to_string());
+                            true
+                        });
                     }
                 }
                 Err(err) => {
