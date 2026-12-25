@@ -4825,6 +4825,8 @@ mod windows_candidate {
             running: Some(running.leak()),
             here: None,
             app_running: || false,
+            target: None,
+            mac_node: None,
         };
         let updated = tokio::runtime::Builder::new_current_thread()
             .enable_all()
