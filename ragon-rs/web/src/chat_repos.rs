@@ -10623,6 +10623,10 @@ mod tests {
         assert_eq!(pushed["pushed"], 1, "{body}");
         assert_eq!(git_stdout(&bare, &["rev-parse", &remote_ref]).trim(), head, "the bare repository holds the pushed commit");
 
+        // Bug #3131: the key is a phone bridge's, so it is given no nonce for Full Access.
+        let (st, _, body) = send("GET", format!("/api/repos/state?thread={thread}&intent=access"), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+
         forge.set_status(&head, "success", 1);
         forge.set_mergeable(1, true);
         let (st, state, body) = send("GET", format!("/api/repos/state?thread={thread}&intent=merge"), None).await;
