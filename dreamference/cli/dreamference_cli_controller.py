@@ -6076,7 +6076,10 @@ class DreamferenceCLIController:
 
             target_config_path = getattr(args, "config", None)
             resolved_path = ConfigPathResolver.resolve_path(target_config_path)
-            saved_config_path = generate_default_init_config(resolved_path)
+            try:
+                saved_config_path = generate_default_init_config(resolved_path)
+            except (ValueError, OSError) as error:
+                sys.exit(f"❌ {error}")
             cls._ask_auth_role()
             from dreamference.context_engine import ContextEngine
 
