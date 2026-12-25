@@ -297,10 +297,11 @@ class GoogleService:
         Returns:
             bool: True if the container is running once this returns.
         """
+        from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.chat.gmail_credentials import CREDENTIALS_DIR
 
-        cls.problem = ""
-        if not cls.stage(CREDENTIALS_DIR):
+        cls.problem = AdvisorServeOnly.refusal()
+        if cls.problem or not cls.stage(CREDENTIALS_DIR):
             return False
         state = cls.state()
         if state:

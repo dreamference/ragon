@@ -481,9 +481,10 @@ class NodeRoleProvisioner:
             session: Its open session.
 
         Returns:
-            bool: True when its forge runs (or `--no-forge`).
+            bool: True when its forge runs (or `--no-forge`, or an advisor machine, which has none).
         """
-        if self.provisioner.options.get("no_forge"):
+        advisor = FleetProbe.advisor(self.provisioner._state(host))
+        if self.provisioner.options.get("no_forge") or advisor:
             return True
         running = session.run(
             FleetSession.with_docker_group("docker ps --format '{{.Names}}' | grep -qx ragon-forge")

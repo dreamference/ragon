@@ -61,6 +61,8 @@ v model "$m"
 r="$(docker inspect -f '{{.State.Running}}' dreamference-searxng 2>/dev/null \
   || sg docker -c "docker inspect -f '{{.State.Running}}' dreamference-searxng" 2>/dev/null)"
 v searxng "$r"
+grep -Eq '"half": [01]' "$HOME/.local/share/dreamference/advisor/state.json" 2>/dev/null \
+  && v advisor 1 || v advisor 0
 hub="${HF_HUB_CACHE:-${HUGGINGFACE_HUB_CACHE:-${HF_HOME:-$HOME/.cache/huggingface}/hub}}"
 v hub "$hub"
 """
@@ -128,6 +130,15 @@ class FleetProbe:
             bool: True when x86-64 Linux with PCI 1002:1586 and KFD gfx1151 (`strix=1`).
         """
         return state.get("strix") == _FLAG_ON
+
+    @classmethod
+    def advisor(cls, state: dict[str, str]) -> bool:
+        """Args: state: A parsed probe.
+
+        Returns:
+            bool: True on an advisor machine, which runs neither search nor a forge.
+        """
+        return state.get("advisor") == _FLAG_ON
 
     @classmethod
     def missing_models(cls, state: dict[str, str], folders: list[str]) -> list[str]:

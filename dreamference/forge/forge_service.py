@@ -365,12 +365,16 @@ class ForgeService:
         Returns:
             bool: Whether the forge runs.
         """
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+
         cls.last_failure = ""
         if not ForgeSettings.enabled():
             print(
                 "💡 The forge is off on this node ([forge] enabled = false or DREAMFERENCE_FORGE=0)."
             )
             return True
+        if AdvisorServeOnly.on():
+            return cls._off_on_an_advisor_machine()
         if not ForgeContainer.ensure_image() or not ForgeContainer.ensure_network():
             print(
                 "❌ The forge's image or network could not be prepared; the node works without the forge."
@@ -429,6 +433,58 @@ class ForgeService:
         return True
 
     @classmethod
+    def _off_on_an_advisor_machine(cls) -> bool:
+        """Keep the forge off beside an advisor model; it starts when the advisor's setup ends.
+
+        Returns:
+            bool: False when it could not be stopped.
+        """
+        from dreamference.advisor.serve_only import RECORD_HERE, AdvisorServeOnly
+
+        if ForgeSettings.role() == ROLE_RECORD:
+            print(f"⚠️  {RECORD_HERE}")
+            return True
+        try:
+            AdvisorServeOnly().note_forge()
+        except (RuntimeError, OSError) as error:
+            cls.last_failure = str(error)
+            print(f"❌ {error}")
+            return False
+        print(f"💡 {AdvisorServeOnly.refusal()}")
+        return True
+
+    @classmethod
+    def stop_units(cls) -> None:
+        """Stop the forge now and at every boot, and advertise it no more; its data stays.
+
+        Raises:
+            OSError: systemd did not stop it.
+        """
+        stopped = cls.systemctl("disable", "--now", UNIT, *TIMERS)
+        cls.advertise(None)
+        if stopped.returncode != 0:
+            reason = (stopped.stderr or "").strip()[-300:]
+            raise OSError(f"systemd did not stop the forge: {reason}")
+
+    @classmethod
+    def start_units(cls) -> None:
+        """Start a forge that `stop_units` stopped, or set up one that never was.
+
+        Raises:
+            OSError: It did not start.
+        """
+        role = ForgeSettings.role()
+        if role is None:
+            if not cls.setup(show_password=False):
+                raise OSError(cls.last_failure)
+            return
+        started = cls.systemctl("enable", "--now", UNIT, *TIMERS)
+        if started.returncode != 0:
+            reason = (started.stderr or "").strip()[-300:]
+            raise OSError(f"systemd did not start the forge: {reason}")
+        cls.advertise(role)
+
+    @classmethod
     def off(cls) -> int:
         """Stop the units and remove the advertisement, keeping the data (`forge off`).
 
@@ -436,10 +492,10 @@ class ForgeService:
             int: 0, or 1 when systemd did not stop them.
         """
         ForgeSettings.set_enabled(False)
-        stopped = cls.systemctl("disable", "--now", UNIT, *TIMERS)
-        cls.advertise(None)
-        if stopped.returncode != 0:
-            print(f"❌ systemd did not stop the forge: {(stopped.stderr or '').strip()[-300:]}")
+        try:
+            cls.stop_units()
+        except OSError as error:
+            print(f"❌ {error}")
             return 1
         print(
             f"✅ The forge is off; its data stays in {ForgeSettings.share_dir()}. "
@@ -457,7 +513,9 @@ class ForgeService:
         Returns:
             int: 0 when the forge runs.
         """
-        refusal = ForgeContainer.fetch_refusal()
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+
+        refusal = AdvisorServeOnly.refusal() or ForgeContainer.fetch_refusal()
         if refusal:
             # Before the switch: a forge that cannot be brought here is not left turned on.
             print(f"❌ {refusal}")

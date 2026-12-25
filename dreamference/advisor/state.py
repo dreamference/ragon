@@ -27,6 +27,8 @@ class AdvisorState:
     `files` (name to bytes), `build`, `manifest` and `split` are what setup verified: the model files,
     the engine program's SHA-256, the pinned manifest's digest and the layers of each half.
 
+    `services_off` names what `AdvisorServeOnly` stopped here and has to start again.
+
     `program` is the stage program that a Windows setup registers with the service manager, and
     `setup_id` the id it registers it under: the proof that the service is this setup's.
     """
@@ -45,6 +47,7 @@ class AdvisorState:
     split: str = ""
     program: str = ""
     setup_id: str = ""
+    services_off: list[str] = field(default_factory=list)
 
     def begin_setup(self, half: int, peer: str, peer_node: str, link: str) -> None:
         """Records whom a new setup is made with."""
@@ -87,7 +90,7 @@ class AdvisorState:
     def _typed(known: dict[str, Any]) -> bool:
         """Whether every recorded field has the type the state declares (a bool is no half)."""
         half = known.get("half")
-        files = known.get("files", {})
+        files, off = known.get("files", {}), known.get("services_off", [])
         target = known.get("previous_target")
         return (
             isinstance(known.get("installed", False), bool)
@@ -103,6 +106,8 @@ class AdvisorState:
             )
             and isinstance(files, dict)
             and all(type(size) is int for size in files.values())
+            and isinstance(off, list)
+            and all(isinstance(name, str) for name in off)
             and (target is None or isinstance(target, str))
         )
 

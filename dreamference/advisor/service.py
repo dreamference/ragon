@@ -1,6 +1,8 @@
 """Advisor setup, status, remove and the text-only switch."""
 
+import contextlib
 import subprocess
+import sys
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -14,6 +16,7 @@ from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, 
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.registered_stage import RegisteredStage
+from dreamference.advisor.serve_only import RECORD_HERE, AdvisorServeOnly
 from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.state import PEER_RE, AdvisorState
 from dreamference.advisor.store import CHANGED, ModelStore
@@ -35,6 +38,10 @@ READINGS: Final = 2  # a service that was replaced during a reading is read once
 STEP_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
 
 
+DESKTOP_GOES: Final = (
+    "An advisor machine serves the advisor model only, without a desktop session: from the next boot on "
+    "it starts in text-only mode. `ragon-admin advisor remove` brings the desktop back."
+)
 PREVIEW_NOTE = (
     "Preview: the Advisor is on by default once set up and still being tuned; answers may be slow. "
     "Remove it any time: ragon-admin advisor remove."
@@ -73,12 +80,13 @@ class AdvisorService:
         if self.env.windows:
             return self._windows_setup(half, peer, service_executable)
         missing = self.env.engine.unavailable()
-        if missing:
-            self.say(
-                f"❌ The Advisor is not available on this box: {missing}. Nothing was changed."
-            )
+        refusal = f"The Advisor is not available on this box: {missing}." if missing else ""
+        if not refusal and AdvisorServeOnly.holds_record():
+            refusal = RECORD_HERE
+        if refusal:
+            self.say(f"❌ {refusal} Nothing was changed.")
             return 1
-        prepared = self._fetch(half, peer)
+        prepared = self._fetch(half, peer) if keep_desktop or self._desktop_agreed() else None
         if prepared is None:
             return 1
         link, fetched = prepared
@@ -94,6 +102,17 @@ class AdvisorService:
             state = AdvisorState.read(self.env.root)
             state.begin_setup(half, peer, peer_node, link)
             return self._start(state, peer_key, keep_desktop, fetched)
+
+    def _desktop_agreed(self) -> bool:
+        """Asks once, at a terminal, before the desktop goes off; a script that runs setup has decided."""
+        if not sys.stdin.isatty() or self.env.system.default_target() == TEXT_TARGET:
+            return True
+        self.say(DESKTOP_GOES)
+        with contextlib.suppress(EOFError):
+            if input("Go on? [y/N] ").strip().lower() in ("y", "yes"):
+                return True
+        self.say("Nothing was changed. With --keep-desktop, setup leaves the desktop on.")
+        return False
 
     def _peer_node(self, peer: str) -> str:
         """The id of the paired node `peer`; asked again under the lock, as pairings change.
@@ -147,7 +166,7 @@ class AdvisorService:
         try:
             self._bring_up(state, own, peer_key, keep_desktop)
         except BaseException as error:
-            self._undo(before, error)
+            self._undo(before, error, state.services_off)
             if isinstance(error, STEP_ERRORS):
                 return 1
             raise
@@ -168,6 +187,7 @@ class AdvisorService:
         else:
             self._text_only(state, on=True)
         state.write(root)  # the engine reads the peer from here
+        AdvisorServeOnly(root, self.say).turn_off(state)  # the model needs their memory
         self.say("Starting this half; loading the model can take some minutes.")
         engine.load(self.store.dir, state.half or 0)
         state.url, state.ca_file = engine.endpoint()
@@ -175,13 +195,14 @@ class AdvisorService:
         state.installed = True
         state.write(root)
 
-    def _undo(self, before: SetupSnapshot, error: BaseException) -> None:
+    def _undo(self, before: SetupSnapshot, error: BaseException, off: list[str]) -> None:
         """Puts this box back as it was before a setup that failed, an earlier engine included."""
         self.say(f"❌ Advisor setup failed: {str(error) or type(error).__name__}.")
         steps: list[Callable[[], None]] = [
             self.env.engine.unload,
             before.restore_files,
             lambda: before.restore_target(self.env.system),
+            lambda: self._services_again(off),
         ]
         half = before.state.half
         if before.state.installed and half is not None:
@@ -198,6 +219,14 @@ class AdvisorService:
                 "The boot target, the pairing files and any earlier setup are as they were before. "
                 "The downloaded model is kept."
             )
+
+    def _services_again(self, off: list[str]) -> None:
+        """Starts what a failed setup stopped; with an earlier setup put back it stays off, on record."""
+        state = AdvisorState.read(self.env.root)
+        if state.services_off != off:
+            state.services_off = off
+            state.write(self.env.root)
+        AdvisorServeOnly(self.env.root, self.say).turn_on_again()
 
     def _text_only(self, state: AdvisorState, on: bool) -> None:
         system = self.env.system
@@ -257,6 +286,12 @@ class AdvisorService:
         self.say(
             f"text-only: {'unknown (systemctl did not answer)' if text_only is None else 'yes' if text_only else 'no'}"
         )
+        off, running = AdvisorServeOnly(self.env.root).status()
+        self.say(f"off here: {off}")
+        if running:
+            self.say(
+                f"still running: {running} (`ragon-admin server start` stops what is not needed)"
+            )
         return 0 if healthy and whole else 1
 
     def _say_files(self, state: AdvisorState) -> bool:
@@ -307,6 +342,7 @@ class AdvisorService:
             self.say("✅ Advisor removed; the model was deleted.")
         else:
             self.say("✅ Advisor removed; the model is kept (delete it with --purge).")
+        AdvisorServeOnly(self.env.root, self.say).turn_on_again()
         return 0
 
     def _windows_setup(self, half: int, peer: str, executable: Path | None) -> int:

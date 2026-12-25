@@ -577,7 +577,7 @@ class NodeProvisioner:
         if not self._images(host, session):
             return False
         self._record_copy(host, needed, time.monotonic() - started)
-        if state.get("searxng") == FLAG_TRUE:
+        if state.get("searxng") == FLAG_TRUE or FleetProbe.advisor(state):
             return True
         searxng = session.run_admin(["searxng", "start"], docker=True)
         if searxng.returncode != 0:
@@ -993,7 +993,7 @@ class NodeProvisioner:
                 state, self.plan["copy_images"] + self.plan["pull_images"]
             )
         ]
-        if state.get("searxng") != CONTAINER_RUNNING:
+        if state.get("searxng") != CONTAINER_RUNNING and not FleetProbe.advisor(state):
             changes.append("searxng start")
         if (state.get("model") or DEFAULT_MODEL_ALIAS) != self.model:
             changes.append(f"main-model set {self.model}")

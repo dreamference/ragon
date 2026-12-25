@@ -237,8 +237,13 @@ class SearxngSidecar:
         Returns:
             bool: True if the container is running once this returns.
         """
+        from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.node.node_settings import NodeSettings
 
+        refusal = AdvisorServeOnly.refusal()
+        if refusal:
+            _say(f"⚠️  {refusal}")
+            return False
         settings = cls.apply_settings(say)
         mode = SidecarNetwork.network_mode(SEARXNG_CONTAINER_NAME)
         on_bridge = bool(mode) and SidecarNetwork.created_on_default_bridge(SEARXNG_CONTAINER_NAME)
