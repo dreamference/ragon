@@ -1234,6 +1234,25 @@ def test_the_airgapped_level_resolves_as_the_launcher_does(tmp_path, monkeypatch
     assert level("../escape") == "on"
 
 
+def test_the_task_tests_run_in_git_bash_not_the_wsl_launcher_in_system32(tmp_path, monkeypatch):
+    """#2783: `bash` on a Windows PATH may be the WSL launcher, which fails with no distribution."""
+    git_bin = tmp_path / "Git" / "bin"
+    git_bin.mkdir(parents=True)
+    git_bash = git_bin / "bash.exe"
+    git_bash.write_text("")
+    (tmp_path / "Git" / "cmd").mkdir()
+    git_exe = tmp_path / "Git" / "cmd" / "git.exe"
+    git_exe.write_text("")
+    found = {"bash": "C:\\Windows\\System32\\bash.exe", "git": str(git_exe)}
+    monkeypatch.setattr(
+        "dreamference.night_shift.night_shift_task_run.shutil.which", lambda name: found.get(name)
+    )
+    assert NightShiftTaskRun._bash_executable() == str(git_bash)
+    del found["git"]
+    found["bash"] = "C:\\Windows\\System32\\bash.exe"  # nothing else: the launcher is all there is
+    assert NightShiftTaskRun._bash_executable() == "bash"
+
+
 def test_unsandboxed_tests_are_an_explicit_choice_and_refused_at_airgapped_on(setup, monkeypatch):
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
     monkeypatch.setenv("FAKE_RAGON_MODE", "change")
