@@ -70,7 +70,8 @@ class AdvisorPool:
         """Return what an advisor says of its model, a ready one's first; None when none answers."""
         asked = (self._said(name, *place) for name, place in advisors.items())
         said = [model for model in await asyncio.gather(*asked) if model is not None]
-        return next((model for model in said if model.get("state") == READY), *said[:1] or [None])
+        ready = [model for model in said if model.get("state") == READY]
+        return next(iter([*ready, *said]), None)
 
     async def _said(self, name: str, host: str, port: int) -> dict[str, Any] | None:
         try:
