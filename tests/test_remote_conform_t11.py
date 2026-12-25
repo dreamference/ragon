@@ -409,11 +409,35 @@ for line in sys.stdin:
 """
 
 
-def test_t11_the_rpc_row_waits_for_its_own_request_when_the_answer_comes_first(tmp_path):
-    """Bug #2504: the answer came first and the request later; the row killed the server unseen."""
-    server = tmp_path / "late-app-server"
+def stand_in_server(folder, platform):
+    """The stand-in `app-server` as a program `platform` can start: Windows starts no `#!` file (#2746).
+
+    There `proc.kill()` ends only the `.cmd`'s shell; the script leaves by itself after its request.
+    """
+    if platform == "win32":
+        script = folder / "late_app_server.py"
+        script.write_text(LATE_SERVER.format(python=sys.executable))
+        launcher = folder / "late-app-server.cmd"
+        launcher.write_text(f'@"{sys.executable}" "{script}" %*\n')
+        return launcher
+    server = folder / "late-app-server"
     server.write_text(LATE_SERVER.format(python=sys.executable))
     server.chmod(0o755)
+    return server
+
+
+def test_t11_the_stand_in_app_server_is_a_file_windows_can_start(tmp_path):
+    """Bug #2746: Windows starts no `#!` file (WinError 193); it gets a `.cmd` that names Python."""
+    launcher = stand_in_server(tmp_path, "win32")
+    assert launcher.suffix == ".cmd"
+    script = tmp_path / "late_app_server.py"
+    assert launcher.read_text() == f'@"{sys.executable}" "{script}" %*\n'
+    assert compile(script.read_text(), str(script), "exec")
+
+
+def test_t11_the_rpc_row_waits_for_its_own_request_when_the_answer_comes_first(tmp_path):
+    """Bug #2504: the answer came first and the request later; the row killed the server unseen."""
+    server = stand_in_server(tmp_path, sys.platform)
     row = next(r for r in ROWS if r.ident == "C6")
     primary = FakePrimary()
     try:
