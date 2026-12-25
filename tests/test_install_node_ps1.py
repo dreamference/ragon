@@ -305,6 +305,8 @@ def _run_proof_harness(tmp_path: Path, args: list[str]) -> subprocess.CompletedP
         os.environ,
         USERPROFILE=str(tmp_path / "profile"),
         DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1",
+        # pwsh on Windows else leaves telemetry.uuid in the home the harness takes stock of.
+        POWERSHELL_TELEMETRY_OPTOUT="1",
     )
     (tmp_path / "profile").mkdir(parents=True, exist_ok=True)
     return subprocess.run(

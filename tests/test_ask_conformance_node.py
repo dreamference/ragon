@@ -74,11 +74,13 @@ def test_a_rebuild_replaces_the_server_and_the_home(tmp_path, monkeypatch, capsy
     try:
         assert NODE["main"](argv) == 0
         first, old = json.loads(capsys.readouterr().out), server_of(home)
+        began = NODE["started"](old)
+        assert began
         (home / "left-over").write_text("x", encoding="utf-8")
         assert NODE["main"](argv) == 0
         second = json.loads(capsys.readouterr().out)
         assert not (home / "left-over").exists()
-        assert not NODE["started"](old)
+        assert NODE["started"](old) != began  # Windows may hand the id to a new process at once
         assert first["$step_up_password"] != second["$step_up_password"]
         assert (second["$node_primary"], second["$name_primary"]) == ("n1", "askconf-a")
         assert second["token"] == "token-askconf-owner"

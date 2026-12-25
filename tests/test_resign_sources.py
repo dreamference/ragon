@@ -63,7 +63,7 @@ class Release:
         for name in (SDIST, WHEEL):
             (self.workspace / "dist" / name).write_text(f"rebuilt {name}\n")
         sums = "".join(f"{digest(p)}  {p.name}\n" for p in sorted(self.published.iterdir()))
-        (self.published / "SHA256SUMS").write_text(sums)
+        (self.published / "SHA256SUMS").write_text(sums, newline="\n")  # sha256sum reads no CRLF
         self.sign(self.key)
         (root / "bin/gh").write_text(FAKE_GH)
         (root / "bin/gh").chmod(0o755)
