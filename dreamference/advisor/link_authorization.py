@@ -67,13 +67,14 @@ class LinkAuthorization:
     def lock(cls, root: Path, *, installing: bool = False) -> Iterator[bool]:
         """Holds off every other change to the stage and to this profile's link credentials.
 
-        A Windows box has one stage for all profiles. While one is registered, or is being
-        registered, the lock of the whole box is held too; only administrators can take it, as only
-        they can change a service. A thread that holds a lock passes it again.
+        A Windows box has one stage for all profiles, and one lock for the whole box, which is held
+        too. Only administrators can take it, as only they can change a service. Who is none goes on
+        without it while no stage is registered or being registered. A thread that holds a lock
+        passes it again.
 
         Yields:
             Whether a stage was registered when this asked, or is being registered. The lock of the
-            box is then held; it is held, too, when another profile registered one meanwhile.
+            box is then held. It proves nothing by itself: an administrator holds it without a stage.
 
         Raises:
             StageStopError: The lock of the box cannot be taken, or the service manager did not
@@ -141,12 +142,13 @@ class LinkAuthorization:
         """
         path, held = root / LOCK_NAME, cls._names()
         if str(path) in held:
-            yield any(Path(name).name == BOX_LOCK_NAME for name in held)
+            yield cls._held.registered
             return
         windows, asked = WindowsServiceManager.here(), True
         while True:
             with ExitStack() as locks:
-                box = cls._box(installing=installing) if windows else None
+                registered = windows and (installing or cls._registered())
+                box = cls._box(needed=registered) if windows else None
                 if box is not None:
                     locks.enter_context(cls._hold(box, BOX_WAIT_S))
                 root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -155,7 +157,8 @@ class LinkAuthorization:
                 # While this waited, a stage was registered here, or a wipe deleted the lock's file.
                 late = windows and box is None and cls._registered()
                 if not late and cls._still_at(path, handle):
-                    yield asked and box is not None
+                    cls._held.registered = asked and registered
+                    yield cls._held.registered
                     return
                 asked = asked and not late
                 profile.close()
@@ -195,13 +198,16 @@ class LinkAuthorization:
             raise StageStopError(f"Could not check the advisor stage: {error}") from error
 
     @classmethod
-    def _box(cls, *, installing: bool) -> IO[bytes] | None:
-        """The open lock file of the box; None while no stage is registered."""
-        if not (installing or cls._registered()):
-            return None
+    def _box(cls, *, needed: bool) -> IO[bytes] | None:
+        """The open lock file of the box; None when it cannot be opened and is not `needed`.
+
+        It is asked for without a stage too: a wipe deregisters the stage and then deletes for long.
+        """
         try:
             return (WindowsServiceManager.machine_folder() / BOX_LOCK_NAME).open("a+b")
         except OSError as error:
+            if not needed:
+                return None
             if error.errno == errno.ENOSPC:
                 raise cls._not_taken(error) from error
             raise StageStopError(NOT_ALLOWED) from error
