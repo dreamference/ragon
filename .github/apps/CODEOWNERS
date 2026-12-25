@@ -1695,3 +1695,5 @@
 /scripts/qa/windows_qa_parts.py @dreamference/release
 /scripts/qa/windows_qa_launcher.py @dreamference/release
 /desktop/ui/src/reviewActions.test.tsx           @dreamference/desktop
+/desktop/ui/src/updateNotice.test.tsx            @dreamference/desktop
+/desktop/ui/src/desktopMain.testkit.ts           @dreamference/desktop
