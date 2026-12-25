@@ -86,11 +86,15 @@ class StageGenerator:
 
     def _command(self, prompts: Path, messages: list[dict], max_tokens: int) -> list[str]:
         prompts.write_text(json.dumps({"id": "r", "messages": messages}) + "\n", encoding="utf-8")
+        return [*self.stage_argv, *self.asking(self.ckpt, prompts, "low", max_tokens)]
+
+    @staticmethod
+    def asking(ckpt: Path, prompts: Path, effort: str, max_tokens: int) -> list[str]:
+        """The options that give stage 0 the questions in `prompts`."""
         return [
-            *self.stage_argv,
             "--prompts", str(prompts),
-            "--tokenizer", str(self.ckpt / "tokenizer.json"),
-            "--efforts", "low",
+            "--tokenizer", str(ckpt / "tokenizer.json"),
+            "--efforts", effort,
             "--max-new", str(max_tokens),
         ]  # fmt: skip
 

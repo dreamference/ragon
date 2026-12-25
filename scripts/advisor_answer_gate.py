@@ -19,17 +19,21 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Final
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.process_engine import ProcessAdvisorEngine
 from dreamference.advisor.service import AdvisorService
+from dreamference.advisor.stage_generator import StageGenerator
 from dreamference.advisor.stage_layout import MAC_CHAIN
 from dreamference.advisor.state import AdvisorState
 from dreamference.cli.advisor_command import AdvisorCommand
 
+EACH: Final = {"low": 60, "high": 60}
 ANSWERS: Final = 120
 SAME: Final = ("ids", "gaps", "digests", "end", "prompt_sha256", "n_prompt", "max_new")
 PASS, FAIL, OPEN = 0, 1, 2
@@ -55,6 +59,8 @@ class AnswerGate:
         self.prompts = {json.loads(line)["id"]: line for line in lines if line.strip()}
         if len(self.reference) != ANSWERS:
             raise ValueError(f"the reference has {len(self.reference)} answers, not {ANSWERS}")
+        if (each := Counter(effort for _, effort in self.reference)) != EACH:
+            raise ValueError(f"the reference has {dict(each)} answers, not {EACH}")
         for key, row in self.reference.items():
             if missing := [field for field in SAME if field not in row]:
                 raise ValueError(f"the reference of {' '.join(key)} has no {missing[0]}")
@@ -89,12 +95,10 @@ class AnswerGate:
                 asked.write_text("\n".join(questions) + "\n", encoding="utf-8")
                 argv = [
                     *engine.argv(model, 0),
-                    "--prompts", str(asked),
-                    "--tokenizer", str(model / "tokenizer.json"),
-                    "--efforts", effort,
-                    "--max-new", str(limit),
-                    "--out", str(self.out),
-                ]  # fmt: skip
+                    *StageGenerator.asking(model, asked, effort, limit),
+                    "--out",
+                    str(self.out),
+                ]
                 environment = {**os.environ, **dict(engine.layout.environment)}
                 code = subprocess.run(argv, env=environment, check=False).returncode
             if code != 0:

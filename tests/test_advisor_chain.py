@@ -27,6 +27,7 @@ from dreamference.advisor import (
     StubAdvisorEngine,
 )
 from dreamference.advisor.link_binding import LINK_FILES
+from dreamference.advisor.process_engine import NEXT_WAIT_S, START_WAIT_S
 from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.cli.advisor_command import CHAIN_USAGE, USAGE, AdvisorCommand
@@ -60,7 +61,6 @@ class ChainBox(AdvisorBox):
             "far": str(self.far),
             "name": f"{NAMES[self.half]}.local",
             "address": f"127.0.0.{self.half + 1}",
-            "environment": "RAGON_ADVISOR_MAC_CHAIN",
             "others": others,
         }
 
@@ -160,7 +160,7 @@ def test_status_names_each_stage_and_says_which_one_is_lost(minis) -> None:
 @needs_proc
 def test_a_stage_of_another_program_is_named_and_the_chain_is_not_healthy(minis) -> None:
     minis[1].write("build")
-    _set_up(minis)
+    assert [box.chain().returncode for box in reversed(minis[:3])] == [0, 0, 1]
     assert minis[0].front() == "loading"
     assert "set up differently" in minis[0].lines()[1]
     assert minis[0].run("status").returncode == 1
@@ -193,6 +193,42 @@ def test_a_machine_that_is_off_is_refused_and_nothing_is_written(minis, here: in
     assert done.returncode == 1 and "Traceback" not in done.stdout + done.stderr
     assert "❌" in done.stdout
     assert minis[here].state().half is None and not (minis[here].root / "engine.pid").exists()
+
+
+@needs_proc
+def test_the_first_machine_does_not_call_the_advisor_set_up_while_a_stage_is_missing(minis) -> None:
+    last = minis[2].chain()
+    assert last.returncode == 0
+    program = minis[1].program.read_text()
+    minis[1].program.write_text("#!/bin/sh\necho broken >&2\nexit 3\n")
+    middle, first = minis[1].chain(), minis[0].chain()
+    assert (middle.returncode, first.returncode) == (1, 1)
+    for done in (last, middle, first):
+        assert "Advisor is set up" not in done.stdout and "on by default" not in done.stdout
+    assert "but the Advisor does not answer yet" in first.stdout
+    assert "stage 1 mini-b: not answering" in first.stdout
+    assert minis[0].state().installed  # it answers as soon as the others do
+    minis[1].program.write_text(program)
+    assert minis[1].chain().returncode == 0
+    assert minis[0].front() == "ready"
+    again = minis[0].chain()
+    assert again.returncode == 0 and "✅ Advisor is set up (stage 0" in again.stdout
+
+
+@needs_proc
+def test_a_streamed_question_goes_through_the_three_stages(minis) -> None:
+    _set_up(minis)
+    body = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "stream": True}
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{minis[0].ports['front']}/v1/chat/completions",
+        json.dumps(body).encode(),
+        {"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as reply:
+        said = [line[6:] for line in reply.read().decode().split("\n") if line.startswith("data: ")]
+    assert said[-1] == "[DONE]"
+    pieces = [json.loads(line)["choices"][0]["delta"]["content"] for line in said[:-1]]
+    assert len(pieces) == 2 and "".join(pieces) == "advice given"
 
 
 @needs_proc
@@ -404,7 +440,7 @@ def test_the_command_of_each_stage(tmp_path: Path) -> None:
     behind = ["--next-link-peers", f"{tmp_path}/link.next"]
     cuts, dial, listen = (
         ["--stage-cuts", "16,32"],
-        ["--peer", "10.0.0.9:7611"],
+        ["--peer", "10.0.0.9:7611", "--up-wait", str(NEXT_WAIT_S)],
         ["--listen", "7611"],
     )
     wanted = [
@@ -415,6 +451,7 @@ def test_the_command_of_each_stage(tmp_path: Path) -> None:
     for stage, words in enumerate(wanted):
         start = ["ragon-mac-stage", "--ckpt", "/m", "--stage", str(stage)]
         assert engine.argv(Path("/m"), stage) == start + words
+    assert NEXT_WAIT_S < START_WAIT_S  # setup hears the program say which stage is not there
 
 
 def test_no_file_of_a_model_without_a_pinned_manifest_is_asked_for(env, capsys) -> None:
