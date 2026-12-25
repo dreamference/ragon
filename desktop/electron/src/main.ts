@@ -36,6 +36,7 @@ import {
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
+import { requirementsNotice } from "./ask";
 import { codexHome, findAdminTool, findRagon, oldHomeNotice, remoteSessionsEnabled } from "./bridge";
 import { desktopFileEdit, FileEdits } from "./file-edit";
 import { officePreview } from "./office";
@@ -768,6 +769,8 @@ export async function main(options: MainOptions): Promise<void> {
   if (earlier) {
     void dialog.showMessageBox({ type: "info", message: earlier.message, detail: earlier.detail, buttons: ["OK"] }).then(earlier.told);
   }
+  const unread = options.audit === null ? requirementsNotice(codexHome() ?? "") : null;
+  if (unread) void dialog.showMessageBox({ type: "warning", ...unread, buttons: ["OK"] });
   // The pet, when Settings › Pets has it on (never in the egress audit's session).
   if (options.audit === null) syncPet();
   // Earlier questions (recall.ts): the skill and the copies' folder as Settings › Memories says.

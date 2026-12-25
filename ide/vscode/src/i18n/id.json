@@ -47,5 +47,6 @@
   "approvalGrant": "Juga mengizinkan penulisan di {folder} untuk sisa sesi.",
   "dirtyLanded": "Ragon mengubah {files} di disk. Suntingan Anda yang belum disimpan masih ada di editor; menyimpannya akan menggantikan perubahan tersebut.",
   "dirtyCompare": "Bandingkan",
-  "dirtyCompareTitle": "{file} (di disk ↔ suntingan Anda yang belum disimpan)"
+  "dirtyCompareTitle": "{file} (di disk ↔ suntingan Anda yang belum disimpan)",
+  "requirementsUnread": "Ragon tidak dapat membaca {file}, jadi hal yang dapat dibatasinya dimatikan: {why}"
 }

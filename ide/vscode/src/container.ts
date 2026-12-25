@@ -6,7 +6,7 @@
 // environment. The offer is behind `[features] ide_dev_containers`, off by default.
 
 import path from "node:path";
-import { featureInFile, requirementsFiles } from "../../../desktop/electron/src/ask";
+import { allowedByRequirements, featureInFile } from "../../../desktop/electron/src/ask";
 
 /** The editor's `env.remoteName` values that mean "inside a container". */
 export const CONTAINER_REMOTES: readonly string[] = ["dev-container", "attached-container"];
@@ -26,7 +26,7 @@ export function placement(remoteName: string | undefined): Placement {
  */
 export function devContainersEnabled(codexHome: string | null, platform: NodeJS.Platform = process.platform): boolean {
   if (!codexHome) return false;
-  if (requirementsFiles(codexHome, platform).some((file) => featureInFile(file, "ide_dev_containers") === false)) return false;
+  if (!allowedByRequirements(codexHome, "ide_dev_containers", platform)) return false;
   return featureInFile(path.join(codexHome, "config.toml"), "ide_dev_containers") === true;
 }
 
