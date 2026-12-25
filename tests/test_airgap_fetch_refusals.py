@@ -3,11 +3,15 @@
 Bugs #2337 (the fetch steps of server start, node enable, host setup, init and forge on),
 #2353 (the model containers' start arguments) and #2354 (the speech container). Each refusal has
 the matching case without the air gap: the node downloads what is missing there. #2608 and #2609:
-no fetch path goes round the refusal, and the command itself says what is missing.
+no fetch path goes round the refusal, and the command itself says what is missing. #2610: only a
+whole checkpoint counts as cached. #2614: the speech container decides that at every boot.
 """
 
 import argparse
 import hashlib
+import json
+import subprocess
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +21,7 @@ from dreamference.forge import forge_container
 from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_service import ForgeService
 from dreamference.forge.forge_settings import ForgeSettings
+from dreamference.hardware.hardware_manager import HardwareManager
 from dreamference.hardware.model_downloader import ModelDownloader
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_DIFFUSION_MODEL_ALIAS,
@@ -87,7 +92,9 @@ def test_server_start_downloads_missing_weights_only_without_the_air_gap(level, 
         "dreamference.hardware.download_model", lambda *a, **k: downloads.append(a) or True
     )
     monkeypatch.setattr(
-        ModelDownloader, "is_model_downloaded", classmethod(lambda c, k, r=None: False)
+        ModelDownloader,
+        "is_model_complete",
+        classmethod(lambda c, k, r=None, tokenizer=True: False),
     )
     try:
         manager.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine="ragon")
@@ -240,7 +247,9 @@ def test_the_diffusion_sidecar_starts_nothing_that_would_fetch(level, missing, m
 
     monkeypatch.setattr(diffusion_module.subprocess, "run", run)
     monkeypatch.setattr(
-        ModelDownloader, "is_model_downloaded", classmethod(lambda c, k, r=None: missing == "image")
+        ModelDownloader,
+        "is_model_complete",
+        classmethod(lambda c, k, r=None, tokenizer=True: missing == "image"),
     )
     start = diffusion_module.DiffusionServerManager().start_server
     if level == "on":
@@ -262,7 +271,7 @@ def test_a_diffusion_sidecar_with_everything_here_starts_and_never_pulls(level, 
 
     monkeypatch.setattr(diffusion_module.subprocess, "run", run)
     monkeypatch.setattr(
-        ModelDownloader, "is_model_downloaded", classmethod(lambda c, k, r=None: True)
+        ModelDownloader, "is_model_complete", classmethod(lambda c, k, r=None, tokenizer=True: True)
     )
     manager = diffusion_module.DiffusionServerManager()
     assert manager.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS) is True
@@ -430,3 +439,191 @@ def test_forge_on_refused_by_the_air_gap_is_not_switched_on(level, monkeypatch):
     else:
         assert switched == [True] and "pull" in calls
         assert "air-gapped" not in ForgeService.last_failure
+
+
+# -- #2610: only a whole checkpoint counts as cached ----------------------------------
+
+VLLM_MODEL = "qwen3.8-flash-next-nvfp4-mtp"
+WHOLE = {"config.json": "{}", "tokenizer.json": "{}", "model.safetensors": "w"}
+
+
+def _cached(hub, repo, files, revision="r1", ref=True):
+    """Lays a checkpoint in a Hugging Face cache; a file given as None is a link to nothing."""
+    folder = hub / f"models--{repo.replace('/', '--')}"
+    snapshot = folder / "snapshots" / revision
+    snapshot.mkdir(parents=True, exist_ok=True)
+    (folder / "blobs").mkdir(exist_ok=True)
+    for name, text in files.items():
+        if text is None:
+            (snapshot / name).symlink_to(folder / "blobs" / "gone")
+        else:
+            (snapshot / name).write_text(text, encoding="utf-8")
+    if ref:
+        (folder / "refs").mkdir(exist_ok=True)
+        (folder / "refs" / "main").write_text(revision, encoding="utf-8")
+    return folder
+
+
+def _without(*names, **changed):
+    kept = {name: text for name, text in WHOLE.items() if name not in names}
+    return kept | changed.get("files", {})
+
+
+BROKEN = {
+    "no config": _without("config.json"),
+    "no tokenizer": _without("tokenizer.json"),
+    "no weights": _without("model.safetensors"),
+    "empty weights": _without(files={"model.safetensors": ""}),
+    "a link to nothing": _without(files={"model.safetensors": None}),
+    "a part missing": _without(
+        "model.safetensors", files={"model-00001-of-00002.safetensors": "w"}
+    ),
+    "a part of the index missing": _without(
+        files={"model.safetensors.index.json": '{"weight_map": {"a": "b.safetensors"}}'}
+    ),
+    "no code of its own": _without(
+        files={"config.json": '{"auto_map": {"AutoModel": "modeling_x.Model"}}'}
+    ),
+}
+
+
+@pytest.fixture
+def hub(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    return tmp_path
+
+
+def _vllm_command(monkeypatch, speculative=None):
+    manager = VLLMServerManager()
+    monkeypatch.setattr(manager, "is_docker_available", lambda: True)
+    monkeypatch.setattr(manager, "image_has_tensorizer", lambda image: False)
+    monkeypatch.setattr(manager, "detect_image_vllm_version", lambda image: (0, 12))
+    monkeypatch.setattr(manager, "_docker_run_prefix", lambda *a, **k: ["docker", "run"])
+    if speculative:
+        monkeypatch.setattr(manager, "resolve_speculative_config", lambda *a, **k: speculative)
+    return manager.build_launch_command(model=VLLM_MODEL, engine="vllm", gate=False)
+
+
+def _vllm_checkpoint():
+    recipe = ModelMatrixRegistry.get_launch_overrides(VLLM_MODEL, "vllm")
+    return ModelMatrixRegistry.resolve_hf_repo(VLLM_MODEL), recipe["revision"]
+
+
+def test_a_whole_checkpoint_makes_the_vllm_container_offline(level, hub, monkeypatch):
+    # A download by commit writes no refs/main; the container is told the same commit.
+    repo, revision = _vllm_checkpoint()
+    _cached(hub, repo, WHOLE, revision, ref=False)
+    assert "HF_HUB_OFFLINE=1" in _vllm_command(monkeypatch)
+
+
+@pytest.mark.parametrize("files", BROKEN.values(), ids=BROKEN)
+def test_a_broken_checkpoint_leaves_the_vllm_container_online(level, files, hub, monkeypatch):
+    repo, revision = _vllm_checkpoint()
+    _cached(hub, repo, files, revision)
+    assert "HF_HUB_OFFLINE=1" not in _vllm_command(monkeypatch)
+
+
+def test_another_commit_or_a_half_blob_leaves_the_vllm_container_online(hub, monkeypatch):
+    repo, revision = _vllm_checkpoint()
+    folder = _cached(hub, repo, WHOLE, "another")
+    assert "HF_HUB_OFFLINE=1" not in _vllm_command(monkeypatch)
+    _cached(hub, repo, WHOLE, revision)
+    (folder / "blobs" / "abc.1f.incomplete").write_text("", encoding="utf-8")
+    assert "HF_HUB_OFFLINE=1" not in _vllm_command(monkeypatch)
+    (folder / "blobs" / "abc").write_text("w", encoding="utf-8")
+    assert "HF_HUB_OFFLINE=1" in _vllm_command(monkeypatch)
+
+
+def test_the_drafter_must_be_whole_at_the_commit_it_is_launched_at(hub, monkeypatch):
+    repo, revision = _vllm_checkpoint()
+    _cached(hub, repo, WHOLE, revision)
+    drafter = {
+        "method": "dflash",
+        "model": "o/draft",
+        "revision": "d1",
+        "num_speculative_tokens": 2,
+    }
+    assert "HF_HUB_OFFLINE=1" not in _vllm_command(monkeypatch, drafter)
+    # Drafters carry no tokenizer: the target's is used.
+    files = {"config.json": "{}", "model.safetensors": "w"}
+    _cached(hub, "o/draft", files, "d0")
+    assert "HF_HUB_OFFLINE=1" not in _vllm_command(monkeypatch, drafter)
+    _cached(hub, "o/draft", files, "d1", ref=False)
+    assert "HF_HUB_OFFLINE=1" in _vllm_command(monkeypatch, drafter)
+    # Without a commit it is launched at the branch, which is what `refs/main` names.
+    unpinned = drafter | {"revision": None}
+    assert "HF_HUB_OFFLINE=1" in _vllm_command(monkeypatch, unpinned)
+    _cached(hub, "o/draft", {"config.json": "{}"}, "d2")
+    assert "HF_HUB_OFFLINE=1" not in _vllm_command(monkeypatch, unpinned)
+
+
+def _diffusion_command():
+    return diffusion_module.DiffusionServerManager().build_launch_command(
+        DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=8001
+    )
+
+
+def test_the_diffusion_container_is_offline_only_with_a_whole_checkpoint(hub):
+    # The container names no commit, so the library resolves refs/main.
+    repo = ModelMatrixRegistry.resolve_hf_repo(DEFAULT_DIFFUSION_MODEL_ALIAS)
+    _cached(hub, repo, WHOLE, ref=False)
+    assert "HF_HUB_OFFLINE=1" not in _diffusion_command()
+    folder = _cached(hub, repo, WHOLE)
+    assert "HF_HUB_OFFLINE=1" in _diffusion_command()
+    (folder / "refs" / "main").write_text("r2", encoding="utf-8")
+    assert "HF_HUB_OFFLINE=1" not in _diffusion_command()
+
+
+@pytest.mark.parametrize("files", BROKEN.values(), ids=BROKEN)
+def test_a_broken_diffusion_checkpoint_is_refused_only_behind_the_air_gap(
+    level, files, hub, monkeypatch
+):
+    runs = []
+
+    def run(argv, **_):
+        runs.append(argv[1])
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(diffusion_module.subprocess, "run", run)
+    _cached(hub, ModelMatrixRegistry.resolve_hf_repo(DEFAULT_DIFFUSION_MODEL_ALIAS), files)
+    start = diffusion_module.DiffusionServerManager().start_server
+    if level == "on":
+        with pytest.raises(RuntimeError, match="air-gapped, so"):
+            start(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS)
+        assert "run" not in runs
+        assert "rm" not in runs
+    else:
+        assert start(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS) is True
+        assert runs[-1] == "run"
+
+
+@pytest.mark.parametrize("case", ["whole", "broken", "no drafter"])
+def test_server_start_refuses_a_broken_checkpoint_only_behind_the_air_gap(
+    level, case, hub, monkeypatch
+):
+    from tests.test_ragon_serve_engine import _stub_start
+
+    manager = VLLMServerManager()
+    _stub_start(monkeypatch, manager, {})
+    # The stand-in machine has too little free memory for this model.
+    machine = replace(HardwareManager.detect_gb10_hardware(), available_memory_gb=120.0)
+    monkeypatch.setattr(HardwareManager, "detect_gb10_hardware", classmethod(lambda cls: machine))
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: level))
+    downloads = []
+    monkeypatch.setattr(
+        "dreamference.hardware.download_model", lambda *a, **k: downloads.append(a) or True
+    )
+    repo, revision = _vllm_checkpoint()
+    _cached(hub, repo, BROKEN["no config"] if case == "broken" else WHOLE, revision)
+    if case != "no drafter":
+        _cached(hub, "o/draft", {"config.json": "{}", "model.safetensors": "w"})
+    refused = level == "on" and case != "whole"
+    try:
+        manager.start_server(
+            model=VLLM_MODEL, background=True, engine="vllm", draft_model="o/draft"
+        )
+    except (RuntimeError, TypeError) as exc:  # the launch itself is stubbed
+        assert ("air-gapped, so" in str(exc)) is refused
+        if refused:
+            assert ("o/draft" in str(exc)) is (case == "no drafter")
+    assert bool(downloads) is not refused

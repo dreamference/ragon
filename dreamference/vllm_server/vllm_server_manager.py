@@ -1121,8 +1121,22 @@ class VLLMServerManager:
                     ]
                 )
 
+        speculative = (
+            None
+            if no_draft
+            else self.resolve_speculative_config(model, draft_model, num_speculative_tokens)
+        )
         if docker_available:
             cmd = self._docker_run_prefix(port, gpu_memory_utilization, recipe, token_env)
+            # Weights that are on the disk are loaded from it, never asked for at the Hub.
+            from dreamference.hardware.model_downloader import ModelDownloader
+
+            drafter = speculative or {}
+            cmd.extend(
+                ModelDownloader.offline_env_args(
+                    model, recipe.get("revision"), drafter.get("model"), drafter.get("revision")
+                )
+            )
             # Persist torch.compile output across container lifetimes. This lands inside the
             # dreamference cache volume _docker_run_prefix mounts, so no extra -v is needed; the recipe
             # env above cannot override it, since a per-model cache root would defeat the point.
@@ -1141,11 +1155,6 @@ class VLLMServerManager:
         if quantization:
             cmd.extend(["--quantization", quantization])
 
-        speculative = (
-            None
-            if no_draft
-            else self.resolve_speculative_config(model, draft_model, num_speculative_tokens)
-        )
         if speculative:
             cmd.extend(["--speculative-config", json.dumps(speculative)])
 
@@ -2531,9 +2540,14 @@ class VLLMServerManager:
         from dreamference.config.airgapped_resolver import AirgappedResolver
         from dreamference.hardware.model_downloader import ModelDownloader
 
-        if not ModelDownloader.is_model_downloaded(model, overrides.get("revision")):
+        recipe_drafter = overrides.get("speculative_config") or {}
+        needed = [(model, overrides.get("revision"), True)]
+        needed += [(name, recipe_drafter.get("revision"), False) for name in draft_models]
+        for name, revision, tokenizer in needed:
+            if ModelDownloader.is_model_complete(name, revision, tokenizer):
+                continue
             AirgappedResolver.require_fetch(
-                f"the weights of '{model}'",
+                f"the weights of '{name}'",
                 "copy them into the Hugging Face cache (HF_HOME) from a machine that has "
                 "internet, or lift the air gap with `ragon airgapped default off`.",
             )
