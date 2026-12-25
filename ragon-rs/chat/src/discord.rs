@@ -1011,7 +1011,7 @@ impl Events {
                 self.wrong_codes += 1;
                 wrong
             }
-            Err(crate::bindings::Refused::Unreachable) => "I could not reach the accounts server to check that code; try again in a moment.".to_string(),
+            Err(crate::bindings::Refused::Unreachable) => crate::bindings::CODE_NOT_CHECKED.to_string(),
         }
     }
 

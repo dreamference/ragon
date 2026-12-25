@@ -2056,7 +2056,10 @@ class ModelGateService:
 
     def write_when_stopped(self) -> None:
         """Has the keys' counts written at `docker stop`, whose signal does to the gate what it did."""
-        loop = asyncio.get_running_loop()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # a tap ended after the loop stopped: no signal is left to wait for
 
         async def write() -> None:
             await self.key_usage.close()

@@ -1106,6 +1106,21 @@ fn host_machine_reads_the_feature_requirement_from_requirements_toml() {
     assert!(machine().automations_disabled(), "the user's CODEX_HOME file");
 }
 
+// Bug #2462.
+#[test]
+fn a_requirements_switch_that_is_not_plain_true_turns_automations_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let sys = dir.path().join("system-requirements.toml");
+    let machine = || host::HostMachine::new(dir.path(), &home).with_requirements_paths(vec![sys.clone()]);
+    use ragon_automations_sched::engine::Machine;
+    for (value, off) in [("true", false), ("false", true), ("\"true\"", true), ("\"no\"", true), ("1", true), ("[true]", true)] {
+        std::fs::write(&sys, format!("[features]\nin_app_local_automation = {value}\n")).unwrap();
+        assert_eq!(machine().automations_disabled(), off, "value {value}");
+    }
+}
+
 #[cfg(unix)]
 fn serve_health(reply: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
     use std::io::{Read, Write};
@@ -1149,10 +1164,12 @@ fn a_health_answer_that_is_not_healthy_or_has_no_usable_pool_is_unknown() {
         assert_eq!(host::model_session_pool(&url, 1, Some(4)), SessionPool::Unanswered, "{}", String::from_utf8_lossy(body));
         handle.join().unwrap();
     }
-    let reply = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec();
-    let (url, handle) = serve_health(reply);
-    assert_eq!(host::model_session_pool(&url, 1, Some(4)), SessionPool::Unanswered, "a non-2xx answer is not trusted");
-    handle.join().unwrap();
+    for (status, pool) in [(500, SessionPool::Unanswered), (401, SessionPool::MayNotAsk), (403, SessionPool::MayNotAsk)] {
+        let reply = format!("HTTP/1.1 {status} X\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{{\"session_pool\":3}}");
+        let (url, handle) = serve_health(reply.into_bytes());
+        assert_eq!(host::model_session_pool(&url, 1, Some(4)), pool, "a non-2xx answer is not trusted: {status}");
+        handle.join().unwrap();
+    }
     let (url, handle) = serve_health(Vec::new());
     assert_eq!(host::model_session_pool(&url, 1, Some(4)), SessionPool::Unanswered, "a failed connection is unknown");
     handle.join().unwrap();

@@ -23,7 +23,8 @@ from pathlib import Path
 INFO = b'{"node_id":"fixture-id","primary_id":"fixture-id","node_name":"fixture","accounts":true}'
 MODELS = b'{"data":[{"id":"stub","max_model_len":4096}]}'
 VPN = "ragon-fixture-id.netbird.selfhosted"
-PUBLIC = {"/ragon/v1/info", "/ragon/v1/ca.pem", "/ragon/v1/machine-ca.pem", "/v1/models", "/health", "/ragon-gate"}
+PUBLIC = {"/ragon/v1/info", "/ragon/v1/ca.pem", "/ragon/v1/machine-ca.pem", "/v1/models", "/health", "/metrics",
+          "/ragon-gate"}
 
 
 def openssl(*args):
@@ -123,6 +124,10 @@ def fixture(case, command, directory):
         "impostor": answers("stranger.pem"),
         "both-impostor": answers("stranger.pem"),
     }.get(case, answers("cluster.pem"))
+    if case == "pool":
+        # What ragon-serve itself says, through the door (tracker #2483).
+        behind["/health"] = (200, b"ok")
+        behind["/metrics"] = (200, b"ragon:sessions 5\n")
     if case not in ("impostor", "both-impostor", "stopped", "another-server"):
         given = "stranger.pem" if case == "found-forged" else "machine.pem"
         behind["/ragon/v1/machine-ca.pem"] = (200, Path(given).read_bytes())

@@ -77,12 +77,32 @@ def client_environment(root, port, called):
     return env
 
 
+def fresh_root() -> Path:
+    """A new folder under the short temporary base, named as the program names it.
+
+    The program answers with resolved paths, and on macOS `/tmp` is a link to `/private/tmp`.
+    """
+    # Keep the Unix socket path below the AF_UNIX limit independently of pytest's base temp.
+    root = Path(tempfile.mkdtemp(prefix="r886-", dir=None if WINDOWS else "/tmp"))
+    return root if WINDOWS else root.resolve()
+
+
+def test_the_node_folder_is_a_resolved_path(monkeypatch, tmp_path):
+    real = tmp_path / "private"
+    real.mkdir()
+    (tmp_path / "tmp").symlink_to(real)
+    made = tmp_path / "tmp" / "r886-x"
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda **_: str(made.mkdir() or made))
+    if WINDOWS:
+        pytest.skip("Windows has no /tmp link")
+    assert fresh_root() == real / "r886-x"
+
+
 @pytest.fixture
 def node(monkeypatch):
     """A client's home and its primary, whose two switches are on."""
     ragon = Path(binary("ragon")).resolve()
-    # Keep the Unix socket path below the AF_UNIX limit independently of pytest's base temp.
-    root = Path(tempfile.mkdtemp(prefix="r886-", dir=None if WINDOWS else "/tmp"))
+    root = fresh_root()
     model = HeldModel()
     asyncio.run(model.start())
     policy = {"enabled": True}

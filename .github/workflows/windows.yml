@@ -242,6 +242,7 @@ jobs:
           # It has no installation to act on here, and says so.
           { "$bin/ragon-rescue.exe" --status || true; } | grep "not set up"
           "$bin/ragon-primary-watchdog.exe" --version
+          test -f "$bin/ragon-name.exe"
       - name: Sign and verify Windows client programs
         shell: pwsh
         env:
@@ -276,6 +277,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # `ragon server start|status|stop` and the restarts, the supervisor over its stand-in engine.
           cargo test --release -p ragon-supervisor --test drills
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Its unit tests, the Windows ones among them (the named pipe, the service, the state folder).
+          cargo test --release -p ragon-supervisor --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Who may read or write the hooks secret: a Windows access list, so only this job compiles the test.
           cargo test --release -p ragon-chat --lib hooks::tests::

@@ -11,6 +11,7 @@ use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::routing::post;
 use ragon_chat::bindings::Bindings;
+use ragon_chat::bindings::Primary;
 use ragon_chat::bindings::Refused;
 use ragon_chat::bindings::accounts_mode;
 use ragon_chat::bindings::{REPAIRED_MARKER, drop_old_pairings};
@@ -30,7 +31,7 @@ async fn redeem(State(seen): State<Seen>, headers: HeaderMap, Json(body): Json<V
     if body["code"] == "ABC234" {
         (StatusCode::OK, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-fresh" })))
     } else {
-        (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_code" })))
+        (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "invalid_code" } })))
     }
 }
 
@@ -227,4 +228,35 @@ async fn a_no_accounts_answer_never_wins_over_bindings_or_the_marker() {
     std::fs::remove_file(dir.join("bindings.v2")).unwrap();
     pair(&dir, &home, "telegram", "ABC234", "42", "telegram:42").await.unwrap();
     assert!(accounts_mode(&dir, Some(false)), "a bound chat keeps accounts on");
+}
+
+/// Only the gate's `invalid_code` answer is a wrong code; a refused service key is not (#2415).
+#[tokio::test]
+async fn only_an_invalid_code_answer_is_a_wrong_code_for_every_messenger() {
+    let status = Arc::new(std::sync::atomic::AtomicU16::new(401));
+    let app = Router::new().route("/ragon/v1/bindings/redeem", post({
+        let status = status.clone();
+        move || async move {
+            let status = StatusCode::from_u16(status.load(std::sync::atomic::Ordering::SeqCst)).unwrap();
+            let code = match status.as_u16() {
+                400 => "invalid_code",
+                401 => "unauthorized",
+                _ => "forbidden",
+            };
+            (status, Json(json!({ "error": { "code": code } })))
+        }
+    }));
+    let (home, dir, _seen) = setup("statuses").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    write_primary(&dir, &gate, "node-one", None).unwrap();
+    for kind in ["telegram", "discord", "matrix", "wechat", "wecom", "kakao"] {
+        for (answer, refused) in [(401, Refused::Unreachable), (403, Refused::Unreachable), (400, Refused::Invalid)] {
+            status.store(answer, std::sync::atomic::Ordering::SeqCst);
+            let primary = Primary::load(&dir, &home).unwrap();
+            let got = primary.redeem("ABC234", kind, "42").await.unwrap_err();
+            assert_eq!(got, refused, "{kind} {answer}");
+        }
+    }
 }
