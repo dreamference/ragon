@@ -257,46 +257,51 @@ mod tests {
         assert_eq!(home_of(false).as_deref(), Some(dir));
     }
 
-    /// Run by [`a_node_set_air_gapped_in_admin_is_air_gapped_for_its_web_server`] in a child process.
-    #[test]
-    fn node_home_probe() {
-        let Some(dir) = std::env::var_os("RAGON_NODE_HOME_PROBE").map(PathBuf::from) else {
-            return;
-        };
-        // SAFETY: this child process runs this one test.
-        unsafe { enter_node_home(&dir) };
-        let policy = dir.join(".config/dreamference/config.toml");
-        assert_eq!(ragon_airgapped::user_config_file(), Some(dir.join(".config").join("dreamference").join("config.toml")));
-        assert_eq!(ragon_node_locator::home_dir().as_deref(), Some(dir.as_path()));
+    /// The web server's process, started with the service's profile as its home.
+    fn node_home_probe(dir: &Path) {
+        // SAFETY: this child process runs this one test. The service starts it without `HOME`.
+        unsafe { std::env::remove_var("HOME") };
+        // SAFETY: as above.
+        unsafe { enter_node_home(dir) };
+        let policy = dir.join(".config").join("dreamference").join("config.toml");
+        assert_eq!(ragon_airgapped::user_config_file().as_ref(), Some(&policy));
+        assert_eq!(ragon_node_locator::home_dir().as_deref(), Some(dir));
         std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
         // The file that Admin's `airgap.set` writes in the home that this server is given.
         std::fs::write(&policy, "ragon_airgapped = \"on\"\n").unwrap();
         assert!(ragon_web_server::server::public_airgap_on());
         assert!(ragon_web_server::server::thread_airgapped_on(None, None));
-        assert!(ragon_airgapped::Open::now(&["thread"], &[&dir]).is_none(), "no turn may leave");
+        assert!(ragon_airgapped::Open::now(&["thread"], &[dir]).is_none(), "no turn may leave");
         std::fs::write(&policy, "ragon_airgapped = \"off\"\n").unwrap();
         assert!(!ragon_web_server::server::public_airgap_on());
+        println!("{PROBED}");
     }
+
+    /// Said by a probe that made all its checks: one that made none must not count as a pass (#3032).
+    const PROBED: &str = "every check of the node's home was made";
 
     #[test]
     fn a_node_set_air_gapped_in_admin_is_air_gapped_for_its_web_server() {
+        if let Some(dir) = std::env::var_os("RAGON_NODE_HOME_PROBE") {
+            return node_home_probe(Path::new(&dir));
+        }
         let root = tempfile::tempdir().unwrap();
         let (node, profile) = (root.path().join("web"), root.path().join("service-profile"));
         std::fs::create_dir_all(&node).unwrap();
         std::fs::create_dir_all(&profile).unwrap();
+        // This same test again: only so does the child keep the environment it is given
+        // (test_home.rs), and only with a `HOME` in the test's folder.
         let mut probe = std::process::Command::new(std::env::current_exe().unwrap());
         probe
-            .args(["--exact", "web::tests::node_home_probe", "--nocapture"])
+            .args(["--exact", "web::tests::a_node_set_air_gapped_in_admin_is_air_gapped_for_its_web_server", "--nocapture"])
             .env("RAGON_NODE_HOME_PROBE", &node)
             .env("USERPROFILE", &profile)
-            .env_remove("HOME")
+            .env("HOME", &profile)
             .env_remove("CODEX_HOME")
-            .env_remove("DREAMFERENCE_CONFIG_PATH")
-            .env_remove(ragon_airgapped::ENV_VAR)
             .current_dir(root.path());
         let out = probe.output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains(PROBED), "{said}{}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]
