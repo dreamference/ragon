@@ -17,6 +17,7 @@ is removed, as with the switch off.
 Nothing here prints: `ensure_on_node` returns what failed, for the caller to say.
 """
 
+import json
 import os
 import pathlib
 import subprocess
@@ -27,7 +28,7 @@ from dreamference.chat import embedding
 from dreamference.chat.api_sidecar import EMBEDDINGS, SIDECARS, SPEECH, ApiSidecar
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
 from dreamference.chat.speech_sidecar import RUNNING, STT_IMAGE, SpeechSidecar
-from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.config.container_log_options import LABEL, ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
 from dreamference.node.node_settings import LINUX, NodeSettings
 from dreamference.runner import docs_index_setup
@@ -39,6 +40,8 @@ IMAGE_GROUP: Final[int] = 1000
 PYTHON: Final[str] = "/home/ubuntu/speaches/.venv/bin/python"
 MODEL_FILES: Final[tuple[str, ...]] = ("model.onnx", "tokenizer.json")
 MIB_IN_GB: Final[float] = 2**20 / 1e9
+# The label that says which node created a container; only that node stops or removes it.
+NODE_LABEL: Final[str] = "ragon.node"
 
 
 class ApiSidecars:
@@ -70,11 +73,15 @@ class ApiSidecars:
     def run_command(cls, sidecar: ApiSidecar) -> list[str]:
         """The arguments of `docker run`: on loopback, on the CPU, under a hard cap without swap."""
         # Imported here: the model server's own module asks this one for its allowances.
+        from dreamference.node.node_identity import NodeIdentity
         from dreamference.vllm_server.vllm_server_manager import TELEMETRY_OPT_OUT_ARGS
 
         cap = f"{sidecar.cap_mib}m"
+        node = NodeIdentity.read()
+        mark = ["--label", f"{NODE_LABEL}={node}"] if node else []
         common = [
-            "run", "-d", *ContainerLogOptions.args(sidecar.name), "--name", sidecar.container,
+            "run", "-d", *ContainerLogOptions.args(sidecar.name), *mark,
+            "--name", sidecar.container,
             *ContainerRestart.args(), "--network", SIDECAR_NETWORK,
             "--memory", cap, "--memory-swap", cap, "--cpus", str(CPUS),
             "-p", f"127.0.0.1:{sidecar.port}:{CONTAINER_PORT}",
@@ -134,6 +141,26 @@ class ApiSidecars:
             cls._docker("rm", "-f", sidecar.container)
 
     @classmethod
+    def started_here(cls, sidecar: ApiSidecar) -> bool:
+        """Whether this node created the container: its labels name the service and this node.
+
+        The name alone proves nothing, as anyone may give a container that name.
+        """
+        from dreamference.node.node_identity import NodeIdentity
+
+        node = NodeIdentity.read()
+        found = cls._docker("inspect", sidecar.container, "--format", "{{json .Config.Labels}}")
+        if not node or found.returncode != 0:
+            return False
+        try:
+            labels = json.loads(found.stdout)
+        except ValueError:
+            return False
+        if not isinstance(labels, dict):
+            return False
+        return labels.get(LABEL) == sidecar.name and labels.get(NODE_LABEL) == node
+
+    @classmethod
     def ensure_on_node(cls, airgapped: bool = False) -> list[str]:
         """Starts the services this node runs and removes those it no longer does.
 
@@ -161,31 +188,56 @@ class ApiSidecars:
         return problems
 
     @classmethod
-    def remove_on_node(cls) -> list[str]:
-        """Removes this node's service containers, once no model server is to use them.
+    def stop_on_node(cls) -> list[str]:
+        """Stops this node's service containers and keeps them, once no model server uses them.
 
+        An air-gapped node can only get text to speech back from the container that has its model.
         Never raises: the model server is stopped either way.
 
         Returns:
-            list[str]: One sentence per service that was not removed.
+            list[str]: One sentence per container that was not stopped.
         """
+        return cls._end_on_node(("stop",), "stopped")
+
+    @classmethod
+    def remove_on_node(cls) -> list[str]:
+        """Removes this node's service containers, with the model server.
+
+        Never raises: the model server is removed either way.
+
+        Returns:
+            list[str]: One sentence per container that was not removed.
+        """
+        return cls._end_on_node(("rm", "-f"), "removed")
+
+    @classmethod
+    def _end_on_node(cls, command: tuple[str, ...], done: str) -> list[str]:
+        """Runs `docker <command>` on each service container this node created, and no other."""
         from dreamference.node.node_identity import NodeIdentity
 
         if sys.platform != LINUX or not NodeIdentity.read():
             return []
         problems = []
         for sidecar in SIDECARS:
+            by_hand = f"`docker {' '.join(command)} {sidecar.container}`"
             try:
                 if not cls.state(sidecar):
                     continue
-                removed = cls._docker("rm", "-f", sidecar.container)
-                problem = removed.stderr.strip()[-200:] if removed.returncode != 0 else ""
+                if not cls.started_here(sidecar):
+                    problems.append(
+                        f"The container {sidecar.container} was left as it is: it does not carry "
+                        f"this node's mark, so it may belong to something else. If it is yours "
+                        f"to take, run {by_hand}."
+                    )
+                    continue
+                ran = cls._docker(*command, sidecar.container)
+                problem = ran.stderr.strip()[-200:] if ran.returncode != 0 else ""
             except (OSError, subprocess.SubprocessError) as error:
                 problem = str(error)
             if problem:
                 problems.append(
-                    f"The {sidecar.label} service was not removed: {problem}. "
-                    f"Remove it with `docker rm -f {sidecar.container}`."
+                    f"The {sidecar.label} service was not {done}: {problem}. "
+                    f"Run {by_hand} yourself."
                 )
         return problems
 
@@ -196,9 +248,16 @@ class ApiSidecars:
             cls.remove(sidecar)
             return ""
         if airgapped and sidecar is SPEECH:
-            # Its model comes from the internet. One that runs has it, and is left as it is.
-            if cls.state(sidecar) == RUNNING:
+            # Its model comes from the internet. One that runs has it, and is left as it is; one
+            # this node stopped still has it, and is started again.
+            state = cls.state(sidecar)
+            if state == RUNNING:
                 return ""
+            if state and cls.started_here(sidecar):
+                started = cls._docker("start", sidecar.container)
+                if started.returncode == 0:
+                    return ""
+                return started.stderr.strip()[-200:] or f"docker ended with {started.returncode}"
             return "it fetches its model from the internet, and this node is air-gapped"
         return cls.start(sidecar, pull=not airgapped)
 
