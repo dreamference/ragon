@@ -121,6 +121,32 @@ def test_callers_wait_in_line_and_one_text_is_in_the_model_at_a_time(served):
     assert found == [200] * 6 and served.embedder.most == 1
 
 
+def test_callers_are_held_while_the_server_is_late_to_accept():
+    service = EmbeddingService(Words())
+    server = service.server("127.0.0.1", 0)
+    callers = []
+    try:
+        # Nothing accepts yet, as when the server's thread has no turn under load. Linux then leaves a
+        # caller over the queue unconnected; macOS resets it, and the server never hears of it.
+        for _ in range(16):
+            client = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+            callers.append(client)
+            client.request("POST", "/v1/embeddings", json.dumps({"input": "a"}))
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        try:
+            found = []
+            for client in callers:
+                client.sock.settimeout(20)
+                found.append(client.getresponse().status)
+        finally:
+            server.shutdown()
+        assert found == [200] * 16
+    finally:
+        for client in callers:
+            client.close()
+        server.server_close()
+
+
 def test_a_full_line_is_a_refusal_that_can_be_tried_again(served, monkeypatch):
     monkeypatch.setattr(module, "WAIT_SECONDS", 0.05)
     for _ in range(module.MAX_REQUESTS):
