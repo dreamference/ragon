@@ -1600,7 +1600,6 @@ def test_a_gate_that_never_answers_starts_no_accounts_service(monkeypatch):
 
 def test_vllm_server_manager_start_server_hands_the_guard_to_the_psi_unit(monkeypatch):
     """Once the psi guard unit is up, the in-process watchdog stands down for it."""
-    from dreamference.vllm_server import vllm_server_manager
     from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 
     mgr = VLLMServerManager()
@@ -1619,7 +1618,7 @@ def test_vllm_server_manager_start_server_hands_the_guard_to_the_psi_unit(monkey
         def stop(self):
             self.stopped += 1
 
-    monkeypatch.setattr(vllm_server_manager, "MemoryPressureWatchdog", _Watchdog)
+    monkeypatch.setattr("dreamference.vllm_server.psi_watchdog.MemoryPressureWatchdog", _Watchdog)
     monkeypatch.setattr(PsiGuardUnit, "start", classmethod(lambda cls, name: True))
     # Read the flag when the finally block stops the unit, before it is reset.
     running_at_stop = []
