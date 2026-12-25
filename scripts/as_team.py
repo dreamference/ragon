@@ -167,7 +167,7 @@ class CodeOwners:
         return CodeOwners._matcher(pattern)(path)
 
     @staticmethod
-    @functools.lru_cache(maxsize=None)
+    @functools.cache
     def _matcher(pattern: str):
         """Return the compiled test for one pattern (built once, not once per path)."""
         if pattern == "*":
