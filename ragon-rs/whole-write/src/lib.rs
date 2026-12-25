@@ -117,11 +117,33 @@ fn copy_with(source: &Path, target: &Path, marked: bool) -> io::Result<()> {
         Err(_) => (open(false)?, false),
     };
     let before = file.metadata()?;
+    let permissions = from.metadata()?.permissions();
+    // The mark goes first: when it cannot be written nothing else has changed, and text from the
+    // internet is never there without it. A read-only file would not take it any more.
+    let mark = if marked { read_mark(source)? } else { None };
+    let old_mark = mark.as_ref().map(|_| read_mark(target));
+    if let Some(mark) = &mark {
+        write(&mark_of(target), mark)?;
+    }
     // As `std::fs::copy`: the copy gets the source's permissions, and has them before its text.
-    file.set_permissions(from.metadata()?.permissions())?;
-    let copied = replace_from(&mut file, before.len(), readable, &mut from, MOST_KEPT);
-    if copied.is_err() {
+    let copied = file
+        .set_permissions(permissions)
+        .map_err(|error| Failure {
+            error,
+            state: State::Whole,
+        })
+        .and_then(|()| replace_from(&mut file, before.len(), readable, &mut from, MOST_KEPT));
+    if let Err(failure) = &copied {
         let _ = file.set_permissions(before.permissions());
+        // A damaged file may hold new text and keeps the new mark. So does a file whose old mark
+        // cannot be read or put back: a mark too many does no harm.
+        if matches!(failure.state, State::Whole) {
+            let _ = match old_mark {
+                Some(Ok(Some(old))) => write(&mark_of(target), &old),
+                Some(Ok(None)) => std::fs::remove_file(mark_of(target)),
+                Some(Err(_)) | None => Ok(()),
+            };
+        }
     }
     copied.map_err(|failure| {
         let folders = [
@@ -134,24 +156,29 @@ fn copy_with(source: &Path, target: &Path, marked: bool) -> io::Result<()> {
                 .flatten()
                 .find_map(|folder| keep(folder, old))
         })
-    })?;
-    if marked {
-        copy_mark(source, target)?;
-    }
-    Ok(())
+    })
 }
 
-/// `CopyFileExW`, which `std::fs::copy` calls, copies the mark of a file from the internet too.
-fn copy_mark(source: &Path, target: &Path) -> io::Result<()> {
-    let stream = |path: &Path| {
-        let mut name = path.as_os_str().to_owned();
-        name.push(":Zone.Identifier");
-        PathBuf::from(name)
-    };
-    match std::fs::read(stream(source)) {
-        Ok(mark) => std::fs::write(stream(target), mark),
-        // Without a mark, or on a file system without streams, there is nothing to copy.
-        Err(_) => Ok(()),
+/// Where Windows keeps the mark of a file from the internet. `CopyFileExW`, which `std::fs::copy`
+/// calls, copies it too.
+fn mark_of(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(":Zone.Identifier");
+    PathBuf::from(name)
+}
+
+/// The mark of the file at `path`; none too on a file system without streams.
+fn read_mark(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    use io::ErrorKind::InvalidFilename;
+    use io::ErrorKind::InvalidInput;
+    use io::ErrorKind::NotFound;
+    use io::ErrorKind::Unsupported;
+    match std::fs::read(mark_of(path)) {
+        Ok(mark) => Ok(Some(mark)),
+        Err(error) => match error.kind() {
+            NotFound | InvalidFilename | InvalidInput | Unsupported => Ok(None),
+            _ => Err(error),
+        },
     }
 }
 
