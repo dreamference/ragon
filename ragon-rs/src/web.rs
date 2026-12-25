@@ -78,11 +78,7 @@ pub fn choose_home(args: &mut Vec<String>, windows: bool, node_home: &std::path:
 /// from the home (the air-gap setting, the node's advertisement, the Ragon home) is the node's, not the
 /// service account's profile: on Windows that is what `USERPROFILE` names, and it goes before `HOME`.
 fn node_environment(dir: &Path, windows: bool) -> Vec<(&'static str, PathBuf)> {
-    let mut variables = vec![("HOME", dir.to_path_buf()), ("CODEX_HOME", dir.join(".ragon"))];
-    if windows {
-        variables.push(("USERPROFILE", dir.to_path_buf()));
-    }
-    variables
+    ragon_supervisor::node_home::environment(dir, dir, windows)
 }
 
 /// Makes `dir` the home folder of this process and of what it starts.
