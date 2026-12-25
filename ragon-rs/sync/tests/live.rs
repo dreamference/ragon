@@ -192,7 +192,8 @@ async fn a_phone_follows_a_turn_on_the_laptop_answers_its_approval_steers_and_st
     let settings = Settings { exclude: vec![PathBuf::from("/home/user/secret")], ..Settings::default() };
     host.look(std::slice::from_ref(&socket), &settings).await;
     assert!(host.attached());
-    heard(&mut heard_rx, |v| v["method"] == "initialize").await;
+    let hello = heard(&mut heard_rx, |v| v["method"] == "initialize").await;
+    assert_eq!(hello["params"]["capabilities"]["experimentalApi"], true, "the wider permissions an approval asks for are sent");
     let hub_client = Arc::new(HubClient::new(&base, &secret).unwrap());
     {
         let (host, hub_client) = (host.clone(), hub_client.clone());
