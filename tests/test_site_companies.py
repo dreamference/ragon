@@ -98,9 +98,8 @@ def test_each_page_shows_the_address_as_link_and_text(code: str) -> None:
         assert re.search(rf"(?<!\d){amount}[,.\u00a0]000(?!\d)", band), amount
     assert re.search(r"(?<![\d,.\u00a0])40(?![,.]?\d)", band)
     for gone in ("600", "1.200", "2.400", "4.800", "15.000", "25.000", "2.000", "24.000", "50.000"):
-        assert not re.search(rf"(?<![\d,.\u00a0]){gone.replace('.', '[,.\u00a0]')}(?!\d)", band), (
-            gone
-        )
+        pattern = gone.replace(".", "[,.\u00a0]")
+        assert not re.search(rf"(?<![\d,.\u00a0]){pattern}(?!\d)", band), gone
 
 
 _SKIPPED_DIRS = {".git", ".venv", "node_modules", "target", "__pycache__"}
