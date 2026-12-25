@@ -361,6 +361,20 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     Ok(Primary { gate, info, verified_node_id, home: codex_home.to_path_buf(), client, ca_pem })
 }
 
+/// With accounts off: whether the gate is this machine's own primary. It names this machine's own id and
+/// follows no other; or this account has no id file (another OS account on the machine has none, node-locator
+/// `is_node`) but the machine's installed service says it is a node that follows nobody, and the gate is on this
+/// machine.
+fn gate_is_this_machine(own_id: Option<&str>, gate_id: &str, follows: Option<&str>, gate: &str, role: &ragon_node_locator::OwnRole) -> bool {
+    if follows.is_some() {
+        return false;
+    }
+    match own_id {
+        Some(id) => id == gate_id,
+        None => role.is_node && role.primary.is_none() && ragon_node_locator::host_is_local(gate),
+    }
+}
+
 /// `ragon login status --json`: one JSON line the desktop app's account window is drawn from
 /// (docs/dev/desktop.md, "Accounts"), never an error: an unreachable gate fills `error`.
 ///
@@ -470,7 +484,8 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
     {
         // With accounts off the gate has no setup page: the primary is this machine when it
         // names this machine's own id and follows no other.
-        doc["local"] = Value::Bool(info.follows.is_none() && own_node_id().as_deref() == Some(info.node_id.as_str()));
+        let role = ragon_node_locator::own_role();
+        doc["local"] = Value::Bool(gate_is_this_machine(own_node_id().as_deref(), &info.node_id, info.follows.as_deref(), &primary.gate, &role));
     }
     let entry = primary.entry();
     let session = entry.as_ref().and_then(|e| e.pointer("/tokens/access_token")).and_then(Value::as_str).is_some_and(|t| !t.is_empty());
@@ -1528,4 +1543,40 @@ pub async fn run_pair_for_platform(
         writeln!(io.out, "Note: this machine has no service key (RAGON_API_KEY or ~/.config/dreamference/service-key); the bridge cannot redeem codes without it.")?;
     }
     Ok(Outcome::done(0))
+}
+
+#[cfg(test)]
+mod machine_tests {
+    use super::gate_is_this_machine;
+    use ragon_node_locator::OwnRole;
+
+    const GATE: &str = "https://localhost:3100";
+    const ROLE_NODE: OwnRole = OwnRole { is_node: true, primary: None };
+
+    /// #2564: with accounts off, every OS account on the machine that runs the model is told so.
+    #[test]
+    fn another_os_account_on_the_primary_is_told_the_model_runs_here() {
+        // This account has the id file.
+        assert!(gate_is_this_machine(Some("t-node"), "t-node", None, GATE, &ROLE_NODE));
+        // Another account: no id file, the machine's service says it is a node that follows nobody.
+        assert!(gate_is_this_machine(None, "t-node", None, GATE, &ROLE_NODE));
+    }
+
+    #[test]
+    fn a_client_or_a_follower_or_another_node_is_not_told_so() {
+        let client = OwnRole { is_node: false, primary: None };
+        let follower = OwnRole { is_node: true, primary: Some("t-primary".into()) };
+        let unsure = OwnRole { is_node: true, primary: Some(String::new()) };
+        // No id and no service: a client of a primary on a tunnel.
+        assert!(!gate_is_this_machine(None, "t-node", None, GATE, &client));
+        // Another account of a node that follows another primary, or may.
+        assert!(!gate_is_this_machine(None, "t-node", None, GATE, &follower));
+        assert!(!gate_is_this_machine(None, "t-node", None, GATE, &unsure));
+        // A gate that is not on this machine.
+        assert!(!gate_is_this_machine(None, "t-node", None, "https://other.example:3100", &ROLE_NODE));
+        // The gate follows another primary; another node's id.
+        assert!(!gate_is_this_machine(Some("t-node"), "t-node", Some("t-primary"), GATE, &ROLE_NODE));
+        assert!(!gate_is_this_machine(None, "t-node", Some("t-primary"), GATE, &ROLE_NODE));
+        assert!(!gate_is_this_machine(Some("t-other"), "t-node", None, GATE, &ROLE_NODE));
+    }
 }
