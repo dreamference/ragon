@@ -7,7 +7,7 @@
   const APPROVALS = ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"];
   // The agent's other questions: this page has no form for them, so it says that the session waits.
   const ELSEWHERE = ["item/permissions/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request"];
-  const MAX_FRAME = 1 << 20, MAX_THREADS = 64, MAX_PENDING = 128, MAX_LOG = 64 << 10;
+  const MAX_FRAME = 1 << 20, MAX_THREADS = 64, MAX_PENDING = 128, MAX_LOG = 64 << 10, MAX_ITEMS = 64;
   let connection = null, stopped = "";
   let ws = null, calls = 1, rpc = 1, thread = null;
   const waiting = new Map(), pending = new Map();
@@ -29,6 +29,129 @@
   const threadOf = (m) => { const p = m.params || {}; return p.threadId || (p.thread && p.thread.id) || ""; };
 
   function say(node, text) { node.textContent = text; }
+
+  // What an approval asks for, as lines of text: the same list as the app's (desktop/ui/src/
+  // approval-scope.ts), both held to vectors/approval-scope.json. A field that is not known here, or
+  // that cannot be put into words, is named in `unshown`; with anything there the card has no Approve.
+  const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+  const absent = (v) => v === null || v === undefined;
+  const COMMON = ["threadId", "turnId", "itemId", "startedAtMs", "reason", "availableDecisions"];
+  const KNOWN = {
+    "item/commandExecution/requestApproval": [...COMMON, "kind", "approvalId", "environmentId", "networkApprovalContext", "command", "cwd",
+      "additionalPermissions", "commandActions", "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments"],
+    "item/fileChange/requestApproval": [...COMMON, "grantRoot"],
+  };
+  // Characters that are not seen, or that reorder the text around them, are written out.
+  const UNSEEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
+  const escaped = (c) => c === "\n" ? "\\n" : c === "\t" ? "\\t" : "\\u{" + c.charCodeAt(0).toString(16) + "}";
+  const plainLine = (v) => v.replace(UNSEEN, escaped);
+  const plainText = (v) => v.replace(UNSEEN, (c) => c === "\n" || c === "\t" ? c : escaped(c));
+  const SPECIAL = { root: "the whole disk", minimal: "the system's own files", project_roots: "the project's folders",
+    tmpdir: "the temporary folder ($TMPDIR)", slash_tmp: "/tmp" };
+  const ACCESS = { read: "May read", write: "May write", deny: "May not open" };
+  const PROTOCOL = ["http", "https", "socks5Tcp", "socks5Udp"];
+  const onlyKeys = (v, known) => Object.entries(v).every(([key, entry]) => known.includes(key) || absent(entry));
+  function keysIn(v, known, at, unshown) {
+    for (const [key, entry] of Object.entries(v)) if (!known.includes(key) && !absent(entry)) unshown.push(at + key);
+  }
+  function place(path) {
+    if (!isObject(path)) return null;
+    if (path.type === "path" && typeof path.path === "string" && path.path && onlyKeys(path, ["type", "path"])) return plainLine(path.path);
+    if (path.type === "glob_pattern" && typeof path.pattern === "string" && path.pattern && onlyKeys(path, ["type", "pattern"])) return plainLine(path.pattern) + " (pattern)";
+    if (path.type !== "special" || !isObject(path.value) || !onlyKeys(path, ["type", "value"])) return null;
+    const { kind, subpath } = path.value;
+    if (typeof kind !== "string" || !Object.hasOwn(SPECIAL, kind) || !onlyKeys(path.value, ["kind", "subpath"])) return null;
+    if (absent(subpath)) return SPECIAL[kind];
+    return kind === "project_roots" && typeof subpath === "string" ? SPECIAL[kind] + ", " + plainLine(subpath) : null;
+  }
+  function permissionLines(profile, at, unshown) {
+    if (absent(profile)) return [];
+    if (!isObject(profile)) { unshown.push(at); return []; }
+    const lines = [], { network, fileSystem } = profile;
+    keysIn(profile, ["network", "fileSystem"], at + ".", unshown);
+    if (isObject(network)) {
+      keysIn(network, ["enabled"], at + ".network.", unshown);
+      if (typeof network.enabled === "boolean") lines.push(["Network access", network.enabled ? "on, to any host" : "off"]);
+      else if (!absent(network.enabled)) unshown.push(at + ".network.enabled");
+    } else if (!absent(network)) unshown.push(at + ".network");
+    if (isObject(fileSystem)) {
+      const files = at + ".fileSystem.", places = { read: [], write: [], deny: [] };
+      const add = (access, name) => { if (!places[access].includes(name)) places[access].push(name); };
+      keysIn(fileSystem, ["read", "write", "entries", "globScanMaxDepth"], files, unshown);
+      for (const access of ["read", "write"]) {
+        const list = fileSystem[access];
+        if (absent(list)) continue;
+        if (Array.isArray(list) && list.every((entry) => typeof entry === "string" && entry)) for (const entry of list) add(access, plainLine(entry));
+        else unshown.push(files + access);
+      }
+      if (Array.isArray(fileSystem.entries)) {
+        for (const entry of fileSystem.entries) {
+          const name = isObject(entry) && onlyKeys(entry, ["path", "access"]) ? place(entry.path) : null;
+          const access = isObject(entry) && typeof entry.access === "string" && Object.hasOwn(ACCESS, entry.access) ? entry.access : null;
+          if (name && access) add(access, name);
+          else if (!unshown.includes(files + "entries")) unshown.push(files + "entries");
+        }
+      } else if (!absent(fileSystem.entries)) unshown.push(files + "entries");
+      for (const access of ["read", "write", "deny"]) if (places[access].length) lines.push([ACCESS[access], places[access].join("\n")]);
+      if (typeof fileSystem.globScanMaxDepth === "number") lines.push(["Patterns reach", fileSystem.globScanMaxDepth + " folders deep"]);
+      else if (!absent(fileSystem.globScanMaxDepth)) unshown.push(files + "globScanMaxDepth");
+    } else if (!absent(fileSystem)) unshown.push(at + ".fileSystem");
+    return lines;
+  }
+  const CHANGE = { add: "Create", delete: "Delete", update: "Change" };
+  function changeLines(changes) {
+    const lines = (Array.isArray(changes) ? changes : []).map((c) => {
+      if (!isObject(c) || typeof c.path !== "string" || !c.path) return "";
+      const kind = isObject(c.kind) ? c.kind : {};
+      return typeof kind.move_path === "string" && kind.move_path ? "Move " + plainLine(c.path) + " to " + plainLine(kind.move_path)
+        : (CHANGE[kind.type] || "Change") + " " + plainLine(c.path);
+    });
+    return lines.includes("") ? [] : lines;
+  }
+  function approvalScope(method, params, item) {
+    const p = isObject(params) ? params : {}, unshown = [], lines = [];
+    keysIn(p, KNOWN[method], "", unshown);
+    const read = (key) => {
+      if (typeof p[key] === "string") return p[key];
+      if (!absent(p[key])) unshown.push(key);
+      return "";
+    };
+    const line = (label, value) => { if (value) lines.push([label, plainLine(value)]); };
+    const reason = plainText(read("reason"));
+    let command = "";
+    if (method === "item/commandExecution/requestApproval") {
+      command = read("command") || item.command || "";
+      if (p.kind === "writeStdin") lines.push(["Kind", "input for a program that is already running"]);
+      else if (!absent(p.kind) && p.kind !== "command") unshown.push("kind");
+      line("In folder", read("cwd"));
+      const network = p.networkApprovalContext;
+      if (isObject(network)) {
+        keysIn(network, ["host", "protocol"], "networkApprovalContext.", unshown);
+        if (typeof network.host === "string" && network.host.trim()) {
+          const known = PROTOCOL.includes(network.protocol);
+          if (!known && !absent(network.protocol)) unshown.push("networkApprovalContext.protocol");
+          line("Network host", network.host + (known ? " (" + network.protocol + ")" : ""));
+        } else unshown.push("networkApprovalContext.host");
+      } else if (!absent(network)) unshown.push("networkApprovalContext");
+      lines.push(...permissionLines(p.additionalPermissions, "additionalPermissions", unshown));
+      if (!command.trim() && !isObject(network)) unshown.push("command");
+      if (p.environmentId !== "local") line("Environment", read("environmentId"));
+    } else {
+      line("Write anywhere under, until this session ends", read("grantRoot"));
+      if (!item.files.length) unshown.push("files");
+    }
+    return { command: plainText(command), reason, lines, unshown };
+  }
+  // The items the approvals are about: a request names its item and leaves the files out.
+  const items = new Map();
+  function noteItem(t, item) {
+    if (!isObject(item) || typeof item.id !== "string" || !["commandExecution", "fileChange"].includes(item.type)) return;
+    const key = JSON.stringify([t, item.id]);
+    items.delete(key);
+    items.set(key, item.type === "fileChange" ? { files: changeLines(item.changes) } : { files: [], command: typeof item.command === "string" ? item.command : "" });
+    if (items.size > MAX_ITEMS) items.delete(items.keys().next().value);
+    if (t === thread && [...(approvals.get(t) || new Map()).values()].some((entry) => entry.message.params?.itemId === item.id)) renderApprovals();
+  }
   // One frame of the relay's tab protocol: {call, message} out, {answer, result|error} back.
   function call(message) {
     if (!ws || stopped) return Promise.reject(new Error("disconnected"));
@@ -187,6 +310,8 @@
       else say($("route"), (elsewhere ? "A question" : "An approval") + " is waiting in another session.");
     } else if (m.method === "turn/completed" && m.params) {
       if (m.params.turn?.status !== "interrupted") notify("turn", threadOf(m));
+    } else if ((m.method === "item/started" || m.method === "item/completed") && m.params) {
+      noteItem(threadOf(m), m.params.item);
     } else if (m.method === "item/agentMessage/delta" && m.params) {
       const t = threadOf(m);
       if (!t || typeof t !== "string" || t.length > 256) return;
@@ -234,7 +359,9 @@
       ws.onopen = async () => {
         try {
           await call(host === null ? { type: "work/start" } : { type: "work/start", host });
-          await send("initialize", { clientInfo: { name: "ragon-phone", title: "Ragon phone page", version: "1" } });
+          await send("initialize", { clientInfo: { name: "ragon-phone", title: "Ragon phone page", version: "1" },
+            // Without it the app-server leaves `additionalPermissions` out of what it asks.
+            capabilities: { experimentalApi: true } });
           await call({ type: "work/send", message: { method: "initialized" } });
           resolve();
         } catch (e) { reject(e); }
@@ -261,8 +388,21 @@
       box.append(what); $("approvals").append(box);
       return;
     }
-    const p = message.params || {};
-    say(what, p.command || p.reason || message.method);
+    const p = message.params || {}, file = message.method === "item/fileChange/requestApproval";
+    const item = items.get(JSON.stringify([t, p.itemId])) || { files: [] };
+    const scope = approvalScope(message.method, p, item), whole = !scope.unshown.length;
+    what.className = "ask";
+    say(what, scope.command || (file ? "Change these files?" : isObject(p.networkApprovalContext) ? "Reach this host?" : "Run a command?"));
+    const lines = [...(file && item.files.length ? [["Files", item.files.join("\n")]] : []), ...(scope.reason ? [["Why", scope.reason]] : []), ...scope.lines];
+    for (const [label, value] of lines) {
+      const row = document.createElement("div");
+      say(row, label + ": " + value); what.append(row);
+    }
+    if (!whole) {
+      const row = document.createElement("div");
+      say(row, "This request asks for something this page cannot show (" + scope.unshown.join(", ") + "). Answer it in the Ragon app or the terminal.");
+      what.append(row);
+    }
     const yes = document.createElement("button"); say(yes, "Approve");
     const no = document.createElement("button"); say(no, "Decline"); no.className = "no";
     const note = document.createElement("div"); note.className = "note";
@@ -288,7 +428,7 @@
       if (thread === t) renderApprovals();
     };
     yes.onclick = () => answer("accept"); no.onclick = () => answer("decline");
-    box.append(what, yes, no, note); $("approvals").append(box);
+    box.append(what, ...(whole ? [yes] : []), no, note); $("approvals").append(box);
   }
 
   async function sessions() {
@@ -306,7 +446,8 @@
   }
   async function attach(id, name) {
     await ready();
-    await send("thread/resume", { threadId: id });
+    const resumed = await send("thread/resume", { threadId: id });
+    for (const turn of Array.isArray(resumed?.thread?.turns) ? resumed.thread.turns : []) for (const item of Array.isArray(turn?.items) ? turn.items : []) noteItem(id, item);
     thread = id; $("open").hidden = false; say($("title"), name);
     say($("log"), logs.get(id) || ""); renderApprovals();
   }
