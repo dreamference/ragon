@@ -23,6 +23,7 @@ from test_advisor_command import FakeKeys, FakeProbe, FakeSource, FakeSystem, pi
 
 from dreamference.advisor import AdvisorEnv, AdvisorState, StubAdvisorEngine
 from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.chat.google_service import GoogleService
 from dreamference.chat.image_search_sidecar import ImageSearchSidecar
 from dreamference.chat.searxng_sidecar import SearxngSidecar
@@ -91,6 +92,10 @@ class Box:
             keys=FakeKeys(tmp_path),
             manifest_sha256=pinned(),
         )
+        target = staticmethod(
+            self.env.system.set_default_target
+        )  # the end of a pairing asks the host
+        monkeypatch.setattr(SystemdHost, "set_default_target", target)
 
     def set_containers(self, states: dict[str, str]) -> None:
         containers = {
@@ -250,12 +255,25 @@ def test_server_start_on_an_advisor_machine_creates_nothing(advisor, monkeypatch
     assert capsys.readouterr().out.count("\n") == 1
 
 
-def test_server_start_never_stops_the_forge_of_record(advisor, capsys):
+def test_server_start_stops_even_the_forge_of_record_and_says_how_to_get_it_back(advisor, capsys):
     ForgeSettings.update_state(role=ROLE_RECORD)
     advisor.units.on = True
     advisor.server_start()
+    said = capsys.readouterr().out
+    assert not advisor.units.on
+    assert "forge of record" in said and "ragon-admin forge move" in said
+    assert ForgeSettings.enabled() and ForgeSettings.role() == ROLE_RECORD
+    assert run(advisor.env, "remove") == 0
     assert advisor.units.on
-    assert "ragon-admin forge move" in capsys.readouterr().out
+
+
+def test_a_windows_half_claims_nothing_that_it_did_not_stop(advisor, monkeypatch, capsys):
+    """Its services are Windows programs, which this change does not stop."""
+    monkeypatch.setattr("sys.platform", "win32")
+    advisor.server_start()
+    assert "Off here" not in capsys.readouterr().out
+    rows = status_rows(monkeypatch)
+    assert rows["Machine Role"] == "advisor" and "Off Here" not in rows
 
 
 def test_a_service_that_does_not_stop_is_named(advisor, monkeypatch, capsys):
@@ -315,6 +333,28 @@ def test_the_end_of_the_pairing_starts_them_again(advisor):
     with LinkAuthorization.interval(advisor.root, "node-b", lambda stage: "node-b", end=True):
         pass
     assert set(advisor.states().values()) == {"running"} and advisor.units.on
+
+
+@pytest.mark.parametrize("wipe", [False, True])
+def test_the_end_of_the_pairing_brings_the_desktop_back(advisor, wipe):
+    assert advisor.env.system.default_target() == "multi-user.target"
+    with LinkAuthorization.interval(
+        advisor.root, "node-b", lambda stage: "node-b", end=True, wipe=wipe
+    ):
+        pass
+    assert advisor.env.system.default_target() == "graphical.target"
+    assert AdvisorState.read(advisor.root).previous_target is None
+
+
+def test_a_desktop_that_does_not_come_back_is_said_and_stays_on_record(
+    advisor, monkeypatch, capsys
+):
+    refuse = Mock(side_effect=subprocess.CalledProcessError(1, "sudo"))
+    monkeypatch.setattr(SystemdHost, "set_default_target", refuse)
+    with LinkAuthorization.interval(advisor.root, "node-b", lambda stage: "node-b", end=True):
+        pass
+    assert "sudo systemctl set-default graphical.target" in capsys.readouterr().err
+    assert AdvisorState.read(advisor.root).previous_target == "graphical.target"
 
 
 def test_a_wipe_starts_nothing(advisor):
@@ -471,7 +511,9 @@ def status_rows(monkeypatch) -> dict[str, str]:
 def test_status_shows_the_role_and_what_is_off(advisor, monkeypatch, capsys):
     rows = status_rows(monkeypatch)
     assert "advisor" in rows["Machine Role"]
-    assert rows["Off Here"] == "search, image search, speech-to-text, mail, the code forge"
+    assert rows["Off Here"].startswith(
+        "search, image search, speech-to-text, mail, the code forge ("
+    )
     assert "Still Running" not in rows
     assert run(advisor.env, "status") == 0
     assert "off here: search, image search" in capsys.readouterr().out
@@ -480,7 +522,7 @@ def test_status_shows_the_role_and_what_is_off(advisor, monkeypatch, capsys):
 def test_status_names_a_service_that_runs_all_the_same(advisor, monkeypatch):
     advisor.set_containers({SEARCH: "running"})
     rows = status_rows(monkeypatch)
-    assert rows["Off Here"] == "image search, speech-to-text, mail, the code forge"
+    assert rows["Off Here"].startswith("image search, speech-to-text, mail, the code forge (")
     assert rows["Still Running"].startswith("search")
 
 
