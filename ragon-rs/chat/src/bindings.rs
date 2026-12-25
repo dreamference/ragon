@@ -544,12 +544,10 @@ impl Primary {
                 _ => Err(Refused::Unreachable),
             };
         }
-        let wrong_code = if kind == "wecom" {
-            status == reqwest::StatusCode::BAD_REQUEST
-                && value.pointer("/error/code").and_then(Value::as_str) == Some("invalid_code")
-        } else {
-            status.is_client_error()
-        };
+        // Only the gate's `invalid_code` is a wrong code: a refused service key (401, 403) or any
+        // other answer says nothing about the code the person typed (#2415).
+        let wrong_code = status == reqwest::StatusCode::BAD_REQUEST
+            && value.pointer("/error/code").and_then(Value::as_str) == Some("invalid_code");
         if wrong_code { Err(Refused::Invalid) } else { Err(Refused::Unreachable) }
     }
 }
