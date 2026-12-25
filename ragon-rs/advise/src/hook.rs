@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ChildStdout, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -66,6 +66,8 @@ pub struct Env {
     /// The wait limit: 3 minutes interactive, 20 minutes for a background task (rulings 76, 77).
     pub wait: Duration,
     pub(crate) deadline: Option<Instant>,
+    /// When a hook stops collecting what it sends, with or without the time limit.
+    collect_by: Option<Instant>,
     /// How long to wait behind another consult before skipping.
     pub queue_wait: Duration,
     pub probe_timeout: Duration,
@@ -101,6 +103,7 @@ impl Env {
             paired: false,
             wait: Duration::from_secs(180),
             deadline: None,
+            collect_by: None,
             queue_wait: Duration::from_secs(60),
             probe_timeout: Duration::from_secs(2),
             skip_file: home.join("skip"),
@@ -192,6 +195,13 @@ impl Env {
     pub fn set_time_limit(&mut self, settings: &toml::Table, started: Instant) {
         let enabled = settings.get("features").and_then(|f| f.get("advisor_time_limit")).and_then(toml::Value::as_bool) == Some(true);
         self.deadline = enabled.then(|| started + self.wait.min(TIME_LIMIT));
+        // Inside the hook's own timeout, which would end it with nothing said.
+        self.collect_by = Some(self.deadline.unwrap_or(started + self.wait));
+    }
+
+    /// When a hook stops collecting what it sends: git is ended then. `None` before the hook's start is known.
+    pub fn collect_by(&self) -> Option<Instant> {
+        self.collect_by
     }
 
     fn wait_limit(&self) -> Duration {
@@ -422,6 +432,8 @@ fn consult_packet(
 struct Diff {
     text: String,
     hash: String,
+    /// The time limit ended before git did: there is no diff, not an empty one.
+    late: bool,
 }
 
 /// Keep just the two ends of the diff. Hash the whole decoded stream so changes in the omitted
@@ -480,27 +492,67 @@ fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
         head.push_str(&packet::cut_marker(chars - packet::DIFF_CAP_CHARS));
     }
     head.extend(tail);
-    Ok(Diff { text: head, hash: format!("{hash:016x}") })
+    Ok(Diff { text: head, hash: format!("{hash:016x}"), late: false })
 }
 
+/// The time limit ended before git did.
+struct Late;
+
+/// Hands git's standard output to `keep`; `None` when git failed. At `deadline` git is ended.
+///
 /// The hooks run outside the sandbox in a checkout whose config the agent can write, so git goes
 /// through `ragon_safegit`, which starts none of the programs that config names.
-fn git_diff(cwd: &Path, head: &str) -> Diff {
+fn read_git<T: Send + 'static>(
+    cwd: &Path,
+    args: &[&str],
+    deadline: Option<Instant>,
+    keep: impl FnOnce(ChildStdout) -> io::Result<T> + Send + 'static,
+) -> Result<Option<T>, Late> {
+    let Ok(mut child) = ragon_safegit::command(cwd, args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+        return Ok(None);
+    };
+    let output = child.stdout.take().expect("piped git stdout");
+    let (send, receive) = mpsc::channel();
+    // A read of git's output cannot be given a time limit, so it has its own thread.
+    std::thread::spawn(move || {
+        let _ = send.send(keep(output));
+    });
+    let read = match deadline {
+        None => receive.recv().ok(),
+        Some(end) => match receive.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Late);
+            }
+            read => read.ok(),
+        },
+    };
+    let read = read.and_then(Result::ok);
+    if read.is_none() {
+        let _ = child.kill();
+    }
+    Ok(read.filter(|_| child.wait().is_ok_and(|status| status.success())))
+}
+
+/// What git prints in `cwd`, for the parts of a consult that are collected before it asks: `None`
+/// when git failed or did not end by `deadline`.
+pub fn git_output(cwd: &Path, args: &[&str], deadline: Option<Instant>) -> Option<Vec<u8>> {
+    let whole = |mut output: ChildStdout| {
+        let mut bytes = Vec::new();
+        output.read_to_end(&mut bytes).map(|_| bytes)
+    };
+    read_git(cwd, args, deadline, whole).ok().flatten()
+}
+
+fn git_diff(cwd: &Path, head: &str, deadline: Option<Instant>) -> Diff {
     let mut args = vec!["diff"];
     if !head.is_empty() {
         args.push(head);
     }
-    let Ok(mut child) = ragon_safegit::command(cwd, &args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
-        return Diff::default();
-    };
-    let captured = capture_diff(child.stdout.take().expect("piped git stdout"));
-    if captured.is_err() {
-        let _ = child.kill();
-    }
-    if child.wait().is_ok_and(|status| status.success()) {
-        captured.unwrap_or_default()
-    } else {
-        Diff::default()
+    match read_git(cwd, &args, deadline, |output| capture_diff(output)) {
+        Ok(diff) => diff.unwrap_or_default(),
+        Err(Late) => Diff { late: true, ..Diff::default() },
     }
 }
 
@@ -606,7 +658,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     let own_command = data["tool_use_id"].as_str().and_then(|id| rollout.command(id));
 
     let captured_diff = std::cell::OnceCell::new();
-    let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head));
+    let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head, env.collect_by));
     let (kind, consult_kind, round, question, event_name) = match event {
         Event::PostToolUse => match own_command.and_then(|own| gate::stuck(&rollout, own, &state)) {
             Some(Consult::Stuck { key, round, prior }) => {
@@ -635,6 +687,10 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         },
         Event::Stop => {
             let current = diff();
+            if current.late {
+                store.log(&session, "verdict", "timeout", "git did not finish the diff within the wait limit");
+                return Some(json!({"systemMessage": NO_ANSWER}).to_string());
+            }
             let changed = current.hash != state.diff_hash && !current.text.is_empty();
             let active = data["stop_hook_active"].as_bool().unwrap_or(false);
             match gate::verdict(items, &state, active, changed) {
@@ -657,7 +713,14 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         }
     }
     let env = &found;
+    let collecting = Instant::now();
     let current_diff = diff();
+    let ledger_text = ledger(&rollout_text, &cwd);
+    // Git ran into the limit: a question now would outlast the hook, which would end with nothing said.
+    if env.collect_by.is_some_and(|by| collecting < by && Instant::now() >= by) {
+        store.log(&session, kind, "timeout", "git did not finish the diff and the ledger within the wait limit");
+        return Some(json!({"systemMessage": NO_ANSWER}).to_string());
+    }
     // Opened at the first words, after the packet's git commands: a child started while the preview is
     // open would hold its locks, and the terminal would miss the words for that long.
     let mut preview = None;
@@ -672,7 +735,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         Ok(())
     };
     let (result, millis) = consult_packet(env, items, &question, || packet::build(&Inputs {
-        items, ledger: &ledger(&rollout_text, &cwd), diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
+        items, ledger: &ledger_text, diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
     }), &mut display);
 
     // What the answer leaves for later: the advice about a failing command, or that the turn was sent back.
@@ -750,7 +813,7 @@ pub fn ask_answer(env: &Env, question: &str, cwd: &Path, mut display: impl FnMut
     let env = &env;
     let store = Store::new(&env.home);
     let (result, millis) = consult_packet(env, &[], question, || packet::build(&Inputs {
-        items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD").text, question, cap_chars: env.cap_chars,
+        items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD", env.deadline).text, question, cap_chars: env.cap_chars,
     }), &mut display);
     match result {
         Ok(answer) => {
