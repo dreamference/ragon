@@ -432,3 +432,58 @@ def test_dreamference_cli_controller_inspect_run_sample_prompts_reports_a_non_20
     assert all(resp.close.called for resp in responses)
     printed = [str(c.args[0]) for c in out.print.call_args_list]
     assert printed.count("[red]Error 500[/red]\n") == 4
+
+
+INIT_HOST = "http://192.0.2.10:8000"
+
+
+@pytest.fixture
+def init_on_a_fresh_home(tmp_path, monkeypatch, capsys):
+    """Runs `ragon-admin init --vllm-host`; only the processes it would start are recorded."""
+    from dreamference.cli.first_run import FirstRun
+    from dreamference.runner import CodexInstaller
+
+    started = []
+
+    def record(cls, log, command, env, timeout, shown):
+        started.append((shown, env.get("DREAMFERENCE_VLLM_HOST")))
+        if "-o" in command:
+            answer = pathlib.Path(command[command.index("-o") + 1])
+            answer.write_text("ready", encoding="utf-8")
+        return 0
+
+    class NoIndex:
+        def index_workspace(self, force_reindex=False):
+            return {"total_indexed_files": 0, "total_ast_symbols": 0}
+
+    monkeypatch.delenv("DREAMFERENCE_VLLM_HOST", raising=False)
+    monkeypatch.setattr("dreamference.cli.first_run.shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        CodexInstaller, "get_codex_executable", classmethod(lambda cls: "/opt/ragon/bin/ragon")
+    )
+    monkeypatch.setattr(FirstRun, "log_path", classmethod(lambda cls: tmp_path / "first-run.log"))
+    monkeypatch.setattr(FirstRun, "logged", classmethod(record))
+    monkeypatch.setattr("dreamference.context_engine.ContextEngine", NoIndex)
+    monkeypatch.setattr(DreamferenceCLIController, "_ask_auth_role", classmethod(lambda cls: None))
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "dreamference.toml"
+    DreamferenceCLIController.run_cli(["--config", str(config), "init", "--vllm-host", INIT_HOST])
+    return config, started, capsys.readouterr().out
+
+
+def test_init_with_vllm_host_runs_its_first_steps_against_that_server(init_on_a_fresh_home):
+    _, started, out = init_on_a_fresh_home
+    assert f"Target Host:     {INIT_HOST}" in out
+    # Another machine's server: nothing is downloaded or started here.
+    assert out.count(f"skipped: the model server is {INIT_HOST}, not this machine") == 2
+    assert [shown.split('"')[0].strip() for shown, _ in started] == [
+        "ragon-admin host check",
+        "ragon exec",
+    ]
+    assert started[-1][1] == INIT_HOST
+
+
+@pytest.mark.xfail(strict=True, reason="bug #3815: init does not save --vllm-host")
+def test_init_with_vllm_host_writes_that_server_into_the_config(init_on_a_fresh_home):
+    config, _, _ = init_on_a_fresh_home
+    assert INIT_HOST in config.read_text(encoding="utf-8")
