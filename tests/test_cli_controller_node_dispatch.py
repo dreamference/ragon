@@ -317,6 +317,90 @@ def test_node_provision_prepare_askpass_and_power(monkeypatch, tmp_path):
     assert _go(tmp_path, "node", "power", "status", "n1") in (0, 1, 2)
 
 
+def test_node_provision_passes_every_flag_to_the_provisioner(monkeypatch, tmp_path):
+    """`node provision` through run_cli hands NodeProvisioner exactly what the flags say."""
+    prov = _patch(monkeypatch, "dreamference.node.node_provisioner", "NodeProvisioner")
+    # Every flag with a value that is not its default, then the defaults alone.
+    prov["NodeProvisioner"].return_value.run.return_value = 7
+    flags = [
+        "h1",
+        "h2",
+        "--all",
+        "--user",
+        "builder",
+        "--model",
+        "qwen3.8-27b-nvfp4-dflash2",
+        "--from",
+        "release=0.9.12",
+        "--per-host-password",
+        "--mesh",
+        "--web",
+        "--no-start",
+        "--no-forge",
+        "--restart",
+        "--os-update",
+        "--dry-run",
+        "--via",
+        "jump-host",
+        "--match",
+        "zgx-",
+        "--start-timeout",
+        "900",
+        "--model-source",
+        "hf",
+        "--role",
+        "night",
+    ]
+    assert _go(tmp_path, "node", "provision", *flags) == 7
+    assert _go(tmp_path, "node", "provision", "h1") == 7
+    assert [c.args for c in prov["NodeProvisioner"].call_args_list] == [
+        (
+            ["h1", "h2"],
+            {
+                "all": True,
+                "user": "builder",
+                "model": "qwen3.8-27b-nvfp4-dflash2",
+                "source": "release=0.9.12",
+                "per_host_password": True,
+                "mesh": True,
+                "web": True,
+                "no_start": True,
+                "no_forge": True,
+                "restart": True,
+                "os_update": True,
+                "dry_run": True,
+                "via": "jump-host",
+                "match": "zgx-",
+                "start_timeout": 900,
+                "role": "night",
+                "model_source": "hf",
+            },
+        ),
+        (
+            ["h1"],
+            {
+                "all": False,
+                "user": None,
+                "model": None,
+                "source": "this",
+                "per_host_password": False,
+                "mesh": False,
+                "web": False,
+                "no_start": False,
+                "no_forge": False,
+                "restart": False,
+                "os_update": False,
+                "dry_run": False,
+                "via": None,
+                "match": None,
+                "start_timeout": None,
+                "role": None,
+                "model_source": "copy",
+            },
+        ),
+    ]
+
+
 def test_host_and_code_commands(monkeypatch, tmp_path):
     host = _patch(monkeypatch, "dreamference.vllm_server", "HostSafetySetup")
     host["HostSafetySetup"].check.return_value = True
