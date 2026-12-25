@@ -56,3 +56,20 @@ After changing the switch, restart the bridge. Use `ragon chat wecom off` or
 `ragon chat kakao relay off` to remove the corresponding setup.
 
 At `/airgapped on`, Signal, Telegram, Discord, KakaoTalk and WeChat pause. A Telegram or Discord message still waiting for that messenger's rate limit is then withheld, and the chat gets one line about it; a waiting Matrix message is sent, because Matrix stays on the node. A private Matrix homeserver on the node can keep working. You can also use the [Web UI](../web.md) from your phone.
+
+## Message log for the Admin
+
+The node can keep the private messages of the KakaoTalk, WeChat and WeCom bridges, received and
+sent, for 30 days, so that an admin can read them. It is off by default, and nothing is kept until
+you turn it on. Tell the people who write to the node before you do.
+
+```toml
+[features]
+message_log = true
+```
+
+- An admin of the primary node reads the log in the Admin UI, on the Fleet audit log page. Other users cannot.
+- Only the primary's own bridges are logged. Group messages are never in it.
+- The log is a private file on the node, readable by the node's own user. Messages older than 30
+  days are removed while a bridge runs, also after the switch is turned off.
+- The bridge notices a change of the switch within a minute; no restart is needed.
