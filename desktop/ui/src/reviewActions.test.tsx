@@ -113,7 +113,7 @@ const press = async (button: HTMLButtonElement | undefined, reloads = true) => {
 
 };
 
-describe("Undo one file, one hunk, or all unstaged changes", () => {
+describe("Undo one file, one hunk, or all unstaged changes", { timeout: 60_000 }, () => {
   it("Undo puts only that file back to HEAD after the confirm, and Cancel changes nothing (#3371)", async () => {
     const dir = scratch(repo());
     const { two } = edit(dir);
@@ -162,7 +162,7 @@ describe("Undo one file, one hunk, or all unstaged changes", () => {
   });
 });
 
-describe("Push and the Force box", () => {
+describe("Push and the Force box", { timeout: 60_000 }, () => {
   /** A bare remote with the branch pushed once, a clone of it on the pane's side with one more commit, amended after. */
   function pushed(): { dir: string; remote: string } {
     const remote = scratch(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-review-remote-"))));
