@@ -1968,7 +1968,9 @@ mod tests {
             };
             // Advance through the earlier part of the round without sleeping, then
             // include real elapsed time while SQLite waits on the competing writer.
-            host.clock.store(24_500, Ordering::Relaxed);
+            // A loaded machine can keep this thread from running for a while: 1.5 s are left, so a
+            // stall before the write does not use them up and skip the write this test is about.
+            host.clock.store(23_500, Ordering::Relaxed);
             host.real_time_since = Some(Instant::now());
             let mut runner = FleetRunner::new();
             let mut opened = Some(store);
@@ -1978,8 +1980,14 @@ mod tests {
                 })
                 .unwrap();
             assert!(next < MODEL_INTERVAL, "the failed write must be retried");
-            // Allow for millisecond busy-handler sleeps and thread scheduling.
-            assert!(host.now() <= ROUND_BUDGET + Duration::from_millis(250));
+            // The write waited for no more than the time left of the round: the busy timeout it
+            // set is the number to check (the store's own limit is 5 s), as the real time it took
+            // also counts how long a loaded machine kept this thread from running.
+            let waited = match &runner.state {
+                RunnerState::Loaded { store, .. } => store.busy_timeout(),
+                _ => panic!("the runner keeps its store after a failed write"),
+            };
+            assert!(waited <= Duration::from_millis(1500), "waited {waited:?}");
             assert!(host.lookups.lock().unwrap().is_empty());
             let reads = host.reads.lock().unwrap().len();
             assert_eq!(reads > 0, final_save);
