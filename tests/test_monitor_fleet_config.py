@@ -148,3 +148,36 @@ def test_a_good_file_is_kept_as_the_last_good_copy(home, capsys):
 def test_review_cases_refuse_at_the_line_the_rust_reader_does(text, line):
     parsed, errors = FleetConfig.check_text(text, NODES)
     assert parsed is None and errors[0][0] == line, errors
+
+
+def test_check_uses_the_given_file_and_names(home, capsys):
+    """Each flag has its own line in the answer, so none of the three can be dropped."""
+    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n", encoding="utf-8")
+    target = home / "monitor/wrong.toml"
+    # `node-c` is paired here, but it is not one of the names given with --nodes.
+    target.write_text(
+        '[client."desk-1"]\nalways_on = true\n'
+        '[client."desk-9"]\nalways_on = true\n'
+        '[node."node-x"]\nmay_be_off = true\n'
+        '[node."node-c"]\nmay_be_off = true\n',
+        encoding="utf-8",
+    )
+    names = ["--nodes", "node-a,node-x", "--clients", "desk-1"]
+    assert _run("fleet", "check", "--file", str(target), *names) == 1
+    err = capsys.readouterr().err
+    assert "wrong.toml:3:" in err and "desk-9" in err
+    assert "wrong.toml:7:" in err and "node-c" in err
+    assert "desk-1" not in err and "node-x" not in err
+
+
+def test_show_uses_the_given_file_and_names(home, capsys):
+    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n", encoding="utf-8")
+    target = home / "monitor/other.toml"
+    target.write_text(
+        '[client."desk-1"]\nalways_on = true\n[node."node-x"]\nmay_be_off = true\n',
+        encoding="utf-8",
+    )
+    names = ["--nodes", "node-x", "--clients", "desk-1"]
+    assert _run("fleet", "show", "--file", str(target), *names) == 0
+    shown = capsys.readouterr().out
+    assert "desk-1" in shown and "node-x" in shown
