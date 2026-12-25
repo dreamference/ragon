@@ -1039,20 +1039,150 @@ pub fn sealed_at(ids: &[&str], cwd: &Path) -> bool {
     resolve_in(ids, std::env::var(ENV_VAR).ok(), cwd).level == Level::On
 }
 
-/// The state of one file of the level: when it was written, its size and, where there is one, its
-/// inode; `None` for a file that is not there.
-type FileState = Option<(std::time::SystemTime, u64, u64)>;
+/// What tells a file or a folder from another one and from itself after a change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileState {
+    written: std::time::SystemTime,
+    /// The system's own time of the last change, a rename and a new `written` included, since the
+    /// Unix epoch. No program can set it back.
+    changed: std::time::Duration,
+    len: u64,
+    /// The disk and the number there; `None` on a file system without one.
+    id: Option<(u64, u128)>,
+}
 
-fn file_states(files: impl IntoIterator<Item = PathBuf>) -> Vec<FileState> {
-    let state = |file: PathBuf| {
-        let meta = std::fs::metadata(file).ok()?;
-        #[cfg(unix)]
-        let id = std::os::unix::fs::MetadataExt::ino(&meta);
-        #[cfg(not(unix))]
-        let id = 0;
-        Some((meta.modified().ok()?, meta.len(), id))
+impl FileState {
+    /// `Ok(None)` for a file that is not there.
+    fn of(path: &Path) -> std::io::Result<Option<FileState>> {
+        let read = || -> std::io::Result<FileState> {
+            let meta = std::fs::metadata(path)?;
+            let (changed, id) = changed_and_id(path, &meta)?;
+            Ok(FileState {
+                written: meta.modified()?,
+                changed,
+                len: meta.len(),
+                id,
+            })
+        };
+        match read() {
+            Ok(state) => Ok(Some(state)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Whether a change right now could get the time that this state has.
+    fn is_fresh(&self, now: std::time::Duration) -> bool {
+        now.abs_diff(self.changed) < CLOCK_TICK
+    }
+
+    /// Whether a folder above a watched one is the one it was and was not moved meanwhile. What comes
+    /// and goes in it says nothing about the policy, and changes both times at once; a rename of the
+    /// folder changes `changed` alone, and shows unless something came or went in it afterwards.
+    fn stayed(&self, before: &FileState) -> bool {
+        let entries_changed = || {
+            self.written != before.written
+                && self
+                    .written
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .is_ok_and(|written| written == self.changed)
+        };
+        self.id == before.id && (self.changed == before.changed || entries_changed())
+    }
+}
+
+/// The longest step of the clock that file systems take their times from.
+const CLOCK_TICK: std::time::Duration = std::time::Duration::from_millis(10);
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_wraps)]
+fn changed_and_id(
+    _: &Path,
+    meta: &std::fs::Metadata,
+) -> std::io::Result<(std::time::Duration, Option<(u64, u128)>)> {
+    use std::os::unix::fs::MetadataExt;
+    let seconds = std::time::Duration::from_secs(meta.ctime().try_into().unwrap_or(0));
+    let changed = seconds + std::time::Duration::from_nanos(meta.ctime_nsec().try_into().unwrap_or(0));
+    Ok((changed, Some((meta.dev(), meta.ino().into()))))
+}
+
+/// The standard library does not give these two on Windows yet.
+#[cfg(windows)]
+fn changed_and_id(
+    path: &Path,
+    _: &std::fs::Metadata,
+) -> std::io::Result<(std::time::Duration, Option<(u64, u128)>)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicInfo {
+        created: i64,
+        accessed: i64,
+        written: i64,
+        changed: i64,
+        attributes: u32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct IdInfo {
+        disk: u64,
+        id: [u8; 16],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandleEx(
+            file: *mut std::ffi::c_void,
+            class: i32,
+            info: *mut std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    const FILE_BASIC_INFO: i32 = 0;
+    const FILE_ID_INFO: i32 = 18;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000; // A folder opens only with it.
+    /// 100 ns steps between 1601 and the Unix epoch.
+    const EPOCH: i64 = 116_444_736_000_000_000;
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let mut basic = BasicInfo::default();
+    // SAFETY: the handle is open, and the structure is the one of this class, with its size.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_BASIC_INFO,
+            (&raw mut basic).cast(),
+            size_of::<BasicInfo>() as u32,
+        )
     };
-    files.into_iter().map(state).collect()
+    if read == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut id = IdInfo::default();
+    // SAFETY: as above.
+    let known = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_ID_INFO,
+            (&raw mut id).cast(),
+            size_of::<IdInfo>() as u32,
+        )
+    } != 0;
+    let steps = u64::try_from(basic.changed.saturating_sub(EPOCH)).unwrap_or(0);
+    let changed = std::time::Duration::from_micros(steps / 10)
+        + std::time::Duration::from_nanos(steps % 10 * 100);
+    Ok((changed, known.then(|| (id.disk, u128::from_le_bytes(id.id)))))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn changed_and_id(
+    _: &Path,
+    _: &std::fs::Metadata,
+) -> std::io::Result<(std::time::Duration, Option<(u64, u128)>)> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// The folders in which a change can make `file` another file or none: the one that holds it, or the
@@ -1114,9 +1244,37 @@ fn watched(file: &Path) -> Option<Vec<PathBuf>> {
 pub struct Open {
     ids: Vec<String>,
     folders: Vec<PathBuf>,
-    states: Vec<FileState>,
-    /// Of the folders with the configuration files, the projects' own and the user-level one.
-    around: Vec<FileState>,
+    seen: Seen,
+}
+
+/// The files of the level and what is around them, at one moment.
+#[derive(Clone, Debug, Default)]
+struct Seen {
+    /// Of the files themselves; `None` for one that is not there.
+    files: Vec<Option<FileState>>,
+    /// Of the folders in which a file of the level can come and go; `None` for the one of the session
+    /// levels or of the seals before the first of them is made.
+    around: Vec<Option<FileState>>,
+    /// Of the folders above those.
+    above: Vec<FileState>,
+}
+
+impl Seen {
+    fn stayed(&self, before: &Seen) -> bool {
+        self.files == before.files
+            && self.around == before.around
+            && self.above.len() == before.above.len()
+            && std::iter::zip(&self.above, &before.above).all(|(now, then)| now.stayed(then))
+    }
+
+    /// Whether something here changed a moment ago, so that one more change might not show.
+    fn is_fresh(&self) -> bool {
+        let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+            return true;
+        };
+        let states = self.files.iter().chain(&self.around).flatten();
+        states.chain(&self.above).any(|state| state.is_fresh(now))
+    }
 }
 
 impl Open {
@@ -1127,28 +1285,47 @@ impl Open {
         let mut open = Open {
             ids: ids.iter().map(ToString::to_string).collect(),
             folders: folders.iter().map(|folder| folder.to_path_buf()).chain([here]).collect(),
-            states: Vec::new(),
-            around: Vec::new(),
+            seen: Seen::default(),
         };
         // Before the level is read, so that a change in between shows at the next look.
-        open.around = open.folder_states();
-        open.states = file_states(open.files());
-        (open.around.iter().all(Option::is_some) && open.is_off()).then_some(open)
+        open.seen = open.look()?;
+        if open.seen.is_fresh() {
+            // The next change gets another time than the last one.
+            std::thread::sleep(CLOCK_TICK);
+            open.seen = open.look()?;
+        }
+        open.is_off().then_some(open)
     }
 
     pub fn still(&self) -> bool {
-        file_states(self.files()) == self.states
-            && self.folder_states() == self.around
-            && self.is_off()
+        self.look().is_some_and(|seen| seen.stayed(&self.seen)) && self.is_off()
     }
 
-    fn folder_states(&self) -> Vec<FileState> {
-        let configs = self.folders.iter().flat_map(|folder| config_files(folder));
-        let states = |file: PathBuf| watched(&file).map_or(vec![None], file_states);
-        configs.flat_map(states).collect()
+    /// `None` when something cannot be looked at.
+    fn look(&self) -> Option<Seen> {
+        let mut seen = Seen::default();
+        let mut above = std::collections::BTreeSet::new();
+        for (file, made_on_demand) in self.files() {
+            seen.files.push(FileState::of(&file).ok()?);
+            // The folder of the session levels is made with the first of them and stays, as that of
+            // the seals does. Until then the one above it, where much else happens, says nothing.
+            if made_on_demand && FileState::of(file.parent()?).ok()?.is_none() {
+                seen.around.push(None);
+                continue;
+            }
+            for folder in watched(&file)? {
+                seen.around.push(Some(FileState::of(&folder).ok()??));
+                above.extend(folder.ancestors().skip(1).map(Path::to_path_buf));
+            }
+        }
+        for folder in above {
+            seen.above.push(FileState::of(&folder).ok()??);
+        }
+        Some(seen)
     }
 
-    fn files(&self) -> Vec<PathBuf> {
+    /// The files of the level, and whether the folder of each is made when it is first needed.
+    fn files(&self) -> Vec<(PathBuf, bool)> {
         let sessions = self.ids.iter().filter_map(|id| session_file(id));
         let seals = runtime_dir().map(|dir| dir.join(SEAL_DIR));
         let seals = self
@@ -1157,7 +1334,8 @@ impl Open {
             .filter(|id| seal_file_name(id))
             .filter_map(|id| Some(seals.as_ref()?.join(id)));
         let configs = self.folders.iter().flat_map(|folder| config_files(folder));
-        sessions.chain(seals).chain(configs).collect()
+        let on_demand = sessions.chain(seals).map(|file| (file, true));
+        on_demand.chain(configs.map(|file| (file, false))).collect()
     }
 
     fn is_off(&self) -> bool {
