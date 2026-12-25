@@ -195,3 +195,41 @@ def test_accounts_guide_says_who_resets_a_forgotten_password() -> None:
     assert "`ragon-admin node user reset <name>`" in section
     assert "Dreamference and its support cannot reset it" in section
     assert "accounts exist only on your node" in section
+
+
+def test_accounts_guide_says_how_to_cut_off_a_lost_phone() -> None:
+    """Each way a phone can reach a node is named with what ends it (tracker #3019)."""
+    section = _accounts_section("A lost or stolen phone")
+    commands = re.findall(r"`((?:ragon|ragon-admin|/)[^`]*)`", section)
+    assert commands[0] == "ragon logout --all", "the one thing to do comes first"
+    for way, command in (
+        ("web sign-in", "ragon-admin node user reset <name>"),
+        ("saved password", "/password"),
+        ("chat pairing", "ragon-admin node user unbind <name> <kind> <identity>"),
+        ("Signal", "ragon signal remove"),
+        ("API key", "/apikey revoke <name>"),
+        ("sync", "ragon web revoke <device id or name>"),
+        ("remote access", "ragon-admin remote revoke <peer>"),
+    ):
+        assert f"`{command}`" in section, f"{way}: {command} is missing"
+    for words in ("Revoke all sessions", "Phones and chats", "Tailscale", "already on the phone"):
+        assert words in section
+
+
+def test_accounts_guide_does_not_say_the_terminal_lists_chat_pairings() -> None:
+    """The terminal's `/sessions` lists sign-ins only; pairings are on the Account page."""
+    page = (ROOT / "docs" / "nodes" / "accounts.md").read_text(encoding="utf-8")
+    row = next(line for line in page.splitlines() if line.startswith("| `/sessions` |"))
+    assert "lists and revokes your sessions and your phone or chat pairings" not in row
+    assert "Account page" in row
+
+
+def test_accounts_guide_states_what_the_account_commands_do() -> None:
+    """`/apikey` lists and `/apikey new` mints; a chat's `/sessions` can unpair (tracker #3306)."""
+    page = (ROOT / "docs" / "nodes" / "accounts.md").read_text(encoding="utf-8")
+    assert "`/apikey new [name]`" in page
+    assert "`/apikey list`" not in page
+    assert "mint it with `/apikey`" not in page and "mint it with `/apikey new`" in " ".join(
+        page.split()
+    )
+    assert "and read only" not in page
