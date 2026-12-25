@@ -1,7 +1,9 @@
 """The reset command, with a stand-in web server on the seeded home's own account store."""
 
+import contextlib
 import json
 import os
+import random
 import runpy
 import shlex
 import shutil
@@ -51,10 +53,21 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Node).serve_forever()
 """
 
 
+def port_nobody_is_given() -> int:
+    """A free loopback port below the ranges from which systems give a socket one unasked.
+
+    The server binds it only after the second node is paired: a port from such a range could be
+    given to any other socket of the machine in between (bug #3542).
+    """
+    for port in random.sample(range(20000, 30000), 100):
+        with socket.socket() as free, contextlib.suppress(OSError):
+            free.bind(("127.0.0.1", port))
+            return port
+    raise RuntimeError("no free port between 20000 and 30000")
+
+
 def arguments(tmp_path, name="askconf-a"):
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
+    port = port_nobody_is_given()
     script = tmp_path / "server.py"
     script.write_text(SERVER, encoding="utf-8")
     serve = [sys.executable, str(script), str(port), name, str(ROOT)]
@@ -280,3 +293,12 @@ def test_a_node_whose_serve_script_dropped_the_primary_setting_is_refused(tmp_pa
     advertised.unlink()
     with pytest.raises(RuntimeError, match="not the authentication primary"):
         NODE["still_primary"](tmp_path)
+
+
+def test_the_server_is_given_a_port_that_no_other_socket_gets_unasked(tmp_path) -> None:
+    """Bug #3542: another process was given the port before the server bound it."""
+    argv = arguments(tmp_path)
+    port = int(argv[argv.index("--url") + 1].rsplit(":", 1)[1])
+    given = Path("/proc/sys/net/ipv4/ip_local_port_range")
+    lowest = int(given.read_text().split()[0]) if given.exists() else 49152
+    assert port < lowest
