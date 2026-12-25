@@ -144,6 +144,9 @@ if (process.argv[2] === "desk" && process.argv[3] === "undo") {
 if (process.argv[2] === "desk") process.exit(0);
 if (process.argv[2] === "airgapped") { console.log('{"level":"' + (fs.existsSync(${JSON.stringify(path.join(home, "airgapped-on"))}) ? "on" : "off") + '","tier":"default","source":"default","invalid":[]}'); process.exit(0); }
 if (process.argv[2] === "prompt") { process.stdout.write("THE ASK PROMPT"); process.exit(0); }
+// Neither signed in nor with an advisor: an end at once, as the app takes a call past its limit. Reading on would hold
+// the chat's folder until then, and Windows deletes no folder a process works in (tracker #2712).
+if (process.argv[2] === "advise" || (process.argv[2] === "login" && process.argv[3] === "status")) process.exit(1);
 if (process.argv[2] === "docs") {
   // When RAGON_DOCS_BIN names the real ragon-docs binary, delegate straight to it over the scratch home;
   // otherwise keep a strict stand-in (Windows e2e has no Linux ragon-docs binary).
