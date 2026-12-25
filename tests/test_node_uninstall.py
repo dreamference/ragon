@@ -359,7 +359,8 @@ def test_node_uninstall_with_a_failed_step_can_be_run_again(node_home, step):
 
 def test_the_uninstall_knows_every_file_of_the_set_ups():
     """The names in `uninstall_venv.rs` are those that the docs and code set-ups write."""
-    source = (Path(__file__).parents[1] / "ragon-rs/src/uninstall_venv.rs").read_text()
+    program = Path(__file__).parents[1] / "ragon-rs/src/uninstall_venv.rs"
+    source = program.read_text(encoding="utf-8")
     table = source.split("pub const TREES", 1)[1].split("\n];", 1)[0]
     rows = re.findall(r'\("([^"]+)", &\[(.*?)\]\)', table, re.S)
     known = {folder: set(re.findall(r'"([^"]+)"', names)) for folder, names in rows}
