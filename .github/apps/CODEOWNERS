@@ -1687,3 +1687,4 @@
 /tests/test_airgap_fetch_refusals.py @dreamference/quality
 /scripts/qa/windows_qa_parts.py @dreamference/release
 /scripts/qa/windows_qa_launcher.py @dreamference/release
+/tests/test_windows_acl_local_admin_alias.py        @dreamference/nodes @dreamference/security
