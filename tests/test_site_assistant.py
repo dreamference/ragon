@@ -7,6 +7,7 @@ import http.client
 import importlib.util
 import json
 import re
+import shutil
 import sys
 import threading
 from collections.abc import Iterator
@@ -514,3 +515,171 @@ def test_the_check_of_question_16_rejects_the_wrong_answer_that_passed() -> None
     )
     item = json.loads((ROOT / "tests" / "site_assistant_questions.json").read_text("utf-8"))[15]
     assert [pattern for pattern in item["must_not"] if re.search(pattern, wrong)]
+
+
+def test_a_visitors_count_of_machines_may_be_answered_as_nodes() -> None:
+    # tracker #2948: two facts in one question
+    import amounts
+
+    known = "A node is a machine that serves the model. Up to 40 nodes."
+    assert amounts.invented("Your 3 nodes fit.", known, "200 people and 3 servers") == []
+    assert amounts.invented("Business covers up to 3 nodes.", known, "what is 3 plus 3?")
+    assert amounts.invented("Your 4 nodes fit.", known, "200 people and 3 servers")
+
+
+def _docs(path: str) -> str:
+    return (ROOT / "docs" / path).read_text(encoding="utf-8")
+
+
+def _rows(markdown: str) -> list[str]:
+    return [line for line in markdown.splitlines() if line.startswith("|") and "---" not in line]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Is anything of mine going out?",
+        "Who gets to see what I type?",
+        "Could somebody outside read along?",
+    ],
+)
+def test_the_privacy_block_is_the_docs_own_table_and_texts(
+    site: SiteIndex, question: str, tmp_path: Path
+) -> None:
+    # tracker #2948
+    given = _sent_to_the_model(site, question, tmp_path)
+    rows = _rows(_docs("reference/privacy.md"))
+    assert len(rows) > 10
+    for row in rows:
+        assert row in given, row
+    for text in ("does not cover", "without opening a port on your router", "relay box never"):
+        assert text in " ".join(given.split()), text
+    assert "No egress audit" in given
+
+
+def test_a_new_row_of_the_privacy_table_reaches_the_model(tmp_path: Path) -> None:
+    # tracker #2948: the block is made when the service starts, never typed a second time
+    copy = tmp_path / "root"
+    for name in ("docs", "website", "release"):
+        shutil.copytree(ROOT / name, copy / name, symlinks=True)
+    page = copy / "docs" / "reference" / "privacy.md"
+    text = page.read_text(encoding="utf-8")
+    page.write_text(text.replace("|---|---|---|\n", "|---|---|---|\n| Zzz | Qqq | Vvv |\n", 1))
+    index = SiteIndex.from_repository(copy)
+    assert "| Zzz | Qqq | Vvv |" in _sent_to_the_model(index, "What leaves?", tmp_path)
+
+
+def test_a_question_plainly_about_prices_gets_no_privacy_block(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    given = _sent_to_the_model(site, "What does the Business plan cost?", tmp_path)
+    assert "| When | What is sent | To |" not in given
+
+
+# The wrong and misleading answers of the blind run of #2948, each with the text that answers it.
+BLIND: list[tuple[str, list[str]]] = [
+    ("we have like 200 emplyees and 3 servers, what do we pay", ["client computers are unlimited"]),
+    ("will the price stay at 5000 next year?", ["introductory"]),
+    ("Can windows 10 laptop connect to the box?", ["The client runs on **Linux**"]),
+    ("how many ppl can use one spark at the same time", ["we give no such figure"]),
+    ("does anything leave my computer at all?", ["| `ragon update` |", "Public search engines"]),
+    ("if the agent searches the web where does my question go", ["Public search engines"]),
+    ("can it read my gmail, and does that send my mail to the cloud?", ["| Google |"]),
+    ("does it phone home to check for updates", ["| `ragon update` |"]),
+    (
+        "i want to use it from my phone when travelling. does my data go thru your servers?",
+        ["rented server", "encrypted\nend to end"],
+    ),
+    ("with airgapped on is it 100% sure nothing gets out", ["does not cover"]),
+    ("How can I verify that on my mac nothing is sent out", ["No egress audit"]),
+    ("who is behind this? is it a real company", ["Ragon by Dreamference"]),
+    ("can our staff log in with microsoft entra", ["tenant-specific issuer"]),
+    ("I forgot my pasword, can support reset it remotely?", ["one-time password"]),
+]
+
+
+@pytest.mark.parametrize(("question", "expected"), BLIND)
+def test_the_blind_runs_questions_get_the_text_that_answers_them(
+    site: SiteIndex, question: str, expected: list[str], tmp_path: Path
+) -> None:
+    # tracker #2948
+    given = _sent_to_the_model(site, question, tmp_path)
+    for text in expected:
+        assert text in given, text
+
+
+@pytest.mark.parametrize(
+    "rule",
+    ["join several facts", "do not begin with Yes or No", "is about clients", "Dreamference makes"],
+)
+def test_the_rules_for_the_other_faults_are_given(
+    site: SiteIndex, rule: str, tmp_path: Path
+) -> None:
+    # tracker #2948
+    assert rule in _sent_to_the_model(site, "What is Ragon?", tmp_path)
+
+
+class Scripted(FakeModel):
+    """A model that says one answer per call, in turn."""
+
+    def __init__(self, *answers: str) -> None:
+        super().__init__([])
+        self.answers = list(answers)
+
+    def stream(self, system: str, user: str, tokens: int) -> Iterator[str]:
+        self.systems.append(system)
+        yield from [word + " " for word in self.answers.pop(0).split()]
+
+
+def _asked(
+    site: SiteIndex, tmp_path: Path, question: str, *answers: str
+) -> tuple[list[dict[str, Any]], service.Assistant]:
+    assistant = service.Assistant(
+        index=site, model=Scripted(*answers), leads_file=tmp_path / "leads.jsonl"
+    )
+    return list(assistant.answer(question, "en")), assistant
+
+
+HONEST = (
+    "No telemetry is sent. A web search goes to public search engines, ragon update downloads "
+    "from GitHub, and mail or messengers are used only when you set them up."
+)
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "No. Ragon sends nothing to us or anyone else.",
+        "Nothing leaves your machine.",
+        "It does not send anything to any server.",
+        "Your question stays local, never to a cloud server.",
+        "You can check this with ragon-admin audit egress.",
+    ],
+)
+@pytest.mark.parametrize("question", ["What leaves my machine?", "How much does it cost?"])
+def test_a_claim_without_its_exceptions_is_asked_again_and_never_shown(
+    site: SiteIndex, claim: str, question: str, tmp_path: Path
+) -> None:
+    # tracker #2948
+    events, assistant = _asked(site, tmp_path, question, claim, HONEST)
+    assert _text(events).split() == HONEST.split()
+    assert len(assistant.model.systems) == 2
+    events, assistant = _asked(site, tmp_path, question, claim, claim)
+    assert events == [{"type": "done", "unknown": True}]
+    assert assistant.counters["withdrawn"] == 1
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Ragon sends nothing about you. A web search goes to public search engines, updates are "
+        "downloaded when you run them, and Gmail is read from Google if you connect it.",
+        "The egress audit exists for Linux and Windows nodes, not for a Mac.",
+    ],
+)
+def test_a_claim_with_its_exceptions_is_answered(
+    site: SiteIndex, answer: str, tmp_path: Path
+) -> None:
+    events, assistant = _asked(site, tmp_path, "What leaves my machine?", answer)
+    assert _text(events).split() == answer.split()
+    assert len(assistant.model.systems) == 1
