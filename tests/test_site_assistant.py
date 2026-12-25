@@ -616,7 +616,7 @@ def test_the_rules_for_the_other_faults_are_given(
     site: SiteIndex, rule: str, tmp_path: Path
 ) -> None:
     # tracker #2948
-    assert rule in _sent_to_the_model(site, "What is Ragon?", tmp_path)
+    assert rule in _sent_to_the_model(site, "How do I install Ragon?", tmp_path)
 
 
 class Scripted(FakeModel):

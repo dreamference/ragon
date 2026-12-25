@@ -241,7 +241,7 @@ class Assistant:
         fixed = [*facts, *block]
         known_block = "\n".join(p.text for p in block)
         found = [p for p in more if p not in fixed and p.text not in known_block]
-        found = found[: PASSAGES_WITH_FACTS if fixed else PASSAGES]
+        found = found[: PASSAGES_WITH_FACTS if facts else PASSAGES]
         if not fixed and not found:
             self.count("unknown")
             yield {"type": "done", "unknown": True}
