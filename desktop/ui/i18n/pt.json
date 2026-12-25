@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "As versões deste nó mudaram. Nada foi revertido. Verifique as duas versões e tente de novo.",
   "admin.updates.updatesText.disabled": "A reversão de atualizações foi desativada neste nó. Nada foi alterado.",
   "admin.updates.updatesText.conflict": "Uma atualização ou reversão deste nó não terminou. Nada foi alterado.",
-  "admin.updates.updatesText.failed": "A reversão não começou."
+  "admin.updates.updatesText.failed": "A reversão não começou.",
+  "admin.messageLog.messageLogText.title": "Registro de mensagens",
+  "admin.messageLog.messageLogText.scope": "Mensagens privadas das pontes KakaoTalk, WeChat e WeCom no nó primário, guardadas por 30 dias.",
+  "admin.messageLog.messageLogText.columns.direction": "Direção",
+  "admin.messageLog.messageLogText.columns.sender": "Remetente",
+  "admin.messageLog.messageLogText.columns.text": "Mensagem",
+  "admin.messageLog.messageLogText.directions.in": "Recebida",
+  "admin.messageLog.messageLogText.directions.out": "Enviada",
+  "admin.messageLog.messageLogText.none": "Nenhuma mensagem nesta página.",
+  "admin.messageLog.messageLogText.older": "Mensagens mais antigas",
+  "admin.messageLog.messageLogText.newer": "Mensagens mais recentes",
+  "admin.messageLog.messageLogText.loading": "Lendo o registro de mensagens…",
+  "admin.messageLog.messageLogText.failed": "Não foi possível ler o registro de mensagens."
 }

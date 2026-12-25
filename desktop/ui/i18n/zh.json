@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "此节点上的版本已更改。没有回滚任何内容。请检查这两个版本，然后重试。",
   "admin.updates.updatesText.disabled": "此节点上的更新回滚已关闭。没有更改任何内容。",
   "admin.updates.updatesText.conflict": "此节点的更新或回滚尚未完成。没有更改任何内容。",
-  "admin.updates.updatesText.failed": "回滚未能开始。"
+  "admin.updates.updatesText.failed": "回滚未能开始。",
+  "admin.messageLog.messageLogText.title": "消息日志",
+  "admin.messageLog.messageLogText.scope": "主节点上 KakaoTalk、WeChat 和 WeCom 桥接的私聊消息，保留 30 天。",
+  "admin.messageLog.messageLogText.columns.direction": "方向",
+  "admin.messageLog.messageLogText.columns.sender": "发送者",
+  "admin.messageLog.messageLogText.columns.text": "消息",
+  "admin.messageLog.messageLogText.directions.in": "已接收",
+  "admin.messageLog.messageLogText.directions.out": "已发送",
+  "admin.messageLog.messageLogText.none": "此页没有消息。",
+  "admin.messageLog.messageLogText.older": "更早的消息",
+  "admin.messageLog.messageLogText.newer": "更新的消息",
+  "admin.messageLog.messageLogText.loading": "正在读取消息日志…",
+  "admin.messageLog.messageLogText.failed": "无法读取消息日志。"
 }

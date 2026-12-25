@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "Matoleo kwenye nodi hii yamebadilika. Hakuna kilichorudishwa nyuma. Angalia matoleo yote mawili kisha ujaribu tena.",
   "admin.updates.updatesText.disabled": "Urejeshaji wa masasisho ulizimwa kwenye nodi hii. Hakuna kilichobadilishwa.",
   "admin.updates.updatesText.conflict": "Sasisho au urejeshaji wa nodi hii haujakamilika. Hakuna kilichobadilishwa.",
-  "admin.updates.updatesText.failed": "Urejeshaji haukuanza."
+  "admin.updates.updatesText.failed": "Urejeshaji haukuanza.",
+  "admin.messageLog.messageLogText.title": "Kumbukumbu ya ujumbe",
+  "admin.messageLog.messageLogText.scope": "Ujumbe wa faragha wa madaraja ya KakaoTalk, WeChat na WeCom kwenye nodi kuu, unaohifadhiwa kwa siku 30.",
+  "admin.messageLog.messageLogText.columns.direction": "Mwelekeo",
+  "admin.messageLog.messageLogText.columns.sender": "Mtumaji",
+  "admin.messageLog.messageLogText.columns.text": "Ujumbe",
+  "admin.messageLog.messageLogText.directions.in": "Umepokewa",
+  "admin.messageLog.messageLogText.directions.out": "Umetumwa",
+  "admin.messageLog.messageLogText.none": "Hakuna ujumbe kwenye ukurasa huu.",
+  "admin.messageLog.messageLogText.older": "Ujumbe wa zamani zaidi",
+  "admin.messageLog.messageLogText.newer": "Ujumbe mpya zaidi",
+  "admin.messageLog.messageLogText.loading": "Inasoma kumbukumbu ya ujumbe…",
+  "admin.messageLog.messageLogText.failed": "Kumbukumbu ya ujumbe haikuweza kusomwa."
 }

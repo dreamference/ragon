@@ -2105,5 +2105,17 @@
   "admin.updates.updatesText.stale": "تغيّرت الإصدارات على هذه العقدة. لم يحدث أي تراجع. تحقق من الإصدارين وحاول مرة أخرى.",
   "admin.updates.updatesText.disabled": "أُوقف التراجع عن التحديثات على هذه العقدة. لم يتغير شيء.",
   "admin.updates.updatesText.conflict": "لم يكتمل تحديث أو تراجع على هذه العقدة. لم يتغير شيء.",
-  "admin.updates.updatesText.failed": "لم يبدأ التراجع."
+  "admin.updates.updatesText.failed": "لم يبدأ التراجع.",
+  "admin.messageLog.messageLogText.title": "سجل الرسائل",
+  "admin.messageLog.messageLogText.scope": "الرسائل الخاصة لجسور KakaoTalk وWeChat وWeCom على العقدة الأساسية، محفوظة لمدة 30 يومًا.",
+  "admin.messageLog.messageLogText.columns.direction": "الاتجاه",
+  "admin.messageLog.messageLogText.columns.sender": "المرسل",
+  "admin.messageLog.messageLogText.columns.text": "الرسالة",
+  "admin.messageLog.messageLogText.directions.in": "مستلمة",
+  "admin.messageLog.messageLogText.directions.out": "مرسلة",
+  "admin.messageLog.messageLogText.none": "لا توجد رسائل في هذه الصفحة.",
+  "admin.messageLog.messageLogText.older": "رسائل أقدم",
+  "admin.messageLog.messageLogText.newer": "رسائل أحدث",
+  "admin.messageLog.messageLogText.loading": "جارٍ قراءة سجل الرسائل…",
+  "admin.messageLog.messageLogText.failed": "تعذرت قراءة سجل الرسائل."
 }

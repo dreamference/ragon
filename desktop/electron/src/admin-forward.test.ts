@@ -114,6 +114,16 @@ describe("the forwarder checks in the main process", () => {
     expect(seen[0].url).toBe("https://primary.example:3100/api/admin/audit?days=7");
   });
 
+  it("forwards a page of the message log as a GET with its cursor, and refuses one the policy does not allow", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/messageLog", after: 4096, limit: 50 });
+    expect(seen[0]).toMatchObject({ method: "GET", url: "https://primary.example:3100/api/admin/message-log?after=4096&limit=50", body: null });
+    for (const bad of [{ limit: 201 }, { limit: 0 }, { after: -1 }, { after: 1.5 }, { chat: "wechat:u" }]) {
+      await expect(forwarder.forward({ type: "admin/messageLog", ...bad })).rejects.toThrow();
+    }
+    expect(seen).toHaveLength(1);
+  });
+
   it("lists a node's operations and cancels one on the v1 routes, the cancel with its request key", async () => {
     const { seen, forwarder } = recorder();
     await forwarder.forward({ type: "admin/v1/operations", node: NODE });

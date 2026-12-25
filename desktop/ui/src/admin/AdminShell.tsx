@@ -18,6 +18,7 @@ import { PairingPanel } from "./pages/nodes/pairing/PairingPanel";
 import { JobDrawer, JobsPage, jobsSnapshotKey, restoreJobsDrawerFocus } from "./pages/jobs/JobsPage";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
+import { MessageLogPage } from "./pages/messageLog/MessageLogPage";
 import { DashboardPage } from "./pages/dashboard/DashboardPage";
 import { DeveloperPage, DeveloperSettings, TypedActionCard } from "./pages/developer/DeveloperPage";
 import { nodeSourceCapability } from "./pages/developer/developer";
@@ -216,6 +217,7 @@ export function AdminPage({
   const hasTable = fleetActions.some(action => action.id === "fleet.nodes");
   const canMove = fleetActions.some(action => action.id === "node.primary");
   const [paired, setPaired] = useState(0);
+  const messageLog = useMemo(() => ({ page: async (after: number, limit: number) => transport.messageLog?.(after, limit) }), [transport]);
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   const sourceCap = nodeSourceCapability(transport, node);
   const nodeHasSource = sourceCap?.hasSource === true;
@@ -248,7 +250,10 @@ export function AdminPage({
       </> : unavailable)
     : area === "keys" ? (actions.some(action => action.id === "cert.list")
       ? <KeysPage key={node.id} {...{ node, session, transport, openJob }} /> : unavailable)
-    : area === "audit" ? <AuditPage key={transport.primary} source={transportAudit(transport, transport.primary)} save={save} />
+    : area === "audit" ? <>
+        <AuditPage key={transport.primary} source={transportAudit(transport, transport.primary)} save={save} />
+        {transport.messageLogOn?.() && canAdmin(session) && <MessageLogPage key={`${transport.primary}:messages`} source={messageLog} />}
+      </>
     : area === "usage" ? (session.accounts && transport.catalogue(transport.primary).some(action => action.id === "node.user.usage")
       ? <UsagePage transport={transport} node={transport.primary} download={save} /> : unavailable)
     : area === "traces" ? (transport.telemetry?.() ? <TracesPage transport={transport} /> : unavailable)
