@@ -43,8 +43,11 @@ To anyone who knows or guesses the address and a password:
   labels; only letters, digits, hyphens and dots; no dot at the end; not an IP address. It must
   differ from the relay box's own name.
 - **DNS and ports.** The name must point to the relay box, with ports 80 and 443 open there.
-- **An account with a password of 12 characters or more.** A service account does not count, nor
-  does one you have barred from the internet.
+- **The account that `ragon web` serves, with a password of 12 characters or more.** Only this one
+  account can sign in from the internet; every other account is refused, even with the right
+  password. It is the account signed in on this node. If there is none yet, sign in to `ragon web`
+  once, from the node or a paired device. It must not be a service account, be barred from the
+  internet or be waiting for a password change.
 - **`/airgapped` is off.**
 
 If you want the web page on your LAN or on another port, run `ragon web start` with those options
@@ -65,7 +68,9 @@ If remote access is not set up, add `--box` and the relay box's name to `setup`.
 
 `enable` does this:
 
-1. Asks for one account and its password, to show that someone can sign in from the internet.
+1. Asks for one account and its password. Give the account that `ragon web` serves: only that one
+   can sign in from the internet. `enable` also accepts another account here, which cannot then sign
+   in from the internet.
 2. Shows the two risks above and asks you to type `I accept this risk`. A script cannot answer: it
    is read from a terminal only.
 3. Writes the setting, starts the tunnel to the relay box, restarts the web server, gets the
@@ -78,7 +83,8 @@ risk text asks again.
 ## While it is on
 
 Every Admin page shows a banner with the public address, what it exposes and the command that closes
-it. It also warns when the certificate's renewal failed or the certificate expired.
+it. It also warns when the certificate has expired, or when its renewal has failed and 14 days or
+fewer are left.
 
 ```bash
 ragon-admin web public status        # the certificate, the setting, the timer
@@ -87,8 +93,17 @@ ragon-admin web public deny alice    # this account may not sign in from the int
 ragon-admin web public allow alice   # lift that again
 ```
 
-`renew` renews the certificate when it is due. A notice that it is due or expired goes to the node
-monitor. When the timer's renewal fails, `owner-notify` is run.
+`renew` renews the certificate once a third of its lifetime or less is left. The timer runs it
+every six hours. If a renewal fails, the old certificate stays in use and the next run tries again.
+
+What you are told while renewal keeps failing:
+
+- With more than 14 days left, Ragon announces nothing, and `status` still shows the certificate as
+  valid. Once renewal is due, `renew` run by hand says whether it worked.
+- With 14 days or fewer left, the Admin banner and `status` warn that renewal has failed.
+- After the certificate has expired, the banner and `status` say so. The next timer run also puts a
+  notice for the admins in the node monitor, and the notice repeats once a day until a valid
+  certificate is in use.
 
 `deny` ends the account's internet sessions at their next request. The account still works on your
 LAN. `allow` lets it sign in again; it does not bring back the ended sessions.
