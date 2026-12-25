@@ -122,9 +122,9 @@ describe("a thread from another device, live", () => {
     ]);
     expect(view.turns[0].items.map((entry) => [entry.kind, entry.text, entry.exit_code ?? null, entry.output ?? ""])).toEqual([["command", "cargo test", 0, "a\nb\nok"], ["files", "src/a.rs\nsrc/b.rs", null, ""]]);
     const files = { id: 12, method: "item/fileChange/requestApproval", params: { threadId: T, turnId: "u", itemId: "f1", startedAtMs: 1, reason: "outside the folder" } };
-    expect(approvalOf(files, view)).toEqual({ kind: "files", files: ["src/a.rs", "src/b.rs"], reason: "outside the folder" });
+    expect(approvalOf(files, view)).toEqual({ kind: "files", files: ["src/a.rs", "src/b.rs"], reason: "outside the folder", lines: [], unshown: [] });
     const run = { id: "req-7", method: "item/commandExecution/requestApproval", params: { threadId: T, itemId: "c1", cwd: "/home/u/app" } };
-    expect(approvalOf(run, view)).toEqual({ kind: "command", command: "cargo test", cwd: "/home/u/app", reason: "" });
+    expect(approvalOf(run, view)).toEqual({ kind: "command", command: "cargo test", reason: "", lines: [{ label: "In folder", value: "/home/u/app" }], unshown: [] });
     // A tool asking for input or an elicitation is answered on the device itself.
     expect(approvalOf({ id: 9, method: "item/tool/requestUserInput", params: { threadId: T } }, view)).toBeNull();
     expect(approvalOf({ id: 10, method: "mcpServer/elicitation/request", params: {} }, view)).toBeNull();

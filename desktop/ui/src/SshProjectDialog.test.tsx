@@ -128,3 +128,19 @@ it("only lets a change that names nothing be declined", async () => {
   await press("Decline");
   expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: "decline" } });
 });
+
+it("shows all a command asks for, and approves it only when it can", async () => {
+  await openChat();
+  const run = (params: object) => push({ id: 7, method: "item/commandExecution/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "c1", startedAtMs: 0, ...params } });
+  await run({ command: "ls", cwd: "/project/sub", reason: "to look", additionalPermissions: { network: { enabled: true }, fileSystem: { read: null, write: ["/srv/out"] } } });
+  for (const word of ["ls", "/project/sub", "to look", "Network access", "/srv/out"]) expect(card().textContent).toContain(word);
+  expect(button("Approve once").disabled).toBe(false);
+  await run({ command: null, networkApprovalContext: { host: "files.example", protocol: "https" } });
+  expect(card().textContent).toContain("files.example");
+  expect(button("Approve once").disabled).toBe(false);
+  await run({ command: "ls", deviceAccess: ["usb"] });
+  expect(card().textContent).toContain("Answer it in Ragon on the SSH host.");
+  expect(button("Approve once").disabled).toBe(true);
+  await press("Decline");
+  expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: "decline" } });
+});
