@@ -66,9 +66,13 @@ fn env() -> &'static Env {
         std::fs::create_dir_all(home.join(".cargo/bin")).unwrap();
         // rust-analyzer runs `$CARGO_HOME/bin/cargo`: the test's own cargo home points it at the
         // pinned toolchain's cargo, and a build script must not be able to replace it.
-        if let Some((_, _, toolchain_bin)) = plan::Tools::find().rust_analyzer {
-            std::os::unix::fs::symlink(toolchain_bin.join("cargo"), home.join(".cargo/bin/cargo"))
-                .unwrap();
+        // The tests that index run on Unix; Windows has no unprivileged link to make here.
+        #[cfg(unix)]
+        {
+            if let Some((_, _, toolchain_bin)) = plan::Tools::find().rust_analyzer {
+                std::os::unix::fs::symlink(toolchain_bin.join("cargo"), home.join(".cargo/bin/cargo"))
+                    .unwrap();
+            }
         }
         std::env::set_var("HOME", &home);
         std::env::set_var("CARGO_HOME", home.join(".cargo"));
@@ -384,6 +388,7 @@ fn find(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(unix)] // its hostile programs are shell scripts
 #[test]
 fn scip_python_runs_nothing_from_the_repository() {
     let _env = env();

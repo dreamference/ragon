@@ -521,6 +521,7 @@ fn the_user_decides_and_the_choice_lives_outside_the_workspace() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn where_codex_home_cannot_be_written_the_choice_is_refused() {
     // Inside Codex's sandbox `$CODEX_HOME` is read-only: the agent cannot change what is indexed.
@@ -1484,6 +1485,7 @@ fn the_size_guard_is_not_read_from_the_main_worktree_of_a_linked_one() {
     assert_eq!((ours.indexed, ours.reason.clone()), (true, Reason::Yours));
 }
 
+#[cfg(unix)]
 #[test]
 fn the_size_guard_is_not_read_through_a_link_into_the_repository() {
     let f = with_submodules();
