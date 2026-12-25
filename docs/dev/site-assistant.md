@@ -24,14 +24,17 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
    (spoken input counts too). One answer runs, two wait up to 30 s, the next is told to try later.
 3. The index holds `docs/` (not `docs/dev/`, not release notes) and the English front, companies and privacy
    pages **as the website builder renders them**, cut into passages at their own headings; a long section is cut
-   between paragraphs, and a table row keeps its column names and the paragraph above the table. Slogans and
-   comparisons with other products are left out. A passage with an unfilled `[[...]]` stops the service at start.
+   between paragraphs. A table row keeps its column names, the paragraph above its own table, and the footnote
+   its mark points to; a table with other text below it stays whole up to 3000 characters. Slogans, comparisons
+   with other products and the examples of an option (`e.g.` in a table of options) are left out. A passage
+   with an unfilled `[[...]]` stops the service at start.
 4. **What a visitor reads is passages of the pages, word for word, under their titles.** The model chooses them
    by number. It is offered every passage on prices, privacy and hardware (`CORE_DOCS` and the site's pages in
    `retrieval.py`; they stand first, so the model server reads them once) and the 12 the search finds. It names
    up to six likely ones, then up to three of those that answer, or `NONE`, and then writes for each one alone
    the answer it finds in it, or `Answer: none`. That line only decides whether the passage is shown and is then
-   dropped. A reply in any other form counts as `NONE`. **Nothing it writes is shown**, on any subject: the
+   dropped. A reply in any other form counts as `NONE`. The two rules below apply in code, whatever the model
+   says. **Nothing it writes is shown**, on any subject: the
    service holds no text of the model that could be cut, wrong or in the wrong language. Sentences of the pages
    that say more than is true, or read as if they did, are listed with their tracker issues (`BLANKET`), and the
    passages that hold them are left out; a test fails when a page is put right and its line can go.
@@ -43,6 +46,27 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
    not finish (`finish_reason` other than `stop`) is dropped. One time limit (60 seconds) covers all calls; a
    `wait` event before each call, which the panel ignores, keeps it from giving up.
 7. Source links come from the index, never from the model's text.
+
+### Passages that belong together
+
+Some passages are true and still mislead alone: "nothing for the program" without the support plans, the plans
+without the free software, "nothing leaves the machine" without what the air gap does not cover. `BELONGS` in
+`retrieval.py` names the subjects (money, the air gap, 32 GB, company sign-in, what stays on the machine, users who
+are not billed) and for each the passage with the other half. Whatever the model picks, a passage on one of these subjects is shown **with** that passage, and the
+check reads the two together. The rule looks for the subject, not for known sentences, so it holds for a page
+that is written later. If a heading changes and a companion is no longer found, the service does not start.
+It adds a passage too often rather than too seldom.
+
+### Passages that hold for one machine only
+
+A passage whose page or heading names one machine, way in or app (`SCOPES`: Mac, Windows, AMD, a messenger,
+remote access, this website and so on) is offered only when the question names it too. Otherwise the general passages answer.
+A heading that names three or more counts as general.
+
+**When you change a page:** a new subject with two halves needs a line in `BELONGS`, a new machine or app one in
+`SCOPES`. The index is built once, at start, so restart the service after the pages change.
+
+### What is left
 
 A shown passage can still miss the question: the model may choose the wrong one. The visitor then reads a true
 sentence of the site under its title, not a false one. A mistake on a page is shown as it stands on the page.
