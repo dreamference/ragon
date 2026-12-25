@@ -58,6 +58,7 @@ set -eu
 printf '%s\n' "$*" >> "$FAKE_ADMIN_LOG"
 state="$HOME/.config/dreamference"
 log_state="${{XDG_STATE_HOME:-$HOME/.local/state}}/dreamference"
+[ "$*" != "${{FAKE_ADMIN_FAILS:-}}" ] || {{ echo "no container" >&2; exit 1; }}
 mkdir -p "$log_state/logs"
 touch "$log_state/log-salt" "$log_state/logs/admin.log"
 case "$*" in
@@ -337,6 +338,23 @@ def test_node_uninstall_does_not_enter_a_mount_point(node_home):
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"Kept: {node_home / VENV} (it is a mount point)." in result.stdout
     assert files(node_home) == stays | {Path(".local/bin/ragon-admin")}
+
+
+@pytest.mark.parametrize("step", ["server stop", "node disable"])
+def test_node_uninstall_with_a_failed_step_can_be_run_again(node_home, step):
+    """Issue #2541: the node id, `ragon` and `ragon-admin` stay, and the second run finishes."""
+    stays = switch_on(node_home)
+    before = files(node_home)
+
+    failed = uninstall(node_home, FAKE_ADMIN_FAILS=step)
+
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert f"ragon-admin {step}: no container" in failed.stderr
+    assert "you can run `ragon uninstall --node` again" in failed.stderr
+    assert before <= files(node_home)
+    again = uninstall(node_home)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert files(node_home) == stays
 
 
 def test_the_uninstall_knows_every_file_of_the_set_ups():

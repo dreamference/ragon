@@ -28,8 +28,8 @@
 //! `server remove`),
 //! then docs and code runtimes, the installer and admin logs and log salt, and `ragon-admin`'s venv
 //! (`RAGON_VENV` or `~/.local/share/dreamference/venv`) with its link in `~/.local/bin`; of a folder only
-//! what the installer and the set-ups put there (src/uninstall_venv.rs); and node identity and
-//! advertisement state.
+//! what the installer and the set-ups put there (src/uninstall_venv.rs). The node's identity and this
+//! `ragon` go when all of that went: while a step fails they stay, so `--node` can be run again.
 //! The model weights and caches (`~/.cache/dreamference`), the Docker images and the host settings
 //! `sudo ragon-admin node prepare` made stay: they are not Ragon's alone. On Windows the node is
 //! `install.ps1 -Role node -Uninstall`'s (a service, accounts and ACLs: an elevated shell); the
@@ -805,6 +805,10 @@ mod platform {
         Ok(logs)
     }
 
+    /// The note that the services stopped, beside the node id. It counts while `ragon-admin` is gone: the run that
+    /// wrote it took that out next, and an install since puts it back.
+    const STOPPED: &str = "node-services-stopped";
+
     /// The venv of this node's `ragon-admin` when the chosen one has none: where its link leads, or the default.
     fn other_venv(home: &Path, admin: &Path, link: &Path) -> Option<PathBuf> {
         let linked = std::fs::read_link(link).ok();
@@ -893,7 +897,9 @@ mod platform {
             let link = home.join(".local/bin/ragon-admin");
             (venv, admin, link)
         });
-        if let (Some(home), Some((venv, admin, link))) = (node_home, &node)
+        let stopped = node_home.map(|home| home.join(".config/dreamference").join(STOPPED));
+        if let (Some(home), Some((venv, admin, link)), Some(stopped)) = (node_home, &node, &stopped)
+            && !stopped.is_file()
             && let Some(other) = other_venv(home, admin, link)
         {
             eprintln!("❌ Nothing removed: {} has no ragon-admin; this node's is in {}. Run this again with RAGON_VENV={}", venv.display(), other.display(), crate::compat_hooks::shell_word(&other.to_string_lossy()));
@@ -916,7 +922,7 @@ mod platform {
             let config = home.join(".config/dreamference");
             node_files.push(bin.join(crate::update::DESTINATION_LOCK_FILE));
             // `node disable` writes this file even when the node was never advertised.
-            node_files.extend(["node-id", "node-advertise.json", "joins-cluster"].map(|name| config.join(name)));
+            node_files.extend(["node-advertise.json", "joins-cluster"].map(|name| config.join(name)));
             if let Some(dir) = &install_dir {
                 for (tree, names) in venv::TREES {
                     let tree = dir.join(tree);
@@ -944,6 +950,7 @@ mod platform {
                         plan.push(tree.display().to_string());
                     }
                 }
+                plan.push(home.join(".config/dreamference/node-id").display().to_string());
             }
             plan.extend(node_files.iter().filter(|path| path.exists()).map(|path| path.display().to_string()));
             if let Some(dir) = &log_dir {
@@ -998,14 +1005,23 @@ mod platform {
         if let Some((sudo, program)) = &watchdog {
             left.extend(remove_watchdog(sudo, program, options));
         }
-        if let (Some(home), Some((venv, admin, link))) = (node_home, &node) {
-            left.extend(stop_node(admin, options.yes));
-            if let Ok(survey) = venv::survey(venv, home) {
-                survey.remove(&mut left);
+        // What no later run can do either, which so does not hold this one up.
+        let mut unasked = Vec::new();
+        if let (Some(home), Some((_, admin, _)), Some(stopped)) = (node_home, &node, &stopped) {
+            if left.is_empty() {
+                if admin.is_file() {
+                    left.extend(stop_node(admin, options.yes));
+                    if left.is_empty()
+                        && let Err(error) = std::fs::write(stopped, "")
+                    {
+                        left.push(format!("{}: {error}", stopped.display()));
+                    }
+                } else if !stopped.is_file() {
+                    unasked = stop_node(admin, options.yes);
+                }
             }
-            // The link only when it is ragon-admin's, and that is gone: a real file of the user's stays.
-            if !admin.is_file() && std::fs::read_link(link).is_ok_and(|target| target.starts_with(venv)) {
-                remove_node_file(link, &mut left);
+            if !left.is_empty() {
+                return node_stays(left, "everything else of the node: it stays until that is gone");
             }
             for (tree, names) in &node_trees {
                 if let Ok(survey) = venv::tree(tree, names, home) {
@@ -1028,6 +1044,27 @@ mod platform {
         {
             left.push(format!("the primary's CA in the system store: {error}; take it out with: {by_hand}"));
         }
+        if let (Some(home), Some((venv, admin, link)), Some(stopped)) = (node_home, &node, &stopped) {
+            if left.is_empty()
+                && let Ok(survey) = venv::survey(venv, home)
+            {
+                survey.remove(&mut left);
+            }
+            // The link only when it is ragon-admin's, and that is gone: a real file of the user's stays.
+            if !admin.is_file() && std::fs::read_link(link).is_ok_and(|target| target.starts_with(venv)) {
+                remove_node_file(link, &mut left);
+            }
+            // The id says that this is a node still, and the note that its services are gone.
+            for path in [&home.join(".config/dreamference/node-id"), stopped] {
+                if left.is_empty() {
+                    remove_node_file(path, &mut left);
+                }
+            }
+            if !left.is_empty() {
+                return node_stays(left, "the node's id, and this user's client");
+            }
+        }
+        left.extend(unasked);
         let before = left.len();
         for path in links.iter().cloned().chain(present.iter().map(|file| bin.join(file))).chain(mirror).chain(stale_record) {
             if let Err(error) = std::fs::remove_file(&path) {
@@ -1092,6 +1129,18 @@ mod platform {
 pub use platform::{not_an_install, run_at};
 #[cfg(all(test, not(windows)))]
 use platform::{DOOR_BY_HAND, run_with_venv, run_with_watchdog, stop_node};
+
+/// The closing lines when a step of the node failed: what the next run needs is still there, as on a Mac.
+#[cfg(not(windows))]
+fn node_stays(mut left: Vec<String>, rest: &str) -> i32 {
+    left.push(rest.to_string());
+    eprintln!("❌ The Ragon node is not all removed. Left:");
+    for line in &left {
+        eprintln!("   - {line}");
+    }
+    eprintln!("This user's ragon stays, so you can run `ragon uninstall --node` again.");
+    1
+}
 
 /// The one line that says how to remove by hand what an uninstall kept; `None` when it kept nothing.
 #[cfg(not(windows))]
@@ -1718,7 +1767,7 @@ mod tests {
 
     /// What install.sh --role node leaves in a home, as far as `ragon uninstall --node` owns it: the
     /// client's `ragon` and its link, `ragon-admin` in its venv (a script that logs its arguments and
-    /// fails `fail`) and its link, the node id; and what is kept: weights, `~/.ragon`.
+    /// fails `fail` until there is a file `repaired`) and its link, the node id; and what is kept: weights, `~/.ragon`.
     #[cfg(unix)]
     fn node_home(name: &str, fail: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1749,8 +1798,9 @@ mod tests {
         std::fs::write(bin.parent().unwrap().join("VERSION"), "0.9.10\n").unwrap();
         symlink(bin.join("ragon"), home.join(".local/bin/ragon")).unwrap();
         let script = format!(
-            "#!/bin/sh\necho \"$@\" >> '{log}'\nif [ \"$*\" = '{fail}' ]; then echo 'no container' >&2; exit 1; fi\n",
-            log = home.join("admin.log").display()
+            "#!/bin/sh\necho \"$@\" >> '{log}'\nif [ \"$*\" = '{fail}' ] && [ ! -e '{repaired}' ]; then echo 'no container' >&2; exit 1; fi\n",
+            log = home.join("admin.log").display(),
+            repaired = home.join("repaired").display()
         );
         std::fs::write(venv_bin.join("ragon-admin"), script).unwrap();
         std::fs::set_permissions(venv_bin.join("ragon-admin"), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1795,11 +1845,18 @@ mod tests {
             std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
             let options = Options { node: true, yes: true, purge, ..Options::default() };
             let watchdog = (sudo, PathBuf::from("/lib/watchdog"));
-            assert_eq!(run_with_watchdog(&home, &options, &bin, watchdog), code, "{name}");
+            assert_eq!(run_with_watchdog(&home, &options, &bin, watchdog.clone()), code, "{name}");
             let log = std::fs::read_to_string(log).unwrap();
             let first = if purge { "sudo -n /lib/watchdog uninstall --purge\n" } else { "sudo -n /lib/watchdog uninstall\n" };
-            assert!(log.starts_with(&format!("{first}node door --remove")), "{log}");
-            assert!(!bin.join("ragon").exists(), "the rest goes all the same");
+            if code == 0 {
+                assert!(log.starts_with(&format!("{first}node door --remove")), "{log}");
+            } else {
+                assert_eq!(log, first, "it would start again what is stopped after it");
+                assert!(bin.join("ragon").exists() && home.join(".config/dreamference/node-id").exists(), "the next run needs both");
+                std::fs::write(&watchdog.0, "#!/bin/sh\nexit 0\n").unwrap();
+                assert_eq!(run_with_watchdog(&home, &options, &bin, watchdog), 0);
+            }
+            assert!(!bin.join("ragon").exists() && !home.join(".config/dreamference/node-id").exists());
             let _ = std::fs::remove_dir_all(&home);
         }
     }
@@ -1822,15 +1879,54 @@ mod tests {
         }
     }
 
+    /// #2541: what the next run needs stays while a service does, and that run finishes.
     #[cfg(unix)]
     #[test]
-    fn uninstall_node_finishes_when_a_service_will_not_stop_and_says_which() {
-        let (home, bin) = node_home("fails", "server remove");
-        let options = Options { node: true, yes: true, ..Options::default() };
-        assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 1, "a service that would not go is not a clean exit");
-        std::fs::remove_file(home.join("admin.log")).unwrap();
-        assert_eq!(tree(&home), [".cache/dreamference/models/weights.bin", ".ragon/config.toml"]);
-        let _ = std::fs::remove_dir_all(&home);
+    fn a_node_uninstall_with_a_service_that_will_not_stop_can_be_run_again() {
+        for step in ["node door --remove --yes", "night disable", "node disable", "server stop", "server remove"] {
+            let (home, bin) = node_home("fails", step);
+            let before = tree(&home);
+            let options = Options { node: true, yes: true, ..Options::default() };
+            let run = || run_at(Some(&home), &options, &bin, Some(&home.join(".ragon")));
+            assert_eq!(run(), 1, "{step}: a service that would not go is not a clean exit");
+            std::fs::remove_file(home.join("admin.log")).unwrap();
+            assert_eq!(tree(&home), before, "{step}: the node, its id and this ragon stay");
+            std::fs::write(home.join("repaired"), "").unwrap();
+            assert_eq!(run(), 0, "{step}: the second run finishes");
+            for file in ["repaired", "admin.log"] {
+                std::fs::remove_file(home.join(file)).unwrap();
+            }
+            assert_eq!(tree(&home), [".cache/dreamference/models/weights.bin", ".ragon/config.toml"], "{step}");
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    /// #2541: a file that will not go, of the venv or beside it. The services stopped, and `ragon-admin` may be
+    /// half gone, so the second run does not ask it again.
+    #[cfg(unix)]
+    #[test]
+    fn a_node_uninstall_with_a_file_that_will_not_go_can_be_run_again() {
+        use std::os::unix::fs::PermissionsExt;
+        for folder in [".local/share/dreamference/venv/lib/python3.12/site-packages/dreamference-0.9.10.dist-info", ".local/share/dreamference/ragon/lib/ragon-docs"] {
+            let (home, bin) = node_home("stuck", "no such command");
+            let mode = |mode| std::fs::set_permissions(home.join(folder), std::fs::Permissions::from_mode(mode)).unwrap();
+            mode(0o555);
+            if std::fs::write(home.join(folder).join("probe"), "").is_ok() {
+                let _ = std::fs::remove_dir_all(&home);
+                return; // root writes everywhere
+            }
+            let options = Options { node: true, yes: true, ..Options::default() };
+            let run = || run_at(Some(&home), &options, &bin, Some(&home.join(".ragon")));
+            let first = run();
+            mode(0o755);
+            assert_eq!(first, 1, "{folder}");
+            assert!(bin.join("ragon").exists() && home.join(".local/bin/ragon").exists(), "{folder}: the next run needs this ragon");
+            assert!(home.join(".config/dreamference/node-id").exists(), "{folder}: and the node id");
+            assert_eq!(run(), 0, "{folder}: the second run finishes");
+            std::fs::remove_file(home.join("admin.log")).unwrap();
+            assert_eq!(tree(&home), [".cache/dreamference/models/weights.bin", ".ragon/config.toml"], "{folder}");
+            let _ = std::fs::remove_dir_all(&home);
+        }
     }
 
     /// #2540: files of others in the folders of the node.
