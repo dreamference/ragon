@@ -3,7 +3,7 @@
   "comparison.row.licence": "许可证",
   "comparison.row.where": "运行位置",
   "comparison.row.phone_home": "回传连接",
-  "comparison.ragon.licence": "依据 LICENSE",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "在您的机器上",
   "comparison.ragon.phone_home": "0，经审计出口检查验证",
   "comparison.ollama.licence": "MIT",
