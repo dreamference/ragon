@@ -62,12 +62,15 @@ class PacedEngine(Engine):
     ROOM = 200_000
     THINKS_S = 0  # before it says anything
     LASTS_S = math.inf  # a long answer ends by itself after this
+    EARLY = 0  # how many first long answers end by themselves after `EARLY_S`
+    EARLY_S = 1.5
     SLOT_S = 0  # a request beside another one waits so long for its session slot
     ONE_A_PROMPT = False  # a request waits for the answer to the same prompt
 
     def __init__(self, *args):
         super().__init__(*args)
         self.busy, self.prompts = 0, collections.defaultdict(threading.Lock)
+        self.longs, self.counter = 0, threading.Lock()
 
     def answer(self, call, body):
         prompt = json.loads(body)["input"]
@@ -82,8 +85,17 @@ class PacedEngine(Engine):
 
     def write(self, call, body):
         asked = json.loads(body)
-        tokens = 3 if "yes" in asked["input"] else asked["max_output_tokens"]
-        tokens = min(tokens, self.LASTS_S * self.WRITES)
+        short = "yes" in asked["input"]
+        tokens = 3 if short else asked["max_output_tokens"]
+        if not short and (counted := re.search(r"Count from 1 to (\d+)", asked["input"])):
+            tokens = min(tokens, int(counted.group(1)))
+        lasts_s = self.LASTS_S
+        if not short and self.EARLY:
+            with self.counter:
+                self.longs += 1
+                if self.longs <= self.EARLY:
+                    lasts_s = self.EARLY_S
+        tokens = min(tokens, lasts_s * self.WRITES)
         time.sleep(self.THINKS_S)
         call.send_response(200)
         call.send_header("Content-Type", "text/event-stream")
@@ -401,6 +413,48 @@ def test_answers_that_an_engine_begins_late_still_hold_the_seats(rig, how):
     """As a real engine does with equal prompts, and with a session slot it protects."""
     engines(rig, **how)
     code, (row,), said = rig.run("queue-when-all-seats-are-taken")
+    assert (code, row["result"]) == (suite.GOOD, "pass"), said
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        {"WRITES": 4500},
+        {"EARLY": 1, "EARLY_S": 1.5, "SLOT_S": 2.5},
+        {"EARLY": 2, "EARLY_S": 1.5},
+    ],
+)
+def test_queue_position_keeps_its_seats_when_answers_end_early(rig, how):
+    """Issue 3812: early-ending seat holders are replaced or the scenario starts over in time."""
+    rig.data["limit_s"] = 20
+    engines(rig, **how)
+    code, (row,), said = rig.run("queue-position")
+    assert (code, row["result"]) == (suite.GOOD, "pass"), said
+
+
+@pytest.mark.parametrize(
+    ("name", "how"),
+    [
+        ("queue-when-all-seats-are-taken", {"WRITES": 8000}),
+        ("queue-when-all-seats-are-taken", {"EARLY": 2, "EARLY_S": 1.5}),
+        ("user-cap", {"WRITES": 8000}),
+        ("user-cap", {"EARLY": 2, "EARLY_S": 1.5}),
+        ("node-dies-in-the-answer", {"EARLY": 1, "EARLY_S": 0.2}),
+    ],
+)
+def test_other_scenarios_keep_their_seats_when_answers_end_early(rig, name, how):
+    """The other scenarios that rely on a long answer recover from an early finish the same way."""
+    rig.data["limit_s"] = 20
+    if name == "node-dies-in-the-answer":
+        for node in rig.data["nodes"].values():
+            node["stop"] = [
+                sys.executable,
+                "-c",
+                f"import time; time.sleep(0.6); {CONTROL}",
+                node["stop"][-1],
+            ]
+    engines(rig, **how)
+    code, (row,), said = rig.run(name)
     assert (code, row["result"]) == (suite.GOOD, "pass"), said
 
 
