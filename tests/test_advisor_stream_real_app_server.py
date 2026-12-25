@@ -15,6 +15,7 @@ failure.
 
 import contextlib
 import hashlib
+import importlib
 import json
 import os
 import select
@@ -28,6 +29,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -141,9 +143,21 @@ class SlowPair(Pair):
                 return
 
 
+def terminal_module(name: str) -> ModuleType:
+    """`pexpect` or `pyte`: a missing one skips, or fails under the release gate."""
+    try:
+        return importlib.import_module(name)
+    except ImportError as error:
+        if os.environ.get("RAGON_RELEASE_GATE") == "1":
+            pytest.fail(f"{name} is missing: {error}")
+        pytest.skip(f"{name} is missing: {error}")
+
+
 @pytest.fixture
 def base() -> Iterator[Path]:
     """A home that is not under /tmp, where the app-server refuses to create its helpers."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX only: the scratch home, the PATH and the sockets of these tests")
     if not RAGON.is_file():
         message = f"no built ragon at {RAGON}"
         if os.environ.get("RAGON_RELEASE_GATE") == "1":
@@ -599,8 +613,7 @@ def test_an_answer_written_before_the_skip_or_the_time_limit_counts(
 
 
 def test_the_terminal_session_shows_the_arriving_advice_in_its_status_line(base: Path) -> None:
-    pexpect = pytest.importorskip("pexpect")
-    pyte = pytest.importorskip("pyte")
+    pexpect, pyte = terminal_module("pexpect"), terminal_module("pyte")
     model = serve(Model, bodies=[])
     shown = threading.Event()
     pair = serve(Pair, asked=[], shown=shown, stopped=threading.Event(), hold=False)
