@@ -73,7 +73,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     let started = std::time::Instant::now();
     let first = args.first().map(String::as_str);
     let hook = first == Some("--hook");
-    let recorded = setup::state_dir().map(|dir| setup::read(&dir)).unwrap_or_default();
+    let recorded = recorded_setup(settings_now);
     // A hook compares the setup with what its session was handed at start, so a setup changed since
     // then is not consulted. A by-hand question and `--status` have no session: they take the
     // current setup.
@@ -136,6 +136,15 @@ pub fn run_cli(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// The setup recorded on this box. A chain of Macs counts only while `[features] advisor_mac_chain` is
+/// on: without it nothing is registered, handed to a session or asked. The settings are read only
+/// when a chain is recorded.
+fn recorded_setup(settings: impl FnOnce() -> toml::Table) -> ragon_advise::setup::Setup {
+    let recorded = ragon_advise::setup::state_dir().map(|dir| ragon_advise::setup::read(&dir)).unwrap_or_default();
+    let on = |settings: toml::Table| settings.get("features").and_then(|f| f.get("advisor_mac_chain")).and_then(toml::Value::as_bool) == Some(true);
+    if recorded.chain && !on(settings()) { Default::default() } else { recorded }
 }
 
 /// The Dreamference settings, with the user's own `[advisor]` keys where the file chosen for this
@@ -497,7 +506,7 @@ fn session_advisor(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup) 
 /// recorded, or `advisor.level` off, nothing is registered and the entries of an earlier session are
 /// removed (ADV-N2).
 pub fn register(codex_home: &Path, interactive: bool) {
-    let recorded = ragon_advise::setup::state_dir().map(|dir| ragon_advise::setup::read(&dir)).unwrap_or_default();
+    let recorded = recorded_setup(settings_now);
     let mut env = ragon_advise::Env::from_vars(Some(recorded.clone()), &|name| std::env::var(name).ok());
     let settings = settings_now();
     apply_config(&mut env, &settings, |name| std::env::var(name).ok());
@@ -557,7 +566,7 @@ pub fn export_setup_env_for(subcommand: Option<&str>) {
     if subcommand == Some("advise") {
         return;
     }
-    let recorded = setup::state_dir().map(|dir| setup::read(&dir)).unwrap_or_default();
+    let recorded = recorded_setup(settings_now);
     // SAFETY: called once at launcher start, before the session's child processes exist; the
     // variables are read only by `ragon advise` hooks that Codex starts afterwards.
     for name in setup::ALL {
@@ -597,6 +606,7 @@ mod tests {
             url: url.into(),
             ca_file: home.join(format!("{id}.pem")).to_string_lossy().into_owned(),
             pair: Some("pair-1".into()),
+            chain: false,
         }
     }
 
@@ -862,7 +872,7 @@ mod tests {
     fn a_session_with_the_advisor_of_this_box_asks_it() {
         let home = tempfile::tempdir().unwrap();
         let mut env = ragon_advise::Env::new(home.path());
-        let setup = ragon_advise::setup::Setup { installed: true, url: "http://127.0.0.1:8730".into(), ca_file: String::new(), pair: Some("pair-1".into()) };
+        let setup = ragon_advise::setup::Setup { installed: true, url: "http://127.0.0.1:8730".into(), ca_file: String::new(), pair: Some("pair-1".into()), chain: false };
         for airgap in [false, true] {
             env.airgap = airgap;
             let resolved = session_advisor(&env, &setup).unwrap();
