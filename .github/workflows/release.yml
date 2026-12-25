@@ -558,9 +558,12 @@ jobs:
             flags+=(--require "ragon-sidecars-${VERSION}-windows-x86_64.zip")
             # The update rollback's program, new in 0.9.12.
             flags+=(--require "ragon-rescue-x86_64-pc-windows-msvc.gz")
+            # The telemetry exporter the node's supervisor starts, new in 0.9.12 (bug #2528).
+            flags+=(--require "ragon-telemetry-export-x86_64-pc-windows-msvc.gz")
           fi
           if [[ "$BUILD_CLIENTS" == "true" ]]; then
             flags+=(--require "ragon-rescue-aarch64-apple-darwin.gz" --require "ragon-rescue-x86_64-apple-darwin.gz")
+            flags+=(--require "ragon-telemetry-export-aarch64-apple-darwin.gz" --require "ragon-telemetry-export-x86_64-apple-darwin.gz")
           fi
           # install.sh and `ragon update` install the desktop app of the machine's architecture.
           # The desktop job runs only with build_desktop and build_ragon (the app bundles the ragon binaries),
@@ -748,9 +751,10 @@ jobs:
           # Use a token that can update the fork and submit requests to microsoft/winget-pkgs.
           WINGET_FORK: ${{ vars.WINGET_FORK }}
         run: |
+          fork_lower="$(printf '%s' "$WINGET_FORK" | tr '[:upper:]' '[:lower:]')"
           if [[ -z "$WINGET_TOKEN" ]]; then
             echo "::notice::Skipping WinGet publication: WINGET_TOKEN is not set."
-          elif [[ ! "$WINGET_FORK" =~ ^[A-Za-z0-9-]+/winget-pkgs$ || "${WINGET_FORK,,}" == microsoft/winget-pkgs ]]; then
+          elif [[ ! "$WINGET_FORK" =~ ^[A-Za-z0-9-]+/winget-pkgs$ || "$fork_lower" == microsoft/winget-pkgs ]]; then
             echo "::notice::Skipping WinGet publication: set WINGET_FORK to the submission fork (owner/winget-pkgs)."
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"

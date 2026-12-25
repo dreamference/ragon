@@ -61,6 +61,11 @@ describe("the Desk work switch", () => {
     fs.writeFileSync(path.join(dir, "config.toml"), "[features]\ndesk_work = true");
     await expect(requireDeskWork(dir)).resolves.toBeUndefined();
   });
+  it("allows Undo when the config starts with a byte order mark", async () => {
+    const { dir } = fakeRagon("");
+    fs.writeFileSync(path.join(dir, "config.toml"), "\uFEFF[features]\ndesk_work = true");
+    await expect(requireDeskWork(dir)).resolves.toBeUndefined();
+  });
 });
 
 /** A store the way `ragon desk undo` keeps it, for the real path of `work`: listing starts nothing without one. */

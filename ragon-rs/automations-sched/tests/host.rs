@@ -1149,10 +1149,12 @@ fn a_health_answer_that_is_not_healthy_or_has_no_usable_pool_is_unknown() {
         assert_eq!(host::model_session_pool(&url, 1, Some(4)), SessionPool::Unanswered, "{}", String::from_utf8_lossy(body));
         handle.join().unwrap();
     }
-    let reply = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec();
-    let (url, handle) = serve_health(reply);
-    assert_eq!(host::model_session_pool(&url, 1, Some(4)), SessionPool::Unanswered, "a non-2xx answer is not trusted");
-    handle.join().unwrap();
+    for (status, pool) in [(500, SessionPool::Unanswered), (401, SessionPool::MayNotAsk), (403, SessionPool::MayNotAsk)] {
+        let reply = format!("HTTP/1.1 {status} X\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{{\"session_pool\":3}}");
+        let (url, handle) = serve_health(reply.into_bytes());
+        assert_eq!(host::model_session_pool(&url, 1, Some(4)), pool, "a non-2xx answer is not trusted: {status}");
+        handle.join().unwrap();
+    }
     let (url, handle) = serve_health(Vec::new());
     assert_eq!(host::model_session_pool(&url, 1, Some(4)), SessionPool::Unanswered, "a failed connection is unknown");
     handle.join().unwrap();
