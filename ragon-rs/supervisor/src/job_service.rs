@@ -175,30 +175,61 @@ pub trait Control {
     fn stop(&self) -> std::io::Result<()>;
 }
 
-/// Keeps the job service of `service` running until `stop` is set, then stops it. A change is told to
-/// `log`.
-pub fn hold_with(control: &dyn Control, service: &str, store: &Store, _airgapped: Option<&AirgapReader>, stop: &AtomicBool, log: &dyn Fn(&str)) {
+/// One look at a job service that is to run: starts it when it stopped; without it, refuses the queue.
+/// Returns what there is to say, if anything.
+fn keep_running(control: &dyn Control, service: &str, own: &str, store: &Store) -> String {
+    match control.state() {
+        Ok(Some(state)) if state == "stopped" => match control.start() {
+            Ok(()) => format!("job service {own}: started"),
+            Err(e) => format!("job service {own}: {e}"),
+        },
+        Ok(Some(_)) => String::new(),
+        Ok(None) => {
+            let why = missing(service);
+            refuse_queued(store, &why);
+            why
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let why = format!("this node runs no jobs: {e}");
+            refuse_queued(store, &why);
+            why
+        }
+        Err(e) => format!("job service {own}: {e}"),
+    }
+}
+
+/// Why no job runs while the node is at `/airgapped on`.
+pub fn airgapped() -> String {
+    "this node runs no jobs: it is air-gapped, and it cannot cut a job's network yet".to_string()
+}
+
+/// Stops the job service, and what runs in it, and refuses every queued job. The account that takes a
+/// job may not read the level that Admin set, so a job is queued before the node's service, which may,
+/// sees it (tracker #3657).
+fn refuse_airgapped(control: &dyn Control, own: &str, store: &Store) -> String {
+    let stopped = match control.state() {
+        Ok(Some(state)) if state != "stopped" => control.stop(),
+        // Not installed, or another program's: nothing of ours runs.
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    };
+    let why = airgapped();
+    refuse_queued(store, &why);
+    match stopped {
+        Ok(()) => why,
+        Err(e) => format!("{why}; job service {own}: {e}"),
+    }
+}
+
+/// Keeps the job service of `service` running until `stop` is set, then stops it; while `airgapped`
+/// says that the node is at `on`, it is kept stopped. A change is told to `log`.
+pub fn hold_with(control: &dyn Control, service: &str, store: &Store, airgapped: Option<&AirgapReader>, stop: &AtomicBool, log: &dyn Fn(&str)) {
     let own = name(service);
     let mut said = String::new();
     while !stop.load(Ordering::SeqCst) {
-        let line = match control.state() {
-            Ok(Some(state)) if state == "stopped" => match control.start() {
-                Ok(()) => format!("job service {own}: started"),
-                Err(e) => format!("job service {own}: {e}"),
-            },
-            Ok(Some(_)) => String::new(),
-            Ok(None) => {
-                let why = missing(service);
-                refuse_queued(store, &why);
-                why
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let why = format!("this node runs no jobs: {e}");
-                refuse_queued(store, &why);
-                why
-            }
-            Err(e) => format!("job service {own}: {e}"),
-        };
+        let on = airgapped.is_some_and(|on| on());
+        let line = if on { refuse_airgapped(control, &own, store) } else { keep_running(control, service, &own, store) };
         if !line.is_empty() && line != said {
             log(&line);
             said = line;
