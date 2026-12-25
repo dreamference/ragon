@@ -25,7 +25,9 @@ announced.
 A node that belongs to a cluster is different: its model answers only the node itself and the
 cluster's primary, and so does the web search of a DGX Spark or Linux node. Use the primary from your
 other computers; a program that still has the node's address gets an error that names the primary.
-A Windows node that joined its cluster with an earlier version stays open until you add it again:
+You keep using the node itself as before: a DGX Spark or Linux PC that already worked by itself when you ran
+`ragon-admin node add` still serves its own model and web page to you at that machine.
+A node that joined its cluster with an earlier version stays open until you add it again:
 run `ragon-admin node add` on the primary.
 
 `ragon` on that computer finds the node and remembers it:
