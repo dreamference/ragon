@@ -47,7 +47,10 @@ def test_voice_start_runs_the_container_on_the_sidecar_network_then_status_and_s
     run = next(a for a in docker.argv() if a[0] == "run")
     assert run[run.index("--name") + 1] == STT_CONTAINER_NAME
     assert run[run.index("--network") + 1] == SIDECAR_NETWORK
-    assert run[-1] == STT_IMAGE
+    assert run[run.index("--entrypoint") + 1] == "python"
+    # The image was pulled; its own command runs behind the boot script.
+    assert ["pull", STT_IMAGE] in docker.argv()
+    assert run[run.index(STT_IMAGE) + 1 :] == ["-c", speech_module.STT_BOOT_SCRIPT, "image-server"]
     assert docker.containers()[STT_CONTAINER_NAME] == {
         "status": "running",
         "network": SIDECAR_NETWORK,
