@@ -126,6 +126,35 @@ def test_every_python_test_file_is_in_exactly_one_gating_part(capsys):
     assert suite["timeout-minutes"] + 15 <= job["timeout-minutes"]
 
 
+def test_every_desktop_e2e_file_is_in_exactly_one_gating_part():
+    """Tracker #2784: 65 of 212 end-to-end tests never ran, the job ended at its limit of 45 minutes."""
+    job = _jobs()["desktop"]
+    parts = _gating_parts(job)
+    assert job["timeout-minutes"] == 45
+    steps = {s.get("name"): s for s in job["steps"]}
+    e2e = steps["End-to-end tests"]
+    # Playwright's own split: each file it finds is in one shard, so a new one cannot fall out.
+    assert e2e["env"]["PART"] == "${{ matrix.part }}"
+    assert 'cmd /c "npm run e2e -- --shard=$env:PART"' in e2e["run"]
+    assert e2e["run"].count("npm run e2e") == 1
+    # Without fullyParallel a shard takes whole files.
+    config = (ROOT / "desktop/electron/e2e/playwright.config.ts").read_text(encoding="utf-8")
+    assert "fullyParallel" not in config and "shard" not in config
+
+    # The unit tests need no split: the part with the fewest seconds of end-to-end tests runs them.
+    once = {name: step["if"] for name, step in steps.items() if "if" in step}
+    assert once == dict.fromkeys(
+        ("Work window frontend tests", "Main process unit tests", "Bundle tests"),
+        f"${{{{ matrix.part == '{parts[-1]}' }}}}",
+    )
+    for name, command in (
+        ("Work window frontend tests", "npm test"),
+        ("Main process unit tests", "npm test"),
+        ("Bundle tests", "npm run test:bundles"),
+    ):
+        assert command in steps[name]["run"].splitlines(), name
+
+
 def test_a_new_python_test_file_is_in_exactly_one_part(tmp_path):
     script = _qa_script("windows_qa_parts")
     for name in ("test_new.py", "test_swe_bench.py", "sub/test_deep.py", "sub/late_test.py"):

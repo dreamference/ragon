@@ -173,11 +173,18 @@ jobs:
   # box. Its end-to-end suite needs a display session (DISPLAY, a desktop to open windows on) and
   # drives a POSIX stand-in for `ragon`; the runner is a service in session 0, so it is skipped with a
   # note.
+  # On hosted Windows the 212 end-to-end tests need about 47 minutes after 12 minutes of build and unit
+  # tests, so they run in three parts of whole files (Playwright's --shard), the longest about 18
+  # minutes there. The unit tests run once, in the part whose end-to-end tests are the shortest.
   desktop:
     needs: [gate, python]
     if: ${{ !cancelled() && needs.gate.outputs.run == 'true' }}
     runs-on: ${{ fromJSON((inputs.windows_x64_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.WINDOWS_X64_RUNNER) || '"windows-latest"') }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1/3", "2/3", "3/3"]
     steps:
       - name: Long paths
         run: git config --global core.longpaths true
@@ -208,8 +215,14 @@ jobs:
           set -euo pipefail
           npm ci
           npm run typecheck
+      - name: Work window frontend tests
+        if: ${{ matrix.part == '3/3' }}
+        working-directory: desktop/ui
+        shell: bash
+        run: |
+          set -euo pipefail
           npm test
-      - name: Main process unit tests and typecheck
+      - name: Main process typecheck
         working-directory: desktop/electron
         shell: bash
         run: |
@@ -217,9 +230,26 @@ jobs:
           npm ci
           node node_modules/electron/install.js || { sleep 15; node node_modules/electron/install.js; }
           npm run typecheck
+      - name: Main process unit tests
+        if: ${{ matrix.part == '3/3' }}
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
           npm test
-          # The bundles the unit tests cannot see: built, then scanned for credentials (fails when one is missing).
+      # The bundles the unit tests cannot see: built, then scanned for credentials (fails when one is missing).
+      - name: Package
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
           npm run package
+      - name: Bundle tests
+        if: ${{ matrix.part == '3/3' }}
+        working-directory: desktop/electron
+        shell: bash
+        run: |
+          set -euo pipefail
           npm run test:bundles
       - name: End-to-end tests
         shell: pwsh
@@ -227,12 +257,14 @@ jobs:
           # An explicit, visible waiver: set the repository variable WINDOWS_QA_E2E_SKIP_OK to 'true' on a
           # runner that has no interactive display session. Without it a skipped e2e suite fails the run.
           E2E_SKIP_OK: ${{ vars.WINDOWS_QA_E2E_SKIP_OK }}
+          PART: ${{ matrix.part }}
         run: |
           $session = (Get-Process -Id $PID).SessionId
           if ([Environment]::UserInteractive -and $session -ne 0) {
             Set-Location desktop/electron
-            npm run e2e
-            if ($LASTEXITCODE -ne 0) { throw "desktop end-to-end tests failed (exit $LASTEXITCODE)" }
+            # Through cmd: where `npm` is npm.ps1, PowerShell can take the `--` for itself, and the part would run every test.
+            cmd /c "npm run e2e -- --shard=$env:PART"
+            if ($LASTEXITCODE -ne 0) { throw "desktop end-to-end tests of part $env:PART failed (exit $LASTEXITCODE)" }
             exit 0
           }
           $note = "desktop e2e NOT RUN: it needs a display session and this runner is a service in session $session (interactive: $([Environment]::UserInteractive))"
