@@ -6,40 +6,62 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
-    name: Probe, ${{ matrix.way }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        way: [wait, unload]
-        os: [windows-2025, windows-2022]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
-      - name: Build
-        shell: bash
-        run: rm -f ragon-rs/Cargo.toml && cd ragon-rs/supervisor && cargo build --bins
-      - name: Probe
-        shell: powershell
-        run: .\.github\scripts\runner_probe.ps1 -Bin ragon-rs\supervisor\target\debug -Way ${{ matrix.way }}
-  row:
-    name: Row, second build
+  units:
+    name: Crate tests
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
-      - name: Row
+      - name: Tests
         shell: bash
         run: |
           set -euo pipefail
           rm -f ragon-rs/Cargo.toml
           cd ragon-rs/supervisor
-          cargo test --test drills -- --exact --include-ignored --nocapture registered::an_uninstall_leaves_a_profile_that_was_not_its_services_own 2>&1 | tee row.log
+          cargo test
+  rows:
+    name: Rows, ${{ matrix.build }} build, ${{ matrix.row }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [first, second]
+        row:
+          - an_uninstall_refuses_another_programs_service_and_leaves_its_profile
+          - an_uninstall_takes_its_own_accounts_profiles_and_no_other
+          - an_uninstall_leaves_a_profile_that_was_not_its_services_own
+          - an_uninstall_tells_its_own_profile_from_another_accounts_at_the_same_folder
+        include:
+          - build: second
+            row: a_service_of_another_program_with_the_job_services_name_is_left_alone
+          - build: second
+            row: a_service_brings_a_killed_engine_back_and_status_says_so
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - name: The first build's sources, with this branch's drills
+        if: matrix.build == 'first'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --depth 1 origin 036d05011f1dae768427d964137ab547b89e7d45
+          git rm -rq --cached ragon-rs/supervisor/src && rm -r ragon-rs/supervisor/src
+          git checkout FETCH_HEAD -- ragon-rs/supervisor/src
+          # The drills name a function that this build lacks; never reached here.
+          echo "pub fn message(_: &str, _: &str, _: &Result<(), String>) -> Option<String> { None }" >> ragon-rs/supervisor/src/service_profile.rs
+      - name: Row
+        shell: bash
+        env:
+          ROW: ${{ matrix.row }}
+        run: |
+          set -euo pipefail
+          rm -f ragon-rs/Cargo.toml
+          cd ragon-rs/supervisor
+          cargo test --test drills -- --exact --include-ignored --nocapture "registered::$ROW" 2>&1 | tee row.log
           grep -q "^test result: ok. 1 passed" row.log

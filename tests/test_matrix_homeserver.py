@@ -7,6 +7,7 @@ homeserver replaced: `_run` and `_http` are the module's only ways out, and both
 import json
 import os
 import pathlib
+import re
 import subprocess
 from typing import Any
 
@@ -947,3 +948,65 @@ def test_matrix_status_stop_and_remove_are_never_refused_on_secondary(machine, c
     assert capsys.readouterr().err == ""
     assert MatrixHomeserver.remove(confirmed=True) == 0
     assert capsys.readouterr().err == ""
+
+
+# The lifecycle script restarts Docker twice within seconds on a disposable runner (#2567).
+_SUDO = """#!/usr/bin/env bash
+shift  # -n
+echo "$*" >> "$CALLS"
+case "$*" in
+    "systemctl reset-failed "*) rm -f "$STATE" ;;
+    "systemctl restart "*)
+        echo . >> "$STATE"
+        if (( $(wc -l < "$STATE") > 1 )) || [[ -n ${BROKEN:-} ]]; then
+            echo "Job for docker.service failed." >&2
+            exit 1
+        fi ;;
+    "systemctl status "*) echo "Active: failed (Result: start-limit-hit)"; exit 3 ;;
+    "journalctl "*) echo "docker.service: Start request repeated too quickly." ;;
+    *) exit 2 ;;
+esac
+"""
+
+
+def _restart_docker_twice(tmp_path, **env):
+    script = (
+        pathlib.Path(__file__).resolve().parents[1] / "scripts/messenger_live/matrix_homeserver.sh"
+    )
+    text = script.read_text(encoding="utf-8")
+    # The script's own restart steps, in their order, with the functions they need.
+    restarts = re.findall(
+        r"^(?:restart_docker|sudo -n systemctl restart docker\.service)$", text, re.M
+    )
+    functions = "".join(
+        re.findall(r"^(?:fail\(\) .*\n|restart_docker\(\) \{\n(?:.*\n)*?\}\n)", text, re.M)
+    )
+    assert len(restarts) == 2
+    sudo = tmp_path / "sudo"
+    sudo.write_text(_SUDO, encoding="utf-8")
+    sudo.chmod(0o755)
+    env |= {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "CALLS": str(tmp_path / "calls"),
+        "STATE": str(tmp_path / "starts"),
+    }
+    return subprocess.run(
+        ["bash", "-c", f"set -euo pipefail\n{functions}" + "\n".join(restarts)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the lifecycle script runs on Linux")
+def test_the_lifecycle_script_restarts_docker_past_its_start_limit(tmp_path):
+    done = _restart_docker_twice(tmp_path)
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the lifecycle script runs on Linux")
+def test_the_lifecycle_script_says_why_docker_did_not_start(tmp_path):
+    done = _restart_docker_twice(tmp_path, BROKEN="1")
+    assert done.returncode != 0
+    for said in ("start-limit-hit", "repeated too quickly", "docker.service did not start again"):
+        assert said in done.stderr

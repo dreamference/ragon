@@ -1295,6 +1295,7 @@ jobs:
             registered::an_uninstall_refuses_another_programs_service_and_leaves_its_profile \
             registered::an_uninstall_takes_its_own_accounts_profiles_and_no_other \
             registered::an_uninstall_leaves_a_profile_that_was_not_its_services_own \
+            registered::an_uninstall_tells_its_own_profile_from_another_accounts_at_the_same_folder \
             registered::a_scheduled_task_brings_a_killed_engine_back_and_status_says_so; do
             cargo test --release --test drills -- --exact --include-ignored --nocapture "$drill" | tee drill.log
             # A name that matches nothing passes: one test must have run.

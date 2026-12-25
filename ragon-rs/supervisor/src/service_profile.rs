@@ -33,8 +33,9 @@ pub enum Outcome {
 /// The script that deletes the profile of the virtual account of `service`, record and folder, and
 /// prints an [`Outcome`]. It deletes only the one record that has both that folder and the account's
 /// own SID: another account's profile may lie at that path (#2846), and two records may share it.
-/// Windows can hold the account's registry a moment after the service ended, so it tries for ten
-/// seconds. None when the name is not a folder name.
+/// Once the service has run, Windows holds the account's registry until a restart (100 s after its
+/// end it still did) and refuses the deletion, so it is tried once and [`message`] says what is left
+/// to do. None when the name is not a folder name.
 pub fn remove_script(service: &str) -> Option<String> {
     profile_path("C:\\Windows", service)?;
     Some(format!(
@@ -45,12 +46,9 @@ pub fn remove_script(service: &str) -> Option<String> {
          $own = @($found | Where-Object {{ $_.LocalPath -ieq $path -and $_.SID -eq $sid -and -not $_.Special }}); \
          if ($found.Count -eq 0 -and -not (Test-Path -LiteralPath $path)) {{ 'absent'; exit 0 }}; \
          if ($found.Count -ne 1 -or $own.Count -ne 1) {{ 'not-surely-ours'; exit 0 }}; \
-         $why = 'the folder is still there'; \
-         for ($i = 0; $i -lt 10; $i++) {{ \
-         if ($i) {{ Start-Sleep -Seconds 1 }}; \
-         if (@(& $near).Count) {{ try {{ $own | Remove-CimInstance }} catch {{ $why = $_.Exception.Message }} }}; \
-         if (-not @(& $near).Count -and -not (Test-Path -LiteralPath $path)) {{ 'removed'; exit 0 }} }}; \
-         throw $why }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}",
+         $own | Remove-CimInstance; \
+         if (-not @(& $near).Count -and -not (Test-Path -LiteralPath $path)) {{ 'removed'; exit 0 }}; \
+         throw 'the folder is still there' }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}",
         name = ps(service),
         sid = ps(&service_sid(service)),
     ))

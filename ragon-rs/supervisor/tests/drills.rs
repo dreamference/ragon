@@ -776,8 +776,7 @@ mod registered {
         for service in [setup.name.clone(), format!("{}-jobs", setup.name), format!("{}-other", setup.name)] {
             let _ = sc(&["stop", &service]);
             let _ = sc(&["delete", &service]);
-            let sid = ragon_supervisor::model_inbox::service_sid(&service);
-            let _ = powershell(setup, &format!("Get-CimInstance Win32_UserProfile | Where-Object SID -eq '{sid}' | Remove-CimInstance"));
+            let _ = powershell(setup, &format!(r"Get-CimInstance Win32_UserProfile | Where-Object LocalPath -eq $env:SystemRoot\ServiceProfiles\{service} | Remove-CimInstance"));
         }
     }
 
@@ -869,6 +868,54 @@ mod registered {
         assert_eq!(sc(&["query", &setup.name]).status.code(), Some(1060), "the service is still registered");
         assert_eq!(profiles(&setup), before, "another account: {said}");
         assert!(said.contains("LocalService") && !said.contains("removed the profile"), "{said}");
+    }
+
+    /// The record and folder of a profile that no process holds, as after a restart of the machine.
+    fn unheld_profile(setup: &Setup, sid: &str, service: &str) {
+        let script = format!(
+            r"$path = Join-Path $env:SystemRoot 'ServiceProfiles\{service}'; New-Item -ItemType Directory $path | Out-Null; Set-Content $path\file.txt x;
+              $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}'; New-Item $key | Out-Null;
+              $id = New-Object Security.Principal.SecurityIdentifier '{sid}'; $bytes = New-Object byte[] $id.BinaryLength; $id.GetBinaryForm($bytes, 0);
+              New-ItemProperty $key ProfileImagePath -PropertyType ExpandString -Value $path | Out-Null;
+              New-ItemProperty $key Sid -PropertyType Binary -Value $bytes | Out-Null;
+              foreach ($zero in 'State', 'Flags') {{ New-ItemProperty $key $zero -PropertyType DWord -Value 0 | Out-Null }}"
+        );
+        powershell_ok(setup, &script);
+        assert!(profiles(setup).iter().any(|line| line.starts_with(&format!("{} ", sid.to_lowercase()))), "Windows does not list it: {:?}", profiles(setup));
+    }
+
+    /// Trackers #2365 and #2846: at the service's folder, the profile of its own account goes and
+    /// that of another account stays; one whose name only begins the same is not touched.
+    #[test]
+    #[ignore = "makes and removes a Windows service: needs an administrator"]
+    fn an_uninstall_tells_its_own_profile_from_another_accounts_at_the_same_folder() {
+        let setup = Setup::new("whose", clear);
+        let folder = |service: &str| PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("ServiceProfiles").join(service);
+        let other = format!("{}-other", setup.name);
+        let sid = ragon_supervisor::model_inbox::service_sid;
+        unheld_profile(&setup, &sid(&other), &other);
+        unheld_profile(&setup, "S-1-5-21-1000-2000-3000-1001", &setup.name);
+        let before = profiles(&setup);
+        setup.ok("install", true);
+        let said = setup.ok("uninstall", false);
+        println!("another account's: {said}");
+        assert_eq!(profiles(&setup), before, "{said}");
+        assert!(folder(&setup.name).join("file.txt").exists() && said.contains("stays"), "{said}");
+
+        powershell_ok(&setup, "Get-CimInstance Win32_UserProfile | Where-Object SID -eq 'S-1-5-21-1000-2000-3000-1001' | Remove-CimInstance");
+        let without = profiles(&setup);
+        unheld_profile(&setup, &sid(&setup.name), &setup.name);
+        setup.ok("install", true);
+        let said = setup.ok("uninstall", false);
+        println!("its own: {said}");
+        assert_eq!(profiles(&setup), without, "{said}");
+        assert!(!folder(&setup.name).exists() && said.contains("removed the profile of the service account"), "{said}");
+        assert!(folder(&other).join("file.txt").exists(), "{said}");
+
+        // What the uninstall tells the user to type when Windows still holds a profile.
+        let told = ragon_supervisor::service_profile::message("", &other, &Err("held".into())).unwrap();
+        powershell_ok(&setup, told.split_once("PowerShell: ").unwrap().1);
+        assert!(!folder(&other).exists() && !profiles(&setup).contains(&own_profile(&other)), "{told}");
     }
 
     /// Tracker #287: the supervisor started by the Task Scheduler.
