@@ -34,7 +34,7 @@ USAGE: Final[str] = (
     "status,remove [--purge],text-only {on,off}}"
 )
 WINDOWS_USAGE: Final[str] = (
-    "usage: ragon-admin advisor {setup --half {0,1} --peer NAME [--service-executable PATH],"
+    "usage: ragon-admin advisor {setup --half {0,1} --peer NAME,"
     "start,stop,restart,status,remove [--purge]}"
 )
 USAGE_EXIT: Final[int] = 2
@@ -95,7 +95,6 @@ class AdvisorCommand:
         setup.add_argument("--peer", required=True)
         setup.add_argument("--keep-desktop", action="store_true")
         if windows:
-            setup.add_argument("--service-executable", type=Path)
             for verb in ("start", "stop", "restart"):
                 sub.add_parser(verb)
         sub.add_parser("status")
@@ -128,7 +127,6 @@ class AdvisorCommand:
                 args.half,
                 args.peer,
                 args.keep_desktop,
-                service_executable=getattr(args, "service_executable", None),
             ),
             "status": service.status,
             "remove": lambda: service.remove(args.purge),
