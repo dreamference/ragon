@@ -18,13 +18,13 @@ import socketserver
 import stat
 import sys
 import tempfile
-import threading
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from weakref import WeakKeyDictionary
 
 import pytest
+from psi_threads import running
 
 
 def _ask_platform_without_wmi() -> None:
@@ -3048,11 +3048,11 @@ def _no_leaked_watchdog(monkeypatch):
     # real /proc/pressure/memory, and the thread's `docker inspect` retries were counted by a
     # later test's fake `subprocess.run`, which then failed only when run after it.
     # A test that starts a watchdog must stop it, or keep it from starting.
-    before = {thread.ident for thread in threading.enumerate() if thread.name == PSI_THREAD_NAME}
+    before = running()
     yield
     leaked = []
-    for thread in threading.enumerate():
-        if thread.name != PSI_THREAD_NAME or thread.ident in before:
+    for thread in running() - before:
+        if thread.name != PSI_THREAD_NAME:
             continue
         thread.join(timeout=LEAK_GRACE_S)  # a stopped watchdog may still be finishing a sample
         if thread.is_alive():
