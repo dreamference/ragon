@@ -182,17 +182,38 @@ def test_a_run_without_room_for_the_build_does_not_start(tmp_path, monkeypatch):
     monkeypatch.setattr(runner_module, "TEST_TARGET_DIR", str(tmp_path / "test-target"))
     with patch("shutil.disk_usage", return_value=shutil._ntuple_diskusage(0, 0, 5 * 2**30)):
         assert not CodexTestRunner.has_disk_space()
-    # An earlier build counts toward what is needed: Cargo reuses or replaces it.
-    (tmp_path / "test-target").mkdir()
-    with pathlib.Path(tmp_path / "test-target" / "big").open("wb") as handle:
-        handle.truncate(38 * 2**30)
-    with patch("shutil.disk_usage", return_value=shutil._ntuple_diskusage(0, 0, 5 * 2**30)):
+    # An earlier build counts toward what is needed: Cargo reuses or replaces it. Its size is stated
+    # where has_disk_space reads it, os.lstat's st_size, and not written: a 38 GiB file made with
+    # truncate is sparse on Linux, but Windows writes every byte of it, for minutes.
+    big = tmp_path / "test-target" / "big"
+    big.parent.mkdir()
+    big.touch()
+    real_lstat = runner_module.os.lstat
+
+    def lstat(path, *args, **kwargs):
+        found = real_lstat(path, *args, **kwargs)
+        if os.fspath(path) == str(big):
+            return os.stat_result((*found[:6], 38 * 2**30, *found[7:]))
+        return found
+
+    with (
+        patch("shutil.disk_usage", return_value=shutil._ntuple_diskusage(0, 0, 5 * 2**30)),
+        patch.object(runner_module.os, "lstat", lstat),
+    ):
         assert CodexTestRunner.has_disk_space()
+    # A run without room stops before it prepares the test tree, so this stand-in fails the test
+    # for a run that gets there. The real step ends a run on a machine without the codex submodule
+    # or cargo for its own reasons, which would let a started run look like a refused one.
     with (
         patch(
             "dreamference.runner.codex_test_runner.DesktopInstaller.install_rust", return_value=True
         ),
         patch.object(CodexTestRunner, "has_disk_space", return_value=False),
+        patch.object(
+            CodexTestRunner,
+            "_prepare_test_tree",
+            side_effect=AssertionError("a run without room for the build started"),
+        ),
         patch("subprocess.call") as call,
     ):
         if os.name == "nt":
