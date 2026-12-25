@@ -2540,14 +2540,16 @@ def test_a_command_waits_for_a_wipe_that_has_deregistered_the_stage(env, windows
 
 
 @pytest.mark.parametrize("command", ["remove", "stop", "unpair"])
-@pytest.mark.parametrize("command_may", [False, True])
-@pytest.mark.parametrize(
-    ("registered", "wipe_may"), [(True, True), (False, True), (False, False)]
-)  # who is no administrator cannot wipe while a stage is registered
+@pytest.mark.parametrize("administrators", ["both", "the wipe", "the command", "none"])
+@pytest.mark.parametrize("registered", [False, True])
 def test_a_command_beside_a_wipe_opens_nothing_in_the_wiped_folder(
-    env, watch, command, command_may, registered, wipe_may, monkeypatch
+    env, watch, command, administrators, registered, monkeypatch
 ):
     """#2990, #3711: it opened the lock file that the wipe was to delete, with rights or without."""
+    wipe_may = administrators in ("both", "the wipe")
+    command_may = administrators in ("both", "the command")
+    if registered and not wipe_may:
+        pytest.skip("who is no administrator cannot wipe while a stage is registered")
     if not registered:
         assert run(env, "remove") == 0
     monkeypatch.setattr(link_authorization, "BOX_WAIT_S", 0.2)
