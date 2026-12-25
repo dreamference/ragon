@@ -328,7 +328,7 @@ pub fn hand_off(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> 
             }
         };
         let Some(record) = found else {
-            let message = format!("{on} is not a paired node: pair once with `ragon node pair`, then queue the task again.");
+            let message = format!("{on} is not a paired node: pair once with `ragon node pair <user@host> [port]`, then queue the task again.");
             let fields = [("result", json!({"last_message": message}))];
             if transition(dir, &id, &["queued"], "failed", Some(&format!("{on} is not a paired node")), &fields) {
                 lines.push(format!("{id}: {message}"));

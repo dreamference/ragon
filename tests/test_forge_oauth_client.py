@@ -272,10 +272,10 @@ def test_the_container_reaches_the_issuer_by_its_address_and_trusts_its_ca(
         ],
     )
     ca = tmp_path / "ca.pem"
-    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c: None))
+    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c, issuer: None))
     assert ForgeOauthClient.container_arguments() == ([("primary.local", "192.168.1.5")], [], {})
     ca.write_text("pem", encoding="utf-8")
-    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c: ca))
+    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c, issuer: ca))
     _hosts, mounts, env = ForgeOauthClient.container_arguments()
     assert mounts == [(str(ca), "/etc/ragon-ca/ca.pem")]
     assert env == {"SSL_CERT_DIR": "/etc/ssl/certs:/etc/ragon-ca"}
@@ -297,4 +297,28 @@ def test_the_ca_is_the_pinned_one_on_a_secondary(monkeypatch, tmp_path):
     pinned.write_text("pem", encoding="utf-8")
     monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda c: "p-1"))
     monkeypatch.setattr(AccountsSecondary, "ca_path", classmethod(lambda c, node_id: pinned))
-    assert ForgeOauthClient.ca_file() == pinned
+    assert ForgeOauthClient.ca_file("https://primary.local:8000") == pinned
+
+
+@pytest.mark.parametrize(
+    ("issuer", "shown"),
+    [
+        ("https://primary.local:8000", "machine-ca.pem"),
+        ("https://primary.local", "door-ca.pem"),
+        ("https://ragon-0123abcd.netbird.selfhosted", "machine-ca.pem"),
+    ],
+)
+def test_the_container_trusts_the_authority_that_the_issuers_port_shows(monkeypatch, issuer, shown):
+    """Tracker #2476: the pin of a node first met at the door is its cluster's authority."""
+    from dreamference.accounts.accounts_secondary import AccountsSecondary
+    from dreamference.node.node_settings import NodeSettings
+
+    folder = AccountsSecondary.ca_path("p-1").parent
+    folder.mkdir(parents=True)
+    for name in ("ca.pem", "machine-ca.pem", "door-ca.pem"):
+        (folder / name).write_text(name, encoding="utf-8")
+    monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda c: "p-1"))
+    monkeypatch.setattr(module.socket, "getaddrinfo", lambda *a, **k: [])
+    ForgeSettings.update_state(**{module.STATE_TRUST: issuer})
+    _hosts, mounts, _env = ForgeOauthClient.container_arguments()
+    assert mounts == [(str(folder / shown), "/etc/ragon-ca/ca.pem")]

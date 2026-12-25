@@ -90,7 +90,8 @@ def paired(nodes, monkeypatch):  # noqa: F811
         write(home, f"{CONFIG}/service-key", "sk-service")
         write(home, f"{CONFIG}/pairing-completion.json", "{}")
         write(home, f"{CONFIG}/wipe-tokens", f"{TAG} digest\n{'b' * 16} digest\n")
-        write(home, f".ragon/nodes/{NodeIdentity.read()}/ca.pem", "ca")
+        for name in ("ca.pem", "machine-ca.pem"):
+            write(home, f".ragon/nodes/{NodeIdentity.read()}/{name}", "ca")
         write(home, MOVED, "accounts")
         keys = [
             f'command="serve-job --key {tag}",restrict ssh-ed25519 K {KEY_COMMENT}\n'
@@ -124,7 +125,7 @@ def leaves_nothing_but_the_owners_files(node, before):
     gone = {
         *(f".local/share/dreamference/cluster-tls/{name}" for name in ("node.pem", "trust.pem")),
         *(f"{CONFIG}/{name}" for name in ("service-key", "pairing-completion.json", node.pin.name)),
-        f".ragon/nodes/{primary_id}/ca.pem",
+        *(f".ragon/nodes/{primary_id}/{name}" for name in ("ca.pem", "machine-ca.pem")),
         MOVED,
     }
     assert set(before) - set(after) == gone

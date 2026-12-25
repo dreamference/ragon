@@ -1182,6 +1182,13 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     }
   };
 
+  // A cancel that did not go through undoes only its own "cancelling": a state read meanwhile stays.
+  const keepRefusal = (id: string, current: Job, priorState: JobState, reason: string): void => {
+    const latest = jobs.get(id) ?? current;
+    const state = latest.state === "cancelling" ? priorState : latest.state;
+    jobs.set(id, { ...latest, state, cancelError: reason });
+  };
+
   const cancelJob = async (id: string): Promise<void> => {
     const current = jobs.get(id);
     if (!current) throw new Error(en.failed);
@@ -1194,8 +1201,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       reply = await call({ type: "admin/v1/cancel", node: current.node, job: id, nonce: nonce() });
     } catch (err) {
       const reason = err instanceof Error && err.message ? err.message : jobsText.cancelFailed;
-      const latest = jobs.get(id) ?? current;
-      jobs.set(id, { ...latest, state: priorState, cancelError: reason });
+      keepRefusal(id, current, priorState, reason);
       notifyJobs();
       throw new Error(reason);
     } finally {
@@ -1210,8 +1216,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       typeof (reply.body as ObjectValue).state === "string";
     if (!isOk) {
       const reason = errorMessage(reply.body, jobsText.cancelFailed);
-      const latest = jobs.get(id) ?? current;
-      jobs.set(id, { ...latest, state: priorState, cancelError: reason });
+      keepRefusal(id, current, priorState, reason);
       notifyJobs();
       throw new Error(reason);
     }

@@ -487,7 +487,7 @@ class NodeSettings:
 
     @classmethod
     def public_names(cls) -> bool:
-        """Whether a name under the project's domain can be claimed (`[features] public_names`, false).
+        """Whether a public web name can be claimed on a configured name service (`[features] public_names`, false).
 
         Read from the user-level `config.toml` each time a name command runs; off for a file that
         cannot be read.

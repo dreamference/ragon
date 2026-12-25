@@ -49,7 +49,11 @@ class NodeLeave:
             tls / TRUST_FILE,
             ServiceKey.path(),
             NodeSettings.path().with_name(COMPLETION_FILE),
-            *([AccountsSecondary.ca_path(primary)] if primary else []),
+            *(
+                [AccountsSecondary.machine_ca_path(primary), AccountsSecondary.ca_path(primary)]
+                if primary
+                else []
+            ),
         ]
 
     @classmethod

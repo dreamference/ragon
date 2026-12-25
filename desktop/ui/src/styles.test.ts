@@ -275,6 +275,7 @@ describe("the look", () => {
   });
 
   it("draws the Scheduled, Customize and Activity pages at their sizes (tracker #974)", () => {
+    expect(rules).toMatch(/\.page-title > div:first-child \{ flex: 1 1 240px; min-width: 0; \}/);
     expect(rules).toMatch(/\.page-title h2 \{ margin: 0; font-size: 24px; font-weight: 500; line-height: 28\.8px; \}/);
     expect(rules).toMatch(/\.page-hero \{[^}]*margin: clamp\(0px, 14vh, 162px\) auto 24px;/);
     expect(rules).toMatch(/\n\.card \{(?![^}]*border:)[^}]*min-height: 60px;[^}]*border-radius: 20px; \}/);

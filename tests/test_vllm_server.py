@@ -770,7 +770,7 @@ def test_start_server_forwards_guided_decoding_backend(monkeypatch):
         pid = 1234
 
     monkeypatch.setattr(mgr, "build_launch_command", fake_build)
-    monkeypatch.setattr("subprocess.run", lambda *a, **k: None)
+    monkeypatch.setattr("subprocess.run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 0))
     monkeypatch.setattr("subprocess.Popen", lambda *a, **k: FakeProc())
     monkeypatch.setattr(mgr.streamer, "start_streaming", lambda stream: None)
     # A background start keeps the PSI watchdog running after it returns. With the real
