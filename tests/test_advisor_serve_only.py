@@ -24,6 +24,7 @@ from test_advisor_command import FakeKeys, FakeProbe, FakeSource, FakeSystem, pi
 from dreamference.advisor import AdvisorEnv, AdvisorState, StubAdvisorEngine
 from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
 from dreamference.advisor.systemd_host import SystemdHost
+from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.chat.google_service import GoogleService
 from dreamference.chat.image_search_sidecar import ImageSearchSidecar
 from dreamference.chat.searxng_sidecar import SearxngSidecar
@@ -120,6 +121,7 @@ class Box:
 def box(tmp_path, monkeypatch):
     NodeIdentity.ensure()
     monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: False))
     monkeypatch.setattr(Cli, "_is_airgapped", classmethod(lambda cls: False))
     return Box(tmp_path, monkeypatch)
 
