@@ -106,6 +106,15 @@ ragon logout                         # this machine only
 ragon logout --all                   # every machine; API keys stay until revoked by name
 ```
 
+## A forgotten password
+
+If you forget your password, the admin of your node resets it with `ragon-admin node user reset <name>`,
+run on the primary; admins also have `/users reset <name>`. You get a one-time password and set a new one
+at the next sign-in. Dreamference and its support cannot reset it, because accounts exist only on your node.
+An admin who forgot their own password runs the same `ragon-admin` command on the primary.
+An account that only uses [company sign-in](enterprise-sign-in.md) has no password on the node: ask your
+company's provider.
+
 ## Slash commands
 
 These work in the terminal, and the desktop app and `ragon web` have the same actions in their
