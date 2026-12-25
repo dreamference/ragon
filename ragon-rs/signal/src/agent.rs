@@ -144,7 +144,8 @@ impl Translator {
                         turn: params.get("turnId").and_then(Value::as_str).unwrap_or_default().to_string(),
                         kind,
                         command: params.get("command").and_then(Value::as_str).map(str::to_string),
-                        cwd: params.get("cwd").and_then(Value::as_str).map(str::to_string),
+                        // A change of files names the folder it wants to write under instead.
+                        cwd: params.get("cwd").or_else(|| params.get("grantRoot")).and_then(Value::as_str).map(str::to_string),
                         host: params.pointer("/networkApprovalContext/host").and_then(Value::as_str).map(str::to_string),
                         reason: params.get("reason").and_then(Value::as_str).map(str::to_string),
                     })],
