@@ -6,6 +6,9 @@ import { describe, expect, it } from "vitest";
 import { mockPrimary, type AdminTransport } from "../../transport";
 import { UsagePage, UsageTable } from "./UsagePage";
 import { countedSince, csvCell, loadUsage, parseReport, toCsv, validDate, validPeriod } from "./usage";
+// Loaded here, before any test's time is counted, not inside the one test that needs them.
+import { AdminPage } from "../../AdminShell";
+import { connectAdmin } from "../../production";
 
 const report = JSON.stringify({ rows: [
   { key: "sample-a", devices: 2, sessions: 1, tokens: 1500, keys: 1, message: "secret text", prompt: "x" },
@@ -75,8 +78,6 @@ describe("T15 usage", () => {
 });
 
 it("renders Usage through the primary catalogue and reads a typed count response", async () => {
-  const { AdminPage } = await import("../../AdminShell");
-  const { connectAdmin } = await import("../../production");
   const transport = await connectAdmin(async msg => {
     if (msg.type === "admin/nodes") return { status: 200, body: { primary: "p", nodes: [{ id: "p", name: "Primary" }, { id: "m", name: "Member" }] } };
     if (msg.type === "admin/catalogue") return { status: 200, body: { actions: { "node.user.usage": { risk: "read" } } } };
