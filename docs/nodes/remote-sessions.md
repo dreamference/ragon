@@ -92,3 +92,5 @@ access stops it. Things to know:
     Anyone who obtains a public-facing administrator's password can sign in to the node as that
     administrator. That account can reach the admin pages and use Full Access, which can run
     commands and access files and connected apps under the node account.
+
+    See [The page on the internet](public-page.md).
