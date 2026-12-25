@@ -58,6 +58,7 @@ class World:
         self.fail: set[str] = set()
         self.cloudflare_delete_fails = False
         self.box_fail_from: int | None = None
+        self.boxes: dict[str, dict[str, bytes]] = {}
         self.timer: list[str] = []
         self.monkeypatch = monkeypatch
         self.add({"type": "A", "name": BOX, "content": "192.0.2.7", "proxied": False})
@@ -164,6 +165,7 @@ class World:
                     world.uploads.append(
                         {m.name: archive.extractfile(m).read() for m in archive.getmembers()}
                     )
+                world.boxes[argv[-2]] = world.uploads[-1]
                 world.events.append("box:upload")
                 return _done(argv)
             world.scripts.append(input_bytes.decode())
@@ -898,3 +900,87 @@ def test_stage_tunnel_closes_the_box_again_when_hooks_tunnel_start_fails(world, 
     assert world.uploads[-1]["authorized_keys"].decode().count("permitlisten") == 1
     assert world.unit_hooks == [True, False]
     assert "closed again" in capsys.readouterr().out
+
+
+# -- a whole `remote setup` while a hooks name is on -------------------------------------------------
+
+DISPLACED = {"type": "A", "name": HOOKS, "content": "192.0.2.99", "proxied": True, "comment": "old"}
+
+
+@pytest.fixture
+def setup_world(world, monkeypatch, tmp_path):
+    """`world` with the parts of `remote setup` that are not about hooks answered."""
+    relay = (tmp_path / "relay.crt", tmp_path / "relay.key")
+    for path in relay:
+        path.write_text("x", encoding="utf-8")
+
+    def certificates(cls, run):
+        run.update(control=relay, relay=relay, secret="s")
+        return True
+
+    def control_plane(cls, run):
+        run["token"] = "t"
+        return True
+
+    def patch(owner, name, function):
+        monkeypatch.setattr(owner, name, classmethod(function))
+
+    patch(RemoteAccess, "_node_id", lambda cls: "0123456789ab")
+    patch(RemoteAccess, "_stage_certificates", certificates)
+    patch(RemoteAccess, "_stage_control_plane", control_plane)
+    patch(RemoteAccess, "_join_node", lambda cls, run, peer_name=None: True)
+    patch(RemoteAccess, "_refresh_gate_leaf", lambda cls: True)
+    patch(RemoteAccess, "_advertise", lambda cls, name: None)
+    patch(
+        RemoteAccess,
+        "_poll_peer_inventory",
+        lambda cls, d, t, name, *a: (f"{name}.netbird.selfhosted", False),
+    )
+    patch(
+        RemoteBox,
+        "probe",
+        lambda cls, d, ssh_to=None: {
+            "arch": "arm64",
+            "root": "yes",
+            "packages": "apt",
+            "host_key": "ssh-ed25519 AAAA",
+        },
+    )
+    patch(RemoteBox, "relay_binary", lambda cls, arch: b"relay")
+    patch(RemoteTunnel, "write_known_host", lambda cls, *a: None)
+    return world
+
+
+def _hooks_open_on(world, box):
+    """Whether the box's last files carry the hooks rule or the second `permitlisten`."""
+    files = world.boxes[box]
+    return (
+        b"use_backend hooks" in files["haproxy.cfg"]
+        or files["authorized_keys"].count(b"permitlisten") > 1
+    )
+
+
+def _hooks_records(world):
+    return [{k: v for k, v in r.items() if k != "id"} for r in world.records if r["name"] == HOOKS]
+
+
+@pytest.mark.parametrize("box_only", [False, True])
+def test_after_a_setup_rerun_the_hooks_name_still_renews_and_closes(setup_world, box_only):
+    setup_world.add(DISPLACED)
+    if box_only:
+        RemoteSettings.write({"dns_name": BOX, "ssh": "the-box", "box_only": True})
+    assert RemoteHooks.on() == 0
+    assert RemoteAccess.setup(BOX, yes=True, box_only=box_only) == 0
+    assert _hooks_open_on(setup_world, "the-box") and setup_world.unit_hooks[-1] is True
+    assert RemoteHooks.renew(_record()) is True
+    assert RemoteHooks.off() == 0
+    assert _hooks_records(setup_world) == [DISPLACED], "the record `on` displaced is back"
+    assert not {"hooks_name", "hooks_cleanup"} & set(_record())
+
+
+def test_a_setup_rerun_keeps_the_cleanup_of_an_on_that_did_not_finish(setup_world):
+    setup_world.add(DISPLACED)
+    assert RemoteHooks.on(staging=True) == 0
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    assert RemoteHooks.off() == 0
+    assert _hooks_records(setup_world) == [DISPLACED]

@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from dreamference.remote.hooks_certificate import JOURNAL as HOOKS_JOURNAL
 from dreamference.remote.remote_box import VERIFIED, RemoteBox
 from dreamference.remote.remote_bundle_options import BundleOptions
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
@@ -448,8 +449,9 @@ class RemoteAccess:
     def _carried(cls, existing: dict[str, Any] | None, dns_name: str) -> dict[str, Any]:
         """What a setup rerun keeps of the old `remote.json`.
 
-        What `remote certificate` recorded survives (spec §15). A hooks name belongs to the box it
-        was opened on: a rerun on the same box keeps it; another box starts without one.
+        What `remote certificate` recorded survives (spec §15). A hooks name and its cleanup record
+        (what `hooks off` puts back in the DNS) belong to the box the name was opened on: a rerun on
+        the same box keeps both; another box starts without them.
 
         Args:
             existing: The old record, or None.
@@ -460,9 +462,8 @@ class RemoteAccess:
         """
         old = existing or {}
         carried = {key: old[key] for key in ("public_certificate", *RECORD_KEYS) if old.get(key)}
-        hooks_name = old.get(HOOKS_RECORD_KEY)
-        if old.get("dns_name") == dns_name and isinstance(hooks_name, str) and hooks_name:
-            carried[HOOKS_RECORD_KEY] = hooks_name
+        if old.get("dns_name") == dns_name:
+            carried |= {key: old[key] for key in (HOOKS_RECORD_KEY, HOOKS_JOURNAL) if old.get(key)}
         return carried
 
     @classmethod
