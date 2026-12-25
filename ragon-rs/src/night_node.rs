@@ -9,9 +9,9 @@
 //! - The forced command (`ragon node serve-job`, the job account) answers those requests. It never
 //!   writes the queue: it checks a request, drops it in `jobs\night-inbox` and answers from the queue,
 //!   which it may only read.
-//! - The service (`ragon night node`, a process the supervisor holds beside the engine) imports the
-//!   drops, checking each again, and inside the node's window works the queue with `ragon night run`'s
-//!   runner (night_run.rs) in its remote mode.
+//! - The worker (`ragon night node`, a service of its own that the node's service starts and stops:
+//!   ragon-rs/supervisor/src/night_service.rs) imports the drops, checking each again, and inside the
+//!   node's window works the queue with `ragon night run`'s runner (night_run.rs) in its remote mode.
 //!
 //! Why the split: the queue (`%ProgramData%\Ragon\night`) holds each task's `CODEX_HOME`, which the
 //! unsandboxed `ragon exec` reads, so nothing a task's sandboxed commands can write may reach it. The
@@ -20,16 +20,19 @@
 //!
 //! The job account reads the queue's `tasks\` (for `night-status`), and nothing else in it: a task's
 //! `homes\<id>` (its `CODEX_HOME`, with the session's transcript), its logs and its report are the
-//! service's alone (`PRIVATE`, closed by `close_private`), so the forced command's account reads
+//! worker's alone (`PRIVATE`, closed by `close_private`), so the forced command's account reads
 //! no task's files. Nor does a paired client's `node run` job: it runs under an account of its own
-//! (ragon-rs/supervisor/src/job_service.rs). A task's own commands do run as the service's account,
-//! in the unelevated sandbox, which restricts writes only, so they read what the service reads.
+//! (ragon-rs/supervisor/src/job_service.rs). A task's own commands run as the worker's account in the
+//! unelevated sandbox, which restricts writes only: they read what the worker reads, which is no key
+//! of the node (tracker #1441).
 
 use std::fs::OpenOptions;
 use std::io::Read as _;
 use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -38,6 +41,7 @@ use chrono::DateTime;
 use chrono::Local;
 use chrono::NaiveTime;
 use ragon_node_locator::NodeRole;
+use ragon_supervisor::night_service::Handed;
 use serde_json::Value;
 use serde_json::json;
 
@@ -75,7 +79,7 @@ const NO_SUCH_TASK: &str = "no such task from another node";
 /// The queue's folders that hold one task's own files: its `CODEX_HOME`, its logs (the judge's, the
 /// attempts' diffs) and its report. On Windows they inherit nothing from the queue, which the job
 /// account may read: SYSTEM, Administrators and the service's account alone have them.
-pub const PRIVATE: [&str; 3] = ["homes", "logs", "reports"];
+pub const PRIVATE: [&str; 3] = ragon_supervisor::job_service::NIGHT_PRIVATE;
 
 /// Makes the queue's `PRIVATE` folders and, on Windows, closes them (`close_args`): each stops
 /// inheriting, and what is in it follows. `all` closes every one; otherwise only those made now,
@@ -94,7 +98,7 @@ pub fn close_private(queue: &Path, all: bool) -> Result<(), String> {
 }
 
 /// The icacls arguments that close `dir`: no inherited entries, full control for SYSTEM,
-/// Administrators and the account `owner_sid` (the service's: it must be able to close the folder
+/// Administrators and the account `owner_sid` (the worker's: it must be able to close the folder
 /// again), inherited by everything in it. By SID, never by a name a locale or a domain changes.
 pub fn close_args(dir: &Path, owner_sid: &str) -> Vec<String> {
     let mut args = vec![dir.to_string_lossy().into_owned(), "/inheritance:r".to_string()];
@@ -578,14 +582,15 @@ pub fn due(places: &Places, now: NaiveTime) -> bool {
 }
 
 fn remote(places: &Places, host: &str) -> night_run::Remote {
-    night_run::Remote { worktrees: places.worktrees.clone(), host: host.to_string() }
+    night_run::Remote { worktrees: places.worktrees.clone(), host: host.to_string(), airgapped: false }
 }
 
 /// One run of the queue's runnable tasks, with the node's model server as the judge; nothing when
 /// the model server does not answer (the run waits for it rather than fail every attempt).
-pub fn run_once(places: &Places, ragon: &Path, host: &str) -> Vec<String> {
+pub fn run_once(places: &Places, ragon: &Path, node: &Handed) -> Vec<String> {
+    let host = node.host.as_str();
     let mut options = night_run::Options::new(ragon.to_path_buf());
-    options.remote = Some(remote(places, host));
+    options.remote = Some(night_run::Remote { airgapped: node.airgapped, ..remote(places, host) });
     options.judge = night_run::server_judge(host, &places.queue.join("logs"));
     if options.judge.is_none() {
         return vec![format!("the model server at {host} does not answer; the tasks wait for it")];
@@ -629,13 +634,14 @@ fn timer_due(places: &Places, now: DateTime<Local>) -> std::io::Result<bool> {
     Ok(due(places, now.time()))
 }
 
-const USAGE: &str = "Usage: ragon night node (--scheduled-tick | --install-timer | --remove-timer | --host <model server URL> [--once]) [--jobs-dir D]";
+const USAGE: &str = "Usage: ragon night node (--scheduled-tick | --install-timer | --remove-timer | --host <model server URL> [--once] | --service <name>) [--jobs-dir D]";
 
-/// `ragon night node`: the Windows node's service half, held by `ragon server run` beside the
-/// engine. Imports the job account's requests every few seconds, and works the queue inside the
-/// window. Returns only on a usage error or with `--once`.
+/// `ragon night node`: the Windows node's worker half, which the service manager starts with
+/// `--service`. Imports the job account's requests every few seconds, and works the queue inside the
+/// window. Returns only on a usage error, with `--once` or when the service is stopped.
 pub fn run_cli(args: &[String]) -> i32 {
     let mut host = None;
+    let mut service = None;
     let mut jobs = None;
     let mut once = false;
     let mut tick = false;
@@ -644,6 +650,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--host" => host = rest.next().cloned(),
+            "--service" => service = rest.next().cloned(),
             "--jobs-dir" => jobs = rest.next().map(PathBuf::from),
             "--once" => once = true,
             "--scheduled-tick" => tick = true,
@@ -656,9 +663,13 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
     let places = jobs.map_or_else(Places::node, |jobs| Places::for_jobs(&jobs));
     if let Some(install) = configure {
-        if host.is_some() || once || tick { eprintln!("{USAGE}"); return 2; }
+        if host.is_some() || service.is_some() || once || tick { eprintln!("{USAGE}"); return 2; }
         return night_timer::configure(&places.queue, &places.jobs, TIMER, install)
             .map_or_else(|e| { eprintln!("night node: {e}"); 1 }, |()| 0);
+    }
+    if let Some(name) = service {
+        if host.is_some() || once || tick { eprintln!("{USAGE}"); return 2; }
+        return run_service(&name, places);
     }
     if tick && host.is_none() && !once {
         return scheduled_tick(&places).map_or_else(|e| { eprintln!("night node: {e}"); 1 }, |()| 0);
@@ -667,11 +678,54 @@ pub fn run_cli(args: &[String]) -> i32 {
         eprintln!("{USAGE}");
         return 2;
     };
+    // By hand it runs as the user who typed it, whose own level each task reads.
+    work(&places, &Handed { host, airgapped: false }, once, &AtomicBool::new(false), &|line| eprintln!("night node: {line}"))
+}
+
+/// The worker under the service manager: with what the node's service handed over, and a log in the
+/// queue, as nobody reads a service's output.
+#[cfg(windows)]
+fn run_service(name: &str, places: Places) -> i32 {
+    let body = Box::new(move |stop: std::sync::Arc<AtomicBool>| serve_queue(places, &stop));
+    // Before any thread or child: the end of the service ends the task that runs, whole.
+    ragon_supervisor::windows_job::end_all_with_this_process()
+        .and_then(|()| ragon_supervisor::windows_service::run_as_service(name, body))
+        .unwrap_or_else(|error| {
+            eprintln!("night node --service: {error}");
+            1
+        })
+}
+
+#[cfg(not(windows))]
+fn run_service(name: &str, _places: Places) -> i32 {
+    eprintln!("night node --service {name} is Windows only");
+    2
+}
+
+/// [`work`] with what the node's service left in the queue's folder: its config, the model server
+/// and the air-gap level. Without them no task runs.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn serve_queue(mut places: Places, stop: &AtomicBool) -> i32 {
+    let log = std::cell::RefCell::new(ragon_supervisor::sidecar_log::Log::new(&places.queue.join("logs"), "node"));
+    let say = |line: &str| {
+        let _ = log.borrow_mut().line(line.as_bytes());
+    };
+    places.config = places.queue.join(ragon_supervisor::night_service::CONFIG);
+    match Handed::read(&places.queue) {
+        Ok(node) => work(&places, &node, false, stop, &say),
+        Err(error) => {
+            say(&format!("{error}; no task runs"));
+            1
+        }
+    }
+}
+
+/// Works the queue until `stop` is set, or with `once` until one run ended.
+fn work(places: &Places, node: &Handed, once: bool, stop: &AtomicBool, say: &dyn Fn(&str)) -> i32 {
     let Ok(ragon) = std::env::current_exe() else {
-        eprintln!("night node: could not find this program's path");
+        say("could not find this program's path");
         return 1;
     };
-    let say = |line: &str| eprintln!("night node: {line}");
     let close_or_say = |all: bool| match close_private(&places.queue, all) {
         Ok(()) => true,
         Err(error) => {
@@ -687,16 +741,16 @@ pub fn run_cli(args: &[String]) -> i32 {
         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return 0,
         Err(err) => { say(&format!("cannot lock the night worker: {err}")); return 1; }
     };
-    for line in recover(&places) {
+    for line in recover(places) {
         say(&line);
     }
-    let (_, _, text) = window(&places);
-    say(&format!("queue {}, window {text}, model server {host}", places.queue.display()));
+    let (_, _, text) = window(places);
+    say(&format!("queue {}, window {text}, model server {}", places.queue.display(), node.host));
     let mut running: Option<std::thread::JoinHandle<Vec<String>>> = None;
     let mut next_run = Instant::now();
     let mut next_prune = Instant::now();
-    loop {
-        for line in import(&places) {
+    while !stop.load(Ordering::SeqCst) {
+        for line in import(places) {
             say(&line);
         }
         if running.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
@@ -709,13 +763,13 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
         }
         if running.is_none() && Instant::now() >= next_prune {
-            for id in prune(&places, Local::now()) {
+            for id in prune(places, Local::now()) {
                 say(&format!("{id}: removed (past its keep)"));
             }
             next_prune = Instant::now() + Duration::from_secs(3600);
         }
         if running.is_none() && Instant::now() >= next_run {
-            let due = match timer_due(&places, Local::now()) {
+            let due = match timer_due(places, Local::now()) {
                 Ok(due) => due,
                 Err(err) => { say(&format!("cannot read the Night Shift trigger: {err}")); false }
             };
@@ -724,8 +778,8 @@ pub fn run_cli(args: &[String]) -> i32 {
                 // closed is tried again (an administrator may have fixed its owner meanwhile).
                 closed = close_or_say(!closed);
                 if closed {
-                    let (places, ragon, host) = (places.clone(), ragon.clone(), host.clone());
-                    running = Some(std::thread::spawn(move || run_once(&places, &ragon, &host)));
+                    let (places, ragon, node) = (places.clone(), ragon.clone(), node.clone());
+                    running = Some(std::thread::spawn(move || run_once(&places, &ragon, &node)));
                 } else if once {
                     return 1;
                 } else {
@@ -737,8 +791,12 @@ pub fn run_cli(args: &[String]) -> i32 {
                 next_run = Instant::now() + BETWEEN_RUNS;
             }
         }
-        std::thread::sleep(TICK);
+        let next = Instant::now() + TICK;
+        while Instant::now() < next && !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
+    0
 }
 
 #[cfg(test)]

@@ -62,14 +62,16 @@ pub fn mdns_host_name(computer_name: &str) -> String {
 }
 
 /// The process the node holds beside the engine for Night Shift tasks from other machines
-/// (night_node.rs): `<ragon> night node --host <the engine on loopback> --jobs-dir <jobs>`, its log
-/// `night.log` in the state directory. None without a job store: a node that takes no jobs takes no
-/// tasks either.
-pub fn night_sidecar(ragon: &std::path::Path, port: u16, jobs_dir: Option<&std::path::Path>) -> Option<(String, Vec<String>)> {
+/// (night_node.rs): `<ragon> night node --host <the engine on loopback> --jobs-dir <jobs>`. None without
+/// a job store: a node that takes no jobs takes no tasks either. The supervisor does not start it as
+/// a child: it runs in the service beside the node's `service`, with an account of its own
+/// (ragon-rs/supervisor/src/night_service.rs), and not at all where there is no `service`.
+pub fn night_sidecar(ragon: &std::path::Path, port: u16, jobs_dir: Option<&std::path::Path>, service: Option<&str>) -> Option<(String, Vec<String>)> {
     let jobs = jobs_dir?;
+    let of_service = service.into_iter().flat_map(|name| ["--of-service".to_string(), name.to_string()]);
     Some((
         "night".to_string(),
-        vec![
+        [
             ragon.display().to_string(),
             "night".into(),
             "node".into(),
@@ -77,7 +79,10 @@ pub fn night_sidecar(ragon: &std::path::Path, port: u16, jobs_dir: Option<&std::
             format!("http://127.0.0.1:{port}"),
             "--jobs-dir".into(),
             jobs.display().to_string(),
-        ],
+        ]
+        .into_iter()
+        .chain(of_service)
+        .collect(),
     ))
 }
 
@@ -244,6 +249,8 @@ mod win {
         /// `ProgramData\Ragon`, the state directory's parent: the forge's folder is in it.
         data_root: PathBuf,
         jobs_dir: Option<PathBuf>,
+        /// The installed service this is the supervisor of, if it is one.
+        service: Option<String>,
         host_name: String,
         advertised: Option<Advertisement>,
         registration: Option<Registration>,
@@ -261,7 +268,7 @@ mod win {
             let host_name = super::mdns_host_name(&ragon_supervisor::host::host_name().unwrap_or_default());
             let log = state_dir.join(ragon_supervisor::cli::SUPERVISOR_LOG);
             let data_root = state_dir.parent().map(PathBuf::from).unwrap_or_else(|| state_dir.clone());
-            WinNode { node_id, port, log, data_root, jobs_dir, host_name, advertised: None, registration: None, said: None, sidecar_ports: Default::default(), doors, kept }
+            WinNode { node_id, port, log, data_root, jobs_dir, service: opts.service.then(|| opts.name.clone()), host_name, advertised: None, registration: None, said: None, sidecar_ports: Default::default(), doors, kept }
         }
 
         /// A line in the state directory's supervisor.log: the service's own stderr goes nowhere.
@@ -277,7 +284,7 @@ mod win {
         // Night Shift tasks from other machines, worked by the service (night_node.rs).
         fn sidecars(&self) -> Vec<(String, Vec<String>)> {
             let Ok(exe) = std::env::current_exe() else { return Vec::new() };
-            super::night_sidecar(&exe, self.port, self.jobs_dir.as_deref()).into_iter().collect()
+            super::night_sidecar(&exe, self.port, self.jobs_dir.as_deref(), self.service.as_deref()).into_iter().collect()
         }
 
         fn release(&self) -> Option<&str> {
@@ -453,10 +460,10 @@ mod neutral_tests {
 mod tests {
     #[test]
     fn the_night_sidecar_works_the_job_stores_queue_against_the_engine_on_loopback() {
-        let (name, argv) = super::night_sidecar(std::path::Path::new("ragon.exe"), 8000, Some(std::path::Path::new("jobs"))).unwrap();
+        let (name, argv) = super::night_sidecar(std::path::Path::new("ragon.exe"), 8000, Some(std::path::Path::new("jobs")), Some("ragon-node")).unwrap();
         assert_eq!(name, "night");
-        assert_eq!(argv, ["ragon.exe", "night", "node", "--host", "http://127.0.0.1:8000", "--jobs-dir", "jobs"]);
-        assert_eq!(super::night_sidecar(std::path::Path::new("ragon.exe"), 8000, None), None);
+        assert_eq!(argv, ["ragon.exe", "night", "node", "--host", "http://127.0.0.1:8000", "--jobs-dir", "jobs", "--of-service", "ragon-node"]);
+        assert_eq!(super::night_sidecar(std::path::Path::new("ragon.exe"), 8000, None, None), None);
     }
 
     #[test]

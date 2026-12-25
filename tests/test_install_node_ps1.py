@@ -223,7 +223,8 @@ def test_uninstall_removes_the_job_service_also_after_the_supervisors_own_uninst
     assert "JobService" not in fallback
     removal = after[: after.index('$Removed += "service"')]
     assert "Test-NodeJobService $NodeServiceName $Ragon" in removal
-    assert '@("delete", "$NodeServiceName-jobs")' in removal
+    assert 'foreach ($Work in @("jobs", "night"))' in removal
+    assert '@("delete", "$NodeServiceName-$Work")' in removal
 
 
 def test_uninstall_takes_update_rollback_back_before_it_changes_anything() -> None:

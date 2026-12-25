@@ -212,6 +212,12 @@ pub fn make_browsing(plan: &Plan, airgapped: &Arc<AtomicBool>, browsing: Option<
         (Health::Tcp { .. }, Some(port)) => Box::new(TcpProbe(port)),
         _ => Box::new(Alive),
     };
+    // The commands of a Night Shift task never run as the account that holds the node's keys.
+    #[cfg(windows)]
+    if plan.id == "night" {
+        let process = crate::night_service::process(&plan.args, airgapped.clone());
+        return (process.unwrap_or_else(|| Box::new(Unstartable("the launcher named no model server".into()))), probe);
+    }
     let dir = plan.log_path.parent().map(Path::to_path_buf).unwrap_or_default();
     let stem = plan.log_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| plan.id.clone());
     let log = Arc::new(std::sync::Mutex::new(crate::sidecar_log::Log::new(&dir, &stem).without_content(crate::telemetry::on())));
