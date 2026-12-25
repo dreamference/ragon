@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Final
 
 ZONEINFO = Path("/proc/zoneinfo")  # replaceable
-MEMINFO: Final[Path] = Path("/proc/meminfo")
+MEMINFO = Path("/proc/meminfo")  # replaceable
 MIB: Final[int] = 1 << 20
 # A smaller raise stays. It lowers the available memory by at most twice its size, so 1,024 MiB of the
 # 1,506 MiB that the fuller half has to spare at its start. 136 MiB were seen on a machine at rest.
@@ -28,6 +28,9 @@ RAISE_LIMIT: Final[int] = 512 * MIB
 # Read beyond the point where the kernel starts to reclaim, so that it has begun before the read ends.
 READ_MARGIN: Final[int] = 2048 * MIB
 READ_STEP: Final[int] = 64 * MIB
+# No read below this much available memory: twice the 8,192 MiB that a running stage leaves free. The read
+# itself lowers it, and a server that still runs here must not be ended for it. No half fits by then anyway.
+AVAILABLE_FLOOR: Final[int] = 16384 * MIB
 READ_LIMIT_S = 30.0  # for about 90 GB, all that is free when no server runs; replaceable
 SETTLE_S = 5.0  # a kernel that reclaims takes the raise back in 1 to 2 seconds; replaceable
 POLL_S: Final[float] = 0.05
@@ -72,7 +75,7 @@ class StartMemory:
             return ""
         return (
             f"The kernel still holds {left // MIB} MiB of this machine's memory back for now (a raised low "
-            "watermark). A restart of the machine ends that; then set the advisor up again."
+            "watermark). A restart of the machine ends that; then run `ragon-admin advisor setup` again."
         )
 
     def _zones(self) -> tuple[int, int]:
@@ -96,8 +99,8 @@ class StartMemory:
 
         It starts to reclaim once free memory is down to the low watermark, so the smallest read that
         does it is the free memory above that. The file has a size and no content: its pages fill the
-        cache without a disk read, about 15 GB in a second, and they leave it when the file is closed. They
-        count as available all the time, so no guard against low memory sees a shortage.
+        cache without a disk read, about 15 GB in a second, and they leave it when the file is closed.
+        Until then the available memory is lower by up to the low watermark, hence the floor.
 
         Raises:
             OSError: The folder takes no such file.
@@ -107,13 +110,14 @@ class StartMemory:
         buffer = bytearray(READ_STEP)
         with tempfile.TemporaryFile(dir=self.scratch) as empty:
             os.ftruncate(empty.fileno(), most)
-            while raised > RAISE_LIMIT and time.monotonic() < end:
+            while raised > RAISE_LIMIT and time.monotonic() < end and self._enough():
                 if read >= most:  # the kernel had its reason to reclaim; it needs a moment
                     time.sleep(POLL_S)
                 else:
                     read += os.preadv(empty.fileno(), [buffer], read)
                     end = min(end, time.monotonic() + SETTLE_S) if read >= most else end
-                raised = self._zones()[0]
+                raised, above = self._zones()
+                most = min(most, read + above + READ_MARGIN)  # others take memory too
 
     @classmethod
     def _drop_normal_model(cls) -> int:
@@ -144,12 +148,20 @@ class StartMemory:
                 files += sorted(snapshot.glob("*.safetensors")) if snapshot else []
         return files
 
+    @classmethod
+    def _enough(cls) -> bool:
+        return cls._meminfo("MemAvailable:") >= AVAILABLE_FLOOR
+
+    @classmethod
+    def _cached(cls) -> int:
+        return cls._meminfo("Cached:")
+
     @staticmethod
-    def _cached() -> int:
-        """The size of the file cache in bytes; 0 when it cannot be read."""
+    def _meminfo(name: str) -> int:
+        """One line of the kernel's memory counters in bytes; 0 when it cannot be read."""
         try:
             for line in MEMINFO.read_text(encoding="ascii").splitlines():
-                if line.startswith("Cached:"):
+                if line.startswith(name):
                     return int(line.split()[1]) * 1024
         except (OSError, ValueError, IndexError):
             pass

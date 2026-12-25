@@ -55,9 +55,12 @@ class Kernel:
         self.path = folder / "zoneinfo"
         self.free, self.low, self.raised = 200, 10, 0
         self.read, self.keeps = 0, False
+        self.available, self.falls = 100_000, 0  # what each read takes from the available memory
+        self.meminfo = folder / "meminfo"
         self.real = os.preadv
         monkeypatch.setattr(os, "preadv", self.preadv)
         monkeypatch.setattr(start_memory, "ZONEINFO", self.path)
+        monkeypatch.setattr(start_memory, "MEMINFO", self.meminfo)
         monkeypatch.setattr(start_memory, "SETTLE_S", 0.2)
         self.write()
 
@@ -66,6 +69,9 @@ class Kernel:
         self.write()
 
     def write(self) -> None:
+        self.meminfo.write_text(
+            f"MemFree: 1 kB\nMemAvailable:   {self.available * 1024} kB\nCached:   0 kB\n"
+        )
         pages = MIB // PAGE
         self.path.write_text(
             "Node 0, zone      DMA\n  per-node stats\n      nr_free_cma 9\n  pages free     5\n"
@@ -79,6 +85,8 @@ class Kernel:
     def preadv(self, handle: int, buffers: list, offset: int) -> int:
         got = self.real(handle, buffers, offset)
         self.read += got
+        self.available -= self.falls
+        self.write()
         if self.read >= max(0, self.free - self.low - self.raised) * MIB and not self.keeps:
             self.set(0)
         return got
@@ -272,7 +280,7 @@ def test_the_log_says_how_much_of_the_normal_model_was_given_back(
 ) -> None:
     _normal_model()
     sizes = iter([30_000 * MIB, 9_904 * MIB])
-    monkeypatch.setattr(start_memory.StartMemory, "_cached", staticmethod(lambda: next(sizes)))
+    monkeypatch.setattr(start_memory.StartMemory, "_cached", lambda cls=None: next(sizes))
     engine.load(engine.root / "model", 1)
     assert _log(engine) == (
         "Memory given back before the start: 20096 MiB of the normal model's files left the file cache.\n"
@@ -369,6 +377,39 @@ def test_a_streamed_answer_ends_a_raise_before_its_stage_too(
         )
         assert list(generator.stream([{"role": "user", "content": "q"}], 5, near)) == []
     assert kernel.raised == 0
+
+
+def test_no_read_starts_when_little_memory_is_available(engine, kernel) -> None:
+    """A server that still runs here is not pushed towards the guards that end it."""
+    kernel.available = 16_383
+    kernel.set(600)
+    said: list[str] = []
+    assert "still holds 600 MiB" in engine.memory.give_back(said.append)
+    assert kernel.read == 0
+
+
+def test_the_read_stops_when_the_available_memory_falls_to_the_floor(engine, kernel) -> None:
+    kernel.free, kernel.available, kernel.falls = 9_000, 17_000, 300
+    kernel.keeps = True
+    kernel.set(600)
+    assert "still holds 600 MiB" in engine.memory.give_back(lambda line: None)
+    assert kernel.read == 3 * start_memory.READ_STEP  # 17,000 less 3 x 300 is below 16,384
+
+
+def test_the_read_shrinks_with_the_free_memory(engine, kernel) -> None:
+    """What another program takes meanwhile is not read as well."""
+    kernel.free = 50_000
+    kernel.keeps = True
+    kernel.set(600)
+    real = kernel.preadv
+
+    def taken(handle: int, buffers: list, offset: int) -> int:
+        kernel.free = 100
+        return real(handle, buffers, offset)
+
+    os.preadv = taken  # the kernel fixture puts the real one back
+    assert "still holds 600 MiB" in engine.memory.give_back(lambda line: None)
+    assert kernel.read <= start_memory.READ_MARGIN + 2 * start_memory.READ_STEP
 
 
 def test_a_file_without_content_fills_the_file_cache(tmp_path: Path) -> None:
