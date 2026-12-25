@@ -389,3 +389,18 @@ def test_the_offer_sentence_heads_the_band_and_the_page(code: str) -> None:
         amount = re.search(r"5[,. \u00a0]?000", html.unescape(heading.group(1)))
         assert amount is not None, f"{code}: no price in the {tag}"
         assert 'class="companies-label"' in html_text[: heading.start()]
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_first_reply_times_are_stated_per_plan(code: str) -> None:
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    page = html.unescape(_page(code))
+    start = page.index('<table class="cp-replies">')
+    table = page[start : page.index("</table>", start)]
+    four = strings["companies.page_four_hours"]
+    one = strings["companies.page_one_hour"]
+    rows = re.findall(r"<tr><th scope=\"row\">([^<]*)</th><td>([^<]*)</td><td>([^<]*)</td></tr>", table)
+    assert rows == [
+        (strings["companies.business"], four, four),
+        (strings["companies.enterprise"], one, four),
+    ]
