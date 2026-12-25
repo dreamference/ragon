@@ -542,6 +542,14 @@ fn hand_over(ca: Option<&Path>, token: Option<(&'static str, String)>) {
     }
 }
 
+/// Says where the primary at `base` runs the session; nothing when it does not say.
+pub(crate) async fn say_place(client: &reqwest::Client, base: &str, token: &str) -> anyhow::Result<()> {
+    if let Ok(view) = crate::remote_place::send(client, base, token).await {
+        crate::notice::say(&crate::remote_place::session_notice(&view));
+    }
+    Ok(())
+}
+
 /// The second step (see the module): the primary found and checked against its pin, the address
 /// set, and the CA and token handed to Codex. Called after `auth::start`, before Codex starts any
 /// thread of its own.
@@ -568,10 +576,7 @@ pub async fn fill(args: Vec<OsString>, bare: &Bare, host: &str) -> anyhow::Resul
             Some(plan) => crate::remote_attach::pinned_client(plan).map_err(|refusal| anyhow::anyhow!("{refusal}"))?,
             None => crate::proxy::direct_client(Duration::from_secs(5))?,
         };
-        let base = session.http_url();
-        if let Ok(view) = crate::remote_place::send(&client, &base, token).await {
-            crate::notice::say(&crate::remote_place::session_notice(&view));
-        }
+        say_place(&client, &session.http_url(), token).await?;
     }
     let ca = session_ca(plan, target.via_gate)?;
     let args = replace(args, &target.address).map_err(anyhow::Error::msg)?;
