@@ -238,6 +238,8 @@ pub fn key(base_url: &str, query: &str, categories: &str, language: &str) -> Str
 mod tests {
     use super::*;
 
+    // Unix only, like every test that asks for one: elsewhere no test uses it.
+    #[cfg(unix)]
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "ragon-search-cache-test-{}-{name}",
