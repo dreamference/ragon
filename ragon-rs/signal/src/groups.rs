@@ -176,9 +176,12 @@ impl Groups {
 
 /// One line per change in `group-admin.log`: the change, the group id and the user id, never text.
 fn log_change(dir: &Path, change: &str, group: &str, user: &str) {
+    log_line(dir, json!({ "change": change, "group": group, "user": user }));
+}
+
+fn log_line(dir: &Path, mut line: Value) {
     use std::io::Write;
-    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let line = json!({ "at": at, "change": change, "group": group, "user": user });
+    line["at"] = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0).into();
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
@@ -186,6 +189,12 @@ fn log_change(dir: &Path, change: &str, group: &str, user: &str) {
     if let Ok(mut file) = policy_file(&dir.join("group-admin.log"), &mut options) {
         let _ = writeln!(file, "{line}");
     }
+}
+
+/// One line per refusal of a tag in an allowed group (GR-14, GR-15): the kind, the group id, the
+/// sender's id and role, never text.
+pub fn log_refusal(dir: &Path, kind: &str, group: &str, user: &str) {
+    log_line(dir, json!({ "change": "refusal", "kind": kind, "group": group, "user": user, "role": "answers-only" }));
 }
 
 /// What a turn may do for the person who sent it (one role per turn).
