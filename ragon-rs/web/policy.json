@@ -433,10 +433,6 @@
       "admin/audit": {
         "days": "int:1..90"
       },
-      "admin/messageLog": {
-        "after": "int:0..9007199254740991?",
-        "limit": "int:1..200?"
-      },
       "admin/pick": {
         "node": "nodeId",
         "list": "id"
@@ -496,6 +492,11 @@
       "admin/v1/trace": {
         "node": "nodeId",
         "trace": "name"
+      },
+      "admin/v1/messageLog": {
+        "node": "nodeId",
+        "after": "int:0..9007199254740991?",
+        "limit": "int:1..200?"
       },
       "admin/v1/operationLog": {
         "node": "nodeId",

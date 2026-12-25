@@ -1974,6 +1974,70 @@
         "tokensPerDay"
       ]
     },
+    "MessageLog": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/MessageLogRecord"
+          }
+        },
+        "next": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keepDays": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "enabled",
+        "records",
+        "next",
+        "keepDays"
+      ]
+    },
+    "MessageLogRecord": {
+      "type": "object",
+      "properties": {
+        "time": {
+          "type": "integer"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "in",
+            "out"
+          ]
+        },
+        "chat": {
+          "type": "string"
+        },
+        "sender": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "time",
+        "direction",
+        "chat",
+        "sender",
+        "text"
+      ]
+    },
     "Traces": {
       "type": "object",
       "properties": {

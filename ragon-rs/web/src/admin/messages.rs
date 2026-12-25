@@ -1,4 +1,4 @@
-//! `GET /api/admin/message-log`: the 30-day message log of the messenger bridges (KAKAO_WECHAT KW-6)
+//! `GET /api/admin/v1/nodes/{nodeId}/message-log`: the 30-day message log of the messenger bridges (KAKAO_WECHAT KW-6)
 //! for the primary's admins, behind `[features] message_log` (off by default).
 //!
 //! The log is `chat/message-log.jsonl` (the bridge process appends one JSON line per record). A page
