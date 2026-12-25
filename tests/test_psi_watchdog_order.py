@@ -14,11 +14,13 @@ import itertools
 import os
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1297,6 +1299,77 @@ def test_a_resolved_id_is_kept_while_its_cgroup_is_not_found(monkeypatch, tmp_pa
     guard._ensure_cgroup_resolved()
     assert guard._cgroup_procs == str(tmp_path / "original-id")
     assert len(asked) == 1
+
+
+class LateDocker(BaseHTTPRequestHandler):
+    """dockerd between a container's kill and its own notice of the end: every update fails (#2372)."""
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["content-length"]))
+        self.server.asked.append((self.path, time.monotonic()))
+        noticed = time.monotonic() >= self.server.notices_at
+        self.server.policy = "no" if noticed else self.server.policy
+        self.send_response(200 if noticed else 500)
+        self.end_headers()
+
+    def address_string(self):
+        return "docker"
+
+    def log_message(self, *args):
+        pass
+
+
+@linux_only
+def test_the_restart_policy_is_off_once_docker_has_seen_the_container_end(monkeypatch, tmp_path):
+    """Tracker #2372: Docker answers 500 until then, over the socket and to its command alike."""
+    command = tmp_path / "docker"
+    command.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    command.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    victim = subprocess.Popen(["sleep", "60"])
+    listed = tmp_path / "cgroup.procs"
+    listed.write_text(f"{victim.pid}\n", encoding="utf-8")
+    guard = MemoryPressureWatchdog("model")
+    guard._container_id, guard._cgroup_procs = "original-id", str(listed)
+    guard._direct_kill_ok = True
+    # A socket's path has room for 107 characters, which the test's own folder may exceed.
+    with (
+        tempfile.TemporaryDirectory() as folder,
+        socketserver.UnixStreamServer(f"{folder}/docker.sock", LateDocker) as docker,
+    ):
+        docker.asked, docker.policy = [], "unless-stopped"
+        docker.notices_at = time.monotonic() + 1.04
+        threading.Thread(target=docker.serve_forever, daemon=True).start()
+        monkeypatch.setenv("DOCKER_HOST", f"unix://{folder}/docker.sock")
+        try:
+            assert guard._kill()
+        finally:
+            docker.shutdown()
+            victim.kill()
+            victim.wait()
+    assert docker.policy == "no", docker.asked
+    assert {path for path, _ in docker.asked} == {"/containers/original-id/update"}
+
+
+def test_a_docker_that_never_takes_the_restart_policy_does_not_hold_the_guard(monkeypatch, host):
+    host.status = 1
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", (0.01, 0.01), raising=False)
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert host.did() == ["signal", "signal", *["api update", "update"] * 3]
+    assert host.guard.killed and host.record() == ONCE
+    assert len(host.outcomes) == 1
+
+
+def test_a_docker_that_hangs_is_not_asked_about_the_restart_policy_again(monkeypatch, host):
+    host.status = 1
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_LIMIT_S", 0.0, raising=False)
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert host.did() == ["signal", "signal", "api update", "update"]
+    assert host.guard.killed and host.record() == ONCE
 
 
 # Stop during a trip
