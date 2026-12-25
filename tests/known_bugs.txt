@@ -6,6 +6,9 @@
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_without_the_time_limit
 3830 tests/test_ragon_cloud_attempts.py::test_cloud_status_prints_the_state_the_task_is_in
 3825 ragon-rs/src/compat_keys.rs::the_help_names_reload_skills
+2878 tests/test_phone_page_browser.py::test_the_phone_page_lists_the_sessions_on_the_public_front
+2871 tests/test_phone_page_browser.py::test_the_cloud_form_starts_a_task_on_the_public_front
+3811 tests/test_cli_controller_server_start.py::test_server_start_num_scheduler_steps_reaches_the_engine
 3862 ragon-rs/web/tests/admin.rs::the_feedback_route_answers_every_upload_not_only_the_accounts_first_page
 4056 desktop/ui/src/admin/pages/night/nightControls.test.tsx::shows in the field the hours changed elsewhere, once read again (bug #4056)
 4056 desktop/ui/src/admin/pages/night/nightControls.test.tsx::shows in the field the hours the node kept, not the typed ones (bug #4056)
