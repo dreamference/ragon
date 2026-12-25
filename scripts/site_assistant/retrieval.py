@@ -1,4 +1,4 @@
-"""Search over the public site and docs for the site assistant (docs/dev/site-assistant.md)."""
+"""Passages of the public site and docs, and the search over them (docs/dev/site-assistant.md)."""
 
 from __future__ import annotations
 
@@ -7,123 +7,73 @@ import importlib.util
 import math
 import re
 import sys
+import textwrap
+import unicodedata
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Final
 
-from amounts import commands
-
-# What the published site leaves out (mkdocs.yml exclude_docs), and the release notes, whose old
-# facts would be answered as current ones.
-EXCLUDED: Final[tuple[str, ...]] = ("dev", "overrides", "releases")
-CHUNK_CHARS: Final[int] = 1500
+# What the published site leaves out (mkdocs.yml exclude_docs), the release notes, whose old facts would be
+# answered as current ones, and the two pages that open with the site's slogans.
+EXCLUDED: Final[tuple[str, ...]] = (
+    "dev",
+    "overrides",
+    "releases",
+    "index.md",
+    "local-coding-agent.md",
+)
+# A section up to this length is one passage; a longer one also gives each table row on its own.
+SECTION_CHARS: Final[int] = 1500
+# Up to this length a section is offered whole; above it, it is cut between paragraphs.
+WHOLE_CHARS: Final[int] = 3000
 WORD: Final[re.Pattern[str]] = re.compile(r"[a-z0-9]+")
-HEADING: Final[re.Pattern[str]] = re.compile(r"^#{1,3}\s+(.*)$")
+HEADING: Final[re.Pattern[str]] = re.compile(r"^(#{1,4})\s+(.*)$")
+FENCED: Final[re.Pattern[str]] = re.compile(
+    r"^([ \t]*```.*?^[ \t]*```)[ \t]*$", re.DOTALL | re.MULTILINE
+)
+ITEM: Final[re.Pattern[str]] = re.compile(r"\s*(?:[-*]|\d+\.) ")
+# What hangs under the paragraph before it: a list, or anything indented.
+HANGING: Final[re.Pattern[str]] = re.compile(r"\s|(?:[-*]|\d+\.) ")
+CELL: Final[re.Pattern[str]] = re.compile(r"(?<!\\)\|")
 # Only real tags: a placeholder such as ``<version>`` in a command is part of the text.
 MARKUP: Final[re.Pattern[str]] = re.compile(
-    r"<!--.*?-->|</?(?:a|p|br|div|span|img|code|pre|b|i|em|strong|table|thead|tbody|tr|td|th|ul|ol|li|"
+    r"</?(?:a|p|br|div|span|img|code|pre|b|i|em|strong|table|thead|tbody|tr|td|th|ul|ol|li|"
     r"details|summary|kbd|sub|sup|figure|video|source|picture|bdi|h[1-6])\b[^>]*>|"
-    r"\{[^}\n]*\}|!\[[^\]]*\]\([^)]*\)",
-    re.DOTALL,
+    r"\{[^}\n]*\}|!\[[^\]]*\]\([^)]*\)|\*\*|^[ \t]*(?:!!!|\?\?\?\+?) *\w*",
+    re.MULTILINE,
 )
+LINK: Final[re.Pattern[str]] = re.compile(
+    r"(?<!!)\[((?:`[^`]*`|[^\[\]`])+)\]\([^)\s]*(?: \"[^\"]*\")?\)"
+)
+EMPHASIS: Final[re.Pattern[str]] = re.compile(r"(?<![\w*`/])\*([^*\s`][^*\n`]*)\*(?![\w*`])")
+CODE: Final[re.Pattern[str]] = re.compile(r"(`+)((?:(?!\n\s*\n).)+?)\1", re.DOTALL)
 # A place the website builder fills; text with one left in is not what the site says.
 UNFILLED: Final[re.Pattern[str]] = re.compile(r"\[\[[A-Za-z_][\w:.-]*\]\]|(?<!\$)\{\{[^}\n]*\}\}")
-# The English pages of the site: the builder's own renderer, the address, the name the passages carry.
+# The site's pages: the builder's own renderer, the path behind the language code, the page's name.
 SITE_PAGES: Final[tuple[tuple[str, str, str], ...]] = (
-    ("render_next", "/", "Ragon website"),
-    ("render_companies", "/en/companies/", "Ragon for companies"),
-    ("render_privacy", "/en/privacy/", "Ragon privacy"),
+    ("render_next", "", "Ragon"),
+    ("render_companies", "companies/", "Ragon for companies"),
+    ("render_privacy", "privacy/", "Privacy"),
 )
-# Navigation and sample sessions: not statements about the product.
+# The front page's sections that state facts. The others are headlines ("Nothing leaves the machine"),
+# comparisons and samples, which leave their exceptions out; so does the privacy page's section on the program.
+FRONT_SECTIONS: Final[frozenset[str]] = frozenset(
+    {"fit", "benchmarks", "platforms", "faq", "companies"}
+)
+SLOGAN_SECTIONS: Final[frozenset[str]] = frozenset({"ragon"})
+MAIL_LINK: Final[str] = "companies-mail"
 SKIPPED_TAGS: Final[frozenset[str]] = frozenset(
-    {"header", "footer", "nav", "script", "style", "svg", "head"}
+    {"header", "footer", "nav", "script", "style", "svg", "head", "button"}
 )
-SKIPPED_SECTIONS: Final[frozenset[str]] = frozenset({"hero-demo", "docs-map"})
-# The animated samples: made-up sessions and their output, which must not be answered as facts.
-SAMPLE_CLASS: Final[str] = "demo-window"
-# A question on one of these subjects is given the named sections whatever the search ranks: word matching
-# alone misses them. The sections are the site's own, so their texts arrive as the site is built.
-TOPICS: Final[tuple[tuple[re.Pattern[str], tuple[str, ...]], ...]] = tuple(
-    (re.compile(rf"\b(?:{words})", re.IGNORECASE), urls)
-    for words, urls in (
-        (
-            r"pric|cost|pay|paid|fees?\b|charg|cheap|expensive|plans?\b|business|enterprise|community|"
-            r"support plan|sla\b|reply|respond|response time|how many nodes|node limit|bill|invoic|discount|"
-            r"refund|trial|quote|contract|subscri|licen|compan",
-            ("/en/companies/#plans", "/en/companies/#replies", "/en/companies/#procurement"),
-        ),
-        (
-            r"sign.?in|log.?in|sso\b|single sign|oidc|openid|saml|ldap|active directory|scim|kerberos|"
-            r"accounts?\b|roles?\b",
-            ("/en/companies/#features",),
-        ),
-        (
-            r"air.?gap|offline|disconnected|without (?:the )?internet",
-            ("/en/companies/#deployment",),
-        ),
-        (
-            r"hardware|machine|computer|memory|ram\b|gpu|chip|spark|apple|mac\b|macs\b|windows|linux|amd|"
-            r"strix|run on|runs? it|requirement|platform",
-            ("/#platforms",),
-        ),
-        (
-            r"telemetry|privacy|private|send|sent|leaves?\b|leaving|collect|phone.?home|tracking|my (?:code|data)",
-            ("/en/privacy/#ragon",),
-        ),
-        (r"users?\b|people|concurren|at once|same time|simultaneous|team\b", ("/en/companies/#sizing",)),
-    )
-)
-# What leaves the machine, taken whole from the documentation when the service starts, never written here.
-# It goes with every question that is not plainly about something else.
-PRIVACY_BLOCK: Final[tuple[tuple[str, str], ...]] = (
-    ("reference/privacy.md", "What reaches the network, and when"),
-    ("reference/privacy.md", "What Ragon switches off"),
-    ("reference/privacy.md", "Air-gapped sessions"),
-    ("nodes/remote.md", "Away from home"),
-    ("nodes/remote.md", "What does this change about privacy?"),
-)
-# Pages whose statements about the egress audit join the block: where there is none, the page says so.
-AUDIT_PAGES: Final[tuple[str, ...]] = ("nodes/mac.md",)
-ABOUT_PRIVACY: Final[re.Pattern[str]] = re.compile(
-    r"\b(?:priva|send|sent|leav|telemetry|collect|track|phon(?:e|es|ing).?home|my (?:code|data|e?mail|prompts)|"
-    r"internet|network|cloud|server|upload|offline|air.?gap|disconnect|remote|away|travel|relay|search|online|"
-    r"e?mail|gmail|calendar|messenger|telegram|discord|signal\b|matrix|updat|download|audit|encrypt|secur|safe)",
-    re.IGNORECASE,
-)
-# A question on one of these is also given these sections of the documentation.
-SECTIONS: Final[tuple[tuple[re.Pattern[str], str, tuple[str, ...]], ...]] = tuple(
-    (re.compile(rf"\b(?:{words})", re.IGNORECASE), page, headings)
-    for words, page, headings in (
-        (
-            r"sign.?in|log.?in|sso\b|single sign|oidc|openid|saml|ldap|active directory|scim|entra|azure|okta|"
-            r"keycloak|identity provider",
-            "nodes/enterprise-sign-in.md",
-            ("Enterprise sign-in", "Entra ID and Okta", "The modes", "What a security team should know"),
-        ),
-        (r"password|forgot|reset|locked.?out", "nodes/accounts.md", ("Admin commands",)),
-        (r"password|forgot|reset", "reference/admin.md", ("`ragon-admin node user reset`",)),
-        (
-            r"client|connect|laptop|join",
-            "get-started/system-requirements.md",
-            ("Connect to a node as a client",),
-        ),
-        (
-            r"offboard|leaver|lose[sd]? (?:their )?access|let go\b|fired\b|resign|"
-            r"(?:leav\w+|left|quits?) (?:the )?(?:company|firm|team|organi[sz]ation)|locked out",
-            "nodes/enterprise-sign-in.md",
-            ("Offboarding by the re-check", "What a security team should know"),
-        ),
-        (r"website|web site|cookie|track", "reference/privacy.md", ("This website",)),
-        (r"admin|watch", "nodes/remote-sessions.md", ("Driving a session from another machine",)),
-        (r"revoke|lost|stolen", "nodes/remote.md", ("How do I set it up?",)),
-    )
-)
-# Who makes Ragon is said in the site's footer, which is otherwise not read.
-MAKER: Final[re.Pattern[str]] = re.compile(
-    r"\bwho\b.{0,30}\b(?:behind|makes?|made|owns?|are you)|\bcompany behind\b|\bdreamference\b|\bvendor\b",
-    re.IGNORECASE,
+# The documentation on prices, privacy and hardware: with the site's pages it is offered for every question.
+CORE_DOCS: Final[tuple[str, ...]] = (
+    "reference/privacy.md",
+    "get-started/system-requirements.md",
+    "get-started/will-it-run.md",
+    "community/faq.md",
+    "nodes/remote.md",
 )
 STOP: Final[frozenset[str]] = frozenset(
     "a an and are as at be been but by can could did do does for from had has have how i if in into is it its "
@@ -134,11 +84,61 @@ STOP: Final[frozenset[str]] = frozenset(
 
 @dataclass(frozen=True)
 class Passage:
-    """One piece of a public page."""
+    """One piece of a public page, word for word, with the pieces in other languages by language code."""
 
     title: str
     url: str
     text: str
+    core: bool = False
+    local: dict[str, Passage] = field(default_factory=dict, compare=False, repr=False)
+
+
+@dataclass
+class Section:
+    """The text under one heading: its title, its address and its blocks; a table row is a block of its own."""
+
+    title: str
+    url: str
+    blocks: list[str] = field(default_factory=list)
+    rows: set[int] = field(default_factory=set)
+
+    def whole(self) -> str:
+        """Return the section's text."""
+        return "\n\n".join(self.blocks)
+
+    def pieces(self) -> list[tuple[int, ...]]:
+        """Return the passages to cut, each as the numbers of its blocks.
+
+        A short section is one passage, so that no condition or exception is cut off. A longer one gives each
+        table row together with the paragraph before the table, and the whole; only a very long one is cut,
+        between paragraphs.
+        """
+        every = tuple(range(len(self.blocks)))
+        length = len(self.whole())
+        if length <= SECTION_CHARS:
+            return [every] if " " in self.whole() else []
+        first = min(self.rows, default=0)
+        before = (first - 1,) if first else ()
+        found: list[tuple[int, ...]] = [(*before, row) for row in sorted(self.rows)]
+        if length <= WHOLE_CHARS:
+            return [*found, every]
+        group: tuple[int, ...] = ()
+        for number in every:
+            if number in self.rows:
+                continue
+            if group and sum(len(self.blocks[n]) for n in (*group, number)) > SECTION_CHARS:
+                found.append(group)
+                group = ()
+            group = (*group, number)
+        return [*found, group] if group else found
+
+    def passage(self, piece: tuple[int, ...]) -> Passage:
+        """Return one passage of the section."""
+        return Passage(self.title, self.url, "\n\n".join(self.blocks[number] for number in piece))
+
+    def digits(self) -> list[int]:
+        """Return the digits of the text, sorted: a translation states the same figures."""
+        return sorted(unicodedata.digit(one) for one in self.whole() if one.isdigit())
 
 
 def site_builder(root: Path) -> Any:
@@ -155,115 +155,106 @@ def site_builder(root: Path) -> Any:
 
 
 class PageReader(HTMLParser):
-    """Cut a built page at its own sections and headings; a table row names its columns."""
+    """Cut a built page at its own headings; a table row names its columns."""
 
     def __init__(self, url: str, name: str) -> None:
         super().__init__()
         self.url, self.name = url, name
-        self.passages: list[Passage] = []
+        self.anchor = ""
+        self.sections: list[tuple[str, Section]] = [("", Section(name, url))]
         self._skipped: list[str] = []
-        self._anchor = ""
-        self._section = ""
-        self._title = name
         self._text: list[str] = []
-        self._heading: list[str] | None = None
-        self._level = ""
+        self._heading: str | None = None
         self._head: list[str] = []
         self._row: list[str] | None = None
-        self._planned = False
 
-    def flush(self) -> None:
-        """Close the running passage."""
-        lines = [" ".join(line.split()) for line in "".join(self._text).split("\n")]
+    def block(self, row: bool = False) -> None:
+        """Close the running paragraph, heading text or table row."""
+        said = re.sub(r" +([,.;:)])", r"\1", " ".join("".join(self._text).split()))
         self._text.clear()
-        url = f"{self.url}#{self._anchor}" if self._anchor else self.url
-        chunk = ""
-        for line in filter(None, lines):
-            if chunk and len(chunk) + len(line) >= CHUNK_CHARS:
-                self.passages.append(Passage(self._title, url, chunk))
-                chunk = ""
-            chunk = f"{chunk}\n{line}" if chunk else line
-        if chunk:
-            self.passages.append(Passage(self._title, url, chunk))
+        if said:
+            section = self.sections[-1][1]
+            if row:
+                section.rows.add(len(section.blocks))
+            section.blocks.append(said)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Track skipped parts, sections, headings and table rows."""
         given = dict(attrs)
-        if self._skipped:
+        marks = set((given.get("class") or "").split())
+        if tag == "svg" and given.get("role") == "img":
             # A check mark is a picture; its label says what the cell says.
-            if tag == "svg" and given.get("role") == "img":
-                self._add(given.get("aria-label") or "")
+            self.handle_label(given.get("aria-label") or "")
+        if self._skipped:
             if tag == self._skipped[-1]:
                 self._skipped.append(tag)
-            return
-        sample = SAMPLE_CLASS in (given.get("class") or "").split()
-        if sample or tag in SKIPPED_TAGS or given.get("id") in SKIPPED_SECTIONS:
-            if tag == "svg" and given.get("role") == "img":
-                self._add(given.get("aria-label") or "")
+        elif (tag in SKIPPED_TAGS and "section-intro" not in marks) or (
+            tag == "a" and marks - {MAIL_LINK}
+        ):
+            # A link with a class is a button; a section's own header introduces its figures.
             self._skipped.append(tag)
-        elif tag in ("section", "h1", "h2", "h3", "summary", "details"):
-            self.flush()
+        elif tag in ("section", "h1", "h2", "h3", "summary"):
+            self.block()
             if tag in ("section", "h2") and given.get("id"):
-                self._anchor = str(given["id"])
+                self.anchor = str(given["id"])
             if tag == "section":
-                self._section, self._title = "", self.name
-            if tag in ("h1", "h2", "h3", "summary"):
-                self._heading, self._level = [], tag
-        elif tag == "span" and given.get("data-release"):
-            self._planned = True
-        elif tag == "table":
-            self._head = []
+                self._open("")
+            else:
+                self._heading = tag
+        elif tag in ("table", "pre"):
+            self.block()
+            self._head = [] if tag == "table" else self._head
         elif tag == "tr":
             self._row = []
         elif tag in ("td", "th") and self._row is not None:
             self._row.append("")
+        elif tag in ("p", "li", "div", "span", "br"):
+            self._add(" ")
 
     def handle_endtag(self, tag: str) -> None:
         """Close what ``handle_starttag`` opened."""
         if self._skipped:
             if tag == self._skipped[-1]:
                 self._skipped.pop()
-            return
-        if tag == "span" and self._planned:
-            # The site's own note: a row marked with a release is planned and not in Ragon yet.
-            self._planned = False
-            self._add(" (planned, not in Ragon yet)")
-        if self._heading is not None and tag == self._level:
-            heading = " ".join("".join(self._heading).split())
+        elif self._heading == tag:
             self._heading = None
-            if tag in ("h1", "h2"):
-                self._section = heading
-            parts = [self.name, self._section, heading if heading != self._section else ""]
-            self._title = ": ".join(part for part in parts if part)
-            self._add(f"{heading}\n")
+            title = " ".join("".join(self._text).split())
+            self._text.clear()
+            self._open(title)
         elif tag == "tr" and self._row is not None:
             cells = [" ".join(cell.split()) for cell in self._row]
             self._row = None
             if not self._head:
                 self._head = cells
-            elif len(cells) == len(self._head):
-                pairs = "; ".join(
-                    f"{name}: {value}" for name, value in zip(self._head[1:], cells[1:])
-                )
-                self._add(f"{cells[0]}. {pairs}\n")
-            else:
-                self._add(" ".join(cells) + "\n")
-        elif tag in ("p", "li", "div", "details", "summary"):
-            self._add("\n")
+            elif len(cells) > 1:
+                self._text.append(labelled(self._head, cells))
+                self.block(row=True)
+        elif tag in ("p", "li", "div", "pre") and self._row is None and self._heading is None:
+            self.block()
+        elif tag in ("p", "li", "div", "span"):
+            self._add(" ")
 
     def handle_data(self, data: str) -> None:
         """Keep the visible text."""
         if not self._skipped:
             self._add(data)
 
+    def _open(self, title: str) -> None:
+        """Start a section of the page."""
+        url = f"{self.url}#{self.anchor}" if self.anchor else self.url
+        name = f"{self.name}: {title}" if title else self.name
+        self.sections.append((self.anchor, Section(name, url)))
+
+    def handle_label(self, label: str) -> None:
+        """Keep the label of a picture that stands in a table."""
+        if self._row:
+            self._row[-1] += f" {label} "
+
     def _add(self, data: str) -> None:
-        if self._heading is not None:
-            self._heading.append(data)
-        elif self._row is not None:
-            if self._row:
-                self._row[-1] += data
-        else:
+        if self._row is None:
             self._text.append(data)
+        elif self._row:
+            self._row[-1] += data
 
 
 def doc_url(relative: Path) -> str:
@@ -273,62 +264,34 @@ def doc_url(relative: Path) -> str:
     return "/docs/" + "".join(f"{part}/" for part in parts)
 
 
-def section(markdown: str, heading: str) -> str:
-    """Return the text under one heading, up to the next heading; a heading that is gone stops the service."""
-    body: list[str] | None = None
-    for line in markdown.splitlines():
-        found = HEADING.match(line) or re.match(r"^####\s+(.*)$", line)
-        if found:
-            if body is not None:
-                break
-            if MARKUP.sub("", found.group(1)).strip() == heading:
-                body = []
-        elif body is not None:
-            body.append(line)
-    if body is None:
-        raise ValueError(f"the documentation has no section {heading!r}")
-    return MARKUP.sub(" ", "\n".join(labelled(body))).strip()
+def shown(markdown: str) -> str:
+    """Return Markdown as the page shows it: without markup, what stands in backticks untouched."""
+    markdown = LINK.sub(r"\1", re.sub(r"<!--.*?-->", "", markdown, flags=re.DOTALL))
+    markdown = EMPHASIS.sub(r"\1", markdown)
+    said, end = "", 0
+    for code in CODE.finditer(markdown):
+        said += MARKUP.sub("", markdown[end : code.start()]) + code.group(2)
+        end = code.end()
+    return said + MARKUP.sub("", markdown[end:])
 
 
-def labelled(lines: list[str]) -> list[str]:
-    """Return the lines with each table row as its own statement, every cell under its column's name."""
-    said: list[str] = []
-    names: list[str] = []
-    for line in lines:
-        if not line.lstrip().startswith("|"):
-            names = []
-            said.append(line)
-            continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if not names:
-            names = cells
-        elif not all(set(cell) <= set("-: ") for cell in cells):
-            if len(cells) == len(names):
-                pairs = "; ".join(f"{name}: {cell}" for name, cell in zip(names[1:], cells[1:]))
-                said.append(f"- {cells[0]}. {pairs}")
-            else:
-                said.append(line)
-    return said
+def labelled(names: list[str], row: list[str]) -> str:
+    """Return a table row with each cell under its column's name."""
+    if len(names) != len(row):
+        return " ".join(row)
+    return "; ".join(f"{name}: {cell}" if name else cell for name, cell in zip(names, row) if cell)
 
 
 class SiteIndex:
-    """BM25 over the public pages' passages; nothing outside ``docs/`` and the built English pages."""
+    """BM25 over the public pages' passages; nothing outside ``docs/`` and the built pages."""
 
-    def __init__(
-        self,
-        passages: list[Passage],
-        block: list[Passage] | None = None,
-        sections: list[tuple[re.Pattern[str], Passage]] | None = None,
-    ) -> None:
-        self.block = block or []
-        self.sections = sections or []
-        for passage in [*passages, *self.block, *(one for _, one in self.sections)]:
-            if UNFILLED.search(f"{passage.title} {passage.text}"):
-                raise ValueError(f"unfilled place in the passage {passage.title!r} ({passage.url})")
+    def __init__(self, passages: list[Passage]) -> None:
+        for passage in passages:
+            for one in (passage, *passage.local.values()):
+                if UNFILLED.search(f"{one.title} {one.text}"):
+                    raise ValueError(f"unfilled place in the passage {one.title!r} ({one.url})")
         self.passages = passages
-        # Every command the public texts name: an answer may write no other.
-        every = [*passages, *self.block, *(one for _, one in self.sections)]
-        self.commands = commands("\n".join(f"{p.title}\n{p.text}" for p in every))
+        self.core = [passage for passage in passages if passage.core]
         self._terms = [Counter(self.words(f"{p.title} {p.title} {p.text}")) for p in passages]
         self._lengths = [sum(counts.values()) for counts in self._terms]
         self._average = (sum(self._lengths) / len(self._lengths)) if passages else 1.0
@@ -347,7 +310,7 @@ class SiteIndex:
 
     @classmethod
     def from_repository(cls, root: Path) -> SiteIndex:
-        """Build the index from a checkout's public docs and the English pages as the site shows them.
+        """Build the index from a checkout's public docs and the pages as the site shows them.
 
         Args:
             root: The repository root.
@@ -355,120 +318,139 @@ class SiteIndex:
         Returns:
             The index.
         """
-        passages: list[Passage] = []
         docs = root / "docs"
+        passages = cls.site(root)
         for path in sorted(docs.rglob("*.md")):
             relative = path.relative_to(docs)
             # A link out of docs/ would put a file that is not public into the index.
             if relative.parts[0] in EXCLUDED or not path.resolve().is_relative_to(docs.resolve()):
                 continue
-            passages.extend(cls.split(path.read_text(encoding="utf-8"), doc_url(relative)))
+            core = relative.as_posix() in CORE_DOCS
+            for part in cls.split(path.read_text(encoding="utf-8"), doc_url(relative)):
+                passages.extend(replace(part.passage(piece), core=core) for piece in part.pieces())
+        return cls(passages)
+
+    @classmethod
+    def site(cls, root: Path) -> list[Passage]:
+        """Return the passages of the site's own pages, each with its text in the site's other languages.
+
+        A page whose sections do not line up with the English page, and a section with other figures, is left
+        out for that language: the visitor is shown the English text.
+        """
         module = site_builder(root)
         builder = module.WebsiteBuilder
         languages = builder.languages()
-        english = next(one for one in languages if one["code"] == "en")
-        pages: list[tuple[str, str, str]] = [
-            (getattr(builder, render)(english, languages), url, name)
-            for render, url, name in SITE_PAGES
-        ]
         # The panel's own privacy text is on the page only when the panel is, which is when this runs.
         note = (module.NEXT_SRC_DIR / "assist" / "privacy.html").read_text(encoding="utf-8")
-        if not builder.assist_enabled():
-            filled = builder.fill_page(note, english, languages, "/en/privacy/")
-            pages.append((filled, "/en/privacy/", "Ragon privacy"))
-        for page, url, name in pages:
+
+        def read(language: dict[str, Any], render: str, path: str, name: str) -> list[Section]:
+            code = language["code"]
+            url = f"/{code}/{path}" if path or code != "en" else "/"
+            page = getattr(builder, render)(language, languages)
+            if render == "render_privacy" and not builder.assist_enabled():
+                page += builder.fill_page(note, language, languages, url)
             reader = PageReader(url, name)
             reader.feed(page)
-            reader.flush()
-            passages.extend(reader.passages)
-
-        def piece(page: str, heading: str, text: str) -> Passage:
-            return Passage(f"{heading} ({page})", doc_url(Path(page)), text)
-
-        def read(page: str) -> str:
-            return (docs / page).read_text(encoding="utf-8")
-
-        block = [
-            piece(page, heading, section(read(page), heading)) for page, heading in PRIVACY_BLOCK
-        ]
-        for page in AUDIT_PAGES:
-            said = [
-                part
-                for part in re.split(r"\n\s*\n|\n(?=- )", read(page))
-                if "egress audit" in part.lower() and not part.startswith("#")
+            reader.block()
+            return [
+                section
+                for anchor, section in reader.sections
+                if (anchor in FRONT_SECTIONS if not path else anchor not in SLOGAN_SECTIONS)
             ]
-            block.append(piece(page, "Egress audit", MARKUP.sub(" ", "\n".join(said)).strip()))
-        sections = [
-            (pattern, piece(page, heading, section(read(page), heading)))
-            for pattern, page, headings in SECTIONS
-            for heading in headings
-        ]
-        footer = re.findall(r"<footer.*?</footer>", pages[0][0], re.DOTALL)
-        said = [
+
+        passages: list[Passage] = []
+        for render, path, name in SITE_PAGES:
+            english = read(
+                next(one for one in languages if one["code"] == "en"), render, path, name
+            )
+            others = {
+                language["code"]: read(language, render, path, name)
+                for language in languages
+                if language["code"] != "en"
+            }
+            shape = [(len(section.blocks), section.rows) for section in english]
+            others = {
+                code: sections
+                for code, sections in others.items()
+                if [(len(section.blocks), section.rows) for section in sections] == shape
+            }
+            for number, section in enumerate(english):
+                same = {
+                    code: sections[number]
+                    for code, sections in others.items()
+                    if sections[number].digits() == section.digits()
+                }
+                for piece in section.pieces():
+                    local = {code: other.passage(piece) for code, other in same.items()}
+                    passages.append(replace(section.passage(piece), core=True, local=local))
+        footer = "".join(
+            re.findall(
+                r"<footer.*?</footer>", builder.render_next(languages[0], languages), re.DOTALL
+            )
+        )
+        maker = [
             " ".join(html.unescape(line).split())
-            for line in re.sub(r"<[^>]+>", "\n", "".join(footer)).split("\n")
+            for line in re.sub(r"<[^>]+>", "\n", footer).split("\n")
             if "Dreamference" in line
         ]
-        if said:
-            text = "\n".join(dict.fromkeys(said))
-            sections.append((MAKER, Passage("Ragon website: who makes Ragon", "/", text)))
-        return cls(passages, block, sections)
-
-    @staticmethod
-    def split(markdown: str, url: str) -> list[Passage]:
-        """Cut one page at its headings into passages of at most ``CHUNK_CHARS`` characters."""
-        passages: list[Passage] = []
-        page_title = ""
-        title = ""
-        lines: list[str] = []
-
-        def flush() -> None:
-            text = MARKUP.sub(" ", "\n".join(lines)).strip()
-            lines.clear()
-            for start in range(0, len(text), CHUNK_CHARS):
-                passages.append(Passage(title or url, url, text[start : start + CHUNK_CHARS]))
-
-        for line in markdown.splitlines():
-            found = HEADING.match(line)
-            if not found:
-                lines.append(line)
-                continue
-            flush()
-            heading = MARKUP.sub("", found.group(1)).replace("`", "").strip()
-            page_title = page_title or heading
-            title = heading if heading == page_title else f"{page_title}: {heading}"
-        flush()
+        if maker:
+            text = "\n".join(dict.fromkeys(maker))
+            passages.append(Passage("Ragon: who makes Ragon", "/", text, core=True))
         return passages
 
-    def facts(self, query: str) -> list[Passage]:
-        """Return the fixed passages of the subjects the question touches, in the site's order.
+    @staticmethod
+    def split(markdown: str, url: str) -> list[Section]:
+        """Cut one page at its headings; a paragraph keeps the list or command that hangs under it."""
+        sections = [Section(url, url)]
+        page = ""
+        names: list[str] = []
+        joint = ""
 
-        Args:
-            query: The question in English.
+        def add(said: str, hangs: bool) -> None:
+            section = sections[-1]
+            if (
+                not section.blocks
+                or len(section.blocks) - 1 in section.rows
+                or not (joint or hangs)
+            ):
+                section.blocks.append(said)
+            else:
+                section.blocks[-1] += ("\n" if hangs else joint) + said
 
-        Returns:
-            The passages of those sections; empty when the question touches none.
-        """
-        wanted = {url for pattern, urls in TOPICS if pattern.search(query) for url in urls}
-        found = [passage for passage in self.passages if passage.url in wanted]
-        return found + [passage for pattern, passage in self.sections if pattern.search(query)]
-
-    def privacy(self, query: str, matched: bool) -> list[Passage]:
-        """Return the block on what leaves the machine, unless the question is plainly about something else.
-
-        Args:
-            query: The question in English.
-            matched: Whether anything else was found for it; a question nothing matches gets no block.
-
-        Returns:
-            The block's passages, or none.
-        """
-        if ABOUT_PRIVACY.search(query):
-            return self.block
-        prices, hardware = TOPICS[0][0], TOPICS[3][0]
-        if not matched or prices.search(query) or hardware.search(query):
-            return []
-        return self.block
+        # Every second part is a fenced block, which stays as it is written.
+        for number, part in enumerate(FENCED.split(markdown)):
+            if number % 2:
+                add(textwrap.dedent("\n".join(part.strip("\n").split("\n")[1:-1])), hangs=True)
+                joint = "\n"
+                continue
+            for line in shown(part).splitlines():
+                found = HEADING.match(line)
+                if found:
+                    heading = found.group(2).strip()
+                    page = page or heading
+                    title = heading if heading == page else f"{page}: {heading}"
+                    sections.append(Section(title, url))
+                    names, joint = [], ""
+                elif line.lstrip().startswith("|"):
+                    row = [
+                        cell.strip().replace("\\|", "|") for cell in CELL.split(line.strip()[1:-1])
+                    ]
+                    if not names:
+                        names = row
+                    elif not all(set(cell) <= set("-: ") for cell in row):
+                        section = sections[-1]
+                        section.rows.add(len(section.blocks))
+                        section.blocks.append(labelled(names, row))
+                elif line.strip():
+                    add(
+                        " ".join(line.split()),
+                        hangs=bool(HANGING.match(line))
+                        and not (joint == " " and line[0] == " " and not ITEM.match(line)),
+                    )
+                    names, joint = [], " "
+                elif joint:
+                    joint = ""
+        return [section for section in sections if section.blocks]
 
     def search(self, query: str, limit: int = 8, minimum: float = 1.5) -> list[Passage]:
         """Return the best passages for a query, or nothing when none is close enough.
@@ -496,7 +478,7 @@ class SiteIndex:
                     score += rarity * seen * 2.2 / (seen + 1.2 * length)
             if score:
                 scored.append((score, index))
-        scored.sort(reverse=True)
+        scored.sort(key=lambda one: (-one[0], one[1]))
         if not scored or scored[0][0] < minimum:
             return []
         return [self.passages[index] for _, index in scored[:limit]]
