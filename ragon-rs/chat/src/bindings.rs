@@ -591,6 +591,9 @@ pub const REFUSED_COMMANDS: [&str; 9] = ["/login", "/logout", "/users", "/passwo
 /// The refusal line.
 pub const REFUSAL: &str = "Account commands are not available in chat: run them at a computer where you are signed in. /whoami and /sessions work here.";
 
+/// How long the bridge waits to hear whether a binding stands: a chat's messages wait behind it.
+const STANDS_TIMEOUT: Duration = Duration::from_secs(3);
+
 impl Primary {
     /// The chat bindings of the user whose binding key is `key`: `(id, kind, identity)`.
     pub async fn sessions(&self, key: &str) -> Result<Vec<(String, String, String)>, Refused> {
@@ -605,6 +608,17 @@ impl Primary {
             .and_then(Value::as_array)
             .map(|items| items.iter().map(|b| (text(b, "id"), text(b, "chat_kind"), text(b, "chat_identity"))).collect())
             .unwrap_or_default())
+    }
+
+    /// Whether the binding of `key` still stands: `false` once it was revoked (on the Account page,
+    /// by `/sessions revoke` in another chat, or with its user), `None` when the primary did not say.
+    pub async fn stands(&self, key: &str) -> Option<bool> {
+        let asked = self.client().ok()?.get(format!("{}/ragon/v1/bindings", self.gate)).bearer_auth(key).send();
+        match tokio::time::timeout(STANDS_TIMEOUT, asked).await.ok()?.ok()?.status().as_u16() {
+            200 => Some(true),
+            401 | 403 => Some(false),
+            _ => None,
+        }
     }
 
     /// Revokes one of the user's bindings (and its key).
