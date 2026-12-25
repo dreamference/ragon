@@ -144,3 +144,70 @@ def test_other_commands_stay_silent_on_a_wheel_only_install(monkeypatch, tmp_pat
     monkeypatch.setattr(SandboxPrerequisite, "gate", classmethod(lambda cls, *a: False))
     assert _go(tmp_path, "clear", "model-cache") == 1
     assert "not installed" not in capsys.readouterr().err
+
+def _status_stubs(monkeypatch, tmp_path, *, healthy: bool, models: list[str]):
+    """The machine, the model server and the agent installs as stand-ins, so `status` runs offline."""
+    from rich.console import Console
+
+    from dreamference.context_engine import ContextEngine
+    from dreamference.runner import (
+        ClineInstaller,
+        ContinueInstaller,
+        OpenHandsInstaller,
+    )
+    from dreamference.vllm_server import SandboxPrerequisite, VLLMServerManager
+
+    monkeypatch.setattr(ctl, "rich_console", lambda: Console(width=200))
+    monkeypatch.setattr(
+        ctl,
+        "detect_gb10_hardware",
+        lambda: {
+            "is_gb10": True,
+            "gpu_name": "NVIDIA GB10",
+            "driver_version": "580.95.05",
+            "total_unified_memory_gb": 128,
+            "used_memory_gb": 9,
+            "available_memory_gb": 119,
+            "arch": "aarch64",
+        },
+    )
+    status = {
+        "host": "http://localhost:8000",
+        "healthy": healthy,
+        "models": models,
+        "pid": None,
+        "loading_status": None,
+    }
+    monkeypatch.setattr(
+        VLLMServerManager, "get_server_status", lambda self: status, raising=False
+    )
+    monkeypatch.setattr(ctl.VLLMServerManager, "get_server_status", lambda self: status)
+    monkeypatch.setattr(ContextEngine, "load_index", lambda self: False)
+    for installer, probe in (
+        (ClineInstaller, "is_cline_extension_installed"),
+        (ContinueInstaller, "is_continue_extension_installed"),
+        (OpenHandsInstaller, "is_image_downloaded"),
+        (CodexInstaller, "is_installed"),
+    ):
+        monkeypatch.setattr(installer, probe, classmethod(lambda cls: True))
+    monkeypatch.setattr(SandboxPrerequisite, "gate", classmethod(lambda cls, *a: True))
+    (tmp_path / "d.toml").write_text("vllm_host = \"http://localhost:8000\"\n", encoding="utf-8")
+
+
+def test_status_shows_the_server_online_with_its_models_or_offline_without_them(
+    monkeypatch, tmp_path, capsys
+):
+    """The real `status`, against a stopped and a running model server."""
+    monkeypatch.delenv("DREAMFERENCE_VLLM_HOST", raising=False)
+    _status_stubs(monkeypatch, tmp_path, healthy=False, models=[])
+    ctl.DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), "status"])
+    stopped = capsys.readouterr().out
+    assert "Offline (http://localhost:8000)" in stopped
+    assert "None (vLLM idle)" in stopped
+    assert "Online" not in stopped
+
+    _status_stubs(monkeypatch, tmp_path, healthy=True, models=["qwen3.8-27b-nvfp4-dflash2"])
+    ctl.DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), "status"])
+    running = capsys.readouterr().out
+    assert "Online (http://localhost:8000)" in running
+    assert "qwen3.8-27b-nvfp4-dflash2" in running
