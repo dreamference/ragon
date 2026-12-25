@@ -991,6 +991,15 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             std::env::consts::OS
         );
     };
+    if stage.is_none()
+        && let Some(generations) = &source.generations
+    {
+        let exe = match &source.install_dir {
+            Some(dir) => dir.canonicalize()?.join(installed_name("ragon")),
+            None => std::env::current_exe()?.canonicalize()?,
+        };
+        crate::update_rollback::refuse_kept_version(&exe, generations)?;
+    }
     // With `stage` the installed node is in the copy, and its old folder stays as it is.
     let live = source.install_dir.is_none() && stage.is_none();
     let installed_node = || live.then(crate::node_update::installed).flatten();

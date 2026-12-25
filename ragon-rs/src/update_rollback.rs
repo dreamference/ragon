@@ -383,8 +383,8 @@ pub(crate) fn installation_of(
     admin: Option<PathBuf>,
     trusted: fn(&Path) -> ragon_update_rollback::Result<()>,
 ) -> anyhow::Result<Option<Here>> {
-    if exe.starts_with(&folders.generations) {
-        return match Place::of_generation(&folders, exe, trusted).map_err(anyhow::Error::msg)? {
+    if let Some(kept) = below_generations(exe, &folders.generations) {
+        return match Place::of_generation(&folders, &kept, trusted).map_err(anyhow::Error::msg)? {
             KeptBy::Installation(place) => Ok(Some(Here::new(folders, place))),
             KeptBy::Nobody => anyhow::bail!("{} belongs to no installation", exe.display()),
             KeptBy::Ignored(why) => {
@@ -407,6 +407,25 @@ pub(crate) fn installation_of(
         user: Some(owner(client)?),
     };
     Ok(Some(Here::new(folders, Place::new(installed, config))))
+}
+
+/// The path of `exe` below `generations`, written as that folder is; `None` for a program outside it. The
+/// real path of a running program can be another: `\\?\C:\...` on Windows, or one without a link elsewhere.
+fn below_generations(exe: &Path, generations: &Path) -> Option<PathBuf> {
+    let below = |folder: &Path| Some(generations.join(exe.strip_prefix(folder).ok()?));
+    below(generations).or_else(|| below(&generations.canonicalize().ok()?))
+}
+
+/// An update that does not go through the record changes the folder of the program that runs it. That may not
+/// be a kept version's: a rollback goes back to it, and the installed `ragon` would stay as it is.
+pub(crate) fn refuse_kept_version(exe: &Path, generations: &Path) -> anyhow::Result<()> {
+    if below_generations(exe, generations).is_none() {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "{} is a kept version, and its update record does not count or is gone, so it cannot be updated; run `ragon update` with the installed ragon; nothing was changed",
+        exe.display()
+    )
 }
 
 /// The Python environment that a `ragon-admin` belongs to, through its links.
