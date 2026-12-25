@@ -154,9 +154,12 @@ pub fn check_relative(rel: &str, what: &str) -> Result<(), String> {
 /// True when `rel`, joined to a folder, cannot lead out of it. On Windows `/x` and `C:x` do, and
 /// `Path::is_absolute` is false for both: it asks for a drive and a root.
 pub(crate) fn stays_inside(rel: &str) -> bool {
-    !Path::new(rel)
-        .components()
-        .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    !Path::new(rel).components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    })
 }
 
 /// Validates a request and returns the canonical repository folder.
@@ -399,7 +402,10 @@ mod tests {
         // Windows has more ways to leave the folder: a root without a drive, and a drive without a root.
         #[cfg(windows)]
         for path in [r"\etc\passwd", r"C:\x.rs", "C:x.rs", r"\\host\share\x.rs"] {
-            assert!(execute(&req(&dir, "outline", path), &fake).is_err(), "{path}");
+            assert!(
+                execute(&req(&dir, "outline", path), &fake).is_err(),
+                "{path}"
+            );
         }
         let mut r = req(&dir, "def", "x");
         r.scope = Some("../..".into());
