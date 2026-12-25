@@ -240,6 +240,13 @@ def test_the_build_puts_the_linux_binarys_tags_into_the_program(tmp_path: Path) 
     assert " TAGS=bindata timetzdata sqlite sqlite_unlock_notify " in make_line(tmp_path)
 
 
+@needs_macos_forge_bash
+def test_the_build_leaves_the_version_to_the_releases_makefile(tmp_path: Path) -> None:
+    # Upstream derives the version from the tag and appends the Gitea release it is compatible
+    # with; an argument replaces both.
+    assert "FORGEJO_VERSION" not in make_line(tmp_path)
+
+
 def _read(env: dict[str, str]) -> dict[str, str]:
     return dict(
         line.split("=", 1)
