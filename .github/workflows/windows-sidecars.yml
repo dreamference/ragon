@@ -141,6 +141,13 @@ jobs:
           find "$release" -maxdepth 1 -iname '*.dll' -exec cp {} "$out/ship/" \;
           cp "$release"/{ragon-node-package,ragon-supervisor,ragon-standin-engine}.exe "$out/tools/"
           ls -l "$out/ship" "$out/tools"
+      # Tracker #3859: the forge's commands as the built program runs them; on Windows, the icacls list.
+      - name: Test the forge's commands
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: "1.95.0"
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+        run: cargo test --release --locked --manifest-path forge/windows/ragon-forge/Cargo.toml --test commands_cli
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-sidecars-part-programs

@@ -1,8 +1,8 @@
 //! `ragon-forge secure`, `prepare` and `setup`, run as the built binary: what each leaves on disk,
-//! and what `setup` asks of Forgejo (a stand-in script here, which records every call).
+//! and what `setup` asks of Forgejo (a stand-in script here, which records every call). On Windows
+//! only `secure` runs, and what `icacls` then says of the root is read.
 
-#![cfg(unix)]
-
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -19,6 +19,7 @@ fn forge(args: &[&str], root: &Path, install: &Path) -> (i32, String) {
     (out.status.code().unwrap_or(-1), text)
 }
 
+#[cfg(unix)]
 #[test]
 fn secure_makes_the_folders_and_closes_the_root() {
     let dir = tempfile::tempdir().unwrap();
@@ -40,6 +41,7 @@ fn secure_makes_the_folders_and_closes_the_root() {
     assert_eq!(mode, 0o700, "others can still enter the forge's folder: {mode:o}");
 }
 
+#[cfg(unix)]
 #[test]
 fn prepare_writes_the_config_with_the_ports_it_is_given() {
     let dir = tempfile::tempdir().unwrap();
@@ -61,6 +63,7 @@ fn prepare_writes_the_config_with_the_ports_it_is_given() {
     assert_eq!(value("SSH_PORT").as_deref(), Some("2401"), "{ini}");
 }
 
+#[cfg(unix)]
 #[test]
 fn setup_makes_both_accounts_once_and_keeps_their_secrets() {
     let dir = tempfile::tempdir().unwrap();
@@ -106,4 +109,36 @@ fn setup_makes_both_accounts_once_and_keeps_their_secrets() {
     let (code, text) = forge(&["setup"], &root, &install);
     assert_eq!(code, 0, "{text}");
     assert_eq!(std::fs::read_to_string(&calls).unwrap(), made, "a second setup makes nothing again");
+}
+
+#[cfg(windows)]
+#[test]
+fn secure_leaves_the_root_to_system_administrators_and_the_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("forge");
+    std::fs::create_dir(&root).unwrap();
+
+    let (code, text) = forge(&["secure"], &root, dir.path());
+    assert_eq!(code, 3, "{text}");
+    assert!(!root.join("secrets").exists(), "a refused run makes nothing");
+
+    // LOCAL SERVICE by its SID, which reads the same in every language of Windows.
+    let (code, text) = forge(&["secure", "--account", "*S-1-5-19"], &root, dir.path());
+    assert_eq!(code, 0, "{text}");
+    for folder in ["data", "secrets", "dumps"] {
+        assert!(root.join(folder).is_dir(), "{folder}: {text}");
+    }
+    let saved = dir.path().join("acl");
+    let out = Command::new("icacls").arg(&root).arg("/save").arg(&saved).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    // UTF-16: the folder's name, then its list as SDDL, `D:<flags>(type;flags;rights;;;who)...`.
+    let bytes = std::fs::read(&saved).unwrap();
+    let wide: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let sddl = String::from_utf16_lossy(&wide);
+    let list = sddl.lines().find(|l| l.starts_with("D:")).unwrap_or_else(|| panic!("{sddl}"));
+    let (flags, entries) = list[2..].split_once('(').unwrap_or_else(|| panic!("{sddl}"));
+    assert!(flags.contains('P'), "the root still inherits: {list}");
+    let mut who: Vec<&str> = entries.split(")(").map(|e| e.trim_end_matches(')').rsplit(';').next().unwrap()).collect();
+    who.sort_unstable();
+    assert_eq!(who, ["BA", "LS", "SY"], "{list}");
 }
