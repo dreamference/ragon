@@ -5,7 +5,10 @@ import importlib.util
 import json
 import re
 import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 WEBSITE = ROOT / "website"
@@ -55,6 +58,25 @@ def test_committed_security_txt_is_the_builders(tmp_path: Path) -> None:
     written = builder.build(tmp_path)
     assert tmp_path / SERVED in written
     assert (tmp_path / SERVED).read_bytes() == (WEBSITE / SERVED).read_bytes()
+
+
+def test_a_windows_checkout_keeps_the_byte_compared_files_lf(tmp_path: Path) -> None:
+    """core.autocrlf=true is the Windows default; these files are compared byte for byte (#2619)."""
+    if not (ROOT / ".git").exists():
+        pytest.skip("needs a git checkout")
+    protocol = "desktop/ui/src/protocol"
+    listed = subprocess.run(
+        ["git", "ls-files", "--", f"website/{SERVED}", protocol],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert f"website/{SERVED}" in listed
+    assert any(name.endswith(".ts") for name in listed)
+    windows = ["git", "-c", "core.autocrlf=true", "-c", "core.eol=crlf", "checkout-index"]
+    subprocess.run([*windows, f"--prefix={tmp_path}/", "--", *listed], cwd=ROOT, check=True)
+    assert [name for name in listed if b"\r\n" in (tmp_path / name).read_bytes()] == []
 
 
 def test_the_assembled_site_serves_security_txt(tmp_path: Path) -> None:
