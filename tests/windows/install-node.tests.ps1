@@ -681,6 +681,37 @@ try {
     Check "the sshd block is in the config" ([IO.File]::ReadAllText($Sshd).Contains("BEGIN ragon-node")) $true
     Throws "a second install is refused" { Install-RagonNode $P "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) } "already installed"
 
+    # --- -Port: the script's own node step, run with a port that is not the default ---
+    $NodeStep = @($Tree.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text -eq '$Role -eq "node"' -and $_.Extent.Text.Contains("Install-RagonNode ") })
+    Check "install.ps1 has one node install step" $NodeStep.Count 1
+    $NodePaths = New-Prefix "port"
+    $NodePaths.Choice = Join-Path $Temp "port\node-advertise.json"
+    Reset-Log
+    & {
+        foreach ($Statement in $Tree.EndBlock.Statements) {
+            if (($Statement -is [Management.Automation.Language.FunctionDefinitionAst] -and $Statement.Name -eq "Get-DefaultEngineArgs") -or
+                ($Statement -is [Management.Automation.Language.AssignmentStatementAst] -and $Statement.Left.Extent.Text -eq '$DefaultModelFolders')) {
+                Invoke-Expression $Statement.Extent.Text
+            }
+        }
+        function Say([string]$Text) { }
+        $Role = "node"; $Port = 9123; $Tag = "v0.9.10"; $EngineArgs = @(); $NodeKind = "primary"
+        $InstallDir = Split-Path -Parent $Binaries[0]
+        $Ready = @($Binaries | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+        $NodeEngineZip = Join-Path $Temp "port-engine.zip"
+        Copy-Item -LiteralPath $Zip -Destination $NodeEngineZip
+        $NodeTools = $Tools; $NodeHooks = $Hooks; $NodeExpect = Expect $Zip; $NodeSshdConfig = ""
+        $NodeTrustedAlso = @(); $NodeWeb = @{}; $PluginMirrorInstalled = $null
+        $NodeKindFile = Join-Path $Temp "port-kind"; $NodeJoinFile = Join-Path $Temp "port-join"
+        Invoke-Expression $NodeStep[0].Extent.Text
+    }
+    $Lines = Read-Log
+    $InstallLine = [string]($Lines | Where-Object { $_ -like "ragon server install*" } | Select-Object -First 1)
+    Check "-Port is where the service command probes the engine" ($InstallLine -match "--host 127\.0\.0\.1 --port 9123 ") $true
+    Check "-Port is where the engine listens" ($InstallLine -match "--host 0\.0\.0\.0 --port 9123 ") $true
+    Check "-Port is in the install record" (@(Get-Content $NodePaths.Record | Where-Object { $_ -eq "port=9123" }).Count) 1
+    Check "-Port is what the health check asks" (@($Lines | Where-Object { $_ -like "ragon server status *--port 9123*" }).Count -ge 1) $true
+
     # --- the user's node choice (ragon web --lan reads it) ---
     Check "no choice file is written unless a path for it is given" (Get-Content $P.Record | Where-Object { $_ -like "choice=*" }) $null
     $PC = New-Prefix "choice"
