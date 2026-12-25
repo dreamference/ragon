@@ -236,7 +236,7 @@ def _gate_lines(tmp_path, monkeypatch, on):
     logs = state_logs_dir(env)
     before = (ragon_log.component, ragon_log.sink, ragon_log.limit, ragon_log.redactor)
     ragon_log.flush()  # a straggler of an earlier test would count its drop after the reset
-    for counter in ("queue_drops", "io_drops", "retry_at"):  # the writer is process-wide: start clean
+    for counter in ("queue_drops", "io_drops", "retry_at"):  # the writer is shared: start clean
         monkeypatch.setattr(ragon_log, counter, 0)
     try:
         setup_logging("gate", spec="info", sink=LogFileSink(logs, "gate"), environ=env)
@@ -246,8 +246,7 @@ def _gate_lines(tmp_path, monkeypatch, on):
         ragon_log.sink.close()
     finally:
         ragon_log.component, ragon_log.sink, ragon_log.limit, ragon_log.redactor = before
-    lines = [line.split(" ", 1)[1] for line in (logs / "gate.log").read_text().splitlines()]
-    return lines
+    return [line.split(" ", 1)[1] for line in (logs / "gate.log").read_text().splitlines()]
 
 
 @pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
