@@ -1308,53 +1308,243 @@ def test_flush_runs_the_refresh_step_first_at_any_hour(
     assert "rbrb refresh" in capsys.readouterr().out
 
 
-def _rbrb_origin(tmp_path: Path, repo: Path, script: str) -> Path:
-    """Give `repo` a bare origin and a stand-in refresh script that commits one file, as the real one would."""
-    origin = tmp_path / "origin.git"
-    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
-    (repo / "scripts").mkdir()
-    (repo / "scripts" / "rbrb_refresh.py").write_text(script, encoding="utf-8")
-    git(repo, "add", "scripts")
-    git(repo, "commit", "-q", "-m", "script")
-    git(repo, "remote", "add", "origin", str(origin))
-    git(repo, "push", "-q", "origin", "main")
-    return origin
+DOCS_BOT = "dreamference-docs[bot]"
+DOCS_BOT_EMAIL = f"42+{DOCS_BOT}@users.noreply.github.com"
 
 
-COMMITTING_SCRIPT = (
-    "import subprocess\n"
-    "open('point.txt', 'w').write('x')\n"
-    "subprocess.run(['git', 'add', 'point.txt'], check=True)\n"
-    "subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com',"
-    " 'commit', '-q', '-m', 'docs: point'], check=True)\n"
-)
+def _committing(name: str = DOCS_BOT, email: str = DOCS_BOT_EMAIL, times: int = 1) -> str:
+    """A stand-in refresh script: commits in the data checkout it is given, as the real one would."""
+    return (
+        "import subprocess, sys\n"
+        "data = sys.argv[sys.argv.index('--data-dir') + 1]\n"
+        f"for n in range({times}):\n"
+        "    with open(data + '/point.txt', 'a', encoding='utf-8') as f: f.write('x')\n"
+        "    subprocess.run(['git', '-C', data, 'add', 'point.txt'], check=True)\n"
+        f"    subprocess.run(['git', '-C', data, '-c', 'user.name={name}', '-c', 'user.email={email}',"
+        " 'commit', '-q', '-m', 'docs: RBRB 2026-W51 so far'], check=True)\n"
+    )
 
 
-def test_refresh_rbrb_commits_in_a_worktree_and_pushes_leaving_the_checkout_alone(
+class RbrbSetting:
+    """This repository with a bare origin, a bare RBRB repository, and where its data checkout goes."""
+
+    def __init__(self, tmp_path: Path, repo: Path, script: str) -> None:
+        self.repo = repo
+        self.origin = tmp_path / "origin.git"
+        self.rbrb = tmp_path / "rbrb.git"
+        self.data = tmp_path / "cache" / "rbrb-data"
+        (repo / "scripts").mkdir()
+        (repo / "scripts" / "rbrb_refresh.py").write_text(script, encoding="utf-8")
+        git(repo, "add", "scripts")
+        git(repo, "commit", "-q", "-m", "script")
+        git(tmp_path, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        git(repo, "remote", "add", "origin", str(self.origin))
+        git(repo, "push", "-q", "origin", "main")
+        git(tmp_path, "init", "-q", "--bare", "-b", "main", str(self.rbrb))
+        self.add_data("first data", "2026-01-01T00:00:00+0000")
+        self.published = git(self.origin, "rev-parse", "main")
+
+    def add_data(self, message: str, date: str | None = None) -> None:
+        """Publish one commit in the RBRB repository, as another machine would."""
+        other = self.rbrb.parent / f"other-{len(list(self.rbrb.parent.iterdir()))}"
+        git(self.rbrb.parent, "clone", "-q", str(self.rbrb), str(other))
+        git(other, "checkout", "-q", "-B", "main")
+        env = {**os.environ, **({"GIT_COMMITTER_DATE": date} if date else {})}
+        who = ["-c", "user.name=someone", "-c", "user.email=someone@example.com"]
+        subprocess.run(
+            ["git", *who, "commit", "-q", "--allow-empty", "-m", message],
+            cwd=other,
+            check=True,
+            env=env,
+        )
+        git(other, "push", "-q", "origin", "main")
+
+    def refresh(self, hour: int = 21, minute: int = 30) -> None:
+        """One flush's refresh step, today at this time (a commit made now is dated today)."""
+        at = datetime.now(UTC).replace(hour=hour, minute=minute)
+        as_team.refresh_rbrb(self.repo, self.data, str(self.rbrb), now=lambda: at)
+
+    def commits(self) -> int:
+        return int(git(self.rbrb, "rev-list", "--count", "main"))
+
+    def assert_main_tree_untouched(self) -> None:
+        assert git(self.origin, "rev-parse", "main") == self.published
+        assert git(self.origin, "for-each-ref", "--format=%(refname)") == "refs/heads/main"
+        assert git(self.repo, "rev-parse", "HEAD") == self.published
+        assert len(git(self.repo, "worktree", "list").splitlines()) == 1
+
+
+def test_refresh_rbrb_pushes_to_the_rbrb_repository_and_leaves_this_one_alone(
     tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    origin = _rbrb_origin(tmp_path, repo, COMMITTING_SCRIPT)
-    head = git(repo, "rev-parse", "HEAD")
-    as_team.refresh_rbrb(repo)
-    assert "pushed" in capsys.readouterr().out
-    assert git(repo, "rev-parse", "HEAD") == head
-    assert git(repo, "status", "--porcelain") == ""
-    assert git(origin, "log", "-1", "--format=%s", "main") == "docs: point"
-    assert len(git(repo, "worktree", "list").splitlines()) == 1
-    assert git(repo, "branch", "--list", "rbrb-refresh-*") == ""
+    setting = RbrbSetting(tmp_path, repo, _committing())
+    # The checkout the flush runs from may be old or dirty: the scripts of origin/main run, not its own.
+    (repo / "scripts" / "rbrb_refresh.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    setting.refresh()
+    assert "pushed to dreamference/rbrb" in capsys.readouterr().out
+    assert git(setting.rbrb, "log", "-1", "--format=%s", "main") == "docs: RBRB 2026-W51 so far"
+    assert git(repo, "status", "--porcelain") == "M scripts/rbrb_refresh.py"  # left as it was
+    setting.assert_main_tree_untouched()
+
+
+def test_a_whole_day_of_flushes_makes_one_data_commit_and_none_in_the_main_tree(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setting = RbrbSetting(tmp_path, repo, _committing())
+    for hour in range(24):
+        setting.refresh(hour, 0)
+        assert setting.commits() == (1 if hour < 21 else 2)
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 24
+    assert sum("pushed" in line for line in lines) == 1
+    assert sum("skipped" in line for line in lines) == 23
+    setting.assert_main_tree_untouched()
+
+
+def test_a_closed_week_s_commit_is_the_day_s_commit_too(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setting = RbrbSetting(tmp_path, repo, _committing())
+    setting.add_data("docs: RBRB for 2026-W50")
+    setting.refresh()
+    assert "skipped" in capsys.readouterr().out
+    assert setting.commits() == 2
+
+
+def test_rbrb_refresh_is_due_reads_the_day_s_commit_from_origin_main() -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def stand_in(out: str, code: int = 0) -> Any:
+        def run(*args: str) -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            return subprocess.CompletedProcess(args, code, out, "")
+
+        return run
+
+    evening = datetime(2026, 12, 19, 21, 0, tzinfo=UTC)
+    assert as_team.rbrb_refresh_is_due(stand_in(""), evening)
+    assert calls[-1][:3] == ("log", "origin/main", "--since=2026-12-19T00:00:00+00:00")
+    assert not as_team.rbrb_refresh_is_due(stand_in("docs: RBRB 2026-W51 so far\n"), evening)
+    assert not as_team.rbrb_refresh_is_due(stand_in("", 128), evening)  # no answer: no write
+    calls.clear()
+    assert not as_team.rbrb_refresh_is_due(stand_in(""), evening.replace(hour=20, minute=59))
+    assert calls == []  # before the hour, git is not even asked
+
+
+@pytest.mark.parametrize(
+    ("script", "reason"),
+    [
+        (_committing("someone", "someone@example.com"), "not by a team bot"),
+        (_committing(email="someone@example.com"), "not by a team bot"),
+        (_committing("dreamference-nobody[bot]"), "not by a team bot"),
+        (_committing(times=2), "expected exactly one new commit"),
+    ],
+)
+def test_refresh_rbrb_pushes_only_one_commit_made_by_a_team_bot(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str], script: str, reason: str
+) -> None:
+    setting = RbrbSetting(tmp_path, repo, script)
+    setting.refresh()
+    out = capsys.readouterr().out
+    assert reason in out and "not pushed" in out
+    assert setting.commits() == 1
+
+
+def test_the_commit_command_makes_a_commit_the_rbrb_push_accepts(keys: Path, repo: Path) -> None:
+    """The real `commit docs`, which rbrb_refresh.py calls, under a checkout configured for somebody else."""
+    client, _session = github(
+        {**token_routes(), ("GET", "/users/dreamference-docs%5Bbot%5D"): (200, {"id": 42})}
+    )
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    git(repo, "add", "a.txt")
+    argv = ["commit", "docs", "-m", "docs: RBRB 2026-W51 so far", "--ragon-tokens", "0"]
+    assert as_team.main(argv, github=client, cwd=repo) == 0
+    assert git(repo, "log", "-1", "--format=%an|%ae|%cn|%ce") == "|".join(
+        [DOCS_BOT, DOCS_BOT_EMAIL] * 2
+    )
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+
+    assert as_team.rbrb_commit_problem(run) is None
+
+
+def test_refresh_rbrb_says_in_one_line_that_the_repository_is_missing(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setting = RbrbSetting(tmp_path, repo, _committing())
+    setting.rbrb.rename(tmp_path / "gone.git")
+    setting.refresh()
+    assert capsys.readouterr().out == (
+        "rbrb refresh: failed (dreamference/rbrb is missing or cannot be read; nothing written)\n"
+    )
+    setting.assert_main_tree_untouched()
+
+
+@pytest.mark.parametrize("pushurl", [False, True])
+def test_refresh_rbrb_refuses_a_data_checkout_of_another_repository(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str], pushurl: bool
+) -> None:
+    """RBRB_DATA_DIR on a checkout of this repository would be reset and pushed to its main."""
+    setting = RbrbSetting(tmp_path, repo, _committing())
+    if pushurl:
+        git(tmp_path, "clone", "-q", str(setting.rbrb), str(setting.data))
+        git(setting.data, "config", "remote.origin.pushurl", str(setting.origin))
+    else:
+        git(tmp_path, "clone", "-q", str(setting.origin), str(setting.data))
+    (setting.data / "work.txt").write_text("unsaved\n", encoding="utf-8")
+    setting.refresh()
+    assert "not a clone of dreamference/rbrb" in capsys.readouterr().out
+    assert (setting.data / "work.txt").exists()
+    assert setting.commits() == 1
+    setting.assert_main_tree_untouched()
+
+
+def test_refresh_rbrb_clones_the_data_checkout_with_this_repository_s_pre_push_hook(
+    tmp_path: Path, repo: Path
+) -> None:
+    setting = RbrbSetting(tmp_path, repo, _committing())
+    hook = repo / ".git" / "hooks" / "pre-push"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    setting.refresh(hour=9)
+    copied = setting.data / ".git" / "hooks" / "pre-push"
+    assert copied.read_text(encoding="utf-8") == hook.read_text(encoding="utf-8")
 
 
 def test_refresh_rbrb_prints_one_line_when_the_push_is_refused(
     tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    origin = _rbrb_origin(tmp_path, repo, COMMITTING_SCRIPT)
-    (origin / "hooks" / "pre-receive").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    (origin / "hooks" / "pre-receive").chmod(0o755)
-    head = git(repo, "rev-parse", "HEAD")
-    as_team.refresh_rbrb(repo)
-    assert "push refused" in capsys.readouterr().out
-    assert git(repo, "rev-parse", "HEAD") == head
-    assert len(git(repo, "worktree", "list").splitlines()) == 1
+    setting = RbrbSetting(tmp_path, repo, _committing())
+    hook = setting.rbrb / "hooks" / "pre-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    setting.refresh()
+    assert "push to dreamference/rbrb refused" in capsys.readouterr().out
+    assert setting.commits() == 1
+    setting.assert_main_tree_untouched()
+    hook.unlink()  # the next flush starts over from the published data and gets its one commit through
+    setting.refresh()
+    assert "pushed" in capsys.readouterr().out
+    assert setting.commits() == 2
+
+
+def test_refresh_rbrb_passes_on_why_the_script_failed(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setting = RbrbSetting(tmp_path, repo, "raise SystemExit('no data')\n")
+    setting.refresh()
+    assert capsys.readouterr().out == "rbrb refresh: failed (no data)\n"
+    setting.assert_main_tree_untouched()
+
+
+def test_refresh_rbrb_data_checkout_defaults_to_the_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RBRB_DATA_DIR", raising=False)
+    assert as_team.rbrb_data_dir() == Path.home() / ".cache" / "rbrb-data"
+    monkeypatch.setenv("RBRB_DATA_DIR", "/elsewhere/rbrb")
+    assert as_team.rbrb_data_dir() == Path("/elsewhere/rbrb")
 
 
 def test_the_contributor_check_exempts_every_team_bot_by_name():
