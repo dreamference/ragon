@@ -27,9 +27,9 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
    pages **as the website builder renders them**, cut at their own sections and headings; sample sessions and
    navigation are left out. A passage with an unfilled `[[...]]` stops the service at start.
 5. Fixed passages by subject (`TOPICS` in `retrieval.py`): prices, plans, reply times and company matters get
-   the companies page's plans, reply times and procurement answers as `FACTS`; hardware, privacy, sign-in and
-   air-gap questions get the section that answers them. BM25 adds up to four more. Nothing found, no answer.
-6. The model gets fixed rules, the facts, the passages and the question. No tools, no history, an answer of at
+   the companies page's plans, reply times and procurement answers, first in what the model reads; hardware, privacy, sign-in and
+   air-gap questions get the section that answers them. BM25 adds up to eight more. Nothing found, no answer.
+6. The model gets fixed rules, one block of pages (the fixed passages first) and the question. No tools, no history, an answer of at
    most 400 tokens. `NOANSWER` becomes the panel's "don't know, ask here" line.
 7. The answer leaves in whole sentences. It is withdrawn (same line) when it holds a web address the passages
    do not spell the same way, an unfilled `[[...]]`, or an amount they do not state (`amounts.py`: money, node
