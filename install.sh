@@ -87,7 +87,8 @@
 # fork named by RAGON_RELEASE_REPO.
 # RAGON_RELEASE_REPO names another repository (a fork), RAGON_RELEASE_API another API root (the
 # tests' stand-in server); RAGON_INSTALL_DIR and RAGON_VENV move the two directories, and
-# RAGON_APP_DIR the folder the Mac's app goes into.
+# RAGON_APP_DIR the folder the Mac's app goes into. RAGON_VENV names a folder that is new, empty or
+# the virtualenv of an earlier install; anything else is refused and left as it is.
 #
 # Releases from 0.9.0 on are signed: SHA256SUMS, which lists every file of the release, carries an
 # Ed25519 signature by Ragon's release key (SHA256SUMS.sig), checked here with OpenSSH's
@@ -959,6 +960,51 @@ for dir in "$INSTALL_DIR" "$LINK_DIR"; do
         || fail "cannot write to $probe, where $dir would be made (is $HOME read-only, or not yours?). Nothing was downloaded or installed; fix that, or set RAGON_INSTALL_DIR, and run this again."
 done
 
+# Why the node's virtualenv cannot go into the folder $1; nothing when it can. Its name proves
+# nothing: it is ours with the mark of a first install that stopped halfway, or as a virtualenv
+# (pyvenv.cfg) that holds our package. pip's own names of a half-replaced package count too.
+venv_refusal() {
+    local dir="$1" real home held info
+    case "$dir/" in
+        */../*|*/./*) echo "it is not a full path"; return 0 ;;
+        /*) ;;
+        *) echo "it is not a full path"; return 0 ;;
+    esac
+    if [ -L "$dir" ]; then echo "it is a link"; return 0; fi
+    if [ ! -e "$dir" ]; then return 0; fi
+    if [ ! -d "$dir" ]; then echo "it is not a folder"; return 0; fi
+    if ! real="$(cd "$dir" 2>/dev/null && pwd -P)" || ! held="$(ls -Aq "$dir" 2>/dev/null)"; then
+        echo "it cannot be read"
+        return 0
+    fi
+    home="$(cd "$HOME" 2>/dev/null && pwd -P)" || home="$HOME"
+    case "$home/" in "$real"/*) real=/ ;; esac
+    if [ "$real" = / ]; then echo "it is the home folder, or one above it"; return 0; fi
+    if mountpoint -q "$dir" 2>/dev/null \
+        || [ "$(stat -c %d "$dir" 2>/dev/null)" != "$(stat -c %d "$dir/.." 2>/dev/null)" ]; then
+        echo "it is a mount point"
+        return 0
+    fi
+    if [ -z "$held" ] || [ -f "$dir/first-install-unfinished" ]; then return 0; fi
+    if [ -f "$dir/pyvenv.cfg" ] && grep -qs '^home *=' "$dir/pyvenv.cfg"; then
+        for info in "$dir"/lib/python3*/site-packages/*.dist-info; do
+            grep -qsix 'Name: dreamference' "$info/METADATA" || continue
+            if grep -qs '"dir_info"' "$info/direct_url.json"; then
+                echo "its ragon-admin is a checkout's, not the installer's"
+            fi
+            return 0
+        done
+    fi
+    echo "it holds other files and is not a virtualenv install.sh made"
+}
+
+if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
+    while [ "$VENV_DIR" != / ] && [ "$VENV_DIR" != "${VENV_DIR%/}" ]; do VENV_DIR="${VENV_DIR%/}"; done
+    refusal="$(venv_refusal "$VENV_DIR")"
+    [ -z "$refusal" ] \
+        || fail "cannot put the node's virtualenv in $VENV_DIR: $refusal. Nothing was downloaded or installed; set RAGON_VENV to a new or empty folder, and run this again."
+fi
+
 WORK="$(mktemp -d)"
 KEEPALIVE=""
 MOUNTED=""
@@ -1802,12 +1848,33 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     UNFINISHED="$VENV_DIR/first-install-unfinished"
     set_up_before="$existing_admin"
     if [ -e "$UNFINISHED" ]; then set_up_before=0; fi
+    # Every path of the virtualenv's folder and the folder itself, or nothing when there is none.
+    venv_paths() {
+        if [ -e "$VENV_DIR" ]; then find "$VENV_DIR" -print0 | LC_ALL=C sort -z; fi
+    }
+    # `python3 -m venv`; when it fails, what it made goes and what was there before stays. The mark
+    # is written first, so that a folder left by a killed install is known as ours by the next.
+    make_venv() {
+        local path
+        venv_paths > "$WORK/venv.before" 2>> "$WORK/venv.log" \
+            || fail "cannot read every folder in $VENV_DIR, so no virtualenv was made there."
+        if mkdir -p "$VENV_DIR" 2>> "$WORK/venv.log" \
+            && { [ "$existing_admin" = 1 ] || : >> "$UNFINISHED"; } 2>> "$WORK/venv.log" \
+            && python3 -m venv "$VENV_DIR" >> "$WORK/venv.log" 2>&1; then
+            return 0
+        fi
+        venv_paths > "$WORK/venv.after" 2>> "$WORK/venv.log" || true
+        LC_ALL=C comm -z -13 "$WORK/venv.before" "$WORK/venv.after" | LC_ALL=C sort -rz \
+            | while IFS= read -r -d '' path; do
+                if [ -d "$path" ] && [ ! -L "$path" ]; then rmdir "$path"; else rm -f "$path"; fi
+            done 2>> "$WORK/venv.log" || true
+        return 1
+    }
     if [ ! -x "$VENV_DIR/bin/python" ]; then
         say "🐍 Creating $VENV_DIR ..."
-        if ! python3 -m venv "$VENV_DIR" > "$WORK/venv.log" 2>&1; then
+        if ! make_venv; then
             # DGX OS ships python3 without venv's ensurepip (python3-venv): measured on a fresh
             # GX10. It is installed here rather than left as a next step.
-            rm -rf "$VENV_DIR"
             if [ "$NODE_ROOT" = 0 ] && [ "$(id -u)" != 0 ]; then
                 sudo -n true 2>/dev/null && SUDO="sudo -n" \
                     || fail "python3 could not create a virtualenv: install python3-venv (sudo apt install python3-venv), then run this again."
@@ -1816,7 +1883,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             $SUDO env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y python3-venv \
                 >> "$WORK/venv.log" 2>&1 < /dev/null \
                 || fail "could not install python3-venv: $(tail -n 2 "$WORK/venv.log" | tr '\n' ' ')"
-            python3 -m venv "$VENV_DIR" >> "$WORK/venv.log" 2>&1 \
+            make_venv \
                 || fail "python3 could not create a virtualenv even with python3-venv: $(tail -n 2 "$WORK/venv.log" | tr '\n' ' ')"
             step done "python3-venv installed (this system's python3 lacked it)"
         fi
