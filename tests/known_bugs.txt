@@ -7,3 +7,4 @@
 3830 tests/test_ragon_cloud_attempts.py::test_cloud_status_prints_the_state_the_task_is_in
 3825 ragon-rs/src/compat_keys.rs::the_help_names_reload_skills
 3862 ragon-rs/web/tests/admin.rs::the_feedback_route_answers_every_upload_not_only_the_accounts_first_page
+3846 ragon-rs/monitor/tests/commands.rs::doctor_fails_and_names_a_notify_command_that_does_not_exist
