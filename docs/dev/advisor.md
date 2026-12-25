@@ -91,9 +91,17 @@ The text-only mode takes effect at the next boot. To end a desktop session that 
 
 ## In a session
 
-A session asks the Advisor only when `ragon-admin advisor setup` has run on its own box. Without that setup it continues silently, also when another node advertises an Advisor.
+A session asks the Advisor when `ragon-admin advisor setup` has run on its own box, or when the cluster of its primary has one. Without either it continues silently, also when another node advertises an Advisor.
 
-The launcher registers the `PostToolUse` and `Stop` hooks when a session starts, from the recorded setup alone. A session start never searches the network. With no setup, with one that does not verify, on half 1's box (it has no address to ask) or with `advisor.level` off, it registers none and removes those of an earlier session.
+**Through the primary** (`dreamference/advisor/advisor_link_server.py`, `dreamference/node/group_endpoint/advisor_pool.py`, `ragon-rs/src/advise/door.rs`; FRONTDOOR R34, #1122): the clients of a cluster never connect to an advisor machine and hold no credential of it.
+
+- Half 0's HTTP front opens a second port, 18930, as soon as its machine holds a certificate of a cluster. It takes the certificate of that cluster's primary and no other, and shares the generator and the one-question lock with 127.0.0.1:8730. The model gate's own port cannot carry this, because an advisor machine runs no model server.
+- The primary's node check, each minute, looks for that port on every paired machine and keeps the advisors in `frontdoor-nodes.json` under `advisors`, apart from the coder's nodes. Neither half gets a coder request or a first model. An advisor that is silent stays listed; one whose port is closed goes.
+- The primary's gate signs the client in as for any request and then answers `/ragon/v1/advisor/v1/models` and `/ragon/v1/advisor/v1/chat/completions`. Without an advisor both say 404 (`no_advisor`); with one that does not answer, 502 at once. `/ragon/v1/info` has `"advisor": true` only while one is listed.
+- When a session starts on a box without a setup of its own, the launcher asks `/ragon/v1/info` once and hands the hooks `RAGON_ADVISOR_DOOR` (the gate) and `RAGON_ADVISOR_DOOR_NODE` (the primary's id). It clears both first, and the certificate always comes from this computer's own pin of that primary. An advisor that is added later counts from the next session.
+- At `/airgapped on` the gate has to be an address of this machine or its local network, not a name, as for any advisor.
+
+The launcher registers the `PostToolUse` and `Stop` hooks when a session starts, from the recorded setup or the primary's answer. A session start never searches the network. With neither, with one that does not verify, on half 1's box (it has no address to ask) or with `advisor.level` off, it registers none and removes those of an earlier session.
 
 A hook looks at the network only when its event asks for a consult, and not at all for the Advisor of this box (its address is on 127.0.0.1, so half 0). When the setup records another box, the paired node that resolves then must have the recorded address and certificate; otherwise nothing is sent.
 
