@@ -1486,7 +1486,8 @@ impl Bridge {
                     };
                     let mut text = what;
                     if let Some(cwd) = cwd {
-                        text.push_str(&format!("\nin {}", literal(&cwd.replace('\n', "\\n"))));
+                        let word = if kind == ApprovalKind::FileChange { "under" } else { "in" };
+                        text.push_str(&format!("\n{word} {}", literal(&cwd.replace('\n', "\\n"))));
                     }
                     if let Some(host) = host {
                         text.push_str(&format!("\nto reach {}", literal(&host.replace('\n', "\\n"))));
