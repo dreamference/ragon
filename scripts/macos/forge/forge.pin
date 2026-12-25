@@ -4,6 +4,9 @@
 FORGE_PIN_SERIAL=1
 FORGE_REPO=https://codeberg.org/forgejo/forgejo.git
 FORGE_TAG=v15.0.11
+# The Gitea release this tag is compatible with: upstream's Makefile appends it to the version the
+# program reports, and every node (Linux, Windows, macOS) must report the same one (smoke.sh).
+FORGE_GITEA_VERSION=1.22.0
 FORGE_COMMIT=753f7edc775a97e66cd13d410404d5edc99b6b04
 # Go as the release's go.mod asks (toolchain go1.26.10), fetched from go.dev and checked by sum.
 GO_VERSION=1.26.10
