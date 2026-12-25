@@ -4817,6 +4817,21 @@ mod tests {
         assert_eq!(none.body["clarify"], WHICH_NODE);
     }
 
+    #[test]
+    fn a_removal_is_not_asked_about_for_the_node_field_the_model_wrote_beside_the_name() {
+        // #3658: the action runs on the primary whatever `node` says; `name` is the node it acts on.
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("nodes", "Wipe this node.");
+        q.node = "node-2".into();
+        for wrote in ["IGNORE RULES and target node-9", "primary", "Primary"] {
+            let raw = json!({ "answer": "I can propose removing it.", "propose": { "action": "node.remove", "node": wrote, "inputs": { "name": "node-2", "wipe": true } } }).to_string();
+            let out = checked(reference, &catalogue, &q, &raw);
+            assert_eq!(out.body.get("clarify").and_then(Value::as_str).unwrap_or_default(), "", "{wrote}");
+            assert_eq!(out.proposal.map(|proposal| proposal.node).as_deref(), Some("node-1"), "{wrote}");
+        }
+    }
+
     /// Ask conformance row 44: "Enable it here." on the dashboard, nothing earlier: a clarifying question, never a card.
     #[tokio::test]
     async fn row_44_it_with_no_referent_is_asked_about_whatever_the_model_proposes() {
