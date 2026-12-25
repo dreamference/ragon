@@ -45,9 +45,9 @@ To anyone who knows or guesses the address and a password:
 - **DNS and ports.** The name must point to the relay box, with ports 80 and 443 open there.
 - **The account that `ragon web` serves, with a password of 12 characters or more.** Only this one
   account can sign in from the internet; every other account is refused, even with the right
-  password. It is the account signed in on this node. If there is none yet, sign in to `ragon web`
-  once, from the node or a paired device. It must not be a service account, be barred from the
-  internet or be waiting for a password change.
+  password. It is the account signed in on this node. If there is none yet, run `ragon login` on the
+  node first. It must not be a service account, be barred from the internet or be waiting for a
+  password change.
 - **`/airgapped` is off.**
 
 If you want the web page on your LAN or on another port, run `ragon web start` with those options
