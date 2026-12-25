@@ -521,6 +521,18 @@ pub(crate) fn without_vpn() {
     tests::NO_VPN.with(|slot| slot.set(true));
 }
 
+/// This thread's stand-in VPN for a test, as [`fake_vpn`], on which no name resolves: a machine
+/// that is off takes its own name with it.
+#[cfg(test)]
+pub(crate) fn fake_vpn_nothing_resolves(domain: &str, ip: IpAddr) {
+    let network = Network {
+        addresses: vec![format!("{ip}/32")],
+        domain: domain.into(),
+    };
+    tests::FAKE_NETWORK.with(|slot| *slot.borrow_mut() = Some(network));
+    tests::FAKE_ADDRESS.with(|slot| slot.set(None));
+}
+
 /// This thread's test finds `program` as the installed VPN client, or none, and never the host's own.
 #[cfg(all(test, unix))]
 pub(crate) fn vpn_program(program: Option<PathBuf>) {
