@@ -60,7 +60,7 @@ The model matrix (`hardware/model_matrix_registry.py`, `MATRIX`) is the source o
 | `qwen3.8-27b-minima-nvfp4-dflash2` | `minima-ai/mnma_qwen3.8_27b_nvfp4` | Trial candidate (all-NVFP4, SGLang + DFlash2, text-only; `DREAMFERENCE_MODELS.md` §2.2), not a default |
 | `qwen3.8-flash-next-nvfp4-mtp` | `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` | Trial candidate (125B + 51B n-gram + 4B MTP in NVFP4/MXFP8, vLLM; `DREAMFERENCE_MODELS.md` §2.3), not a default |
 | `qwen3.8-27b-dflash2-draft` | `dreamference/qwen3.8-27b-dflash2-nvfp4-scalesearch` | Its DFlash2 drafter (searched-scale NVFP4), not served on its own |
-| `tiny-a2d-coder-0.5b-diffusion` | `dllm-collection/Qwen2.5-Coder-0.5B-Instruct-diffusion-bd3lm-v0.1` | Default diffusion model, served by the sidecar (vLLM cannot serve diffusion checkpoints). **Not offered:** diffusion is switched off (`DIFFUSION_ENABLED = False`), so it is never started, downloaded or listed |
+| `tiny-a2d-coder-0.5b-diffusion` | `dllm-collection/Qwen2.5-Coder-0.5B-Instruct-diffusion-bd3lm-v0.1` | Default diffusion model, served by the sidecar (vLLM cannot serve diffusion checkpoints). **Not offered:** the `diffusion_sidecar` lab is off by default, and while it is off the model is never started, downloaded or listed |
 
 The Qwen 3.5 122B and Qwen 3.6 35B entries, their drafter and their vLLM images were removed; a removed alias is answered with the release that removed it and the command that switches to the main model. See `DREAMFERENCE_MODELS.md` and `DREAMFERENCE_INFERENCE.md`.
 
@@ -98,7 +98,7 @@ Every field in `DreamferenceConfig.__init__` resolves, highest priority first:
 - **Host safety:** unified memory means a bad load can freeze the whole host. Two layers guard against it:
   - `check_host_safety()` (`host_safety_setup.py`, `sandbox_prerequisite.py`) runs *before* the load (swap, sysctl, earlyoom/systemd-oomd);
   - `psi_watchdog.MemoryPressureWatchdog` runs *during* it, sampling `/proc/pressure/memory` and killing the container on sustained pressure.
-- `diffusion_server_manager.py` / `diffusion_openai_service.py`: the diffusion sidecar. It runs in the image of the main model's vLLM or SGLang recipe (ragon-serve's has no torch), is refused where there is none, starts *before* vLLM, and is capped at `--memory=8g`. **Switched off** (`DIFFUSION_ENABLED = False` in `hardware/model_matrix_registry.py`): `server start` starts no sidecar and removes one an older Ragon left behind; the code and its tests are kept.
+- `diffusion_server_manager.py` / `diffusion_openai_service.py`: the diffusion sidecar. It runs in the image of the main model's vLLM or SGLang recipe (ragon-serve's has no torch), is refused where there is none, starts *before* vLLM, and is capped at `--memory=8g`. **Switched off** unless the `diffusion_sidecar` lab is on: `server start` starts no sidecar and removes one an older Ragon left behind; the code and its tests are kept.
 
 ### 3.4. `runner/`: agents
 
