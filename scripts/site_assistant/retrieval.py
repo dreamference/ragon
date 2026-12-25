@@ -62,7 +62,8 @@ SITE_PAGES: Final[tuple[tuple[str, str, str], ...]] = (
 FRONT_SECTIONS: Final[frozenset[str]] = frozenset(
     {"fit", "benchmarks", "platforms", "faq", "companies"}
 )
-# Sentences of the pages that say more than is true, with their tracker issues. A passage that holds one is left
+# Sentences of the pages that say more than is true, or are true of one feature and read as if of all of Ragon,
+# with their tracker issues. A passage that holds one is left
 # out. When a page is put right, a test fails until its line here is gone.
 BLANKET: Final[dict[str, int]] = {
     "With /airgapped on, all of it is off": 3267,
@@ -70,6 +71,9 @@ BLANKET: Final[dict[str, int]] = {
     "sends nothing to us or to anyone else": 3628,
     "Ragon sends nothing:": 3628,
     "Nothing leaves the machine. The app has": 3628,
+    "Nothing leaves your machine. The summaries": 3628,
+    "Nothing leaves the machine: the shared store": 3628,
+    "Nothing is sent anywhere": 3628,
 }
 MAIL_LINK: Final[str] = "companies-mail"
 SKIPPED_TAGS: Final[frozenset[str]] = frozenset(
