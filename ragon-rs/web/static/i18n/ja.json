@@ -188,5 +188,21 @@
   "access.js.authorizeAppHost": "{host} の {app} が Ragon アカウントでのサインインを求めています。",
   "access.js.authorizeApp": "{app} が Ragon アカウントでのサインインを求めています。",
   "access.js.allowNamed": "{app} を許可",
-  "access.js.wrongAccount": "この ragon web は別のアカウントに属しています。"
+  "access.js.wrongAccount": "この ragon web は別のアカウントに属しています。",
+  "access.invite.pageTitle": "パスワードを設定 - Ragon",
+  "access.invite.heading": "パスワードを設定",
+  "access.invite.inviteIntro": "このノードで使うアカウントの名前とパスワードを決めてください。",
+  "access.invite.resetIntro": "アカウントの新しいパスワードを決めてください。開いているセッションは終了します。",
+  "access.invite.codeIntro": "招待コードを入力するか、受け取ったリンクを開いてください。",
+  "access.invite.repeat": "パスワードをもう一度入力",
+  "access.invite.save": "パスワードを設定する",
+  "access.invite.next": "続ける",
+  "access.js.inviteInvalid": "このリンクまたはコードは無効か、使用済みか、期限切れです。新しいものを依頼してください。",
+  "access.js.inviteLimited": "試行回数が多すぎます。数分待ってからもう一度お試しください。",
+  "access.js.inviteName": "名前には1〜32文字の英字、数字、ピリオド、アンダースコア、ハイフンを使えます。",
+  "access.js.invitePassword": "そのパスワードは使えません。12〜256文字で、よくあるパスワードは避けてください。",
+  "access.js.inviteMismatch": "2つのパスワードが一致しません。",
+  "access.js.inviteCompany": "代わりに会社のアカウントでサインインしてください。",
+  "access.js.inviteDone": "パスワードを設定しました。{name} としてサインインしてください。",
+  "access.js.inviteElsewhere": "パスワードを設定しました。ご自分の端末の Ragon アプリまたは ragon login で、{name} としてサインインしてください。"
 }

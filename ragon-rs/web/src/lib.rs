@@ -38,6 +38,7 @@ pub mod documents;
 #[cfg(unix)]
 pub mod door;
 pub mod enterprise;
+pub mod invite;
 pub mod forge;
 pub mod ide_bridge;
 pub mod monitor_status;

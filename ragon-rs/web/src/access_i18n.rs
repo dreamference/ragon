@@ -202,7 +202,7 @@ pub fn localize_to(page: &str, code: &str) -> String {
             continue;
         };
         let tag = &rest[..=close];
-        if !block_placed && tag.starts_with("<script") && (tag.contains("src=\"/signin.js\"") || tag.contains("src=\"/account.js\"")) {
+        if !block_placed && tag.starts_with("<script") && ["/signin.js", "/account.js", "/invite.js"].iter().any(|script| tag.contains(&format!("src=\"{script}\""))) {
             out.push_str(&json_block(code));
             block_placed = true;
         }
@@ -250,9 +250,10 @@ mod tests {
     use super::*;
     use axum::http::HeaderValue;
 
-    const PAGES: [(&str, &str); 6] = [
+    const PAGES: [(&str, &str); 7] = [
         ("login", include_str!("../static/login.html")),
         ("account", include_str!("../static/account.html")),
+        ("invite", include_str!("../static/invite.html")),
         ("locked-form", include_str!("../static/locked-form.html")),
         ("locked", include_str!("../static/locked.html")),
         ("login-failed", include_str!("../static/login-failed.html")),
@@ -449,7 +450,7 @@ mod tests {
         }
         // `t("access.js.key", "English")` in the scripts says what en.json says.
         let call = regex::Regex::new(r#"\bt\("(access\.js\.[A-Za-z]+)", "((?:[^"\\]|\\.)*)""#).unwrap();
-        for (name, script) in [("login.js", crate::assets::LOGIN_JS), ("account.js", crate::assets::ACCOUNT_JS)] {
+        for (name, script) in [("login.js", crate::assets::LOGIN_JS), ("account.js", crate::assets::ACCOUNT_JS), ("invite.js", crate::assets::INVITE_JS)] {
             let calls: Vec<_> = call.captures_iter(script).collect();
             assert!(!calls.is_empty(), "{name}");
             for found in calls {
