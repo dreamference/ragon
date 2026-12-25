@@ -147,10 +147,6 @@ def make_handler(backend: SiglipBackend) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(raw)
 
-        def _refuse_unread(self, status: int, message: str) -> None:
-            self._send(status, {"error": message})
-            discard_unread(self.connection, self.rfile)
-
         def do_GET(self) -> None:
             """Health: the model id, so a status line can say what runs."""
             if self.path == HEALTH_PATH:
@@ -161,11 +157,13 @@ def make_handler(backend: SiglipBackend) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             """Embeddings."""
             if self.path != EMBEDDINGS_PATH:
-                self._refuse_unread(404, "not found")
+                self._send(404, {"error": "not found"})
+                discard_unread(self.connection, self.rfile)
                 return
             length = content_length(self.headers)
             if length <= 0 or length > MAX_BODY_BYTES:
-                self._refuse_unread(413 if length > MAX_BODY_BYTES else 400, "bad body size")
+                self._send(413 if length > MAX_BODY_BYTES else 400, {"error": "bad body size"})
+                discard_unread(self.connection, self.rfile)
                 return
             try:
                 payload = _read_payload(self.rfile, length)
