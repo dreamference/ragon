@@ -1,0 +1,35 @@
+// The page's side of several windows (specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md §13): what
+// a window shows from its address (a full window, a thread popped out), and who
+// holds a thread's composer, from what the main process tells each window (`windows`). The main
+// process enforces it (desktop/electron/src/windows.ts): this only decides what the page offers.
+// In a browser on `ragon web` there is one page and everything is its own. Pure.
+
+/** What the main process tells each window: itself, each shown thread's composer owner, and who answers for threads nobody shows. */
+export interface WindowsState {
+  self: string;
+  owners: Record<string, string>;
+  fallback: string | null;
+}
+
+/**
+ * Where a thread's composer is for this window: `here` (this window sends), `elsewhere` (another
+ * window does, this one mirrors it read-only), or `here` too when nobody holds it yet or the page
+ * is not in the app (the main process gives it to the first window that shows it).
+ */
+export function composerOf(state: WindowsState | null, thread: string | null): "here" | "elsewhere" {
+  if (!state || thread === null) return "here";
+  const owner = state.owners[thread];
+  return owner === undefined || owner === state.self ? "here" : "elsewhere";
+}
+
+/**
+ * Whether this window answers a server request nobody is asked about (the agent reading a terminal,
+ * the time): the window holding the thread's composer, or for a thread no window shows (or a request
+ * about no thread) the most recent window. Exactly one window answers.
+ */
+export function answersFor(state: WindowsState | null, thread: string | null): boolean {
+  if (!state) return true;
+  const owner = thread === null ? undefined : state.owners[thread];
+  if (owner !== undefined) return owner === state.self;
+  return state.fallback === null || state.fallback === state.self;
+}

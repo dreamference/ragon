@@ -1,0 +1,50 @@
+{
+  "enabled": true,
+  "finished": [
+    {
+      "id": "t2",
+      "status": "done",
+      "text": "tidy docs"
+    }
+  ],
+  "items": [
+    {
+      "enabled": true,
+      "finishedCount": 1,
+      "id": "schedule",
+      "kind": "schedule",
+      "pausedUntil": null,
+      "queuedCount": 2,
+      "reportCount": 1,
+      "window": "22:00-06:00"
+    },
+    {
+      "id": "t0",
+      "kind": "task",
+      "status": "queued",
+      "text": "fix the flaky test"
+    },
+    {
+      "id": "t1",
+      "kind": "task",
+      "status": "queued",
+      "text": "bump the lockfile"
+    }
+  ],
+  "queue": [
+    {
+      "id": "t0",
+      "status": "queued",
+      "text": "fix the flaky test"
+    },
+    {
+      "id": "t1",
+      "status": "queued",
+      "text": "bump the lockfile"
+    }
+  ],
+  "reports": [
+    "2026-12-01.md"
+  ],
+  "window": "22:00-06:00"
+}
