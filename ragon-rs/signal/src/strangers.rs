@@ -43,13 +43,13 @@ pub struct Strangers {
     groups: HashMap<String, VecDeque<u64>>,
     /// When a group was last told that it is over the limit.
     told: HashMap<String, u64>,
-    /// The log kind of the last refusal, until `serve` takes it for its line.
+    /// The log kind of the last refusal, until `refusal_line` takes it.
     refused: Option<&'static str>,
-    /// Lines of the last hour for tags that get no answer at all, per person and per group.
-    away_users: HashMap<String, VecDeque<u64>>,
-    away_groups: HashMap<String, VecDeque<u64>>,
-    /// When a group was last logged as flooded with such tags.
-    away_told: HashMap<String, u64>,
+    /// Refusals written to the group log in the last hour, per person and per group.
+    logged_users: HashMap<String, VecDeque<u64>>,
+    logged_groups: HashMap<String, VecDeque<u64>>,
+    /// When a group's log last got the one line that stands for the refusals past the limit.
+    logged_rest: HashMap<String, u64>,
 }
 
 /// Drops what is an hour old; whether anything is left.
@@ -104,33 +104,30 @@ impl Strangers {
         }
     }
 
-    /// Why the last `message` was refused, if it was (GR-15). Each refusal is taken once.
-    pub fn take_refused(&mut self) -> Option<&'static str> {
-        self.refused.take()
-    }
-
-    /// A tag that gets no answer because such tags get none: the kind of its log line. These are
-    /// counted apart from the questions, so a flood cannot grow the log without end; past the
-    /// limit one `rate-limit` line an hour stands for the rest.
-    pub fn turned_away(&mut self, group: &str, sender: &str, now: u64) -> Option<&'static str> {
-        for windows in [&mut self.away_users, &mut self.away_groups] {
+    /// The kind of the log line for the last `message`, if it was refused and is to be written
+    /// (GR-15). A refusal is taken once. Lines are counted per person and per group, so a flood
+    /// cannot grow the log without end: past the limit one `rate-limit` line an hour in each group
+    /// stands for the rest.
+    pub fn refusal_line(&mut self, group: &str, sender: &str, now: u64) -> Option<&'static str> {
+        let kind = self.refused.take()?;
+        for windows in [&mut self.logged_users, &mut self.logged_groups] {
             windows.retain(|_, window| within(window, now));
         }
-        self.away_told.retain(|_, at| now.saturating_sub(*at) < HOUR_MS);
+        self.logged_rest.retain(|_, at| now.saturating_sub(*at) < HOUR_MS);
         let full = |windows: &HashMap<String, VecDeque<u64>>, key: &str, limit: usize| match windows.get(key) {
             Some(window) => window.len() >= limit,
             None => windows.len() >= KEYS,
         };
-        if full(&self.away_users, sender, USER_PER_HOUR) || full(&self.away_groups, group, GROUP_PER_HOUR) {
-            if self.away_told.contains_key(group) || self.away_told.len() >= KEYS {
+        if full(&self.logged_users, sender, USER_PER_HOUR) || full(&self.logged_groups, group, GROUP_PER_HOUR) {
+            if self.logged_rest.contains_key(group) || self.logged_rest.len() >= KEYS {
                 return None;
             }
-            self.away_told.insert(group.to_string(), now);
+            self.logged_rest.insert(group.to_string(), now);
             return Some("rate-limit");
         }
-        self.away_users.entry(sender.to_string()).or_default().push_back(now);
-        self.away_groups.entry(group.to_string()).or_default().push_back(now);
-        Some("not-a-member")
+        self.logged_users.entry(sender.to_string()).or_default().push_back(now);
+        self.logged_groups.entry(group.to_string()).or_default().push_back(now);
+        Some(kind)
     }
 
     /// The group's running question ended: the next one that waits.

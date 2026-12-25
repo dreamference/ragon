@@ -1502,8 +1502,9 @@ impl Hub {
                     self.rate.refund_answers(chat, sender, now);
                 }
             } else {
-                // Every refusal is audited (GR-15); only the line to the group is said once an hour.
-                crate::grouplog::refusal(&self.config.dir, now, chat, sender, kind);
+                // A refusal is audited (GR-15), up to the hourly count of lines; the line to the
+                // group is said once an hour.
+                self.refuse(chat, sender, kind);
                 if let Some(line) = line {
                     self.notice(chat, line);
                 }
@@ -1675,7 +1676,7 @@ impl Hub {
         let Some(link) = self.answers.clone() else { return false };
         if self.answers_threads.len() >= ANSWERS_RUNNING_MAX {
             // A refusal for capacity is a refusal too (GR-15): audited, though the allowance is refunded.
-            crate::grouplog::refusal(&self.config.dir, (self.clock)(), chat, sender, "refused-capacity");
+            self.refuse(chat, sender, "refused-capacity");
             self.notice(chat, "Too many questions are being answered right now: ask again in a minute.");
             return false;
         }
