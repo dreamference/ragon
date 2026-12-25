@@ -182,4 +182,3 @@ def test_the_terminal_interface_contacts_no_vendor(node, tmp_path):
     )
     verdict = EgressAudit.judge(trace, EgressAudit.allowed_ports(node, TUI), replied)
     assert verdict.status == PASS, (verdict.problems, getattr(EgressAudit, "tui_stage", ""))
-
