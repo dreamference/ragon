@@ -176,6 +176,25 @@ def test_a_fourth_mini_stays_a_plain_node(minis) -> None:
 
 @needs_proc
 @pytest.mark.parametrize("gone", [0, 1, 2])
+def test_a_pairing_that_is_removed_here_with_any_machine_ends_the_setup(minis, gone: int) -> None:
+    _set_up(minis)
+    here = minis[(gone + 1) % 3]
+    pid = int((here.root / "engine.pid").read_text().split()[0])
+    done = here.start("leave", IDS[gone])
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (here.state().half, here.state().machines) == (None, [])
+    assert not Path(f"/proc/{pid}").exists()
+
+
+@needs_proc
+def test_a_pairing_with_the_fourth_mini_is_no_part_of_the_setup(minis) -> None:
+    _set_up(minis)
+    assert minis[1].start("leave", IDS[3]).returncode == 0
+    assert minis[1].state().half == 1 and minis[0].run("status").returncode == 0
+
+
+@needs_proc
+@pytest.mark.parametrize("gone", [0, 1, 2])
 def test_a_removed_pairing_with_any_machine_ends_the_setup_here(minis, gone: int) -> None:
     _set_up(minis)
     here = minis[(gone + 1) % 3]
