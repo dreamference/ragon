@@ -705,4 +705,28 @@ mod tests {
             let _ = std::fs::remove_dir_all(&root);
         }
     }
+
+    /// Tracker #3701: the level counts when the job starts, not only when it was sent. Windows keeps
+    /// the whole job service stopped instead (`job_service::hold`).
+    #[cfg(unix)]
+    #[test]
+    fn a_job_that_waited_while_the_node_was_set_airgapped_starts_without_the_network() {
+        let id = "20261225-2000-002";
+        let request = r#"{"id": "ID", "repo": "demo", "commit": "COMMIT", "command": ["true"], "memory": "1G", "airgapped": "off"}"#
+            .replace("ID", id)
+            .replace("COMMIT", &"a".repeat(40));
+        for on in [true, false] {
+            let root = std::env::temp_dir().join(format!("ragon-job-waited-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let store = Store::new(root.clone());
+            assert_eq!(submit(&store, &mut request.as_bytes(), None, false), 0);
+            let args = ["exec", id, "--jobs-dir", &root.display().to_string()].map(String::from);
+            // There is no such repository: the job ends right after its start, with its level written.
+            run(&args, &|| on);
+            let record = store.read(id).unwrap();
+            assert_ne!(jobs::status_of(&record), "queued", "air-gapped {on}: the job never started");
+            assert_eq!(record.get("airgapped").and_then(Value::as_str), Some(if on { "on" } else { "off" }));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
 }
