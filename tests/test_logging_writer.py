@@ -10,10 +10,12 @@ import json
 import os
 import re
 import threading
+import types
 from pathlib import Path
 
 import pytest
 
+from dreamference.config import file_lock
 from dreamference.config.dreamference_config import DEFAULT_LOG_LEVEL, DreamferenceConfig
 from dreamference.config.log_field import LogField
 from dreamference.config.log_file_sink import LogFileSink
@@ -497,6 +499,43 @@ def test_log_file_rotate_reopens_when_the_lock_is_held_elsewhere(tmp_path, monke
     finally:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_log_file_rotate_on_windows_takes_the_lock_the_other_writers_take(tmp_path, monkeypatch, held):
+    """Bug #2318: with no `fcntl`, two processes could rotate one log at once and lose a file.
+
+    The Rust sink locks all of `<component>.lock`, so a lock on its first byte excludes it.
+    """
+    import dreamference.config.log_file_sink as sink_module
+
+    sink = sink_module.LogFileSink(tmp_path, "win", max_bytes=100, clock=lambda: EPOCH)
+    sink.path.write_bytes(b"a" * 100)
+    calls: list[str] = []
+
+    def state() -> str:
+        return "shifted" if (tmp_path / "win.1.log").exists() else "unshifted"
+
+    def locking(fileno: int, mode: int, length: int) -> None:
+        assert os.path.samestat(os.fstat(fileno), (tmp_path / "win.lock").stat())
+        assert os.lseek(fileno, 0, os.SEEK_CUR) == 0 and length == 1
+        if mode == 0:
+            calls.append("unlock:" + state())
+            return
+        assert mode == 2, "a logging process must not wait for the lock"
+        if held:
+            raise OSError("another process holds the lock")
+        calls.append("lock:" + state())
+
+    fake = types.SimpleNamespace(LK_UNLCK=0, LK_LOCK=1, LK_NBLCK=2, locking=locking)
+    monkeypatch.setattr(file_lock, "fcntl", None)
+    monkeypatch.setattr(file_lock, "msvcrt", fake)
+    monkeypatch.setattr(sink_module, "fcntl", None, raising=False)
+
+    assert sink.rotate() is not held
+    sink.close()
+    assert (tmp_path / "win.1.log").exists() is not held
+    assert calls == ([] if held else ["lock:unshifted", "unlock:shifted"])
 
 
 def test_log_file_sink_rotate_aborts_when_the_file_is_smaller_or_gone(tmp_path, monkeypatch):
