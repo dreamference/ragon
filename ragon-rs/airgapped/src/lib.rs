@@ -1102,7 +1102,8 @@ fn changed_and_id(
 ) -> std::io::Result<(std::time::Duration, Option<(u64, u128)>)> {
     use std::os::unix::fs::MetadataExt;
     let seconds = std::time::Duration::from_secs(meta.ctime().try_into().unwrap_or(0));
-    let changed = seconds + std::time::Duration::from_nanos(meta.ctime_nsec().try_into().unwrap_or(0));
+    let changed =
+        seconds + std::time::Duration::from_nanos(meta.ctime_nsec().try_into().unwrap_or(0));
     Ok((changed, Some((meta.dev(), meta.ino().into()))))
 }
 
@@ -1174,7 +1175,10 @@ fn changed_and_id(
     let steps = u64::try_from(basic.changed.saturating_sub(EPOCH)).unwrap_or(0);
     let changed = std::time::Duration::from_micros(steps / 10)
         + std::time::Duration::from_nanos(steps % 10 * 100);
-    Ok((changed, known.then(|| (id.disk, u128::from_le_bytes(id.id)))))
+    Ok((
+        changed,
+        known.then(|| (id.disk, u128::from_le_bytes(id.id))),
+    ))
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -1874,7 +1878,10 @@ mod tests {
             assert!(!open.still());
             rename(place, &other).unwrap();
             rename(&aside, place).unwrap();
-            assert!(!open.still(), "it was on in between, in another plain folder");
+            assert!(
+                !open.still(),
+                "it was on in between, in another plain folder"
+            );
         };
         // A file that is there for a while, in a folder that is there before and after.
         let came_and_went = |file: &Path, text: &str| {
@@ -1924,7 +1931,10 @@ mod tests {
                 }
                 let writer = std::fs::File::options().write(true).open(&file).unwrap();
                 writer.set_modified(before).unwrap();
-                assert!(!open.still(), "it was on in between, and its time was set back");
+                assert!(
+                    !open.still(),
+                    "it was on in between, and its time was set back"
+                );
             }
             #[cfg(unix)]
             "folder-times" => {
@@ -1934,7 +1944,10 @@ mod tests {
                 remove_file(&file).unwrap();
                 let writer = std::fs::File::open(folder).unwrap();
                 writer.set_modified(before).unwrap();
-                assert!(!open.still(), "it was on in between, and its time was set back");
+                assert!(
+                    !open.still(),
+                    "it was on in between, and its time was set back"
+                );
             }
             "at-once" => {
                 // Without a pause: the look and the change may fall into one tick of the clock that
