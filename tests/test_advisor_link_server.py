@@ -21,7 +21,7 @@ from dreamference.advisor.advisor_http_server import AdvisorHttpServer
 from dreamference.advisor.advisor_link_server import AdvisorLinkServer
 from dreamference.advisor.http_constants import LINK_PORT
 from dreamference.advisor.serve_only import AdvisorServeOnly
-from dreamference.advisor.stage_layout import PAIR
+from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR
 from dreamference.audit.cluster_connections import ClusterConnections
 from dreamference.node import node_pool_check
 from dreamference.node.cluster_tls import ClusterTls
@@ -80,10 +80,10 @@ def certificates_of(monkeypatch, node):
 class Front:
     """The front of half 0: its loopback server, and its port for the primary."""
 
-    def __init__(self, root, ready=True):
+    def __init__(self, root, ready=True, model=PAIR.model):
         (root / "state.json").write_text(json.dumps({"half": 0, "peer_node": NODE}))
         self.generator = Generator()
-        self.loopback = AdvisorHttpServer(self.generator, lambda: ready, 0)
+        self.loopback = AdvisorHttpServer(self.generator, lambda: ready, 0, model)
         self.link = AdvisorLinkServer(self.loopback.httpd, root, 0)
         self.port = self.link.server_address[1]
         self.servers = [self.loopback.httpd, self.link]
@@ -127,6 +127,18 @@ def test_the_primary_gets_the_routes_of_the_loopback_port_and_the_other_half(fro
     direct = http.client.HTTPConnection("127.0.0.1", front.loopback.port, timeout=10)
     direct.request("GET", "/v1/models")
     assert json.loads(direct.getresponse().read()) == {"data": [row]}, "as before"
+
+
+def test_the_primary_reads_the_model_of_a_chain_of_macs(certified, tmp_path, monkeypatch):
+    """Tracker #214: the port for the primary names the model that the machines hold."""
+    certificates_of(monkeypatch, certified[OTHER])
+    made = Front(tmp_path, model=MAC_CHAIN.model)
+    try:
+        assert MAC_CHAIN.model != PAIR.model
+        assert [row["id"] for row in call(made)[1]["data"]] == [MAC_CHAIN.model]
+        assert call(made, "POST", CHAT, QUESTION)[1]["model"] == MAC_CHAIN.model
+    finally:
+        made.close()
 
 
 def test_nobody_but_the_primary_gets_in(front, certified):
