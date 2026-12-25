@@ -1,0 +1,29 @@
+"""Finds the memory watchdog's own threads, which `threading` does not list."""
+
+import sys
+
+
+def _owner(frame):
+    """The UnwaitedThread whose function this stack belongs to, or None."""
+    while frame is not None:
+        if frame.f_code.co_qualname == "UnwaitedThread._run":
+            return frame.f_locals.get("self")
+        frame = frame.f_back
+    return None
+
+
+def current():
+    """The watchdog thread that calls this; None on any other thread."""
+    return _owner(sys._getframe())
+
+
+def current_name():
+    """The name of the watchdog thread that calls this; None on any other thread."""
+    owner = current()
+    return owner and owner.name
+
+
+def running():
+    """Every watchdog thread of this process that has begun and not ended."""
+    owners = [_owner(frame) for frame in sys._current_frames().values()]
+    return {owner for owner in owners if owner is not None and owner.is_alive()}
