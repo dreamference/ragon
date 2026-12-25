@@ -9,6 +9,7 @@ import base64
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 from datetime import UTC, datetime
@@ -1354,3 +1355,13 @@ def test_refresh_rbrb_prints_one_line_when_the_push_is_refused(
     assert "push refused" in capsys.readouterr().out
     assert git(repo, "rev-parse", "HEAD") == head
     assert len(git(repo, "worktree", "list").splitlines()) == 1
+
+
+def test_the_contributor_check_exempts_every_team_bot_by_name():
+    workflow = (ROOT / ".github" / "workflows" / "cla.yml").read_text()
+    [allowlist] = re.findall(r"^ +allowlist: (\S+)$", workflow, re.MULTILINE)
+    names = allowlist.split(",")
+    # Anyone may register an App whose name fits a pattern, so every exempt account is spelt out.
+    assert not [name for name in names if "*" in name]
+    bots = {as_team.bot_login(team) for team in as_team.TeamRegistry().teams}
+    assert bots - set(names) == set()
