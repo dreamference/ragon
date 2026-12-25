@@ -7,7 +7,7 @@
 pub mod advisor_answers;
 pub mod advisor_stage;
 pub mod advisor_pair;
-pub mod beside;
+pub mod beside_state;
 pub mod canary;
 pub mod cli;
 #[cfg(unix)]
