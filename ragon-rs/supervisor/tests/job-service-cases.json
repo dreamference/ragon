@@ -1,5 +1,5 @@
 {
-  "about": "Which registered service is the job service of a node (tracker #1463, #1480). Read by src/job_service.rs and tests/windows/install-node.tests.ps1. Without `service`, `program`, `line` or `account`: ragon-node, C:\\Program Files\\Ragon\\current\\bin\\ragon.exe (the node's program), the first line, its account.",
+  "about": "Which registered service is the one of a node that runs its jobs, or with `\"work\": \"night\"` its Night Shift tasks (tracker #1463, #1480, #1441). Read by src/job_service.rs and tests/windows/install-node.tests.ps1. Without `service`, `program`, `line` or `account`: ragon-node, C:\\Program Files\\Ragon\\current\\bin\\ragon.exe (the node's program), the first line, its account.",
   "cases": [
     {"case": "as installed", "ours": true, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" server job runner --service ragon-node-jobs --jobs-dir C:\\ProgramData\\Ragon\\jobs"},
     {"case": "asked for in other capitals", "ours": true, "service": "RAGON-Node"},
@@ -27,6 +27,12 @@
     {"case": "a program in a folder of the share whose root holds ours", "ours": false, "program": "\\\\server\\tools\\current\\bin\\ragon.exe", "line": "\\\\server\\tools\\Other\\ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\\jobs"},
     {"case": "a backslash after the program", "ours": false, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\\\\\" server job runner --service ragon-node-jobs --jobs-dir C:\\jobs"},
     {"case": "quotes that end inside the path: Windows starts C:\\Program Files\\Ragon.exe", "ours": false, "line": "\"C:\\Program Files\\Ragon\"\\current\\bin\\ragon.exe server job runner --service ragon-node-jobs --jobs-dir C:\\jobs"},
-    {"case": "two of our words as one", "ours": false, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" \"server job\" runner --service ragon-node-jobs --jobs-dir C:\\jobs"}
+    {"case": "two of our words as one", "ours": false, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" \"server job\" runner --service ragon-node-jobs --jobs-dir C:\\jobs"},
+    {"case": "the service of the Night Shift tasks", "work": "night", "ours": true, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" night node --service ragon-node-night --jobs-dir C:\\ProgramData\\Ragon\\jobs", "account": "NT SERVICE\\ragon-node-night"},
+    {"case": "the night service in other capitals, from the previous version", "work": "night", "ours": true, "line": "\"c:\\program files\\RAGON\\previous\\bin\\ragon.exe\" night node --service Ragon-Node-Night --jobs-dir C:\\ProgramData\\Ragon\\jobs", "account": "nt service\\RAGON-NODE-NIGHT"},
+    {"case": "the night service as the node's own account", "work": "night", "ours": false, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" night node --service ragon-node-night --jobs-dir C:\\ProgramData\\Ragon\\jobs", "account": "NT SERVICE\\ragon-node"},
+    {"case": "the job service's words under the night service's name", "work": "night", "ours": false, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" server job runner --service ragon-node-night --jobs-dir C:\\ProgramData\\Ragon\\jobs", "account": "NT SERVICE\\ragon-node-night"},
+    {"case": "another program's night service", "work": "night", "ours": false, "line": "C:\\other\\ragon.exe night node --service ragon-node-night --jobs-dir C:\\j", "account": "NT SERVICE\\ragon-node-night"},
+    {"case": "the night service asked for as the job service", "ours": false, "line": "\"C:\\Program Files\\Ragon\\current\\bin\\ragon.exe\" night node --service ragon-node-night --jobs-dir C:\\ProgramData\\Ragon\\jobs", "account": "NT SERVICE\\ragon-node-night"}
   ]
 }

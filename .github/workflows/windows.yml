@@ -1400,6 +1400,7 @@ jobs:
             registered::a_service_brings_a_killed_engine_back_and_status_says_so \
             registered::an_install_closes_its_state_folder_and_refuses_what_another_account_put_there \
             registered::a_job_of_the_service_reads_none_of_its_keys \
+            registered::a_night_task_of_the_service_reads_none_of_its_keys \
             registered::a_service_of_another_program_with_the_job_services_name_is_left_alone \
             registered::an_uninstall_refuses_another_programs_service_and_leaves_its_profile \
             registered::an_uninstall_takes_its_own_accounts_profiles_and_no_other \
