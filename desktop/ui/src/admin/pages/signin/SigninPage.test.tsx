@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connectAdmin } from "../../production";
 import type { NodeInfo, Session } from "../../transport";
-import { confirmDialog, fakeNode, PRIMARY, typeInto, type Outcome, type Risk } from "../fakeNode";
+import { confirmDialog, fakeNode, PRIMARY, typeInto, type Outcome, type Risk } from "../fakeNode.testkit";
 import { SigninSection } from "./SigninPage";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
