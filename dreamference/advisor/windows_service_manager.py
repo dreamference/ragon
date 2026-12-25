@@ -3,6 +3,7 @@
 import ctypes
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Final
@@ -19,6 +20,10 @@ _EXE_SUFFIX: Final = ".exe"
 _SERVICE: Final = (
     f"$ErrorActionPreference = 'Stop'; $service = Get-Service -Name '{SERVICE_NAME}'; "
 )
+PAIR_FOLDER: Final = "pair"
+_FOLDERS: Final = (PAIR_FOLDER,)
+_OWN: Final = "own"
+_CLOSED: Final = ("*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
 _WAIT: Final = "[TimeSpan]::FromSeconds(20)"
 _MISSING: Final = 1060
 _MAX_PATH: Final = 260
@@ -50,25 +55,78 @@ class WindowsServiceManager:
         return result.returncode != _MISSING
 
     @staticmethod
-    def machine_folder() -> Path:
-        """A folder that only administrators and the system can open, whoever asks.
+    def machine_path() -> Path:
+        """Where the box's Advisor folder is, made or not.
 
         It is in the Windows folder, which the system names and where only administrators may create
         anything. No environment variable has a say, for that is the caller's own.
+        """
+        name = ctypes.create_unicode_buffer(_MAX_PATH)
+        kernel = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
+        if not kernel.GetSystemWindowsDirectoryW(name, _MAX_PATH):
+            raise OSError("The system did not name the Windows folder.")
+        return Path(name.value) / SERVICE_NAME
+
+    @classmethod
+    def machine_folder(cls) -> Path:
+        """The box's Advisor folder, which only administrators and the system can open.
 
         Raises:
             OSError: The caller is no administrator.
         """
         from dreamference.node.service_key import set_windows_acl
 
-        name = ctypes.create_unicode_buffer(_MAX_PATH)
-        kernel = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
-        if not kernel.GetSystemWindowsDirectoryW(name, _MAX_PATH):
-            raise OSError("The system did not name the Windows folder.")
-        folder = Path(name.value) / SERVICE_NAME
+        folder = cls.machine_path()
         folder.mkdir(exist_ok=True)
         set_windows_acl(folder, administrators_only=True)
         return folder
+
+    def folder(self, name: str, *grants: str) -> Path:
+        """A folder in the box's Advisor folder, for administrators, the system and `grants`.
+
+        Who may open it is set before the caller writes anything in it. The folder above stays closed
+        to every account that is granted this one: Windows lets it pass through to what it may open.
+
+        Raises:
+            OSError: The folder, or the one above, is a link or another account's, or its access
+                could not be set.
+        """
+        above = self.machine_folder()
+        folder = above / name
+        folder.mkdir(exist_ok=True)
+        for each in (above, folder):
+            self._own(each)
+        # What an earlier setup granted goes; what is inherited then is the administrators' alone.
+        self._run("set who may open the files of", "icacls.exe", str(folder), "/reset")
+        granted = [word for grant in (*_CLOSED, *grants) for word in ("/grant:r", grant)]
+        self._run(
+            "set who may open the files of",
+            "icacls.exe",
+            str(folder),
+            "/inheritance:r",
+            *granted,
+        )
+        return folder
+
+    def _own(self, folder: Path) -> None:
+        """Refuses a folder that leads elsewhere, or that no administrator of this box made."""
+        name = str(folder).replace("'", "''")
+        result = self._powershell(
+            "check the folder of",
+            f"$ErrorActionPreference = 'Stop'; $item = Get-Item -Force -LiteralPath '{name}'; "
+            "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+            f"$owner = (Get-Acl -LiteralPath '{name}').GetOwner("
+            "[Security.Principal.SecurityIdentifier]).Value; "
+            "if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) "
+            "{ [Console]::WriteLine('link') } "
+            "elseif (@('S-1-5-18', 'S-1-5-32-544', $me) -contains $owner) "
+            f"{{ [Console]::WriteLine('{_OWN}') }} else {{ [Console]::WriteLine('other') }}",
+        )
+        if result.stdout.strip() != _OWN:
+            raise OSError(
+                f"The folder {folder} is a link or belongs to another account, so nothing was "
+                "written there. Remove it as an administrator and run the setup again."
+            )
 
     def configuration(self) -> RegisteredStage:
         """Read the setup's id from the display name, and the model path and program from the image."""
@@ -206,6 +264,18 @@ class WindowsServiceManager:
             self._revoke_model_access(setup.model)
         if self.exists():
             raise OSError(f"Windows service {SERVICE_NAME} still exists. Retry removal.")
+        self.withdraw()
+
+    def withdraw(self) -> None:
+        """Deletes the pair's files of this box, so that it answers no other node about the Advisor.
+
+        Raises:
+            OSError: A file could not be deleted.
+        """
+        above = self.machine_path()
+        for name in _FOLDERS:
+            if (above / name).is_dir():
+                shutil.rmtree(above / name)
 
     def healthy(self) -> bool:
         """Report whether SCM currently sees the local stage running."""
