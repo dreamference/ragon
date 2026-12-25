@@ -75,7 +75,7 @@ advisor_windows_pair = true
 Setup makes each computer's half of the model on that computer. It downloads the published model from Hugging Face one file at a time, checks each file, converts it and deletes it before the next. Each computer needs:
 
 - **About 100 GB of free disk space.** Setup checks this first and stops when there is less. About 89 GB stay in use afterwards.
-- **A download of 204 GB.** Both computers download all of it, because every file holds parts of both halves. That takes about 30 minutes at 1 Gbit/s and about 5 hours at 100 Mbit/s. The conversion comes on top; its time on a Windows computer is not measured yet.
+- **A download of 204 GB.** Both computers download all of it, because every file holds parts of both halves. That takes about 30 minutes at 1 Gbit/s and about 5 hours at 100 Mbit/s. The conversion comes on top: about 10 seconds for each of the 33 files on a fast Linux computer, so about 6 minutes in all. Only two files were timed, and none on Windows yet.
 
 When setup is interrupted, start it again. It keeps the converted files that are complete and goes on with the next one. If a converted file is not exactly the expected one, setup stops and does not use it.
 
