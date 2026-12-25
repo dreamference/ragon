@@ -199,6 +199,6 @@
   #hero h1 { max-width: 12ch; }
   .lede { font-size: 16px; line-height: 28px; }
   .hero-buttons { flex-direction: column; align-items: stretch; }
-  .hero-requirements-btn { width: 100%; }
+  .hero-requirements-btn { width: 100%; white-space: normal; text-align: center; padding-block: 12px; }
   .hero-install-btn { width: 100%; }
 }
