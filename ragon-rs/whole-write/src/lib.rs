@@ -90,6 +90,12 @@ const MOST_KEPT: usize = 64 * 1024 * 1024;
 /// disk too, unless its file system needs new space to write over old bytes; the error then says
 /// that the file is damaged.
 pub fn copy(source: &Path, target: &Path) -> io::Result<()> {
+    copy_with(source, target, cfg!(windows))
+}
+
+/// `marked`: with the mark of a file from the internet. The tests ask for it everywhere: where a
+/// file has no streams, a file beside it with the stream's name stands in.
+fn copy_with(source: &Path, target: &Path, marked: bool) -> io::Result<()> {
     match std::fs::metadata(target) {
         Ok(found) if found.is_file() => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -129,13 +135,13 @@ pub fn copy(source: &Path, target: &Path) -> io::Result<()> {
                 .find_map(|folder| keep(folder, old))
         })
     })?;
-    #[cfg(windows)]
-    copy_mark(source, target)?;
+    if marked {
+        copy_mark(source, target)?;
+    }
     Ok(())
 }
 
 /// `CopyFileExW`, which `std::fs::copy` calls, copies the mark of a file from the internet too.
-#[cfg(windows)]
 fn copy_mark(source: &Path, target: &Path) -> io::Result<()> {
     let stream = |path: &Path| {
         let mut name = path.as_os_str().to_owned();
@@ -647,20 +653,103 @@ mod tests {
         );
     }
 
+    const MARK: &str = "[ZoneTransfer]";
+
+    /// A read-only file from the internet, an ordinary file to copy it over, and their marks.
+    fn from_the_internet(folder: &Path) -> [PathBuf; 4] {
+        let paths = [
+            "source",
+            "target",
+            "source:Zone.Identifier",
+            "target:Zone.Identifier",
+        ]
+        .map(|name| folder.join(name));
+        std::fs::write(&paths[0], "new").unwrap();
+        std::fs::write(&paths[2], MARK).unwrap();
+        std::fs::write(&paths[1], OLD).unwrap();
+        let mut permissions = std::fs::metadata(&paths[0]).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&paths[0], permissions).unwrap();
+        paths
+    }
+
+    fn is_read_only(path: &Path) -> bool {
+        std::fs::metadata(path).unwrap().permissions().readonly()
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_copy_takes_the_mark_of_a_file_from_the_internet() {
         let folder = tempfile::tempdir().unwrap();
         let [source, target] = ["source", "target"].map(|name| folder.path().join(name));
         std::fs::write(&source, "new").unwrap();
-        std::fs::write(
-            folder.path().join("source:Zone.Identifier"),
-            "[ZoneTransfer]",
-        )
-        .unwrap();
+        std::fs::write(folder.path().join("source:Zone.Identifier"), MARK).unwrap();
         std::fs::write(&target, OLD).unwrap();
         copy(&source, &target).unwrap();
         let mark = std::fs::read_to_string(folder.path().join("target:Zone.Identifier")).unwrap();
-        assert_eq!(mark, "[ZoneTransfer]");
+        assert_eq!(mark, MARK);
+    }
+
+    #[test]
+    fn a_copy_takes_the_mark_of_a_read_only_file_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let [source, target, _, target_mark] = from_the_internet(folder.path());
+        copy_with(&source, &target, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&target_mark).unwrap(), MARK);
+        assert!(is_read_only(&target));
+    }
+
+    #[test]
+    fn a_copy_whose_mark_cannot_be_written_leaves_the_target_as_it_was() {
+        let folder = tempfile::tempdir().unwrap();
+        let [source, target, _, target_mark] = from_the_internet(folder.path());
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::write(&target_mark, "old mark").unwrap();
+            // Nobody else may open the mark while this is open; the text of the file is free.
+            let mut options = OpenOptions::new();
+            options.read(true).share_mode(0).open(&target_mark).unwrap()
+        };
+        #[cfg(not(windows))]
+        std::fs::create_dir(&target_mark).unwrap();
+
+        assert!(copy_with(&source, &target, true).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), OLD);
+        assert!(!is_read_only(&target));
+        #[cfg(windows)]
+        {
+            drop(held);
+            assert_eq!(std::fs::read_to_string(&target_mark).unwrap(), "old mark");
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_copy_that_fails_after_the_mark_puts_the_old_mark_back() {
+        for old_mark in [None, Some("old mark")] {
+            let folder = tempfile::tempdir().unwrap();
+            let [source, target, _, target_mark] = from_the_internet(folder.path());
+            if let Some(old_mark) = old_mark {
+                std::fs::write(&target_mark, old_mark).unwrap();
+            }
+            // A source that opens but cannot be read.
+            #[cfg(windows)]
+            let locked = File::open(&source).unwrap();
+            #[cfg(windows)]
+            locked.lock().unwrap();
+            #[cfg(target_os = "linux")]
+            {
+                std::fs::remove_file(&source).unwrap();
+                std::os::unix::fs::symlink("/proc/self/mem", &source).unwrap();
+            }
+
+            assert!(copy_with(&source, &target, true).is_err());
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), OLD);
+            assert!(!is_read_only(&target));
+            let mark = std::fs::read_to_string(&target_mark).ok();
+            assert_eq!(mark.as_deref(), old_mark);
+        }
     }
 }
