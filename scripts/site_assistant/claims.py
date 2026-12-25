@@ -25,7 +25,7 @@ EXCEPTIONS: Final[tuple[re.Pattern[str], ...]] = tuple(
     for words in (
         r"search|fetch",
         r"download|updat",
-        r"mail|messenger|telegram|discord|signal|matrix|drive|calendar",
+        r"mail|messenger|chat|telegram|discord|signal|matrix|drive|calendar",
     )
 )
 AUDIT: Final[re.Pattern[str]] = re.compile(r"\baudit egress\b|\begress audit\b", re.IGNORECASE)
