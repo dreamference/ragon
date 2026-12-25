@@ -1030,7 +1030,7 @@ jobs:
           (cd clients && sha256sum -c "ragon-${{ matrix.target }}.sha256sums")
           mkdir -p desktop/electron/resources
           # Named exactly: `ragon-*` would also match ragon-search, ragon-fetch and ragon-code.
-          for name in ragon codex-code-mode-host; do
+          for name in ragon codex-code-mode-host codex-windows-sandbox-setup codex-command-runner; do
             gunzip -c "clients/$name-${{ matrix.target }}.gz" > "desktop/electron/resources/$name.exe"
           done
           desktop/electron/resources/ragon.exe --version
@@ -1152,7 +1152,9 @@ jobs:
           $installed = Join-Path $env:LOCALAPPDATA "Programs\Ragon\App"
           $app = Join-Path $installed "Ragon.exe"
           if (-not (Test-Path $app)) { throw "no Ragon.exe in $installed" }
-          if (-not (Test-Path (Join-Path $installed "resources\ragon.exe"))) { throw "the installed app has no ragon.exe" }
+          foreach ($name in "ragon", "codex-code-mode-host", "codex-windows-sandbox-setup", "codex-command-runner") {
+            if (-not (Test-Path (Join-Path $installed "resources\$name.exe"))) { throw "the installed app has no $name.exe" }
+          }
           $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Ragon"
           if ((Get-ItemProperty $key).DisplayVersion -ne $env:RAGON_VERSION) { throw "the uninstall entry does not say $env:RAGON_VERSION" }
           $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Ragon.lnk"

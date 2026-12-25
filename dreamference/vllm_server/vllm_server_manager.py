@@ -406,7 +406,7 @@ class VLLMServerManager:
         if shutil.which("docker") is None:
             return False
         try:
-            res = subprocess.run(["docker", "ps"], capture_output=True)
+            res = subprocess.run(["docker", "ps"], capture_output=True, timeout=10)
             return res.returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False

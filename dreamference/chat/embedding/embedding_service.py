@@ -130,6 +130,7 @@ class EmbeddingService:
     def server(self, host: str, port: int) -> ThreadingHTTPServer:
         """The listening server, not yet serving."""
         handler = type("Handler", (EmbeddingHandler,), {"service": self})
-        server = ThreadingHTTPServer((host, port), handler)
+        listener = type("Listener", (ThreadingHTTPServer,), {"request_queue_size": limits.BACKLOG})
+        server = listener((host, port), handler)
         server.daemon_threads = True
         return server

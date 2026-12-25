@@ -4085,3 +4085,97 @@ def test_two_attempts_of_one_task_never_share_a_scope_name(setup):
     ]
     assert runs[0].unit_prefix == "ragon-night-20151001-0100-abc-a1"
     assert runs[1].unit_prefix == "ragon-night-20151001-0100-abc-a2"
+
+
+def _recorded_task(status, *history):
+    return {
+        "id": "20261205-0100-rec",
+        "task": "Fix the parser",
+        "status": status,
+        "result": {"branch": "night/20261205-0100-rec"} if status == "done" else {},
+        "history": [{"at": at, "status": state} for at, state in history],
+    }
+
+
+def _record_twice(tmp_path, first, marks, second):
+    """Records `first`, puts the API's `marks` on the run, records `second`; returns the run."""
+    from dreamference.night_shift.night_shift_automations import NightShiftAutomations
+
+    home, night = tmp_path / "codex", tmp_path / "night"
+    (run_id,) = NightShiftAutomations.record_worked_tasks(home, night, [first])
+    path = home / "ragon-automations" / "night-shift" / "runs" / f"{run_id}.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**stored, **marks}), encoding="utf-8")
+    NightShiftAutomations.record_worked_tasks(home, night, [second])
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("status", ["running", ""])
+def test_the_window_end_records_no_run_for_a_task_still_at_work(tmp_path, status):
+    # Bug #2807: the API shows no run for such a task, and the window end stored it as failed.
+    from dreamference.night_shift.night_shift_automations import NightShiftAutomations
+
+    task = _recorded_task(status, ("2026-12-05T01:00:00Z", "running"))
+    assert (
+        NightShiftAutomations.record_worked_tasks(tmp_path / "codex", tmp_path / "night", [task])
+        == []
+    )
+
+
+def test_a_task_without_history_ends_when_its_file_was_written(tmp_path):
+    # Bug #2807: with no time in the history the API takes the task file's mtime, not the clock.
+    from dreamference.night_shift.night_shift_automations import NightShiftAutomations
+
+    home, night = tmp_path / "codex", tmp_path / "night"
+    task = _recorded_task("done")
+    task_path = night / "tasks" / f"{task['id']}.json"
+    task_path.parent.mkdir(parents=True)
+    task_path.write_text(json.dumps(task), encoding="utf-8")
+    written_ns = 1_700_000_000_123_000_000
+    os.utime(task_path, ns=(written_ns, written_ns))
+
+    (run_id,) = NightShiftAutomations.record_worked_tasks(home, night, [task])
+    path = home / "ragon-automations" / "night-shift" / "runs" / f"{run_id}.json"
+    assert json.loads(path.read_text(encoding="utf-8"))["ended_at_ms"] == 1_700_000_000_123
+
+
+def test_a_finished_task_is_unread_and_unarchived_after_an_interrupted_run(tmp_path):
+    start = ("2026-12-05T01:00:00Z", "running")
+    cut = ("2026-12-05T02:00:00Z", "interrupted")
+    done = ("2026-12-06T01:30:00Z", "done")
+    run = _record_twice(
+        tmp_path,
+        _recorded_task("interrupted", start, cut),
+        {"read": True, "archived": True, "pinned": True},
+        _recorded_task("done", start, cut, done),
+    )
+    assert (run["state"], run["read"], run["archived"], run["pinned"]) == (
+        "done",
+        False,
+        False,
+        True,
+    )
+    assert run["ended_at_ms"] == int(datetime(2026, 12, 6, 1, 30, tzinfo=UTC).timestamp() * 1000)
+
+
+def test_the_window_end_keeps_marks_and_a_discarded_branch_of_an_unchanged_task(tmp_path):
+    task = _recorded_task(
+        "done", ("2026-12-05T01:00:00Z", "running"), ("2026-12-05T02:00:00Z", "done")
+    )
+    marks = {"read": True, "archived": True, "branch": None}
+    run = _record_twice(tmp_path, task, marks, task)
+    assert (run["read"], run["archived"], run["branch"]) == (True, True, None)
+    assert run["ended_at_ms"] == int(datetime(2026, 12, 5, 2, 0, tzinfo=UTC).timestamp() * 1000)
+
+
+@pytest.mark.parametrize("status", ["done", "interrupted"])
+def test_the_window_end_keeps_the_marks_of_a_run_stored_with_the_window_end_time(tmp_path, status):
+    # Bug #2806: before 0.9.12 a run record carried the window end's clock as `ended_at_ms`.
+    task = _recorded_task(
+        status, ("2026-12-05T01:00:00Z", "running"), ("2026-12-05T02:00:00Z", status)
+    )
+    window_end = int(datetime(2026, 12, 5, 6, 0, tzinfo=UTC).timestamp() * 1000)
+    marks = {"read": True, "archived": True, "branch": None, "ended_at_ms": window_end}
+    run = _record_twice(tmp_path, task, marks, task)
+    assert (run["read"], run["archived"], run["branch"]) == (True, True, None)
+    assert run["ended_at_ms"] == window_end
