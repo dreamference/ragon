@@ -472,6 +472,8 @@
 /codex-patches/0067-advisor-skip-key.patch @dreamference/agent
 /codex-patches/0065-failed-write-delta.patch     @dreamference/agent
 /codex-patches/0069-feature-switch-values.patch    @dreamference/agent
+/codex-patches/0076-hook-after-a-shell-patch.patch @dreamference/agent
+/codex-patches/0077-failed-copy-keeps-the-file.patch @dreamference/agent
 /ragon-rs/tests/direct_executor.rs @dreamference/agent
 /ragon-rs/web/src/app_session.rs                  @dreamference/web @dreamference/security
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
@@ -619,6 +621,7 @@
 
 # Desktop
 /desktop/electron/e2e/mcp-oauth.ts               @dreamference/desktop
+/desktop/electron/e2e/pet-window.e2e.ts          @dreamference/desktop
 /desktop/electron/e2e/mcp-signin.e2e.ts          @dreamference/desktop
 /desktop/electron/e2e/pet-picture-edit.e2e.ts     @dreamference/desktop
 /desktop/electron/src/mcp-signin.ts             @dreamference/desktop

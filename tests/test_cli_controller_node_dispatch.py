@@ -740,3 +740,237 @@ def test_codex_start_runs_the_launcher_and_returns_its_failure(
     shown = capfd.readouterr().out
     assert ("daemon started" in shown) == (daemon_code == 0)
     assert (f"did not start (exit code {daemon_code})" in shown) == (daemon_code != 0)
+
+
+def test_host_check_reports_and_setup_applies_against_a_fake_system_root(  # noqa: PLR0915
+    monkeypatch, tmp_path, capsys
+):
+    """`host check` and `host setup --yes` run the real HostSafetySetup.
+
+    The checks read a fake system root, and setup's root commands are executed by a fake
+    sudo that writes into it.
+    """
+    import os
+    import subprocess
+
+    from dreamference.config import airgapped_resolver
+    from dreamference.runner import clean_browser_installer
+    from dreamference.vllm_server import (
+        host_safety_setup,
+        sandbox_prerequisite,
+        vllm_server_manager,
+    )
+
+    root = tmp_path / "root"
+    (root / "etc/sysctl.d").mkdir(parents=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_sudo = bin_dir / "sudo"
+
+    # A machine that needs exactly one thing fixed: an emergency memory reserve below the floor.
+    wanted = 262144
+    (root / "proc/sys/vm").mkdir(parents=True)
+    (root / "proc/sys/vm/min_free_kbytes").write_text("4096\n")
+    (root / "proc/sys/vm/watermark_scale_factor").write_text(
+        str(vllm_server_manager.WATERMARK_SCALE_FACTOR) + "\n"
+    )
+
+    # The real PATH is kept but emptied of host tools: nothing but `sudo` resolves, and it only
+    # resolves through the fake sudo, so `passwordless_sudo()` and every fix command go through it.
+    empty_bin = tmp_path / "emptybin"
+    empty_bin.mkdir()
+    monkeypatch.setattr(
+        host_safety_setup.shutil,
+        "which",
+        lambda name, path=None: str(fake_sudo) if name == "sudo" else None,
+    )
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{empty_bin}")
+
+    def fake_sysctl_int(name):
+        try:
+            return int((root / "proc/sys" / name.replace(".", "/")).read_text().strip())
+        except (OSError, ValueError):
+            return None
+
+    monkeypatch.setattr(
+        vllm_server_manager.VLLMServerManager, "_sysctl_int", staticmethod(fake_sysctl_int)
+    )
+    monkeypatch.setattr(
+        vllm_server_manager.VLLMServerManager,
+        "min_free_kbytes",
+        classmethod(lambda cls: wanted),
+    )
+
+    # No tools installed, and no real process or socket to mislead the other steps.
+    monkeypatch.setattr(
+        vllm_server_manager.VLLMServerManager,
+        "_process_argv",
+        classmethod(lambda cls, name: None),
+    )
+    # No OOM handler runs on this machine, and it has no disk-backed swap.
+    monkeypatch.setattr(
+        vllm_server_manager.VLLMServerManager,
+        "_unit_is_active",
+        staticmethod(lambda unit: False),
+    )
+    monkeypatch.setattr(
+        vllm_server_manager.VLLMServerManager,
+        "_swap_total_gb",
+        staticmethod(lambda: 0.0),
+    )
+    monkeypatch.setattr(
+        host_safety_setup.HostSafetySetup, "_may_use_docker", classmethod(lambda cls: True)
+    )
+    monkeypatch.setattr(
+        host_safety_setup.HostSafetySetup, "swap_areas", classmethod(lambda cls: [])
+    )
+    monkeypatch.setattr(
+        host_safety_setup.HostSafetySetup, "sandbox_works", classmethod(lambda cls: None)
+    )
+    monkeypatch.setattr(
+        sandbox_prerequisite.SandboxPrerequisite, "fix_commands", classmethod(lambda cls: None)
+    )
+    monkeypatch.setattr(
+        clean_browser_installer.CleanBrowserInstaller,
+        "linux_apparmor_step",
+        classmethod(lambda cls: None),
+    )
+    monkeypatch.setattr(
+        airgapped_resolver.AirgappedResolver,
+        "node_is_airgapped",
+        classmethod(lambda cls: False),
+    )
+    # The fake sudo answers `sudo -n true` with exit 0, so `root_mode` picks `sudo -n`.
+    monkeypatch.setattr(
+        host_safety_setup.HostSafetySetup,
+        "passwordless_sudo",
+        classmethod(lambda cls: True),
+    )
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+
+    # `host check` reports the one failing item and changes nothing.
+    assert _go(tmp_path, "host", "check") == 1
+    out = capsys.readouterr().out
+    assert "Host setup:" in out
+    assert "thing(s) to fix" in out
+    assert f"set vm.min_free_kbytes={wanted}" in out
+    assert not (root / "etc/sysctl.d/99-dreamference.conf").exists()
+
+    # The fake sudo records the argv it is asked to run, then applies the sysctl into the fake root.
+    log = tmp_path / "sudo.log"
+
+    def _apply_sysctl(argv):
+        """Apply `sysctl -w key=value` into the fake root."""
+        rest = argv[2:] if argv[:2] == ["sudo", "-n"] else argv
+        if rest[:2] == ["sysctl", "-w"] and len(rest) >= 3:
+            key, val = rest[2].split("=", 1)
+            (root / "proc/sys" / key.replace(".", "/")).write_text(val + "\n")
+            return True
+        return False
+
+    def _apply_sysctl_conf(argv):
+        """Apply the `sh -c '... echo ... >> /etc/sysctl.d/99-dreamference.conf'` command."""
+        rest = argv[2:] if argv[:2] == ["sudo", "-n"] else argv
+        if rest[:2] != ["sh", "-c"] or len(rest) < 3:
+            return False
+        cmd = rest[2]
+        if "99-dreamference.conf" not in cmd or "echo" not in cmd:
+            return False
+        conf = root / "etc/sysctl.d/99-dreamference.conf"
+        line = cmd.split("echo '", 1)[-1].rsplit("'", 1)[0]
+        existing = conf.read_text() if conf.exists() else ""
+        if line not in existing:
+            conf.write_text(existing + line + "\n")
+        return True
+
+    def fake_run(argv, **kwargs):
+        with log.open("a") as handle:
+            handle.write(" ".join(argv) + "\n")
+        _apply_sysctl(argv)
+        _apply_sysctl_conf(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(host_safety_setup.subprocess, "run", fake_run)
+
+    # `host setup --yes` runs the fixes through the fake sudo and leaves the machine passing.
+    # `--yes` reaches the real setup: without it a password prompt could stop an unattended install.
+    real_setup = host_safety_setup.HostSafetySetup.setup
+    waits_for_nobody = []
+    monkeypatch.setattr(
+        host_safety_setup.HostSafetySetup,
+        "setup",
+        classmethod(lambda cls, yes=False: waits_for_nobody.append(yes) or real_setup(yes=yes)),
+    )
+    setup_code = _go(tmp_path, "host", "setup", "--yes")
+    assert waits_for_nobody == [True]
+    setup_out = capsys.readouterr().out
+    assert "install sysstat" in setup_out
+    assert "sysctl -w vm.min_free_kbytes" in setup_out
+    assert (root / "etc/sysctl.d/99-dreamference.conf").read_text().splitlines() == [
+        f"vm.min_free_kbytes={wanted}"
+    ]
+    assert (root / "proc/sys/vm/min_free_kbytes").read_text().strip() == str(wanted)
+    assert any("sysctl -w vm.min_free_kbytes=" in line for line in log.read_text().splitlines())
+    # The fake sudo cannot install packages or create swap, so some items remain: exit 1.
+    assert setup_code == 1
+
+
+def test_searxng_status_reports_each_engine_state_from_the_container(monkeypatch, tmp_path, capsys):
+    import io
+    import json
+    import subprocess
+    from datetime import UTC, datetime, timedelta
+
+    from dreamference.chat import searxng_status
+
+    config = {
+        "engines": [
+            {"name": "brave", "enabled": True, "categories": ["general", "web"]},
+            {"name": "duckduckgo web", "enabled": True, "categories": ["general", "web"]},
+            {"name": "wikipedia", "enabled": False, "categories": ["general"]},
+        ]
+    }
+
+    def fake_urlopen(url, **_kw):
+        assert url == "http://127.0.0.1:8888/config"
+        return io.BytesIO(json.dumps(config).encode())
+
+    def fake_run(cmd, **_kw):
+        if cmd[:2] == ["docker", "inspect"]:
+            assert cmd[2] == "dreamference-searxng"
+            assert cmd[3:] == ["--format", "{{.State.Running}} {{.State.StartedAt}}"]
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="true 2026-12-24T00:00:00Z", stderr=""
+            )
+        if cmd[:3] == ["docker", "logs", "--timestamps"]:
+            assert cmd[4] == "2026-12-24T00:00:00Z"
+            assert cmd[-1] == "dreamference-searxng"
+            at = datetime.now(UTC) - timedelta(seconds=60)
+            stamp = at.strftime("%Y-%m-%dT%H:%M:%S") + "Z"
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    f"{stamp} {stamp} "
+                    "WARNING:searx.engines.duckduckgo web: CAPTCHA hit "
+                    "(suspended_time=900)\n"
+                ),
+                stderr="",
+            )
+        raise AssertionError(f"unexpected docker command: {cmd}")
+
+    # A Mac asks launchd instead of Docker.
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(
+        searxng_status, "subprocess", type("S", (), {"run": staticmethod(fake_run)})
+    )
+    monkeypatch.setattr(searxng_status.urllib.request, "urlopen", fake_urlopen)
+    code = _go(tmp_path, "searxng", "status")
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "SearXNG at http://127.0.0.1:8888, general search engines:" in out
+    assert "✅ brave" in out and "ok" in out.split("brave")[1]
+    assert "⏸️  duckduckgo web" in out and "suspended" in out.split("duckduckgo web")[1]
+    assert "·  wikipedia" in out and "off" in out
+    assert "No web engine is answering" not in out
