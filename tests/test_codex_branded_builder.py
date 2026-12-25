@@ -656,7 +656,31 @@ def test_the_patches_stay_small():
     # Tracker #2060: 0070 writes files for the agent through ragon-rs/whole-write, which puts the old
     # text back when a write fails. Its allowance is its own size.
     assert sizes.pop("0070-failed-write-keeps-the-file.patch") <= 5_614
+    # Tracker #2789: 0071 closes the Windows sandbox account's loopback with the filters of
+    # ragon-rs/windows_loopback.rs. Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0071-sandbox-loopback.patch") <= 8_505
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
+
+
+def test_an_airgapped_windows_command_cannot_start_with_loopback_open():
+    # Tracker #2789. What the filters stop is tested beside them (ragon-rs/windows_loopback.rs) and on
+    # a real Windows by scripts/qa/windows_airgapped_loopback.py; this holds the hooks around them.
+    patch = Path(
+        next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0071-"))
+    ).read_text(encoding="utf-8")
+    added = "\n".join(line[1:].strip() for line in patch.splitlines() if line.startswith("+"))
+    assert '#[path = "../../ragon/windows_loopback.rs"]\nmod loopback;' in added
+    # A setup that could not set the filters fails, whatever the state of the accounts.
+    assert "wfp_result.map_err(|err| {" in added
+    assert "\n-        wfp_result?;\n" in patch
+    # The filters follow the setup's own proxy ports, and are removed with the others.
+    assert "&payload.proxy_ports,\npayload.allow_local_binding," in added
+    assert added.count("delete_loopback_filters(engine.handle)?;") == 2
+    # An air-gapped command never keeps the ports an earlier setup left open.
+    sealed = (
+        "let proxy_settings_mode = if sealed {\ncrate::WindowsSandboxProxySettingsMode::Reconcile"
+    )
+    assert sealed in added
 
 
 # A Rust source naming a file by include_str!, include_bytes!, a module's path or CARGO_MANIFEST_DIR plus a path.
