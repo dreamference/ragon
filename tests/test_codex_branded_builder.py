@@ -685,6 +685,9 @@ def test_the_patches_stay_small():
     # names (its pin, no proxy) and asks the launcher before the saved sign-in is renewed or sent.
     # Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0074-exec-server-sign-in.patch") <= 7_840
+    # Tracker #3632: 0075 sets the inner sandbox stage's parent-death signal again, which Ubuntu's
+    # bwrap AppArmor profile clears. Its allowance is its own size.
+    assert sizes.pop("0075-sandbox-parent-death.patch") <= 1_590
     # Tracker #2772: 0001 rebrands the expected usage lines of the plugin marketplace help test, which
     # is inline in cli/src/main.rs, where the test patches of codex-tests/ cannot reach (815 bytes).
     assert sum(sizes.values()) - sign_in_growth - log_growth < 133_294
