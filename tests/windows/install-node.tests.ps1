@@ -1147,14 +1147,34 @@ try {
     Uninstall-RagonNode $PO $Tools $Hooks "" $true | Out-Null
     $JobServices.Clear()
     Check "also after ragon's own uninstall" (@(Read-Log | Where-Object { $_ -match "^sc (stop|delete) ragon-node-jobs" }).Count) 2
+    # The service of the Night Shift tasks (tracker #1441): its account has the tasks' folders, and it goes with the node.
+    $PN = New-Prefix "night-service"
+    $NightLine = "`"$($PN.Root)\current\bin\ragon.exe`" night node --service ragon-node-night --jobs-dir C:\j"
+    $JobServices["ragon-node-night"] = @{ Line = $NightLine; Account = "NT SERVICE\ragon-node-night" }
+    Remove-Item -Force $Log -ErrorAction SilentlyContinue
+    Install-RagonNode $PN "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) | Out-Null
+    $Closed = @(Read-Log | Where-Object { $_ -like "icacls *\night\*/inheritance:r*" })
+    Check "the tasks' folders are closed to the night service's account" (@($Closed | Where-Object { $_ -like "*NT SERVICE\ragon-node-night:(OI)(CI)(F)*" }).Count) 3
+    Check "and not to the account that holds the keys" (@($Closed | Where-Object { $_ -like "*NT SERVICE\ragon-node:*" }).Count) 0
+    Remove-Item -Force $Log -ErrorAction SilentlyContinue
+    Uninstall-RagonNode $PN $Tools $Hooks "" $true | Out-Null
+    Check "and the uninstall stops and deletes it" (@(Read-Log | Where-Object { $_ -match "^sc (stop|delete) ragon-node-night" }).Count) 2
+    $PF = New-Prefix "foreign-night"
+    Install-RagonNode $PF "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) | Out-Null
+    $JobServices["ragon-node-night"] = @{ Line = $NightLine.Replace($PN.Root, "C:\other"); Account = "NT SERVICE\ragon-node-night" }
+    Remove-Item -Force $Log -ErrorAction SilentlyContinue
+    Uninstall-RagonNode $PF $Tools $Hooks "" $true | Out-Null
+    $JobServices.Clear()
+    Check "but not another program's" (@(Read-Log | Where-Object { $_ -match "^sc (stop|delete) ragon-node-night" }).Count) 0
     $JobTable = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "..\..\ragon-rs\supervisor\tests\job-service-cases.json") | ConvertFrom-Json
     foreach ($Case in $JobTable.cases) {
         $Has = @($Case.PSObject.Properties.Name)
         $CaseService = if ($Has -contains "service") { $Case.service } else { "ragon-node" }
         $CaseProgram = if ($Has -contains "program") { $Case.program } else { "C:\Program Files\Ragon\current\bin\ragon.exe" }
         $CaseLine = if ($Has -contains "line") { $Case.line } else { $JobTable.cases[0].line }
+        $CaseWork = if ($Has -contains "work") { $Case.work } else { "jobs" }
         $CaseAccount = if ($Has -contains "account") { $Case.account } else { "NT SERVICE\ragon-node-jobs" }
-        Check "whose job service it is: $($Case.case)" (Test-NodeJobService $CaseService $CaseProgram $CaseLine $CaseAccount) $Case.ours
+        Check "whose job service it is: $($Case.case)" (Test-NodeJobService $CaseService $CaseProgram $CaseLine $CaseAccount $CaseWork) $Case.ours
     }
     Check "the fallback uninstall revokes the service's Performance Monitor Users membership" ($Calls -contains "revokecounters ragon-node") $true
     Check "and removes the five firewall rules through the hook, not the machine's" ($Calls -contains "removefirewall Ragon-Node-ragon-node-mDNS,Ragon-Node-ragon-node-Web,Ragon-Node-ragon-node-TCP,Ragon-Node-ragon-node-Front,Ragon-Node-ragon-node-Link") $true
