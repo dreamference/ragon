@@ -10,6 +10,13 @@ class LinkKeys(Protocol):
     def private_key(self) -> Path:
         """The OpenSSH ed25519 private key file this box proves."""
 
+    def own_public(self) -> str:
+        """The `ssh-ed25519 AAAA...` line of this box's own key.
+
+        Raises:
+            RuntimeError: There is no such key.
+        """
+
     def peer_public(self, peer: str) -> str:
         """The `ssh-ed25519 AAAA...` line of `peer`'s key.
 
