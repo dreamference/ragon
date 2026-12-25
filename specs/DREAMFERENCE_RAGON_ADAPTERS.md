@@ -269,7 +269,7 @@ The token is the model download's (INFERENCE §2.1): `--hf-token`, `HF_TOKEN`, `
 - **Files:** the Hugging Face hub cache, as snapshots at their pinned commits, exactly like the model's (INFERENCE §2). `ModelDownloader.container_volume_args()` already mounts that cache into the engine's container, so nothing new is mounted, and the `--revision` trap of INFERENCE §5.3 does not arise because adapters are passed to the engine as snapshot directories.
 - **The installed set:** `~/.local/share/dreamference/adapters/installed.json`, mode 0600: for each adapter its name, version, repo, commit, snapshot path, `manifest_sha256`, trust, and the date installed. Written by `ragon-admin` only, atomically (a temporary file and a rename), and mounted read-only into the gate's container (§8.3), together with the hub cache's adapter snapshots, which the gate hashes before each load.
 - **Never in a repository.** Which adapters a person installed, and which one a session uses, are the user's choices, and live under the user's home (AGENTS.md's rule), never in a workspace a clone or the agent can write.
-- **A library of 100** at rank 16 is about 22 GB on disk (§12). `remove` deletes the adapter's snapshot from the hub cache through `huggingface_hub`'s cache API, never a parent folder (the lesson of `clear model-cache`, README "Fixed").
+- **A library of 100** at rank 16 is about 22 GB on disk (§12). `remove` takes the adapter off the gate's list, deletes its snapshot from the hub cache through `huggingface_hub`'s cache API, never anything outside its own repository's folder (the lesson of `clear model-cache`, README "Fixed"), and drops its entry last, so an interrupted removal is finished by running it again.
 
 ### 6.4 Paired nodes (decided)
 
