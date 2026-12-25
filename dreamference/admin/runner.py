@@ -5070,8 +5070,16 @@ class AdminRunner:
         if not has_home:
             return ON, False
         user_path = ConfigPathResolver.user_path()
-        if not user_path.exists():
-            return OFF, True
+        try:
+            missing = not user_path.exists()
+        except OSError:
+            return ON, False
+        if missing:
+            # A link that leads to nothing is a setting that cannot be read, not a missing one.
+            unread = any(
+                part.is_symlink() for part in (user_path, *user_path.parents) if not part.exists()
+            )
+            return (ON, False) if unread else (OFF, True)
         if user_path.is_dir():
             return ON, False
         try:

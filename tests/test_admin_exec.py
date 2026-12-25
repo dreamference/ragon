@@ -3217,6 +3217,30 @@ def test_t17_a1f3_airgap_switch_persists_and_blocks_every_net_action(tmp_path, m
     assert called == ["google"]
 
 
+def test_the_admin_air_gap_reads_a_link_to_nothing_as_on_and_no_file_as_off(tmp_path, monkeypatch):
+    """A policy path that leads nowhere is not checked, so it is an air gap; no file is none."""
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    folder = tmp_path / "dreamference"
+    user_path = folder / "config.toml"
+    monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: user_path))
+    assert AdminRunner._read_configured_airgap() == ("off", True)
+    folder.mkdir()
+    assert AdminRunner._read_configured_airgap() == ("off", True)
+    user_path.write_text('ragon_airgapped = "off"\n', encoding="utf-8")
+    assert AdminRunner._read_configured_airgap() == ("off", True)
+    user_path.unlink()
+
+    for target in (tmp_path / "gone.toml", user_path):
+        user_path.symlink_to(target)
+        assert AdminRunner._read_configured_airgap() == ("on", False), target
+        user_path.unlink()
+
+    folder.rmdir()
+    folder.symlink_to(tmp_path / "gone")
+    assert AdminRunner._read_configured_airgap() == ("on", False)
+
+
 def test_a1f3_airgap_stricter_tiers_and_unwritable_targets_refuse_and_rollback(
     tmp_path, monkeypatch
 ):

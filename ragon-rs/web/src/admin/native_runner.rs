@@ -267,22 +267,8 @@ fn old_config_paths(home: &Path) -> Vec<PathBuf> {
 }
 
 fn node_airgap_level(home: &Path) -> String {
-    if sets_airgap(&old_config_paths(home)).is_some() {
+    if sets_airgap(&ragon_airgapped::with_old_home(&user_config_path(home))).is_some() {
         return "on".to_string();
-    }
-    let cfg = user_config_path(home);
-    if let Ok(text) = std::fs::read_to_string(&cfg)
-        && let Ok(parsed) = text.parse::<toml::Table>()
-        && let Some(val) = parsed.get("ragon_airgapped").and_then(toml::Value::as_str)
-        && matches!(val, "on" | "off")
-    {
-        if std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
-            .ok()
-            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"))
-        {
-            return "on".to_string();
-        }
-        return val.to_string();
     }
     if std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
         .ok()
@@ -2899,6 +2885,35 @@ mod tests {
             let refusal = refused_by_old_home(&files).expect("it says on, or cannot be read");
             assert_eq!(refusal["ok"], false, "{refusal}");
             assert!(refusal["summary"].as_str().unwrap().contains(&old.display().to_string()), "{refusal}");
+        }
+    }
+
+    /// Admin shows the level and offers what needs the network by it.
+    #[test]
+    fn a_policy_file_that_cannot_be_read_is_an_air_gap_and_a_missing_one_is_not() {
+        let home = tempfile::tempdir().unwrap();
+        let policy = user_config_path(home.path());
+        assert_eq!(node_airgap_level(home.path()), "off", "no file");
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        for (text, level) in [
+            ("ragon_airgapped = \"off\"\n", "off"),
+            ("model = \"x\"\n", "off"),
+            ("ragon_airgapped = \"on\"\n", "on"),
+            ("ragon_airgapped = true\n", "on"),
+            ("ragon_airgapped = \"ofF?\"\n", "on"),
+            ("ragon_airgapped = \n", "on"),
+        ] {
+            std::fs::write(&policy, text).unwrap();
+            assert_eq!(node_airgap_level(home.path()), level, "{text}");
+        }
+        std::fs::remove_file(&policy).unwrap();
+        std::fs::create_dir(&policy).unwrap();
+        assert_eq!(node_airgap_level(home.path()), "on", "a folder");
+        std::fs::remove_dir(&policy).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.path().join("gone.toml"), &policy).unwrap();
+            assert_eq!(node_airgap_level(home.path()), "on", "a link to nothing");
         }
     }
 
