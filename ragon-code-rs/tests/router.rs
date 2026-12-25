@@ -637,6 +637,140 @@ fn mcp_session(f: &common::Fixture, requests: &[&[u8]]) -> Vec<serde_json::Value
         .collect()
 }
 
+/// One `tools/call` over `ragon-code mcp`: the text the model reads.
+fn mcp_tool(f: &common::Fixture, name: &str, arguments: serde_json::Value) -> String {
+    let request = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": name, "arguments": arguments } })
+    .to_string();
+    let lines = mcp_session(f, &[request.as_bytes()]);
+    let result = &lines[0]["result"];
+    assert!(result["isError"].is_null(), "{result}");
+    result["content"][0]["text"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn the_status_tool_reports_both_layers_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(&f, "code_status", serde_json::json!({}));
+    assert!(
+        text.contains(&format!(
+            "universal: codebase-memory, project {}",
+            f.project
+        )),
+        "{text}"
+    );
+    assert!(text.contains("scip-python"), "{text}");
+}
+
+#[test]
+fn the_callers_tool_names_the_callers_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(
+        &f,
+        "code_callers",
+        serde_json::json!({ "name": "geometry.Circle.area" }),
+    );
+    assert!(
+        text.contains("exact shapes/cli.py:9  in shapes.cli.main"),
+        "{text}"
+    );
+    assert!(
+        text.contains("exact shapes/report.py:9  in shapes.report.summary"),
+        "{text}"
+    );
+    // `path` narrows the rows to the one file.
+    let narrowed = mcp_tool(
+        &f,
+        "code_callers",
+        serde_json::json!({ "name": "geometry.Circle.area", "path": "shapes/cli.py" }),
+    );
+    assert!(narrowed.contains("exact shapes/cli.py:9"), "{narrowed}");
+    assert!(!narrowed.contains("exact shapes/report.py:9"), "{narrowed}");
+}
+
+#[test]
+fn the_callees_tool_names_what_a_definition_calls_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(&f, "code_callees", serde_json::json!({ "name": "summary" }));
+    for callee in [
+        "make_circle",
+        "geometry.Square",
+        "Circle.area",
+        "Square.area",
+    ] {
+        assert!(text.contains(callee), "{callee}: {text}");
+    }
+}
+
+#[test]
+fn the_impl_tool_lists_implementations_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(&f, "code_impl", serde_json::json!({ "name": "Shape" }));
+    assert!(text.contains("exact geom/src/shapes.rs:7"), "{text}");
+    assert!(text.contains("exact geom/src/shapes.rs:23"), "{text}");
+}
+
+#[test]
+fn the_impact_tool_follows_callers_of_callers_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(
+        &f,
+        "code_impact",
+        serde_json::json!({ "name": "make_circle" }),
+    );
+    assert!(
+        text.starts_with("impact shapes.geometry.make_circle"),
+        "{text}"
+    );
+    assert!(text.contains("to depth 3;"), "{text}");
+    assert!(
+        text.contains("exact shapes/cli.py:8  depth 2: in shapes.cli.main"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_outline_tool_lists_a_files_definitions_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(
+        &f,
+        "code_outline",
+        serde_json::json!({ "file": "shapes/report.py" }),
+    );
+    assert!(
+        text.contains("shapes/report.py:6  function shapes.report.summary (to 9)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_search_tool_finds_a_definition_by_words_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(&f, "code_search", serde_json::json!({ "words": "circle" }));
+    assert!(
+        text.contains("shapes/geometry.py:26  function shapes.geometry.make_circle"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_show_tool_prints_source_and_pages_it_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(&f, "code_show", serde_json::json!({ "name": "summary" }));
+    assert!(
+        text.contains("    9      return circle.area() + square.area()"),
+        "{text}"
+    );
+    // `offset` and `limit` page the body's lines: the second page of one line is line 7.
+    let page = mcp_tool(
+        &f,
+        "code_show",
+        serde_json::json!({ "name": "summary", "offset": 1, "limit": 1 }),
+    );
+    assert!(page.contains("    7  "), "{page}");
+    assert!(!page.contains("    9      return"), "{page}");
+}
+
 #[test]
 fn mcp_survives_a_bad_line_and_reports_a_failed_tool_as_a_tool_error() {
     let f = fixture();
