@@ -1721,3 +1721,6 @@
 /desktop/ui/src/appRevertTurn.test.tsx           @dreamference/desktop
 /desktop/ui/src/appWorktrees.test.tsx            @dreamference/desktop
 /tests/test_windows_acl_local_admin_alias.py        @dreamference/nodes @dreamference/security
+/ragon-rs/monitor/tests/commands.rs  @dreamference/agent
+/ragon-rs/sync/tests/cli.rs  @dreamference/agent
+/ragon-rs/delegate/tests/commands.rs  @dreamference/agent
