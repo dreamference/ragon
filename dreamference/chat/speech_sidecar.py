@@ -188,6 +188,11 @@ class SpeechSidecar:
             bool: True if the server has its model once this returns; without `wait_for_model`,
             if the container runs and its background fetch was started.
         """
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+
+        cls.problem = AdvisorServeOnly.refusal()
+        if cls.problem:
+            return False
         command = cls.image_command()
         state = cls.state()
         mode = SidecarNetwork.network_mode(STT_CONTAINER_NAME)

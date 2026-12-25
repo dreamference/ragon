@@ -548,7 +548,11 @@ class ImageSearchSidecar:
         Returns:
             bool: True if the container started (and, when waiting, answers its health route).
         """
-        cls.problem = ""
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+
+        cls.problem = AdvisorServeOnly.refusal()
+        if cls.problem:
+            return False
         secret = cls.secret()
         if not secret or not cls.stage():
             return False

@@ -1945,6 +1945,8 @@ class DreamferenceCLIController:
         agent_table.add_row("Continue IDE Runtime", continue_str)
         agent_table.add_row("OpenHands Docker Runtime", openhands_str)
         agent_table.add_row("ragon agent", codex_str)
+        for name, value in cls._advisor_machine_rows():
+            agent_table.add_row(name, value)
         remote_row = cls._remote_access_status()
         if remote_row:
             agent_table.add_row("Remote Access", remote_row)
@@ -1978,6 +1980,37 @@ class DreamferenceCLIController:
         port = urlparse(config.vllm_host).port or DEFAULT_MODEL_PORT
         inspected = cls._container_config(f"dreamference-vllm-{port}")
         return cls._engine_fact(inspected) if inspected or healthy else ""
+
+    @classmethod
+    def _advisor_machine_rows(cls) -> list[tuple[str, str]]:
+        """The rows of `ragon-admin status` on an advisor machine, and on a record short of copies.
+
+        Returns:
+            list[tuple[str, str]]: Name and value; none on any other machine.
+        """
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+        from dreamference.forge.forge_backup import ForgeBackup
+        from dreamference.forge.forge_settings import BACKUP_COPIES, ROLE_RECORD, ForgeSettings
+
+        rows = []
+        if AdvisorServeOnly.on():
+            off, running = AdvisorServeOnly().status()
+            rows += [("Machine Role", "advisor (serves the advisor model only)"), ("Off Here", off)]
+            if running:
+                rows.append(("Still Running", f"{running} (`ragon-admin server start` stops them)"))
+        last = ForgeBackup.status() if ForgeSettings.role() == ROLE_RECORD else None
+        sent = None if not last or last.get("ok") else last.get("sent_to")
+        if sent is not None:
+            held = (
+                f"{len(sent)} of {BACKUP_COPIES} on other nodes" if sent else "only this machine's"
+            )
+            rows.append(
+                (
+                    "Code Forge Copies",
+                    f"{held}. An advisor machine holds none; one more normal node gives one more.",
+                )
+            )
+        return rows
 
     @classmethod
     def _remote_access_status(cls) -> str:
@@ -5103,6 +5136,8 @@ class DreamferenceCLIController:
     def _ensure_node_sidecars(cls, config: DreamferenceConfig, model: str) -> None:
         """Start the sidecars a node runs by default; a failure warns and never blocks the model.
 
+        An advisor machine runs none of them: what runs there is stopped.
+
         An air-gapped node gets none that goes online. What needs no download still starts.
 
         Args:
@@ -5111,8 +5146,13 @@ class DreamferenceCLIController:
         """
         import subprocess
 
+        from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.node.node_identity import NodeIdentity
 
+        if AdvisorServeOnly.on():
+            AdvisorServeOnly().turn_off()
+            return
+        AdvisorServeOnly().turn_on_again()  # what the end of an advisor setup could not start
         airgapped = bool(NodeIdentity.read()) and cls._is_airgapped()
         if airgapped:
             print(
@@ -5178,9 +5218,11 @@ class DreamferenceCLIController:
         # pre-flight reads current free memory, so a sidecar already resident is
         # accounted for — the reverse order lets a marginal KV check pass and then lose
         # the sidecar's memory mid-load. Its failure never blocks the main model.
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+
         diffusion_mgr = None
-        if not ModelMatrixRegistry.diffusion_enabled():
-            # Switched off: a sidecar an older Ragon left running (it restarts at boot)
+        if not ModelMatrixRegistry.diffusion_enabled() or AdvisorServeOnly.on():
+            # Switched off, or an advisor machine: a sidecar an older Ragon left running (it restarts at boot)
             # goes before the pre-flight reads free memory, and nothing is said.
             DiffusionServerManager.remove_leftover(args.diffusion_port)
         elif not args.no_diffusion:

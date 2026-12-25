@@ -81,9 +81,12 @@ class ForgeMove:
         Returns:
             dict[str, Any]: `ok`, `differences` and `error`.
         """
+        from dreamference.advisor.serve_only import NO_FORGE, AdvisorServeOnly
         from dreamference.forge.forge_repositories import ForgeRepositories
         from dreamference.forge.forge_service import ForgeService
 
+        if AdvisorServeOnly.on():
+            return {"ok": False, "error": NO_FORGE}
         ForgeService.systemctl("stop", UNIT)
         manifest, aside = ForgeBackup.install_data(folder)
         if manifest is None:
@@ -292,9 +295,9 @@ class ForgeMove:
             cls.freeze(False)
             print(f"❌ The set did not reach {target_name}; nothing changed.")
             return None
-        kept = [target_name] + [
-            r.get("name") or r["node"] for r in others[:1] if ForgeBackup.send(folder, r)
-        ]
+        # The first that takes it: an advisor machine refuses.
+        second = next((r for r in others if ForgeBackup.send(folder, r)), None)
+        kept = [target_name] + ([second.get("name") or second["node"]] if second else [])
         print(f"📦 {folder.name} is on {', '.join(kept)}. {target_name} restores it…")
         return folder
 
@@ -332,10 +335,14 @@ class ForgeMove:
         Returns:
             int: 0 when this node is the record with every ref, 1 otherwise.
         """
+        from dreamference.advisor.serve_only import NO_FORGE, AdvisorServeOnly
         from dreamference.forge.forge_mirrors import ForgeMirrors
         from dreamference.forge.forge_service import ForgeService
         from dreamference.node.node_pairing import NodePairing
 
+        if AdvisorServeOnly.on():
+            print(f"❌ The role cannot move here: {NO_FORGE}.")
+            return 1
         state = ForgeSettings.state()
         record = NodePairing.find(state.get("record_node") or "")
         if record is None:

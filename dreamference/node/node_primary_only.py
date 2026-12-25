@@ -118,10 +118,13 @@ class NodePrimaryOnly:
         Returns:
             tuple[bool, bool]: Whether this machine has one, and whether it moved.
         """
+        from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.chat.searxng_sidecar import SearxngSidecar
         from dreamference.node.node_advertiser import NodeAdvertiser
         from dreamference.node.node_settings import NodeSettings
 
+        if AdvisorServeOnly.on():
+            return False, False  # it is off, and moves when it starts again
         published = SearxngSidecar.published_address()
         if published in ("", NodeSettings.search_bind_address()):
             return bool(published), False

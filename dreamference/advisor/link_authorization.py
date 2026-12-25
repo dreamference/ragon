@@ -314,6 +314,10 @@ class LinkAuthorization:
                 (root / name).unlink(missing_ok=True)
         except OSError as error:
             raise StageStopError(f"{LEFT_OVER} ({error})") from error
+        if not wipe:
+            from dreamference.advisor.serve_only import AdvisorServeOnly
+
+            AdvisorServeOnly(root, lambda line: sys.stderr.write(f"{line}\n")).turn_on_again()
 
     @staticmethod
     @contextmanager
