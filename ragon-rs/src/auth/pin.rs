@@ -145,6 +145,8 @@ pub struct Replaced {
     pub former: Option<String>,
     /// The authority's certificate it presents (PEM).
     pub presented: String,
+    /// Its cluster's authority (PEM), where the machine proved another one than `presented` to be that.
+    pub cluster: Option<String>,
 }
 
 impl std::fmt::Display for Replaced {
@@ -183,6 +185,11 @@ impl Replaced {
             // The page's certificate and those beside the pin went with the old one, as in [`reset`].
             remove(&target.with_file_name("web-ca.pem"))?;
             remove_beside(codex_home, &self.node_id)?;
+        }
+        // By it a former primary that is on again is known for one of the same cluster (tracker #2559).
+        if let Some(cluster) = &self.cluster {
+            storable(&self.node_id, cluster)?;
+            write_private(&door_path(codex_home, &self.node_id), cluster.as_bytes())?;
         }
         write_private(&record, self.node_id.as_bytes())?;
         Ok(target)
@@ -427,6 +434,18 @@ pub(crate) fn replaces(codex_home: &Path, trusted: Option<&str>, node_id: &str, 
     }
     let own = authorities(codex_home, node_id)?;
     Ok(own.is_empty() || theirs.iter().any(|one| same(one, presented) || own.iter().any(|other| same(one, other))))
+}
+
+/// Whether `node_id` and the other id last trusted at `host` are both held with no authority in common: two
+/// clusters of one name, as far as is known here.
+///
+/// # Errors
+/// As [`replaces`], or the record of the name cannot be read.
+pub(crate) fn seems_another_cluster(codex_home: &Path, host: &str, node_id: &str, presented: &str) -> anyhow::Result<bool> {
+    let trusted = trusted_at(codex_home, host)?.filter(|former| former != node_id);
+    let Some(former) = trusted else { return Ok(false) };
+    let both = held(codex_home, &former)?.is_some() && held(codex_home, node_id)?.is_some();
+    Ok(both && !replaces(codex_home, Some(&former), node_id, presented)?)
 }
 
 /// Whether `presented` is an authority of the primary last trusted at `host`: then a machine that does
@@ -825,7 +844,7 @@ mod name_tests {
     const NEW: &str = "-----BEGIN CERTIFICATE-----\nTkVX\n-----END CERTIFICATE-----\n";
 
     fn replaced(host: &str, id: &str, former: Option<&str>) -> Replaced {
-        Replaced { host: host.into(), node_id: id.into(), node_name: "box".into(), former: former.map(str::to_string), presented: NEW.into() }
+        Replaced { host: host.into(), node_id: id.into(), node_name: "box".into(), former: former.map(str::to_string), presented: NEW.into(), cluster: None }
     }
 
     #[test]
@@ -1198,7 +1217,7 @@ mod bundle_tests {
         assert_eq!(trusted_at(home, "mill.local").unwrap().as_deref(), Some("id"));
         // A node without an id would leave such a record behind.
         assert!(meet(home, "new.local", " ", "A").is_err());
-        let blank = Replaced { host: "new.local".into(), node_id: " ".into(), node_name: "box".into(), former: None, presented: "A".into() };
+        let blank = Replaced { host: "new.local".into(), node_id: " ".into(), node_name: "box".into(), former: None, presented: "A".into(), cluster: None };
         assert!(blank.trust(home).is_err());
         assert_eq!(trusted_at(home, "new.local").unwrap(), None);
     }
@@ -1210,7 +1229,7 @@ mod bundle_tests {
         let fits = "A".repeat(MAX_PIN);
         let large = "A".repeat(MAX_PIN + 1);
         let trust = |home: &Path, pem: &str| {
-            Replaced { host: "mill.local".into(), node_id: "id".into(), node_name: "box".into(), former: None, presented: pem.into() }.trust(home).map(drop)
+            Replaced { host: "mill.local".into(), node_id: "id".into(), node_name: "box".into(), former: None, presented: pem.into(), cluster: None }.trust(home).map(drop)
         };
         type Entry<'a> = &'a dyn Fn(&Path, &str) -> anyhow::Result<()>;
         let entries: [(&str, Entry, &str); 5] = [
