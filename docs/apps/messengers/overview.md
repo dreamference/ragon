@@ -71,6 +71,9 @@ message_log = true
 - An admin of the primary node reads the log in the Admin UI, on the Fleet audit log page. Other users cannot.
 - The Admin UI shows the log of the primary node only. Another node with the switch on keeps its own
   file, which no page shows. Group messages are never in it.
+- Each entry holds the time, the direction, the chat, the sender and the message text. Chat and sender
+  are the messenger's own user ID. On WeCom that is the member's `userid`, which an organisation can
+  set to the employee's account name, so the log can name people.
 - The log is a private file on the node, readable by the node's own user. Messages older than 30
   days are removed while a bridge runs, also after the switch is turned off.
 - The bridge notices a change of the switch within a minute; no restart is needed.
