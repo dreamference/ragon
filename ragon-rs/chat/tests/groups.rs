@@ -1266,3 +1266,17 @@ async fn gr11_a_turn_the_backend_refused_costs_no_allowance() {
     assert_eq!(capacity.len(), 10, "{log}");
     assert!(capacity.iter().all(|v| v["user"] == "99" && v["chat"].as_str().is_some_and(|c| !c.is_empty())), "{log}");
 }
+
+#[tokio::test]
+async fn a_command_too_long_for_an_approval_says_how_much_is_not_shown() {
+    let mut rig = rig("longcmd", false);
+    rig.allow(&["42"]);
+    let folder = rig.set_folder("one");
+    rig.say("42", true, "go").await;
+    let command = format!("echo {}; rm -rf build", "é".repeat(1_500));
+    let hidden = command.chars().count() - 1_000;
+    rig.ask(4, "commandExecution", json!({ "command": command, "cwd": folder })).await;
+    let (_, text) = rig.approvals().remove(0);
+    assert!(!text.contains("rm -rf build"), "{text}");
+    assert!(text.contains(&format!("{hidden} characters of the command are not shown")), "{text}");
+}

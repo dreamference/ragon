@@ -3515,6 +3515,11 @@ impl Hub {
                 let mut text = "Ragon wants to run a command".to_string();
                 if let Some(command) = params.get("command").and_then(Value::as_str) {
                     text.push_str(&format!(":\n```\n{}\n```", cut(command, 1000)));
+                    // Whoever approves has to know that the end of the command is not among what they read.
+                    let hidden = command.chars().count().saturating_sub(1000);
+                    if hidden > 0 {
+                        text.push_str(&format!("\n⚠️ The last {hidden} characters of the command are not shown."));
+                    }
                 }
                 if let Some(reason) = params.get("reason").and_then(Value::as_str) {
                     text.push_str(&format!("\nWhy: {}", cut(reason, 300)));
