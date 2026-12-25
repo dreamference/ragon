@@ -686,3 +686,27 @@ def test_node_door_dispatches_each_operation(monkeypatch, tmp_path, capsys):
     door["ClusterDoorSetup"].remove.assert_called_once_with(yes=False)
     door["ClusterDoorSetup"].close_model_port.assert_called_once_with()
     door["ClusterDoorSetup"].status.assert_called_once_with()
+
+
+def test_remote_remove_purge_and_yes_flags_reach_the_command(monkeypatch, tmp_path):
+    """`remote remove --yes` passes exactly what the flags say, with and without --purge."""
+    from dreamference.cli import dreamference_cli_controller as ctl
+    from dreamference.remote.remote_access import RemoteAccess
+
+    seen = []
+    monkeypatch.setattr(
+        ctl.DreamferenceCLIController,
+        "_legacy_pairing_notice",
+        classmethod(lambda cls, command: seen.append(("notice", command))),
+    )
+    monkeypatch.setattr(
+        RemoteAccess,
+        "remove",
+        classmethod(lambda cls, purge=False, yes=False: seen.append(("remove", purge, yes)) or 0),
+    )
+    assert _go(tmp_path, "remote", "remove", "--yes") == 0
+    assert _go(tmp_path, "remote", "remove", "--purge", "--yes") == 0
+    assert seen == [
+        ("remove", False, True),
+        ("remove", True, True),
+    ]
