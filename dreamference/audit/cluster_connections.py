@@ -68,7 +68,8 @@ class ClusterConnections:
     def _door_places(cls) -> dict[str, str]:
         """Return `addr:port` of each paired machine in the gate's list of nodes, with its id.
 
-        The model requests go there, and the questions for an advisor. A machine in the list that is not paired is not declared.
+        The model requests go there, and the questions for an advisor. A machine in the list that is
+        not paired is not declared.
 
         Raises:
             ValueError: The list is damaged. A missing one is an empty list.
