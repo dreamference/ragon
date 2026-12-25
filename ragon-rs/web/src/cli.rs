@@ -1683,15 +1683,20 @@ fn spawn_gated_scheduler(
     GatedScheduler { stop_tx, task }
 }
 
-/// Whether a failed bind means that the port is not to be had.
-fn port_is_held(failed: std::io::ErrorKind, _windows: bool) -> bool {
-    failed == std::io::ErrorKind::AddrInUse
+/// Whether a failed bind means that the port is not to be had. Windows answers "access denied"
+/// (WSAEACCES) for a port that a program holds for itself alone or that the system has reserved.
+fn port_is_held(failed: std::io::ErrorKind, windows: bool) -> bool {
+    failed == std::io::ErrorKind::AddrInUse || (windows && failed == std::io::ErrorKind::PermissionDenied)
 }
 
 /// Whether a program other than this user's running server listens on `port` here. launchd would start
 /// the new server over and over, and the caller be told that it runs.
-fn taken_by_another(state: &Path, port: u16, _lan: bool) -> bool {
-    let busy = std::net::TcpListener::bind(("127.0.0.1", port)).is_err_and(|err| port_is_held(err.kind(), cfg!(windows)));
+///
+/// Asked for the addresses the server will bind ([`bind`]): with `lan` the wildcard too, which a
+/// program on one other address of this machine keeps from it.
+fn taken_by_another(state: &Path, port: u16, lan: bool) -> bool {
+    let held = |address: [u8; 4]| std::net::TcpListener::bind(SocketAddr::from((address, port))).is_err_and(|err| port_is_held(err.kind(), cfg!(windows)));
+    let busy = held([127, 0, 0, 1]) || (lan && held([0, 0, 0, 0]));
     busy && !(running_port(state) == port && probe(state, port).is_some())
 }
 
