@@ -142,6 +142,40 @@ def test_a_node_that_is_not_a_seeded_one_is_stopped_and_refused(tmp_path, monkey
     assert not NODE["pid_file"](home).exists()
 
 
+def test_a_failed_rebuild_ends_its_own_server_where_windows_refuses_the_id(tmp_path, monkeypatch):
+    """Its reason stays the rebuild's, and neither the server nor its record is left (#2873)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    node = NODE["stop"].__globals__
+    servers = []
+
+    def run(argv, **kwargs):
+        refused = argv[0] == "taskkill"
+        said = "" if refused else "639337885642885683"
+        return subprocess.CompletedProcess(argv, int(refused), said, "ERROR: Access is denied.")
+
+    def start(home, *_):
+        servers.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]))
+        record = json.dumps([servers[0].pid, "639337885642885683"])
+        NODE["pid_file"](home).write_text(record, encoding="utf-8")
+        monkeypatch.setitem(node, "WINDOWS", os.name)
+        monkeypatch.setitem(node, "subprocess", SimpleNamespace(run=run))
+        return servers[0]
+
+    def never_up(*_):
+        raise RuntimeError("not a seeded test node")
+
+    monkeypatch.setitem(node, "start", start)
+    monkeypatch.setitem(node, "wait_until_up", never_up)
+    try:
+        with pytest.raises(RuntimeError, match="not a seeded test node"):
+            NODE["main"](arguments(tmp_path))
+        assert servers[0].poll() is not None
+        assert not NODE["pid_file"](tmp_path / "home").exists()
+    finally:
+        servers[0].kill()
+        servers[0].wait()
+
+
 def test_a_used_home_is_never_removed_and_a_reused_pid_is_left_alone(tmp_path):
     used = tmp_path / "home"
     (used / ".local" / "share" / "dreamference").mkdir(parents=True)
