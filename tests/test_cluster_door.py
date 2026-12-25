@@ -754,6 +754,14 @@ def test_the_doors_start_has_older_pairings_checked_without_waiting_for_them(mon
         release.set()
 
 
+def test_the_page_and_the_gate_get_the_path_the_door_judged(door):
+    status, body = door.ask(f"http://{HOST}/%61gain?u=http://x/v1/models")
+    assert (status, json.loads(body)["path"]) == (200, "/again?u=http://x/v1/models")
+    status, body = door.ask("/v1/%6dodels")
+    assert (status, json.loads(body)["path"]) == (200, "/v1/models")
+    assert door.ask("ftp://x/again")[0] == 400
+
+
 def test_what_is_no_request_is_refused(door):
     with door.connect() as link:
         link.sendall(b"hello\r\n\r\n")
