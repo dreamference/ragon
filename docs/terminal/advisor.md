@@ -13,7 +13,7 @@ The advisor is a second, larger model that you can ask for advice when a task is
 
 A native Windows node cannot be one of the two yet. Its node program does not answer the requests that the halves send each other, so setup refuses on either node and changes nothing.
 
-While an advisor is set up, it may use nearly all of each node's memory, and those two nodes serve the advisor only.
+While an advisor is set up, it may use nearly all of each node's memory, and those two nodes serve the advisor only: search, image search, speech-to-text, mail, the code forge and the desktop session are off there until you remove the advisor.
 
 ## Ask for advice
 

@@ -74,10 +74,18 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 1. Pair the two boxes, if they are not paired.
 2. Start setup from either interface. It measures the link, checks the free disk, downloads the model's weight files whole,
    verifies their hashes and converts this box's half. TODO(P-load report): conversion time (once); TODO(P-load report): load time.
-3. Setup switches each box to text-only (no desktop) to free memory. Users are told before it happens, and the
+3. Setup switches each box to text-only (no desktop) to free memory. At a terminal it asks once before that, and a no changes nothing. The
    change is reversible.
 4. Half 1 stays loaded. Half 0 loads its layers for each question and frees them after the answer. While the Advisor is set up the two
    boxes serve it only; a command switches them back.
+
+## What an advisor machine does not run
+
+An advisor machine needs no desktop session and runs nothing beside its half of the model: no search, image search, speech-to-text, mail, embedding or text-to-speech service, and never the [code forge](forge.md). Updates, the watchdog and status go on. Setup stops these services before the model loads and says so in one line, and `ragon-admin server start` stops one that runs all the same. `ragon-admin status` and `ragon-admin advisor status` show what is off. Containers are stopped, not removed, and the forge's data stays on the disk.
+
+`ragon-admin advisor remove` starts exactly what ran before, and so does the end of the pairing. A service that does not start is tried again at the next `ragon-admin server start`. This follows from the setup; there is no switch for it. A single machine that serves a whole advisor model is no half of a pair and keeps its services.
+
+The text-only mode takes effect at the next boot. To end a desktop session that runs now, without a reboot, run `sudo systemctl isolate multi-user.target`; this closes every program in it. `ragon-admin advisor text-only off` brings the desktop back at the next boot. Ragon changes the boot target only, never the display manager.
 
 ## In a session
 

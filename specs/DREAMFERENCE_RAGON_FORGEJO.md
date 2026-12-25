@@ -256,7 +256,7 @@ What grows is everything around the repositories: job logs, artefacts, dumps, an
 
 ## 6. Backups, moving the role, and failover
 
-- **Nightly backup:** `forgejo dump` on the forge of record (06:30 local by default), copied by name over SSH to two other nodes. Each repository is also kept as a `git bundle --all`. Seven daily and four weekly copies are kept. Private repositories are in the dump; that's the only way they leave the main node, and only to the owner's own nodes.
+- **Nightly backup:** `forgejo dump` on the forge of record (06:30 local by default), copied by name over SSH to two other nodes. An advisor machine is never one of them: it runs no forge and holds no copy (tracker #2862), and with too few other nodes `ragon-admin status` says so. Each repository is also kept as a `git bundle --all`. Seven daily and four weekly copies are kept. Private repositories are in the dump; that's the only way they leave the main node, and only to the owner's own nodes.
 - **Restore test:** monthly, a mirror node restores the latest dump into a scratch instance and compares every ref.
 ### 6.1 Moving the role (planned)
 
