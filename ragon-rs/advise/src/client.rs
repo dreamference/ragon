@@ -155,32 +155,73 @@ fn request(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout:
         payload.len()
     );
     stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(payload.as_bytes())).map_err(|e| e.to_string())?;
-    let raw = read_reply(stream)?;
+    let raw = read_to_its_end(stream)?;
     parse_response(&raw)
 }
 
-fn parse_response(raw: &[u8]) -> Result<Response, String> {
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("incomplete response")?;
-    let head = String::from_utf8_lossy(&raw[..split]).to_string();
-    let status: u16 = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or("bad status line")?;
-    let mut body = raw[split + 4..].to_vec();
-    if head.to_lowercase().contains("transfer-encoding: chunked") {
-        let mut out = Vec::new();
-        let mut rest = &body[..];
-        while let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") {
-            let size_line = String::from_utf8_lossy(&rest[..eol]);
-            let size_text = size_line.trim().split(';').next().unwrap_or("0");
-            // `from_str_radix` takes a leading `+`: a size line must be hex digits only.
-            let size = if size_text.bytes().all(|b| b.is_ascii_hexdigit()) { usize::from_str_radix(size_text, 16).unwrap_or(0) } else { 0 };
-            let Some(end) = (eol + 2).checked_add(size) else { break };
-            if size == 0 || rest.len() < end {
-                break;
-            }
-            out.extend_from_slice(&rest[eol + 2..end]);
-            rest = &rest[end.saturating_add(2).min(rest.len())..];
+/// Reads a reply up to the end it declares, or to the end of the connection when it declares none. A reply
+/// that is here whole counts however the connection ends: the server's end can stay open longer than the
+/// answer takes and then be reset (on Windows by a child process that inherited it; ragon-tracker#2800).
+fn read_to_its_end(mut reader: impl Read) -> Result<Vec<u8>, String> {
+    let (mut raw, mut buf) = (Vec::new(), [0; 8192]);
+    while !is_whole(&raw)? {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(read) => raw.extend_from_slice(&buf[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.to_string()),
         }
-        body = out;
     }
+    Ok(raw)
+}
+
+/// Whether everything the reply declares is here; an error once it is over the limit.
+fn is_whole(raw: &[u8]) -> Result<bool, String> {
+    let mut size = raw.len();
+    let mut whole = false;
+    if let Some((head, body)) = split_head(raw) {
+        if is_chunked(&head) {
+            whole = join_chunks(body).1;
+        } else if let Some(length) = head.lines().find_map(|line| line.strip_prefix("content-length:")?.trim().parse::<usize>().ok()) {
+            size = size.max((raw.len() - body.len()).saturating_add(length));
+            whole = body.len() >= length;
+        }
+    }
+    if size as u64 > MAX_REPLY_BYTES { Err(REPLY_TOO_LARGE.into()) } else { Ok(whole) }
+}
+
+/// The head in lower case, and the body as far as it is here.
+fn split_head(raw: &[u8]) -> Option<(String, &[u8])> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    Some((String::from_utf8_lossy(&raw[..split]).to_lowercase(), &raw[split + 4..]))
+}
+
+fn is_chunked(head: &str) -> bool {
+    head.contains("transfer-encoding: chunked")
+}
+
+/// The chunks that are here in full, joined, and whether the one that ends the body is here too.
+fn join_chunks(mut rest: &[u8]) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    while let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") {
+        let size_line = String::from_utf8_lossy(&rest[..eol]);
+        let size_text = size_line.trim().split(';').next().unwrap_or("0");
+        // `from_str_radix` takes a leading `+`: a size line must be hex digits only.
+        let size = if size_text.bytes().all(|b| b.is_ascii_hexdigit()) { usize::from_str_radix(size_text, 16).unwrap_or(0) } else { 0 };
+        if size == 0 {
+            return (out, true);
+        }
+        let Some(end) = (eol + 2).checked_add(size).filter(|end| rest.len() >= *end) else { break };
+        out.extend_from_slice(&rest[eol + 2..end]);
+        rest = &rest[end.saturating_add(2).min(rest.len())..];
+    }
+    (out, false)
+}
+
+fn parse_response(raw: &[u8]) -> Result<Response, String> {
+    let (head, body) = split_head(raw).ok_or("incomplete response")?;
+    let status: u16 = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or("bad status line")?;
+    let body = if is_chunked(&head) { join_chunks(body).0 } else { body.to_vec() };
     Ok(Response { status, body: String::from_utf8_lossy(&body).to_string() })
 }
 
@@ -277,6 +318,81 @@ mod tests {
         server.join().unwrap();
         assert!(matches!(probe, Probe::Down(reason) if reason == REPLY_TOO_LARGE));
         assert!(matches!(completion, Err(CallError::Failed(reason)) if reason == REPLY_TOO_LARGE));
+    }
+
+    const WHOLE: &str = "{\"choices\":[{\"message\":{\"content\":\"advice\"}}]}";
+
+    /// One completion from a server that sends `reply` and then does `end` with the connection.
+    fn answered_by(reply: String, end: impl FnOnce(TcpStream) + Send) -> Result<String, CallError> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ep = parse_url(&format!("http://{}", listener.local_addr().unwrap()), None).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                // Not the whole request: a close with unread bytes is a reset, on every system.
+                stream.read_exact(&mut [0; 16]).unwrap();
+                stream.write_all(reply.as_bytes()).unwrap();
+                end(stream);
+            });
+            complete_with_timeout(&ep, "m", "s", "u", 50, "high", Some(Duration::from_secs(3)))
+        })
+    }
+
+    /// The two ways a reply says where it ends.
+    fn whole_replies() -> [String; 2] {
+        let head = "HTTP/1.1 200 OK\r\nConnection: close\r\n";
+        [
+            format!("{head}Content-Length: {}\r\n\r\n{WHOLE}", WHOLE.len()),
+            format!("{head}Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{WHOLE}\r\n0\r\n\r\n", WHOLE.len()),
+        ]
+    }
+
+    /// On Windows a child process can keep the server's connection open past its answer, and the
+    /// connection is reset when that child ends (ragon-tracker#2800).
+    #[test]
+    fn an_answer_that_arrived_whole_does_not_wait_for_the_end_of_the_connection() {
+        for reply in whole_replies() {
+            // Open until the call has returned: its own end of the connection closes then.
+            let answer = answered_by(reply.clone(), |mut stream| drop(stream.read_to_end(&mut Vec::new())));
+            assert_eq!(answer.as_deref().ok(), Some("advice"), "{answer:?} for {reply}");
+        }
+    }
+
+    #[test]
+    fn an_answer_that_arrived_whole_survives_a_reset() {
+        for reply in whole_replies() {
+            let answer = answered_by(reply.clone(), |stream| {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(stream);
+            });
+            assert_eq!(answer.as_deref().ok(), Some("advice"), "{answer:?} for {reply}");
+        }
+    }
+
+    #[test]
+    fn a_reset_in_the_middle_of_an_answer_is_still_an_error() {
+        let cut = [
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{WHOLE}", WHOLE.len() + 1),
+            format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{WHOLE}\r\n", WHOLE.len()),
+            format!("HTTP/1.1 200 OK\r\n\r\n{WHOLE}"),
+        ];
+        for reply in cut {
+            let answer = answered_by(reply.clone(), |stream| {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(stream);
+            });
+            assert!(matches!(answer, Err(CallError::Failed(_))), "{answer:?} for {reply}");
+        }
+    }
+
+    #[test]
+    fn a_declared_length_over_the_byte_limit_is_refused_at_once() {
+        let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {MAX_REPLY_BYTES}\r\n\r\n");
+        let answer = answered_by(reply, |stream| {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(stream);
+        });
+        assert!(matches!(&answer, Err(CallError::Failed(why)) if why == REPLY_TOO_LARGE), "{answer:?}");
     }
 
     #[test]

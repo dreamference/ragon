@@ -150,6 +150,11 @@ impl Session {
     fn rounds(&self) -> Vec<u64> {
         self.records().iter().filter_map(|record| record["round"].as_u64()).collect()
     }
+    /// How each consult ended and why, for a red meeting.
+    fn told(&self) -> String {
+        let read = |name: &str| std::fs::read_to_string(self.env.home.join(name)).unwrap_or_default();
+        format!("{}{}", read("calls.jsonl"), read("s1.log"))
+    }
     fn retries(&self) -> usize {
         self.records().iter().filter(|record| record["retry_passed"] == true).count()
     }
@@ -196,7 +201,7 @@ fn two_answers_at_the_same_moment_both_count() {
             s.fails(command, 1);
         }
         if (&after_old[..], &s.rounds()[..]) != (&[1, 1], &[1, 1, 2, 2]) {
-            wrong.push(format!("meeting {meeting}: {after_old:?} after the old failures, {:?} after the new ones", s.rounds()));
+            wrong.push(format!("meeting {meeting}: {after_old:?} after the old failures, {:?} after the new ones\n{}", s.rounds(), s.told()));
         }
     }
     assert!(wrong.is_empty(), "{} of {MEETINGS}:\n{}", wrong.len(), wrong.join("\n"));
