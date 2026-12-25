@@ -1355,7 +1355,9 @@ fn install(opts: &Options) -> i32 {
             println!("performance counters: {account} is a member of Performance Monitor Users (the engine's memory check reads the GPU's)");
         }
         for work in Work::ALL {
-            match crate::job_service::ensure(work, &opts.name) {
+            use crate::job_service::{ensure, program, remove};
+            // One an earlier node left behind is made anew: the installer has reset the folders' rights.
+            match remove(work, &opts.name, &program(&opts.name)).and_then(|_| ensure(work, &opts.name)) {
                 Ok(made) => made.iter().for_each(|line| println!("{line}")),
                 Err(e) => {
                     eprintln!("server install: the service {}: {e}; the service is removed again", work.name(&opts.name));
