@@ -241,7 +241,9 @@ describe("App", () => {
  * The chat's composer in the whole window, on an open chat in a project. The stand-in keeps the
  * queue the app-server would keep and announces each change to it, as the server does.
  */
-async function openChat({ prefs = {}, turns = [] as unknown[] } = {}) {
+const SHEETS = { id: "sheets@team", name: "sheets", installed: true, enabled: true, keywords: [] };
+
+async function openChat({ prefs = {}, turns = [] as unknown[], plugins = [SHEETS] } = {}) {
   const queue: { id: string; input: unknown; clientUserMessageId: string }[] = [];
   const stored: Record<string, unknown> = { welcomed: true, ...prefs };
   let queued = 0;
@@ -268,9 +270,7 @@ async function openChat({ prefs = {}, turns = [] as unknown[] } = {}) {
     };
     switch (method) {
       case "thread/resume": return reply({ thread: { ...THREAD, turns } });
-      case "plugin/list": return reply({ marketplaces: [{ name: "team", path: "/plugins/team", plugins: [
-        { id: "sheets@team", name: "sheets", installed: true, enabled: true, keywords: [] },
-      ] }] });
+      case "plugin/list": return reply({ marketplaces: [{ name: "team", path: "/plugins/team", plugins }] });
       case "thread/fork": return reply({ thread: { ...THREAD, id: "thread-2" } });
       case "skills/list": return reply({ data: [{ cwd: THREAD.cwd, errors: [], skills: [
         { name: "changelog", description: "Write the changelog", path: "/skills/changelog/SKILL.md", scope: "user", enabled: true },
@@ -460,11 +460,28 @@ describe("The composer in the window", () => {
     expect(host.querySelector(".add-menu")).toBeNull();
   });
 
-  // bug #3816: the window gives the composer no plugins, so the menu has no Plugins group.
-  it.fails("lists an installed plugin in the add menu (#3529)", async () => {
+  it("lists an installed plugin in the add menu (#3529)", async () => {
     await openChat();
     await act(async () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Add"]')!.click());
     expect(host.querySelector(".add-menu h3")?.textContent).toBe("Plugins");
+  });
+  it("lists only the installed plugins that are on, and mentions the chosen one in the turn (#3816)", async () => {
+    const chat = await openChat({ plugins: [SHEETS, { ...SHEETS, id: "slides@team", name: "slides", installed: false }, { ...SHEETS, id: "mail@team", name: "mail", enabled: false }] });
+    await chat.click('.composer button[aria-label="Add"]');
+    expect(Array.from(host.querySelectorAll(".add-menu h3 ~ button"), (entry) => entry.textContent)).toEqual(["sheets"]);
+    await chat.click(".add-menu h3 ~ button");
+    expect(chat.box.value).toBe("@sheets ");
+    await chat.write("@sheets total the column");
+    await chat.press("Enter");
+    await vi.waitFor(() => expect(chat.sent("turn/start")).toHaveLength(1));
+    expect(chat.sent("turn/start")[0].input).toEqual([...words("@sheets total the column"), { type: "mention", name: "sheets", path: "plugin://sheets@team" }]);
+  });
+
+  it("shows no Plugins heading when no plugin is installed (#3816)", async () => {
+    const chat = await openChat({ plugins: [{ ...SHEETS, installed: false }] });
+    await chat.click('.composer button[aria-label="Add"]');
+    expect(host.querySelector(".add-menu")).not.toBeNull();
+    expect(host.querySelector(".add-menu h3")).toBeNull();
   });
 });
 
