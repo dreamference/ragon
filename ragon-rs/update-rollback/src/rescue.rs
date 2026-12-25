@@ -150,14 +150,7 @@ pub fn run_on(
     let count = found.len();
     for state in found {
         // The files too: a user's own file stays theirs in a folder that was closed later.
-        let read = [
-            state.join(RECORD),
-            state.join(PLACE),
-            folders.generations.clone(),
-        ]
-        .iter()
-        .try_for_each(|path| trusted(path))
-        .and_then(|()| Place::read(&state));
+        let read = trusted_place(folders, trusted, &state, &state.join(RECORD));
         let asked = read.map(|place| {
             if args != ["--resume"] {
                 return (
@@ -266,15 +259,9 @@ pub(crate) fn which(
         if foreign(&state) || foreign(&state.join(RECORD)) {
             continue;
         }
-        let found = [
-            state.join(RECORD),
-            state.join(PLACE),
-            folders.generations.clone(),
-        ]
-        .iter()
-        .try_for_each(|path| trusted(path))
-        .and_then(|()| {
-            let layout = Place::read(&state)?.layout(folders);
+        let place = trusted_place(folders, trusted, &state, &state.join(RECORD));
+        let found = place.and_then(|place| {
+            let layout = place.layout(folders);
             #[cfg(unix)]
             return entries::installed(&layout, program);
             #[cfg(windows)]
@@ -298,6 +285,25 @@ pub(crate) fn which(
     Ok(vec![program.into()])
 }
 
+/// The place in the folder `state`, if only administrators can write `record`, the place and the kept
+/// versions. A client alone has its versions in a folder of its own, which the place names.
+fn trusted_place(
+    folders: &Folders,
+    trusted: fn(&Path) -> Result<()>,
+    state: &Path,
+    record: &Path,
+) -> Result<Place> {
+    for path in [record, &state.join(PLACE), &folders.generations] {
+        trusted(path)?;
+    }
+    let place = Place::read(state)?;
+    let kept = place.layout(folders).generations;
+    if !files::is_gone(&kept) {
+        trusted(&kept)?;
+    }
+    Ok(place)
+}
+
 /// `--start=<service> -- <command line>`: what a guarded service entry runs, in the account of its
 /// service. On Windows it returns when the service has ended, with its exit code; elsewhere only if
 /// nothing was started.
@@ -312,14 +318,7 @@ fn start(
     let state = found
         .first()
         .ok_or_else(|| format!("{service} was not started: {NOT_SET_UP}"))?;
-    [
-        state.clone(),
-        state.join(PLACE),
-        folders.generations.clone(),
-    ]
-    .iter()
-    .try_for_each(|path| trusted(path))?;
-    let layout = Place::read(state)?.layout(folders);
+    let layout = trusted_place(folders, trusted, state, state)?.layout(folders);
     #[cfg(unix)]
     return Err(entries::start(&layout, service, args));
     #[cfg(windows)]
