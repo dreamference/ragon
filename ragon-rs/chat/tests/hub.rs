@@ -1,5 +1,6 @@
 //! The conversation model against a scripted agent: no `ragon web`, no messenger.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -69,6 +70,10 @@ fn rig(tag: &str, script: Script, airgapped: bool, tweak: impl FnOnce(&mut HubCo
 }
 
 fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, tweak: impl FnOnce(&mut HubConfig)) -> Rig {
+    rig_built(tag, script, airgap, tweak, |hub| hub)
+}
+
+fn rig_built(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, tweak: impl FnOnce(&mut HubConfig), build: impl FnOnce(Hub) -> Hub) -> Rig {
     let dir = scratch(tag);
     let (agent, mut commands) = AgentHandle::channel();
     let log = Log::default();
@@ -211,7 +216,7 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
     let mut config = HubConfig::new(dir.clone());
     config.draft_interval = Duration::from_millis(10);
     tweak(&mut config);
-    let mut hub = Hub::new(config, agent, airgap);
+    let mut hub = build(Hub::new(config, agent, airgap));
     let (tg_tx, telegram) = mpsc::unbounded_channel();
     let (mx_tx, matrix) = mpsc::unbounded_channel();
     hub.add_adapter("telegram", tg_tx);
@@ -1035,28 +1040,47 @@ async fn a_screenshot_goes_in_as_its_text_and_as_an_image_for_a_model_that_takes
 }
 
 
+/// Waits for the hub's `n`th turn, completes it and waits until the hub has ended it.
+async fn complete_turn(rig: &mut Rig, thread: &str, n: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while rig.log.params("turn/start").len() < n {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("no turn/start in time");
+    rig.events.send(event("turn/completed", json!({ "threadId": thread, "turn": { "id": "tu1", "status": "completed", "items": [] } }))).unwrap();
+    while !matches!(next(&mut rig.telegram).await, Outbound::TurnEnded { .. }) {}
+}
+
 /// A message after a long silence starts a new thread and says how to go back; `/use 2` does.
 #[tokio::test]
 async fn a_message_after_a_long_silence_starts_a_new_thread() {
-    let mut rig = rig("silence", default_script(), false, |config| {
-        config.settings.new_thread_after = Some(Duration::from_millis(300));
-    });
+    // The silence is measured on the test's own clock: a stalled machine adds none.
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = now.clone();
+    let mut rig = rig_built(
+        "silence",
+        default_script(),
+        Box::new(|| false),
+        |config| config.settings.new_thread_after = Some(Duration::from_millis(300)),
+        |hub| hub.with_silence_clock(Box::new(move || clock.load(Ordering::SeqCst))),
+    );
     rig.inbound.send(text(CHAT, "about a song")).unwrap();
-    settle().await;
-    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } }))).unwrap();
-    settle().await;
-    // Soon after: the same thread.
-    rig.inbound.send(text(CHAT, "and the chorus?")).unwrap();
-    settle().await;
-    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } }))).unwrap();
-    assert_eq!(rig.log.params("thread/start").len(), 1);
+    complete_turn(&mut rig, "th1", 1).await;
+    // The test machine stalls for longer than the gap.
     tokio::time::sleep(Duration::from_millis(400)).await;
+    // Soon after on the hub's clock: the same thread.
+    rig.inbound.send(text(CHAT, "and the chorus?")).unwrap();
+    complete_turn(&mut rig, "th1", 2).await;
+    assert_eq!(rig.log.params("thread/start").len(), 1);
+    now.fetch_add(400, Ordering::SeqCst);
     while rig.telegram.try_recv().is_ok() {}
     rig.inbound.send(text(CHAT, "compare it with a Dyson")).unwrap();
     let notice = next_settled(&mut rig.telegram).await;
     let Outbound::Notice { text: line, .. } = notice else { panic!("{notice:?}") };
     assert!(line.starts_with("New thread (the last message was") && line.ends_with("; /use 2 to go back."), "{line}");
-    settle().await;
+    complete_turn(&mut rig, "th2", 3).await;
     assert_eq!(rig.log.params("thread/start").len(), 2);
     let threads = ragon_chat::store::Threads::load(&rig.dir);
     assert_eq!(threads.chats[CHAT].current.as_deref(), Some("th2"));
