@@ -833,11 +833,17 @@ impl Renderer {
     /// Sends one message. Somebody can be invited to a direct chat at any time, so who reads it is
     /// asked right before each one; a group's output goes to the group.
     async fn deliver(&self, room: &str, content: Value) -> Result<String, MatrixError> {
+        self.may_send(room).await?;
+        self.api.send(room, content).await
+    }
+
+    /// Fails when `room` is a direct chat that somebody else can read.
+    async fn may_send(&self, room: &str) -> Result<(), MatrixError> {
         if !is_group(&self.dir, room) && private_reader(&self.api, &self.dir, &self.user_id, room).await?.is_none() {
             let error = format!("somebody else can read {room}, so a private message was not sent there");
             return Err(MatrixError { errcode: NOT_PRIVATE.to_string(), error });
         }
-        self.api.send(room, content).await
+        Ok(())
     }
 
     fn formatted(markdown: &str, msgtype: &str) -> Value {
@@ -906,7 +912,13 @@ impl Renderer {
             Outbound::ThreadNamed { .. } | Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => {}
             Outbound::File { name, bytes, .. } => {
                 let size = bytes.len();
-                let sent = match self.api.upload(&name, bytes).await {
+                // An upload puts the file on the homeserver, so who reads the room is asked first.
+                // `deliver` asks again: somebody can come in while the file goes up.
+                let uploaded = match self.may_send(&room).await {
+                    Ok(()) => self.api.upload(&name, bytes).await,
+                    Err(err) => Err(err),
+                };
+                let sent = match uploaded {
                     Ok(uri) => self.deliver(&room, json!({ "msgtype": "m.file", "body": name, "filename": name, "url": uri, "info": { "size": size } })).await.map(|_| ()),
                     Err(err) => Err(err),
                 };

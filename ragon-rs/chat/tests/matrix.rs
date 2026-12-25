@@ -983,6 +983,19 @@ async fn who_reads_a_room_is_checked_before_every_message() {
     file.stand.who.lock().unwrap().eve_after = Some("/upload");
     file.renderer.render(Outbound::File { chat: "matrix:!dm:x".into(), name: "a.txt".into(), bytes: b"private".to_vec() }).await;
     assert_eq!(file.sent(), Vec::<String>::new(), "neither the file nor a line about it");
+    assert_eq!(file.stand.calls("POST", "/_matrix/media/v3/upload").len(), 1, "the invitation came during the upload");
+}
+
+/// The bytes of a file are on the homeserver once they are uploaded, whether or not a message follows.
+#[tokio::test]
+async fn a_file_is_not_uploaded_where_somebody_else_can_read_the_room() {
+    for (n, (why, who)) in others().into_iter().enumerate() {
+        let rig = rig(&format!("upload-{n}"), false).await;
+        *rig.stand.who.lock().unwrap() = who;
+        rig.renderer.render(Outbound::File { chat: "matrix:!dm:x".into(), name: "a.txt".into(), bytes: b"private".to_vec() }).await;
+        assert_eq!(rig.stand.calls("POST", "/_matrix/media/v3/upload"), [], "{why}");
+        assert_eq!(rig.sent(), Vec::<String>::new(), "{why}");
+    }
 }
 
 /// The homeserver does not repeat the member count when groups are turned off.
