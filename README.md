@@ -285,7 +285,7 @@ On DGX Spark: DGX OS 7 or Ubuntu 24.04, Docker with the NVIDIA Container Toolkit
 <details>
 <summary><b>Does anything ever go out to the internet?</b></summary>
 
-Only what you or the helper ask for: a web search through a search service that runs on your own machine, and the downloads on first use. With `/airgapped on`, all of it is off.
+Only what you or the helper ask for: a web search through a search service that runs on your own machine, and the downloads on first use. With `/airgapped on`, the agent's sandboxed commands have no network, and web search and page fetch are off. It does not turn off everything: [see what the air gap does not cover](https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions).
 
 </details>
 
