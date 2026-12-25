@@ -974,3 +974,32 @@ def test_searxng_status_reports_each_engine_state_from_the_container(monkeypatch
     assert "⏸️  duckduckgo web" in out and "suspended" in out.split("duckduckgo web")[1]
     assert "·  wikipedia" in out and "off" in out
     assert "No web engine is answering" not in out
+
+
+def test_node_certificates_flags_reach_the_handler(monkeypatch, tmp_path):
+    """`node certificates --renew/--replace-primary` pass the flags to the renewal it runs."""
+    from dreamference.node import node_certificate
+
+    seen = []
+    monkeypatch.setattr(
+        node_certificate.NodeCertificate,
+        "is_primary",
+        classmethod(lambda cls: True),
+    )
+    monkeypatch.setattr(
+        node_certificate.NodeCertificate,
+        "renew_all",
+        classmethod(lambda cls, **kw: seen.append(("renew_all", kw)) or []),
+    )
+    monkeypatch.setattr(
+        node_certificate.NodeCertificate,
+        "replace_primary",
+        classmethod(lambda cls, **kw: seen.append(("replace_primary", kw)) or []),
+    )
+    timer = importlib.import_module("dreamference.node.cluster_certificate_timer")
+    monkeypatch.setattr(timer.ClusterCertificateTimer, "install", classmethod(lambda cls: True))
+    monkeypatch.setattr(node_certificate.NodeCertificate, "lines", classmethod(lambda cls: []))
+
+    assert _go(tmp_path, "node", "certificates", "--renew") == 0
+    assert _go(tmp_path, "node", "certificates", "--replace-primary") == 0
+    assert seen == [("renew_all", {}), ("replace_primary", {})]

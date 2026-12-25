@@ -488,9 +488,55 @@ async fn uploads_go_to_an_ask_threads_folder_within_the_caps() {
     let (status, _, _) = call(&server, upload("/api/upload?thread=thr-1&name=a.png&kind=image".into(), big)).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert!(!folder.join("a.png").exists());
+    // A kind that is neither an image nor a file is refused, and nothing is written.
+    let (status, _, body) = call(&server, upload("/api/upload?thread=thr-1&name=b.txt&kind=video".into(), b"x".to_vec())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(!folder.join("b.txt").exists());
     // Not an Ask thread: no folder of the user's is ever written.
     let (status, _, _) = call(&server, upload("/api/upload?thread=thr-other&name=a.txt&kind=file".into(), b"x".to_vec())).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A picture an answer shows: a signed-in user gets the stored bytes as a JPEG; every other path under
+/// /images/ is 404, a file the service did not write and a link out of the store among them.
+#[tokio::test]
+async fn a_stored_answer_image_is_given_byte_for_byte_and_nothing_else_is() {
+    let scratch = scratch("images");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    let cookie = sign_in(&server).await;
+    let store = scratch.dir.join("images");
+    std::fs::create_dir_all(store.join("sub")).unwrap();
+    let get = |path: String| {
+        let server = server.clone();
+        let request = request("GET", &path).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+        async move {
+            let response = server::router(server).oneshot(request).await.unwrap();
+            let (parts, body) = response.into_parts();
+            (parts.status, parts.headers, axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec())
+        }
+    };
+    // Not text, so a lossy copy would differ.
+    let stored: [(&str, &[u8]); 2] = [("0123456789abcdef.jpg", b"\xff\xd8\xff\xe0first\x00"), ("fedcba9876543210.jpg", b"\xff\xd8\xff\xe1second\x80")];
+    for (name, bytes) in stored {
+        std::fs::write(store.join(name), bytes).unwrap();
+    }
+    for (name, bytes) in stored {
+        let (status, headers, body) = get(format!("/images/{name}")).await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "image/jpeg");
+        assert_eq!(body, bytes, "{name}");
+    }
+
+    std::fs::write(store.join("notes.txt"), b"private").unwrap();
+    std::fs::write(store.join("sub").join("0123456789abcdef.jpg"), b"private").unwrap();
+    std::fs::write(scratch.dir.join("secret"), b"private").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(scratch.dir.join("secret"), store.join("aaaaaaaaaaaaaaaa.jpg")).unwrap();
+    for path in ["/images/1111111111111111.jpg", "/images/notes.txt", "/images/sub/0123456789abcdef.jpg", "/images/..%2Fsecret", "/images/aaaaaaaaaaaaaaaa.jpg"] {
+        let (status, _, body) = get(path.to_string()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert_ne!(body, b"private", "{path}");
+    }
 }
 
 /// The New project dialog's routes (project_folders.rs): a project's own folder from its name, a

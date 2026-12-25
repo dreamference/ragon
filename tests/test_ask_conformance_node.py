@@ -1,7 +1,9 @@
 """The reset command, with a stand-in web server on the seeded home's own account store."""
 
+import contextlib
 import json
 import os
+import random
 import runpy
 import shlex
 import shutil
@@ -9,6 +11,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -51,10 +54,21 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Node).serve_forever()
 """
 
 
+def port_nobody_is_given() -> int:
+    """A free loopback port below the ranges from which systems give a socket one unasked.
+
+    The server binds it only after the second node is paired: a port from such a range could be
+    given to any other socket of the machine in between (bug #3542).
+    """
+    for port in random.sample(range(20000, 30000), 100):
+        with socket.socket() as free, contextlib.suppress(OSError):
+            free.bind(("127.0.0.1", port))
+            return port
+    raise RuntimeError("no free port between 20000 and 30000")
+
+
 def arguments(tmp_path, name="askconf-a"):
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
+    port = port_nobody_is_given()
     script = tmp_path / "server.py"
     script.write_text(SERVER, encoding="utf-8")
     serve = [sys.executable, str(script), str(port), name, str(ROOT)]
@@ -105,12 +119,74 @@ def test_a_rebuild_replaces_the_server_and_the_home(ends_by_id, tmp_path, monkey
     assert not NODE["pid_file"](home).exists()
 
 
+def test_a_server_that_windows_does_not_end_is_named_and_stays_on_record(tmp_path, monkeypatch):
+    """Tracker #2873: taskkill is refused in a session with a reduced token."""
+    home = tmp_path / "home"
+    record = json.dumps([4242, "639337885642885683"])
+    NODE["pid_file"](home).write_text(record, encoding="utf-8")
+    alive = {"4242"}
+
+    def run(argv, **kwargs):
+        if argv[0] == "taskkill":
+            if refused:
+                return subprocess.CompletedProcess(argv, 1, "", "ERROR: Access is denied.")
+            alive.remove(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        assert argv[0] == "powershell"
+        return subprocess.CompletedProcess(argv, 0, "639337885642885683\n" if alive else "", "")
+
+    node = NODE["stop"].__globals__
+    monkeypatch.setitem(node, "WINDOWS", os.name)
+    monkeypatch.setitem(node, "subprocess", SimpleNamespace(run=run))
+    refused = True
+    with pytest.raises(PermissionError, match=r"4242.*Access is denied"):
+        NODE["stop"](home)
+    assert NODE["pid_file"](home).read_text(encoding="utf-8") == record
+    refused = False
+    NODE["stop"](home)
+    assert not NODE["pid_file"](home).exists()
+
+
 def test_a_node_that_is_not_a_seeded_one_is_stopped_and_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     argv, home = arguments(tmp_path, "attic"), tmp_path / "home"
     with pytest.raises(RuntimeError, match="not a seeded test node"):
         NODE["main"](argv)
     assert not NODE["pid_file"](home).exists()
+
+
+def test_a_failed_rebuild_ends_its_own_server_where_windows_refuses_the_id(tmp_path, monkeypatch):
+    """Its reason stays the rebuild's, and neither the server nor its record is left (#2873)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    node = NODE["stop"].__globals__
+    servers = []
+
+    def run(argv, **kwargs):
+        refused = argv[0] == "taskkill"
+        said = "" if refused else "639337885642885683"
+        return subprocess.CompletedProcess(argv, int(refused), said, "ERROR: Access is denied.")
+
+    def start(home, *_):
+        servers.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]))
+        record = json.dumps([servers[0].pid, "639337885642885683"])
+        NODE["pid_file"](home).write_text(record, encoding="utf-8")
+        monkeypatch.setitem(node, "WINDOWS", os.name)
+        monkeypatch.setitem(node, "subprocess", SimpleNamespace(run=run))
+        return servers[0]
+
+    def never_up(*_):
+        raise RuntimeError("not a seeded test node")
+
+    monkeypatch.setitem(node, "start", start)
+    monkeypatch.setitem(node, "wait_until_up", never_up)
+    try:
+        with pytest.raises(RuntimeError, match="not a seeded test node"):
+            NODE["main"](arguments(tmp_path))
+        assert servers[0].poll() is not None
+        assert not NODE["pid_file"](tmp_path / "home").exists()
+    finally:
+        servers[0].kill()
+        servers[0].wait()
 
 
 def test_a_used_home_is_never_removed_and_a_reused_pid_is_left_alone(tmp_path):
@@ -280,3 +356,12 @@ def test_a_node_whose_serve_script_dropped_the_primary_setting_is_refused(tmp_pa
     advertised.unlink()
     with pytest.raises(RuntimeError, match="not the authentication primary"):
         NODE["still_primary"](tmp_path)
+
+
+def test_the_server_is_given_a_port_that_no_other_socket_gets_unasked(tmp_path) -> None:
+    """Bug #3542: another process was given the port before the server bound it."""
+    argv = arguments(tmp_path)
+    port = int(argv[argv.index("--url") + 1].rsplit(":", 1)[1])
+    given = Path("/proc/sys/net/ipv4/ip_local_port_range")
+    lowest = int(given.read_text().split()[0]) if given.exists() else 49152
+    assert port < lowest

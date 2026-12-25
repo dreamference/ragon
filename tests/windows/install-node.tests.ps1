@@ -712,6 +712,31 @@ try {
     Check "-Port is in the install record" (@(Get-Content $NodePaths.Record | Where-Object { $_ -eq "port=9123" }).Count) 1
     Check "-Port is what the health check asks" (@($Lines | Where-Object { $_ -like "ragon server status *--port 9123*" }).Count -ge 1) $true
 
+    # --- -EngineArgs: the script's own parameters and node step, with engine arguments of the user's own ---
+    $NodePaths = New-Prefix "engine-args"
+    $NodePaths.Choice = Join-Path $Temp "engine-args\node-advertise.json"
+    Reset-Log
+    $Run = [scriptblock]::Create($Tree.ParamBlock.Extent.Text + "`n" + '
+        foreach ($Statement in $Tree.EndBlock.Statements) {
+            if (($Statement -is [Management.Automation.Language.FunctionDefinitionAst] -and $Statement.Name -eq "Get-DefaultEngineArgs") -or
+                ($Statement -is [Management.Automation.Language.AssignmentStatementAst] -and $Statement.Left.Extent.Text -eq ''$DefaultModelFolders'')) {
+                Invoke-Expression $Statement.Extent.Text
+            }
+        }
+        function Say([string]$Text) { }
+        $Tag = "v0.9.10"; $NodeKind = "primary"
+        $InstallDir = Split-Path -Parent $Binaries[0]
+        $Ready = @($Binaries | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+        $NodeEngineZip = Join-Path $Temp "engine-args.zip"
+        Copy-Item -LiteralPath $Zip -Destination $NodeEngineZip
+        $NodeTools = $Tools; $NodeHooks = $Hooks; $NodeExpect = Expect $Zip; $NodeSshdConfig = ""
+        $NodeTrustedAlso = @(); $NodeWeb = @{}; $PluginMirrorInstalled = $null
+        $NodeKindFile = Join-Path $Temp "engine-args-kind"; $NodeJoinFile = Join-Path $Temp "engine-args-join"
+        Invoke-Expression $NodeStep[0].Extent.Text')
+    & $Run -Role node -EngineArgs "--model", "D:\my models\own", "--max-context", "4096"
+    $InstallLine = ([string](Read-Log | Where-Object { $_ -like "ragon server install*" } | Select-Object -First 1)).TrimEnd()
+    Check "-EngineArgs follow -- and the engine in the service command, and nothing else does" ($InstallLine -match ' -- \S*ragon-serve\.exe"? --model "D:\\my models\\own" --max-context 4096$') $true
+
     # --- the user's node choice (ragon web --lan reads it) ---
     Check "no choice file is written unless a path for it is given" (Get-Content $P.Record | Where-Object { $_ -like "choice=*" }) $null
     $PC = New-Prefix "choice"
