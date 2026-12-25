@@ -26,6 +26,9 @@ LINK_PORT: Final[int] = 7611
 STOP_WAIT_S: Final[float] = 10.0
 KILL_WAIT_S: Final[float] = 60.0  # after SIGKILL the system still frees tens of GB of weights
 START_WAIT_S: Final[float] = 900.0  # a stage listens only once its weights are loaded
+# How long a stage of a chain waits for the next one, after its own load: less than START_WAIT_S, so
+# that setup still hears the program say which stage is not there.
+NEXT_WAIT_S: Final[int] = 300
 POLL_S: Final[float] = 0.1
 LOG_LINE_CHARS: Final[int] = 200
 LOG_TAIL_BYTES: Final[int] = 64 * 1024  # the last message is in there; the log only ever grows
@@ -212,6 +215,7 @@ class ProcessAdvisorEngine:
             if not address:
                 raise RuntimeError("the peer is not on the network")
             argv += ["--peer", f"{address}:{self.link_port}"]
+            argv += ["--up-wait", str(NEXT_WAIT_S)] if last > 1 else []
         argv += ["--link-key", str(key), "--link-peers", str(peers)]
         return [*argv, "--next-link-peers", str(behind)] if 0 < half < last else argv
 

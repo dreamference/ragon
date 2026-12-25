@@ -24,13 +24,20 @@ os.environ["HOME"], os.environ["PATH"] = home, home + "/bin"
 os.execv({python!r}, [{python!r}, {box!r}, "serve", sys.argv[-1], {tag!r}])
 """
 # A stage that listens speaks the stage link, once the stage behind it takes a connection; stage 0 answers
-# each question at each effort. So does the engine's program. The text is the same on all boxes: they must
-# run one build.
+# each question at each effort. So does the engine's program. The one of a chain refuses the options that the
+# program refuses (mac_stage_options). The text is the same on all boxes: they must run one build.
 STAGE = """#!{python}
 import json, os, socket, sys, time
 sys.path[:0] = {path!r}
 a = sys.argv
 value = lambda flag: a[a.index(flag) + 1]
+if a[0].endswith("ragon-mac-stage"):
+    import mac_stage_options as options
+    if refused := options.refusal(a[1:]):
+        print("ragon-mac-stage:", refused, file=sys.stderr)
+        sys.exit(options.USAGE_EXIT)
+    if os.environ.get(options.AGREED["switch"]) != "1":
+        sys.exit(options.OFF_EXIT)
 if "--peer" in a:
     host, port = value("--peer").rsplit(":", 1)
     socket.create_connection((host, int(port)), 5).close()
@@ -39,19 +46,21 @@ if "--listen" in a:
     from pathlib import Path
     from advisor_stage_peer import StagePeer, read_key
     box = json.loads((Path.home() / "box.json").read_text())
-    assert box["environment"] is None or os.environ[box["environment"]] == "1"
     far, own = Path(box["far"]) / ".ssh" / {key!r}, read_key(value("--link-key"))
     near = SimpleNamespace(path=far)
     peer = StagePeer(near, key=own, port=int(value("--listen")), host=box["address"])
     time.sleep(120)
 else:
-    out = open(value("--out"), "a")
+    streamed = "--out" not in a and os.environ.get("RAGON_ADVISOR_STREAM_IDS") == "1"
+    out = open(value("--out"), "a") if "--out" in a else sys.stdout
     limit = int(value("--max-new"))
     for asked in map(json.loads, open(value("--prompts"))):
         for effort in value("--efforts").split(","):
             row = {{"prompt_id": asked["id"], "effort": effort, "max_new": limit, "end": "stop"}}
             row |= {{"ids": [1, 2], "gaps": [1.5, 0.25], "digests": ["1a", "2b"]}}
             row |= {{"prompt_sha256": asked["messages"][-1]["content"], "n_prompt": 3}}
+            for token in row["ids"] if streamed else ():
+                print(token, flush=True)
             out.write(json.dumps(row) + "\\n")
 """
 
@@ -73,7 +82,6 @@ class AdvisorBox:
         return {
             "far": str(self.far),
             "address": "localhost",
-            "environment": None,
             "others": {NODES[1 - self.half]: far},
         }
 

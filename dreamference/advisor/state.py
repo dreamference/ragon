@@ -32,7 +32,8 @@ class AdvisorState:
 
     `half` is the stage that runs here. `machines` is empty for a pair, whose other machine is `peer`.
     With more stages it names every machine in their order, each with its node id and its pairing key
-    (both empty for this one), and `peer` is the machine whose key is in `link.peers`.
+    (both empty for this one), and `peer` is the machine that this stage dials, for the last stage
+    the one before it.
 
     `services_off` names what `AdvisorServeOnly` stopped here and has to start again.
 
