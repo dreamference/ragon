@@ -135,7 +135,11 @@ impl Connection {
             }
         });
         let connection = Arc::new(Connection { socket: socket.to_path_buf(), out, shared, next: Mutex::new(0) });
-        let info = json!({ "clientInfo": { "name": "ragon-sync", "title": null, "version": env!("CARGO_PKG_VERSION") } });
+        // Without `experimentalApi` the app-server leaves `additionalPermissions` out of what it asks.
+        let info = json!({
+            "clientInfo": { "name": "ragon-sync", "title": null, "version": env!("CARGO_PKG_VERSION") },
+            "capabilities": { "experimentalApi": true },
+        });
         connection.raw_request("initialize", info).await?;
         connection.send_raw(json!({ "method": "initialized" }))?;
         Ok(connection)
