@@ -29,7 +29,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Final
 
 from dreamference import toml_reader
@@ -544,8 +544,15 @@ class NightShiftTaskRun:
     def _bash_executable() -> str:
         """Finds `bash` on PATH, or beside Git for Windows when only `git.exe` is on PATH."""
         found = shutil.which("bash")
-        if found:
-            return "bash"
+        # `System32\bash.exe` is the WSL launcher: with no Linux distribution it fails every
+        # command, and a bare `bash` finds it first on Windows (CreateProcess looks in System32
+        # before PATH). Git for Windows' own bash is used then, and by full path.
+        launcher = bool(found) and PureWindowsPath(found).parent.name.lower() in {
+            "system32",
+            "sysnative",
+        }
+        if found and not launcher:
+            return found if os.sep == "\\" else "bash"
         git_exe = shutil.which("git")
         if git_exe:
             candidate = Path(git_exe).resolve().parents[1] / "bin" / "bash.exe"
