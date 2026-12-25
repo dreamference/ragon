@@ -1819,7 +1819,7 @@ fn a_node_of_a_primary_takes_no_new_automation() {
 
 #[test]
 fn doctor_names_a_requirements_file_it_cannot_read() {
-    let mut h = Harness::new();
+    let h = Harness::new();
     std::fs::write(h.env.codex_home.join("requirements.toml"), "[features\n").unwrap();
     let out = h.run(&["doctor", "--json"]);
     let json: Value = serde_json::from_str(&out.stdout).unwrap();
