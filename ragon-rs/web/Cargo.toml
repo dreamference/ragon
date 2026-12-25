@@ -34,6 +34,8 @@ ragon-apps = { path = "../apps" }
 ragon-automations-sched = { path = "../automations-sched" }
 # The log writer's redaction (app_server.rs): the child's stderr is masked before it is kept or relayed.
 ragon-log = { path = "../log" }
+# Which of a pinned node's authorities a port shows (accounts_forward.rs, automations.rs).
+ragon-node-locator = { path = "../node-locator" }
 # The one Windows device-name check (project_folders.rs shares it with the archive manifest).
 ragon-node-package = { path = "../node-package" }
 # Where the remote state lives on each platform (cli.rs `remote_record`): one source for writer and reader.
@@ -80,6 +82,7 @@ windows-sys = { version = "0.52", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_Threading",
 ] }
 

@@ -473,6 +473,17 @@ def _airgapped_from_a_stand_in(monkeypatch, fake_ragon_airgapped):
     monkeypatch.setattr(AirgappedResolver, "binary", classmethod(lambda cls: fake_ragon_airgapped))
 
 
+@pytest.fixture
+def airgap_off(monkeypatch):
+    """A node without the air gap, for tests that answer `subprocess.run` themselves.
+
+    Such a test answers the level's question too, and an answer that is no level reads as `on`.
+    """
+    from dreamference.node.node_job import NodeJob
+
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
+
+
 @pytest.fixture(autouse=True)
 def _refuse_real_docker(monkeypatch, request):
     # A test that reached the retired web chat's Gmail start ran `docker rm -f dreamference-gmail`

@@ -5,6 +5,7 @@ removed all of `~/.cache/dreamference` (the ragon build cache, vLLM's compile ca
 `clear model-cache` also removed all of `~/.cache/huggingface`, including the login token.
 """
 
+from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.hardware.model_downloader import ModelDownloader
 
 
@@ -95,6 +96,8 @@ def test_the_hub_cli_fallback_gets_the_token_in_its_environment_not_its_argv(mon
         raise RuntimeError("offline")
 
     calls = []
+    # The level is read through `subprocess.run`, which is stubbed below.
+    monkeypatch.setattr(AirgappedResolver, "node_is_airgapped", classmethod(lambda cls: False))
     monkeypatch.setattr(ModelDownloader, "is_model_downloaded", classmethod(lambda cls, *a: False))
     monkeypatch.setattr(huggingface_hub, "snapshot_download", no_library)
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/" + name)

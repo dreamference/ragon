@@ -158,9 +158,10 @@ def engine_tarball(members=None):
     return buffer.getvalue()
 
 
-def mac_release(engine=True, listed=True, tarball=None, corrupt=False, launcher=None):
+def mac_release(engine=True, listed=True, tarball=None, corrupt=False, launcher=None, also=()):
     """A signed release for the Mac: binaries, a fit check that says client only, the engine."""
-    assets = binaries(signed=False, target=MAC_TARGET, launcher=launcher)
+    names = ("ragon", "codex-code-mode-host", "ragon-search", "ragon-fetch", *also)
+    assets = binaries(names=names, signed=False, target=MAC_TARGET, launcher=launcher)
     assets["fit.sh"] = (
         b"""echo '{"schema":1,"tier":"client","chip":"Fixture","memory_gb":48,"disk_short_gb":0}'\n"""
     )
@@ -618,6 +619,31 @@ def test_the_engine_is_unpacked_root_owned_and_the_daemon_installed(tmp_path, re
     assert "⚪ model: --no-model" in result.stdout
     # One sudo for the lot: none of it asked again.
     assert not (tmp_path / "sudo-could-ask.log").exists()
+
+
+def test_the_node_daemon_gets_the_telemetry_exporter_beside_its_ragon(tmp_path, release_server):
+    """The daemon's Admin and supervisor look for it beside bin/ragon (#2526)."""
+    release = mac_release(also=("ragon-telemetry-export",))
+    result = installed(tmp_path, release_server, "--no-model", release=release)
+    assert result.returncode == 0, result.stdout + result.stderr
+    prefix = tmp_path / "mac/lib"
+    exporter = prefix / "bin/ragon-telemetry-export"
+    assert exporter.is_file(), result.stdout
+    assert exporter.read_bytes() == b"#!/bin/sh\necho ragon-telemetry-export from the release\n"
+    assert exporter.stat().st_mode & 0o777 == 0o755
+    # `ragon uninstall --node` removes what the record names.
+    record = (prefix / "ragon-install-record").read_text(encoding="utf-8").splitlines()
+    assert f"file\t{sha(exporter.read_bytes())}\t{exporter}" in record
+
+
+def test_a_release_without_the_telemetry_exporter_installs_over_an_older_node(
+    tmp_path, release_server
+):
+    for _ in range(2):
+        result = installed(tmp_path, release_server, "--no-model")
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert not (tmp_path / "mac/lib/bin/ragon-telemetry-export").exists()
+    assert "ragon-telemetry-export" not in (tmp_path / "mac/lib/ragon-install-record").read_text()
 
 
 def run_with_dscl(tmp_path, release_server, answers):

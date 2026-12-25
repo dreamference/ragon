@@ -11,7 +11,8 @@
 //!
 //! The primary is the one the node's `node-advertise.json` pins (`"primary": "<node id>"`), at
 //! the address it names (`"primary_url": "https://<name>:<port>"`), its CA the pin the launcher
-//! keeps for that id (`<codex home>/nodes/<id>/ca.pem`). Without all three nothing is forwarded:
+//! keeps for that id (`<codex home>/nodes/<id>/ca.pem`, or the file beside it for the authority that
+//! the port shows: `authority_file`). Without all three nothing is forwarded:
 //! the sign-in page then says the accounts service cannot be reached, and pairing and the
 //! one-time link still sign a browser in.
 
@@ -19,6 +20,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ragon_remote_node::primary_trust::Trust;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
@@ -110,6 +112,7 @@ pub fn upstream(home: &Path, codex_home: &Path) -> Result<Upstream, String> {
         .and_then(parse_primary_url)
         .ok_or("the primary's address is not set (\"primary_url\": \"https://<name>:8000\" in node-advertise.json)")?;
     let pin = codex_home.join("nodes").join(&node_id).join("ca.pem");
+    let pin = ragon_node_locator::authority_file(&pin, &host, port);
     let ca_pem = std::fs::read_to_string(&pin)
         .ok()
         .filter(|text| text.contains("BEGIN CERTIFICATE"))
@@ -117,23 +120,16 @@ pub fn upstream(home: &Path, codex_home: &Path) -> Result<Upstream, String> {
     Ok(Upstream { node_id, host, port, ca_pem })
 }
 
-/// A client TLS configuration that trusts the pinned CA alone.
-pub fn tls_config(ca_pem: &str) -> Result<Arc<rustls::ClientConfig>, String> {
-    use rustls::pki_types::CertificateDer;
-    use rustls::pki_types::pem::PemObject;
-    let mut roots = rustls::RootCertStore::empty();
-    for certificate in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
-        roots.add(certificate.map_err(|err| format!("pinned CA: {err}"))?).map_err(|err| format!("pinned CA: {err}"))?;
-    }
-    if roots.is_empty() {
-        return Err("pinned CA: no certificate".into());
-    }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|err| err.to_string())?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Arc::new(config))
+/// What a client trusts that calls the primary `node` at `host` and `port`: that primary, by `ca_pem`,
+/// its authority there, and with `system` whom the system's authorities vouch for as well.
+pub fn trust(ca_pem: &[u8], node: Option<&str>, host: &str, port: u16, system: bool) -> Trust {
+    Trust { pem: ca_pem.to_vec(), node: node.map(str::to_string), at_door: ragon_node_locator::shows_door(host, port), system, any_name: false }
+}
+
+/// A client TLS configuration that trusts the pinned primary alone.
+pub fn tls_config(upstream: &Upstream) -> Result<Arc<rustls::ClientConfig>, String> {
+    let trust = trust(upstream.ca_pem.as_bytes(), Some(&upstream.node_id), &upstream.host, upstream.port, false);
+    trust.config().map(Arc::new).map_err(|why| format!("pinned CA: {why}"))
 }
 
 /// The request line's method and path, and the head rewritten for the primary: its own `Host`,
@@ -450,6 +446,82 @@ mod tests {
         assert!(upstream(&home, &codex).is_err());
     }
 
+    /// Tracker #2476: a node that first met its primary at the door holds the cluster's authority as
+    /// the pin and the machine's own beside it, which the model port shows.
+    #[test]
+    fn the_authority_is_the_one_that_the_port_shows() {
+        let dir = scratch("by-port");
+        let (home, codex) = (dir.join("home"), dir.join("codex"));
+        let advert = home.join(".config/dreamference");
+        let node = codex.join("nodes/node-p1");
+        std::fs::create_dir_all(&advert).unwrap();
+        std::fs::create_dir_all(&node).unwrap();
+        let pem = |body: &str| format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
+        for (file, body) in [("ca.pem", "cluster"), ("machine-ca.pem", "machine"), ("door-ca.pem", "door")] {
+            std::fs::write(node.join(file), pem(body)).unwrap();
+        }
+        let at = |url: &str| {
+            let text = format!(r#"{{"primary":"node-p1","primary_url":"{url}"}}"#);
+            std::fs::write(advert.join("node-advertise.json"), text).unwrap();
+            upstream(&home, &codex).unwrap().ca_pem
+        };
+        assert_eq!(at("https://primary.test:8000"), pem("machine"));
+        assert_eq!(at("https://primary.test:443"), pem("door"));
+        // Without the machine's own authority the pin counts, as before; and without the pin nothing does.
+        std::fs::remove_file(node.join("machine-ca.pem")).unwrap();
+        assert_eq!(at("https://primary.test:8000"), pem("cluster"));
+        std::fs::write(node.join("machine-ca.pem"), pem("machine")).unwrap();
+        std::fs::remove_file(node.join("ca.pem")).unwrap();
+        assert!(upstream(&home, &codex).unwrap_err().contains("not pinned"));
+    }
+
+    /// Tracker #2507: a former primary of the cluster still has a certificate with the cluster's names. A
+    /// sign-in goes to the primary that is pinned, and to no other.
+    #[tokio::test]
+    async fn a_sign_in_never_reaches_a_former_primary() {
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+
+        let dir = scratch("former");
+        let (home, codex) = (dir.join("home"), dir.join("codex"));
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let key = KeyPair::generate().unwrap();
+        std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+        std::fs::create_dir_all(codex.join("nodes/node-p1")).unwrap();
+        std::fs::write(codex.join("nodes/node-p1/ca.pem"), params.self_signed(&key).unwrap().pem()).unwrap();
+        let issuer = Issuer::new(params, key);
+        // The status a sign-in gets, and whether the machine that names `node` was sent anything.
+        let sign_in = async |node: &str| {
+            let tls = dir.join(node);
+            let key = KeyPair::generate().unwrap();
+            let mut params = CertificateParams::new(vec!["localhost".into(), format!("{node}.node.ragon.internal")]).unwrap();
+            params.distinguished_name.push(DnType::OrganizationName, "ragon-primary");
+            std::fs::create_dir_all(&tls).unwrap();
+            std::fs::write(tls.join("server.pem"), params.signed_by(&key, &issuer).unwrap().pem()).unwrap();
+            std::fs::write(tls.join("server.key"), key.serialize_pem()).unwrap();
+            let acceptor = tokio_rustls::TlsAcceptor::from(crate::tls::load(&tls).unwrap().unwrap());
+            let machine = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("https://localhost:{}", machine.local_addr().unwrap().port());
+            let sent = tokio::spawn(async move {
+                let (tcp, _) = machine.accept().await.unwrap();
+                let Ok(mut tls) = acceptor.accept(tcp).await else { return false };
+                let read = tls.read(&mut [0u8; 4096]).await.unwrap_or(0);
+                let _ = tls.write_all(json_ok("{}").as_bytes()).await;
+                let _ = tls.shutdown().await;
+                read > 0
+            });
+            std::fs::write(home.join(".config/dreamference/node-advertise.json"), format!(r#"{{"primary":"node-p1","primary_url":"{url}"}}"#)).unwrap();
+            let (listener, upstream, tls) = crate::cli::prepare_accounts_forward(&home, &codex, "127.0.0.1:0").await.unwrap();
+            let at = listener.local_addr().unwrap().to_string();
+            tokio::spawn(serve(listener, upstream, tls));
+            let form = ("application/x-www-form-urlencoded", "grant_type=password");
+            let (status, _) = crate::web_login::call(&at, "POST", "/oauth/token", &[], Some(form)).await.unwrap();
+            (status, sent.await.unwrap())
+        };
+        assert_eq!(sign_in("node-p1").await, (200, true));
+        assert_eq!(sign_in("node-former").await, (503, false));
+    }
+
     #[test]
     fn the_head_goes_on_with_the_primarys_host_and_one_answer() {
         let head = "POST /oauth/token HTTP/1.1\r\nHost: 127.0.0.1:18100\r\nConnection: keep-alive\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\nX-Forwarded-For: 192.0.2.9\r\nCookie: s=1\r\nAuthorization: Bearer t";
@@ -622,7 +694,7 @@ mod tests {
             async move {
                 let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let addr = listener.local_addr().unwrap().to_string();
-                let tls = tls_config(&upstream.ca_pem).unwrap();
+                let tls = tls_config(&upstream).unwrap();
                 tokio::spawn(serve(listener, upstream, tls));
                 addr
             }

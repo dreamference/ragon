@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -21,7 +21,7 @@ const PATCH: &str =
 const PATCH_CALL: &str = "edit-note";
 
 #[test]
-#[ignore = "requires a built ragon and a Linux systemd user session"]
+#[ignore = "requires a built ragon (on Linux also a systemd user session, on Windows the sandbox set up)"]
 fn scheduled_cron_edits_its_worktree_through_the_real_app_server() {
     let ragon =
         fs::canonicalize(std::env::var_os("RAGON_BIN").expect("set RAGON_BIN to built ragon"))
@@ -35,7 +35,7 @@ fn scheduled_cron_edits_its_worktree_through_the_real_app_server() {
     fs::create_dir(&project).unwrap();
     fs::write(
         home.join("config.toml"),
-        "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n[features]\nplugins = false\n",
+        "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n[features]\nplugins = false\n[windows]\nsandbox = \"elevated\"\n",
     )
     .unwrap();
 
@@ -87,28 +87,17 @@ fn scheduled_cron_edits_its_worktree_through_the_real_app_server() {
         .unwrap();
 
     let model = MockModel::start();
-    let output = Command::new("timeout")
-        .args([
-            "150s",
-            env!("CARGO_BIN_EXE_ragon-automation-run-one"),
-            &run_id,
-        ])
+    let mut command = runner(&run_id, &home);
+    command
         .current_dir(&project)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
         .env("HOME", &home)
         .env("CODEX_HOME", &home)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("RAGON_BIN", ragon)
         .env("DREAMFERENCE_VLLM_HOST", format!("http://{}", model.addr))
         .env("DREAMFERENCE_CONFIG_PATH", home.join("dreamference.toml"))
-        .env("DREAMFERENCE_RAGON_GMAIL", "false")
-        .env(
-            "XDG_RUNTIME_DIR",
-            std::env::var_os("XDG_RUNTIME_DIR").expect("systemd user session"),
-        )
-        .output()
-        .unwrap();
+        .env("DREAMFERENCE_RAGON_GMAIL", "false");
+    let output = command.output().unwrap();
 
     let record = store.load_run(&automation.id, &run_id).unwrap();
     assert!(
@@ -152,10 +141,53 @@ fn scheduled_cron_edits_its_worktree_through_the_real_app_server() {
     );
 }
 
+/// The runner of `run_id`, ended after 150 s. A Mac has no `timeout`; perl's alarm stays over the exec.
+#[cfg(unix)]
+fn runner(run_id: &str, _home: &Path) -> Command {
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = Command::new("/usr/bin/perl");
+        command.args(["-e", "alarm shift; exec @ARGV", "150"]);
+        command
+    } else {
+        let mut command = Command::new("timeout");
+        command.arg("150s");
+        command
+    };
+    command.args([env!("CARGO_BIN_EXE_ragon-automation-run-one"), run_id]);
+    command.env_clear().env("PATH", "/usr/bin:/bin");
+    if cfg!(target_os = "linux") {
+        command.env(
+            "XDG_RUNTIME_DIR",
+            std::env::var_os("XDG_RUNTIME_DIR").expect("systemd user session"),
+        );
+    }
+    command
+}
+
+/// The runner of `run_id`, in a home that has this PC's sandbox: its setup needs an administrator.
+#[cfg(windows)]
+fn runner(run_id: &str, home: &Path) -> Command {
+    let own = Path::new(&std::env::var_os("USERPROFILE").unwrap()).join(".ragon");
+    for file in [".sandbox/setup_marker.json", ".sandbox-secrets/sandbox_users.json"] {
+        fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+        fs::copy(own.join(file), home.join(file)).expect("set the Windows sandbox up first");
+    }
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ragon-automation-run-one"));
+    command.arg(run_id);
+    command
+}
+
+/// `git` with only the settings given here.
+fn plain_git() -> Command {
+    let mut command = Command::new("git");
+    if cfg!(unix) {
+        command.env_clear().env("PATH", "/usr/bin:/bin");
+    }
+    command
+}
+
 fn git(home: &Path, project: &Path, args: &[&str]) {
-    let result = Command::new("git")
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
+    let result = plain_git()
         .env("HOME", home)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .current_dir(project)
@@ -164,6 +196,8 @@ fn git(home: &Path, project: &Path, args: &[&str]) {
             "user.name=Fixture",
             "-c",
             "user.email=fixture@example.invalid",
+            "-c",
+            "core.autocrlf=false",
         ])
         .args(args)
         .output()

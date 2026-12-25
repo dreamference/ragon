@@ -7,6 +7,9 @@ import pytest
 from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
 from dreamference.vllm_server import VLLMServerManager
 
+# These tests answer `subprocess.run` themselves, the question for the air-gap level included.
+pytestmark = pytest.mark.usefixtures("airgap_off")
+
 SECRET = "hf_review_secret_value"
 
 
@@ -198,6 +201,7 @@ def test_a_failed_docker_run_takes_down_the_gate_and_the_watchdog(monkeypatch, b
     def run(cmd, **kwargs):
         if cmd[:2] == ["docker", "run"]:
             raise subprocess.CalledProcessError(125, cmd)
+        return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(vsm.subprocess, "run", run)
     with pytest.raises(subprocess.CalledProcessError):

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use ragon_automations_runner::cli::{app_server_command, parse_args};
 use ragon_automations_runner::env::run_env;
 use ragon_automations_runner::limits::Limits;
-use ragon_automations_runner::permissions::{Requirements, approval_policy_param, describe_approval, describe_sandbox};
+use ragon_automations_runner::permissions::{Requirements, approval_policy_param, describe_approval, describe_sandbox, windows_sandbox_holds};
 use serde_json::json;
 
 #[test]
@@ -405,4 +405,17 @@ fn the_production_air_gap_reader_reads_the_chats_own_level() {
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     }
+}
+
+#[test]
+fn only_the_elevated_windows_sandbox_that_is_set_up_holds_a_run() {
+    let holds = |config: serde_json::Value, status: &str| windows_sandbox_holds(&json!({"config": config}), &json!({"status": status}));
+    assert!(holds(json!({"windows": {"sandbox": "elevated"}}), "ready"));
+    assert!(holds(json!({"features": {"elevated_windows_sandbox": true}}), "ready"));
+    assert!(!holds(json!({"windows": {"sandbox": "elevated"}}), "updateRequired"));
+    // The app-server calls these ready, and none of them takes a command's network away.
+    assert!(!holds(json!({"windows": {"sandbox": "unelevated"}, "features": {"elevated_windows_sandbox": true}}), "ready"));
+    assert!(!holds(json!({"windows": {"sandbox": "mxc"}}), "ready"));
+    assert!(!holds(json!({"features": {"experimental_windows_sandbox": true}}), "ready"));
+    assert!(!holds(json!({}), "ready"));
 }

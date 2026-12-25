@@ -961,7 +961,7 @@ impl Poller {
                 self.reply(chat_id, &wrong()).await;
             }
             Err(crate::bindings::Refused::Unreachable) => {
-                self.reply(chat_id, "I could not reach the accounts server to check that code; try again in a moment.").await;
+                self.reply(chat_id, crate::bindings::CODE_NOT_CHECKED).await;
             }
         }
     }

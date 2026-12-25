@@ -21,6 +21,9 @@ from dreamference.vllm_server.vllm_server_manager import (
     MIN_LOAD_TRANSIENT_GB,
 )
 
+# These tests answer `subprocess.run` themselves, the question for the air-gap level included.
+pytestmark = pytest.mark.usefixtures("airgap_off")
+
 FLASH_NEXT = "qwen3.8-flash-next-nvfp4-mtp"
 REPO = "local-inference-lab/Qwen3.8-Flash-Next-NVFP4"
 REVISION = "6c01ac378d22f6652c9f392c87700496eca8e5dc"

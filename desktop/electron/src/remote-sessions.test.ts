@@ -39,8 +39,14 @@ it("keeps local chats available and refuses every remote operation with the swit
   expect(await local()).toEqual({ result: { status: "local" } });
 });
 
-it("sends every code the relay can issue, however typed, and keeps only a desktop's device secret", async () => {
+// A primary first met at its door shows its machine's own authority, kept beside the pin (tracker #2469).
+it.each(["machine", "cluster"])("sends every code the relay can issue, however typed, and keeps only a desktop's device secret, with the %s's authority pinned", async (held) => {
   const dir = home();
+  const stranger = path.join(dir, "stranger.pem");
+  execFileSync("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
+    "-addext", "subjectAltName=DNS:localhost", "-keyout", path.join(dir, "stranger.key"), "-out", stranger,
+  ], { stdio: "ignore" });
   execFileSync("openssl", [
     "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
     "-addext", "subjectAltName=DNS:localhost", "-keyout", path.join(dir, "key.pem"), "-out", path.join(dir, "ca.pem"),
@@ -56,7 +62,9 @@ it("sends every code the relay can issue, however typed, and keeps only a deskto
   await new Promise<void>((resolve) => primary.listen(0, "localhost", resolve));
   const issuer = `https://localhost:${(primary.address() as AddressInfo).port}`;
   fs.mkdirSync(path.join(dir, "nodes", "primary"), { recursive: true });
-  fs.copyFileSync(path.join(dir, "ca.pem"), path.join(dir, "nodes", "primary", "ca.pem"));
+  const shown = path.join(dir, "nodes", "primary", held === "machine" ? "ca.pem" : "machine-ca.pem");
+  if (held === "cluster") fs.copyFileSync(stranger, path.join(dir, "nodes", "primary", "ca.pem"));
+  fs.copyFileSync(path.join(dir, "ca.pem"), shown);
   fs.writeFileSync(path.join(dir, "config.toml"), "[features]\nremote_sessions = true\n");
   const claims = Buffer.from(JSON.stringify({ iss: issuer, sub: "account", "https://ragon.dev/auth": { org: "primary" } }));
   fs.writeFileSync(path.join(dir, "auth.json"), JSON.stringify({
@@ -73,6 +81,10 @@ it("sends every code the relay can issue, however typed, and keeps only a deskto
     }
     expect(claimed).toHaveLength(4);
     expect(fs.existsSync(path.join(dir, "desktop-paired-devices.json"))).toBe(false);
+    // Another authority there: the primary is not proven, and no code is sent.
+    fs.copyFileSync(stranger, shown);
+    await expect(desktop.handle(1, { action: "claim", code })).rejects.toThrow();
+    expect(claimed).toHaveLength(4);
   } finally {
     primary.closeAllConnections();
     primary.close();

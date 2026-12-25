@@ -17,6 +17,7 @@ from typing import Any, ClassVar, Final
 
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.file_lock import FileLock
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
 TelegramCaller = Callable[[str, str], dict[str, Any]]
@@ -294,26 +295,25 @@ class AdminChatActions:
             return 0
         lock_path = chat_dir / "bindings.lock"
         with lock_path.open("a+") as lock:
+            # A failed lock is not "no lock": it propagates before anything is changed. The bridges lock the
+            # whole file, so on Windows the first byte FileLock takes excludes them.
+            FileLock.lock(lock)
             try:
-                import fcntl
-            except ImportError:
-                fcntl = None  # type: ignore[assignment]
-            if fcntl is not None:
-                # A failed lock is not "no lock": it propagates before anything is changed.
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            # A present but unreadable or malformed store raises: it is not an empty one.
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                raise ValueError("bindings store is not an object")
-            bindings = data.get("bindings")
-            if not isinstance(bindings, dict):
-                raise ValueError("bindings store has no bindings object")
-            kept = {key: value for key, value in bindings.items() if not drop(key)}
-            removed = len(bindings) - len(kept)
-            if removed:
-                data["bindings"] = kept
-                cls._write_private(path, json.dumps(data, indent=2) + "\n")
-            return removed
+                # A present but unreadable or malformed store raises: it is not an empty one.
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("bindings store is not an object")
+                bindings = data.get("bindings")
+                if not isinstance(bindings, dict):
+                    raise ValueError("bindings store has no bindings object")
+                kept = {key: value for key, value in bindings.items() if not drop(key)}
+                removed = len(bindings) - len(kept)
+                if removed:
+                    data["bindings"] = kept
+                    cls._write_private(path, json.dumps(data, indent=2) + "\n")
+                return removed
+            finally:
+                FileLock.unlock(lock)
 
     @classmethod
     def _accounts_mode_strict(cls, chat_dir: Path) -> bool:

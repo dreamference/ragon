@@ -31,8 +31,17 @@ struct Node {
 
 /// A TLS node on 127.0.0.1 with a certificate signed by `signer`; records each request it reads.
 fn node(signer: &Ca, minimum_reply_bytes: usize) -> Node {
+    serve(vec![tls_config(signer, None)], minimum_reply_bytes)
+}
+
+/// What a machine shows for 127.0.0.1; with `primary`, a cluster's primary certificate for that node id.
+fn tls_config(signer: &Ca, primary: Option<&str>) -> Arc<rustls::ServerConfig> {
     let mut params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
     params.subject_alt_names.push(SanType::IpAddress("127.0.0.1".parse().unwrap()));
+    if let Some(id) = primary {
+        params.distinguished_name.push(rcgen::DnType::OrganizationName, "ragon-primary");
+        params.subject_alt_names.push(SanType::DnsName(format!("{id}.node.ragon.internal").try_into().unwrap()));
+    }
     let key = KeyPair::generate().unwrap();
     let leaf = params.signed_by(&key, &signer.cert, &signer.key).unwrap();
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -42,14 +51,18 @@ fn node(signer: &Ca, minimum_reply_bytes: usize) -> Node {
         .with_no_client_auth()
         .with_single_cert(vec![leaf.der().clone()], rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap())
         .unwrap();
-    let config = Arc::new(config);
+    Arc::new(config)
+}
+
+/// One machine after another behind one address: connection `i` gets `configs[i]`, later ones the last.
+fn serve(configs: Vec<Arc<rustls::ServerConfig>>, minimum_reply_bytes: usize) -> Node {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let (config, log) = (config.clone(), log.clone());
+        for (index, stream) in listener.incoming().flatten().enumerate() {
+            let (config, log) = (configs[index.min(configs.len() - 1)].clone(), log.clone());
             std::thread::spawn(move || {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let Ok(conn) = rustls::ServerConnection::new(config) else { return };
@@ -155,4 +168,52 @@ fn ask_over_the_real_channel_uses_the_record_it_is_given_and_nothing_else() {
     let before = node.seen.lock().unwrap().len();
     assert!(ask(&env, "why?", &dir).is_err());
     assert_eq!(node.seen.lock().unwrap().len(), before);
+}
+
+/// The environment the launcher hands a consult of the paired primary `id` at `node`.
+fn paired_primary(node: &Node, pinned: &Ca, id: &str, dir: &std::path::Path) -> Env {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("ca.pem"), pinned.cert.pem()).unwrap();
+    let mut env = Env::new(&dir.join("advisor"));
+    env.url = Some(format!("https://127.0.0.1:{}", node.port));
+    env.token = Some("tok-123".into());
+    env.ca_file = Some(dir.join("ca.pem"));
+    env.node = Some(id.to_string());
+    env.paired = true;
+    env.probe_timeout = Duration::from_secs(5);
+    env
+}
+
+/// Tracker #2534.
+#[test]
+fn a_former_primary_of_the_cluster_gets_neither_the_key_nor_the_question() {
+    let cluster = ca("cluster CA");
+    let dir = tempfile::tempdir().unwrap();
+    for (shown, passes) in [("primary-one", true), ("former-one", false)] {
+        let node = serve(vec![tls_config(&cluster, Some(shown))], 0);
+        let mut ep = endpoint(&node, &cluster);
+        ep.node = Some("primary-one".into());
+        let probe = client::probe(&ep, Duration::from_secs(5));
+        let completion = client::complete(&ep, "advisor-model", "system", "SECRET PACKET", 50);
+        let env = paired_primary(&node, &cluster, "primary-one", &dir.path().join(shown));
+        let advice = ask(&env, "why?", dir.path());
+        assert_eq!(matches!(probe, Probe::Ready(_)), passes, "{shown}: {probe:?}");
+        assert_eq!(completion.is_ok(), passes, "{shown}: {completion:?}");
+        assert_eq!(advice.is_ok(), passes, "{shown}: {advice:?}");
+        assert_eq!(node.seen.lock().unwrap().is_empty(), !passes, "{shown}");
+    }
+}
+
+/// Tracker #2534: the address changes hands between the probe and the streamed question.
+#[test]
+fn a_streamed_question_never_reaches_a_former_primary() {
+    let cluster = ca("cluster CA");
+    let dir = tempfile::tempdir().unwrap();
+    let node = serve(vec![tls_config(&cluster, Some("primary-one")), tls_config(&cluster, Some("former-one"))], 0);
+    let mut env = paired_primary(&node, &cluster, "primary-one", dir.path());
+    env.stream = true;
+    assert!(ask(&env, "why?", dir.path()).is_err());
+    std::thread::sleep(Duration::from_millis(200));
+    let seen = node.seen.lock().unwrap();
+    assert!(seen.len() == 1 && seen[0].starts_with("GET /v1/models"), "{seen:?}");
 }

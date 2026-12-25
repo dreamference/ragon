@@ -103,15 +103,21 @@ pub fn local_timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string())
 }
 
-/// The account's home directory: `HOME`, else `USERPROFILE` (Windows has no `HOME`). Empty values
+/// The account's home directory: `HOME`; on Windows `USERPROFILE`, else `HOME`. Empty values
 /// count as unset.
 pub fn home_dir() -> Option<PathBuf> {
-    home_dir_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+    let (home, profile) = (std::env::var_os("HOME"), std::env::var_os("USERPROFILE"));
+    if cfg!(windows) {
+        home_dir_from(profile, home)
+    } else {
+        home_dir_from(home, profile)
+    }
 }
 
-/// [`home_dir`] over given values, so it is testable without touching the environment.
-pub fn home_dir_from(home: Option<OsString>, userprofile: Option<OsString>) -> Option<PathBuf> {
-    [home, userprofile].into_iter().flatten().find(|value| !value.is_empty()).map(PathBuf::from)
+/// The first of two values that is set and not empty, so the rule is testable without touching
+/// the environment.
+pub fn home_dir_from(first: Option<OsString>, second: Option<OsString>) -> Option<PathBuf> {
+    [first, second].into_iter().flatten().find(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 /// How many times `/proc/locks` is read before a lock counts as not held. The kernel hands the
@@ -333,12 +339,16 @@ pub fn model_answers(host: &str, port: u16, known: &[Option<&Node>], node_file: 
     if urls.into_iter().any(up) {
         return true;
     }
-    // Its model port may be closed to the network (tracker #2047). Any machine may have a web server at
-    // the door's port, so one that does not say that it is a node is not taken for one.
-    let Some(door) = locator::door_of(&base) else { return false };
-    let info = client.get(format!("{door}{}", locator::INFO_PATH)).send().ok().filter(|answer| answer.status().is_success());
-    let info = info.and_then(|answer| read_bounded(answer, 64 * 1024)).and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    info.is_some_and(|info| info["node_id"].as_str().is_some_and(|id| !id.is_empty())) && up(format!("{door}/health"))
+    node_door(&client, &base).is_some_and(|door| up(format!("{door}/health")))
+}
+
+/// The door of the machine at `base`, when the web server there says that it is a node: its model port may be
+/// closed to the network (tracker #2047), and any machine may have a web server at the door's port.
+fn node_door(client: &reqwest::blocking::Client, base: &str) -> Option<String> {
+    let door = locator::door_of(base)?;
+    let info = client.get(format!("{door}{}", locator::INFO_PATH)).send().ok().filter(|answer| answer.status().is_success())?;
+    let info: Value = serde_json::from_str(&read_bounded(info, 64 * 1024)?).ok()?;
+    info["node_id"].as_str().is_some_and(|id| !id.is_empty()).then_some(door)
 }
 
 /// Largest `/health` body read for the session pool; a longer body counts as unknown.
@@ -424,7 +434,13 @@ fn metrics_pool(body: &[u8]) -> Option<usize> {
 fn reports_no_pool(health: HealthPool, metrics: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(metrics) else { return false };
     let has = |prefix: &str| text.lines().any(|line| line.trim_start().starts_with(prefix));
-    !text.contains("ragon:") && (health == HealthPool::Empty || has("sglang:") || has("vllm:"))
+    !text.contains("ragon:") && (health == HealthPool::Empty || has("sglang:") || has("vllm:") || has("llamacpp:"))
+}
+
+/// LM Studio answers 200 to a route that it does not have, and says so in the body.
+fn says_no_route(body: &[u8]) -> bool {
+    let value = serde_json::from_slice::<Value>(body).ok();
+    value.is_some_and(|value| value["error"].as_str().is_some_and(|error| error.starts_with("Unexpected endpoint or method")))
 }
 
 /// The live engine reports its allocated resident slots in the ragon:sessions gauge.
@@ -440,20 +456,38 @@ fn model_session_pool_for(
     known: &[Option<&Node>],
     node_file: &Path,
 ) -> SessionPool {
-    let ask = |question, limit| probe_response_for(question, host, port, limit, known, node_file);
-    let body = match ask(Question::Health, HEALTH_BODY_MAX) {
+    let mut base = host_base(host, port);
+    let ask = |base: &str, question, limit| probe_response_for(question, base, limit, known, node_file);
+    let mut health = ask(&base, Question::Health, HEALTH_BODY_MAX);
+    // Tracker #2483: the pool is asked where `model_answers` finds the health, the node's door included.
+    if matches!(health, Err(SessionPool::Unanswered))
+        && let Some(door) = asker(Question::Health).and_then(|client| node_door(&client, &base))
+    {
+        base = door;
+        health = ask(&base, Question::Health, HEALTH_BODY_MAX);
+    }
+    let body = match health {
         Ok((200..300, body)) => body,
+        // Tracker #2514: ragon-serve always has `/health`, so a server without the route (Ollama) has no pool of it.
+        Ok((404, _)) => return SessionPool::NotReported,
         Ok(_) => return SessionPool::Unanswered,
         Err(pool) => return pool,
     };
+    if says_no_route(&body) {
+        return SessionPool::NotReported;
+    }
+    // ragon-serve says a plain `ok`: a server that answers an object may be without `/metrics` (llama.cpp).
+    let object = body.trim_ascii_start().starts_with(b"{");
     let count = match health_pool(&body) {
         None => None,
         Some(HealthPool::Reported(pool)) => Some(pool),
-        Some(health) => match ask(Question::Metrics, METRICS_BODY_MAX) {
+        Some(health) => match ask(&base, Question::Metrics, METRICS_BODY_MAX) {
             Ok((200..300, metrics)) if reports_no_pool(health, &metrics) => return SessionPool::NotReported,
             Ok((200..300, metrics)) => metrics_pool(&metrics),
             // SGLang without `--enable-metrics` has no such route; ragon-serve always has it.
             Ok((404, _)) if health == HealthPool::Empty => return SessionPool::NotReported,
+            // llama.cpp without `--metrics` says 501.
+            Ok((404 | 501, _)) if object => return SessionPool::NotReported,
             Ok(_) => None,
             Err(pool) => return pool,
         },
@@ -464,14 +498,12 @@ fn model_session_pool_for(
 /// The status and the body of the answer to `question`, else what is known of the pool without one.
 fn probe_response_for(
     question: Question,
-    host: &str,
-    port: u16,
+    base: &str,
     limit: u64,
     known: &[Option<&Node>],
     node_file: &Path,
 ) -> Result<(u16, Vec<u8>), SessionPool> {
-    let base = host_base(host, port);
-    let urls = asked_at(question, &base, known, |url| vpn::leads_to(url, node_file)).ok_or(SessionPool::MayNotAsk)?;
+    let urls = asked_at(question, base, known, |url| vpn::leads_to(url, node_file)).ok_or(SessionPool::MayNotAsk)?;
     let sent = urls.into_iter().next().zip(asker(question)).and_then(|(url, client)| client.get(url).send().ok());
     let response = sent.ok_or(SessionPool::Unanswered)?;
     let status = response.status().as_u16();
@@ -593,17 +625,70 @@ fn is_own_address(ip: IpAddr) -> bool {
     vpn::sent_from(ip) == Some(ip)
 }
 
-/// The system `requirements.toml` (`RAGON_REQUIREMENTS_TOML`, else the platform default; empty = none).
-fn system_requirements_path() -> Option<PathBuf> {
-    match std::env::var("RAGON_REQUIREMENTS_TOML") {
-        Ok(val) if val.trim().is_empty() => None,
-        Ok(val) => Some(PathBuf::from(val)),
-        Err(_) => Some(if cfg!(windows) { PathBuf::from(r"C:\requirements.toml") } else { PathBuf::from("/etc/codex/requirements.toml") }),
+/// The machine's ProgramData folder from the system's known-folder API, never from the process
+/// environment (`ProgramData` there is the caller's to set, and the machine's requirements are an
+/// administrator's policy). `None` off Windows or when the API fails (the caller falls back to
+/// `C:\ProgramData`).
+#[cfg(windows)]
+pub fn known_program_data() -> Option<PathBuf> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    // FOLDERID_ProgramData {62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}
+    static FOLDERID_PROGRAM_DATA: Guid = Guid(0x62AB5D82, 0xFDC1, 0x4DC3, [0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97]);
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(rfid: *const Guid, flags: u32, token: *mut c_void, path: *mut *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(pv: *mut c_void);
+    }
+    let mut path = std::ptr::null_mut::<u16>();
+    // SAFETY: `path` is a valid out pointer; on success the API returns a NUL-terminated UTF-16
+    // string that is freed with CoTaskMemFree (also when the call failed but returned memory).
+    unsafe {
+        let result = SHGetKnownFolderPath(&FOLDERID_PROGRAM_DATA, 0, std::ptr::null_mut(), &mut path);
+        if path.is_null() {
+            return None;
+        }
+        let directory = if result == 0 {
+            let mut len = 0;
+            while *path.add(len) != 0 {
+                len += 1;
+            }
+            Some(PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len))))
+        } else {
+            None
+        };
+        CoTaskMemFree(path.cast());
+        directory
     }
 }
 
-/// Whether one `requirements.toml` sets `[features] in_app_local_automation = false`.
-/// A missing, non-regular or unparsable file disables nothing.
+#[cfg(not(windows))]
+pub fn known_program_data() -> Option<PathBuf> {
+    None
+}
+
+/// The system `requirements.toml` (`RAGON_REQUIREMENTS_TOML`, else the platform default; empty = none).
+pub fn system_requirements_path() -> Option<PathBuf> {
+    match std::env::var("RAGON_REQUIREMENTS_TOML") {
+        Ok(val) if val.trim().is_empty() => None,
+        Ok(val) => Some(PathBuf::from(val)),
+        // As Codex and the web page read it: on Windows the administrator's file under ProgramData.
+        Err(_) if cfg!(windows) => {
+            let base = known_program_data().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+            Some(base.join("OpenAI").join("Codex").join("requirements.toml"))
+        }
+        Err(_) => Some(PathBuf::from("/etc/codex/requirements.toml")),
+    }
+}
+
+/// Whether one `requirements.toml` sets `[features] in_app_local_automation` to anything but `true`:
+/// a value of the wrong type (a string, a number) counts as off, never as absent. A missing, non-regular or unparsable file disables nothing.
 fn requirements_disable_automations(path: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
     if !meta.file_type().is_file() {
@@ -611,7 +696,7 @@ fn requirements_disable_automations(path: &Path) -> bool {
     }
     let Ok(raw) = std::fs::read_to_string(path) else { return false };
     let Ok(table) = raw.parse::<toml::Table>() else { return false };
-    table.get("features").and_then(toml::Value::as_table).and_then(|f| f.get("in_app_local_automation")).and_then(toml::Value::as_bool) == Some(false)
+    table.get("features").or_else(|| table.get("feature_requirements")).and_then(toml::Value::as_table).and_then(|f| f.get("in_app_local_automation")).is_some_and(|value| value.as_bool() != Some(true))
 }
 
 /// The machine the scheduler runs on.
@@ -832,7 +917,6 @@ impl HostMachine {
         std::env::join_paths(entries).unwrap_or_else(|_| OsString::from("/usr/local/bin:/usr/bin:/bin"))
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn require_executable_runner(&self) -> std::io::Result<()> {
         match self.run_one.first() {
             Some(program) if runner_is_executable(Path::new(program)) => Ok(()),
@@ -1180,7 +1264,9 @@ impl Machine for HostMachine {
     }
 
     fn benchmark(&self) -> Option<String> {
-        benchmark_reason(&self.night_dir, &self.home, crate::service::wave2_enabled(&self.codex_home))
+        // A Mac's GPU lock is a file only the wave 2 probe reads; without it a run would start beside a benchmark.
+        let probe_locks = cfg!(target_os = "macos") || crate::service::wave2_enabled(&self.codex_home);
+        benchmark_reason(&self.night_dir, &self.home, probe_locks)
     }
 
     fn session_pool(&self) -> SessionPool {
@@ -1882,7 +1968,7 @@ mod tests {
     fn a_model_server_behind_its_door_is_up() {
         let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/closed_model_port.py");
-            for case in ["serves", "stopped", "another-server", "no-door"] {
+            for case in ["pool", "serves", "stopped", "another-server", "no-door"] {
                 let mut run = Command::new("python3");
                 run.arg(&fixture).arg(case).arg(std::env::current_exe().unwrap());
                 let run = run.args(["--exact", "host::tests::a_model_server_behind_its_door_is_up", "--nocapture"]).output().unwrap();
@@ -1891,7 +1977,10 @@ mod tests {
             return;
         };
         let host = format!("http://[::ffff:127.0.0.1]:{}", std::env::var("RAGON_TEST_MODEL_PORT").unwrap());
-        assert_eq!(model_answers(&host, 8000, &[], Path::new("no-node.json")), case == "serves");
+        assert_eq!(model_answers(&host, 8000, &[], Path::new("no-node.json")), case == "serves" || case == "pool");
+        // Tracker #2483: the pool is asked where the health answered, so that a run can start.
+        let pool = if case == "pool" { SessionPool::Known(5) } else { SessionPool::Unanswered };
+        assert_eq!(model_session_pool_for(&host, 8000, None, &[], Path::new("no-node.json")), pool);
     }
 
     /// Tracker #1898: every request of the scheduler itself to a model server or a node.

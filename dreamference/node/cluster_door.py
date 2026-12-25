@@ -79,6 +79,10 @@ CONNECT_TIMEOUT_S: Final[float] = 10.0
 # How long a client may still send after its answer: closing at once would lose the answer of an
 # upload that was refused halfway.
 LINGER_S: Final[float] = 2.0
+# How long open answers may go on once the door is told to stop. It takes nothing new meanwhile, so
+# this is short, and below what `ClusterDoorSetup.restart` and the unit (TimeoutStopSec) wait.
+STOP_S: Final[float] = 5.0
+STOP_LOOK_S: Final[float] = 0.05
 RETRY_S: Final[float] = 60.0
 # Below the certificate's 60 days of renewal by far; a changed name is seen every minute.
 RENEW_LOOK_S: Final[float] = 12 * 3600.0
@@ -100,6 +104,7 @@ class ClusterDoor:
         self.gate_socket = ModelGateDoor.socket_path(gate_dir or GATE_DIR, model_port)
         self.web_socket = Path(WEB_SOCKET).expanduser()
         self.said = ""
+        self.clients: set[asyncio.StreamWriter] = set()
 
     @staticmethod
     def open_here() -> bool:
@@ -141,6 +146,7 @@ class ClusterDoor:
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Serves one connection: one request, passed on whole."""
+        self.clients.add(writer)
         try:
             if self.open_here():
                 await self.serve_one(reader, writer)
@@ -150,6 +156,7 @@ class ClusterDoor:
             writer.close()
             with contextlib.suppress(OSError, TimeoutError):
                 await asyncio.wait_for(writer.wait_closed(), CONNECT_TIMEOUT_S)
+            self.clients.discard(writer)
 
     async def serve_one(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Reads the request's head and answers it, or carries it to the gate or the web page.
@@ -168,6 +175,7 @@ class ClusterDoor:
             await self.answer(writer, 400, "Bad Request", "bad_request")
             return
         method, path, headers = request
+        head = ModelGateService.judged_head(head)
         pem = ClusterTls.authority_pem()
         if path == CA_PATH and method in READ_METHODS:
             await ModelGateService.respond_raw(
@@ -370,7 +378,7 @@ class ClusterDoor:
             waited += RETRY_S
 
     async def serve(self, listeners: list[socket.socket], *, publish: bool = True) -> None:
-        """Serves until cancelled.
+        """Serves until cancelled; then takes nothing new and gives open answers `STOP_S` to end.
 
         Args:
             listeners: Bound, listening sockets.
@@ -397,11 +405,26 @@ class ClusterDoor:
         if publish:
             tasks.append(asyncio.create_task(asyncio.to_thread(publisher.run)))
         try:
-            await asyncio.gather(*(server.serve_forever() for server in servers), *tasks)
+            # The servers accept already. A cancelled `serve_forever` treats open connections
+            # differently in each Python: 3.12 waits for all of them, 3.13 closes them at once.
+            await asyncio.gather(*tasks)
         finally:
+            for server in servers:
+                server.close()
             publisher.stop()
             for task in tasks:
                 task.cancel()
+            await self.end_clients()
+
+    async def end_clients(self) -> None:
+        """Waits for the open answers, at most `STOP_S`, and cuts those that go on."""
+        loop = asyncio.get_running_loop()
+        until = loop.time() + STOP_S
+        while self.clients and loop.time() < until:
+            await asyncio.sleep(STOP_LOOK_S)
+        for writer in self.clients:
+            # Not `close`: that waits for a client that may have stopped reading.
+            writer.transport.abort()
 
     @classmethod
     async def run(cls) -> None:
@@ -412,7 +435,14 @@ class ClusterDoor:
         if cls.open_here():  # beside the door: no request and no start waits for a node
             threading.Thread(target=NodePairing.check_older_pairings, daemon=True).start()
         door = asyncio.ensure_future(cls(NodeAdvertiser.model_port()).serve(cls.inherited()))
-        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, door.cancel)
+        loop = asyncio.get_running_loop()
+
+        def stop() -> None:
+            # A second signal must not cut short what the first one allows the open answers.
+            loop.add_signal_handler(signal.SIGTERM, lambda: None)
+            door.cancel()
+
+        loop.add_signal_handler(signal.SIGTERM, stop)
         with contextlib.suppress(asyncio.CancelledError):
             await door
 

@@ -62,11 +62,23 @@ fn append(path: &Path, text: &str) -> std::io::Result<()> {
     }
 }
 
+/// Windows: the write is made under `<file>.lock`, which the Python writer holds while it appends,
+/// rotates or prunes (`admin_audit.py`, `_windows_locked`). It locks byte 0 and `File::lock` the
+/// whole range, so each excludes the other. The lock ends when the handle closes.
 #[cfg(not(unix))]
 fn append(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_file_name(name))?;
+    lock.lock()?;
     std::fs::OpenOptions::new().append(true).create(true).open(path)?.write_all(text.as_bytes())
 }
 
@@ -326,6 +338,34 @@ mod tests {
         assert_eq!(full["receiptId"], "r-1");
         assert_eq!(full["origin"], super::super::ask_actions::ORIGIN);
         assert_eq!(full["asked"], "restart it");
+    }
+
+    /// The Python writer holds `<file>.lock` while it rotates or prunes (`admin_audit.py`,
+    /// `_windows_locked`): a line written meanwhile can be lost, so the writer waits.
+    #[cfg(not(unix))]
+    #[test]
+    fn a_line_waits_while_the_other_writer_holds_the_lock() {
+        let dir = std::env::temp_dir().join(format!("ragon-admin-audit-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("admin-audit.jsonl");
+        let _ = std::fs::remove_file(&path);
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("admin-audit.jsonl.lock"))
+            .unwrap();
+        held.lock().unwrap();
+        let writer = std::thread::spawn({
+            let path = path.clone();
+            move || append(&path, "line\n").unwrap()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(std::fs::read(&path).unwrap_or_default().is_empty(), "written while the lock was held");
+        held.unlock().unwrap();
+        writer.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "line\n");
     }
 
     #[test]

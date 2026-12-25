@@ -19767,7 +19767,7 @@
   },
   {
    "path": "web public name",
-   "help": "A name under the project's domain (off by default: `[features] public_names`)",
+   "help": "A name on a configured name service (off by default: `[features] public_names`)",
    "options": [],
    "action": null
   },
@@ -19788,7 +19788,7 @@
     {
      "name": "--service",
      "dest": "service",
-     "help": "The name service's https address (`RAGON_NAME_SERVICE` by default)"
+     "help": "The name service's https address (required unless `RAGON_NAME_SERVICE` is set)"
     }
    ],
    "action": null
@@ -19805,7 +19805,7 @@
     {
      "name": "--service",
      "dest": "service",
-     "help": "The name service's https address (`RAGON_NAME_SERVICE` by default)"
+     "help": "The name service's https address (required unless `RAGON_NAME_SERVICE` is set)"
     }
    ],
    "action": null
@@ -19817,7 +19817,7 @@
     {
      "name": "--service",
      "dest": "service",
-     "help": "The name service's https address (`RAGON_NAME_SERVICE` by default)"
+     "help": "The name service's https address (required unless `RAGON_NAME_SERVICE` is set)"
     }
    ],
    "action": null

@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use ragon_remote_node::primary_trust::{self, Trust};
 
 /// Where Codex's device and password logins go.
 pub const ISSUER_ENV: &str = "CODEX_APP_SERVER_LOGIN_ISSUER";
@@ -334,6 +335,27 @@ async fn fetch(client: &reqwest::Client, url: &str) -> Option<String> {
     document_text(response).await
 }
 
+/// [`fetch`] over a client that checks the certificate ([`crate::proxy::trusting`]): a machine that turned
+/// out to be another than the primary meant is an error, so no caller takes it for one that is silent and
+/// goes on over a weaker way.
+///
+/// # Errors
+/// [`primary_trust::check`] refused it. Nothing was sent to it.
+async fn fetch_proven(client: &reqwest::Client, url: &str) -> anyhow::Result<Option<String>> {
+    match client.get(url).send().await {
+        Ok(response) if response.status().is_success() => Ok(document_text(response).await),
+        Ok(_) => Ok(None),
+        Err(error) => match primary_trust::refusal(&error) {
+            Some(why) => bail!(
+                "{} answers, but {why}. No password or key was sent to it. It may be a former primary; ask the \
+                 person who runs the primary.",
+                node_label(url)
+            ),
+            None => Ok(None),
+        },
+    }
+}
+
 /// The gate's info document (`<gate>/ragon/v1/info`) over `client`; `None` when it does not answer
 /// one. With a verifying client (`proxy::direct_client`) the node names itself under its pinned CA.
 pub async fn fetch_info(client: &reqwest::Client, gate: &str) -> Option<Info> {
@@ -527,14 +549,18 @@ pub(crate) fn hint_trust_ca(info: &Info, pem: &Path) {
 /// remembered at first contact, and one that changed stops with [`pin::Replaced`], which the
 /// terminal, the desktop app and the editor extension each turn into their one question. Returns the pin,
 /// or the file beside it with the authority shown there, when that was proven at the door before.
-pub(crate) fn meet(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> anyhow::Result<PathBuf> {
-    if let Some(kept) = pin::known_beside(codex_home, gate, &info.node_id, presented)? {
+pub(crate) async fn meet(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> anyhow::Result<PathBuf> {
+    let host = node_label(gate);
+    of_another_cluster(codex_home, gate, info, presented).await?;
+    if let Some(kept) = pin::meet_beside(codex_home, gate, &host, &info.node_id, presented)? {
         return Ok(kept);
     }
-    let host = node_label(gate);
     let former = pin::trusted_at(codex_home, &host)?.filter(|id| *id != info.node_id);
     match pin::meet(codex_home, &host, &info.node_id, presented)? {
-        pin::Outcome::Changed => Err(replaced(host, info, former, presented).into()),
+        pin::Outcome::Changed => {
+            let cluster = cluster_of(codex_home, gate, info, presented).await;
+            Err(pin::Replaced { cluster, ..replaced(host, info, former, presented) }.into())
+        }
         pin::Outcome::Pinned(path) => {
             pin::import_into_trust_store(presented, &info.node_id);
             hint_trust_ca(info, &path);
@@ -544,8 +570,71 @@ pub(crate) fn meet(codex_home: &Path, gate: &str, info: &Info, presented: &str) 
     }
 }
 
+/// The authority of the cluster of the machine at `gate`, not its door, whose own is `own`: what its door
+/// shows, when the machine proves by its own key that this is its cluster's ([`Door::vouched_by`]). `None`
+/// without that proof, or with a door that does not answer. Nothing is written, and only public documents
+/// are asked for.
+async fn cluster_of(codex_home: &Path, gate: &str, info: &Info, own: &str) -> Option<String> {
+    if pin::is_door(gate) {
+        return None;
+    }
+    let door = door_shown(gate, codex_home, &info.node_name).await?;
+    let proven = door.info.node_id == info.node_id && !pin::same(&door.presented, own) && door.vouched_by(own).await;
+    proven.then_some(door.presented)
+}
+
+/// Asks the door when nothing held says that the machine at `gate` and the other primary trusted at its
+/// name are of one cluster (tracker #2559). Without an answer there they are two clusters of one name.
+///
+/// # Errors
+/// They are of one: the question of [`meet`] ([`pin::Replaced`]). Or the store cannot be read.
+async fn of_another_cluster(codex_home: &Path, gate: &str, info: &Info, own: &str) -> anyhow::Result<()> {
+    let host = node_label(gate);
+    if !pin::seems_another_cluster(codex_home, &host, &info.node_id, own)? {
+        return Ok(());
+    }
+    let Some(cluster) = cluster_of(codex_home, gate, info, own).await else { return Ok(()) };
+    if pin::is_known_at(codex_home, &host, &cluster)? {
+        let former = pin::trusted_at(codex_home, &host)?;
+        return Err(pin::Replaced { cluster: Some(cluster), ..replaced(host, info, former, own) }.into());
+    }
+    Ok(())
+}
+
+/// A primary whose authority cannot be asked for now is known by the one held for it, if any: not when it
+/// took another one's place at its name, which is the question of [`meet`] all the same.
+///
+/// # Errors
+/// That question ([`pin::Replaced`]), or the store cannot be read.
+async fn not_shown(codex_home: &Path, gate: &str, info: &Info) -> anyhow::Result<()> {
+    let file = pin::path_at(codex_home, &info.node_id, gate);
+    let held = pin::read_file(&file).map_err(|why| anyhow::anyhow!("{}: {why}", file.display()))?;
+    let Some(held) = held.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) else { return Ok(()) };
+    let host = node_label(gate);
+    let former = pin::trusted_at(codex_home, &host)?;
+    if pin::replaces(codex_home, former.as_deref(), &info.node_id, &held)? {
+        return Err(replaced(host, info, former, &held).into());
+    }
+    of_another_cluster(codex_home, gate, info, &held).await
+}
+
+/// Whether [`meet`] would ask the user about `presented` as an authority that is new at this name. Another
+/// node of the authority known there is a question of [`meet`] only once it proved its id. Nothing is written.
+fn is_question(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> anyhow::Result<bool> {
+    if pin::known_beside(codex_home, gate, &info.node_id, presented)?.is_some() {
+        return Ok(false);
+    }
+    match pin::held(codex_home, &info.node_id)? {
+        Some(held) => Ok(!pin::same(&held, presented)),
+        None => {
+            let host = node_label(gate);
+            Ok(pin::replaces(codex_home, pin::trusted_at(codex_home, &host)?.as_deref(), &info.node_id, presented)? && !pin::is_known_at(codex_home, &host, presented)?)
+        }
+    }
+}
+
 fn replaced(host: String, info: &Info, former: Option<String>, presented: &str) -> pin::Replaced {
-    pin::Replaced { host, node_id: info.node_id.clone(), node_name: info.node_name.clone(), former, presented: presented.to_string() }
+    pin::Replaced { host, node_id: info.node_id.clone(), node_name: info.node_name.clone(), former, presented: presented.to_string(), cluster: None }
 }
 
 /// The user trusts the primary that replaced another: its certificate is pinned, this user's trust
@@ -556,6 +645,9 @@ fn replaced(host: String, info: &Info, former: Option<String>, presented: &str) 
 pub fn trust_replaced(codex_home: &Path, replaced: &pin::Replaced) -> anyhow::Result<()> {
     replaced.trust(codex_home)?;
     pin::import_into_trust_store(&replaced.presented, &replaced.node_id);
+    if let Some(cluster) = &replaced.cluster {
+        pin::import_into_trust_store(cluster, &format!("{}-door", replaced.node_id));
+    }
     if let Some(former) = &replaced.former {
         crate::node::follow_replaced(codex_home, former, &replaced.node_id, &replaced.node_name)?;
     }
@@ -575,12 +667,18 @@ pub(crate) struct Door {
 }
 
 impl Door {
-    /// A client that trusts what the door presents and nothing else: no authority of the system.
+    /// A client that trusts what the door presents and nothing else: no authority of the system, and no
+    /// other machine of that authority than the one this door says it is.
     pub(crate) fn client(&self, codex_home: &Path, timeout: Duration) -> anyhow::Result<reqwest::Client> {
         let route = crate::destination::require_direct(&self.gate, codex_home)?;
-        let presented = reqwest::Certificate::from_pem(self.presented.as_bytes())?;
+        reqwest::Certificate::from_pem(self.presented.as_bytes())?;
         let builder = route.apply(reqwest::Client::builder()).no_proxy().redirect(reqwest::redirect::Policy::none());
-        Ok(builder.tls_built_in_root_certs(false).add_root_certificate(presented).timeout(timeout).build()?)
+        Ok(crate::proxy::trusting(builder, &self.trust(&self.presented, pin::shows_door(&self.gate))).timeout(timeout).build()?)
+    }
+
+    /// The primary this door says it is, under `authority` alone.
+    fn trust(&self, authority: &str, at_door: bool) -> Trust {
+        Trust { pem: authority.as_bytes().to_vec(), node: Some(self.info.node_id.clone()), at_door, system: false, any_name: false }
     }
 
     /// Whether this is the machine it says it is, by the pin held for that one, which is returned;
@@ -592,10 +690,11 @@ impl Door {
     /// # Errors
     /// The pin, or the record of its name, cannot be read.
     pub(crate) async fn pinned(&self, codex_home: &Path) -> anyhow::Result<Option<Option<String>>> {
-        let Some(held) = pin::held(codex_home, &self.info.node_id)? else {
-            let trusted = pin::trusted_at(codex_home, &node_label(&self.gate))?;
-            return Ok((!pin::replaces(codex_home, trusted.as_deref(), &self.info.node_id, &self.presented)?).then_some(None));
-        };
+        let trusted = pin::trusted_at(codex_home, &node_label(&self.gate))?;
+        if pin::replaces(codex_home, trusted.as_deref(), &self.info.node_id, &self.presented)? {
+            return Ok(None);
+        }
+        let Some(held) = pin::held(codex_home, &self.info.node_id)? else { return Ok(Some(None)) };
         let proven = pin::same(&held, &self.presented) || self.vouched_by(&held).await;
         Ok(proven.then_some(Some(held)))
     }
@@ -624,7 +723,7 @@ impl Door {
             return Ok(());
         }
         let by_id = format!("{}{NODE_SUFFIX}", self.info.node_id.to_ascii_lowercase());
-        let Some(client) = self.named(&by_id, held).await else { return Ok(()) };
+        let Some(client) = self.named(&by_id, held, true).await else { return Ok(()) };
         let own = fetch(&client, &format!("https://{by_id}/ragon/v1/machine-ca.pem")).await;
         let Some(own) = own.filter(|pem| pin::is_certificate(pem) && !pin::same(pem, held)) else { return Ok(()) };
         let kept = pin::read_file(&pin::of_machine(codex_home, &self.info.node_id)).ok().flatten();
@@ -639,22 +738,20 @@ impl Door {
     /// (`ClusterTls.door_server_context` in dreamference/node/cluster_tls.py): only who holds that key
     /// gets through this handshake, and what it answers there is that machine's word.
     async fn vouched_by(&self, held: &str) -> bool {
-        let Some(client) = self.named("localhost", held).await else { return false };
+        let Some(client) = self.named("localhost", held, false).await else { return false };
         let named = fetch_info(&client, "https://localhost").await.is_some_and(|info| info.node_id == self.info.node_id);
         named && fetch(&client, "https://localhost/ragon/v1/ca.pem").await.is_some_and(|pem| pin::fingerprint(&pem) == pin::fingerprint(&self.presented))
     }
 
-    /// A client that reaches this door by the name `asked` and trusts `authority` alone.
-    async fn named(&self, asked: &str, authority: &str) -> Option<reqwest::Client> {
-        let authority = reqwest::Certificate::from_pem(authority.as_bytes()).ok()?;
+    /// A client that reaches this door by the name `asked` and trusts `authority` alone; `at_door` for a name
+    /// at which the primary shows its cluster's certificate.
+    async fn named(&self, asked: &str, authority: &str, at_door: bool) -> Option<reqwest::Client> {
         let name = node_label(&self.gate);
         let lookup = tokio::net::lookup_host((name.as_str(), ragon_node_locator::DOOR_PORT));
         let addresses: Vec<std::net::SocketAddr> = tokio::time::timeout(Duration::from_secs(15), lookup).await.ok()?.ok()?.collect();
-        reqwest::Client::builder()
+        crate::proxy::trusting(reqwest::Client::builder(), &self.trust(authority, at_door))
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .tls_built_in_root_certs(false)
-            .add_root_certificate(authority)
             .resolve_to_addrs(asked, &addresses)
             .timeout(Duration::from_secs(5))
             .build()
@@ -667,7 +764,27 @@ impl Door {
 /// another, is older than the door, has another program at that port, or somebody in between shows a
 /// certificate that is not of the authority presented, whoever else vouches for it. Only public
 /// documents are asked for, always over TLS, and nothing is remembered.
-pub(crate) async fn door(host: &str, codex_home: &Path, node_name: &str) -> Option<Door> {
+///
+/// # Errors
+/// A machine of that authority answers whose certificate is not that of the primary it says it is
+/// ([`fetch_proven`]); under another authority than the one held, the question of [`pin::Replaced`].
+pub(crate) async fn door(host: &str, codex_home: &Path, node_name: &str) -> anyhow::Result<Option<Door>> {
+    let Some(door) = door_shown(host, codex_home, node_name).await else { return Ok(None) };
+    let Ok(client) = door.client(codex_home, Duration::from_secs(15)) else { return Ok(None) };
+    let by_name = match fetch_proven(&client, &format!("{}/ragon/v1/info", door.gate)).await {
+        // Under another authority than the one this computer holds the person is asked, as ever.
+        Err(_) if is_question(codex_home, &door.gate, &door.info, &door.presented)? => {
+            let name = node_label(&door.gate);
+            let former = pin::trusted_at(codex_home, &name)?.filter(|id| *id != door.info.node_id);
+            return Err(replaced(name, &door.info, former, &door.presented).into());
+        }
+        answer => answer?.as_deref().and_then(parse_info),
+    };
+    Ok(by_name.is_some_and(|by_name| by_name.node_id == door.info.node_id).then_some(door))
+}
+
+/// What the door of `host` says of itself, for [`door`] to check.
+async fn door_shown(host: &str, codex_home: &Path, node_name: &str) -> Option<Door> {
     if crate::proxy::is_overlay_host(host) {
         return None;
     }
@@ -687,10 +804,7 @@ pub(crate) async fn door(host: &str, codex_home: &Path, node_name: &str) -> Opti
     // The name is found as for the model port's gate, with the door's port, which https has unwritten.
     let named = |name: &str| https_gate_for(&host.trim().replacen("https://", "http://", 1), name);
     let gate = named(node_name).or_else(|| named(&info.node_name)).and_then(|gate| ragon_node_locator::door_of(&gate))?;
-    let door = Door { gate, info, presented };
-    let client = door.client(codex_home, Duration::from_secs(15)).ok()?;
-    let by_name = fetch_info(&client, &door.gate).await?;
-    (by_name.node_id == door.info.node_id).then_some(door)
+    Some(Door { gate, info, presented })
 }
 
 /// The HTTPS gate of the node at `host` at its door, trusted by this process's direct clients under the
@@ -700,9 +814,9 @@ pub(crate) async fn door(host: &str, codex_home: &Path, node_name: &str) -> Opti
 /// as it is: with the model port open again it still fits.
 ///
 /// # Errors
-/// Another primary, or one that does not prove to be the one remembered ([`pin::Replaced`]).
+/// Another primary, or one that does not prove to be the one remembered ([`pin::Replaced`]); as [`door`].
 pub(crate) async fn door_gate(host: &str, codex_home: &Path, node_id: &str, node_name: &str) -> anyhow::Result<Option<String>> {
-    let Some(door) = door(host, codex_home, node_name).await else { return Ok(None) };
+    let Some(door) = door(host, codex_home, node_name).await? else { return Ok(None) };
     let name = node_label(&door.gate);
     let advert_pinned = !node_id.is_empty() && pin::path(codex_home, node_id).is_file();
     if !answers_as_advertised(node_id, advert_pinned, &door.info.node_id) {
@@ -713,12 +827,12 @@ pub(crate) async fn door_gate(host: &str, codex_home: &Path, node_id: &str, node
         return Err(replaced(name, &door.info, former, &door.presented).into());
     };
     if held.is_none() {
-        meet(codex_home, &door.gate, &door.info, &door.presented)?;
+        meet(codex_home, &door.gate, &door.info, &door.presented).await?;
     }
     let held = held.unwrap_or_else(|| door.presented.clone());
     door.keep(codex_home, &held)?;
     door.keep_machine(codex_home, &held).await?;
-    crate::proxy::trust_door_ca(door.presented.as_bytes());
+    crate::proxy::trust_door_ca(door.presented.as_bytes(), &door.info.node_id, &door.gate);
     Ok(Some(door.gate))
 }
 
@@ -728,10 +842,18 @@ pub(crate) async fn door_gate(host: &str, codex_home: &Path, node_id: &str, node
 /// proof of [`Door::pinned`], and its authority is kept beside the pin.
 ///
 /// # Errors
-/// As [`meet`]; without that proof nothing is written.
+/// As [`meet`]; without that proof nothing is written. Nor is it for a machine whose certificate is not
+/// that of the primary it says it is ([`fetch_proven`]), which is no question either: that primary is
+/// another machine.
 pub(crate) async fn meet_at(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> anyhow::Result<PathBuf> {
     let door = Door { gate: gate.to_string(), info: info.clone(), presented: presented.to_string() };
-    let refused = match meet(codex_home, gate, info, presented) {
+    if let Ok(client) = door.client(codex_home, Duration::from_secs(5))
+        && let Err(error) = fetch_proven(&client, &format!("{gate}/ragon/v1/info")).await
+        && !is_question(codex_home, gate, info, presented)?
+    {
+        return Err(error);
+    }
+    let refused = match meet(codex_home, gate, info, presented).await {
         Err(error) if error.is::<pin::Replaced>() && pin::is_door(gate) => error,
         met => {
             let kept = met?;
@@ -744,10 +866,17 @@ pub(crate) async fn meet_at(codex_home: &Path, gate: &str, info: &Info, presente
         }
     };
     let Ok(client) = door.client(codex_home, Duration::from_secs(15)) else { return Err(refused) };
-    if fetch_info(&client, gate).await.is_none_or(|by_name| by_name.node_id != info.node_id) {
+    let by_name = fetch_info(&client, gate).await;
+    let host = node_label(gate);
+    // A certificate names the primary and no address, so at a number nothing says who answers: only the name is
+    // missing, and dropping the remembered certificate would not help.
+    if by_name.is_none() && host.parse::<std::net::IpAddr>().is_ok() {
+        anyhow::bail!("Ragon cannot check the certificate at the address {host}. Reach your primary by its name, not by a number.");
+    }
+    if by_name.is_none_or(|by_name| by_name.node_id != info.node_id) {
         return Err(refused);
     }
-    // With no pin of this id it is another primary at a remembered name: that stays a question.
+    // Another primary at a remembered name stays a question, whatever it proves.
     let Some(Some(held)) = door.pinned(codex_home).await? else { return Err(refused) };
     door.keep(codex_home, &held)
 }
@@ -818,7 +947,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
             Unanswered::Gate(gate) => match pin::read_file(&pin::path_at(codex_home, node_id, &gate)) {
                 Ok(Some(pem)) => {
                     crate::destination::require_direct(&gate, codex_home)?;
-                    crate::proxy::trust_node_ca(&pem);
+                    crate::proxy::trust_node_ca(&pem, Some(node_id), &gate);
                     Ok(Secured::Https(gate))
                 }
                 _ => bail!("{}", no_downgrade_line(node_name, Some(&gate))),
@@ -839,7 +968,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
     // machine not verified yet; the answer's name only when the advert has none usable.
     let gate = https_gate_for(host, node_name).or_else(|| https_gate_for(host, &info.node_name));
     let reached = match (&presented, &gate) {
-        (Some(pem), Some(gate)) => answers_by_name(gate, pem, codex_home).await,
+        (Some(pem), Some(gate)) => answers_by_name(gate, pem, codex_home, &info.node_id).await?,
         _ => false,
     };
     let (Some(presented), Some(gate), true) = (presented, gate.clone(), reached) else {
@@ -854,9 +983,10 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
     };
     if another {
         // The remembered node's address answers as another node: never followed without a yes.
-        return Err(replaced(node_label(&gate), &info, Some(node_id.to_string()), &presented).into());
+        let cluster = cluster_of(codex_home, &gate, &info, &presented).await;
+        return Err(pin::Replaced { cluster, ..replaced(node_label(&gate), &info, Some(node_id.to_string()), &presented) }.into());
     }
-    if let Err(error) = meet(codex_home, &gate, &info, &presented) {
+    if let Err(error) = meet(codex_home, &gate, &info, &presented).await {
         if overlay && error.is::<pin::Replaced>() {
             bail!("{}", not_the_pinned_node_line(&info.node_name, host, overlay, false));
         }
@@ -866,7 +996,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
         }
         return Err(error);
     }
-    crate::proxy::trust_node_ca(presented.as_bytes());
+    crate::proxy::trust_node_ca(presented.as_bytes(), Some(&info.node_id), &gate);
     Ok(Secured::Https(gate))
 }
 
@@ -892,7 +1022,7 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
     // At the proven overlay name the CA is the one the proof used: nothing is asked of the name
     // again, with the system resolver or without a certificate check (REMOTE_ACCESS §16.4.1).
     if let Some(bound) = crate::proxy::overlay_binding().filter(|bound| bound.covers(gate)) {
-        crate::proxy::trust_node_ca(&bound.ca_pem);
+        crate::proxy::trust_node_ca(&bound.ca_pem, Some(&bound.node_id), gate);
         // SAFETY: as below, before the Codex session spawns threads of its own.
         unsafe {
             std::env::set_var(CA_ENV, &bound.ca_path);
@@ -923,6 +1053,10 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
     let own = named_id.is_none() || named_id == own_id;
     let met = match (&named, &presented) {
         (Some(info), Some(pem)) if !own || pin_of(&info.node_id).is_some() => Some(meet_at(codex_home, gate, info, pem).await?),
+        (Some(info), None) => {
+            not_shown(codex_home, gate, info).await?;
+            None
+        }
         _ => None,
     };
     let Some(path) = met
@@ -933,10 +1067,10 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
         return Ok(None);
     };
     let Some(pem) = std::fs::read(&path).ok().filter(|pem| reqwest::Certificate::from_pem(pem).is_ok()) else { return Ok(None) };
-    if pin::is_of_door(&path) {
-        crate::proxy::trust_door_ca(&pem);
-    } else {
-        crate::proxy::trust_node_ca(&pem);
+    let node_id = named_id.or(own_id);
+    match &node_id {
+        Some(id) if pin::is_of_door(&path) => crate::proxy::trust_door_ca(&pem, id, gate),
+        _ => crate::proxy::trust_node_ca(&pem, node_id.as_deref(), gate),
     }
     // SAFETY: called from the launcher's start-up path before the Codex session spawns threads of
     // its own, as [`start`] does for the same variable.
@@ -1029,8 +1163,8 @@ pub enum OverlayProof {
     Outdated,
     /// The overlay name has no address: the node is off, or its peer was removed.
     Unresolved,
-    /// The name resolves but the node did not give its info under the pin (nothing answered, or a status such
-    /// as 503): not an accusation, and never a reason to try another way.
+    /// The name resolves but the node did not give its info under the pin (nothing answered, a status such
+    /// as 503, or a silent model port and another certificate at port 443): not an accusation, and never a reason to try another way.
     NoAnswer(String),
     /// A CA is pinned and the machine did not prove it holds it; the text says what happened.
     Failed(String),
@@ -1070,7 +1204,8 @@ pub struct ProvenOverlay {
 /// proves again. Where nobody answers at `port`, the same proof is asked for at the machine's door:
 /// a primary may have closed its model port to the network (tracker #2186), and for this name its
 /// door shows the model port's certificate. A machine that answers at `port` and fails the proof is
-/// refused there, and its door is not asked.
+/// refused there, and its door is not asked. Another certificate at the door after that silence is
+/// refused as no answer: nothing is sent there or kept, and the next try proves again.
 pub async fn prove_overlay(resolver: Resolver<'_>, overlay: &str, port: u16, codex_home: &Path, node_id: &str) -> Result<ProvenOverlay, OverlayProof> {
     use crate::remote_attach::Refusal;
     let pin = held_pin(codex_home, node_id).map_err(|refusal| match refusal {
@@ -1100,16 +1235,18 @@ pub(crate) async fn prove_overlay_under(resolver: Resolver<'_>, overlay: &str, p
         return Err(failed(format!("cannot be checked: the CA pinned for node {node_id} cannot be read")));
     }
     let client = |binding: &crate::proxy::OverlayBinding, lenient_name: bool| {
-        let builder = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).danger_accept_invalid_hostnames(lenient_name);
-        binding.apply(builder).build().map_err(|_| failed("cannot be checked: no HTTP client".to_string()))
+        let builder = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3));
+        binding.apply_named(builder, lenient_name).build().map_err(|_| failed("cannot be checked: no HTTP client".to_string()))
     };
     let info_at = |port: u16| format!("https://{overlay}:{port}/ragon/v1/info");
     let mut port = port;
     let mut answer = probe(&client(&binding, false)?, &info_at(port)).await;
+    let mut model_port_silent = false;
     if matches!(answer, Probe::Silent) && port != ragon_node_locator::DOOR_PORT {
         let addresses = resolver(overlay, ragon_node_locator::DOOR_PORT);
         if !addresses.is_empty() {
             port = ragon_node_locator::DOOR_PORT;
+            model_port_silent = true;
             binding.addresses = addresses;
             answer = probe(&client(&binding, false)?, &info_at(port)).await;
         }
@@ -1129,10 +1266,19 @@ pub(crate) async fn prove_overlay_under(resolver: Resolver<'_>, overlay: &str, p
         Probe::Certificate => {
             // Held the node's key but not the overlay name in its certificate: not updated yet (T17).
             let named = matches!(probe(&client(&binding, true)?, &info_at(port)).await, Probe::Body(text) if parse_info(&text).is_some_and(|info| info.node_id == node_id));
+            // The node's gate is silent, and what is at port 443 may be a door from before #2186 or another web
+            // server of that machine: it is not used and was sent nothing, and it accuses nobody.
+            if !named && model_port_silent {
+                return Err(OverlayProof::NoAnswer(NOT_AT_THE_DOOR.to_string()));
+            }
             Err(if named { OverlayProof::Outdated } else { failed(format!("does not present a certificate of the CA pinned for node {node_id}")) })
         }
     }
 }
+
+/// What a node did whose model port is silent, when the certificate at port 443 of its VPN name is not of
+/// its pin (tracker #2401): "the node ... on port 8000".
+const NOT_AT_THE_DOOR: &str = "did not prove itself at port 443 and did not answer";
 
 /// What asking for a document at the overlay name came to.
 enum Probe {
@@ -1232,17 +1378,20 @@ pub fn no_downgrade_line(node_name: &str, gate: Option<&str>) -> String {
     )
 }
 
-/// Whether the HTTPS gate answers its info by name, trusting only the presented CA: the name
-/// resolves here and the certificate names it.
-async fn answers_by_name(gate: &str, pem: &str, home: &Path) -> bool {
-    let Ok(route) = crate::destination::require_direct(gate, home) else { return false; };
-    let Ok(cert) = reqwest::Certificate::from_pem(pem.as_bytes()) else {
-        return false;
-    };
-    let Ok(client) = route.apply(reqwest::Client::builder()).no_proxy().redirect(reqwest::redirect::Policy::none()).add_root_certificate(cert).timeout(Duration::from_secs(15)).build() else {
-        return false;
-    };
-    fetch(&client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info).is_some()
+/// Whether the HTTPS gate answers its info by name, trusting the presented CA beside the system's: the
+/// name resolves here and the certificate names it.
+///
+/// # Errors
+/// As [`fetch_proven`], for the primary `node_id` that it says it is.
+async fn answers_by_name(gate: &str, pem: &str, home: &Path, node_id: &str) -> anyhow::Result<bool> {
+    let Ok(route) = crate::destination::require_direct(gate, home) else { return Ok(false) };
+    if reqwest::Certificate::from_pem(pem.as_bytes()).is_err() {
+        return Ok(false);
+    }
+    let builder = route.apply(reqwest::Client::builder()).no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15));
+    let trust = Trust { pem: pem.as_bytes().to_vec(), node: Some(node_id.to_string()), at_door: pin::shows_door(gate), system: true, any_name: false };
+    let Ok(client) = crate::proxy::trusting(builder, &trust).build() else { return Ok(false) };
+    Ok(fetch_proven(&client, &format!("{gate}/ragon/v1/info")).await?.as_deref().and_then(parse_info).is_some())
 }
 
 // This feature uses the user configuration tier shared with node settings.
@@ -1306,6 +1455,8 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
             let presented = fetch(&client, &format!("{gate}/ragon/v1/ca.pem")).await;
             if let Some(presented) = presented.filter(|pem| pin::is_certificate(pem)) {
                 ca = Some(meet_at(codex_home, gate, &info, &presented).await?);
+            } else {
+                not_shown(codex_home, gate, &info).await?;
             }
             if info.accounts {
                 switcher::set_active(codex_home, &info.primary_id)?;

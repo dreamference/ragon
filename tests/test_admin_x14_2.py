@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from dreamference.admin.availability import READY, AdminAvailability
 from dreamference.admin.chat_actions import AdminChatActions, DiscordPayload
 from dreamference.admin.local_reads import AdminLocalReads
 from dreamference.admin.runner import AdminRunner
+from dreamference.config import file_lock
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 
 BATCH2_ACTIONS = (
@@ -721,3 +723,47 @@ def test_telegram_setup_writes_the_files_the_mini_app_check_is_tested_with(
         if path.is_file()
     }
     assert written == expected
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_removing_a_pairing_on_windows_takes_the_bridges_lock(
+    chat_home: Path, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """Bug #2317: with no fcntl, `bindings.json` was edited without the lock the bridges take.
+
+    The bridges lock all of `bindings.lock`, so a lock on its first byte excludes them.
+    """
+    cdir = chat_home / ".ragon" / "chat"
+    cdir.mkdir(parents=True)
+    (cdir / "bindings.v2").write_text("accounts\n")
+    (cdir / "telegram.json").write_text(json.dumps({"token": "1:tok", "consented": 1, "users": []}))
+    store = cdir / "bindings.json"
+    before = json.dumps({"bindings": {"telegram:42": {"username": "ada", "key": "k", "chat": "x"}}})
+    store.write_text(before)
+    locked: list[str] = []
+
+    def locking(fileno: int, mode: int, length: int) -> None:
+        lock_file = cdir / "bindings.lock"
+        if not (lock_file.exists() and os.path.samestat(os.fstat(fileno), lock_file.stat())):
+            return
+        assert os.lseek(fileno, 0, os.SEEK_CUR) == 0 and length == 1
+        if mode == 0:
+            locked.append("unlock:" + ("written" if store.read_text() != before else "untouched"))
+            return
+        if held:
+            raise OSError("another process holds the lock")
+        locked.append("lock:" + ("written" if store.read_text() != before else "untouched"))
+
+    fake = types.SimpleNamespace(LK_UNLCK=0, LK_LOCK=1, LK_NBLCK=2, locking=locking)
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    monkeypatch.setattr(file_lock, "fcntl", None)
+    monkeypatch.setattr(file_lock, "msvcrt", fake)
+
+    res = _run("chat.telegram.remove", {"id": "42"})
+
+    if held:
+        assert store.read_text() == before, "edited while a bridge held the lock"
+        assert res["ok"] is False, res
+    else:
+        assert res["ok"] is True, res
+        assert locked == ["lock:untouched", "unlock:written"]

@@ -221,7 +221,7 @@ Rule 3 weights the load with the speed reading of the self-test: the smallest `(
 - **R35.** The link is mutual TLS on the LAN. The primary issues the node's certificate at pairing. The node port accepts only the primary's certificate. [A9, A25]
 - **R36.** The node's own service enforces this. The firewall is not changed. [A57] It covers all of Ragon's own ports on a node. SSH stays for the admin and the primary. [A40]
 - **R37.** The certificate authority's key is on the primary in a file that only root can read. It is part of the backup. [A75]
-- **R38.** The backup covers the primary only: accounts, folders, settings and the certificate authority. Nodes can be rebuilt. [A74] Moving the primary to another box is a documented restore from backup. [A47]
+- **R38.** The backup covers the primary only: accounts, folders, settings and the certificate authority. Nodes can be rebuilt. [A74] Moving the primary to another box is a documented restore from backup. [A47] Each client asks once whether to trust the new box, also under the restored authority (OP24).
 
 ### 2.6 Nodes: joining, holding out, draining, removing
 
@@ -389,7 +389,7 @@ Each is one question with a recommended default. The text above uses the default
 | OP21 | How do other tools come to trust the primary's certificate? | Admin offers the authority's certificate as a download, with one line per common tool |
 | OP22 | Search moves in the next stage (A1), but a node's ports close now (A40, A58). Where does a client's search go in 0.9.12? | To the primary's own search service on its present port. Node search ports close. That port is the one exception to R9 until stage 2 |
 | OP23 | On a primary with no nodes, A59 keeps the model port open on the network with an optional key; A93 says loopback only. Which holds? | The port: A93 and A101, so the door replaces it. The key: A59, so it stays optional while there are no nodes |
-| OP24 | A fresh primary under the old cluster name (R6) has a new certificate. What do old clients do? | They stop, say the primary was replaced, and ask once whether to trust the new one |
+| OP24 | A fresh primary under the old cluster name (R6) has a new certificate. What do old clients do? | They stop, say the primary was replaced, and ask once whether to trust the new one. The same when another node answers at the known name under the same authority: a restore on another box, or a former primary that is on again |
 
 **Install and upgrade**
 

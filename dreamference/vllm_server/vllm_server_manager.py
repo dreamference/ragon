@@ -451,6 +451,13 @@ class VLLMServerManager:
         # then launch it believing it was theirs — which, now that recipes can pin their own image,
         # is a live possibility rather than a hypothetical.
         if IMAGE_PATH_SEPARATOR in docker_image:
+            from dreamference.config.airgapped_resolver import AirgappedResolver
+
+            AirgappedResolver.require_fetch(
+                f"the Docker image '{docker_image}'",
+                "load it from a file made elsewhere (`docker load -i`), or lift the air gap "
+                "with `ragon airgapped default off`.",
+            )
             _say(f"📦 Docker image '{docker_image}' not found locally. Pulling...")
             try:
                 subprocess.run(["docker", "pull", docker_image], check=True)
@@ -477,6 +484,14 @@ class VLLMServerManager:
             return False
 
         if dockerfile_path.is_file():
+            from dreamference.config.airgapped_resolver import AirgappedResolver
+
+            # A build fetches its base image and its packages.
+            AirgappedResolver.require_fetch(
+                f"the Docker image '{docker_image}'",
+                "load it from a file made elsewhere (`docker load -i`), or lift the air gap "
+                "with `ragon airgapped default off`.",
+            )
             _say(
                 f"📦 Docker image '{docker_image}' not found locally. Building from {dockerfile_path}..."
             )
@@ -1106,8 +1121,22 @@ class VLLMServerManager:
                     ]
                 )
 
+        speculative = (
+            None
+            if no_draft
+            else self.resolve_speculative_config(model, draft_model, num_speculative_tokens)
+        )
         if docker_available:
             cmd = self._docker_run_prefix(port, gpu_memory_utilization, recipe, token_env)
+            # Weights that are on the disk are loaded from it, never asked for at the Hub.
+            from dreamference.hardware.model_downloader import ModelDownloader
+
+            drafter = speculative or {}
+            cmd.extend(
+                ModelDownloader.offline_env_args(
+                    model, recipe.get("revision"), drafter.get("model"), drafter.get("revision")
+                )
+            )
             # Persist torch.compile output across container lifetimes. This lands inside the
             # dreamference cache volume _docker_run_prefix mounts, so no extra -v is needed; the recipe
             # env above cannot override it, since a per-model cache root would defeat the point.
@@ -1126,11 +1155,6 @@ class VLLMServerManager:
         if quantization:
             cmd.extend(["--quantization", quantization])
 
-        speculative = (
-            None
-            if no_draft
-            else self.resolve_speculative_config(model, draft_model, num_speculative_tokens)
-        )
         if speculative:
             cmd.extend(["--speculative-config", json.dumps(speculative)])
 
@@ -2513,6 +2537,20 @@ class VLLMServerManager:
             tensorize = overrides.get("use_tensorizer", False)
         # A recipe may pin the commits it was measured on; the engine is then told the same
         # revision, so what is served is what was fetched.
+        from dreamference.config.airgapped_resolver import AirgappedResolver
+        from dreamference.hardware.model_downloader import ModelDownloader
+
+        recipe_drafter = overrides.get("speculative_config") or {}
+        needed = [(model, overrides.get("revision"), True)]
+        needed += [(name, recipe_drafter.get("revision"), False) for name in draft_models]
+        for name, revision, tokenizer in needed:
+            if ModelDownloader.is_model_complete(name, revision, tokenizer):
+                continue
+            AirgappedResolver.require_fetch(
+                f"the weights of '{name}'",
+                "copy them into the Hugging Face cache (HF_HOME) from a machine that has "
+                "internet, or lift the air gap with `ragon airgapped default off`.",
+            )
         download_model(
             model, hf_token=hf_token, auto_tensorize=tensorize, revision=overrides.get("revision")
         )
@@ -2709,11 +2747,7 @@ class VLLMServerManager:
         # Step 3: Cleanup potential container name conflicts prior to launch
         if cmd and cmd[0] == DOCKER_BINARY:
             container_name = f"dreamference-vllm-{port}"
-            subprocess.run(
-                ["docker", "rm", "-f", container_name],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            self._remove_old_engine(container_name, port)
             # The model gate takes the public port once the old engine has let go of it; the engine
             # then listens behind it on loopback. A gate that cannot start must not leave the model
             # unreachable, so the engine then serves the port itself, as before the gate. Not with
@@ -2834,6 +2868,45 @@ class VLLMServerManager:
         # Unconditional: `server stop` runs in a new process, not the one that started the unit.
         PsiGuardUnit.stop()
         self.psi_guard_running = False
+
+    def _remove_old_engine(self, container_name: str, port: int) -> None:
+        """Removes an earlier engine's container, and makes sure that it is gone.
+
+        One that stays may still hold the public port, where it answers without the gate's check.
+
+        Args:
+            container_name: The engine's container on this port.
+            port: The public port of the launch.
+
+        Raises:
+            SystemExit: The removal failed and docker does not say the container is gone.
+        """
+        removed = subprocess.run(
+            ["docker", "rm", "-f", container_name], capture_output=True, text=True, check=False
+        )
+        if removed.returncode == 0:
+            return
+        listed = subprocess.run(
+            ["docker", "ps", "-a", "-q", "--filter", f"name=^/{container_name}$"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if listed.returncode == 0 and not listed.stdout.strip():
+            return
+        from dreamference.node.node_settings import NodeSettings
+
+        try:
+            enforced = NodeSettings.auth_enforce()
+        except SystemExit:
+            enforced = True  # the file that says so cannot be read
+        unchecked = " without a sign-in" if enforced else ""
+        raise SystemExit(
+            f"❌ The engine was not started: the old engine container {container_name} could not "
+            f"be removed, so it may still answer on port {port}{unchecked}. Docker said: "
+            f"{removed.stderr.strip()[-200:] or removed.returncode}. Remove it with "
+            f"`docker rm -f {container_name}`, then run `ragon-admin server start` again."
+        )
 
     def _refuse_without_gate(self, port: int) -> None:
         """Ends a start whose gate did not start, unless the engine may serve without its check.

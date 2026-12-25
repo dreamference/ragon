@@ -811,6 +811,15 @@ def test_the_load_endpoints_are_refused_while_a_run_holds_the_gate(
     assert not [entry for entry in Engine.seen if entry[0] == "POST"]
 
 
+@pytest.mark.parametrize("path", ["/server_info", "/get_server_info", "/server_%69nfo"])
+def test_the_routes_that_print_the_engine_settings_never_go_out_with_the_key(gate, path):
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        call(gate["port"], path, method="GET")
+    assert refused.value.code == 403
+    assert b"engine-secret" not in refused.value.read()
+    assert not [entry for entry in Engine.seen if "server" in entry[1]]
+
+
 def test_a_refused_load_request_with_a_large_body_still_gets_a_clean_403(gate):
     body = {"lora_name": "evil", "lora_path": "/tmp/" + "x" * 20000}
     for path in REFUSED_PATHS:

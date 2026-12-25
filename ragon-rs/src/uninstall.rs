@@ -18,6 +18,7 @@
 //!   Windows; the installers' record of it goes once the app is gone). `install.sh` writes no PATH line into a shell's rc file, so there is none to
 //!   take out. Which files are the installer's is in the client's install record
 //!   (`install_record.rs`); without one only the default folder of a release install is taken.
+//!   On a Mac the agent `ragon web start` wrote goes too, and on Windows its task.
 //!   A node's `ragon` is part of the node (Night Shift, jobs, the web UI), so a node is
 //!   refused; so is a `ragon` built from a checkout (`ragon-admin codex build`, no release version),
 //!   whose files the checkout's build owns (it installs into the same folder).
@@ -1001,6 +1002,7 @@ mod platform {
         }
 
         let mut left = Vec::new();
+        left.extend(remove_web_service(home, codex_home));
         // First: it would start the services below again.
         if let Some((sudo, program)) = &watchdog {
             left.extend(remove_watchdog(sudo, program, options));
@@ -1168,6 +1170,17 @@ fn kept_watchdog_line(program: &Path) -> String {
     )
 }
 
+/// What starts `ragon web` at the user's sign-in on a Mac and on Windows, which would look for a
+/// `ragon` that is gone; the line for what could not be removed.
+fn remove_web_service(home: Option<&Path>, codex_home: Option<&Path>) -> Option<String> {
+    match ragon_web_server::remove_service(home?, codex_home?) {
+        Ok(true) => println!("✅ Web server: stopped, and no longer started at your sign-in."),
+        Ok(false) => {}
+        Err(why) => return Some(format!("the web server's start at your sign-in: {why}")),
+    }
+    None
+}
+
 /// The closing lines.
 fn finish(left: &[String], bin: &Path) -> i32 {
     if left.is_empty() {
@@ -1246,11 +1259,13 @@ mod platform {
             println!("Kept: the desktop app and its firewall rules (remove it in Settings > Apps > Installed apps).");
         }
         println!("Kept: the sandbox accounts CodexSandboxOffline and CodexSandboxOnline (upstream Codex may use them).");
+        plan.push("the task that starts `ragon web` at your sign-in, if there is one; the web server stops (a CODEX_HOME that is not your own .ragon keeps the task)".to_string());
         if let Some(code) = go_ahead(&plan, options.yes) {
             return code;
         }
 
         let mut left = Vec::new();
+        left.extend(remove_web_service(ragon_node_locator::home_dir().as_deref(), codex_home));
         // The steps that may need someone at the screen come first.
         if let Some(program) = &watchdog {
             let command = watchdog_command(program, options.purge);
@@ -1563,6 +1578,7 @@ mod tests {
             "ragon-code.exe",
             "ragon-rescue.exe",
             "ragon-primary-watchdog.exe",
+            "ragon-name.exe",
             "codex-windows-sandbox-setup.exe",
             "codex-command-runner.exe",
             "ragon.exe.old",
@@ -1575,7 +1591,7 @@ mod tests {
             assert!(!is_release_file(name, &files), "{name}");
         }
         let files = release_files("");
-        for name in ["ragon", "ragon-docs", "ragon-signal", "ragon-rescue", ".ragon.new", ".ragon-search.update"] {
+        for name in ["ragon", "ragon-docs", "ragon-signal", "ragon-rescue", "ragon-name", ".ragon.new", ".ragon-search.update"] {
             assert!(is_release_file(name, &files), "{name}");
         }
         assert!(!is_release_file("VERSION", &files));

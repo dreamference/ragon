@@ -1511,6 +1511,25 @@ fn short_context_runtime_user_messages_keep_the_real_task_and_prior_steps() {
 }
 
 #[test]
+fn short_context_shortens_a_multipart_user_message_and_keeps_its_task() {
+    use ragon_advise::packet::{SHORT_SYSTEM_PROMPT, short};
+    use ragon_advise::rollout::parse;
+
+    // One user message in two parts: what the system supplied, and what the user asked.
+    let context = "<environment_context>\n<cwd>docs</cwd>\n</environment_context>";
+    let task = format!("Rename the help flag. {} Keep the old name working.", "Say why. ".repeat(600));
+    let message = json!({"type": "response_item", "payload": {"type": "message", "role": "user",
+        "content": [{"type": "input_text", "text": context}, {"type": "input_text", "text": task}]}})
+    .to_string();
+    let items = parse(&[user("old task"), message, call("t", "pytest"), output("t", 0, "ok")].join("\n")).items;
+    let packet = short(SHORT_SYSTEM_PROMPT, &items, "Is it done?").unwrap();
+    assert!(!packet.contains("Say why. ".repeat(600).as_str()), "the fixture must be shortened");
+    let (sent, _) = packet.split_once("\n\n## Last steps\n").unwrap();
+    assert!(sent.contains("Rename the help flag.") && sent.ends_with("Keep the old name working."), "{packet}");
+    assert!(!packet.contains("old task"), "{packet}");
+}
+
+#[test]
 fn short_context_tight_budget_retains_the_evidence_or_returns_an_error() {
     use ragon_advise::packet::{SHORT_RETRY, SHORT_SYSTEM_PROMPT, short};
     use ragon_advise::rollout::parse;
