@@ -287,10 +287,10 @@ pub fn doctor_line() -> Option<String> {
 }
 
 fn open_line(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Option<String> {
-    if !counts(layout, trusted) || trusted(&layout.open_report()).is_err() {
+    if !counts(layout, trusted) {
         return None;
     }
-    let why = ragon_update_rollback::open_paths(layout)?;
+    let why = ragon_update_rollback::open_paths(layout, trusted)?;
     Some(format!(
         "Update rollback, at the last start of this machine: {why}. The services still start the installed version."
     ))
