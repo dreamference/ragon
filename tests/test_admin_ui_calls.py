@@ -7,10 +7,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LEDGER = json.loads((ROOT / "contracts/admin-api/ui-calls.json").read_text(encoding="utf-8"))
 LEGACY = re.compile(r'"admin/[A-Za-z]+"|/api/admin/(?!v1)|"/ragon/v1/')
-# A quoted or template string that names a testkit, or a relative path that ends like a test or e2e file (with or without
-# extension and query): TypeScript and Vite load `x.testkit.js`, `x.testkit?raw` and a test file that re-exports a helper.
+# A quoted or template string that names a testkit, or a relative path that ends like a test or e2e file (with or
+# without extension and query): TypeScript and Vite load `x.testkit.js`, `x.testkit?raw` and a test file that
+# re-exports a helper.
 HELPER_IMPORT = re.compile(
-    r"""["'`](?:[^"'`\n]*testkit[^"'`\n]*|\.{0,2}/[^"'`\n]*\.(?:test(?:\.[cm]?[jt]sx?)?|e2e\.mjs)(?:[?#][^"'`\n]*)?)["'`]""")
+    r"""["'`](?:[^"'`\n]*testkit[^"'`\n]*|"""
+    r"""\.{0,2}/[^"'`\n]*\.(?:test(?:\.[cm]?[jt]sx?)?|e2e\.mjs)(?:[?#][^"'`\n]*)?)["'`]""")
 TEST_FILE = re.compile(r"\.(?:test|testkit)\.[cm]?[jt]sx?$|\.e2e\.mjs$")
 # Everything of the desktop app that ships, wherever in it the import stands.
 SHIPPED = ("desktop/ui/src", "desktop/electron/src", "desktop/shared")
