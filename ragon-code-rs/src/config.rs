@@ -563,7 +563,10 @@ ragon_code_layers = "exact"
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap();
         // As git and a person spell it: without the `\\?\` prefix `canonicalize` adds.
-        let home = home.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        let home = home
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string();
         let codex = dir.path().join("codex");
         let project = format!(r"{home}\Documents\Ragon");
         for folder in ["Documents\\Ragon\\sub", "Documents\\Other"] {
