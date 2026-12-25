@@ -41,7 +41,7 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
    most 400 tokens. `NOANSWER` becomes the panel's "don't know, ask here" line.
 7. The answer leaves in whole sentences. It is withdrawn (same line) when it holds a web address the passages
    do not spell the same way, an unfilled `[[...]]`, or an amount they do not state (`amounts.py`: money, node
-   counts, durations, any number from 100 on) or a `ragon-admin` command they do not name.
+   counts, durations, any number from 100 on) or a `ragon-admin` command no public text names.
    A finished answer is also refused (`claims.py`) when it says that nothing is sent without naming web search,
    downloads or updates, and mail or messengers, or names the egress audit without Linux and Windows. Such a
    claim is also refused when it opens the answer, or shuts out its own exceptions ("to anyone", "not even"),
