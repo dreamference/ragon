@@ -1,5 +1,6 @@
 """Check the privacy facts the docs must state, and the targets of the moved-anchor links."""
 
+import json
 import re
 from pathlib import Path
 
@@ -55,3 +56,38 @@ def test_every_moved_anchor_points_at_a_heading_that_exists():
         if anchor not in anchors:
             missing.append(f"{page}#{anchor}")
     assert not missing
+
+
+ROOT = DOCS.parent
+NOT_COVERED = "reference/privacy/#air-gapped-sessions"
+
+
+def test_no_public_text_says_the_air_gap_turns_all_of_it_off():
+    """The air gap has limits the privacy page names; no FAQ may deny them (tracker #3267)."""
+    english = [DOCS / "community/faq.md", ROOT / "README.md", ROOT / "website/index.html"]
+    english += [ROOT / "website/en/index.html", ROOT / "website/old/index.html"]
+    english += [ROOT / "website/i18n/en.json", ROOT / "website/i18n/next/faq/en.json"]
+    claim = re.compile(r"all of it is off|turns all of it off", re.IGNORECASE)
+    assert not [str(path) for path in english if claim.search(path.read_text(encoding="utf-8"))]
+
+
+def test_every_faq_answer_on_the_air_gap_links_what_it_does_not_cover():
+    faq = _text("community/faq.md")
+    answer = faq.partition("### Does anything ever reach the internet?")[2].partition("\n###")[0]
+    assert "../reference/privacy.md#air-gapped-sessions" in answer
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    answer = readme.partition("Does anything ever go out to the internet?")[2]
+    assert NOT_COVERED in answer.partition("</details>")[0]
+    website = ROOT / "website"
+    codes = [
+        entry["code"] for entry in json.loads((website / "src/languages.json").read_text("utf-8"))
+    ]
+    for code in codes:
+        for path, key in (
+            (website / "i18n/next/faq" / f"{code}.json", "faq.a4"),
+            (website / "i18n" / f"{code}.json", "faq.p11"),
+        ):
+            assert NOT_COVERED in json.loads(path.read_text(encoding="utf-8"))[key], (code, key)
+        for page in (website / code / "index.html", website / "old" / code / "index.html"):
+            assert NOT_COVERED in page.read_text(encoding="utf-8"), page
+    assert NOT_COVERED in (website / "index.html").read_text(encoding="utf-8")
