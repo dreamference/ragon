@@ -410,7 +410,7 @@ for line in sys.stdin:
 
 
 def test_t11_the_rpc_row_waits_for_its_own_request_when_the_answer_comes_first(tmp_path):
-    """Bug #2504: the answer came, the server was quiet for a second, then its request was sent: the row killed it unseen."""
+    """Bug #2504: the answer came first and the request later; the row killed the server unseen."""
     server = tmp_path / "late-app-server"
     server.write_text(LATE_SERVER.format(python=sys.executable))
     server.chmod(0o755)
