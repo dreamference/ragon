@@ -1035,6 +1035,181 @@ fn scanned_pages_and_images_are_read_by_ocr_once_and_again_when_they_change() {
     unsafe { std::env::remove_var("RAGON_DOCS_TEST_OCR") };
 }
 
+/// A one-page PDF that is a scan: the picture and no text layer.
+fn scanned_pdf(picture: &image::GrayImage) -> Vec<u8> {
+    let (width, height) = picture.dimensions();
+    let content = "q 540 0 0 216 36 500 cm /Scan Do Q";
+    let objects: [Vec<u8>; 5] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+          /Resources << /XObject << /Scan 5 0 R >> >> >>"
+            .to_vec(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
+        [
+            format!(
+                "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} \
+                 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
+                picture.as_raw().len()
+            )
+            .into_bytes(),
+            picture.as_raw().clone(),
+            b"\nendstream".to_vec(),
+        ]
+        .concat(),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        write!(out, "{} 0 obj\n", i + 1).unwrap();
+        out.extend_from_slice(object);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    write!(out, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).unwrap();
+    for offset in offsets {
+        write!(out, "{offset:010} 00000 n \n").unwrap();
+    }
+    write!(
+        out,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    )
+    .unwrap();
+    out
+}
+
+/// The real recognition, one scanned page per script family (tests/fixtures/ocr: text set in
+/// Noto and saved as pictures), through an index run and `docs_read`.
+#[test]
+fn the_real_models_read_a_scanned_page_of_every_script() {
+    let (Some(_), Some(_)) = (lib_dir(), std::env::var_os("RAGON_DOCS_OCR_DIR")) else {
+        eprintln!("skipped: RAGON_DOCS_LIB_DIR and RAGON_DOCS_OCR_DIR do not name the OCR runtime");
+        return;
+    };
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let root = home.join("Documents");
+    std::fs::create_dir_all(&root).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ocr");
+    // Words of each page, as printed on it.
+    let pages: [(&str, &[&str]); 6] = [
+        (
+            "latin.png",
+            &["harbour", "warehouse", "Deliveries", "thirteen"],
+        ),
+        ("han.png", &["图书馆", "星期一", "归还", "十三"]),
+        (
+            "cyrillic.png",
+            &["Библиотека", "понедельник", "этикетка", "тринадцать"],
+        ),
+        ("hangul.png", &["도서관", "월요일", "상자", "청구서"]),
+        ("arabic.png", &["الكتب", "الظهر", "صندوق", "الفاتورة"]),
+        (
+            "scan.pdf",
+            &["harbour", "warehouse", "Deliveries", "thirteen"],
+        ),
+    ];
+    for (name, _) in &pages[..5] {
+        std::fs::copy(fixtures.join(name), root.join(name)).unwrap();
+    }
+    let latin = image::open(fixtures.join("latin.png")).unwrap().to_luma8();
+    std::fs::write(root.join("scan.pdf"), scanned_pdf(&latin)).unwrap();
+    let mut docs = DocsToml::default();
+    docs.ensure_defaults(&home);
+    docs.save().unwrap();
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let mut env = env(&host, &home, exe());
+    env.settings.extract_timeout_s = 120;
+    assert_eq!(
+        index::run(&env, &docs, None, false).unwrap(),
+        vec![("documents".to_string(), Outcome::Ok)]
+    );
+    let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
+        .unwrap()
+        .unwrap();
+    let counts = ragon_docs::store::counts(&conn).unwrap();
+    assert_eq!(
+        (counts.indexed, counts.ocr_pages, counts.needs_ocr_pages),
+        (6, 6, 0),
+        "{counts:?}"
+    );
+    let collections: Vec<_> = docs.enabled().cloned().collect();
+    let mut wrong = Vec::new();
+    for (name, words) in pages {
+        let id: i64 = conn
+            .query_row("SELECT id FROM documents WHERE path = ?1", [name], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let read =
+            ragon_docs::read::read(&collections, &format!("documents:{id}"), None, 6000).unwrap();
+        for word in words {
+            if !read.text.contains(word) {
+                wrong.push(format!("{name}: no `{word}` in {:?}", read.text));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An Arabic line that detection cuts into words comes out with its last word first.
+#[test]
+#[ignore = "bug #NNNN"]
+fn an_arabic_line_detected_in_pieces_is_read_from_the_right() {
+    let (Some(_), Some(_)) = (lib_dir(), std::env::var_os("RAGON_DOCS_OCR_DIR")) else {
+        eprintln!("skipped: RAGON_DOCS_LIB_DIR and RAGON_DOCS_OCR_DIR do not name the OCR runtime");
+        return;
+    };
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let root = home.join("Documents");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ocr/arabic_words_apart.png"),
+        root.join("page.png"),
+    )
+    .unwrap();
+    let mut docs = DocsToml::default();
+    docs.ensure_defaults(&home);
+    docs.save().unwrap();
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let mut env = env(&host, &home, exe());
+    env.settings.extract_timeout_s = 120;
+    index::run(&env, &docs, None, false).unwrap();
+    let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
+        .unwrap()
+        .unwrap();
+    let id: i64 = conn
+        .query_row("SELECT id FROM documents", [], |r| r.get(0))
+        .unwrap();
+    let collections: Vec<_> = docs.enabled().cloned().collect();
+    let read =
+        ragon_docs::read::read(&collections, &format!("documents:{id}"), None, 6000).unwrap();
+    // The page's first line: "تفتح المكتبة صباح يوم الاثنين".
+    let at = |word: &str| {
+        read.text
+            .find(word)
+            .unwrap_or_else(|| panic!("no `{word}` in {:?}", read.text))
+    };
+    assert!(
+        at("تفتح") < at("المكتبة") && at("المكتبة") < at("صباح"),
+        "read in the wrong order: {:?}",
+        read.text
+    );
+}
+
 /// A stand-in extractor: hangs on files named `hang*`, dies as the kernel's OOM kill would on
 /// `crash*`, and reads the rest with the real worker; every other command is the real binary.
 fn fake_worker(dir: &Path) -> PathBuf {
