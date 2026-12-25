@@ -402,6 +402,28 @@ mod tests {
 
     const COMPACTED: &str = r#"{"type":"compacted","payload":{"message":"summary"}}"#;
 
+    /// Tracker #2965: a git that hangs is ended after 30 s, and the ledger takes the files from the patches.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_status_that_git_does_not_finish_is_given_up() {
+        let dir = scratch("hung-status");
+        let run = |program: &str, args: &[&str]| assert!(std::process::Command::new(program).args(args).current_dir(&dir).status().unwrap().success());
+        run("git", &["init", "--quiet"]);
+        let pipe = dir.join(".git/info/exclude");
+        let _ = std::fs::remove_file(&pipe);
+        run("mkfifo", &[pipe.to_str().unwrap()]);
+        // Lets a git that nobody ends go on after 60 s, so that the test fails instead of hanging.
+        let late = pipe.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            while late.exists() {
+                let _ = std::fs::OpenOptions::new().write(true).open(&late);
+            }
+        });
+        assert_eq!(git_status(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_drive_path_keeps_its_colon_and_a_line_number_does_not() {
         assert_eq!(command_words(r"cat C:\x\a.py:12 b.py:3"), vec!["cat", r"C:\x\a.py", "12", "b.py", "3"]);

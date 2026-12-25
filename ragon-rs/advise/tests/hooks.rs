@@ -1553,29 +1553,35 @@ fn short_context_tight_budget_retains_the_evidence_or_returns_an_error() {
     );
 }
 
-/// Tracker #1182: a diff that does not end by the time limit is said, not taken for no change.
+/// Makes `dir` a checkout with one change in it, where git stops at a pipe that nothing writes to. After
+/// `released` git can go on: a git that nobody ends then fails the test instead of hanging it.
 #[cfg(target_os = "linux")]
-fn a_stuck_diff_ends_the_review_with_one_notice(settings: &str) {
-    let stub = Stub::start(Mode::Normal, vec![]);
-    let mut b = session_box(&stub);
-    git(&b.dir, &["init", "--quiet"]);
-    let path = b.dir.join("tracked.txt");
+fn git_stops_at_a_pipe(dir: &Path, released: Duration) -> PathBuf {
+    git(dir, &["init", "--quiet"]);
+    let path = dir.join("tracked.txt");
     std::fs::write(&path, "original\n").unwrap();
-    git(&b.dir, &["add", "--", "tracked.txt"]);
+    git(dir, &["add", "--", "tracked.txt"]);
     std::fs::write(&path, "changed\n").unwrap();
-    // A pipe that nothing writes to: git stops where it opens it.
-    let pipe = b.dir.join(".git/info/attributes");
+    let pipe = dir.join(".git/info/attributes");
     let _ = std::fs::remove_file(&pipe);
     assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
-    // Lets a git that nobody ends go on, so that the test fails instead of hanging.
     let late = pipe.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(20));
+        std::thread::sleep(released);
         // git opens it more than once.
         while late.exists() {
             let _ = std::fs::OpenOptions::new().write(true).open(&late);
         }
     });
+    pipe
+}
+
+/// Tracker #1182: a diff that does not end by the time limit is said, not taken for no change.
+#[cfg(target_os = "linux")]
+fn a_stuck_diff_ends_the_review_with_one_notice(settings: &str) {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    git_stops_at_a_pipe(&b.dir, Duration::from_secs(20));
     let lines = [user("fix it"), patch("tracked.txt"), assistant("Fixed.")];
 
     let started = std::time::Instant::now();
@@ -1599,4 +1605,152 @@ fn a_diff_that_outlasts_the_advisor_time_limit_ends_the_review_with_one_notice()
 #[test]
 fn a_diff_that_git_does_not_finish_ends_the_review_with_one_notice_without_the_time_limit() {
     a_stuck_diff_ends_the_review_with_one_notice("");
+}
+
+/// Tracker #2966: what git took is gone from the time the advisor gets, with every switch at its default.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slow_git_and_a_slow_advisor_share_one_limit_without_the_time_limit() {
+    const LIMIT: Duration = Duration::from_secs(30);
+    const GIT: Duration = Duration::from_secs(15);
+    let stub = Stub::start(Mode::Never, vec![]);
+    let mut b = session_box(&stub);
+    b.env.probe_timeout = Duration::from_secs(2);
+    git_stops_at_a_pipe(&b.dir, GIT);
+
+    let started = Instant::now();
+    b.env.wait = LIMIT;
+    set_limit(&mut b, "");
+    let answer = hook(&b, Event::PostToolUse, &failing_rollout(3), false);
+    let took = started.elapsed();
+
+    // A limit that began again after git would end at GIT + LIMIT or later.
+    assert!(took >= LIMIT && took < GIT + LIMIT, "{took:?}");
+    assert_eq!(answer, None);
+    assert_eq!(stub.completions(), 1);
+    assert_eq!(calls(&b)[0]["outcome"], "timeout");
+}
+
+/// Tracker #2966, #2967: a consult that ends in git is a failed consult. It is recorded, the ledger's git is
+/// not started after the limit, and the next failure does not ask again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_consult_that_ends_in_git_is_recorded_and_not_asked_again_at_the_next_failure() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    git_stops_at_a_pipe(&b.dir, Duration::from_secs(20));
+    b.env.wait = Duration::from_secs(5);
+    let ledgers = AtomicUsize::new(0);
+    let mut run = |lines: &[String]| {
+        set_limit(&mut b, "");
+        let path = b.dir.join("rollout.jsonl");
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": last_call(lines)});
+        run_hook(Event::PostToolUse, &input.to_string(), &b.env, &|_, _| {
+            ledgers.fetch_add(1, Ordering::SeqCst);
+            String::new()
+        })
+    };
+
+    assert_message(run(&failing_rollout(3)), "The advisor did not answer. Continuing without advice.");
+    assert_eq!(run(&failing_rollout(4)), None);
+
+    let records = calls(&b);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!((&records[0]["kind"], &records[0]["round"], &records[0]["outcome"]), (&json!("stuck"), &json!(1), &json!("timeout")));
+    assert_eq!(ledgers.load(Ordering::SeqCst), 0);
+    assert!(stub.requests().is_empty());
+}
+
+/// Tracker #2967: a review that ends in git counts as asked and leaves the last reviewed diff as it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_review_that_ends_in_git_keeps_the_last_reviewed_diff() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    ample_limits(&mut b);
+    let pipe = git_stops_at_a_pipe(&b.dir, Duration::from_secs(60));
+    let parked = b.dir.join("parked");
+    let mut lines = vec![user("fix it"), patch("tracked.txt"), assistant("Fixed.")];
+
+    std::fs::rename(&pipe, &parked).unwrap();
+    assert_eq!(hook(&b, Event::Stop, &lines, false), None);
+    assert_eq!(stub.completions(), 1);
+
+    std::fs::rename(&parked, &pipe).unwrap();
+    lines.extend([user("again"), patch("tracked.txt"), assistant("Fixed.")]);
+    let wait = std::mem::replace(&mut b.env.wait, Duration::from_secs(5));
+    set_limit(&mut b, "");
+    assert_message(hook(&b, Event::Stop, &lines, false), "The advisor did not answer. Continuing without advice.");
+    assert_eq!(calls(&b).len(), 2);
+
+    std::fs::remove_file(&pipe).unwrap();
+    b.env.wait = wait;
+    set_limit(&mut b, "");
+    lines.push(assistant("Fixed."));
+    assert_eq!(hook(&b, Event::Stop, &lines, false), None);
+    assert_eq!(stub.completions(), 1, "nothing changed since the last review");
+}
+
+/// Tracker #2967: a turn that is not reviewed whatever the diff says does not wait for git.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_turn_that_is_not_reviewed_never_asks_git() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    git_stops_at_a_pipe(&b.dir, Duration::from_secs(20));
+    b.env.wait = Duration::from_secs(5);
+    for (last, active) in [("Fixed.", true), ("Shall I go on?", false)] {
+        set_limit(&mut b, "");
+        assert_eq!(hook(&b, Event::Stop, &[user("fix it"), patch("tracked.txt"), assistant(last)], active), None, "{last}");
+    }
+    assert!(calls(&b).is_empty());
+}
+
+/// Tracker #2967: without a node nothing is said, also when git did not finish (ADV-N2).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_review_without_a_node_stays_silent_when_git_does_not_finish() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.url = None;
+    git_stops_at_a_pipe(&b.dir, Duration::from_secs(20));
+    b.env.wait = Duration::from_secs(5);
+    set_limit(&mut b, "");
+    let path = b.dir.join("rollout.jsonl");
+    std::fs::write(&path, [user("fix it"), patch("tracked.txt"), assistant("Fixed.")].join("\n")).unwrap();
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir});
+    assert_eq!(run_hook_finding(Event::Stop, &input.to_string(), &b.env, &|_| {}, &|_, _| String::new()), None);
+    assert!(calls(&b).is_empty());
+}
+
+/// Tracker #2969: at the limit the programs git started end with it.
+#[cfg(unix)]
+#[test]
+fn a_program_that_git_started_ends_with_git_at_the_limit() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    git(&b.dir, &["init", "--quiet"]);
+    let file = b.dir.join("pid");
+    let alias = format!("alias.hang=!sleep 600 & echo $! > '{}'; wait", file.display());
+    // Longer each time, until git was quick enough to start the program within the limit.
+    let pid = (0..6).find_map(|round| {
+        let limit = Instant::now() + Duration::from_secs(2 << round);
+        assert_eq!(ragon_advise::git_output(&b.dir, &["-c", &alias, "hang"], Some(limit)), None);
+        std::fs::read_to_string(&file).ok().filter(|pid| pid.ends_with('\n'))
+    });
+    let pid = pid.expect("git started the program");
+    // Gone, or ended and not yet collected by the system's first process.
+    let runs = || {
+        let ps = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap();
+        let state = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    let started = Instant::now();
+    while runs() && started.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let left = runs();
+    let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+    assert!(!left, "the program outlived git");
 }
