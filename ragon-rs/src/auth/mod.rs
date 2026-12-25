@@ -549,14 +549,18 @@ pub(crate) fn hint_trust_ca(info: &Info, pem: &Path) {
 /// remembered at first contact, and one that changed stops with [`pin::Replaced`], which the
 /// terminal, the desktop app and the editor extension each turn into their one question. Returns the pin,
 /// or the file beside it with the authority shown there, when that was proven at the door before.
-pub(crate) fn meet(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> anyhow::Result<PathBuf> {
+pub(crate) async fn meet(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> anyhow::Result<PathBuf> {
     let host = node_label(gate);
+    of_another_cluster(codex_home, gate, info, presented).await?;
     if let Some(kept) = pin::meet_beside(codex_home, gate, &host, &info.node_id, presented)? {
         return Ok(kept);
     }
     let former = pin::trusted_at(codex_home, &host)?.filter(|id| *id != info.node_id);
     match pin::meet(codex_home, &host, &info.node_id, presented)? {
-        pin::Outcome::Changed => Err(replaced(host, info, former, presented).into()),
+        pin::Outcome::Changed => {
+            let cluster = cluster_of(codex_home, gate, info, presented).await;
+            Err(pin::Replaced { cluster, ..replaced(host, info, former, presented) }.into())
+        }
         pin::Outcome::Pinned(path) => {
             pin::import_into_trust_store(presented, &info.node_id);
             hint_trust_ca(info, &path);
@@ -566,12 +570,43 @@ pub(crate) fn meet(codex_home: &Path, gate: &str, info: &Info, presented: &str) 
     }
 }
 
+/// The authority of the cluster of the machine at `gate`, not its door, whose own is `own`: what its door
+/// shows, when the machine proves by its own key that this is its cluster's ([`Door::vouched_by`]). `None`
+/// without that proof, or with a door that does not answer. Nothing is written, and only public documents
+/// are asked for.
+async fn cluster_of(codex_home: &Path, gate: &str, info: &Info, own: &str) -> Option<String> {
+    if pin::is_door(gate) {
+        return None;
+    }
+    let door = door_shown(gate, codex_home, &info.node_name).await?;
+    let proven = door.info.node_id == info.node_id && !pin::same(&door.presented, own) && door.vouched_by(own).await;
+    proven.then_some(door.presented)
+}
+
+/// Asks the door when nothing held says that the machine at `gate` and the other primary trusted at its
+/// name are of one cluster (tracker #2559). Without an answer there they are two clusters of one name.
+///
+/// # Errors
+/// They are of one: the question of [`meet`] ([`pin::Replaced`]). Or the store cannot be read.
+async fn of_another_cluster(codex_home: &Path, gate: &str, info: &Info, own: &str) -> anyhow::Result<()> {
+    let host = node_label(gate);
+    if !pin::seems_another_cluster(codex_home, &host, &info.node_id, own)? {
+        return Ok(());
+    }
+    let Some(cluster) = cluster_of(codex_home, gate, info, own).await else { return Ok(()) };
+    if pin::is_known_at(codex_home, &host, &cluster)? {
+        let former = pin::trusted_at(codex_home, &host)?;
+        return Err(pin::Replaced { cluster: Some(cluster), ..replaced(host, info, former, own) }.into());
+    }
+    Ok(())
+}
+
 /// A primary whose authority cannot be asked for now is known by the one held for it, if any: not when it
 /// took another one's place at its name, which is the question of [`meet`] all the same.
 ///
 /// # Errors
 /// That question ([`pin::Replaced`]), or the store cannot be read.
-fn not_shown(codex_home: &Path, gate: &str, info: &Info) -> anyhow::Result<()> {
+async fn not_shown(codex_home: &Path, gate: &str, info: &Info) -> anyhow::Result<()> {
     let file = pin::path_at(codex_home, &info.node_id, gate);
     let held = pin::read_file(&file).map_err(|why| anyhow::anyhow!("{}: {why}", file.display()))?;
     let Some(held) = held.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) else { return Ok(()) };
@@ -580,7 +615,7 @@ fn not_shown(codex_home: &Path, gate: &str, info: &Info) -> anyhow::Result<()> {
     if pin::replaces(codex_home, former.as_deref(), &info.node_id, &held)? {
         return Err(replaced(host, info, former, &held).into());
     }
-    Ok(())
+    of_another_cluster(codex_home, gate, info, &held).await
 }
 
 /// Whether [`meet`] would ask the user about `presented` as an authority that is new at this name. Another
@@ -599,7 +634,7 @@ fn is_question(codex_home: &Path, gate: &str, info: &Info, presented: &str) -> a
 }
 
 fn replaced(host: String, info: &Info, former: Option<String>, presented: &str) -> pin::Replaced {
-    pin::Replaced { host, node_id: info.node_id.clone(), node_name: info.node_name.clone(), former, presented: presented.to_string() }
+    pin::Replaced { host, node_id: info.node_id.clone(), node_name: info.node_name.clone(), former, presented: presented.to_string(), cluster: None }
 }
 
 /// The user trusts the primary that replaced another: its certificate is pinned, this user's trust
@@ -610,6 +645,9 @@ fn replaced(host: String, info: &Info, former: Option<String>, presented: &str) 
 pub fn trust_replaced(codex_home: &Path, replaced: &pin::Replaced) -> anyhow::Result<()> {
     replaced.trust(codex_home)?;
     pin::import_into_trust_store(&replaced.presented, &replaced.node_id);
+    if let Some(cluster) = &replaced.cluster {
+        pin::import_into_trust_store(cluster, &format!("{}-door", replaced.node_id));
+    }
     if let Some(former) = &replaced.former {
         crate::node::follow_replaced(codex_home, former, &replaced.node_id, &replaced.node_name)?;
     }
@@ -789,7 +827,7 @@ pub(crate) async fn door_gate(host: &str, codex_home: &Path, node_id: &str, node
         return Err(replaced(name, &door.info, former, &door.presented).into());
     };
     if held.is_none() {
-        meet(codex_home, &door.gate, &door.info, &door.presented)?;
+        meet(codex_home, &door.gate, &door.info, &door.presented).await?;
     }
     let held = held.unwrap_or_else(|| door.presented.clone());
     door.keep(codex_home, &held)?;
@@ -815,7 +853,7 @@ pub(crate) async fn meet_at(codex_home: &Path, gate: &str, info: &Info, presente
     {
         return Err(error);
     }
-    let refused = match meet(codex_home, gate, info, presented) {
+    let refused = match meet(codex_home, gate, info, presented).await {
         Err(error) if error.is::<pin::Replaced>() && pin::is_door(gate) => error,
         met => {
             let kept = met?;
@@ -938,9 +976,10 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
     };
     if another {
         // The remembered node's address answers as another node: never followed without a yes.
-        return Err(replaced(node_label(&gate), &info, Some(node_id.to_string()), &presented).into());
+        let cluster = cluster_of(codex_home, &gate, &info, &presented).await;
+        return Err(pin::Replaced { cluster, ..replaced(node_label(&gate), &info, Some(node_id.to_string()), &presented) }.into());
     }
-    if let Err(error) = meet(codex_home, &gate, &info, &presented) {
+    if let Err(error) = meet(codex_home, &gate, &info, &presented).await {
         if overlay && error.is::<pin::Replaced>() {
             bail!("{}", not_the_pinned_node_line(&info.node_name, host, overlay, false));
         }
@@ -1008,7 +1047,7 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
     let met = match (&named, &presented) {
         (Some(info), Some(pem)) if !own || pin_of(&info.node_id).is_some() => Some(meet_at(codex_home, gate, info, pem).await?),
         (Some(info), None) => {
-            not_shown(codex_home, gate, info)?;
+            not_shown(codex_home, gate, info).await?;
             None
         }
         _ => None,
@@ -1410,7 +1449,7 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
             if let Some(presented) = presented.filter(|pem| pin::is_certificate(pem)) {
                 ca = Some(meet_at(codex_home, gate, &info, &presented).await?);
             } else {
-                not_shown(codex_home, gate, &info)?;
+                not_shown(codex_home, gate, &info).await?;
             }
             if info.accounts {
                 switcher::set_active(codex_home, &info.primary_id)?;
