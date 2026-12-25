@@ -470,6 +470,52 @@ fn a_folder_that_leads_elsewhere_refuses_before_a_daemon_is_stopped() {
     }
 }
 
+/// The sidecars' own folders and the watchdog's data are root's to remove, and with a chosen state folder
+/// nothing else of the node lies in `/Library/Application Support` (#2501).
+#[test]
+fn a_link_above_the_sidecars_or_the_watchdogs_data_refuses_and_is_named() {
+    type Choose = fn(&Node) -> (PathBuf, Option<PathBuf>);
+    // The folder that becomes a link, and where the watchdog's data lies when that is not its usual place.
+    let cases: [(&str, Choose); 3] = [
+        ("above both", |node| (node.mac.library.join("Application Support"), None)),
+        ("above the sidecars", |node| (node.mac.library.join("Application Support"), Some(node.root().join("srv/watchdog")))),
+        ("above the watchdog's data", |node| {
+            let above = node.root().join("System/Application Support");
+            (above.clone(), Some(above.join("ragon-primary-watchdog")))
+        }),
+    ];
+    for (what, choose) in cases {
+        let mut node = node();
+        forget(&node);
+        node.mac.state = node.root().join("srv/ragon");
+        std::fs::create_dir_all(node.mac.node()).unwrap();
+        write(&node.mac.plist(NODE_LABEL), &plist(&node.mac.prefix.join("bin/ragon"), &node.mac.node()));
+        write(&node.root().join("loaded").join(NODE_LABEL), &printed(&node.mac.prefix.join("bin/ragon"), &node.mac.node()));
+        let (link, data) = choose(&node);
+        node.mac.watchdog_data = data.unwrap_or(node.mac.watchdog_data);
+        watchdog(&node);
+        std::fs::create_dir_all(&link).unwrap();
+        assert_eq!(node.mac.refusals(), Vec::<String>::new(), "{what}: nothing is wrong before the link");
+
+        let moved = node.root().join("moved");
+        std::fs::rename(&link, &moved).unwrap();
+        symlink(&moved, &link).unwrap();
+        for file in ["sentinel", "Ragon/images/sentinel", "Ragon/searxng/sentinel", "ragon-primary-watchdog/key"] {
+            write(&moved.join(file), "person");
+        }
+        let named = format!("{}: a link", link.display());
+        assert!(node.mac.refusals().iter().any(|line| line.starts_with(&named)), "{what}: {:?}", node.mac.refusals());
+        refused(&node, what);
+        let (loaded, log) = (names(&node.root().join("loaded")), node.log());
+        let purge = Options { node: true, yes: true, purge: true };
+        assert_eq!(run(&node.mac, &purge, &node.root().join("client/ragon"), Some("client")), Some(1), "{what}");
+        assert_eq!((names(&node.root().join("loaded")), node.log()), (loaded, log), "{what}: a daemon was stopped");
+        for file in ["sentinel", "Ragon/images/sentinel", "Ragon/searxng/sentinel", "ragon-primary-watchdog/key"] {
+            assert_eq!(std::fs::read_to_string(moved.join(file)).unwrap(), "person", "{what}: {file}");
+        }
+    }
+}
+
 #[test]
 fn relative_and_nested_roots_are_refused() {
     let mut relative = node();
