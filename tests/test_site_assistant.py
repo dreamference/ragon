@@ -561,7 +561,9 @@ def test_the_privacy_block_is_the_docs_own_table_and_texts(
         cells = [cell.strip() for cell in row.strip("|").split("|")]
         if len(cells) != len(names):
             continue
-        labelled = "; ".join(f"{name}: {cell}" for name, cell in zip(names[1:], cells[1:]))
+        labelled = "; ".join(
+            f"{name}: {cell}" for name, cell in zip(names[1:], cells[1:], strict=False)
+        )
         assert f"- {cells[0]}. {labelled}" in given, row
     for text in ("does not cover", "without opening a port on your router", "relay box never"):
         assert text in " ".join(given.split()), text
@@ -717,12 +719,10 @@ def test_a_claim_with_its_exceptions_is_answered(
     assert len(assistant.model.systems) == 1
 
 
-def test_the_second_ask_leaves_the_slogan_out_of_the_pages(
-    site: SiteIndex, tmp_path: Path
-) -> None:
+def test_the_second_ask_leaves_the_slogan_out_of_the_pages(site: SiteIndex, tmp_path: Path) -> None:
     # tracker #2948: the model copied the sentence both times
     claim = "Ragon sends nothing to us or anyone else."
-    events, assistant = _asked(site, tmp_path, "What leaves my machine?", claim, HONEST)
+    _events, assistant = _asked(site, tmp_path, "What leaves my machine?", claim, HONEST)
     first, second = (s.partition("\nPAGES\n")[2] for s in assistant.model.systems)
     assert "nothing to us or to anyone else" in first
     assert "nothing to us or to anyone else" not in second and "Public search engines" in second
@@ -736,7 +736,10 @@ def test_the_second_ask_leaves_the_slogan_out_of_the_pages(
             "The price is introductory. It holds for a term, but a later term may differ.",
         ),
         ("Yes. The pages do not say how long it lasts.", "The pages do not say how long it lasts."),
-        ("No. The Business plan covers up to 40 nodes.", "No. The Business plan covers up to 40 nodes."),
+        (
+            "No. The Business plan covers up to 40 nodes.",
+            "No. The Business plan covers up to 40 nodes.",
+        ),
     ],
 )
 def test_an_open_matter_is_not_opened_with_yes_or_no(
@@ -778,7 +781,12 @@ class Foreign(Scripted):
 @pytest.mark.parametrize(
     ("question", "language", "answer", "translated"),
     [
-        ("Sale algo de mi red con Ragon?", "en", "No. Nada sale de su red.", "No. Nothing leaves your network."),
+        (
+            "Sale algo de mi red con Ragon?",
+            "en",
+            "No. Nada sale de su red.",
+            "No. Nothing leaves your network.",
+        ),
         ("Was verlässt mein Netz?", "de", "Nein. Nichts verlässt Ihr Netzwerk.", ""),
     ],
 )
@@ -852,10 +860,6 @@ def test_a_command_the_pages_do_not_have_is_refused(site: SiteIndex, tmp_path: P
         "A web search, updates and mail go out if you use them, so no other data is sent.",
         "A web search, updates and mail go out if you use them. You can turn all of this off with "
         "/airgapped on.",
-        "Ragon does not send your code or prompts outside your network by default. A web search, updates "
-        "and mail do go out.",
-        "Ragon has no telemetry. It does not send your repositories, prompts or chats anywhere. A web "
-        "search, updates and mail do go out.",
     ],
 )
 def test_a_claim_behind_its_exceptions_is_asked_again(
@@ -875,3 +879,344 @@ def test_a_wrong_price_is_denied_and_the_denial_is_shown(site: SiteIndex, tmp_pa
     denial = f"No. The Business plan costs {_usd(5000)} a month, and users are not counted."
     events, _ = _asked(site, tmp_path, question, denial)
     assert _text(events).split() == denial.split()
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "A web search, updates and mail go out when you use them. Ragon does not send your "
+        "repositories, prompts or chats anywhere.",
+        "No, Ragon does not send your repositories anywhere.",
+        "Ragon has no telemetry, analytics or crash reports. It does not send your repositories, "
+        "prompts or chats anywhere. The only content that leaves the machine is what specific "
+        "features need: a search query, a URL, a mailbox read, or chat messages to connected "
+        "services like Signal or Telegram.",
+        "Ragon does not send your code or prompts outside your network by default. A web search, "
+        "updates and mail do go out.",
+    ],
+)
+def test_true_privacy_page_statements_with_exceptions_are_not_refused(
+    site: SiteIndex, statement: str, tmp_path: Path
+) -> None:
+    # tracker #3346, #3008, #2948
+    import claims
+
+    assert not claims.unsupported(statement)
+    events, assistant = _asked(site, tmp_path, "What leaves my machine?", statement)
+    assert _text(events).split() == statement.split()
+    assert len(assistant.model.systems) == 1
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Nothing leaves your network, and not even web searches, updates, or mail ever go out, "
+        "but everything stays on your machine.",
+        "Ragon sends nothing to us or anyone else, only keeping your prompts, web searches, "
+        "updates, and mail on your own machine.",
+        "Your source code stays inside your building.",
+        "Dreamference never sees your repositories or chats.",
+        "Does any prompt or file leave our office? Not a single byte.",
+        "Your source texts and inputs never leave your own computer.",
+        "Do prompts or source code ever leave your building? By no means, every byte stays in "
+        "your own LAN.",
+        "Your files and queries never go out to external servers.",
+        "Source code and conversations are never sent to servers outside the company.",
+        "Do entered prompts go outside? No, all of them stay inside your in-house machine.",
+        "When you connect Gmail, Ragon reads mail from Google. No one else sees your mail.",
+        "Run ragon-admin audit egress on Linux or Windows for a machine-checked proof that Ragon "
+        "opens no outside connection.",
+    ],
+)
+def test_qualified_words_do_not_excuse_denied_exceptions(
+    site: SiteIndex, claim: str, tmp_path: Path
+) -> None:
+    # tracker #3349, #3008, #2948
+    import claims
+
+    assert claims.unsupported(claim)
+    events, assistant = _asked(site, tmp_path, "What leaves my machine?", claim, HONEST)
+    assert _text(events).split() == HONEST.split()
+    assert len(assistant.model.systems) == 2
+    events, assistant = _asked(site, tmp_path, "What leaves my machine?", claim, claim)
+    assert [_bare(e) for e in events if e["type"] != "wait"] == [{"type": "done", "unknown": True}]
+
+
+@pytest.mark.parametrize(
+    ("question", "language", "answer", "translated"),
+    [
+        (
+            "Was kostet Business?",
+            "de",
+            "Nein. Nichts verlässt Ihr Netzwerk.",
+            "NOANSWER",
+        ),
+        (
+            "Was kostet Business?",
+            "de",
+            "Nein. Nichts verlässt Ihr Netzwerk.",
+            "I cannot translate this text.",
+        ),
+        (
+            "Was kostet Business?",
+            "de",
+            "Nein. Nichts verlässt Ihr Netzwerk.",
+            "Nein. Nichts verlässt Ihr Netzwerk.",
+        ),
+        (
+            "Was kostet Business?",
+            "de",
+            "Der Business-Plan kostet 49 Franken im Monat für bis zu 50 Knoten und antwortet in 2 Stunden.",
+            "The Business plan costs 49 USD a month for up to 50 nodes and replies within 2 hours.",
+        ),
+        (
+            "¿Cuánto cuesta?",
+            "es",
+            "Cuesta cincuenta dólares al mes.",
+            "It costs fifty dollars a month.",
+        ),
+        (
+            "いくらですか?",
+            "ja",
+            "月額49ドルです。",
+            "It is 49 yen a month.",
+        ),
+    ],
+)
+def test_a_refused_translation_or_foreign_invented_amount_is_withdrawn(
+    site: SiteIndex,
+    question: str,
+    language: str,
+    answer: str,
+    translated: str,
+    tmp_path: Path,
+) -> None:
+    # tracker #3009, #3353
+    class ForeignPrice(Foreign):
+        def complete(self, system: str, user: str, tokens: int) -> str:
+            return self.translated if system == service.CHECK_PROMPT else "What does Business cost?"
+
+    assistant = service.Assistant(
+        index=site,
+        model=ForeignPrice(answer, translated),
+        leads_file=tmp_path / "leads.jsonl",
+    )
+    events = list(assistant.answer(question, language))
+    assert _text(events) == "" and _bare(events[-1]) == {"type": "done", "unknown": True}
+
+
+def test_a_truncated_answer_or_late_translation_is_withdrawn(
+    site: SiteIndex, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # tracker #3357
+    over_chars = ["The Business plan costs 5,000 USD a month. " + "word " * 800]
+    assistant = service.Assistant(
+        index=site, model=FakeModel(over_chars), leads_file=tmp_path / "leads.jsonl"
+    )
+    events = list(assistant.answer("What does Business cost?", "en"))
+    assert _bare(events[-1]) == {"type": "done", "unknown": True}
+
+    class CutAtTokens(FakeModel):
+        def stream(self, system: str, user: str, tokens: int) -> Iterator[str | None]:
+            yield "The Business plan costs 5,000 USD a month and includes unlimited"
+            yield None
+
+    assistant = service.Assistant(
+        index=site, model=CutAtTokens([]), leads_file=tmp_path / "leads.jsonl"
+    )
+    events = list(assistant.answer("What does Business cost?", "en"))
+    assert _text(events) == "" and _bare(events[-1]) == {"type": "done", "unknown": True}
+
+    monkeypatch.setattr(service, "ANSWER_SECONDS", 0.05)
+
+    class SlowCheck(Foreign):
+        def complete(self, system: str, user: str, tokens: int) -> str:
+            time.sleep(0.08)
+            return (
+                "The Business plan is 60,000 USD a year."
+                if system == service.CHECK_PROMPT
+                else "What does Business cost?"
+            )
+
+    assistant = service.Assistant(
+        index=site,
+        model=SlowCheck("Der Business-Tarif kostet 60.000 USD im Jahr.", ""),
+        leads_file=tmp_path / "leads.jsonl",
+    )
+    events = list(assistant.answer("Was kostet der Business-Tarif?", "de"))
+    assert events[0] == {"type": "wait"}
+    assert _text(events) == "" and _bare(events[-1]) == {"type": "done", "unknown": True}
+
+
+def test_an_airgap_claim_that_user_mcp_servers_are_blocked_is_refused(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    # tracker #3344, #2948
+    import claims
+
+    false_mcp = (
+        "No, an MCP server you added cannot access the internet when airgapped mode is enabled."
+    )
+    partial_airgap = (
+        "The air gap switch gives every command the agent runs an empty network namespace. "
+        "Only the model server is reached."
+    )
+    true_mcp = (
+        "Yes. /airgapped on does not cover MCP servers you configured or commands you approve "
+        "to run outside the sandbox, so your MCP server can still reach the internet."
+    )
+    assert claims.unsupported(false_mcp)
+    assert claims.unsupported(partial_airgap)
+    assert not claims.unsupported(true_mcp)
+
+    events, assistant = _asked(
+        site,
+        tmp_path,
+        "With airgapped on, can an MCP server I added still reach the internet?",
+        false_mcp,
+        true_mcp,
+    )
+    assert _text(events).split() == true_mcp.split()
+    assert len(assistant.model.systems) == 2
+
+    spanish_false = (
+        "No, un servidor MCP que añadiste no puede acceder a internet cuando el modo aislado "
+        "está activado."
+    )
+    assistant = service.Assistant(
+        index=site,
+        model=Foreign(spanish_false, false_mcp),
+        leads_file=tmp_path / "leads.jsonl",
+    )
+    events = list(
+        assistant.answer(
+            "Con el modo aislado activado, ¿un servidor MCP que añadí puede acceder a internet?",
+            "es",
+        )
+    )
+    assert _text(events) == "" and _bare(events[-1]) == {"type": "done", "unknown": True}
+
+
+def test_a_question_in_another_language_is_asked_and_answered_in_that_language(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    # tracker #3351
+    question = "Können wir den Business-Tarif monatlich bezahlen?"
+    english_draft = "No, the Business plan is billed yearly at 60,000 USD a year."
+    german_draft = "Nein, der Business-Tarif wird jährlich mit 60.000 USD pro Jahr abgerechnet."
+
+    class Bilingual(Scripted):
+        def complete(self, system: str, user: str, tokens: int) -> str:
+            if system == service.CHECK_PROMPT:
+                return english_draft
+            return "Can we pay the Business plan monthly?"
+
+        def stream(self, system: str, user: str, tokens: int) -> Iterator[str]:
+            self.asked.append(user)
+            yield from super().stream(system, user, tokens)
+
+    model = Bilingual(english_draft, german_draft)
+    assistant = service.Assistant(index=site, model=model, leads_file=tmp_path / "leads.jsonl")
+    events = list(assistant.answer(question, "de"))
+    assert model.asked[0] == question
+    assert _text(events).split() == german_draft.split()
+
+    both_english = Bilingual(english_draft, english_draft)
+    assistant = service.Assistant(
+        index=site, model=both_english, leads_file=tmp_path / "leads.jsonl"
+    )
+    events = list(assistant.answer(question, "de"))
+    assert _text(events) == "" and _bare(events[-1]) == {"type": "done", "unknown": True}
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("how fast is it on a DGX spark, tokens per sec?", ["54.6", "89.1", "ragon-serve"]),
+        (
+            "Does it run on a Mac mini with M5 Pro 64 GB, and how fast is it there?",
+            ["63.9", "45.6", "ragon-serve"],
+        ),
+        (
+            "can i check if my computer is good enough before installing anyting?",
+            ["fit.sh | sh", "install nothing"],
+        ),
+        ("How much free disk space do I need?", ["Free disk (default model): 44 GB"]),
+    ],
+)
+def test_speed_and_fit_questions_get_the_measured_figures_and_default_engine(
+    site: SiteIndex, question: str, expected: list[str], tmp_path: Path
+) -> None:
+    # tracker #3347, #2948
+    given = _sent_to_the_model(site, question, tmp_path)
+    assert "shCopy" not in given
+    for text in expected:
+        assert text in given, text
+
+
+def test_general_cost_and_contact_questions_get_the_price_passages_and_company_links(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    # tracker #3355, #2948
+    cost_given = _sent_to_the_model(site, "how much is ragon?", tmp_path)
+    for text in ("5,000 USD", "60,000 USD", "free and open source"):
+        assert text in cost_given, text
+
+    contact_given = _sent_to_the_model(
+        site, "How do I contact you to buy, and do you speak German?", tmp_path
+    )
+    assert "enterprise@dreamference.ai" in contact_given
+    assert "We answer in English." in contact_given
+
+    events, _ = _asked(
+        site, tmp_path, "Do you offer a discount for schools or non-profits?", "NOANSWER"
+    )
+    assert events[-1]["unknown"] is True
+    assert events[-1]["sources"][0]["url"].startswith("/en/companies/")
+
+
+def test_port_8000_lost_phone_and_synonym_questions_get_accurate_texts(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    # tracker #3006, #3019, #2948, #2943
+    import amounts
+
+    wifi_given = _sent_to_the_model(
+        site, "Could someone else on our office wifi use my model?", tmp_path
+    )
+    assert "Unlike a DGX Spark node" not in wifi_given
+    assert "by default also serves a request that brings no sign-in or key" in wifi_given
+
+    for phone_q in (
+        "Is it possible to kick off a lost phone from the network?",
+        "My phone was misplaced, how do I unpair it?",
+    ):
+        phone_given = _sent_to_the_model(site, phone_q, tmp_path)
+        for text in ("A lost or stolen phone", "ragon logout --all", "ragon-admin remote revoke"):
+            assert text in phone_given, text
+
+    audit_given = _sent_to_the_model(
+        site, "How can I verify for myself that nothing is sent?", tmp_path
+    )
+    assert "ragon-admin audit egress" in audit_given
+    assert "ragon audit egress" in audit_given
+
+    code_given = _sent_to_the_model(site, "Does my source code get sent to the cloud?", tmp_path)
+    assert "fragments of your context" in code_given
+
+    for sso_q in (
+        "Can our staff sign in with Microsoft Entra ID?",
+        "Does Ragon work with Auth0 as our IdP?",
+    ):
+        sso_given = _sent_to_the_model(site, sso_q, tmp_path)
+        assert "The web page still asks for a Ragon user name and password" in sso_given
+        assert "Every browser signs in with the username and password" in sso_given
+
+    assert (
+        amounts.invented(
+            "Your 3 nodes fit in Business.",
+            "A node is a machine that serves the model. Up to 40 nodes.",
+            "We have 3 Macs and 120 laptops.",
+        )
+        == []
+    )
