@@ -25,8 +25,10 @@ import contextlib
 import dataclasses
 import http.server
 import json
+import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 
@@ -103,6 +105,13 @@ class FakePrimary:
             assert time.monotonic() < deadline, "the client never stopped sending requests"
             count = len(self.seen)
             time.sleep(quiet_s)
+
+    def wait_for(self, path_ends, method="GET", limit_s=15.0):
+        """Returns when a request for `path_ends` has come; fails when none does within `limit_s`."""
+        deadline = time.monotonic() + limit_s
+        while not any(r[0] == method and r[1].split("?")[0].endswith(path_ends) for r in self.seen):
+            assert time.monotonic() < deadline, f"no {method} request ending {path_ends} came"
+            time.sleep(0.05)
 
     def close(self):
         self.server.shutdown()
@@ -189,10 +198,12 @@ def drive_cli(path, args, env, primary):
     )
 
 
-def drive_rpc(method, params):
+def drive_rpc(method, params, awaits=None):
     """A driver that starts `app-server` on stdio, initializes, sends one request and waits for its answer.
 
-    The server is stopped only when its background requests have reached the primary too.
+    The server is stopped only when the request the row looks for (`awaits`, a path ending) and its
+    background requests have reached the primary too: the answer can come before the vendor request
+    is sent (#2504).
     """
 
     def drive(path, args, env, primary):
@@ -222,6 +233,8 @@ def drive_rpc(method, params):
                 line = proc.stdout.readline()
                 if not line or json.loads(line).get("id") == 2:
                     break
+            if awaits:
+                primary.wait_for(awaits)
             primary.wait_quiet()
         finally:
             proc.kill()
@@ -245,7 +258,8 @@ class Row:
 ROWS = [
     Row("V10", "codex apply TASK_ID", drive_cli, "/wham/tasks/abc123", args=("apply", "abc123")),
     Row(
-        "C6", "rate limits (wham/usage)", drive_rpc("account/rateLimits/read", None), "/wham/usage"
+        "C6", "rate limits (wham/usage)", drive_rpc("account/rateLimits/read", None, awaits="/wham/usage"),
+        "/wham/usage",
     ),
     Row(
         "V18a",
@@ -376,3 +390,33 @@ def test_t11_the_primary_gets_the_request_codex_would_send_the_vendor(tmp_path, 
 def test_t11_the_vendor_host_sees_nothing(tmp_path, row):
     _, vendor = run_row(row, "ragon", tmp_path)
     assert vendor == [], (row.what, vendor)
+
+
+LATE_SERVER = """#!{python}
+import json, os, sys, time, urllib.request
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame.get("id") == 2:
+        print(json.dumps({{"id": 2, "result": {{}}}}), flush=True)
+        time.sleep(2.5)
+        try:
+            urllib.request.urlopen(os.environ["FAKE_PRIMARY_URL"] + "/backend-api/wham/usage", timeout=5)
+        except Exception:
+            pass
+        break
+"""
+
+
+def test_t11_the_rpc_row_waits_for_its_own_request_when_the_answer_comes_first(tmp_path):
+    """Bug #2504: the answer came, the server was quiet for a second, then its request was sent: the row killed it unseen."""
+    server = tmp_path / "late-app-server"
+    server.write_text(LATE_SERVER.format(python=sys.executable))
+    server.chmod(0o755)
+    row = next(r for r in ROWS if r.ident == "C6")
+    primary = FakePrimary()
+    try:
+        env = {**os.environ, "FAKE_PRIMARY_URL": primary.url}
+        row.drive(str(server), [], env, primary)
+        assert [r[1] for r in primary.requests()] == ["/backend-api/wham/usage"]
+    finally:
+        primary.close()
