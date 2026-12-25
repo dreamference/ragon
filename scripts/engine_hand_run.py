@@ -33,9 +33,12 @@ REQUIRED = frozenset(
         "tiny_context_limit",
         "tiny_drafter",
         "tiny_drafter_routes",
+        "tiny_fairness",
         "tiny_http",
+        "tiny_kv_fp8",
         "tiny_kv_pool",
         "tiny_memory_gate",
+        "tiny_prefix_store",
         "tiny_repetition",
         "tiny_request_span",
         "tiny_sessions",
@@ -45,9 +48,7 @@ REQUIRED = frozenset(
 )
 # The only cases that may fail, each with the bug that its strict xfail mark in the engine has to name. An entry goes
 # when the engine repairs the bug: a case without the mark, or one that passes, is refused.
-KNOWN_FAILURES = {
-    "tests/server/tiny_http.py::test_spec_stats_give_each_drafters_verify_time": 1314,
-}
+KNOWN_FAILURES: dict[str, int] = {}
 # One hold of the GPU lock lasts at most ten minutes. A run cut here is a partial record.
 HOLD_SECONDS = 570
 # CTest keeps 1,024 bytes of a passing test by default, too few to see what a contract did.
