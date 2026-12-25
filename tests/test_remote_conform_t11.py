@@ -258,7 +258,9 @@ class Row:
 ROWS = [
     Row("V10", "codex apply TASK_ID", drive_cli, "/wham/tasks/abc123", args=("apply", "abc123")),
     Row(
-        "C6", "rate limits (wham/usage)", drive_rpc("account/rateLimits/read", None, awaits="/wham/usage"),
+        "C6",
+        "rate limits (wham/usage)",
+        drive_rpc("account/rateLimits/read", None, awaits="/wham/usage"),
         "/wham/usage",
     ),
     Row(
