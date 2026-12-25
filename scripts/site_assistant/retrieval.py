@@ -77,6 +77,7 @@ TOPICS: Final[tuple[tuple[re.Pattern[str], tuple[str, ...]], ...]] = tuple(
 # It goes with every question that is not plainly about something else.
 PRIVACY_BLOCK: Final[tuple[tuple[str, str], ...]] = (
     ("reference/privacy.md", "What reaches the network, and when"),
+    ("reference/privacy.md", "What Ragon switches off"),
     ("reference/privacy.md", "Air-gapped sessions"),
     ("nodes/remote.md", "Away from home"),
     ("nodes/remote.md", "What does this change about privacy?"),
@@ -97,7 +98,7 @@ SECTIONS: Final[tuple[tuple[re.Pattern[str], str, tuple[str, ...]], ...]] = tupl
             r"sign.?in|log.?in|sso\b|single sign|oidc|openid|saml|ldap|active directory|scim|entra|azure|okta|"
             r"keycloak|identity provider",
             "nodes/enterprise-sign-in.md",
-            ("Enterprise sign-in", "Entra ID and Okta", "What a security team should know"),
+            ("Enterprise sign-in", "Entra ID and Okta", "The modes", "What a security team should know"),
         ),
         (r"password|forgot|reset|locked.?out", "nodes/accounts.md", ("Admin commands",)),
         (
@@ -106,6 +107,8 @@ SECTIONS: Final[tuple[tuple[re.Pattern[str], str, tuple[str, ...]], ...]] = tupl
             ("Connect to a node as a client",),
         ),
         (r"website|web site|cookie|track", "reference/privacy.md", ("This website",)),
+        (r"admin|watch", "nodes/remote-sessions.md", ("Driving a session from another machine",)),
+        (r"revoke|lost|stolen", "nodes/remote.md", ("How do I set it up?",)),
     )
 )
 # Who makes Ragon is said in the site's footer, which is otherwise not read.

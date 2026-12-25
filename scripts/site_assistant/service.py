@@ -78,20 +78,20 @@ SYSTEM_PROMPT: Final[str] = (
     "later release cannot be bought yet; its terms still answer questions about it. "
     "A question may join several facts or give the visitor's own counts: apply what the pages say to them and "
     "answer the part they settle. "
-    "When the pages leave a matter open (something may differ, is not measured or is not stated), do not begin "
-    "with Yes or No: say that it is open. "
-    "A question about connecting a computer to a node is about clients: say which client systems the pages give, "
-    "and if the one named is not among them, say the pages do not list it. "
+    "A matter the pages leave open is still answered: when something may differ, was not measured or has no "
+    "figure, say what the pages do say and that the rest is open, without beginning with Yes or No. "
+    "A question about connecting a computer to a node is about clients: name the client systems the pages give, "
+    "and if the one asked about is not among them, say the pages do not list it. "
     "Asked who makes or is behind Ragon, answer that Dreamference makes it and add nothing about the company "
     "that the pages do not say. "
-    "Never say that nothing is sent or that nothing leaves the machine without naming in the same answer what "
-    "the pages say does reach the network. Name an audit of what leaves only with the platforms that have it. "
+    "Do not write that Ragon sends nothing or that nothing leaves the machine: say it has no telemetry, "
+    "analytics or crash reports, and name what the thing asked about does send. "
+    "Name an audit of what leaves only with the platforms that have it. "
     "Answer in the language of the question (English unless told otherwise), in plain text without Markdown, in at most 120 words."
 )
 AGAIN: Final[str] = (
     "\n\nAN EARLIER DRAFT WAS REFUSED: it claimed that nothing is sent, or named the egress audit without its "
-    "platforms. Make no such claim unless the same answer names, from the list of what reaches the network, "
-    "the web search, the downloads or updates, and the mail or messengers that are used only when set up. "
+    "platforms. Answer the question without that claim: name what the thing asked about does send. "
     "Name the audit only together with the platforms it exists for."
 )
 CHECK_PROMPT: Final[str] = (
