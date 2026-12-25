@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -903,3 +904,22 @@ def test_a_running_gate_never_meets_a_half_written_setting(node_config, monkeypa
     assert (model_gate.GATE_DIR / "auth.json").read_bytes() == before
     ModelGate.write_auth_settings()
     assert staged_enforce() is True
+
+
+def test_oversized_accounts_reply_cannot_admit_or_cache_a_bearer(tmp_path, monkeypatch):
+    writer = Mock()
+    writer.drain = AsyncMock()
+
+    async def connect(*args):
+        reader = asyncio.StreamReader()
+        reader.feed_data(b'HTTP/1.1 200 OK\r\n\r\n{"name":"u","model":"m"}')
+        reader.feed_data(b" " * (1 << 20))
+        reader.feed_eof()
+        return reader, writer
+
+    monkeypatch.setattr(asyncio, "open_connection", connect)
+    gate = ModelGateAuth(str(tmp_path), ("127.0.0.1", 9))
+    outcome = asyncio.run(gate.check_credential("sk-ragon-test", []))
+    assert outcome["status"] == 401 and outcome["user"] is None
+    assert not gate.cache
+    writer.close.assert_called_once()
