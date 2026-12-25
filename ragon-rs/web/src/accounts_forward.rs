@@ -652,6 +652,31 @@ mod tests {
         assert!(response.starts_with("HTTP/1.1 404 "), "{response}");
     }
 
+    /// One listener of the stand-in primary: each connection is counted in `reached` and answered
+    /// once, by whether its head names the primary (`Host: localhost:<port>`).
+    async fn primary_answer(listener: TcpListener, acceptor: tokio_rustls::TlsAcceptor, reached: Arc<std::sync::atomic::AtomicUsize>, port: u16) {
+        loop {
+            let (tcp, _) = listener.accept().await.unwrap();
+            reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else { return };
+                let mut seen = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = tls.read(&mut chunk).await.unwrap();
+                    if n == 0 { return; }
+                    seen.extend_from_slice(&chunk[..n]);
+                }
+                let text = String::from_utf8_lossy(&seen).to_string();
+                let body = if text.contains(&format!("Host: localhost:{port}")) { r#"{"access_token":"jwt"}"# } else { r#"{"wrong":"host"}"# };
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                tls.write_all(reply.as_bytes()).await.unwrap();
+                let _ = tls.shutdown().await;
+            });
+        }
+    }
+
     /// End to end on loopback: a stand-in primary with a node CA of its own answers over TLS; the
     /// forwarder passes the sign-in through and refuses a primary signed by another CA.
     #[tokio::test]
@@ -664,31 +689,19 @@ mod tests {
         let server_config = crate::tls::load(&dir.join("primary")).unwrap().unwrap();
         let primary = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let primary_port = primary.local_addr().unwrap().port();
+        // The forwarder asks for its primary by name, `localhost`, and tries the addresses the system
+        // gives for it in their order: ::1 first on a Mac and on Windows, 127.0.0.1 first on most
+        // Linux systems. Its one port is served on both loopback addresses, so whichever is tried first
+        // is the primary's own, and no sign-in spends part of the 5 s it has to reach the primary
+        // (`CONNECT_TIMEOUT`) on a refused address first. A host without an IPv6 loopback has no
+        // second listener to make, and the primary is the first one alone, as before.
+        let other_family = TcpListener::bind(("::1", primary_port)).await.ok();
+        let acceptor = tokio_rustls::TlsAcceptor::from(server_config);
         let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = reached.clone();
-        tokio::spawn(async move {
-            let acceptor = tokio_rustls::TlsAcceptor::from(server_config);
-            loop {
-                let (tcp, _) = primary.accept().await.unwrap();
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let acceptor = acceptor.clone();
-                tokio::spawn(async move {
-                    let Ok(mut tls) = acceptor.accept(tcp).await else { return };
-                    let mut seen = Vec::new();
-                    let mut chunk = [0u8; 1024];
-                    while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
-                        let n = tls.read(&mut chunk).await.unwrap();
-                        if n == 0 { return; }
-                        seen.extend_from_slice(&chunk[..n]);
-                    }
-                    let text = String::from_utf8_lossy(&seen).to_string();
-                    let body = if text.contains(&format!("Host: localhost:{primary_port}")) { r#"{"access_token":"jwt"}"# } else { r#"{"wrong":"host"}"# };
-                    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                    tls.write_all(reply.as_bytes()).await.unwrap();
-                    let _ = tls.shutdown().await;
-                });
-            }
-        });
+        tokio::spawn(primary_answer(primary, acceptor.clone(), reached.clone(), primary_port));
+        if let Some(other_family) = other_family {
+            tokio::spawn(primary_answer(other_family, acceptor, reached.clone(), primary_port));
+        }
         let start = |ca: &str| {
             let upstream = Upstream { node_id: "p".into(), host: "localhost".into(), port: primary_port, ca_pem: ca.to_string() };
             async move {
