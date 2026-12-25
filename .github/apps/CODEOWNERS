@@ -578,7 +578,9 @@
 /desktop/ui/src/admin/kvPool.e2e.mjs            @dreamference/desktop
 /desktop/ui/src/SyncedView.test.tsx           @dreamference/desktop
 /desktop/ui/src/SyncedView.useSynced.test.tsx   @dreamference/desktop
+/desktop/ui/src/approval-scope.ts                 @dreamference/desktop
 /desktop/ui/src/approval-scope.test.ts            @dreamference/desktop
+/desktop/ui/src/ScopeLines.tsx                    @dreamference/desktop
 /desktop/ui/src/AppApproval.test.tsx              @dreamference/desktop
 /desktop/ui/src/admin/pages/audit/auditText.test.ts @dreamference/desktop
 /desktop/ui/src/admin/pages/messageLog/MessageLogPage.tsx  @dreamference/desktop

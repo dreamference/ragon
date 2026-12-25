@@ -152,7 +152,7 @@ export class SshProject {
         return;
       }
       case "initialize":
-        this.request(id, message.method, { clientInfo: { name: "ragon-desktop-ssh", title: "Ragon Desktop", version: "1" } });
+        this.request(id, message.method, { clientInfo: { name: "ragon-desktop-ssh", title: "Ragon Desktop", version: "1" }, capabilities: { experimentalApi: true } });
         return;
       case "thread/list":
         this.request(id, message.method, { cwd: this.cwd, cursor: typeof params.cursor === "string" ? params.cursor : null, limit: 50 });

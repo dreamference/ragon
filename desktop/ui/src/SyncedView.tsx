@@ -11,6 +11,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
 import { Icon } from "./icons";
 import { renderMarkdown } from "./markdown";
+import { ScopeLines, ScopeUnshown } from "./ScopeLines";
 import {
   SETTLE_WITHIN, ago, approvalOf, approveAsk, awaitCommand, banner, byDevice, canControl, elsewhere, emptyLive, folderName, foldLive, hub, liveShown,
   probeSync, queuedLabel, sendAsk, settleLive, startAsk, startDevices, stopAsk,
@@ -90,13 +91,14 @@ function Approval(props: { request: WaitingRequest; view: LiveView; owner: strin
     <div className="approval">
       <strong>{asked.kind === "command" ? "Run this command?" : "Change these files?"}</strong>
       {asked.kind === "command"
-        ? <pre>{asked.command || "(the command is on the device)"}</pre>
-        : asked.files.length ? <ul className="synced-files">{asked.files.map((file) => <li key={file}>{file}</li>)}</ul> : <p>The files are listed on {props.owner}.</p>}
-      {asked.kind === "command" && asked.cwd ? <p>In {asked.cwd}</p> : null}
+        ? asked.command ? <pre>{asked.command}</pre> : null
+        : <ul className="synced-files">{asked.files.map((file) => <li key={file}>{file}</li>)}</ul>}
+      <ScopeLines lines={asked.lines} />
       {asked.reason ? <p>{asked.reason}</p> : null}
+      <ScopeUnshown unshown={asked.unshown} where={`Answer this on ${props.owner}.`} />
       {props.control ? (
         <div className="buttons">
-          <button className="primary" disabled={props.answering} onClick={() => props.answer(props.request, "accept")}>Approve</button>
+          {asked.unshown.length ? null : <button className="primary" disabled={props.answering} onClick={() => props.answer(props.request, "accept")}>Approve</button>}
           <button disabled={props.answering} onClick={() => props.answer(props.request, "decline")}>Decline</button>
         </div>
       ) : <p>Waiting for an answer on {props.owner}.</p>}

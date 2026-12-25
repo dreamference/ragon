@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { approvalScope, changeLines, plainLine } from "./approval-scope";
 import { sshProject } from "./bridge";
+import { ScopeLines, ScopeUnshown } from "./ScopeLines";
 import { RpcClient } from "./rpc";
 import type { FileUpdateChange } from "./protocol/v2/FileUpdateChange";
 import type { Thread } from "./protocol/v2/Thread";
@@ -16,15 +18,9 @@ function history(thread: Thread): Array<{ label: string; text: string }> {
   }));
 }
 
-const KINDS = { add: "Create", delete: "Delete", update: "Change" } as const;
-
 /** One line for each thing a file-change approval allows; empty when the host named nothing. */
 function changeScope(grantRoot: string | null | undefined, changes: FileUpdateChange[]): string[] {
-  return [
-    ...(grantRoot ? [`Write anywhere under ${grantRoot} until this chat ends`] : []),
-    ...changes.map(({ path, kind }) =>
-      kind.type === "update" && kind.move_path ? `Move ${path} to ${kind.move_path}` : `${KINDS[kind.type]} ${path}`),
-  ];
+  return [...(grantRoot ? [`Write anywhere under ${plainLine(grantRoot)} until this chat ends`] : []), ...changeLines(changes)];
 }
 
 export function SshProjectDialog({ onClose }: { onClose(): void }) {
@@ -214,19 +210,27 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                 {approvals.map((approval) => {
                   const file = approval.method === "item/fileChange/requestApproval";
                   const scope = file ? changeScope(approval.params.grantRoot, changes[approval.params.itemId] ?? []) : [];
+                  const asked = approvalScope(approval.method, approval.params);
                   return (
                     <div key={approval.id} role="group" aria-label="Approval">
                       <strong>{file ? "Apply changes on the SSH host?" : "Run this command on the SSH host?"}</strong>
                       {file ? (
                         <>
-                          {approval.params.reason ? <p>{approval.params.reason}</p> : null}
+                          {asked.reason ? <p>{asked.reason}</p> : null}
                           {scope.length
                             ? <ul>{scope.map((line) => <li key={line}><code>{line}</code></li>)}</ul>
                             : <p>The host did not say which files this changes, so it can only be declined.</p>}
                         </>
-                      ) : <pre>{approval.params.command}</pre>}
+                      ) : (
+                        <>
+                          {asked.command ? <pre>{asked.command}</pre> : null}
+                          {asked.reason ? <p>{asked.reason}</p> : null}
+                          <ScopeLines lines={asked.lines} />
+                        </>
+                      )}
+                      <ScopeUnshown unshown={asked.unshown} where="Answer it in Ragon on the SSH host." />
                       {(["accept", "decline"] as const).map((decision) => (
-                        <button key={decision} disabled={busy || (file && decision === "accept" && !scope.length)} onClick={() => void run(async (active) => {
+                        <button key={decision} disabled={busy || (decision === "accept" && (asked.unshown.length > 0 || (file && !scope.length)))} onClick={() => void run(async (active) => {
                           await client.respond(approval.id, { decision });
                           if (active()) setApprovals((entries) => entries.filter((entry) => entry.id !== approval.id));
                         })}>{decision === "accept" ? "Approve once" : "Decline"}</button>

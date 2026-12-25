@@ -108,10 +108,12 @@ import { answersFor, composerOf, type WindowsState } from "./windows";
 import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
 import { CloudTaskView } from "./CloudTaskView";
 import { ApprovalStrip } from "./ApprovalStrip";
+import { approvalScope, askedItem, type AskedItem } from "./approval-scope";
 import { ChatMenu } from "./ChatMenu";
 import { chatMenuEntries } from "./chatMenuItems";
 import { blocks, isResult, stepsLabel, workBlocks, workedFor, type Block } from "./steps";
 import { PositionRail } from "./PositionRail";
+import { ScopeLines, ScopeUnshown } from "./ScopeLines";
 import { deskFeatures, fileChangePaths, plainApproval } from "./desk-approvals";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";
 import { OutputView } from "./OutputView";
@@ -2862,12 +2864,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const threadRequests = state.requests.filter((request) => request.threadId === null || request.threadId === selected?.thread.id);
 
+  /** The item a request is about: its command or its files. */
+  const askedOf = (request: PendingRequest): AskedItem => askedItem(selected?.turns ?? [], request.params);
+
   /** Enter or Esc on the first open approval of the shown thread. */
   const answerByKey = (key: "approve" | "decline") => {
     const request = threadRequests[0];
     if (!request || !composerHere) return false;
     const result = keyAnswer(request.method, key, request.params as Record<string, unknown>);
     if (!result) return false;
+    // The key approves only what the card shows whole, as its buttons do.
+    if (key === "approve" && approvalScope(request.method, request.params, askedOf(request)).unshown.length) return false;
     answer(request, result);
     return true;
   };
@@ -4144,13 +4151,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           // The plain view words Codex's own command and file approvals; every other request keeps the developer card.
           const phoneRepo = HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null);
           // A phone checkout keeps the developer card: it offers only once-only answers there.
-          const plain = desk.approvals && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, selected ? fileChangePaths(selected.turns, request.params) : [], airgap?.level === "on", { undoCovered: false, offerDeny: prefs.shellApprovalDeny }) : null;
+          // So does a request the shared list cannot show whole: that card says so and offers no Allow.
+          const item = askedOf(request);
+          const whole = approvalScope(request.method, request.params, item).unshown.length === 0;
+          const plain = whole && desk.approvals && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, selected ? fileChangePaths(selected.turns, request.params) : [], airgap?.level === "on", { undoCovered: false, offerDeny: prefs.shellApprovalDeny }) : null;
           return (
             // Mirrored read-only while another window holds the thread's composer: that window answers.
             <div key={JSON.stringify(request.id)} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
               {plain ? <DeskApprovalCard view={plain} onAnswer={(decision) => answer(request, { decision })} /> : (
                 <Approval
                   request={request}
+                  item={item}
                   airgappedOn={airgap?.level === "on"}
                   defaultCwd={state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null}
                   userConfig={userConfig}
@@ -5060,6 +5071,7 @@ function Diff({ text: diff }: { text: string }) {
 
 function Approval(props: {
   request: PendingRequest;
+  item: AskedItem;
   airgappedOn: boolean;
   defaultCwd?: string | null;
   userConfig?: Record<string, unknown> | null;
@@ -5072,6 +5084,9 @@ function Approval(props: {
 }) {
   const { request, onAnswer } = props;
   const params = request.params as Record<string, unknown>;
+  const scope = approvalScope(request.method, params, props.item);
+  const whole = scope.unshown.length === 0;
+  const unshown = <ScopeUnshown unshown={scope.unshown} where="Decline it here; a newer Ragon may show it." />;
   switch (request.method) {
     case "item/tool/call":
       return (
@@ -5086,15 +5101,22 @@ function Approval(props: {
       );
     case "item/commandExecution/requestApproval":
     case "item/fileChange/requestApproval": {
-      const network = params.networkApprovalContext as { host?: string } | null | undefined;
+      const file = request.method === "item/fileChange/requestApproval";
+      const files = props.item.files ?? [];
+      const permitted = params.additionalPermissions as { network?: { enabled?: boolean } | null } | null | undefined;
+      const network = Boolean(params.networkApprovalContext) || permitted?.network?.enabled === true;
       const baseChoices = request.method === "item/commandExecution/requestApproval" ? commandChoices(params, props.airgappedOn, props.offerDeny) : FILE_CHOICES;
-      const shownChoices = props.phoneRepo ? phoneChoices(baseChoices) : baseChoices;
+      const offered = props.phoneRepo ? phoneChoices(baseChoices) : baseChoices;
+      const refusals = offered.filter((choice) => choice.decision === "decline" || choice.decision === "cancel");
+      const shownChoices = whole ? offered : refusals.length ? refusals : FILE_CHOICES.filter((choice) => choice.decision === "decline");
       return (
         <div className="approval">
-          <strong>{request.method === "item/fileChange/requestApproval" ? "Apply these changes?" : "Run this command?"}</strong>
-          {typeof params.command === "string" ? <pre>{params.command}</pre> : null}
-          {typeof params.reason === "string" ? <p>{params.reason}</p> : null}
-          {network?.host ? <p className="warn">It asks for the network ({network.host}).{props.airgappedOn ? " Airgapped is on: approving lets it reach the network." : ""}</p> : null}
+          <strong>{file ? "Apply these changes?" : "Run this command?"}</strong>
+          {scope.command ? <pre>{scope.command}</pre> : null}
+          {scope.reason ? <p>{scope.reason}</p> : null}
+          <ScopeLines lines={file && files.length ? [{ label: "Files", value: files.join("\n") }, ...scope.lines] : scope.lines} />
+          {network && props.airgappedOn ? <p className="warn">Airgapped is on: approving lets it reach the network.</p> : null}
+          {unshown}
           <div className="buttons">
             {shownChoices.map((choice) => (
               <button key={choice.label} className={choice.primary ? "primary" : undefined} title={choice.title} onClick={() => onAnswer({ decision: choice.decision })}>{choice.label}</button>
@@ -5107,10 +5129,11 @@ function Approval(props: {
       return (
         <div className="approval">
           <strong>Grant more permissions?</strong>
-          <pre>{JSON.stringify(params.permissions, null, 2)}</pre>
-          {typeof params.reason === "string" ? <p>{params.reason}</p> : null}
+          {scope.reason ? <p>{scope.reason}</p> : null}
+          <ScopeLines lines={scope.lines} />
+          {unshown}
           <div className="buttons">
-            <button className="primary" onClick={() => onAnswer({ permissions: grant(params.permissions), scope: "turn" })}>Grant for this turn</button>
+            {whole ? <button className="primary" onClick={() => onAnswer({ permissions: grant(params.permissions), scope: "turn" })}>Grant for this turn</button> : null}
             <button onClick={() => onAnswer({ permissions: {}, scope: "turn" })}>Deny</button>
           </div>
         </div>
@@ -5120,10 +5143,13 @@ function Approval(props: {
       return (
         <div className="approval">
           <strong>{request.method === "execCommandApproval" ? "Run this command?" : "Apply these changes?"}</strong>
-          {Array.isArray(params.command) ? <pre>{(params.command as string[]).join(" ")}</pre> : null}
+          {scope.command ? <pre>{scope.command}</pre> : null}
+          {scope.reason ? <p>{scope.reason}</p> : null}
+          <ScopeLines lines={scope.lines} />
+          {unshown}
           <div className="buttons">
-            <button className="primary" onClick={() => onAnswer({ decision: "approved" })}>Allow once</button>
-            {!props.phoneRepo ? <button onClick={() => onAnswer({ decision: "approved_for_session" })}>Allow for this session</button> : null}
+            {whole ? <button className="primary" onClick={() => onAnswer({ decision: "approved" })}>Allow once</button> : null}
+            {whole && !props.phoneRepo ? <button onClick={() => onAnswer({ decision: "approved_for_session" })}>Allow for this session</button> : null}
             <button onClick={() => onAnswer({ decision: "abort" })}>Stop the turn</button>
           </div>
         </div>

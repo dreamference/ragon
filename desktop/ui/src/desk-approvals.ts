@@ -5,6 +5,7 @@
 // native decision (`accept`, `acceptForSession`, `decline`, `cancel`), offered only when the request
 // lists it. Undo (§7.3) is named only where it applies: a change inside the task folder. Pure: no DOM.
 
+import { approvalScope, type ScopeLine } from "./approval-scope";
 import { commandChoices, type CommandDecision } from "./approvals";
 
 type Json = Record<string, unknown>;
@@ -35,6 +36,8 @@ export interface PlainApprovalView {
   /** Shown only after "Show details": the command, the folder, the paths, the reason as the server gave them. */
   details: { label: string; value: string }[];
   choices: PlainChoice[];
+  /** Always on the card, not behind "Show details": the wider permissions, the host, the granted folder, another folder than the task's. */
+  scope?: ScopeLine[];
 }
 
 /** The words of a shell command line, quotes taken off; good enough to name the files, never used to run anything. */
@@ -328,7 +331,11 @@ export function plainApproval(method: string, params: unknown, root: string, fil
   const view = method === "item/commandExecution/requestApproval" ? plainCommandApproval(p, root, airgappedOn, options.offerDeny) : method === "item/fileChange/requestApproval" ? plainFileChangeApproval(p, root, files) : null;
   // A request that lists no decision the card can answer is left to the developer card.
   // `options.undoCovered` is false where no snapshot is taken (a code project shown as files): then no card promises Undo.
-  return view && view.choices.length > 0 ? { ...view, undoNote: options.undoCovered !== false ? view.undoNote : null } : null;
+  const scope = approvalScope(method, p);
+  // So is one whose request cannot be shown whole: that card says so and offers no Allow.
+  if (scope.unshown.length) return null;
+  const lines = scope.lines.filter((line) => line.label !== "In folder" || p.cwd !== root);
+  return view && view.choices.length > 0 ? { ...view, scope: lines, undoNote: options.undoCovered !== false ? view.undoNote : null } : null;
 }
 
 /** The paths of the file-change item a request is about (`itemId`), from the turns the window holds; none when unknown. */
@@ -338,7 +345,7 @@ export function fileChangePaths(turns: readonly { items: readonly unknown[] }[],
   for (const turn of turns) {
     for (const item of turn.items) {
       if (!isObject(item) || item.type !== "fileChange" || item.id !== itemId || !Array.isArray(item.changes)) continue;
-      return item.changes.flatMap((change) => (isObject(change) && typeof change.path === "string" ? [change.path] : []));
+      return item.changes.flatMap((change) => (isObject(change) && typeof change.path === "string" ? [change.path, ...(isObject(change.kind) && typeof change.kind.move_path === "string" ? [change.kind.move_path] : [])] : []));
     }
   }
   return [];

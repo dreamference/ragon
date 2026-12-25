@@ -1,0 +1,206 @@
+// What an approval request asks for, as lines of text: one place for every card that offers Approve
+// (the Work window, a thread of another device, an SSH project; the phone page's phone.js is the same
+// list in its own words of code, and both are held to ragon-rs/web/vectors/approval-scope.json).
+// It is an allow-list: a field that is not known here, or whose value cannot be put into words, is
+// named in `unshown`, and a card with anything in `unshown` offers no Approve. Pure: no DOM.
+
+type Json = Record<string, unknown>;
+const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
+const absent = (value: unknown): boolean => value === null || value === undefined;
+
+export interface ScopeLine {
+  label: string;
+  value: string;
+}
+
+export interface ApprovalScope {
+  /** The command as it would run; empty when the request has none (a network request). */
+  command: string;
+  reason: string;
+  lines: ScopeLine[];
+  /** The fields the card cannot show. Not empty: no Approve. */
+  unshown: string[];
+}
+
+/** Fields that name the request or its answers, and ask for nothing themselves. */
+const COMMON = ["threadId", "turnId", "itemId", "startedAtMs", "reason"];
+const LEGACY = ["conversationId", "callId", "reason"];
+const KNOWN: Record<string, readonly string[]> = {
+  "item/commandExecution/requestApproval": [
+    ...COMMON, "kind", "approvalId", "environmentId", "networkApprovalContext", "command", "cwd", "additionalPermissions",
+    // `commandActions` is the server's reading of `command`; the rest are the answers offered.
+    "commandActions", "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments", "availableDecisions",
+  ],
+  // `availableDecisions` is no field of this request yet; the plain card reads it when it comes.
+  "item/fileChange/requestApproval": [...COMMON, "grantRoot", "availableDecisions"],
+  "item/permissions/requestApproval": [...COMMON, "environmentId", "cwd", "permissions"],
+  execCommandApproval: [...LEGACY, "approvalId", "command", "cwd", "parsedCmd"],
+  applyPatchApproval: [...LEGACY, "fileChanges", "grantRoot"],
+};
+
+/** Characters that are not seen, or that reorder the text around them. */
+const UNSEEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
+const escaped = (char: string): string => (char === "\n" ? "\\n" : char === "\t" ? "\\t" : `\\u{${char.charCodeAt(0).toString(16)}}`);
+
+/** A value on one line, with every unseen character written out. */
+export const plainLine = (value: string): string => value.replace(UNSEEN, escaped);
+/** A text that keeps its own lines, with every other unseen character written out. */
+export const plainText = (value: string): string => value.replace(UNSEEN, (char) => (char === "\n" || char === "\t" ? char : escaped(char)));
+
+const SPECIAL: Record<string, string> = {
+  root: "the whole disk",
+  minimal: "the system's own files",
+  project_roots: "the project's folders",
+  tmpdir: "the temporary folder ($TMPDIR)",
+  slash_tmp: "/tmp",
+};
+const ACCESS: Record<string, string> = { read: "May read", write: "May write", deny: "May not open" };
+const PROTOCOL = ["http", "https", "socks5Tcp", "socks5Udp"];
+
+const keysIn = (value: Json, known: readonly string[], at: string, unshown: string[]) => {
+  for (const [key, entry] of Object.entries(value)) if (!known.includes(key) && !absent(entry)) unshown.push(at + key);
+};
+
+/** A place a file permission names, in words; null for one that cannot be. */
+function place(path: unknown): string | null {
+  if (!isObject(path)) return null;
+  const only = (keys: string[]) => Object.entries(path).every(([key, value]) => keys.includes(key) || absent(value));
+  if (path.type === "path" && typeof path.path === "string" && path.path && only(["type", "path"])) return plainLine(path.path);
+  if (path.type === "glob_pattern" && typeof path.pattern === "string" && path.pattern && only(["type", "pattern"])) return `${plainLine(path.pattern)} (pattern)`;
+  if (path.type !== "special" || !isObject(path.value) || !only(["type", "value"])) return null;
+  const { kind, subpath, ...rest } = path.value;
+  if (typeof kind !== "string" || !Object.hasOwn(SPECIAL, kind) || Object.values(rest).some((value) => !absent(value))) return null;
+  if (absent(subpath)) return SPECIAL[kind];
+  return kind === "project_roots" && typeof subpath === "string" ? `${SPECIAL[kind]}, ${plainLine(subpath)}` : null;
+}
+
+/** The lines of a permission profile (`additionalPermissions`, `permissions`). */
+function permissionLines(profile: unknown, at: string, unshown: string[]): ScopeLine[] {
+  if (absent(profile)) return [];
+  if (!isObject(profile)) {
+    unshown.push(at);
+    return [];
+  }
+  const lines: ScopeLine[] = [];
+  keysIn(profile, ["network", "fileSystem"], `${at}.`, unshown);
+  const { network, fileSystem } = profile;
+  if (isObject(network)) {
+    keysIn(network, ["enabled"], `${at}.network.`, unshown);
+    if (typeof network.enabled === "boolean") lines.push({ label: "Network access", value: network.enabled ? "on, to any host" : "off" });
+    else if (!absent(network.enabled)) unshown.push(`${at}.network.enabled`);
+  } else if (!absent(network)) unshown.push(`${at}.network`);
+  if (isObject(fileSystem)) {
+    const files = `${at}.fileSystem.`;
+    keysIn(fileSystem, ["read", "write", "entries", "globScanMaxDepth"], files, unshown);
+    // The same place can come in `entries` and in the older lists: it is said once.
+    const places: Record<string, string[]> = { read: [], write: [], deny: [] };
+    const add = (access: string, name: string) => { if (!places[access].includes(name)) places[access].push(name); };
+    for (const access of ["read", "write"]) {
+      const list = fileSystem[access];
+      if (absent(list)) continue;
+      if (Array.isArray(list) && list.every((entry) => typeof entry === "string" && entry)) for (const entry of list as string[]) add(access, plainLine(entry));
+      else unshown.push(files + access);
+    }
+    if (Array.isArray(fileSystem.entries)) {
+      for (const entry of fileSystem.entries) {
+        const name = isObject(entry) && Object.keys(entry).every((key) => key === "path" || key === "access" || absent(entry[key])) ? place(entry.path) : null;
+        const access = isObject(entry) && typeof entry.access === "string" && Object.hasOwn(ACCESS, entry.access) ? entry.access : null;
+        if (name && access) add(access, name);
+        else if (!unshown.includes(`${files}entries`)) unshown.push(`${files}entries`);
+      }
+    } else if (!absent(fileSystem.entries)) unshown.push(`${files}entries`);
+    for (const access of ["read", "write", "deny"]) if (places[access].length) lines.push({ label: ACCESS[access], value: places[access].join("\n") });
+    if (typeof fileSystem.globScanMaxDepth === "number") lines.push({ label: "Patterns reach", value: `${fileSystem.globScanMaxDepth} folders deep` });
+    else if (!absent(fileSystem.globScanMaxDepth)) unshown.push(`${files}globScanMaxDepth`);
+  } else if (!absent(fileSystem)) unshown.push(`${at}.fileSystem`);
+  return lines;
+}
+
+/** What the card knows of the item a request is about (`itemId`): a request names it and leaves this out. */
+export interface AskedItem {
+  command?: string;
+  /** The files of a change, one line each; given and empty: the card does not know them. */
+  files?: readonly string[];
+}
+
+/** The item a request is about, from the turns a window holds. */
+export function askedItem(turns: readonly { items: readonly unknown[] }[], params: unknown): AskedItem {
+  const id = isObject(params) ? params.itemId : null;
+  for (const turn of turns) {
+    for (const item of turn.items) {
+      if (typeof id !== "string" || !isObject(item) || item.id !== id) continue;
+      if (item.type === "commandExecution" && typeof item.command === "string") return { command: item.command, files: [] };
+      if (item.type === "fileChange") return { files: changeLines(item.changes) };
+    }
+  }
+  return { files: [] };
+}
+
+/**
+ * Everything the request asks for. A command request with neither a command nor a host, and a change
+ * whose files the card should know and does not, are not shown whole.
+ */
+export function approvalScope(method: string, params: unknown, item: AskedItem = {}): ApprovalScope {
+  const p = isObject(params) ? params : {};
+  const unshown: string[] = [];
+  const lines: ScopeLine[] = [];
+  if (!Object.hasOwn(KNOWN, method)) return { command: "", reason: "", lines, unshown: [method] };
+  keysIn(p, KNOWN[method], "", unshown);
+  const text = (key: string): string => {
+    if (typeof p[key] === "string") return p[key];
+    if (!absent(p[key])) unshown.push(key);
+    return "";
+  };
+  const line = (label: string, value: string) => { if (value) lines.push({ label, value: plainLine(value) }); };
+  const reason = plainText(text("reason"));
+  const legacy = method === "execCommandApproval";
+  let command = "";
+  if (legacy || method === "item/commandExecution/requestApproval") {
+    if (!legacy) command = text("command") || (item.command ?? "");
+    else if (Array.isArray(p.command) && p.command.every((word) => typeof word === "string")) command = p.command.join(" ");
+    if (p.kind === "writeStdin") lines.push({ label: "Kind", value: "input for a program that is already running" });
+    else if (!absent(p.kind) && p.kind !== "command") unshown.push("kind");
+  }
+  if (method !== "item/fileChange/requestApproval" && method !== "applyPatchApproval") line("In folder", text("cwd"));
+  if (!legacy && method === "item/commandExecution/requestApproval") {
+    const network = p.networkApprovalContext;
+    if (isObject(network)) {
+      keysIn(network, ["host", "protocol"], "networkApprovalContext.", unshown);
+      if (typeof network.host === "string" && network.host.trim()) {
+        const known = typeof network.protocol === "string" && PROTOCOL.includes(network.protocol);
+        if (!known && !absent(network.protocol)) unshown.push("networkApprovalContext.protocol");
+        line("Network host", network.host + (known ? ` (${network.protocol})` : ""));
+      } else unshown.push("networkApprovalContext.host");
+    } else if (!absent(network)) unshown.push("networkApprovalContext");
+    lines.push(...permissionLines(p.additionalPermissions, "additionalPermissions", unshown));
+    if (!command.trim() && !isObject(network)) unshown.push("command");
+  }
+  if (legacy && !command.trim()) unshown.push("command");
+  if (method === "item/permissions/requestApproval") lines.push(...permissionLines(p.permissions, "permissions", unshown));
+  if (method === "item/fileChange/requestApproval" || method === "applyPatchApproval") line("Write anywhere under, until this session ends", text("grantRoot"));
+  if (method === "item/fileChange/requestApproval" && item.files?.length === 0) unshown.push("files");
+  if (method === "applyPatchApproval") {
+    if (isObject(p.fileChanges)) {
+      const files = Object.entries(p.fileChanges).map(([path, change]) => changeLine(path, change));
+      if (files.length) lines.push({ label: "Files", value: files.join("\n") });
+    } else if (!absent(p.fileChanges)) unshown.push("fileChanges");
+  }
+  // "local" is the machine the card's own session runs on.
+  if (p.environmentId !== "local" && KNOWN[method].includes("environmentId")) line("Environment", text("environmentId"));
+  return { command: plainText(command), reason, lines, unshown };
+}
+
+const KINDS: Record<string, string> = { add: "Create", delete: "Delete", update: "Change" };
+
+function changeLine(path: string, change: unknown): string {
+  const kind = isObject(change) ? change : {};
+  const to = typeof kind.move_path === "string" && kind.move_path ? kind.move_path : null;
+  return to ? `Move ${plainLine(path)} to ${plainLine(to)}` : `${KINDS[String(kind.type)] ?? "Change"} ${plainLine(path)}`;
+}
+
+/** One line for each change of a `fileChange` item, with where a moved file goes; none when one of them cannot be read. */
+export function changeLines(changes: unknown): string[] {
+  if (!Array.isArray(changes)) return [];
+  const lines = changes.map((change) => (isObject(change) && typeof change.path === "string" && change.path ? changeLine(change.path, change.kind) : ""));
+  return lines.includes("") ? [] : lines;
+}
