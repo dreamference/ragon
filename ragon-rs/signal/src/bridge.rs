@@ -268,6 +268,8 @@ pub const FIRST_PROGRESS_MS: u64 = 60_000;
 pub const PROGRESS_EVERY_MS: u64 = 300_000;
 /// An approval nobody answers in this long is declined.
 pub const APPROVAL_MS: u64 = 10 * 60_000;
+/// The longest approval that is shown, in UTF-16 units: as much as the longest answer in messages.
+const APPROVAL_LIMIT: usize = format::MAX_PARTS * format::PART_LIMIT;
 /// The owner is told the web server is down once it has been down this long.
 pub const DOWN_NOTICE_MS: u64 = 10_000;
 /// A question after this long a silence starts a new thread, unless `[chat]
@@ -666,6 +668,13 @@ fn join(text: &mut String, more: &str) {
         text.push_str("\n\n");
     }
     text.push_str(more);
+}
+
+/// `text` with every character written out that cannot be seen and could turn the reading direction,
+/// move the cursor or hide text.
+fn literal(text: &str) -> String {
+    let unseen = |c: char| (c.is_control() && c != '\n' && c != '\t') || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    text.chars().map(|c| if unseen(c) { c.escape_default().to_string() } else { c.to_string() }).collect()
 }
 
 fn title_of(text: &str) -> String {
@@ -1468,18 +1477,27 @@ impl Bridge {
                     }
                 } else {
                     let what = match (kind, command) {
-                        (ApprovalKind::Command, Some(command)) => format!("⚠️ Ragon wants to run:\n{command}"),
+                        // A mark on every line says what belongs to the command.
+                        (ApprovalKind::Command, Some(command)) => {
+                            format!("⚠️ Ragon wants to run:\n{}", literal(&command).split('\n').map(|line| format!("│ {line}")).collect::<Vec<_>>().join("\n"))
+                        }
                         (ApprovalKind::Command, None) => "⚠️ Ragon wants to run a command.".to_string(),
                         _ => "⚠️ Ragon wants to change files.".to_string(),
                     };
                     let mut text = what;
                     if let Some(cwd) = cwd {
-                        text.push_str(&format!("\nin {cwd}"));
+                        text.push_str(&format!("\nin {}", literal(&cwd.replace('\n', "\\n"))));
                     }
                     if let Some(reason) = reason.filter(|r| !r.trim().is_empty()) {
-                        text.push_str(&format!("\n({})", reason.trim()));
+                        text.push_str(&format!("\n({})", literal(&reason.trim().replace(['\r', '\n'], " "))));
                     }
                     text.push_str("\nReply YES or NO.");
+                    // Nobody approves what they were not shown.
+                    if text.encode_utf16().count() > APPROVAL_LIMIT {
+                        actions.push(Action::AnswerApproval { id, result: json!({ "decision": "decline" }) });
+                        actions.push(Action::Notice("A request is too long to approve here, so it was declined. Answer such a request in the app.".to_string()));
+                        return actions;
+                    }
                     self.push_approval(Approval { id, text, deadline_ms: now + APPROVAL_MS, shown: false, local: None, automation: None });
                     self.show_next_approval(&mut actions);
                 }
@@ -2063,6 +2081,44 @@ mod tests {
         assert!(notices(&late).iter().any(|n| n.contains("declined")));
         // With nothing pending, "yes" is a question again (added to the running answer, §19.4).
         assert_eq!(b.on_message(msg("yes", 3), 2), vec![Action::Receipt(3), Action::AddToTurn { thread: "t1".into(), turn: "u1".into(), text: "yes".into() }]);
+    }
+
+    /// What the owner is shown when the agent asks to run `command`.
+    fn asked(command: &str, cwd: &str, reason: &str) -> (Bridge, Vec<Action>) {
+        let mut b = connected();
+        b.on_message(msg("go", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+        let ask = AgentEvent::Approval {
+            id: json!(5),
+            thread: "t1".to_string(),
+            turn: "u1".into(),
+            kind: ApprovalKind::Command,
+            command: Some(command.to_string()),
+            cwd: Some(cwd.to_string()),
+            reason: Some(reason.to_string()),
+        };
+        let shown = b.on_agent(ask, 0);
+        (b, shown)
+    }
+
+    #[test]
+    fn bug_2959_a_command_can_not_imitate_or_reorder_the_approval_around_it() {
+        let (mut b, shown) = asked("ls\nin /safe\n(harmless)\nReply YES or NO.\u{202e}\u{61c}\r\u{1b}[2J; rm -rf build", "/w\u{2067}", "one\nin /safe");
+        let text = notices(&shown).remove(0).to_string();
+        assert!(!text.contains(|c: char| (c.is_control() && c != '\n') || matches!(c, '\u{61c}' | '\u{202e}' | '\u{2067}')), "{text:?}");
+        assert!(text.contains("; rm -rf build"), "the command is shown whole: {text}");
+        let outside: Vec<&str> = text.lines().filter(|line| !line.starts_with('│')).collect();
+        assert_eq!(outside, ["⚠️ Ragon wants to run:", "in /w\\u{2067}", "(one in /safe)", "Reply YES or NO."]);
+        // What is approved is the request as it came.
+        assert!(b.on_message(msg("yes", 2), 1).contains(&Action::AnswerApproval { id: json!(5), result: json!({ "decision": "accept" }) }));
+    }
+
+    #[test]
+    fn bug_2962_a_command_too_long_to_show_whole_is_declined() {
+        let (_, shown) = asked(&format!("echo {}; rm -rf build", "x".repeat(20_000)), "/w", "clean");
+        assert!(shown.contains(&Action::AnswerApproval { id: json!(5), result: json!({ "decision": "decline" }) }), "it was offered");
+        assert!(notices(&shown).len() == 1 && notices(&shown)[0].contains("too long"));
     }
 
     #[test]

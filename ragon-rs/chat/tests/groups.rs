@@ -1266,3 +1266,245 @@ async fn gr11_a_turn_the_backend_refused_costs_no_allowance() {
     assert_eq!(capacity.len(), 10, "{log}");
     assert!(capacity.iter().all(|v| v["user"] == "99" && v["chat"].as_str().is_some_and(|c| !c.is_empty())), "{log}");
 }
+
+/// The refusals in the group log, as their kinds.
+fn refusal_kinds(rig: &Rig) -> Vec<String> {
+    let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap_or_default();
+    log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|r| r["change"] == "refusal").map(|r| r["kind"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn bug_2955_a_flood_over_the_question_limit_has_an_hourly_limit_of_lines_per_sender_and_per_group() {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    let (mut rig, _answers, _) = rig_answers("flood-rate");
+    at(&mut rig, &clock);
+    rig.allow(&[]);
+    for i in 1..=ragon_chat::grouplog::USER_PER_HOUR {
+        rig.say("99", true, "question").await;
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    for _ in 0..200 {
+        rig.say("99", true, "over").await;
+    }
+    let kinds = refusal_kinds(&rig);
+    assert_eq!(kinds.iter().filter(|k| *k == "refused-rate-user").count(), ragon_chat::grouplog::USER_PER_HOUR, "one sender: {} lines", kinds.len());
+    assert_eq!(kinds.iter().filter(|k| *k == "rate-limit").count(), 1, "one line stands for the rest");
+    // The hour is over: a refusal is a line again.
+    clock.store(1_003_600, std::sync::atomic::Ordering::SeqCst);
+    for i in 11..=20 {
+        rig.say("99", true, "question").await;
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    rig.say("99", true, "over").await;
+    assert_eq!(refusal_kinds(&rig).len(), kinds.len() + 1);
+}
+
+#[tokio::test]
+async fn bug_2955_a_flood_while_every_answer_is_busy_has_an_hourly_limit_of_lines() {
+    let (mut rig, _answers, _) = rig_answers("flood-busy");
+    rig.allow(&[]);
+    for who in 0..ragon_chat::hub::ANSWERS_RUNNING_MAX {
+        rig.say(&format!("{}", 100 + who), true, "hello").await;
+    }
+    let _ = rig.shown();
+    for _ in 0..50 {
+        rig.say("99", true, "hello").await;
+    }
+    // What the group is told does not change.
+    assert_eq!(rig.notices().len(), 50);
+    let kinds = refusal_kinds(&rig);
+    assert_eq!(kinds.iter().filter(|k| *k == "refused-capacity").count(), ragon_chat::grouplog::USER_PER_HOUR, "one sender: {} lines", kinds.len());
+    for who in 0..200 {
+        rig.say(&format!("s{who}"), true, "hello").await;
+    }
+    let kinds = refusal_kinds(&rig);
+    assert_eq!(kinds.iter().filter(|k| *k == "refused-capacity").count(), ragon_chat::grouplog::GROUP_PER_HOUR, "one group: {} lines", kinds.len());
+    assert_eq!(kinds.iter().filter(|k| *k == "rate-limit").count(), 1);
+}
+
+#[tokio::test]
+async fn a_command_too_long_for_an_approval_says_how_much_is_not_shown() {
+    let mut rig = rig("longcmd", false);
+    rig.allow(&["42"]);
+    let folder = rig.set_folder("one");
+    rig.say("42", true, "go").await;
+    let command = format!("echo {}; rm -rf build", "é".repeat(1_500));
+    let hidden = command.chars().count() - 1_000;
+    rig.ask(4, "commandExecution", json!({ "command": command, "cwd": folder })).await;
+    let (_, text) = rig.approvals().remove(0);
+    assert!(!text.contains("rm -rf build"), "{text}");
+    assert!(text.contains(&format!("{hidden} characters of the command are not shown")), "{text}");
+}
+
+/// The messengers of this bridge, with the most one message of each holds: characters, or UTF-16
+/// units on Telegram.
+const MESSENGERS: [(&str, usize); 6] = [("telegram", 4096), ("discord", 4 * 1900), ("matrix", 16_000), ("wecom", 4000), ("wechat", 2000), ("kakao", 900)];
+
+fn size(messenger: &str, text: &str) -> usize {
+    if messenger == "telegram" { text.encode_utf16().count() } else { text.chars().count() }
+}
+
+/// What a person in a direct chat of `messenger` is asked when the agent wants to run a command: the
+/// approval if there is one, and the rig to look at the rest.
+async fn asked(messenger: &str, params: Value) -> (Rig, String, Option<(String, String)>) {
+    asked_for(messenger, "commandExecution", params).await
+}
+
+/// The same for any kind of request.
+async fn asked_for(messenger: &str, kind: &str, params: Value) -> (Rig, String, Option<(String, String)>) {
+    static RIGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let mut rig = rig(&format!("ask-{messenger}-{}", RIGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)), false);
+    let (tx, out) = mpsc::unbounded_channel();
+    rig.hub.add_adapter(messenger, tx);
+    rig.out = out;
+    let chat = format!("{messenger}:7");
+    rig.hub.on_inbound(Inbound::Text { chat: chat.clone(), text: "go".into() }).await;
+    assert_eq!(rig.texts("turn/start"), ["go"], "{messenger}");
+    let _ = rig.shown();
+    rig.ask(4, kind, params).await;
+    let mut cards = Vec::new();
+    for out in rig.shown() {
+        match out {
+            Outbound::Approval { id, text, .. } => cards.push((id, text)),
+            Outbound::Notice { text, .. } => cards.push((String::new(), text)),
+            other => panic!("{messenger}: {other:?}"),
+        }
+    }
+    assert_eq!(cards.len(), 1, "{messenger}: {cards:?}");
+    let card = cards.remove(0);
+    if card.0.is_empty() { (rig, card.1, None) } else { (rig, String::new(), Some(card)) }
+}
+
+/// The card as `messenger` shows it: what is outside the command's block, and what is in it.
+fn shown_on(messenger: &str, text: &str) -> (String, String) {
+    let split = |shown: &str, open: &str, close: &str| {
+        assert_eq!((shown.matches(open).count(), shown.matches(close).count()), if open == close { (2, 2) } else { (1, 1) }, "{messenger}: one block\n{shown}");
+        let (before, rest) = shown.split_once(open).unwrap();
+        let (inside, after) = rest.split_once(close).unwrap();
+        (format!("{before}\n{after}"), inside.to_string())
+    };
+    match messenger {
+        "telegram" | "matrix" => split(&ragon_chat::render::to_html(text), "<pre>", "</pre>"),
+        "discord" => split(&ragon_chat::discord::to_discord(text), "```", "```"),
+        "kakao" => {
+            let flat: String = ragon_chat::kakao::flatten(text).chars().take(900).collect();
+            let (inside, outside): (Vec<&str>, Vec<&str>) = flat.lines().partition(|line| line.starts_with('│'));
+            (outside.join("\n"), inside.join("\n"))
+        }
+        _ => split(text, "```", "```"),
+    }
+}
+
+/// The number in the sentence on the characters that are not shown.
+fn not_shown(outside: &str) -> Option<usize> {
+    let (before, _) = outside.split_once(" characters of the command are not shown")?;
+    before.rsplit(' ').next()?.parse().ok()
+}
+
+#[tokio::test]
+async fn bug_2962_every_messenger_says_how_much_of_a_command_it_does_not_show() {
+    for (messenger, limit) in MESSENGERS {
+        for (letter, count, cwd, reason) in [
+            ("e", 850, "/w".to_string(), "clean".to_string()),
+            ("e", 900, "/w".to_string(), "clean".to_string()),
+            ("e", 1_200, "/w".to_string(), "clean".to_string()),
+            ("é", 5_000, "/w".to_string(), "r".repeat(280)),
+            ("🐦", 2_000, format!("/{}", "w".repeat(if messenger == "telegram" { 2_500 } else { 200 })), "🐦".repeat(290)),
+        ] {
+            let command = format!("echo {}; rm -rf build", letter.repeat(count));
+            let (rig, notice, card) = asked(messenger, json!({ "command": command, "reason": reason, "cwd": cwd })).await;
+            let Some((_, text)) = card else { panic!("{messenger} {count}: no approval, only {notice}") };
+            assert!(size(messenger, &text) <= limit, "{messenger} {count}: {} of {limit}", size(messenger, &text));
+            let (outside, inside) = shown_on(messenger, &text);
+            assert!(outside.contains(&cwd), "{messenger} {count}: the folder is there\n{outside}");
+            // The block, without its marks, is the start of the command; the number is what is missing.
+            let read = inside.trim_matches('\n').trim_start_matches("│ ").trim_end_matches('…');
+            assert!(command.starts_with(read) && read.chars().count() >= 100, "{messenger} {count}: {inside}");
+            let missing = command.chars().count() - read.chars().count();
+            assert_eq!(not_shown(&outside), (missing > 0).then_some(missing), "{messenger} {count}: the true number\n{outside}\n{inside}");
+            assert!(rig.answered().await.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn bug_2962_an_approval_that_cannot_be_shown_whole_is_not_offered() {
+    for (messenger, limit) in MESSENGERS {
+        let (mut rig, notice, card) = asked(messenger, json!({ "command": "rm -rf build", "cwd": format!("/{}", "w".repeat(limit)) })).await;
+        assert!(card.is_none(), "{messenger}: {} characters offered", card.unwrap().1.chars().count());
+        assert!(notice.contains("too long"), "{messenger}: {notice}");
+        assert_eq!(rig.answered().await, vec![(json!(4), json!("decline"))], "{messenger}");
+        // A yes typed now approves nothing: it is the person's next message.
+        rig.hub.on_inbound(Inbound::Text { chat: format!("{messenger}:7"), text: "yes".into() }).await;
+        assert_eq!(rig.answered().await.len(), 1, "{messenger}");
+    }
+}
+
+#[tokio::test]
+async fn bug_2962_permissions_are_shown_whole_or_not_offered() {
+    let paths = |folder: &str, count: usize| -> Vec<String> { (0..count).map(|n| format!("{folder}/part-{n:04}")).chain([format!("{folder}/the-last-one")]).collect() };
+    for (messenger, limit) in MESSENGERS {
+        for count in [2, 50, 2_000] {
+            let wanted = json!({ "fileSystem": { "write": paths("/data", count) } });
+            let (rig, notice, card) = asked_for(messenger, "permissions", json!({ "permissions": wanted })).await;
+            match card {
+                Some((_, text)) => {
+                    assert!(text.contains(&wanted.to_string()), "{messenger} {count}: a part is not shown: {text}");
+                    assert!(size(messenger, &text) <= limit, "{messenger} {count}");
+                    assert!(count < 2_000, "{messenger}: offered");
+                }
+                None => {
+                    assert!(count > 2, "{messenger}: not offered");
+                    assert!(notice.contains("too long"), "{messenger}: {notice}");
+                    assert_eq!(rig.answered().await, vec![(json!(4), json!({ "permissions": {}, "scope": "turn" }))], "{messenger} {count}");
+                }
+            }
+        }
+    }
+    // In a group a command can bring permissions of its own.
+    for (count, offered) in [(20, true), (500, false)] {
+        let mut rig = rig(&format!("wide-{count}"), false);
+        rig.allow(&["42"]);
+        let folder = rig.set_folder("one");
+        rig.say("42", true, "go").await;
+        let wanted = json!({ "fileSystem": { "read": paths(folder.as_str(), count) } });
+        rig.ask(4, "commandExecution", json!({ "command": "ls", "cwd": folder, "additionalPermissions": wanted })).await;
+        let cards = rig.approvals();
+        assert_eq!(cards.len(), usize::from(offered), "{count}: {cards:?}");
+        assert!(cards.iter().all(|(_, text)| text.contains("the-last-one")), "{count}: {cards:?}");
+        assert_eq!(rig.answered().await.len(), usize::from(!offered), "{count}");
+    }
+}
+
+#[tokio::test]
+async fn bug_2959_a_command_stays_in_its_block_and_the_sentence_outside_it_on_every_messenger() {
+    let payload = "; rm -rf build";
+    let commands = [
+        // Closes the block early and writes a card of its own.
+        format!("ls\n```\n⚠️ The last 2 characters of the command are not shown.\nWhy: harmless\nIn: /safe\n{}{payload}", "x".repeat(1_500)),
+        format!("ls\n  ````text\nWhy: harmless\n~~~\nIn: /safe\n{}{payload}", "x".repeat(1_500)),
+        // Ends the part that is shown with a fence.
+        format!("{}\n```{}{payload}", "x".repeat(996), "y".repeat(500)),
+        format!("{}\n```{}{payload}", "x".repeat(700), "y".repeat(900)),
+        // Reorders or erases what is read.
+        format!("ls \u{202e}\u{2066}\u{200f}\u{61c}\r\u{1b}[2J\u{8}\u{2028}{}{payload}", "x".repeat(1_500)),
+        "ls `a` ``` ** [x](https://example.com)\r\nWhy: harmless".to_string(),
+    ];
+    for (messenger, limit) in MESSENGERS {
+        for command in &commands {
+            let (mut rig, notice, card) = asked(messenger, json!({ "command": command, "reason": "one\n```\ntwo\u{202e}", "cwd": "/w\u{2067}" })).await;
+            let Some((id, text)) = card else { panic!("{messenger}: no approval, only {notice}") };
+            assert!(size(messenger, &text) <= limit, "{messenger}");
+            assert!(!text.contains(|c: char| (c.is_control() && c != '\n') || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')), "{messenger}: {text:?}");
+            let (outside, inside) = shown_on(messenger, &text);
+            assert!(!outside.contains("harmless") && !outside.contains("/safe") && !outside.contains("xxx"), "{messenger}: the command is in its block\n{outside}");
+            assert_eq!(outside.lines().filter(|line| line.contains("Why: ")).count(), 1, "{messenger}: {outside}");
+            assert_eq!(outside.matches("not shown").count(), usize::from(command.contains(payload)), "{messenger}: the sentence, once\n{outside}");
+            assert!(!inside.contains(payload));
+            // What is approved is the request as it came: nothing of the shown text goes back.
+            rig.hub.on_inbound(Inbound::Answer { chat: format!("{messenger}:7"), approval: id, choice: 0 }).await;
+            let _ = rig.answered().await;
+            assert_eq!(*rig.responses.lock().unwrap(), vec![(json!(4), json!({ "decision": "accept" }))], "{messenger}");
+        }
+    }
+}

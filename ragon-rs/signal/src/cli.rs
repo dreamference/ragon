@@ -29,9 +29,6 @@
 //!   [--instance NAME --user USER]`
 //! - `retool --state DIR --signal-cli PATH --version V [--env K=V]…`: `setup --refresh`'s update of
 //!   the runtime the bridge starts
-//! - `pair --state DIR --port N [--code CODE] [--device NAME]`: trade a `ragon web pair` code for the
-//!   device cookie, as `signal-bridge` or the instance's own device name; without `--code` it reads
-//!   the code from stdin, which is how `setup` hands it over (a command line is public)
 //! - `account --state DIR`: the number, the mode, the user served and the account id (§18.4)
 //! - `bind --state DIR`: a fresh six-digit code that makes its first sender the owner
 //! - `trust-owner --state DIR`: §5.3 on the bridge's data, with the unit stopped
@@ -70,7 +67,7 @@ const BRIDGE_USAGE: &str = "       ragon-signal serve --state DIR [--runtime DIR
 
 /// The commands only the bridge's own account runs, through the `ragon-signal` binary.
 pub const BRIDGE_COMMANDS: &[&str] = &[
-    "sidecar", "serve", "init", "retool", "pair", "bind", "trust-owner", "account", "delivery-set", "group-set", "account-bind", "account-unbind", "forget-cookie", "probe", "set-port", "credential",
+    "sidecar", "serve", "init", "retool", "bind", "trust-owner", "account", "delivery-set", "group-set", "account-bind", "account-unbind", "forget-cookie", "probe", "set-port", "credential",
 ];
 
 /// How `run` was reached.
@@ -257,7 +254,7 @@ pub fn run(args: &[String], invocation: &Invocation) -> i32 {
         return 2;
     }
     #[cfg(windows)]
-    if invocation.host.root == Path::new("/") && matches!(command, "account-bind" | "pair") {
+    if invocation.host.root == Path::new("/") && command == "account-bind" {
         let Some(dir) = flag(args, "--state") else {
             eprintln!("provisioning needs the private bridge data directory in --state");
             return 2;
@@ -285,7 +282,6 @@ pub fn run(args: &[String], invocation: &Invocation) -> i32 {
         Some("serve") => run_serve(&args[1..]),
         Some("init") => run_init(&args[1..]),
         Some("retool") => run_retool(&args[1..]),
-        Some("pair") => run_pair(&args[1..]),
         Some("bind") => run_bind(&args[1..]),
         Some("account-bind") => run_account_bind(&args[1..], std::io::stdin().lock()),
         Some("account-unbind") => match state::remove_binding(&state_flag(&args[1..])) {
@@ -739,39 +735,6 @@ fn run_set_port(args: &[String]) -> i32 {
             1
         }
     }
-}
-
-fn run_pair(args: &[String]) -> i32 {
-    let Some(state_dir) = flag(args, "--state") else {
-        eprintln!("pair needs --state, and --code or the code on stdin");
-        return 2;
-    };
-    let code = flag(args, "--code").unwrap_or_else(|| code_from(std::io::stdin().lock()));
-    let port = flag(args, "--port").and_then(|p| p.parse().ok()).unwrap_or(3100);
-    let device = flag(args, "--device").unwrap_or_else(|| crate::agent::DEVICE_NAME.to_string());
-    match runtime().block_on(crate::agent::pair(port, &code, &device)) {
-        Ok(cookie) => match state::save_cookie(Path::new(&state_dir), &cookie) {
-            Ok(()) => {
-                println!("✅ Paired with ragon web as `{device}`.");
-                0
-            }
-            Err(err) => {
-                eprintln!("Could not keep the device cookie: {err}");
-                1
-            }
-        },
-        Err(err) => {
-            eprintln!("❌ {err}");
-            1
-        }
-    }
-}
-
-/// The first line of `input`, trimmed: the code `setup` writes to `pair`'s stdin.
-fn code_from(mut input: impl BufRead) -> String {
-    let mut line = String::new();
-    let _ = input.read_line(&mut line);
-    line.trim().to_string()
 }
 
 fn run_bind(args: &[String]) -> i32 {
@@ -1759,12 +1722,6 @@ mod tests {
         words.iter().map(|w| w.to_string()).collect()
     }
 
-    #[test]
-    fn pair_takes_the_code_from_the_first_line_of_stdin() {
-        assert_eq!(code_from(" 12345678 \nmore\n".as_bytes()), "12345678");
-        assert_eq!(code_from("".as_bytes()), "");
-    }
-
     /// A node of its own for one test: state folders, system accounts, unit files and memory in a
     /// scratch folder, so no test ever sees (or acts on) a real bridge.
     struct Node(PathBuf);
@@ -1826,7 +1783,7 @@ mod tests {
         let node = Node::new("command-arguments");
         let invocation = Invocation { bridge_commands: true, ..node.invocation() };
         let commands = [
-            "serve", "init", "retool", "pair", "bind", "trust-owner", "account", "verify-signal-cli", "trust", "start", "stop", "unit",
+            "serve", "init", "retool", "bind", "trust-owner", "account", "verify-signal-cli", "trust", "start", "stop", "unit",
             "status", "remove", "setup",
         ];
         for command in commands {

@@ -43,6 +43,13 @@ pub struct Strangers {
     groups: HashMap<String, VecDeque<u64>>,
     /// When a group was last told that it is over the limit.
     told: HashMap<String, u64>,
+    /// The log kind of the last refusal, until `refusal_line` takes it.
+    refused: Option<&'static str>,
+    /// Refusals written to the group log in the last hour, per person and per group.
+    logged_users: HashMap<String, VecDeque<u64>>,
+    logged_groups: HashMap<String, VecDeque<u64>>,
+    /// When a group's log last got the one line that stands for the refusals past the limit.
+    logged_rest: HashMap<String, u64>,
 }
 
 /// Drops what is an hour old; whether anything is left.
@@ -65,7 +72,9 @@ impl Strangers {
             None if windows.len() >= KEYS => usize::MAX,
             None => 0,
         };
-        if count(&self.users, sender) >= USER_PER_HOUR || count(&self.groups, group) >= GROUP_PER_HOUR {
+        let by_user = count(&self.users, sender) >= USER_PER_HOUR;
+        if by_user || count(&self.groups, group) >= GROUP_PER_HOUR {
+            self.refused = Some(if by_user { "refused-rate-user" } else { "refused-rate-group" });
             let first = self.told.insert(group.to_string(), now);
             // Said once an hour: a later refusal keeps the time of the first.
             return match first {
@@ -80,7 +89,10 @@ impl Strangers {
         self.groups.entry(group.to_string()).or_default().push_back(now);
         let text = text.chars().take(INPUT_KEEP).collect();
         match self.running.get_mut(group) {
-            Some(waiting) if waiting.len() >= WAITING => Next::Say(BUSY),
+            Some(waiting) if waiting.len() >= WAITING => {
+                self.refused = Some("refused-capacity");
+                Next::Say(BUSY)
+            }
             Some(waiting) => {
                 waiting.push_back(text);
                 Next::Nothing
@@ -90,6 +102,32 @@ impl Strangers {
                 Next::Ask { group: group.to_string(), text }
             }
         }
+    }
+
+    /// The kind of the log line for the last `message`, if it was refused and is to be written
+    /// (GR-15). A refusal is taken once. Lines are counted per person and per group, so a flood
+    /// cannot grow the log without end: past the limit one `rate-limit` line an hour in each group
+    /// stands for the rest.
+    pub fn refusal_line(&mut self, group: &str, sender: &str, now: u64) -> Option<&'static str> {
+        let kind = self.refused.take()?;
+        for windows in [&mut self.logged_users, &mut self.logged_groups] {
+            windows.retain(|_, window| within(window, now));
+        }
+        self.logged_rest.retain(|_, at| now.saturating_sub(*at) < HOUR_MS);
+        let full = |windows: &HashMap<String, VecDeque<u64>>, key: &str, limit: usize| match windows.get(key) {
+            Some(window) => window.len() >= limit,
+            None => windows.len() >= KEYS,
+        };
+        if full(&self.logged_users, sender, USER_PER_HOUR) || full(&self.logged_groups, group, GROUP_PER_HOUR) {
+            if self.logged_rest.contains_key(group) || self.logged_rest.len() >= KEYS {
+                return None;
+            }
+            self.logged_rest.insert(group.to_string(), now);
+            return Some("rate-limit");
+        }
+        self.logged_users.entry(sender.to_string()).or_default().push_back(now);
+        self.logged_groups.entry(group.to_string()).or_default().push_back(now);
+        Some(kind)
     }
 
     /// The group's running question ended: the next one that waits.
