@@ -4,6 +4,7 @@ import importlib
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
+from unittest.mock import call as mock_call
 
 import pytest
 
@@ -550,3 +551,28 @@ def test_node_enable_says_so_when_the_monitor_did_not_start(node, tmp_path, caps
     node["NodeMonitorService"].setup.return_value = True
     assert _go(tmp_path, "node", "enable") == 0
     assert "node monitor is not running" not in capsys.readouterr().out
+
+
+def test_node_door_dispatches_each_operation(monkeypatch, tmp_path, capsys):
+    ctl = importlib.import_module("dreamference.cli.dreamference_cli_controller")
+    monkeypatch.setattr(ctl.sys, "platform", "linux")
+    door = _patch(monkeypatch, "dreamference.node.cluster_door_setup", "ClusterDoorSetup")
+    door["ClusterDoorSetup"].install.return_value = 0
+    door["ClusterDoorSetup"].remove.return_value = 0
+    door["ClusterDoorSetup"].close_model_port.return_value = 0
+    door["ClusterDoorSetup"].status.return_value = 0
+    assert _go(tmp_path, "node", "door", "--install", "--yes") == 0
+    assert _go(tmp_path, "node", "door", "--name", "office") == 0
+    assert _go(tmp_path, "node", "door", "--remove") == 0
+    assert _go(tmp_path, "node", "door", "--close-model-port") == 0
+    assert _go(tmp_path, "node", "door") == 0
+    door["ClusterDoorSetup"].install.assert_has_calls(
+        [
+            mock_call(yes=True, name=None),
+            mock_call(yes=False, name="office"),
+        ]
+    )
+    assert door["ClusterDoorSetup"].install.call_count == 2
+    door["ClusterDoorSetup"].remove.assert_called_once_with(yes=False)
+    door["ClusterDoorSetup"].close_model_port.assert_called_once_with()
+    door["ClusterDoorSetup"].status.assert_called_once_with()
