@@ -1,7 +1,6 @@
 //! The agent side (specs/DREAMFERENCE_RAGON_SIGNAL.md §6, §8): `ragon web`, reached the way a
 //! paired phone reaches it, with a device cookie on loopback.
 //!
-//! - [`pair`] trades an eight-digit code from `ragon web pair` for the device cookie, once.
 //! - [`Connection`] is one WebSocket on `/ws` with the bridge envelope `ragon web ask` uses
 //!   (`{call, message}` out; `{answer, …}` and `{event: {channel, payload}}` in).
 //! - [`Translator`] turns the app-server's messages into the conversation's [`AgentEvent`]s; it is
@@ -274,22 +273,6 @@ fn header_value(head: &str, name: &str) -> Vec<String> {
             key.trim().eq_ignore_ascii_case(name).then(|| value.trim().to_string())
         })
         .collect()
-}
-
-/// Trades a pairing code from `ragon web pair` for a device cookie (`ragon_device=…`).
-/// `device` is the name it is listed and revoked by ([`device_name`]).
-pub async fn pair(port: u16, code: &str, device: &str) -> Result<String, String> {
-    let body = format!("code={}&name={}", form_escape(code.trim()), form_escape(device));
-    let request = format!(
-        "POST /pair HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let (status, head, _) = http(port, request.as_bytes()).await?;
-    header_value(&head, "set-cookie")
-        .into_iter()
-        .map(|cookie| cookie.split(';').next().unwrap_or_default().trim().to_string())
-        .find(|cookie| cookie.starts_with(&format!("{DEVICE_COOKIE}=")))
-        .ok_or_else(|| format!("ragon web refused the pairing code (HTTP {status}); run `ragon web pair` for a new one"))
 }
 
 /// What `ragon web` answered for one upload.

@@ -153,29 +153,14 @@ fn pair_web(state_dir: &Path, ragon: &Path, number: &str, port: u16) -> Result<(
         state::remove_cookie(state_dir)?;
         return Ok(());
     }
-    if let Some(cookie) = state::load_cookie(state_dir) {
-        runtime.block_on(agent::probe(
-            port,
-            &cookie,
-            None,
-            std::time::Duration::from_secs(30),
-        ))?;
-        return Ok(());
-    }
     let binding = cli::account_binding_with(ragon, number, state_dir).map_err(|_| {
-        "web account binding failed; provision this bridge with account-bind, or pair on a node without accounts, then repeat setup"
+        "web account binding failed; provision this bridge with account-bind, then repeat setup"
     })?;
-    if let Some(text) = binding {
-        let binding = state::AccountBinding::from_json(&serde_json::from_str(&text)?)
-            .filter(|b| b.identity == number)
-            .ok_or("web binding does not match the Signal identity")?;
-        state::save_binding(state_dir, &binding)?;
-    } else {
-        let pair = output(Command::new(ragon).args(["web", "pair"]), "web pair")?;
-        let code = setup::pairing_code_in(&pair).ok_or("no web pairing code")?;
-        let cookie = runtime.block_on(agent::pair(port, &code, agent::DEVICE_NAME))?;
-        state::save_cookie(state_dir, &cookie)?;
-    }
+    let binding = state::AccountBinding::from_json(&serde_json::from_str(&binding)?)
+        .filter(|b| b.identity == number)
+        .ok_or("web binding does not match the Signal identity")?;
+    state::save_binding(state_dir, &binding)?;
+    state::remove_cookie(state_dir)?;
     Ok(())
 }
 
@@ -254,7 +239,11 @@ fn setup(args: &[String]) -> Result<(), Error> {
         command
     };
     let list = || account(signal().args(["-o", "json", "listAccounts"]));
-    // A previous attempt can have finished linking before the web pairing was completed.
+    // Before the device is linked: without a provisioned binding, one must be possible to make.
+    if !state_dir.join("binding.json").try_exists()? {
+        cli::account_ready(&ragon).map_err(|why| if why.is_empty() { "sign in with `ragon login` first".to_string() } else { why })?;
+    }
+    // A previous attempt can have finished linking before the account binding was made.
     let (number, aci) = match list()? {
         Some(found) => found,
         None => {

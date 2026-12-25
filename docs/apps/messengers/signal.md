@@ -17,6 +17,9 @@ your own linked devices, so keep the chat open while you wait.
 The bridge reads Note to Self only. It drops every other message it receives without storing or
 answering it.
 
+The bridge is bound to your account, so you need one first: `ragon-admin node user add <name>`
+on the node makes it, and `ragon login` signs you in. Setup checks this before it links anything.
+
 Run this on the node:
 
 ```bash

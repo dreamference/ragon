@@ -407,13 +407,6 @@ pub fn as_bridge(instance: &Instance, command: &[String]) -> Vec<String> {
     full
 }
 
-/// `pair` as the instance's account. The `ragon web pair` code goes to its stdin, never into the
-/// command line: any local user can read another's command line in /proc, and the code opens ragon web.
-pub fn pair_command(instance: &Instance, port: u16) -> Vec<String> {
-    let pair = [unit::BRIDGE_PATH, "pair", "--state", &instance.state_dir(), "--port", &port.to_string(), "--device", &instance.device_name()];
-    as_bridge(instance, &pair.map(str::to_string))
-}
-
 /// signal-cli on the bridge's data, with its environment, as the bridge's account.
 pub fn signal_cli_command(instance: &Instance, arch: &str, account: &str, args: &[&str]) -> Vec<String> {
     let mut command = vec!["env".to_string()];
@@ -441,28 +434,15 @@ pub fn captcha_token(link: &str) -> Option<String> {
     link.starts_with("signalcaptcha://").then(|| link.to_string()).filter(|l| l.len() > "signalcaptcha://".len())
 }
 
-/// The eight-digit code in `ragon web pair`'s output (`Pairing code: 1234 5678`).
-pub fn pairing_code_in(output: &str) -> Option<String> {
-    output.lines().find_map(|line| {
-        let rest = line.split_once("Pairing code:")?.1;
-        let digits: String = rest.chars().filter(char::is_ascii_digit).collect();
-        (digits.len() == 8).then_some(digits)
-    })
-}
-
 /// The exit status of `ragon pair signal` on a node without accounts (the launcher's
-/// `PAIR_NO_ACCOUNTS`): the bridge pairs with `ragon web` by a device cookie, as before.
+/// `PAIR_NO_ACCOUNTS`): no bridge can be set up there.
 pub const PAIR_NO_ACCOUNTS: i32 = 3;
 
 /// What setup does after `ragon pair signal` exited with `code` and left `binding` (the file's
-/// text): bind with it (`Ok(Some)`), pair by a device cookie on a node without accounts
-/// (`Ok(None)`), or stop (`Err`): with accounts on there is no device-cookie way.
-pub fn binding_outcome(code: Option<i32>, binding: Option<String>) -> Result<Option<String>, ()> {
+/// text): bind with it, or stop (`Err`).
+pub fn binding_outcome(code: Option<i32>, binding: Option<String>) -> Result<String, ()> {
     match (code, binding) {
-        (Some(0), Some(text)) if serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v.get("key")?.as_str().map(str::len)).unwrap_or(0) > 0 => {
-            Ok(Some(text))
-        }
-        (Some(PAIR_NO_ACCOUNTS), _) => Ok(None),
+        (Some(0), Some(text)) if serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v.get("key")?.as_str().map(str::len)).unwrap_or(0) > 0 => Ok(text),
         _ => Err(()),
     }
 }
@@ -557,14 +537,13 @@ pub fn memory_allows(available: u64, existing: usize) -> bool {
 mod tests {
     use super::*;
 
-    /// Item 7 of the account work: with accounts on a new bridge gets the binding `ragon pair
-    /// signal` left; the device cookie is only for a node without accounts, and a failed binding
-    /// stops setup rather than falling back to the cookie.
+    /// Item 7 of the account work: a new bridge gets the binding `ragon pair signal` left, and a
+    /// failed or missing binding stops setup: there is no device-cookie way.
     #[test]
-    fn a_new_setup_binds_with_accounts_on_and_pairs_a_device_only_without_them() {
+    fn a_new_setup_binds_or_stops() {
         let bound = r#"{"username":"ann","key":"sk-ragon-k","identity":"+15550001"}"#.to_string();
-        assert_eq!(binding_outcome(Some(0), Some(bound.clone())), Ok(Some(bound)));
-        assert_eq!(binding_outcome(Some(PAIR_NO_ACCOUNTS), None), Ok(None));
+        assert_eq!(binding_outcome(Some(0), Some(bound.clone())), Ok(bound));
+        assert_eq!(binding_outcome(Some(PAIR_NO_ACCOUNTS), None), Err(()));
         assert_eq!(binding_outcome(Some(1), None), Err(()));
         assert_eq!(binding_outcome(Some(0), None), Err(()));
         assert_eq!(binding_outcome(Some(0), Some("{}".to_string())), Err(()));
@@ -714,8 +693,6 @@ mod tests {
         assert!(!valid_number("+1555-123-4567"));
         assert_eq!(captcha_token(" signalcaptcha://signal-hcaptcha.abc \n").as_deref(), Some("signalcaptcha://signal-hcaptcha.abc"));
         assert_eq!(captcha_token("https://example.com"), None);
-        assert_eq!(pairing_code_in("Pairing code: 1234 5678\nIt works once, for ten minutes.").as_deref(), Some("12345678"));
-        assert_eq!(pairing_code_in("no code here 12345678"), None);
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
         assert_eq!(shell_quote("plain-path/a.b"), "plain-path/a.b");
     }
@@ -755,19 +732,6 @@ mod tests {
         assert_eq!(found, (InstalledBridge::Missing, InstalledBridge::Same, InstalledBridge::Different));
         // The SHA-256 of the bytes, in hex (as `sha256sum` prints it).
         assert_eq!(digest.as_deref(), Some("2d8a8366d450c0fe545d198d7bdf707f280a1702483033ac98335a4b92091c99"));
-    }
-
-    #[test]
-    fn the_pairing_code_never_rides_in_the_command_line() {
-        for instance in [first(), named("work")] {
-            let command = pair_command(&instance, 3100);
-            assert_eq!(command[..3], ["sudo", "-u", instance.account().as_str()]);
-            assert_eq!(command[3..5], [unit::BRIDGE_PATH, "pair"]);
-            assert!(command.windows(2).any(|w| w == ["--state", instance.state_dir().as_str()]));
-            assert!(command.windows(2).any(|w| w == ["--device", instance.device_name().as_str()]));
-            assert!(!command.iter().any(|arg| arg.starts_with("--code")));
-            assert!(!command.iter().any(|arg| arg.len() == 8 && arg.chars().all(|c| c.is_ascii_digit())));
-        }
     }
 
     #[test]

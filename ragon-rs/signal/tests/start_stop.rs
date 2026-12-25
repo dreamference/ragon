@@ -36,7 +36,7 @@ fn stop_disables_the_unit_so_it_stays_off_and_start_enables_it_again() {
     std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
     // SAFETY: this binary has this one test, so no other thread reads the environment.
     unsafe { std::env::set_var("PATH", &bin) };
-    let invocation = Invocation { bridge: None, bridge_commands: false, host: Host { root } };
+    let invocation = Invocation { bridge: None, bridge_commands: false, host: Host { root }, ragon: "ragon".into() };
     let asked = || std::fs::read_to_string(&log).unwrap_or_default();
 
     assert_eq!(run(&words(&["stop"]), &invocation), 0);
