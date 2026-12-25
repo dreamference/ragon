@@ -227,3 +227,22 @@ def test_an_update_brings_every_program_that_the_installer_puts_there(system, in
     theirs = " ".join(re.findall(listed, (ROOT / installer).read_text(encoding="utf-8")))
     names = r"[a-z][a-z-]+"
     assert sorted(re.findall(names, ours)) == sorted(re.findall(names, theirs))
+
+
+def test_the_root_tests_of_the_mac_access_lists_run_in_the_client_build():
+    """Bug #2402: the access-list tests need root on a Mac and are `#[ignore]`d, so no one ran them."""
+    import yaml
+
+    jobs = yaml.safe_load((WORKFLOWS / "build-clients.yml").read_text(encoding="utf-8"))["jobs"]
+    steps = [s for job in jobs.values() for s in job["steps"] if "run" in s]
+    found = [
+        s
+        for s in steps
+        if "sudo" in s["run"] and "cargo test" in s["run"] and "--ignored access_list" in s["run"]
+    ]
+    assert found, "no step runs `sudo ... cargo test ... -- --ignored access_list`"
+    step = found[0]
+    # sudo is passwordless on a GitHub-hosted Mac only.
+    assert "macOS" in step["if"] and "github-hosted" in step["if"]
+    for crate in ("ragon-rs/watchdog/Cargo.toml", "ragon-rs/update-rollback/Cargo.toml"):
+        assert crate in step["run"], crate
