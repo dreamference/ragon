@@ -103,9 +103,7 @@ class AdvisorPool:
                 await link.send(PROBE)
                 status, _ = await link.head()
                 async for piece in link.body():
-                    answer += piece
-                    if len(answer) > ANSWER_LIMIT:
-                        raise NodeFailedError(NODE_ERROR)
+                    answer += piece[: ANSWER_LIMIT - len(answer)]  # a cut answer is no JSON
         except TimeoutError as error:
             raise NodeFailedError(NODE_ERROR) from error
         finally:
@@ -140,7 +138,9 @@ class AdvisorPool:
             self._asked = [*(each for each in self._asked if each != name), name]
             return ForwardNode(name, *advisors[name], None)
 
-        async def another(_node: ForwardNode, _kind: str) -> ForwardNode | GroupEndpointError | None:
+        async def another(
+            _node: ForwardNode, _kind: str
+        ) -> ForwardNode | GroupEndpointError | None:
             return take() if order else None
 
         try:

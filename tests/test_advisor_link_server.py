@@ -241,7 +241,7 @@ def test_a_client_that_leaves_ends_a_streamed_answer_at_the_advisor(pair):
 
 
 def test_an_advisor_that_is_silent_stays_listed_and_one_that_is_gone_does_not(pair, monkeypatch):
-    _, front = pair
+    del pair
     NodePoolCheck().look()
     with socket.create_server(("127.0.0.1", 0)) as silent:
         monkeypatch.setattr(node_pool_check, "LINK_PORT", silent.getsockname()[1])
