@@ -665,15 +665,15 @@ def test_the_patches_stay_small():
     # Tracker #2009: 0068 keeps the settings of ragon-rs/home_settings.rs out of Codex's warning about
     # ignored settings. Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0068-ragon-home-settings.patch") <= 360
+    # Tracker #2770: 0073 raises rustc's layout depth in two crate roots that upstream left at the
+    # default. Its allowance is its own size.
+    assert sizes.pop("0073-app-server-layout-depth.patch") <= 933
     # Tracker #2147: 0069 lets a damaged value of an opt-in switch in [features] count as off.
     # Its allowance is its own size (1,674 bytes) and gives the rest no extra room.
     assert sizes.pop("0069-feature-switch-values.patch") <= 1_674
     # Tracker #2060: 0070 writes files for the agent through ragon-rs/whole-write, which puts the old
     # text back when a write fails. Its allowance is its own size.
     assert sizes.pop("0070-failed-write-keeps-the-file.patch") <= 5_614
-    # Tracker #2770: 0073 raises rustc's layout depth in two crate roots that upstream left at the
-    # default. Its allowance is its own size.
-    assert sizes.pop("0073-app-server-layout-depth.patch") <= 933
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
