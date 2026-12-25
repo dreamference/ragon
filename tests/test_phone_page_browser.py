@@ -1,0 +1,569 @@
+"""The phone page in a real browser, against a live session on a real node (tracker #867).
+
+`ragon web serve`, its app-server, the accounts service and the primary's gate are the product's own;
+only the model is a stand-in, which asks to run the command the person typed outside the sandbox. A
+signed-in phone attaches to the session, leaves during the approval, comes back and answers once: the
+command runs once. A tab that still shows a settled request cannot settle the newer one with it. The cloud
+form makes a task at the gate, and the page's switch (`ragon web phone on|off`) is off by default.
+
+On the public front (`ragon-admin web public enable`) the page loads, and its session list and its cloud
+form are tested over TLS under the public name.
+
+Gated like tests/test_accounts_page_browser.py.
+"""
+
+import asyncio
+import base64
+import datetime
+import json
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dreamference.vllm_server import model_gate_cloud as cloud
+from dreamference.vllm_server.model_gate_service import ModelGateService
+from tests import test_stale_model_e2e as agents
+from tests.test_accounts_page_browser import (  # noqa: F401 - the gate and the shared helpers
+    NODE,
+    PASSWORD,
+    PLAYWRIGHT_DIR,
+    RAGON,
+    _free_port,
+    pytestmark,
+    stack,
+)
+from tests.test_automation_run_one_real_app_server import StandIn, event
+
+DRIVER = Path(__file__).with_name("phone_page_driver.js")
+RUN = re.compile(r"run (\w+): (.+)")
+NAME = "ragon-test.dreamference.ai"
+ROUTE_SECRET = b"0123456789abcdef" * 4
+# The node's loopback port that the relay box's tunnel reaches (public_wiring.rs, TLS_PORT).
+FRONT_PORT = 3443
+
+
+class Model(StandIn):
+    """Asks to run `run NAME: COMMAND` outside the sandbox, then says how that ended."""
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        items = [item for item in body.get("input", []) if isinstance(item, dict)]
+        asked = [
+            RUN.fullmatch(part.get("text", ""))
+            for item in items
+            if item.get("role") == "user"
+            for part in item.get("content") or []
+        ]
+        wanted = next((match for match in reversed(asked) if match), None)
+        outputs = {
+            item["call_id"]: json.dumps(item["output"])
+            for item in items
+            if item.get("type") == "function_call_output"
+        }
+        text = "ready"
+        item: dict[str, Any] | None = None
+        if wanted:
+            name, command = wanted.groups()
+            if name in outputs:
+                self.server.told[name] = outputs[name]  # type: ignore[attr-defined]
+                text = f"ended {name}"
+            else:
+                names = {tool.get("name") for tool in body.get("tools", [])}
+                tool, key = (
+                    ("exec_command", "cmd")
+                    if "exec_command" in names
+                    else ("shell_command", "command")
+                )
+                arguments = {
+                    key: command,
+                    "sandbox_permissions": "require_escalated",
+                    "justification": f"for {name}",
+                }
+                item = {
+                    "type": "function_call",
+                    "id": f"fc-{name}",
+                    "call_id": name,
+                    "name": tool,
+                    "arguments": json.dumps(arguments),
+                }
+        delta = [] if item else [event("response.output_text.delta", item_id="msg", delta=text)]
+        said = {
+            "type": "message",
+            "id": "msg",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": text, "annotations": []}],
+        }
+        usage = {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8}
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        started = {**said, "content": []}
+        for chunk in (
+            event("response.created", response={"id": "r"}),
+            *([] if item else [event("response.output_item.added", output_index=0, item=started)]),
+            *delta,
+            event("response.output_item.done", output_index=0, item=item or said),
+            event("response.completed", response={"id": "r", "usage": usage}),
+        ):
+            self.wfile.write(chunk)
+
+
+@pytest.fixture(autouse=True)
+def model(monkeypatch: pytest.MonkeyPatch) -> Iterator[ThreadingHTTPServer]:
+    """The node's model server, and a runtime folder of the test's own for the app-server's socket."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    server.told = {}  # type: ignore[attr-defined]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", f"http://127.0.0.1:{server.server_address[1]}")
+    runtime = tempfile.mkdtemp(prefix="phone-")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", runtime)
+    yield server
+    server.shutdown()
+    server.server_close()
+    shutil.rmtree(runtime, ignore_errors=True)
+
+
+def session(home: Path, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session of `home` in `folder` that asks before it leaves its sandbox."""
+    folder.mkdir()
+    # Asked for the air-gap level, the page's server runs the installed `ragon`; none reads as on.
+    installed = home / ".local" / "share" / "dreamference" / "ragon" / "bin" / "ragon"
+    installed.parent.mkdir(parents=True)
+    installed.symlink_to(RAGON)
+    monkeypatch.setattr(agents, "RAGON_BIN", RAGON)
+    agent = agents.AppServer(home, folder, os.environ["DREAMFERENCE_VLLM_HOST"])
+    try:
+        asks = {"cwd": str(folder), "approvalPolicy": "on-request", "sandbox": "read-only"}
+        thread = agent.request("thread/start", asks)["thread"]["id"]
+        assert agent.turn(thread)["status"] == "completed"
+    finally:
+        agent.close()
+
+
+def switch(home: Path, *words: str) -> None:
+    subprocess.run(
+        [RAGON, "web", "phone", *words],
+        env={**os.environ, "HOME": str(home)},
+        check=True,
+        timeout=60,
+    )
+
+
+def sign_in_node(home: Path, gate: int) -> None:
+    """`ragon login` on the node, at the primary's gate: a cloud task goes out as this sign-in."""
+    env = {**os.environ, "HOME": str(home), "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{gate}"}
+    words = [RAGON, "login", "--username", "alice", "--password-stdin"]
+    done = subprocess.run(
+        words, input=PASSWORD + "\n", env=env, capture_output=True, text=True, timeout=90
+    )
+    assert done.returncode == 0, done.stderr[-800:]
+
+
+class Browser:
+    """One browser; each call is one step of the driver in one tab."""
+
+    def __init__(self, base: str, **front: str) -> None:
+        env = {
+            **os.environ,
+            "BASE": base,
+            "NODE_PATH": str(Path(PLAYWRIGHT_DIR) / "node_modules"),
+            **front,
+        }
+        assert NODE is not None
+        self.process = subprocess.Popen(
+            [NODE, str(DRIVER)], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        )
+
+    def __call__(self, do: str, tab: str = "phone", **step: Any) -> Any:
+        assert self.process.stdin is not None and self.process.stdout is not None
+        self.process.stdin.write(json.dumps({"do": do, "tab": tab, **step}) + "\n")
+        self.process.stdin.flush()
+        line = self.process.stdout.readline()
+        assert line, "the browser ended"
+        answer = json.loads(line)
+        assert "error" not in answer, f"{answer['error']}\nthe page showed: {answer['page']}"
+        return answer["ok"]
+
+    def attach(self, tab: str = "phone") -> None:
+        """Opens the phone page and the node's one session, as a person does."""
+        assert self("go", tab, to="/phone") == 200
+        self("click", tab, at="#sessions button", text="hi")
+        self("see", tab, at="#title", text="hi")
+
+    def say(self, text: str, tab: str = "phone") -> None:
+        self("fill", tab, at="#say", text=text)
+        self("click", tab, at="#send")
+
+
+@contextmanager
+def browser(base: str, **front: str) -> Iterator[Browser]:
+    opened = Browser(base, **front)
+    try:
+        yield opened
+    finally:
+        assert opened.process.stdin is not None
+        opened.process.stdin.close()
+        try:
+            opened.process.wait(20)
+        except subprocess.TimeoutExpired:
+            opened.process.kill()
+            opened.process.wait(5)
+
+
+@pytest.fixture
+def phone(
+    stack: dict[str, Any],  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[Browser]:
+    """A phone signed in at a node with one session; the page's switch is as the node leaves it."""
+    session(tmp_path / "home", tmp_path / "project", monkeypatch)
+    with browser(stack["base"]) as opened:
+        opened("open")
+        assert opened("go", to="/phone") in (401, 404)  # nothing before the sign-in
+        opened("go", to="/")
+        assert opened("signIn", user="alice", password=PASSWORD) == 200
+        yield opened
+
+
+def until(what: str, holds: Callable[[], bool], seconds: float = 30) -> None:
+    deadline = time.monotonic() + seconds
+    while not holds():
+        assert time.monotonic() < deadline, f"not within {seconds:.0f} s: {what}"
+        time.sleep(0.05)
+
+
+def lines(file: Path) -> list[str]:
+    return file.read_text().splitlines() if file.exists() else []
+
+
+def test_an_approval_left_open_is_answered_once_after_the_phone_comes_back(
+    phone: Browser, model: ThreadingHTTPServer, tmp_path: Path
+) -> None:
+    ran = tmp_path / "ran.txt"
+    switch(tmp_path / "home", "on")
+    phone.attach()
+    phone.say(f"run first: echo first >> {ran}")
+    phone("see", at="#approvals .card", text="echo first")
+    assert phone("go", to="/account") == 200  # the person leaves the page during the approval
+    phone.attach()
+    assert "echo first" in phone("see", at="#approvals .card", text="echo first")
+    assert lines(ran) == []  # nothing ran, and nothing was settled, by leaving
+    phone("click", at="#approvals button", text="Approve")
+    phone("see", at="#log", text="ended first")
+    assert phone("count", at="#approvals .card") == 0
+    phone("close")
+    assert lines(ran) == ["first"]
+    assert "first" in model.told  # type: ignore[attr-defined]
+    # The session goes on without that phone, and nothing asks again.
+    phone("open", "later")
+    phone.attach("later")
+    phone.say(f"run second: echo second >> {ran}", "later")
+    phone("see", "later", at="#approvals .card", text="echo second")
+    assert phone("count", "later", at="#approvals .card") == 1
+    phone("click", "later", at="#approvals button", text="Decline")
+    until("the model heard of the decline", lambda: "second" in model.told)  # type: ignore[attr-defined]
+    assert lines(ran) == ["first"]
+
+
+def test_a_stale_answer_does_not_settle_a_newer_request(
+    phone: Browser, model: ThreadingHTTPServer, tmp_path: Path
+) -> None:
+    ran = tmp_path / "ran.txt"
+    switch(tmp_path / "home", "on")
+    phone("open", "stale", deaf=True)
+    phone.attach("stale")
+    phone.attach()
+    phone.say(f"run first: echo first >> {ran}")
+    phone("see", "stale", at="#approvals .card", text="echo first")
+    phone("see", at="#approvals .card", text="echo first")
+    phone("click", at="#approvals button", text="Decline")
+    until("the model heard of the decline", lambda: "first" in model.told)  # type: ignore[attr-defined]
+    phone.say(f"run second: echo second >> {ran}")
+    phone("see", at="#approvals .card", text="echo second")
+    # The other tab still shows the settled request; its Approve names that one.
+    phone("click", "stale", at="#approvals .card:has-text('echo first') button", text="Approve")
+    phone("gone", "stale", at="#approvals .card .note", text="Sending")
+    phone("see", at="#approvals .card", text="echo second")
+    assert "second" not in model.told  # type: ignore[attr-defined]
+    phone("click", at="#approvals button", text="Decline")
+    until("the model heard of the decline", lambda: "second" in model.told)  # type: ignore[attr-defined]
+    assert lines(ran) == []
+
+
+def test_the_page_is_off_until_it_is_switched_on_and_off_again_after(
+    phone: Browser, tmp_path: Path
+) -> None:
+    routes = [
+        ("GET", "/phone"),
+        ("GET", "/phone.js"),
+        ("GET", "/api/phone/route"),
+        ("POST", "/api/phone/cloud-task"),
+    ]
+
+    def answers() -> list[int]:
+        return [phone("ask", method=method, to=to) for method, to in routes]
+
+    assert answers() == [404] * 4
+    assert phone("go", to="/phone") == 404
+    phone("go", to="/")
+    switch(tmp_path / "home", "on")
+    assert answers() == [200, 200, 200, 400]  # the last: an empty form
+    phone.attach()
+    switch(tmp_path / "home", "off")
+    assert answers() == [404] * 4
+    assert phone("go", to="/account") == 200  # the rest of the node's pages stay
+
+
+@contextmanager
+def primary(
+    accounts: str, state: Path, model_server: ThreadingHTTPServer
+) -> Iterator[tuple[int, str]]:
+    """The primary's gate with cloud tasks on and one environment: its port and the environment's id."""
+    state.mkdir()
+    (state / cloud.CLOUD_FILE).write_text(json.dumps({"enabled": True, "host": "linux"}))
+    environment = cloud.CloudTasks(str(state)).add_environment(
+        "acme", "https://forge.example/acme/repo.git"
+    )
+    assert environment
+    host, port = accounts.removeprefix("http://").split(":")
+    loop = asyncio.new_event_loop()
+    gate = ModelGateService(
+        ("127.0.0.1", 0),
+        ("127.0.0.1", model_server.server_address[1]),
+        str(state),
+        accounts=(host, int(port)),
+    )
+    listening = loop.run_until_complete(gate.start())
+    running = threading.Thread(target=loop.run_forever, daemon=True)
+    running.start()
+    try:
+        yield listening, environment
+    finally:
+        assert gate.server is not None
+        loop.call_soon_threadsafe(gate.server.close)
+        loop.call_soon_threadsafe(loop.stop)
+        running.join(10)
+
+
+def tasks(state: Path) -> dict[str, dict[str, Any]]:
+    return cloud.CloudTasks(str(state)).load()["tasks"]
+
+
+def unsigned(port: int) -> int:
+    """The gate's answer to a create without a credential."""
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/backend-api/wham/tasks", data=b"{}", method="POST"
+    )
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(request, timeout=10)
+    return refused.value.code
+
+
+def test_the_cloud_form_starts_a_task_of_the_signed_in_account_at_the_primary(
+    phone: Browser,
+    stack: dict[str, Any],  # noqa: F811
+    model: ThreadingHTTPServer,
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "gate"
+    with primary(stack["accounts"], state, model) as (port, environment):
+        assert unsigned(port) == 401
+        assert tasks(state) == {}
+        switch(tmp_path / "home", "on", "--primary", f"127.0.0.1:{port}")
+        assert phone("go", to="/phone") == 200
+        phone("see", at="#route", text="Connected by lan")
+        phone("fill", at="#env", text=environment)
+        phone("fill", at="#prompt", text="add a line")
+        phone("click", at="#task")
+        phone("see", at="#taskout", text="This node is not signed in for cloud tasks")
+        assert tasks(state) == {}
+        sign_in_node(tmp_path / "home", port)
+        assert phone("post", at="#task", to="/api/phone/cloud-task") == 200
+        said = phone("see", at="#taskout", text="Started: ")
+        # Another environment is the gate's own refusal, shown on the page.
+        phone("fill", at="#env", text="env_unknown")
+        phone("click", at="#task")
+        phone("see", at="#taskout", text="Unknown environment")
+        ((identifier, task),) = tasks(state).items()
+    assert said == f"Started: {identifier}"
+    assert (task["user"], task["prompt"]) == ("alice", "add a line")
+
+
+# -- the public front ----------------------------------------------------------------------------
+
+
+def private(file: Path, data: bytes) -> None:
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.touch(mode=0o600)
+    file.write_bytes(data)
+
+
+def publish(home: Path) -> str:
+    """Leaves `home` as `ragon-admin web public enable --staging` does; returns the certificate's key hash.
+
+    The certificate is made here, and the browser accepts it by that hash alone.
+    """
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, NAME)])
+    now = datetime.datetime.now(datetime.UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=30))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(NAME)]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    encoding = serialization.Encoding
+    pem = key.private_bytes(
+        encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ) + certificate.public_bytes(encoding.PEM)
+    config = home / ".config" / "dreamference"
+    store = config / "web-public"
+    private(store / "staging" / NAME / "serving.pem", pem)
+    private(store / "names.json", json.dumps({"project": NAME, "own": None}).encode())
+    store.chmod(0o700)
+    private(
+        config / "web-public.toml", f'enabled = true\nname = "{NAME}"\nstaging = true\n'.encode()
+    )
+    private(config / "web-public.resume", b"1")
+    private(config / "remote" / "public" / "route-secret", ROUTE_SECRET)
+    public = key.public_key().public_bytes(
+        encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    digest = hashes.Hash(hashes.SHA256())
+    digest.update(public)
+    return base64.b64encode(digest.finalize()).decode()
+
+
+@contextmanager
+def relay() -> Iterator[int]:
+    """The relay box: each connection goes on to the node behind the PROXY header; yields its port."""
+    header = (
+        b"\r\n\r\n\0\r\nQUIT\n" + bytes([0x21, 0x11]) + struct.pack(">H", 15 + len(ROUTE_SECRET))
+    )
+    header += bytes([203, 0, 113, 7, 10, 0, 0, 1]) + struct.pack(">HH", 40000, 443)
+    header += struct.pack(">BH", 0x05, len(ROUTE_SECRET)) + ROUTE_SECRET
+
+    def pump(source: socket.socket, sink: socket.socket) -> None:
+        with suppress(OSError):
+            while data := source.recv(65536):
+                sink.sendall(data)
+        with suppress(OSError):
+            sink.shutdown(socket.SHUT_WR)
+
+    def accept() -> None:
+        with suppress(OSError):
+            while True:
+                caller = listener.accept()[0]
+                node = socket.create_connection(("127.0.0.1", FRONT_PORT))
+                node.sendall(header)
+                for pair in ((caller, node), (node, caller)):
+                    threading.Thread(target=pump, args=pair, daemon=True).start()
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        threading.Thread(target=accept, daemon=True).start()
+        yield listener.getsockname()[1]
+
+
+@pytest.fixture
+def outside(
+    stack: dict[str, Any],  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[Browser, Path]]:
+    """A phone on the internet, signed in at a second node's public front, and that node's home.
+
+    The node's phone page is switched on for the internet.
+    """
+    home = tmp_path / "public"
+    served = home / ".ragon" / "web"
+    served.mkdir(parents=True)
+    alice = {"user_id": stack["store"].user_by_name("alice")["user_id"], "username": "alice"}
+    (served / "served-account.json").write_text(json.dumps(alice))
+    session(home, tmp_path / "project", monkeypatch)
+    switch(home, "on")
+    (served / "phone-internet").touch()
+    key = publish(home)
+    port = stack["accounts"].rsplit(":", 1)[1]
+    log = tmp_path / "public.log"
+    with log.open("w") as out:
+        web = subprocess.Popen(
+            [RAGON, "web", "serve", "--port", str(_free_port()), "--accounts-port", port],
+            env={**os.environ, "HOME": str(home), "RAGON_ACCOUNTS_URL": stack["accounts"]},
+            stdout=out,
+            stderr=out,
+        )
+    try:
+        until(f"the public page: {log}", lambda: f"Public page for {NAME}" in log.read_text())
+        with relay() as at:
+            rules = f"MAP {NAME} 127.0.0.1:{at}"
+            with browser(f"https://{NAME}", FRONT_RULES=rules, FRONT_KEY=key) as opened:
+                opened("open")
+                assert opened("go", to="/phone") == 401
+                opened("go", to="/")
+                assert opened("signIn", user="alice", password=PASSWORD) == 200
+                assert opened("go", to="/phone") == 200
+                opened("see", at="#route", text="")
+                yield opened, home
+    finally:
+        web.terminate()
+        web.wait(20)
+
+
+def test_the_public_front_serves_the_phone_page_with_its_risk(
+    outside: tuple[Browser, Path],
+) -> None:
+    assert "internet route" in outside[0]("see", at="#risk", text="internet route")
+
+
+@pytest.mark.xfail(strict=True, reason="bug #2878: the page gets no socket there")
+def test_the_phone_page_lists_the_sessions_on_the_public_front(
+    outside: tuple[Browser, Path],
+) -> None:
+    # It needs #2871 fixed too: the page sends no CSRF value yet, and /ws selects no subprotocol.
+    # The first of the two to appear: the session, or the page's own word that it has no connection.
+    shown = outside[0]("see", at="#sessions button, #route:has-text('Disconnected')", text="")
+    assert "hi" in shown
+
+
+@pytest.mark.xfail(strict=True, reason="bug #2871: the page sends no CSRF value")
+def test_the_cloud_form_starts_a_task_on_the_public_front(
+    outside: tuple[Browser, Path],
+    stack: dict[str, Any],  # noqa: F811
+    model: ThreadingHTTPServer,
+    tmp_path: Path,
+) -> None:
+    opened, home = outside
+    state = tmp_path / "gate"
+    with primary(stack["accounts"], state, model) as (port, environment):
+        switch(home, "on", "--primary", f"127.0.0.1:{port}")
+        sign_in_node(home, port)
+        opened("fill", at="#env", text=environment)
+        opened("fill", at="#prompt", text="add a line")
+        assert opened("post", at="#task", to="/api/phone/cloud-task") == 200
+        opened("see", at="#taskout", text="Started: ")
+        assert [task["user"] for task in tasks(state).values()] == ["alice"]

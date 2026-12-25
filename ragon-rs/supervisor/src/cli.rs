@@ -229,10 +229,19 @@ pub trait NodeHooks {
     fn engine_port(&mut self) -> Option<u16> {
         None
     }
+    /// The Ragon release this supervisor belongs to, which the engine answers at `/ragon/v1/version`
+    /// ([`RELEASE_ENV`]); `None`: not known, and the engine says so.
+    fn release(&self) -> Option<&str> {
+        None
+    }
     /// Called after each [`NodeHooks::engine_port`], with the engine at the place it named: `moved`
     /// says that its public port is free, for these hooks to serve.
     fn follow_ports(&mut self, _moved: bool) {}
 }
+
+/// The variable that names the release to the engine. An engine that does not know it ignores it. Set
+/// at each start: the command line of an installed service is the one of its install, before updates.
+pub const RELEASE_ENV: &str = "RAGON_RELEASE";
 
 /// How often the hooks are asked at least where the engine is to listen.
 pub const PORTS_RECHECK: Duration = Duration::from_secs(5);
@@ -657,7 +666,11 @@ fn supervise_engine(
     let args_at = |port: Option<u16>| port.map_or_else(|| own_args.clone(), |port| loopback_args(own_args.clone(), port));
     let mut engine_port = hooks.engine_port();
     let engine = match ChildEngine::new(program, args_at(engine_port), Some(opts.state_dir.join(ENGINE_LOG))) {
-        Ok(engine) => engine,
+        Ok(mut engine) => {
+            // Without one, empty: a value from the supervisor's own environment is not its release.
+            engine.env = vec![(RELEASE_ENV.to_string(), hooks.release().unwrap_or_default().to_string())];
+            engine
+        }
         Err(e) => {
             eprintln!("server run: {e}");
             return 1;
@@ -1430,6 +1443,25 @@ fn install(opts: &Options) -> i32 {
 fn uninstall(opts: &Options) -> i32 {
     #[cfg(windows)]
     {
+        use crate::installed_node::{Registered, registered};
+        use crate::job_service::Removal;
+        use crate::service_profile;
+
+        // Whose service it is, before anything of it is touched (#2846).
+        let read = crate::windows_service::command_line(&opts.name).and_then(|line| Ok((line, crate::windows_service::account(&opts.name)?)));
+        let (line, account) = match read {
+            Ok(read) => read,
+            Err(e) => {
+                eprintln!("server uninstall: {e}; nothing was changed");
+                return 1;
+            }
+        };
+        let own_program = std::env::current_exe().ok().and_then(|exe| Some(exe.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
+        let found = registered(&opts.name, &own_program, line.as_deref(), account.as_deref());
+        if found == Registered::Foreign {
+            eprintln!("server uninstall: the service {} was not made by `ragon server install`; it and its account's profile are left as they are, nothing was changed", opts.name);
+            return 1;
+        }
         // The rules go whether or not the service is still there (an earlier uninstall that
         // stopped half-way, or a hand-made removal of the service).
         let rules = crate::firewall::remove(&opts.name);
@@ -1443,17 +1475,40 @@ fn uninstall(opts: &Options) -> i32 {
         }
         // The job service second: the node's service starts it again while it runs.
         let program = crate::job_service::program(&opts.name);
-        match crate::windows_service::uninstall(&opts.name).and_then(|()| crate::job_service::remove(&opts.name, &program)) {
-            Ok(left) => {
-                left.iter().for_each(|line| println!("{line}"));
-                println!("removed service {}, its firewall rules and its Performance Monitor Users membership", opts.name);
-                if rules.is_ok() && counters.is_ok() { 0 } else { 1 }
+        if let Err(e) = crate::windows_service::uninstall(&opts.name) {
+            eprintln!("server uninstall: {e}");
+            return 1;
+        }
+        let jobs = crate::job_service::remove(&opts.name, &program);
+        match &jobs {
+            Ok(Removal::Foreign(left)) => println!("{left}"),
+            Ok(_) => {}
+            Err(e) => eprintln!("server uninstall: {e}"),
+        }
+        let what = if found == Registered::Nothing { "is not installed; removed" } else { "removed, with" };
+        println!("service {} {what} its firewall rules and its Performance Monitor Users membership", opts.name);
+        // The profiles of the accounts that were a removed service's own (#2365). Without that service
+        // nothing says whose a profile is, so it stays.
+        let root = service_profile::system_root();
+        let mut own = Vec::new();
+        match found {
+            Registered::Node { own_account: true } => own.push(opts.name.clone()),
+            Registered::Node { own_account: false } => {
+                println!("the service ran as {}; that account's profile is left as it is", account.unwrap_or_default());
             }
-            Err(e) => {
-                eprintln!("server uninstall: {e}");
-                1
+            Registered::Nothing | Registered::Foreign => {
+                if let Some(path) = service_profile::profile_path(&root, &opts.name).filter(|path| std::path::Path::new(path).exists()) {
+                    println!("{path} stays: no service {} is installed that says whose profile it is", opts.name);
+                }
             }
         }
+        if matches!(jobs, Ok(Removal::Removed)) {
+            own.push(crate::job_service::name(&opts.name));
+        }
+        for service in &own {
+            service_profile::message(&root, service, &service_profile::remove(service)).iter().for_each(|line| println!("{line}"));
+        }
+        if rules.is_ok() && counters.is_ok() && jobs.is_ok() { 0 } else { 1 }
     }
     #[cfg(target_os = "macos")]
     {

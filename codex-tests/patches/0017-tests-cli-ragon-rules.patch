@@ -1,0 +1,106 @@
+diff --git a/codex-rs/cli/tests/cloud_auth.rs b/codex-rs/cli/tests/cloud_auth.rs
+--- a/codex-rs/cli/tests/cloud_auth.rs
++++ b/codex-rs/cli/tests/cloud_auth.rs
+@@ -54,24 +54,28 @@ async fn cloud_list_only_allows_trusted_credential_destinations() -> Result<()>
+ 
+-    let output = command()?
+-        .env(
+-            "CODEX_CLOUD_TASKS_BASE_URL",
+-            format!("{}/backend-api", server.uri()),
+-        )
+-        .args(["cloud", "list", "--limit", "1", "--json"])
+-        .assert()
+-        .failure()
+-        .get_output()
+-        .stderr
+-        .clone();
+-    insta::assert_snapshot!(String::from_utf8(output)?, @"Error: CODEX_CLOUD_TASKS_BASE_URL must use a trusted HTTPS origin on port 443, without user information, a query, or a fragment; custom backends cannot use saved ChatGPT credentials");
+-    assert!(server.received_requests().await.unwrap().is_empty());
++    // Ragon (patch 0049): the vendor's hosts and plain HTTP off this computer get no credentials.
++    for refused in [
++        "https://chatgpt.com/backend-api",
++        "https://chatgpt-staging.com/backend-api",
++        "http://192.0.2.1/backend-api",
++    ] {
++        let output = command()?
++            .env("CODEX_CLOUD_TASKS_BASE_URL", refused)
++            .args(["cloud", "list", "--limit", "1", "--json"])
++            .assert()
++            .failure()
++            .get_output()
++            .stderr
++            .clone();
++        let error = String::from_utf8(output)?;
++        insta::allow_duplicates! {
++            insta::assert_snapshot!(error, @"Error: CODEX_CLOUD_TASKS_BASE_URL must name a non-vendor HTTPS primary origin (or loopback HTTP), without user information, a query, or a fragment");
++        }
++    }
+ 
+-    // Staging must reach explicit PAT authentication. Reject the synthetic PAT locally so
+-    // this test never sends a request to the real staging backend.
+-    let auth_server = MockServer::start().await;
+-    Mock::given(path("/v1/user-auth-credential/whoami"))
+-        .and(header("authorization", "Bearer at-synthetic-cloud"))
+-        .respond_with(ResponseTemplate::new(401))
++    // The user's own node on this computer gets the signed-in request.
++    Mock::given(path("/backend-api/wham/tasks/list"))
++        .and(header("authorization", "Bearer synthetic-cloud-access-token"))
++        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": []})))
+         .expect(1)
+-        .mount(&auth_server)
++        .mount(&server)
+         .await;
+@@ -80,11 +84,8 @@ async fn cloud_list_only_allows_trusted_credential_destinations() -> Result<()>
+             "CODEX_CLOUD_TASKS_BASE_URL",
+-            "https://chatgpt-staging.com/backend-api",
++            format!("{}/backend-api", server.uri()),
+         )
+-        .env("CODEX_ACCESS_TOKEN", "at-synthetic-cloud")
+-        .env("CODEX_AUTHAPI_BASE_URL", auth_server.uri())
+         .args(["cloud", "list", "--limit", "1", "--json"])
+         .assert()
+-        .failure()
+-        .stderr(contains("Not signed in. Please run 'codex login'"));
+-    auth_server.verify().await;
++        .success();
++    server.verify().await;
+     Ok(())
+diff --git a/codex-rs/cli/tests/doctor_enterprise_network.rs b/codex-rs/cli/tests/doctor_enterprise_network.rs
+--- a/codex-rs/cli/tests/doctor_enterprise_network.rs
++++ b/codex-rs/cli/tests/doctor_enterprise_network.rs
+@@ -139,3 +139,3 @@ trust_level = "trusted"
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+-async fn invalid_custom_ca_falls_back_to_system_roots() -> Result<()> {
++async fn doctor_sends_the_provider_nothing_with_an_invalid_custom_ca() -> Result<()> {
+     let server = MockServer::start().await;
+@@ -145,3 +145,3 @@ async fn invalid_custom_ca_falls_back_to_system_roots() -> Result<()> {
+             .respond_with(ResponseTemplate::new(200))
+-            .expect(2)
++            .expect(0)
+             .mount(&server)
+@@ -186,7 +186,6 @@ async fn invalid_custom_ca_falls_back_to_system_roots() -> Result<()> {
+ 
+-        assert!(
+-            report["checks"]["network.provider_reachability"]["details"]["local API inference URL"]
+-                .as_str()
+-                .is_some_and(|detail| detail.ends_with("reachable (HTTP 200)"))
+-        );
++        // Patch 0016: `ragon doctor` makes no network request, and says so.
++        let check = &report["checks"]["network.provider_reachability"];
++        assert_eq!(check["status"], "ok", "{check:#}");
++        assert_eq!(check["summary"], "disabled in Ragon (no network)");
+     }
+diff --git a/codex-rs/cli/tests/doctor_path_safety.rs b/codex-rs/cli/tests/doctor_path_safety.rs
+--- a/codex-rs/cli/tests/doctor_path_safety.rs
++++ b/codex-rs/cli/tests/doctor_path_safety.rs
+@@ -202,2 +202,5 @@ fn non_interactive_dumb_terminal_preserves_other_doctor_failures() -> Result<()>
+     let fixture = Fixture::new()?;
++    // Ragon's doctor contacts no provider (patch 0016), so the other failure is a damaged database.
++    let sqlite = SqliteConfig::from_sqlite_home(AbsolutePathBuf::try_from(fixture.home.clone())?);
++    std::fs::write(sqlite.logs_db_path(), "not a SQLite database")?;
+     let output = fixture
+@@ -210,3 +213,3 @@ fn non_interactive_dumb_terminal_preserves_other_doctor_failures() -> Result<()>
+         .output()?;
+-    // The fixture's provider is unreachable, regardless of terminal capabilities.
++    // The database is damaged, regardless of terminal capabilities.
+     assert_eq!(output.status.code(), Some(1));

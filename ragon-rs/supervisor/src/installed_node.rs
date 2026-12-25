@@ -101,6 +101,40 @@ pub fn among(services: &[(String, String)]) -> Result<Option<FoundNode>, Unsure>
     })
 }
 
+/// What is registered under the name `server uninstall` was given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Registered {
+    Nothing,
+    /// Another program's service, or one that cannot be told: not to be stopped or removed.
+    Foreign,
+    /// A node's. `own_account`: it runs as `NT SERVICE\<name>`, which no other service has.
+    Node { own_account: bool },
+}
+
+/// Judges the service `service` by its command line and account (None: not installed). A node's line
+/// is the one `server install` writes: ragon, then `server run --service --name <service>
+/// --state-dir`. Where that ragon lies is not asked: the folder on PATH is a link, and an update
+/// moves the program. `own_program` is the file name of the program that asks (a drill's, or a
+/// renamed one). Capitals make no difference to Windows.
+pub fn registered(service: &str, own_program: &str, line: Option<&str>, account: Option<&str>) -> Registered {
+    let (Some(line), Some(account)) = (line, account) else {
+        return if line.is_none() && account.is_none() { Registered::Nothing } else { Registered::Foreign };
+    };
+    let line = line.trim_start().to_lowercase();
+    let words = split_windows(&line);
+    let service = service.to_lowercase();
+    let [exe, rest @ ..] = words.as_slice() else { return Registered::Foreign };
+    let file = exe.rsplit(['\\', '/']).next().unwrap_or_default();
+    let ours = (["ragon.exe", "ragon-supervisor.exe"].contains(&file) || file == own_program.to_lowercase())
+        && exe.contains('\\')
+        && !exe.split(['\\', '/']).any(|part| part == "..")
+        // Quotes that end inside the path make Windows start another program.
+        && (line.starts_with(&format!("\"{exe}\" ")) || (!exe.contains(' ') && line.starts_with(&format!("{exe} "))))
+        && rest.len() > 6
+        && rest[..6] == ["server", "run", "--service", "--name", service.as_str(), "--state-dir"];
+    if ours { Registered::Node { own_account: account.to_lowercase() == format!(r"nt service\{service}") } } else { Registered::Foreign }
+}
+
 /// The words of a Windows command line, as `CommandLineToArgvW` reads what
 /// `crate::cli::quote_windows_arg` wrote.
 pub fn split_windows(line: &str) -> Vec<String> {
@@ -223,5 +257,44 @@ mod tests {
         ] {
             assert_eq!(one(entries), Err(Unsure::Several { reason: reason.into(), nodes: None }));
         }
+    }
+
+    #[test]
+    fn only_what_server_install_made_is_a_node_to_uninstall() {
+        let options = crate::cli::parse(&["install", "--name", "ragon-node", "--state-dir", r"C:\Program Data\R", "--", "e.exe"].map(String::from)).unwrap();
+        let mut words = vec![r"C:\Program Files\Ragon\current\bin\ragon.exe".to_string()];
+        words.extend(crate::cli::run_args(&options, true));
+        let made = crate::cli::windows_command_line(&words);
+        let own = r"NT SERVICE\ragon-node";
+        let judge = |line: &str, account: &str| registered("ragon-node", "ragon.exe", Some(line), Some(account));
+        let node = |own_account| Registered::Node { own_account };
+
+        assert_eq!(judge(&made, own), node(true));
+        assert_eq!(registered("RAGON-Node", "ragon.exe", Some(&made), Some("nt service\\Ragon-NODE")), node(true));
+        assert_eq!(judge(&made.replace("Program Files\\Ragon", "PATH link"), own), node(true), "through the link on PATH");
+        assert_eq!(judge(&made.replace("ragon.exe", "ragon-supervisor.exe"), own), node(true));
+        assert_eq!(registered("ragon-node", "Drill.exe", Some(&made.replace("ragon.exe", "drill.exe")), Some(own)), node(true));
+        for account in ["LocalSystem", r"NT AUTHORITY\LocalService", r"DOMAIN\shared$", r"NT SERVICE\ragon-node-2", ""] {
+            assert_eq!(judge(&made, account), node(false), "{account}");
+        }
+
+        let tail = made.split_once("\" ").unwrap().1;
+        for line in [
+            String::new(),
+            r"C:\Windows\system32\svchost.exe -k netsvcs".into(),
+            made.replace("ragon.exe", "agent.exe"),
+            made.replace("ragon-node", "ragon-node-2"),
+            made.replace("--service ", ""),
+            made.replace(" run ", " job "),
+            made.replace(r"Ragon\current", r"Ragon\..\Other"),
+            made.replace("Ragon\\current\\bin\\ragon.exe\"", "Ragon\"\\current\\bin\\ragon.exe"),
+            format!(r"C:\Program Files\Ragon\ragon.exe {tail}"),
+            format!("ragon.exe {tail}"),
+            format!("C:\\tools\\wrap.exe {made}"),
+        ] {
+            assert_eq!(judge(&line, own), Registered::Foreign, "{line}");
+        }
+        assert_eq!(registered("ragon-node", "ragon.exe", None, None), Registered::Nothing);
+        assert_eq!(registered("ragon-node", "ragon.exe", Some(&made), None), Registered::Foreign, "half read");
     }
 }

@@ -373,6 +373,29 @@ def test_insta_never_rewrites_snapshots_in_an_ordinary_run(monkeypatch):
     assert accepting["INSTA_UPDATE"] == "always" and accepting["INSTA_FORCE_PASS"] == "1"
 
 
+def test_a_plain_cargo_test_of_the_cli_runs_without_the_launcher():
+    # `cargo test -p codex-cli` in the export, without this runner's environment, had the launcher look
+    # for a node and open the browser to sign in (dreamference/ragon-tracker#2771). Patch 0072 has the
+    # crate's build script name the launcher's own switch, which Cargo sets for the tests it starts.
+    root = pathlib.Path(runner_module.REPO_ROOT)
+    patch = root / "codex-patches" / "0072-cli-tests-without-the-launcher.patch"
+    text = patch.read_text(encoding="utf-8")
+    assert re.findall(r"^\+\+\+ b/(\S+)", text, flags=re.M) == [
+        "codex-rs/cli/build.rs",
+        "codex-rs/rmcp-client/src/perform_oauth_login.rs",
+    ]
+    launcher = (root / "ragon-rs" / "src" / "lib.rs").read_text(encoding="utf-8")
+    switch = re.search(r'UPSTREAM_TESTS_ENV: &str = "(\w+)"', launcher)
+    assert switch is not None
+    assert f'+    println!("cargo:rustc-env={switch.group(1)}=1");' in text.splitlines()
+    # `mcp login` against a mock server opened the browser of whoever ran the tests.
+    guard = f'+            if std::env::var_os("{switch.group(1)}").is_some()'
+    lines = text.splitlines()
+    assert (
+        lines[lines.index(guard) + 1] == "+                || webbrowser::open(auth_url).is_err()"
+    )
+
+
 def test_the_shipped_test_patches_touch_only_test_files():
     # Read by Codex's tests alone: the schema they compare, and nextest's own settings.
     test_data = ("codex-rs/core/config.schema.json", "codex-rs/.config/nextest.toml")

@@ -98,7 +98,7 @@ Every field in `DreamferenceConfig.__init__` resolves, highest priority first:
 - **Host safety:** unified memory means a bad load can freeze the whole host. Two layers guard against it:
   - `check_host_safety()` (`host_safety_setup.py`, `sandbox_prerequisite.py`) runs *before* the load (swap, sysctl, earlyoom/systemd-oomd);
   - `psi_watchdog.MemoryPressureWatchdog` runs *during* it, sampling `/proc/pressure/memory` and killing the container on sustained pressure.
-- `diffusion_server_manager.py` / `diffusion_openai_service.py`: the diffusion sidecar. It runs in the main model's image, starts *before* vLLM, and is capped at `--memory=8g`. **Switched off** (`DIFFUSION_ENABLED = False` in `hardware/model_matrix_registry.py`): `server start` starts no sidecar and removes one an older Ragon left behind; the code and its tests are kept.
+- `diffusion_server_manager.py` / `diffusion_openai_service.py`: the diffusion sidecar. It runs in the image of the main model's vLLM or SGLang recipe (ragon-serve's has no torch), is refused where there is none, starts *before* vLLM, and is capped at `--memory=8g`. **Switched off** (`DIFFUSION_ENABLED = False` in `hardware/model_matrix_registry.py`): `server start` starts no sidecar and removes one an older Ragon left behind; the code and its tests are kept.
 
 ### 3.4. `runner/`: agents
 

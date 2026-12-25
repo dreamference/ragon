@@ -155,7 +155,7 @@ def stand_ins(tmp_path: Path, make_body: str = "") -> tuple[dict[str, str], Path
     make = bin_dir / "make"
     make.write_text(
         '#!/bin/sh\n[ "$1" = -C ] && cd "$2" && shift 2\n'
-        + (make_body or 'printf "forge:%s\\n" "$SOURCE_DATE_EPOCH" > forgejo\n'),
+        + (make_body or 'printf "forge:%s\\n" "$SOURCE_DATE_EPOCH" > gitea\n'),
         encoding="utf-8",
     )
     for tool in (curl, make):
@@ -222,6 +222,31 @@ def test_a_wrong_go_sum_fails_the_build(tmp_path: Path) -> None:
     assert not (tmp_path / "o" / "forgejo").exists()
 
 
+def make_line(tmp_path: Path) -> str:
+    """Runs a build against the stand-ins and returns the arguments `build.sh` gave `make`."""
+    env, _ = stand_ins(tmp_path, make_body='echo x > gitea\necho "$@" >> "$LOG"\n')
+    log = tmp_path / "log"
+    run(
+        [str(FORGE / "build.sh"), str(tmp_path / "w"), str(tmp_path / "o")],
+        env={**env, "LOG": str(log)},
+    )
+    return log.read_text(encoding="utf-8")
+
+
+@needs_macos_forge_bash
+def test_the_build_puts_the_linux_binarys_tags_into_the_program(tmp_path: Path) -> None:
+    # `forgejo --version` in the Linux image lists these four; without `bindata` the program looks
+    # for its translations on disk and exits at start.
+    assert " TAGS=bindata timetzdata sqlite sqlite_unlock_notify " in make_line(tmp_path)
+
+
+@needs_macos_forge_bash
+def test_the_build_leaves_the_version_to_the_releases_makefile(tmp_path: Path) -> None:
+    # Upstream derives the version from the tag and appends the Gitea release it is compatible
+    # with; an argument replaces both.
+    assert "FORGEJO_VERSION" not in make_line(tmp_path)
+
+
 def _read(env: dict[str, str]) -> dict[str, str]:
     return dict(
         line.split("=", 1)
@@ -233,7 +258,7 @@ def _read(env: dict[str, str]) -> dict[str, str]:
 @needs_macos_forge_bash
 def test_upstream_tests_run_the_sqlite_target_and_a_failure_fails(tmp_path: Path) -> None:
     env, _ = stand_ins(
-        tmp_path, make_body='echo x > forgejo\necho "make $@" >> "$LOG"\nexit "${MAKE_EXIT:-0}"\n'
+        tmp_path, make_body='echo x > gitea\necho "make $@" >> "$LOG"\nexit "${MAKE_EXIT:-0}"\n'
     )
     work = tmp_path / "w"
     run(

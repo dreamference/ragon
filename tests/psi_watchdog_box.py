@@ -17,13 +17,14 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import uuid
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
+
+from psi_threads import current_name
 
 MEMORY_LIMIT = 64 * 1024**2
 STARTUP_TIMEOUT = 15
@@ -103,7 +104,8 @@ def _verify_kill(
     signals = set()
 
     def audit(event, args):
-        if threading.current_thread().name == "psi-watchdog":
+        # The event first: looking for the thread's name raises one of its own.
+        if event in ("subprocess.Popen", "os.kill") and current_name() == "psi-watchdog":
             if event == "subprocess.Popen":
                 spawns.append((args[1], frozenset(signals)))
             if event == "os.kill" and args[1] == signal.SIGKILL:
