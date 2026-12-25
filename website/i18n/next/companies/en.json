@@ -10,7 +10,7 @@
   "companies.business_price": "[[companies_month]] USD a month",
   "companies.business_terms": "Billed yearly ([[companies_price]] USD a year). Up to [[companies_nodes]] nodes. Introductory price.",
   "companies.business_node": "A node is a machine that serves the model. Users and client computers are unlimited.",
-  "companies.business_includes": "Security notices, and 15 months of fixes per long-term release line.",
+  "companies.business_includes": "Signed support agreement, security notices, and 15 months of fixes per long-term release line.",
   "companies.business_video": "A video call for serious problems.",
   "companies.business_text": "Support in business hours, with a first reply within four business hours. Long-term support from the 1.0 release.",
   "companies.enterprise": "Enterprise",

@@ -10,7 +10,7 @@
   "companies.business_price": "[[companies_month]] USD par mois",
   "companies.business_terms": "Facturé à l'année ([[companies_price]] USD par an). Jusqu'à [[companies_nodes]] nœuds. Tarif d'introduction.",
   "companies.business_node": "Un nœud est une machine qui sert le modèle. Le nombre d'utilisateurs et de postes clients est illimité.",
-  "companies.business_includes": "Avis de sécurité, et 15 mois de correctifs par ligne de versions à support prolongé.",
+  "companies.business_includes": "Contrat de support signé, avis de sécurité et 15 mois de correctifs par ligne de versions à support prolongé.",
   "companies.business_video": "Un appel vidéo pour les problèmes graves.",
   "companies.business_text": "Support pendant les heures de bureau, avec une première réponse en quatre heures de bureau. Support prolongé à partir de la version 1.0.",
   "companies.enterprise": "Grande entreprise",
