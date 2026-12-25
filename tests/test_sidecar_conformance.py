@@ -854,7 +854,7 @@ def test_live_production_status_and_budget():
 
 
 def test_a_process_that_cannot_be_read_does_not_stop_the_scan_of_port_proxies():
-    """Bug #2550: on macOS a process that ends under a command-line read raises OSError (errno 0) out of `process_iter`."""
+    """Bug #2550: a process that ends under a command-line read raises OSError out of `process_iter`."""
     import psutil
 
     words = [
