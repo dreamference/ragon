@@ -1337,6 +1337,8 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     Remove-NodeNightTimer $Paths $Tools $Hooks
     if (Test-Path $Ragon) {
         $Done = ((Invoke-NodeNative $Tools.Ragon @("server", "uninstall", "--name", $NodeServiceName)) -eq 0)
+        # A profile that stays, and the command that removes it after a restart (service_profile.rs).
+        @($script:NodeNativeOutput) | Where-Object { $_ -like "*\ServiceProfiles\* stays*" -or $_ -like "* stays: *\ServiceProfiles\*" } | ForEach-Object { Write-Host $_ }
     }
     if (-not $Done) {
         Invoke-NodeNative $Tools.Sc @("stop", $NodeServiceName) | Out-Null
