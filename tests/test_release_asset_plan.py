@@ -99,7 +99,12 @@ def previous(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     gh = folder / "gh"
     gh.write_text(f'#!/bin/sh\ncase "$2" in list) echo v0.9.98;; view) cat "{listing}";; esac\n')
     gh.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    if sys.platform == "win32":
+        # The release job's Ubuntu step says `python3`; on Windows that name is a Store alias.
+        python3 = folder / "python3"
+        python3.write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n')
+        python3.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("GITHUB_REPOSITORY", "x/y")
     monkeypatch.setenv("GH_TOKEN", "")
     monkeypatch.setenv("INPUTS", json.dumps(INPUTS))
@@ -107,9 +112,9 @@ def previous(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _edit(root: Path, path: str, old: str, new: str) -> None:
-    text = (root / path).read_text()
+    text = (root / path).read_bytes().decode("utf-8")
     assert old in text, f"{path} has no {old!r}"
-    (root / path).write_text(text.replace(old, new))
+    (root / path).write_bytes(text.replace(old, new).encode("utf-8"))
 
 
 def _run(root: Path, *more: str) -> int:
