@@ -1629,7 +1629,7 @@ if ($MyInvocation.InvocationName -ne ".") {
             LinkRoot = $LinkRoot
             UserHome = $env:USERPROFILE
             SshdConfig = $FailureConfig
-            ProbeService = { [bool](Get-Service -Name "ragon-node" -ErrorAction SilentlyContinue) }
+            ProbeService = { [bool](Get-Service -Name "ragon-node", "ragon-node-jobs", "ragon-node-night" -ErrorAction SilentlyContinue) }
             ProbeJobUser = { [bool](Get-LocalUser -Name "RagonJob" -ErrorAction SilentlyContinue) }
             ProbeNightTask = { [bool](Get-ScheduledTask -TaskPath "\" -TaskName "Ragon-Night-Shift" -ErrorAction SilentlyContinue) }
             ProbeFirewall = { @(Get-NetFirewallRule -Name "Ragon-Node-ragon-node-*" -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) }
