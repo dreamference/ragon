@@ -326,3 +326,14 @@ def test_model_downloader_download_model_succeeds_on_a_successful_hub_snapshot(m
     assert ModelDownloader.download_model(KEY, auto_tensorize=True, revision=None) is True
     assert snapshots == [{"repo_id": KEY, "token": None, "revision": None}]
     assert seen == [(KEY, {"hf_token": None})]
+
+
+def test_the_offline_arguments_need_every_model_cached(monkeypatch):
+    present = {"a"}
+    monkeypatch.setattr(
+        ModelDownloader, "is_model_downloaded", classmethod(lambda c, k, r=None: k in present)
+    )
+    assert ModelDownloader.offline_env_args("a") == ["-e", "HF_HUB_OFFLINE=1"]
+    assert ModelDownloader.offline_env_args("a", None) == ["-e", "HF_HUB_OFFLINE=1"]
+    assert ModelDownloader.offline_env_args("a", "b") == []
+    assert ModelDownloader.offline_env_args() == []

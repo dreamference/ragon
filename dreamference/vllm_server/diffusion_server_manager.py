@@ -187,6 +187,7 @@ class DiffusionServerManager:
             "-e",
             f"DREAMFERENCE_DIFFUSION_PORT={port}",
             *TELEMETRY_OPT_OUT_ARGS,
+            *ModelDownloader.offline_env_args(hf_repo),
         ]
         if hf_token:
             # By name only: Docker copies the value from the environment start_server gives the

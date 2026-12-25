@@ -1118,6 +1118,10 @@ class VLLMServerManager:
 
         if docker_available:
             cmd = self._docker_run_prefix(port, gpu_memory_utilization, recipe, token_env)
+            # Weights that are on the disk are loaded from it, never asked for at the Hub.
+            from dreamference.hardware.model_downloader import ModelDownloader
+
+            cmd.extend(ModelDownloader.offline_env_args(model, draft_model))
             # Persist torch.compile output across container lifetimes. This lands inside the
             # dreamference cache volume _docker_run_prefix mounts, so no extra -v is needed; the recipe
             # env above cannot override it, since a per-model cache root would defeat the point.

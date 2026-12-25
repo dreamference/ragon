@@ -492,6 +492,23 @@ class ModelDownloader:
         return cache_dir.is_dir() and any(cls._snapshot_complete(s) for s in cache_dir.iterdir())
 
     @classmethod
+    def offline_env_args(cls, *model_keys: str | None) -> list[str]:
+        """The `docker run` arguments that keep a container off the Hub for weights on the disk.
+
+        Args:
+            *model_keys: The models the container loads (an alias or a repository ID each);
+                None entries are skipped.
+
+        Returns:
+            list[str]: `-e HF_HUB_OFFLINE=1` when every model is in the local cache, else empty
+            (the container then fetches what is missing).
+        """
+        keys = [key for key in model_keys if key]
+        if keys and all(cls.is_model_downloaded(key) for key in keys):
+            return ["-e", "HF_HUB_OFFLINE=1"]
+        return []
+
+    @classmethod
     def _snapshot_complete(cls, snapshot: Path) -> bool:
         """Whether a snapshot holds a whole checkpoint, as far as the files in it tell.
 
