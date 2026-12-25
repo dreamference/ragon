@@ -16,6 +16,7 @@
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
+use std::time::Instant;
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -309,8 +310,13 @@ fn first_line(command: &str) -> String {
 
 /// `git status --porcelain` in `cwd`, or `None` when it is not a repository or git is missing.
 pub fn git_status(cwd: &Path) -> Option<String> {
-    let output = ragon_safegit::output(cwd, &["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"]).ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    git_status_by(cwd, None)
+}
+
+/// As [`git_status`], with git ended at `deadline`: `None` then too.
+pub fn git_status_by(cwd: &Path, deadline: Option<Instant>) -> Option<String> {
+    let args = ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"];
+    ragon_advise::git_output(cwd, &args, deadline).map(|output| String::from_utf8_lossy(&output).into_owned())
 }
 
 /// Answers the hook: `input` is the JSON Codex writes to a `SessionStart` hook's stdin. Returns

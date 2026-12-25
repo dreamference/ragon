@@ -22,4 +22,4 @@ pub mod stream;
 pub mod stub;
 pub mod terminal;
 
-pub use hook::{Env, Event, Level, ask, press_skip, run_hook, run_hook_finding, skip_file};
+pub use hook::{Env, Event, Level, ask, git_output, press_skip, run_hook, run_hook_finding, skip_file};
