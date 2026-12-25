@@ -17,7 +17,10 @@ fn said(args: &str) -> String {
 
 #[test]
 fn users_actions_work_against_the_real_service() {
-    let (Ok(python), Ok(src)) = (std::env::var("RAGON_E2E_ACCOUNTS_PYTHON"), std::env::var("RAGON_E2E_ACCOUNTS_SRC")) else {
+    let (Ok(python), Ok(src)) = (
+        std::env::var("RAGON_E2E_ACCOUNTS_PYTHON"),
+        std::env::var("RAGON_E2E_ACCOUNTS_SRC"),
+    ) else {
         eprintln!("skipped: RAGON_E2E_ACCOUNTS_PYTHON and RAGON_E2E_ACCOUNTS_SRC are not set");
         return;
     };
@@ -33,10 +36,14 @@ fn users_actions_work_against_the_real_service() {
         .spawn()
         .unwrap();
     let mut line = String::new();
-    BufReader::new(service.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    BufReader::new(service.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
     let up: Value = serde_json::from_str(&line).expect("the service did not start");
-    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({"email": "alice"}).to_string());
-    let auth = json!({"tokens": {"id_token": format!("h.{claims}.s"), "access_token": up["token"]}});
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(json!({"email": "alice"}).to_string());
+    let auth =
+        json!({"tokens": {"id_token": format!("h.{claims}.s"), "access_token": up["token"]}});
     std::fs::write(dir.join("auth.json"), auth.to_string()).unwrap();
     // SAFETY: this file holds one test, so nothing else reads the environment meanwhile.
     unsafe {
@@ -47,14 +54,23 @@ fn users_actions_work_against_the_real_service() {
     let password = up["password"].as_str().unwrap();
 
     assert_eq!(said("promote bob not-it"), "/users: The password is wrong.");
-    assert_eq!(said(&format!("promote bob {password}")), "bob is now admin.");
+    assert_eq!(
+        said(&format!("promote bob {password}")),
+        "bob is now admin."
+    );
     assert_eq!(said(&format!("demote bob {password}")), "bob is now user.");
     let reset = said(&format!("reset bob {password}"));
     assert!(reset.starts_with("One-time password for bob"), "{reset}");
     let removed = said(&format!("remove bob {password}"));
-    assert!(removed.contains("bob") && !removed.starts_with("/users:"), "{removed}");
+    assert!(
+        removed.contains("bob") && !removed.starts_with("/users:"),
+        "{removed}"
+    );
     let left = slash::command("users", "").join("\n");
-    assert!(left.contains("alice") && !left.contains("username=bob"), "{left}");
+    assert!(
+        left.contains("alice") && !left.contains("username=bob"),
+        "{left}"
+    );
 
     drop(service.stdin.take());
     service.wait().unwrap();
