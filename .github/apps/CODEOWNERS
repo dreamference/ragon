@@ -303,6 +303,7 @@
 /scripts/engine_host_ctest.sh                   @dreamference/engine @dreamference/release
 /tests/test_engine_chat_workflow.py             @dreamference/release @dreamference/engine
 /tests/test_engine_host_ctest.py                @dreamference/release @dreamference/engine
+/scripts/sglang_disconnect/                      @dreamference/models
 /scripts/engine_hand_run.py                     @dreamference/engine @dreamference/release
 /scripts/engine_hand_run_plugin/                @dreamference/engine @dreamference/release
 /scripts/engine_server_build.sh                 @dreamference/engine @dreamference/release
