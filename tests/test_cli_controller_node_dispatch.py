@@ -960,6 +960,8 @@ def test_searxng_status_reports_each_engine_state_from_the_container(monkeypatch
             )
         raise AssertionError(f"unexpected docker command: {cmd}")
 
+    # A Mac asks launchd instead of Docker.
+    monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.setattr(
         searxng_status, "subprocess", type("S", (), {"run": staticmethod(fake_run)})
     )
