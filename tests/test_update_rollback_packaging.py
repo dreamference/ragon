@@ -229,20 +229,126 @@ def test_an_update_brings_every_program_that_the_installer_puts_there(system, in
     assert sorted(re.findall(names, ours)) == sorted(re.findall(names, theirs))
 
 
-def test_the_root_tests_of_the_mac_access_lists_run_in_the_client_build():
-    """Bug #2402: the access-list tests need root on a Mac and are `#[ignore]`d, so no one ran them."""
+CRATES = ("ragon-rs/watchdog", "ragon-rs/update-rollback")
+# Stands for cargo as far as the step can tell: it refuses a crate below the launcher's manifest, writes
+# the lock file and the target folder, and starts the test program through the runner it is given.
+CARGO = r"""#!/bin/bash
+set -eu
+runner=() manifest=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --manifest-path) manifest="$2"; shift ;;
+    --config) [ "$2" = "target.'cfg(unix)'.runner = 'sudo'" ] && runner=(sudo); shift ;;
+  esac
+  shift
+done
+crate="$(dirname "$manifest")"
+if [ -e "$crate/../Cargo.toml" ]; then echo "error: failed to find a workspace root" >&2; exit 101; fi
+target="${CARGO_TARGET_DIR:-$crate/target}"
+mkdir -p "$target"
+touch "$crate/Cargo.lock"
+echo "cargo $(basename "$crate") root=${AS_ROOT:-no}" >> "$CALLS"
+printf '#!/bin/bash\necho "%s root=${AS_ROOT:-no}" >> "%s"\n' "$(basename "$crate")" "$CALLS" > "$target/tests"
+chmod +x "$target/tests"
+${runner[@]+"${runner[@]}"} "$target/tests"
+var="RESULT_$(basename "$crate" | tr - _)"
+case "${!var:-ok}" in
+  ok) echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out"
+      echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out" ;;
+  none) echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out" ;;
+  red) echo "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out"; exit 101 ;;
+esac
+"""
+# Drops what sudo drops, apart from the names it is told to keep.
+SUDO = r"""#!/bin/bash
+kept=("PATH=$PATH" "CALLS=$CALLS" AS_ROOT=yes)
+case "$1" in --preserve-env=*)
+  for name in $(echo "${1#*=}" | tr , " "); do [ -z "${!name:-}" ] || kept+=("$name=${!name}"); done
+  shift ;;
+esac
+for name in ${!RESULT_*}; do kept+=("$name=${!name}"); done
+exec env -i "${kept[@]}" "$@"
+"""
+
+
+def _access_list_step() -> dict:
     import yaml
 
     jobs = yaml.safe_load((WORKFLOWS / "build-clients.yml").read_text(encoding="utf-8"))["jobs"]
-    steps = [s for job in jobs.values() for s in job["steps"] if "run" in s]
-    found = [
-        s
-        for s in steps
-        if "sudo" in s["run"] and "cargo test" in s["run"] and "--ignored access_list" in s["run"]
-    ]
-    assert found, "no step runs `sudo ... cargo test ... -- --ignored access_list`"
-    step = found[0]
+    steps = [step for job in jobs.values() for step in job["steps"]]
+    (found,) = (s for s in steps if "--ignored access_list" in s.get("run", ""))
+    return found
+
+
+def _files(folder: Path) -> dict[str, bytes | None]:
+    return {
+        str(path.relative_to(folder)): path.read_bytes() if path.is_file() else None
+        for path in folder.rglob("*")
+    }
+
+
+def _run_access_list_step(tmp_path: Path, **results: str) -> tuple[int, str, list[str]]:
+    """The step's own shell text in a small checkout; what it leaves behind fails here."""
+    runner, tools = tmp_path / "runner", tmp_path / "sudo"
+    cargo_bin = runner / "home" / ".cargo" / "bin"
+    for folder in (cargo_bin, runner / "temp", tools):
+        folder.mkdir(parents=True)
+    for path, text in ((cargo_bin / "cargo", CARGO), (tools / "sudo", SUDO)):
+        path.write_text(text)
+        path.chmod(0o755)
+    for folder in ("ragon-rs", *CRATES):
+        (runner / "checkout" / folder).mkdir(parents=True)
+        (runner / "checkout" / folder / "Cargo.toml").write_text(folder)
+    before = _files(runner)
+    calls = tmp_path / "calls"
+    calls.touch()
+    env = {
+        "PATH": f"{tools}:/usr/bin:/bin",
+        "HOME": str(runner / "home"),
+        "RUNNER_TEMP": str(runner / "temp"),
+        "CALLS": str(calls),
+        **{f"RESULT_{crate}": result for crate, result in results.items()},
+    }
+    done = subprocess.run(
+        ["bash", "-e", "-c", _access_list_step()["run"]],
+        cwd=runner / "checkout",
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert _files(runner) == before, done.stdout + done.stderr
+    return done.returncode, done.stdout + done.stderr, calls.read_text().splitlines()
+
+
+def test_the_root_tests_of_the_mac_access_lists_run_in_the_client_build():
+    """Bug #2402: the access-list tests need root on a Mac and are `#[ignore]`d, so no one ran them."""
+    step = _access_list_step()
     # sudo is passwordless on a GitHub-hosted Mac only.
     assert "macOS" in step["if"] and "github-hosted" in step["if"]
-    for crate in ("ragon-rs/watchdog/Cargo.toml", "ragon-rs/update-rollback/Cargo.toml"):
-        assert crate in step["run"], crate
+    for crate in CRATES:
+        assert f"{crate}/Cargo.toml" in step["run"], crate
+
+
+@POSIX
+def test_the_access_list_step_builds_each_crate_alone_and_only_its_tests_run_as_root(tmp_path):
+    """Bug #2603: cargo stopped at the launcher's manifest, and as root it would own what it wrote."""
+    code, output, calls = _run_access_list_step(tmp_path)
+    assert code == 0, output
+    assert calls == [
+        "cargo watchdog root=no",
+        "watchdog root=yes",
+        "cargo update-rollback root=no",
+        "update-rollback root=yes",
+    ]
+
+
+@POSIX
+@pytest.mark.parametrize("crate", ["watchdog", "update_rollback"])
+@pytest.mark.parametrize("result", ["none", "red"])
+def test_the_access_list_step_fails_where_a_crate_ran_no_test_or_a_red_one(tmp_path, crate, result):
+    """Bug #2604: cargo is content with a name that matches no test."""
+    code, output, calls = _run_access_list_step(tmp_path, **{crate: result})
+    assert code != 0, output
+    # It got as far as that crate's tests, so nothing else stopped it.
+    assert calls[-1] == f"{crate.replace('_', '-')} root=yes"
+    assert ("no access_list test ran in" in output) is (result == "none")
