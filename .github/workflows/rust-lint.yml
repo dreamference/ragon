@@ -66,3 +66,21 @@ jobs:
       - name: Clippy
         working-directory: ${{ matrix.crate }}
         run: cargo clippy --locked --all-targets -- -D warnings
+
+  # The primary's watchdog names its neighbours by path (airgapped, node-monitor, update-rollback) and
+  # has no lockfile of its own, so it is linted in the checkout, with the launcher's manifest moved
+  # aside as windows.yml does for its tests (bug #2566). Same x86_64 runner and toolchain as `lint`.
+  lint-watchdog:
+    needs: select
+    if: needs.select.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+        with:
+          toolchain: "1.95.0"
+          components: clippy
+      - name: Clippy (ragon-rs/watchdog)
+        run: |
+          mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
+          cd ragon-rs/watchdog && cargo clippy --all-targets -- -D warnings

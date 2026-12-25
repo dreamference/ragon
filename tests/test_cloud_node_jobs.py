@@ -770,7 +770,9 @@ def test_bounded_cloud_state_preserves_last_good_file(tmp_path, monkeypatch):
     monkeypatch.setattr(model_gate_cloud, "STATE_LIMIT", len(original))
     with pytest.raises(ValueError):
         tasks.add_environment("next", REPO)
-    assert path.read_bytes() == original and list(state.iterdir()) == [path]
+    assert path.read_bytes() == original
+    left = {entry.name for entry in state.iterdir()} - {model_gate_cloud.LOCK_FILE}  # on Windows
+    assert left == {path.name}
     with path.open("ab") as stream:
         stream.write(b" ")
     assert tasks.answer("owner", "GET", "wham/tasks/list", {}, b"")[0] == 503

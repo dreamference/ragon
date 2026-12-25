@@ -1187,6 +1187,18 @@ fn exercise_foreign_owner(third_machine: bool) {
     assert!(calls.lock().unwrap().len() >= 6);
 }
 
+// Bug #2462.
+#[test]
+fn doctor_reads_a_requirements_switch_that_is_not_plain_true_as_off() {
+    let h = Harness::new();
+    for (value, enabled) in [("true", true), ("false", false), ("\"true\"", false), ("1", false), ("[true]", false)] {
+        std::fs::write(h.env.codex_home.join("requirements.toml"), format!("[features]\nin_app_local_automation = {value}\n")).unwrap();
+        let out = h.run(&["doctor", "--json"]);
+        let json: Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(json["automations_enabled"], enabled, "value {value}: {}", out.stdout);
+    }
+}
+
 #[test]
 fn doctor_reports_tick_age_stale_never_invalid_requirements_and_memory() {
     let mut h = Harness::new();

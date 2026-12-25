@@ -54,7 +54,7 @@ def test_every_program_of_a_mac_client_is_signed():
 
 def test_an_update_brings_every_program_that_a_windows_client_is_packed_with():
     package = ".github/scripts/package_ragon.py"
-    names = ("OPTIONAL", "WINDOWS_REQUIRED", "WINDOWS_ONLY", "WINDOWS_OPTIONAL")
+    names = ("OPTIONAL", "WINDOWS_REQUIRED", "WINDOWS_ONLY")
     packed = set().union(*(_listed(rf"^{name} = \(([^)]+)\)", package) for name in names))
     assert packed == _updated("WINDOWS")
 

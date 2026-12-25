@@ -1,0 +1,299 @@
+diff --git a/codex-rs/apply-patch/tests/suite/full_disk.rs b/codex-rs/apply-patch/tests/suite/full_disk.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/apply-patch/tests/suite/full_disk.rs
+@@ -0,0 +1,240 @@
++//! Ragon (tracker #2060): a write that fails half way leaves the file as it was, and writing in
++//! place keeps what belongs to the file. A limit on the size of a written file stands for a full disk.
++
++use std::collections::BTreeMap;
++use std::path::Path;
++
++const LINE: &str = "a line of the file that is not touched\n";
++
++fn text(first: &str) -> String {
++    format!("{first}\n{}", LINE.repeat(128))
++}
++
++fn listing(dir: &Path) -> BTreeMap<String, String> {
++    let entries = std::fs::read_dir(dir).unwrap().map(|entry| {
++        let entry = entry.unwrap();
++        (
++            entry.file_name().into_string().unwrap(),
++            std::fs::read_to_string(entry.path()).unwrap(),
++        )
++    });
++    entries.collect()
++}
++
++fn edit(path: &str, new: &str) -> String {
++    format!("*** Begin Patch\n*** Update File: {path}\n@@\n-color = red\n+{new}\n*** End Patch")
++}
++
++#[cfg(unix)]
++mod unix {
++    use super::*;
++    use pretty_assertions::assert_eq;
++    use std::os::unix::fs::MetadataExt;
++    use std::os::unix::fs::PermissionsExt;
++    use std::os::unix::fs::symlink;
++    use std::process::Command;
++    use std::process::Output;
++
++    /// Runs `apply_patch`; with `full`, no write gets past the first 2048 bytes of a file.
++    fn apply(dir: &Path, patch: &str, full: bool) -> Output {
++        let limit = if full {
++            "trap '' XFSZ; ulimit -f 2 || exit 9; "
++        } else {
++            ""
++        };
++        Command::new("bash")
++            .args(["-c", &format!("{limit}exec \"$0\" \"$1\"")])
++            .arg(codex_utils_cargo_bin::cargo_bin("apply_patch").unwrap())
++            .arg(patch)
++            .current_dir(dir)
++            .output()
++            .unwrap()
++    }
++
++    fn assert_failed_and_says_why(output: &Output) {
++        let message = String::from_utf8_lossy(&output.stderr);
++        assert_eq!(output.status.code(), Some(1), "{message}");
++        assert!(message.contains("Failed to write file"), "{message}");
++        assert!(message.contains("File too large"), "{message}");
++    }
++
++    #[test]
++    fn an_edit_that_fails_half_way_leaves_the_file_as_it_was() {
++        // Longer, as long and shorter than before: each stops at another point.
++        for new in ["color = blue", "color = tan", "color"] {
++            let dir = tempfile::tempdir().unwrap();
++            std::fs::write(dir.path().join("note.txt"), text("color = red")).unwrap();
++            let before = listing(dir.path());
++            let output = apply(dir.path(), &edit("note.txt", new), true);
++            assert_eq!(listing(dir.path()), before, "{new}");
++            assert_failed_and_says_why(&output);
++        }
++        // The old text has room, and the disk is full in the middle of what is longer.
++        let dir = tempfile::tempdir().unwrap();
++        let old = format!("color = red\n{}", LINE.repeat(40));
++        std::fs::write(dir.path().join("note.txt"), old).unwrap();
++        let before = listing(dir.path());
++        let output = apply(dir.path(), &edit("note.txt", &"blue".repeat(300)), true);
++        assert_eq!(listing(dir.path()), before);
++        assert_failed_and_says_why(&output);
++    }
++
++    #[test]
++    fn an_add_over_a_file_that_fails_half_way_leaves_the_file_as_it_was() {
++        for lines in [100, 128, 200] {
++            let dir = tempfile::tempdir().unwrap();
++            std::fs::write(dir.path().join("note.txt"), text("color = red")).unwrap();
++            let before = listing(dir.path());
++            let added = "+another line in place of the old ones\n".repeat(lines);
++            let patch = format!("*** Begin Patch\n*** Add File: note.txt\n{added}*** End Patch");
++            let output = apply(dir.path(), &patch, true);
++            assert_eq!(listing(dir.path()), before, "{lines} lines");
++            assert_failed_and_says_why(&output);
++        }
++        // The old text has room, and the disk is full in the middle of what is longer.
++        let dir = tempfile::tempdir().unwrap();
++        std::fs::write(dir.path().join("note.txt"), "a short file\n").unwrap();
++        let before = listing(dir.path());
++        let added = "+another line in place of the old ones\n".repeat(100);
++        let patch = format!("*** Begin Patch\n*** Add File: note.txt\n{added}*** End Patch");
++        let output = apply(dir.path(), &patch, true);
++        assert_eq!(listing(dir.path()), before);
++        assert_failed_and_says_why(&output);
++    }
++
++    #[test]
++    fn an_add_of_a_new_file_that_fails_half_way_leaves_no_file() {
++        let dir = tempfile::tempdir().unwrap();
++        let added = "+a line of a new file\n".repeat(200);
++        let patch = format!("*** Begin Patch\n*** Add File: new.txt\n{added}*** End Patch");
++        let output = apply(dir.path(), &patch, true);
++        assert_eq!(listing(dir.path()), BTreeMap::new());
++        assert_failed_and_says_why(&output);
++    }
++
++    /// Edits `path` in `dir` twice, on a full disk and with room, and checks both results.
++    fn edit_fails_then_works(dir: &Path, path: &str) {
++        std::fs::write(dir.join("note.txt"), text("color = red")).unwrap();
++        for full in [true, false] {
++            let output = apply(dir, &edit(path, "color = blue"), full);
++            assert_eq!(output.status.success(), !full, "{output:?}");
++            let first = if full { "color = red" } else { "color = blue" };
++            assert_eq!(
++                std::fs::read_to_string(dir.join("note.txt")).unwrap(),
++                text(first)
++            );
++        }
++    }
++
++    #[test]
++    fn an_edit_through_a_link_keeps_the_link() {
++        let dir = tempfile::tempdir().unwrap();
++        symlink("note.txt", dir.path().join("link.txt")).unwrap();
++        edit_fails_then_works(dir.path(), "link.txt");
++        let link = std::fs::read_link(dir.path().join("link.txt")).unwrap();
++        assert_eq!(link, Path::new("note.txt"));
++        assert_eq!(listing(dir.path()).len(), 2);
++    }
++
++    #[test]
++    fn an_edit_keeps_hard_links_mode_and_owner() {
++        let dir = tempfile::tempdir().unwrap();
++        let [note, other] = ["note.txt", "other.txt"].map(|name| dir.path().join(name));
++        std::fs::write(&note, "").unwrap();
++        std::fs::hard_link(&note, &other).unwrap();
++        std::fs::set_permissions(&note, std::fs::Permissions::from_mode(0o751)).unwrap();
++        let what = |path| {
++            let found = std::fs::metadata(path).unwrap();
++            (
++                found.ino(),
++                found.nlink(),
++                found.mode(),
++                found.uid(),
++                found.gid(),
++            )
++        };
++        let before = what(&note);
++        edit_fails_then_works(dir.path(), "note.txt");
++        assert_eq!(what(&note), before);
++        assert_eq!(what(&other), before);
++        assert_eq!(listing(dir.path()).len(), 2);
++    }
++
++    /// The sandbox of the test itself: everything can be read, and only `note.txt` written.
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn an_edit_works_in_a_sandbox_that_allows_only_the_file() {
++        let dir = tempfile::tempdir().unwrap();
++        let note = dir.path().join("note.txt");
++        std::fs::write(&note, text("color = red")).unwrap();
++        let sandboxed = |script: &str, patch: &str| {
++            Command::new("bwrap")
++                .args(["--ro-bind", "/", "/", "--dev", "/dev", "--bind"])
++                .args([&note, &note])
++                .args(["--", "bash", "-c", script])
++                .arg(codex_utils_cargo_bin::cargo_bin("apply_patch").unwrap())
++                .arg(patch)
++                .current_dir(dir.path())
++                .output()
++                .expect("this test needs bwrap")
++        };
++        assert!(sandboxed("cat note.txt", "").status.success());
++        assert!(!sandboxed("echo > second.txt", "").status.success());
++
++        let patch = edit("note.txt", "color = blue");
++        let full = "trap '' XFSZ; ulimit -f 2 || exit 9; exec \"$0\" \"$1\"";
++        assert_failed_and_says_why(&sandboxed(full, &patch));
++        assert_eq!(std::fs::read_to_string(&note).unwrap(), text("color = red"));
++        let output = sandboxed("exec \"$0\" \"$1\"", &patch);
++        assert!(output.status.success(), "{output:?}");
++        assert_eq!(
++            std::fs::read_to_string(&note).unwrap(),
++            text("color = blue")
++        );
++        assert_eq!(listing(dir.path()).len(), 1);
++    }
++
++    #[test]
++    fn an_edit_works_in_a_folder_where_no_file_may_be_made() {
++        let dir = tempfile::tempdir().unwrap();
++        std::fs::write(dir.path().join("note.txt"), "").unwrap();
++        let mode = |mode| {
++            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
++        };
++        mode(0o555);
++        let refused = std::fs::write(dir.path().join("second"), "").is_err();
++        edit_fails_then_works(dir.path(), "note.txt");
++        mode(0o755);
++        assert!(
++            refused,
++            "run this as a user whom the mode of a folder stops"
++        );
++        assert_eq!(listing(dir.path()).len(), 1);
++    }
++}
++
++#[cfg(windows)]
++#[test]
++fn an_edit_works_while_another_program_has_the_file_open() {
++    use pretty_assertions::assert_eq;
++    use std::io::Read;
++    use std::os::windows::fs::MetadataExt;
++    let dir = tempfile::tempdir().unwrap();
++    let note = dir.path().join("note.txt");
++    std::fs::write(&note, text("color = red")).unwrap();
++    let created = std::fs::metadata(&note).unwrap().creation_time();
++    // A reader that does not let others delete or rename the file.
++    let mut options = std::fs::OpenOptions::new();
++    std::os::windows::fs::OpenOptionsExt::share_mode(options.read(true), 1 | 2);
++    let mut reader = options.open(&note).unwrap();
++    assert_cmd::Command::new(codex_utils_cargo_bin::cargo_bin("apply_patch").unwrap())
++        .arg(edit("note.txt", "color = blue"))
++        .current_dir(dir.path())
++        .assert()
++        .success();
++    let mut seen = String::new();
++    reader.read_to_string(&mut seen).unwrap();
++    assert_eq!(seen, text("color = blue"));
++    assert_eq!(std::fs::metadata(&note).unwrap().creation_time(), created);
++    assert_eq!(listing(dir.path()).len(), 1);
++}
+diff --git a/codex-rs/apply-patch/tests/suite/mod.rs b/codex-rs/apply-patch/tests/suite/mod.rs
+--- a/codex-rs/apply-patch/tests/suite/mod.rs
++++ b/codex-rs/apply-patch/tests/suite/mod.rs
+@@ -2,2 +2,3 @@ mod cli;
+ mod failed_write;
++mod full_disk;
+ #[cfg(unix)]
+diff --git a/codex-rs/exec-server/tests/file_system_unix.rs b/codex-rs/exec-server/tests/file_system_unix.rs
+--- a/codex-rs/exec-server/tests/file_system_unix.rs
++++ b/codex-rs/exec-server/tests/file_system_unix.rs
+@@ -1573 +1573,43 @@ async fn file_system_copy_rejects_standalone_fifo_source(
+ }
++
++/// Ragon (tracker #2060): a write over a file stays in that file, so that it keeps what belongs to
++/// the file, such as its extended attributes, and leaves nothing beside it.
++#[cfg(target_os = "linux")]
++#[test_case(FileSystemImplementation::Local, true ; "local_follow")]
++#[test_case(FileSystemImplementation::Local, false ; "local_no_follow")]
++#[test_case(FileSystemImplementation::Remote, true ; "remote_follow")]
++#[test_case(FileSystemImplementation::Remote, false ; "remote_no_follow")]
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn file_system_write_file_stays_in_the_file_and_keeps_its_attributes(
++    implementation: FileSystemImplementation,
++    follow_symlinks: bool,
++) -> Result<()> {
++    let context = create_file_system_context(implementation).await?;
++    let tmp = TempDir::new()?;
++    let folder = tmp.path().canonicalize()?;
++    let path = folder.join("note.txt");
++    std::fs::write(&path, "the old text")?;
++    let flags = rustix::fs::XattrFlags::empty();
++    rustix::fs::setxattr(&path, "user.note", b"kept", flags)?;
++    let before = std::fs::metadata(&path)?.ino();
++    let sandbox = workspace_write_sandbox(folder.clone());
++    let write = async |text: &str| {
++        let options = WriteFileOptions { follow_symlinks };
++        let path = PathUri::from_host_native_path(&path)?;
++        let written = context
++            .file_system
++            .write_file(&path, text.into(), options, Some(&sandbox));
++        anyhow::Ok(written.await?)
++    };
++
++    write("a new text that is longer").await?;
++    write("short").await?;
++
++    assert_eq!(std::fs::read_to_string(&path)?, "short");
++    assert_eq!(std::fs::metadata(&path)?.ino(), before);
++    let mut value = [0; 8];
++    let length = rustix::fs::getxattr(&path, "user.note", &mut value)?;
++    assert_eq!(&value[..length], b"kept");
++    assert_eq!(std::fs::read_dir(&folder)?.count(), 1);
++    Ok(())
++}

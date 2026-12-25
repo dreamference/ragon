@@ -35,7 +35,9 @@ pytestmark = pytest.mark.skipif(
 
 HEADER = "ragon-install-record\t1"
 # The record's name, the client's and the node's, as the installer has it.
-RECORD = re.search(r'^MAC_RECORD="\$MAC_PREFIX/([^"]+)"', INSTALL_SH.read_text(), re.M).group(1)
+RECORD = re.search(
+    r'^MAC_RECORD="\$MAC_PREFIX/([^"]+)"', INSTALL_SH.read_text(encoding="utf-8"), re.M
+).group(1)
 ROOT = INSTALL_SH.parent
 GROUP_RECORD = "/Groups/_ragon"
 
@@ -182,7 +184,7 @@ def install(home, release_server, *args, body=b"#!/bin/sh\n", launcher=None, **e
 
 def entries(path):
     """The record's lines as (kind, value, path)."""
-    lines = path.read_text().split("\n")
+    lines = path.read_text(encoding="utf-8").split("\n")
     assert lines[0] == HEADER and lines[-1] == ""
     return [tuple(line.split("\t")) for line in lines[1:-1]]
 
@@ -251,7 +253,7 @@ def test_what_was_there_before_is_not_noted(home, release_server):
     for path in (state, state / "searxng", state / "searxng/settings.yml"):
         assert str(path) not in names, path
     assert "account" not in {kind for kind, _, _ in noted}
-    assert (state / "searxng/settings.yml").read_text() == "a person's"
+    assert (state / "searxng/settings.yml").read_text(encoding="utf-8") == "a person's"
     assert str(state / "node") in names
 
 
@@ -314,11 +316,11 @@ def test_the_client_has_a_record_of_its_programs(home, release_server):
 
 def test_the_installer_names_the_files_the_daemon_writes():
     """The names in install.sh are the constants of the supervisor, the updater and the sidecars."""
-    script = INSTALL_SH.read_text()
+    script = INSTALL_SH.read_text(encoding="utf-8")
     listed = re.search(r'^MAC_NODE_DATA="([^"]*)"', script, re.M).group(1).split()
     crates = ROOT / "ragon-rs"
     source = "".join(
-        (crates / path).read_text()
+        (crates / path).read_text(encoding="utf-8")
         for path in (
             "supervisor/src/cli.rs",
             "supervisor/src/sidecar_run.rs",
@@ -341,7 +343,7 @@ def test_the_installer_names_the_files_the_daemon_writes():
     assert constants["COMMON_DIR"].endswith("/Ragon/.config/dreamference")
     for names in (listed, settings):
         assert constants["FACT_FILE"] in names
-    record = (crates / "src/install_record.rs").read_text()
+    record = (crates / "src/install_record.rs").read_text(encoding="utf-8")
     assert f'"{HEADER}"'.replace("\t", "\\t") in record
     assert f'pub const NAME: &str = "{RECORD}";' in record
     assert f'CLIENT_RECORD="$INSTALL_DIR/{RECORD}"' in script
@@ -349,9 +351,9 @@ def test_the_installer_names_the_files_the_daemon_writes():
 
 def test_the_installer_and_the_uninstaller_put_a_record_in_place_the_same_way():
     """One piece of shell, in install.sh and for root's record in the launcher."""
-    rust = (ROOT / "ragon-rs/src/install_record.rs").read_text()
+    rust = (ROOT / "ragon-rs/src/install_record.rs").read_text(encoding="utf-8")
     put = re.search(r'^pub const PUT: &str = r#"(.*)"#;$', rust, re.M).group(1)
-    assert f"\nRECORD_PUT='{put}'\n" in INSTALL_SH.read_text()
+    assert f"\nRECORD_PUT='{put}'\n" in INSTALL_SH.read_text(encoding="utf-8")
 
 
 def test_another_packages_record_in_a_shared_folder_stays(home, release_server):
@@ -365,7 +367,7 @@ def test_another_packages_record_in_a_shared_folder_stays(home, release_server):
     result = install(home, release_server, "--no-model", RAGON_INSTALL_DIR=str(shared))
     assert result.returncode == 0, result.stdout + result.stderr
     for path in foreign:
-        assert path.read_text() == "another package's\nlines", path
+        assert path.read_text(encoding="utf-8") == "another package's\nlines", path
     # Ragon's own stand beside them.
     assert ("root", "prefix", str(prefix)) in entries(prefix / RECORD)
     assert "bin/ragon" in {path for _, _, path in entries(shared / RECORD)}
@@ -410,7 +412,7 @@ def test_a_link_in_the_records_place_gets_no_line(home, release_server):
         path.parent.mkdir(parents=True)
         path.symlink_to(other)
     assert install(home, release_server, "--no-model").returncode != 0
-    assert other.read_text() == f"{HEADER}\n"
+    assert other.read_text(encoding="utf-8") == f"{HEADER}\n"
     assert (client / RECORD).is_symlink() and (prefix / RECORD).is_symlink()
 
 
@@ -431,16 +433,16 @@ def test_a_file_beside_the_record_stays(home, release_server, linked):
             record.with_name(f"{RECORD}.new").symlink_to(path)
     for cut in (False, True):
         for record in records if cut else []:
-            record.write_text(record.read_text() + "file\tcut sho")
+            record.write_text(record.read_text(encoding="utf-8") + "file\tcut sho")
         result = install(home, release_server, "--no-model", RAGON_INSTALL_DIR=str(shared))
         assert result.returncode == 0, result.stdout + result.stderr
         for record, path in zip(records, mine, strict=True):
-            assert path.read_text() == "a person's", (path, cut)
+            assert path.read_text(encoding="utf-8") == "a person's", (path, cut)
             assert record.with_name(f"{RECORD}.new").is_symlink() == linked
             names = {one.name for one in record.parent.glob(f"*{RECORD}*")}
             assert names == {RECORD, f"{RECORD}.new"}, "nothing of the writing is left"
             assert record.stat().st_mode & 0o777 == 0o644
-            assert "cut sho" not in record.read_text()
+            assert "cut sho" not in record.read_text(encoding="utf-8")
             assert entries(record)
 
 
@@ -461,7 +463,7 @@ def test_a_line_that_was_cut_short_does_not_run_into_the_next(home, release_serv
         noted = entries(record)
         assert noted[: len(first)] == first
         assert all(len(line) == 3 and "bin/cut" not in line[2] for line in noted), noted
-        assert "cut sho" not in record.read_text()
+        assert "cut sho" not in record.read_text(encoding="utf-8")
         assert sha(launcher) in {value for _, value, _ in noted}
 
 
@@ -563,12 +565,12 @@ def test_an_account_from_before_an_older_install_stays(home, release_server):
     (prefix / RECORD).unlink()
     user = node_with_a_client(home, release_server)
     assert "older" in {kind for kind, _, _ in entries(prefix / RECORD)}
-    assert "IsHidden: 1" in before.read_text()
+    assert "IsHidden: 1" in before.read_text(encoding="utf-8")
 
     done = uninstall_node(home, user)
 
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "UniqueID: 433" in before.read_text()
+    assert "UniqueID: 433" in before.read_text(encoding="utf-8")
     assert Path(f"{mac}{GROUP_RECORD}").exists()
     assert "Kept: the account _ragon" in done.stdout
 
@@ -595,4 +597,4 @@ def test_a_client_beside_another_packages_record_can_be_uninstalled(home, releas
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert files_left(shared) == {shared / "install-record"}
-    assert (shared / "install-record").read_text() == "another package's\n"
+    assert (shared / "install-record").read_text(encoding="utf-8") == "another package's\n"
