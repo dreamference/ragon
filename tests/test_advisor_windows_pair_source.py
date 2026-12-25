@@ -19,6 +19,7 @@ from dreamference.advisor.state import AdvisorState
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.windows_pair_pins import WindowsPairPins
 from dreamference.advisor.windows_pair_source import WindowsPairSource
+from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import advisor_command
 from dreamference.cli.advisor_command import AdvisorCommand
 
@@ -190,6 +191,53 @@ def test_setup_asks_for_the_room_of_the_half_and_one_checkpoint_file(
     out = capsys.readouterr().out
     if short:
         assert "GB free" in out and pair.checkpoint.served == [] and held(pair) == {}
+
+
+@pytest.mark.parametrize("slack", [0, 1])
+def test_a_box_with_just_enough_room_can_start_again(pair, monkeypatch, capsys, slack):
+    """Slack 0: exactly what setup asks for; 1: one more checkpoint file of room (#3654)."""
+    model = ModelStore(pair.env.root)
+    room = sum(map(len, own(pair, 0).values())) + pair.pins.largest_file * (1 + slack)
+    monkeypatch.setattr(
+        shutil, "disk_usage", lambda path: SimpleNamespace(free=room - model.size_bytes())
+    )
+    packer = windows_pair_packer.WindowsPairPacker
+    encode, calls = packer.encode, []
+
+    def killed(path, names):
+        calls.append(path)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return encode(path, names)
+
+    monkeypatch.setattr(packer, "encode", staticmethod(killed))
+    with pytest.raises(KeyboardInterrupt):
+        setup(pair)
+    assert any("part-" in name for name in held(pair)), "the checkpoint file stayed"
+    monkeypatch.setattr(packer, "encode", staticmethod(encode))
+    assert setup(pair) == 0, capsys.readouterr().out
+    assert held(pair) == own(pair, 0)
+
+
+@pytest.mark.parametrize("half", [0, 1])
+def test_setup_says_what_it_opens_before_it_opens_it(pair, monkeypatch, capsys, half):
+    """Only half 1 listens, so only there setup names the port and how it is closed (#3652)."""
+    opened, said = WindowsServiceManager.open_link_port, []
+
+    def open_link_port(manager, engine, port):
+        said.append(capsys.readouterr().out)
+        opened(manager, engine, port)
+
+    monkeypatch.setattr(WindowsServiceManager, "open_link_port", open_link_port)
+    assert setup(pair, half) == 0
+    if half == 0:
+        assert said == [] and "firewall" not in capsys.readouterr().out
+        return
+    assert "7611" in pair.scm.port and "Private,Domain" in pair.scm.port
+    line = next(line for line in said[0].splitlines() if "firewall" in line)
+    for fact in ("TCP port 7611", "Ragon-Advisor-Link", "ragon-advisor-packed.exe"):
+        assert fact in line
+    assert "private and domain networks" in line and "ragon-admin advisor remove" in line
 
 
 def test_a_computer_that_packs_other_bytes_is_refused_at_the_first_file(pair, monkeypatch, capsys):
