@@ -24,6 +24,7 @@ COMMANDS: Final[tuple[str, ...]] = (
     "denied",
     "clear_deny",
     "approve_link",
+    "lift_suspension",
     "password_policy",
 )
 STAMP: Final[str] = "%Y-%m-%d %H:%M"
@@ -55,7 +56,12 @@ class AccountsEnterpriseLinkAdmin:
             "approve-link", help="Approve a link made before the client registration changed"
         )
         approve.add_argument("name", help="The account name")
-        for command in (temp, clear, approve):
+        lift = sub.add_parser(
+            "lift-suspension",
+            help="Lift the suspension after the provider refused a person",
+        )
+        lift.add_argument("name", help="The account name")
+        for command in (temp, clear, approve, lift):
             command.add_argument("--admin", required=True, help="Your admin account: second step")
 
     @staticmethod
@@ -138,6 +144,21 @@ class AccountsEnterpriseLinkAdmin:
         state.accounts.audit("temp-password", args.name, f"admin:{admin}", "ok")
         cls.say(f"✅ One-time password for {args.name} (shown once): {one_time}")
         cls.say("💡 The next sign-in must set a new password; sessions are revoked.")
+        return 0
+
+    @classmethod
+    def do_lift_suspension(cls, args: argparse.Namespace, state: AccountsEnterpriseStore) -> int:
+        """`sso lift-suspension <name> --admin <you>` (§4.2), in every company sign-in mode."""
+        links = AccountsEnterpriseLinks(state)
+        admin = cls.second_step(state, args.admin)
+        user = state.accounts.user_by_name(args.name)
+        link = links.link_for_user(user["user_id"])
+        if link is None or link["suspended"] is None:
+            raise EnterpriseError("not-suspended", f"{user['username']} is not suspended.")
+        links.resume(user["user_id"])
+        state.accounts.audit("lift-suspension", user["username"], f"admin:{admin}", "ok")
+        cls.say(f"✅ Lifted the suspension of {user['username']}; they sign in again.")
+        cls.say("💡 Keys and bindings suspended for more than 30 days were revoked: make new ones.")
         return 0
 
     @classmethod

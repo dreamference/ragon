@@ -904,6 +904,15 @@ Approve a link made before the client registration changed.
 | `name` | The account name. |
 | `--admin` | Your admin account: second step. |
 
+#### `ragon-admin node sso lift-suspension`
+
+Lift the suspension after the provider refused a person.
+
+| Option | Description |
+|---|---|
+| `name` | The account name. |
+| `--admin` | Your admin account: second step. |
+
 #### `ragon-admin node sso recheck`
 
 The periodic re-check of linked people.
