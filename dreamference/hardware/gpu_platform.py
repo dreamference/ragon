@@ -107,7 +107,7 @@ def _read_line(path: Path) -> str:
 def _read_bytes(path: Path) -> int | None:
     """Reads one integer from a sysfs file, None when it is missing or not a number."""
     try:
-        return int(path.read_text().strip())
+        return int(path.read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return None
 
@@ -138,7 +138,7 @@ def kfd_properties(target: str = STRIX_HALO_GFX_TARGET) -> dict[str, str] | None
     for node in nodes:
         found: dict[str, str] = {}
         try:
-            lines = (node / "properties").read_text(errors="replace").splitlines()
+            lines = (node / "properties").read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
         for line in lines:
@@ -251,7 +251,7 @@ def read_strix_memory() -> StrixHaloMemory:
                 best[name] = _read_bytes(card / f"mem_info_{name}") or 0
     meminfo: dict[str, int] = {}
     with contextlib.suppress(OSError):
-        for line in MEMINFO_PATH.read_text().splitlines():
+        for line in MEMINFO_PATH.read_text(encoding="utf-8").splitlines():
             key, _, rest = line.partition(":")
             if key in ("MemTotal", "MemAvailable") and rest.split():
                 meminfo[key] = int(rest.split()[0]) * 1024
