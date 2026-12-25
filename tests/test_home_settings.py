@@ -163,3 +163,45 @@ def test_a_damaged_opt_in_switch_leaves_the_built_ragon_running(account):
     assert refused.returncode != 0 and "features.shell_tool" in refused.stderr, (
         refused.stdout + refused.stderr
     )
+
+
+def _offers_the_browser(account, value: str) -> bool:
+    """Whether one `ragon app-server` start offers the composer the browser.
+
+    The evidence is the file it leaves for the desktop app, with `browser_use` off so that only
+    `browser_composer` can ask for it.
+    """
+    model = Model([], lambda n: 100)
+    threading.Thread(target=model.serve_forever, daemon=True).start()
+    home = account / "home"
+    (home / "config.toml").write_text(
+        f"[features]\nbrowser_use = false\nbrowser_composer = {value}\n"
+    )
+    env = {
+        "PATH": "/usr/bin:/bin:" + str(Path(RAGON).parent),
+        "HOME": str(home),
+        "CODEX_HOME": str(home),
+        "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{model.server_address[1]}",
+        "DREAMFERENCE_CONFIG_PATH": str(account / "ragon.toml"),
+        "DREAMFERENCE_RAGON_GMAIL": "false",
+        "NO_COLOR": "1",
+    }
+    try:
+        done = subprocess.run(
+            [RAGON, "app-server"], cwd=account / "work", env=env, capture_output=True, text=True,
+            timeout=170, stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+    finally:
+        model.shutdown()
+        model.server_close()
+    assert done.returncode == 0, (done.stdout + done.stderr)[-3000:]
+    return (home / "browser" / "switchable.json").exists()
+
+
+@pytest.mark.installed_binary
+@built_here(RAGON)
+def test_a_damaged_opt_in_switch_is_off_in_the_built_ragon(account):
+    _need_ragon()
+    assert _offers_the_browser(account, "true"), "the switch turned on offers nothing"
+    for damaged in ('"yes"', '"true"', "1"):
+        assert not _offers_the_browser(account, damaged), f"{damaged} was read as on"
