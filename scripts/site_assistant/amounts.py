@@ -22,6 +22,10 @@ UNIT: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 ANY: Final[re.Pattern[str]] = re.compile(NUMBER)
+# The visitor's own machines: an answer may count them as nodes.
+MACHINES: Final[re.Pattern[str]] = re.compile(
+    rf"{NUMBER}\s*(?:servers?|machines?|box(?:es)?|computers?|sparks?|nodes?)\b", re.IGNORECASE
+)
 # Below this a bare number is a count of anything; from it on it has to be the site's.
 LARGE: Final[float] = 100
 
@@ -58,8 +62,10 @@ def invented(answer: str, known: str, question: str = "") -> list[str]:
     """
     answer, known, question = _plain(answer), _plain(known), _plain(question)
     found = [f"{value:g} money" for value in _money(answer) - _money(known)]
+    theirs = {(_value(number), "node") for number in MACHINES.findall(question)}
     found += [
-        f"{value:g} {unit}" for value, unit in _units(answer) - _units(known) - _units(question)
+        f"{value:g} {unit}"
+        for value, unit in _units(answer) - _units(known) - _units(question) - theirs
     ]
     said = {_value(number) for number in ANY.findall(known + " " + question)}
     found += [
