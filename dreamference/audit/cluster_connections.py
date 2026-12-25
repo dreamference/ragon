@@ -66,9 +66,9 @@ class ClusterConnections:
 
     @classmethod
     def _door_places(cls) -> dict[str, str]:
-        """Return `addr:port` of each paired node in the gate's list of nodes, with its id.
+        """Return `addr:port` of each paired machine in the gate's list of nodes, with its id.
 
-        The model requests go there. A machine in the list that is not paired is not declared.
+        The model requests go there, and the questions for an advisor. A machine in the list that is not paired is not declared.
 
         Raises:
             ValueError: The list is damaged. A missing one is an empty list.
@@ -80,7 +80,7 @@ class ClusterConnections:
             json.loads(DoorNodeList.path().read_text(encoding="utf-8"))  # `rows` takes it as empty
         return {
             cls._target(address, row["port"]): name
-            for name, row in DoorNodeList.rows().items()
+            for name, row in [*DoorNodeList.rows().items(), *DoorNodeList.advisors().items()]
             if NodePairing.record_path(name).is_file()
             for address in cls._addresses(row["host"])
         }
