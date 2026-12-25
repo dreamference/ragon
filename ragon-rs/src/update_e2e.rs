@@ -345,7 +345,7 @@ fn an_unfinished_update_or_rollback_stops_the_update_before_it_asks_for_a_releas
     let (root, bin) = installed_old();
     let here = || {
         let folders = Folders { generations: root.path().join("generations"), state: root.path().join("state") };
-        installation_of(&bin.join("ragon"), folders, None, None).unwrap()
+        installation_of(&bin.join("ragon"), folders, None, None, |_| Ok(())).unwrap().unwrap()
     };
     let layout = here().layout;
     std::fs::create_dir_all(&layout.state).unwrap();
@@ -708,7 +708,7 @@ mod through_the_record {
         fn here(&self) -> Here {
             let folders = Folders { generations: self.at("generations"), state: self.at("state") };
             let mut here =
-                installation_of(&self.ragon(), folders, Some(self.at("config.toml")), Some(self.at("bin/ragon-admin"))).unwrap();
+                installation_of(&self.ragon(), folders, Some(self.at("config.toml")), Some(self.at("bin/ragon-admin")), |_| Ok(())).unwrap().unwrap();
             if self.node.is_some() {
                 here.place.installed.node.clone_from(&self.node);
                 here = Here::new(Folders { generations: self.at("generations"), state: self.at("state") }, here.place);
@@ -1043,7 +1043,7 @@ mod through_the_record {
         let folders = Folders { generations: node.at("generations"), state: node.at("state") };
         // A `ragon-admin` outside an environment does not make a node.
         std::fs::remove_file(node.at("share/venv/pyvenv.cfg")).unwrap();
-        let here = installation_of(&node.ragon(), folders, None, Some(node.at("bin/ragon-admin"))).unwrap();
+        let here = installation_of(&node.ragon(), folders, None, Some(node.at("bin/ragon-admin")), |_| Ok(())).unwrap().unwrap();
         let user = std::fs::metadata(node.ragon()).unwrap().uid().to_string();
         assert_eq!(here.layout.state, node.at("state").join(&user));
         assert_eq!(here.layout.generations, node.at("generations").join(user));
