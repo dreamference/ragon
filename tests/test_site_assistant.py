@@ -480,3 +480,25 @@ def test_the_buyers_questions_cover_every_subject() -> None:
     for group, number in least.items():
         assert sum(one["group"] == group for one in questions) >= number, group
     assert all(one["source"] and (one["unknown"] or one["must"]) for one in questions)
+
+
+def test_samples_are_not_facts_and_planned_features_say_so(site: SiteIndex) -> None:
+    # tracker #2859
+    text = "\n".join(p.text for p in site.passages if not p.url.startswith("/docs/"))
+    assert "Egress audit: pass" not in text and "parser-kit" not in text
+    rows = [line for line in text.splitlines() if line.startswith("SAML sign-in")]
+    assert rows and all("planned, not in Ragon yet" in line for line in rows)
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Which model does Ragon run?", "Qwen3.8-27B"),
+        ("How do I install Ragon on a DGX Spark?", "--role node"),
+    ],
+)
+def test_the_passage_that_answers_is_among_those_sent(
+    site: SiteIndex, question: str, expected: str, tmp_path: Path
+) -> None:
+    # tracker #2859
+    assert expected in _sent_to_the_model(site, question, tmp_path)
