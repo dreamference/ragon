@@ -98,8 +98,9 @@ class FakeModel:
     """A model server that gives the test's replies, by what it is asked for, and remembers what it was asked.
 
     ``chooses`` answers the call for the likely passages; of those it then picks all, or ``picks``. ``says``
-    answers the call for free text, ``kind`` the call for the question's kind and ``reads`` the call that names
-    the question's language and translates it: without it, the question is English.
+    answers the call for free text, ``checks`` the check of one chosen passage, ``kind`` the call for the
+    question's kind and ``reads`` the call that names the question's language and translates it: without it, the
+    question is English.
     """
 
     def __init__(
@@ -109,7 +110,9 @@ class FakeModel:
         kind: str = "OTHER",
         reads: str | None = None,
         picks: str = "",
+        checks: str | tuple[str, ...] = "YES",
     ) -> None:
+        self.checks = checks
         self.picks = picks
         self.chooses, self.says, self.kind, self.reads = chooses, says, kind, reads
         self.asked: list[str] = []
@@ -126,6 +129,7 @@ class FakeModel:
             ("LIST_PROMPT", "chooses"),
             ("CHOOSE_PROMPT", "picks"),
             ("FREE_PROMPT", "says"),
+            ("CHECK_PROMPT", "checks"),
             ("KIND_PROMPT", "kind"),
             ("READ_PROMPT", "reads"),
         ):
@@ -133,6 +137,8 @@ class FakeModel:
                 self.asked.append(name)
                 if name == "picks" and not self.picks:
                     return ", ".join(re.findall(r"(?m)^\[(\d+)\]", user)[:3])
+                if name == "checks" and not isinstance(self.checks, str):
+                    return self.checks[self.asked.count("checks") - 1]
                 if name == "reads" and self.reads is None:
                     return f"en: {user}"
                 return str(getattr(self, name))
@@ -182,7 +188,7 @@ UNSURE = {"type": "done", "unknown": True}
 def test_a_question_no_page_matches_never_reaches_the_model(tmp_path: Path) -> None:
     assistant = _assistant(tmp_path)
     events = list(assistant.answer("What is the capital of France?", "en"))
-    assert events == [{"type": "done", "unknown": True}]
+    assert _text(events) == "" and events[-1] == {"type": "done", "unknown": True, "sources": []}
     assert assistant.model.asked == []
 
 
@@ -392,8 +398,9 @@ def test_no_word_of_the_model_is_shown_on_prices_privacy_and_hardware(
             ("1, 2", claim),
             ("1, 2", f"1 {claim}"),
             ("1, 2", f"NONE {claim}"),
+            ("1, 2", "1, 2"),
         ):
-            model = FakeModel(chooses, claim, "OTHER", f"en: {question}", picks)
+            model = FakeModel(chooses, claim, "OTHER", f"en: {question}", picks, claim)
             events = list(_assistant(tmp_path, model, site).answer(question, "en"))
             assert _text(events) == "" and _done(events) == UNSURE, (chooses, _text(events))
             assert claim not in json.dumps(events, ensure_ascii=False)
@@ -541,6 +548,22 @@ def test_a_long_section_is_never_cut_inside_a_paragraph(site: SiteIndex) -> None
         assert passage.text == passage.text.strip() and passage.text
 
 
+def test_a_sentence_that_says_more_than_is_true_is_never_shown(
+    site: SiteIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # tracker #3267, #3628
+    blanket = dict(retrieval.BLANKET)
+    assert "Ragon sends nothing:" in blanket
+    for said in blanket:
+        assert not any(said in passage.text for passage in site.passages), said
+    monkeypatch.setattr(retrieval, "BLANKET", {})
+    every = SiteIndex.from_repository(ROOT).passages
+    for said, issue in blanket.items():
+        assert any(said in one.text for one in every), (
+            f"the page is put right: take {said!r} (#{issue}) out of BLANKET in retrieval.py"
+        )
+
+
 def test_the_sites_slogans_are_not_offered_as_answers(site: SiteIndex) -> None:
     text = "\n".join(
         f"{p.title}\n{p.text}" for p in site.passages if not p.url.startswith("/docs/")
@@ -657,6 +680,53 @@ def test_a_reply_that_is_no_choice_shows_nothing_and_links_pages(
         assert _text(events) == "" and _done(events) == UNSURE
         assert 1 <= len(events[-1]["sources"]) <= 3
         assert all(one["url"].startswith("/") and one["title"] for one in events[-1]["sources"])
+
+
+@pytest.mark.parametrize("reply", ["[2]", "[2], [1]", "2,9999", "2, 1"])
+def test_a_choice_is_read_in_brackets_and_without_numbers_that_do_not_exist(
+    site: SiteIndex, reply: str, tmp_path: Path
+) -> None:
+    # tracker #2948: "[63], [30]" was taken for no choice, and the visitor got no answer
+    for model in (FakeModel(chooses=reply), FakeModel(chooses="1, 2", picks=reply)):
+        events = list(_assistant(tmp_path, model, site).answer("What leaves my machine?", "en"))
+        assert _text(events).startswith(f"{site.core[1].title}\n{site.core[1].text}")
+
+
+def test_a_chosen_passage_that_misses_the_question_is_not_shown(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    # tracker #2948: a passage on the price was shown for a question on telemetry
+    first, second = site.core[:2]
+    question = "Are usage statistics collected?"
+    for checks, shown in (
+        (("YES", "NO"), [first]),
+        (("NO", "PART"), [second]),
+        (("NO", "NO"), []),
+        (("Yes, because", "MAYBE"), []),
+    ):
+        model = FakeModel(chooses="1, 2", checks=checks)
+        events = list(_assistant(tmp_path, model, site).answer(question, "en"))
+        assert _text(events) == "\n\n".join(f"{one.title}\n{one.text}" for one in shown)
+        assert events[-1]["sources"][0]["url"] == (shown or [first])[0].url
+        assert events[-1].get("unknown", False) is not bool(shown)
+        checked = [
+            user for name, user in zip(model.asked, model.users, strict=True) if name == "checks"
+        ]
+        assert first.text in checked[0] and second.text not in checked[0]
+        assert all(question in user for user in checked)
+
+
+def test_a_question_the_search_knows_no_word_of_gets_a_link(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    # tracker #3355: "I do not know" came without a page
+    question = "Reductions, scholarships?"
+    assert site.search(question, 5) == []
+    number = _number(site, "How is it billed?")
+    model = FakeModel(chooses=str(number), checks="NO", reads=f"en: {question}")
+    events = list(_assistant(tmp_path, model, site).answer(question, "en"))
+    assert _text(events) == "" and _done(events) == UNSURE
+    assert events[-1]["sources"][0]["url"] == "/en/companies/#procurement"
 
 
 def test_the_nearest_pages_are_linked_when_nothing_fits(site: SiteIndex, tmp_path: Path) -> None:
@@ -785,8 +855,10 @@ def model_server() -> Iterator[tuple[service.ModelServer, dict[str, Any]]]:
 
     class Reply(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
-            self.rfile.read(int(self.headers["Content-Length"]))
-            choice = {"finish_reason": reply["end"], "message": {"content": reply["text"]}}
+            asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            check = asked["messages"][0]["content"] == getattr(service, "CHECK_PROMPT", None)
+            text = "YES" if check else reply["text"]
+            choice = {"finish_reason": reply["end"], "message": {"content": text}}
             data = json.dumps({"choices": [choice]}).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
@@ -824,8 +896,8 @@ def test_the_panel_hears_from_every_call_and_one_limit_covers_all(
     assert service.CALL_SECONDS < 30
     model = FakeModel(says="NOANSWER", reads="en: Which command opens the list?")
     events = list(_assistant(tmp_path, model, GUIDES).answer("command list?", "en"))
-    assert model.asked == ["reads", "kind", "says", "chooses", "picks"]
-    assert [event["type"] for event in events] == ["wait"] * 6 + ["delta", "done"]
+    assert model.asked == ["reads", "kind", "says", "chooses", "picks", "checks"]
+    assert [event["type"] for event in events] == ["wait"] * 7 + ["delta", "done"]
 
     given: list[float] = []
 
