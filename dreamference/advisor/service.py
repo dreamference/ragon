@@ -385,11 +385,8 @@ class AdvisorService:
                 state = AdvisorState.read(root)
                 state.begin_setup(half, peer, peer_node, link)
                 state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
-                before = InstalledStage(root, state.program).record()
                 self._register_windows_stage(manager, state, peer_key, registered)
-                # A stage that runs keeps what it was started with.
-                same = before == InstalledStage(root, state.program).record()
-                if self.windows_control("start" if same or not registered else "restart"):
+                if self.windows_control("start"):
                     return 1
         except (RuntimeError, OSError, ValueError) as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
@@ -441,7 +438,9 @@ class AdvisorService:
     ) -> None:
         """Records how a removal finds the stage, and then registers it if it is a new one.
 
-        The record has the setup's id and the peer's id and key before the service exists.
+        The record has the setup's id and the peer's id and key before the service exists. A stage
+        that runs keeps what it read when it started, so it is stopped before any of that changes:
+        a setup that ends half way then leaves none running on what is no longer there.
 
         Raises:
             RuntimeError: The pairing's key could not be read.
@@ -452,8 +451,12 @@ class AdvisorService:
         own = self.env.keys.private_key().read_bytes()
         if not registered:
             state.setup_id = uuid.uuid4().hex
+        whole = InstalledStage(root, str(engine)).record() is not None
         state.program, state.split = str(engine), WINDOWS_SPLIT
         state.build = InstalledStage(root, state.program).build()
+        pair = WindowsPairFiles(manager)
+        if registered and not (whole and pair.has_stage(state, own, peer_key)):
+            manager.stop()
         state.url = f"http://{HOST}:{DEFAULT_PORT}" if half == 0 else ""
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         SetupSnapshot.write_private(root / KEY_NAME, own)
@@ -463,7 +466,7 @@ class AdvisorService:
         if not registered:
             manager.install(host, model, half, state.peer, state.setup_id)
         manager.grant_model_access(model.resolve())
-        WindowsPairFiles(manager).stage(state, own, peer_key)
+        pair.stage(state, own, peer_key)
         if half == 1:
             manager.open_link_port(engine, LINK_PORT)
         state.installed = True

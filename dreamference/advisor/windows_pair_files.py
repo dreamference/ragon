@@ -81,8 +81,23 @@ class WindowsPairFiles:
         account = self._manager.account()
         folder = self._manager.folder(LINK_FOLDER, f"{account}:(OI)(CI)RX")
         self._manager.folder(RUN_FOLDER, f"{account}:(OI)(CI)M")
-        (folder / KEY_NAME).write_bytes(key)
-        (folder / PEERS_NAME).write_text(f"{peer_key}\n", encoding="utf-8")
+        for name, content in self._handed(state, key, peer_key).items():
+            (folder / name).write_bytes(content)
+
+    def has_stage(self, state: AdvisorState, key: bytes, peer_key: str) -> bool:
+        """Whether `stage` would write what is there already, which is what a running stage read."""
+        folder = self._manager.machine_path() / LINK_FOLDER
+        try:
+            return all(
+                (folder / name).read_bytes() == content
+                for name, content in self._handed(state, key, peer_key).items()
+            )
+        except OSError:
+            return False
+
+    @staticmethod
+    def _handed(state: AdvisorState, key: bytes, peer_key: str) -> dict[str, bytes]:
+        """Every file that the service reads when it starts, by name."""
         started = {
             "engine": state.program,
             "build": state.build,
@@ -90,7 +105,11 @@ class WindowsPairFiles:
             "split": state.split,
             "node": state.peer_node,
         }
-        (folder / STAGE_NAME).write_text(json.dumps(started), encoding="utf-8")
+        return {
+            KEY_NAME: key,
+            PEERS_NAME: f"{peer_key}\n".encode(),
+            STAGE_NAME: json.dumps(started).encode(),
+        }
 
     def health(self) -> tuple[str, str]:
         """What the service last said of its stage and why; "" when it says nothing now."""
