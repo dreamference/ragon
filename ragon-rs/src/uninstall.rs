@@ -272,10 +272,22 @@ pub fn elevation_script(command: &str) -> String {
     )
 }
 
+/// Whether two folder names are one: Windows names do not differ by case (`fold`).
+pub fn same_folder_as(a: &Path, b: &Path, fold: bool) -> bool {
+    a == b || fold && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+/// The `~/.ragon` that `--purge` leaves standing because `CODEX_HOME` names another folder (a link, or another
+/// spelling that is not this folder), so that it is named and not left unsaid.
+pub fn kept_ragon_home(home: Option<&Path>, codex_home: Option<&Path>, purge: bool) -> Option<PathBuf> {
+    let own = home?.join(".ragon");
+    (purge && !codex_home.is_some_and(|dir| is_ragons_home(home, dir)) && std::fs::symlink_metadata(&own).is_ok()).then_some(own)
+}
+
 /// Whether `--purge` may remove this `CODEX_HOME`: only `~/.ragon` itself is Ragon's alone. A folder
 /// that the variable names, or that a link leads to, may be Codex's own, or shared (tracker #1722).
 pub fn is_ragons_home(home: Option<&Path>, codex_home: &Path) -> bool {
-    home.is_some_and(|home| codex_home == home.join(".ragon")) && !codex_home.is_symlink()
+    home.is_some_and(|home| same_folder_as(codex_home, &home.join(".ragon"), cfg!(windows))) && !codex_home.is_symlink()
 }
 
 /// The PowerShell a detached process runs once `pid` (this `ragon`) has exited: it removes the
@@ -1261,6 +1273,9 @@ mod platform {
         match (options.purge, codex_home) {
             (_, Some(dir)) if own_home.is_none() => {
                 println!("Kept: {} (it may not be Ragon's alone: --purge removes only ~/.ragon, when that is a real folder and CODEX_HOME names no other).", dir.display());
+                if let Some(own) = kept_ragon_home(ragon_node_locator::home_dir().as_deref(), codex_home, options.purge) {
+                    println!("Kept: {} (--purge did not remove it: CODEX_HOME names another folder; remove it by hand if it is yours).", own.display());
+                }
             }
             (true, Some(home)) => plan.push(format!("{} (--purge: sessions, settings, the remembered node)", home.display())),
             (false, Some(home)) => println!("Kept: {} (sessions, settings; --purge removes it).", home.display()),
@@ -1689,6 +1704,30 @@ mod tests {
             assert!(run.success());
             assert_eq!(left, (stays, stays, false));
         }
+    }
+
+    /// #2328: Windows names do not differ by case, so `~\.RAGON` is Ragon's folder; and with `--purge` a
+    /// `CODEX_HOME` elsewhere leaves `~/.ragon` standing, which is then named.
+    #[test]
+    fn windows_folder_names_match_without_case_and_a_kept_ragon_folder_is_named() {
+        let home = std::env::temp_dir().join(format!("ragon-purge-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let own = home.join(".ragon");
+        std::fs::create_dir_all(&own).unwrap();
+        let shouted = home.join(".RAGON");
+        assert!(same_folder_as(&own, &shouted, true) && !same_folder_as(&own, &shouted, false));
+        assert!(!same_folder_as(&own, &home.join(".codex"), true));
+        // `CODEX_HOME` elsewhere: `~/.ragon` stays under `--purge`, and is named.
+        let other = home.join("elsewhere");
+        assert_eq!(kept_ragon_home(Some(&home), Some(&other), true), Some(own.clone()));
+        assert_eq!(kept_ragon_home(Some(&home), None, true), Some(own.clone()));
+        // Nothing is kept when it is purged, when there is no purge to refuse, or when there is no such folder.
+        assert_eq!(kept_ragon_home(Some(&home), Some(&own), true), None);
+        assert_eq!(kept_ragon_home(Some(&home), Some(&other), false), None);
+        assert_eq!(kept_ragon_home(None, Some(&other), true), None);
+        std::fs::remove_dir_all(&own).unwrap();
+        assert_eq!(kept_ragon_home(Some(&home), Some(&other), true), None);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Tracker #1722: `--purge` on Windows removed whatever folder `CODEX_HOME` named.
