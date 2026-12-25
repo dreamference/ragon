@@ -1781,6 +1781,23 @@ mod tests {
         if cfg!(windows) {
             spellings.extend([text.replace('\\', "/"), home.join(".RAGON").to_str().unwrap().to_string(), format!(r"\\?\{text}"), format!(r"\\?\{text}\")]);
         }
+        // The 8.3 short name of the folder, where the volume makes one.
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            let long: Vec<u16> = own.as_os_str().encode_wide().chain([0]).collect();
+            let mut short = vec![0u16; 1024];
+            // SAFETY: `long` ends in a zero, and `short` holds the length that is passed.
+            let length = unsafe { windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(long.as_ptr(), short.as_mut_ptr(), short.len() as u32) } as usize;
+            assert!(length > 0 && length < short.len(), "GetShortPathNameW: {}", std::io::Error::last_os_error());
+            let short = String::from_utf16(&short[..length]).unwrap();
+            if Path::new(&short).file_name().unwrap().eq_ignore_ascii_case(".ragon") {
+                println!("SKIPPED: this volume makes no short names");
+            } else {
+                println!("short name: {short}");
+                spellings.push(short);
+            }
+        }
         for spelling in spellings {
             assert_eq!(purge_choice(Some(&home), Some(Path::new(&spelling)), true), (Some(own.clone()), vec![]), "{spelling}");
             assert!(is_ragons_home(Some(&home), Path::new(&spelling)), "{spelling}");
