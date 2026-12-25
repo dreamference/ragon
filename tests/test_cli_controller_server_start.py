@@ -449,3 +449,42 @@ def test_server_start_kv_cache_dtype_is_the_one_the_engine_is_given(monkeypatch)
 def test_server_start_api_key_is_the_one_the_engine_asks_for(monkeypatch):
     cmd, _ = _launched(monkeypatch, "--api-key", "placeholder-key")
     assert _value(cmd, "--api-key") == "placeholder-key"
+
+
+def test_dreamference_cli_controller_start_diffusion_sidecar_uses_the_flagged_model(
+    monkeypatch, capsys
+):
+    """`server start --diffusion-model` starts the sidecar with that model, not the configured one."""
+    import time as time_mod
+
+    from dreamference.hardware import ModelMatrixRegistry
+    from dreamference.vllm_server import DiffusionServerManager
+
+    monkeypatch.setattr(ModelMatrixRegistry, "diffusion_enabled", classmethod(lambda cls: True))
+
+    sidecar_started = []
+
+    def start_sidecar(self, **k):
+        sidecar_started.append(k)
+        return True
+
+    monkeypatch.setattr(DiffusionServerManager, "start_server", start_sidecar)
+    monkeypatch.setattr(
+        requests,
+        "get",
+        lambda *a, **k: MagicMock(status_code=200, json=lambda: {"status": "ok"}),
+    )
+    ticks = itertools.count(1.0, 1.0)
+    monkeypatch.setattr(time_mod, "time", lambda: next(ticks))
+    slept = []
+    monkeypatch.setattr(time_mod, "sleep", _own_thread_sleeps(slept))
+
+    _start(
+        monkeypatch,
+        _Monitor(ready=True),
+        extra=["--diffusion-model", "my-diffusion-checkpoint"],
+    )
+
+    assert sidecar_started
+    assert sidecar_started[0]["model"] == "my-diffusion-checkpoint"
+    assert "Diffusion model ready at http://localhost:8001/v1" in capsys.readouterr().out
