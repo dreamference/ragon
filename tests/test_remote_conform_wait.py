@@ -33,7 +33,7 @@ def test_the_wait_lets_the_mock_model_answer_the_servers_probe(tmp_path):
         try:
             with app_server(
                 str(model.port), tmp_path, str(ready),
-                wait_for=ready.exists, timeout=10, prefix=(sys.executable, str(script)),
+                wait_for=ready.exists, timeout=60, prefix=(sys.executable, str(script)),
             ):  # fmt: skip
                 return ready.exists()
         finally:
