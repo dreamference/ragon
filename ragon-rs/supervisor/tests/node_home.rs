@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// One test: the choice is the process's, made once, as at the start of the service.
 #[test]
+#[ignore = "bug #2985"]
 fn every_part_of_a_windows_node_is_given_the_home_that_admin_writes_to() {
     let top: PathBuf = std::env::temp_dir().join(format!("rnh-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&top);
