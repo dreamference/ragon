@@ -40,6 +40,7 @@ from dreamference.vllm_server.model_gate_service import (
     ModelGateService,
 )
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+from tests.test_node_report import end_process
 
 # These tests answer `subprocess.run` themselves, the question for the air-gap level included.
 pytestmark = pytest.mark.usefixtures("airgap_off")
@@ -738,8 +739,7 @@ def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
             post(port, path="/v1/responses")
         assert refused.value.code == 503
     finally:
-        process.terminate()
-        _, errors = process.communicate(timeout=10)
+        _, errors = end_process(process)
     assert "refused POST /v1/responses" in errors
     for word in ("Uvicorn running", "started server", "ready", "listening on"):
         assert word not in errors, (
