@@ -1120,7 +1120,6 @@ fn serve_health(reply: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
     (url, handle)
 }
 
-#[cfg(unix)]
 fn ok_reply(body: &[u8]) -> Vec<u8> {
     [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes(), body.to_vec()].concat()
 }
