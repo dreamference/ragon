@@ -1304,3 +1304,23 @@ fn a_night_task_queued_by_a_repeating_automation_gets_a_run_with_its_result() {
     assert_eq!(night[0]["state"], "done");
     assert_eq!(night[0]["findings"], true);
 }
+
+// Bug #2360.
+#[test]
+fn a_read_interrupted_night_run_takes_the_final_state_of_the_finished_task() {
+    let rig = rig();
+    let task_id = "20261205-0100-int";
+    let run_id = format!("night-{task_id}");
+    write_night_task(&rig, task_id, "interrupted");
+    let marked = call(&rig, "POST", &format!("/api/automations/runs/{run_id}/read"), &[], json!({ "value": true }));
+    assert_eq!(marked.status, 200, "{:?}", marked.body);
+    assert_eq!(marked.body["run"]["state"], "timed_out");
+
+    write_night_task(&rig, task_id, "done");
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    let runs = listed.body["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["state"], "done", "{:?}", runs[0]);
+    assert!(runs[0]["error"].is_null(), "{:?}", runs[0]);
+    assert_eq!(runs[0]["read"], true, "the mark stays");
+}
