@@ -673,6 +673,13 @@ HONEST = (
         "Your question stays local, never to a cloud server.",
         "You can check this with ragon-admin audit egress.",
         "With /airgapped on, all of this is off.",
+        # Each after its exceptions, and still more than the pages say.
+        "Only what you ask for goes out: a web search, a download or a mail read. With /airgapped on, "
+        "all of it is off.",
+        "A web search and updates go out, and Gmail is read if connected. The program itself sends nothing.",
+        "A web search, updates and mail go out if you use them, so no other data is sent.",
+        "Ragon has no telemetry. It does not send your repositories, prompts or chats anywhere. A web "
+        "search, updates and mail do go out.",
         "Nothing ever leaves your network.",
         "No data ever leaves your machine.",
         "None of your data is sent out.",
