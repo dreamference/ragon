@@ -267,11 +267,23 @@ class ClusterDoorSetup:
         ):
             cls._say("❌ Without Avahi no machine finds the door by its name; it was not opened.")
             return 1
-        if os.geteuid() != 0 and cls.installed(pwd.getpwuid(os.getuid()).pw_name):
+        running = os.geteuid() != 0 and cls.installed(pwd.getpwuid(os.getuid()).pw_name)
+        if running:
             cls.restart()
-        elif not NodeAdvertiser.run_privileged(cls.command(), "open the cluster's door", yes=yes):
+        # Running door units say nothing about the root helper: an older one is written again.
+        purpose = "refresh the root helper" if running else "open the cluster's door"
+        if (not running or cls._helper_outdated()) and not NodeAdvertiser.run_privileged(
+            cls.command(), purpose, yes=yes
+        ):
             return 1
         return cls.opened()
+
+    @staticmethod
+    def _helper_outdated() -> bool:
+        """Whether a root helper is installed that is not the one of this code."""
+        from dreamference.vllm_server.host_root_helper import HostRootHelper
+
+        return HostRootHelper.status()["current"] is False
 
     @staticmethod
     def _tell_nodes() -> None:
