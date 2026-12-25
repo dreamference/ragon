@@ -25,6 +25,7 @@ def test_the_client_build_makes_it_beside_ragon(monkeypatch, built):
         "AUTOMATIONS_CLI",
         "RESCUE",
         "WATCHDOG",
+        "NAME",
     ):
         monkeypatch.setattr(cbb, f"BUILDS_{name}", False)
     monkeypatch.setattr(cbb, "IS_WINDOWS", False)

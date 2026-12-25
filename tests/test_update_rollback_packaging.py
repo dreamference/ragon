@@ -20,7 +20,7 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 RESCUE = "ragon-rescue"
 CLIENT = ["ragon", "codex-code-mode-host", "ragon-search", "ragon-fetch", "ragon-code"]
 # Each Windows build makes these three beside `ragon`, and no Windows client goes out without them.
-WINDOWS_PROGRAMS = [RESCUE, "ragon-primary-watchdog", "ragon-telemetry-export"]
+WINDOWS_PROGRAMS = [RESCUE, "ragon-primary-watchdog", "ragon-telemetry-export", "ragon-name"]
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
 
 
@@ -67,6 +67,7 @@ def test_it_is_built_in_the_run_of_the_client_and_installed_beside_it(monkeypatc
         "AUTOMATIONS_CLI",
         "WATCHDOG",
         "EXPORT",
+        "NAME",
     ):
         monkeypatch.setattr(cbb, f"BUILDS_{name}", False)
     monkeypatch.setattr(cbb, "IS_WINDOWS", False)

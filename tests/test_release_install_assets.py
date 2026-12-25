@@ -285,13 +285,13 @@ PRODUCERS = {
         "build-clients.yml",
         "ragon-client-${{ matrix.target }}",
         "scripts/package_ragon.sh",
-        "ragon-primary-watchdog ragon-telemetry-export; do",
+        "ragon-primary-watchdog ragon-telemetry-export",
     ),
     "ragon-telemetry-export-x86_64-apple-darwin.gz": (
         "build-clients.yml",
         "ragon-client-${{ matrix.target }}",
         "scripts/package_ragon.sh",
-        "ragon-primary-watchdog ragon-telemetry-export; do",
+        "ragon-primary-watchdog ragon-telemetry-export",
     ),
     "ragon-rescue-${machine}-unknown-linux-gnu.gz": (
         "release-build.yml",

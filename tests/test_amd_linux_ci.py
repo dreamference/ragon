@@ -40,6 +40,7 @@ NODE_BINARIES = {
     "ragon-automations",
     "ragon-rescue",
     "ragon-primary-watchdog",
+    "ragon-name",
 }
 
 

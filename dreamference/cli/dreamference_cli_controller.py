@@ -3838,7 +3838,7 @@ class DreamferenceCLIController:
         """
         name_parser = subparsers.add_parser(
             _ARG_NAME,
-            help="A name under the project's domain (off by default: `[features] public_names`)",
+            help="A name on a configured name service (off by default: `[features] public_names`)",
         )
         verbs = name_parser.add_subparsers(dest="name_command", required=True)
         claim = verbs.add_parser("claim", help="Claim a name for the relay box; names are public")
@@ -3857,7 +3857,7 @@ class DreamferenceCLIController:
             verb_parser.add_argument(
                 "--service",
                 default=None,
-                help="The name service's https address (`RAGON_NAME_SERVICE` by default)",
+                help="The name service's https address (required unless `RAGON_NAME_SERVICE` is set)",
             )
 
     @classmethod
