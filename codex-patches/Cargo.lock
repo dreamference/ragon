@@ -12960,6 +12960,7 @@ dependencies = [
  "chrono",
  "iana-time-zone",
  "jiff",
+ "libc",
  "rand 0.9.3",
  "serde",
  "serde_json",
@@ -12974,6 +12975,7 @@ version = "0.1.0"
 dependencies = [
  "iana-time-zone",
  "libc",
+ "ragon-airgapped",
  "ragon-automations",
  "ragon-node-locator",
  "ragon-safegit",

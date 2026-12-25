@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use ragon_automations::{
+    AutomationError,
     ADDITIONAL_CONTEXT_KEY, AutomationFile, AutomationInfo, AutomationKind, AutomationPatch,
     AutomationStatus, AutomationStore, EarlierAttempt, LoadedAutomation, MAX_ID_LEN,
     MAX_STANDALONE_PROMPT_CHARS, RunMode, RunRecord, RunState, THREAD_SOURCE_AUTOMATION,
@@ -175,11 +176,16 @@ fn iso(ms: i64) -> String {
         .to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+/// How the error of a run starts when its result could not be written.
+const UNSAVED: &str = "cannot save the run result";
+
 struct Ctx<'a> {
     input: &'a RunInput<'a>,
     host: &'a dyn Host,
     rec: RunRecord,
     browser_report: Option<BrowserReport>,
+    /// The run was at `/airgapped on` at some point: its result goes to no messenger, whatever the level is later.
+    local_only: bool,
     /// Names this attempt's worktree and branch: the run id for the first attempt, a distinct
     /// one for each retry, so a retained checkout of a failed attempt never blocks the next.
     checkout_id: String,
@@ -195,11 +201,37 @@ impl Ctx<'_> {
         let _ = self.input.store.save_run(&self.rec);
     }
 
+    /// Whether `/airgapped` is `on` now for the folder of the run or the chat it writes in.
+    fn airgapped(&self) -> bool {
+        let file = self.input.automation.file.as_ref();
+        let folder = file.and_then(|file| file.cwds.first()).map_or(self.input.project.as_path(), Path::new);
+        let thread = file.and_then(|file| file.target_thread_id.as_deref());
+        [folder, self.input.project.as_path()].iter().any(|cwd| self.host.airgapped_on(cwd))
+            || thread.is_some_and(|thread| self.host.airgapped_in_thread(thread, folder))
+    }
+
+    /// Saves a result with the level it was written at.
+    fn save_result(&mut self) -> ragon_automations::Result<()> {
+        self.local_only |= self.airgapped();
+        self.rec.report_eligible = !self.local_only;
+        self.input.store.save_run(&self.rec)
+    }
+
     fn end(mut self, state: RunState, error: Option<String>) -> RunRecord {
         self.rec.state = state;
         self.rec.error = error;
         self.rec.ended_at_ms = Some(self.host.now_ms());
-        self.save();
+        match self.save_result() {
+            Ok(()) => {}
+            // The automation was deleted meanwhile: a skipped run has nothing to tell.
+            Err(AutomationError::NotFound(_)) if state == RunState::Skipped => {}
+            Err(error) => {
+                self.rec.report_eligible = false;
+                self.rec.state = RunState::Failed;
+                self.rec.findings = true;
+                self.rec.error = Some(format!("{UNSAVED}: {error}"));
+            }
+        }
         self.rec
     }
 
@@ -260,8 +292,10 @@ where
         host,
         rec,
         browser_report: None,
+        local_only: false,
         checkout_id: checkout_id(&input.run_id, attempt),
     };
+    ctx.local_only = ctx.airgapped();
     // The id names a file and a folder: nothing runs under one the store would refuse, and
     // nothing runs that cannot leave a record.
     if let Err(e) = validate_automation_id(&input.run_id) {
@@ -307,7 +341,10 @@ where
             deadline_override: Some(left),
         };
         let mut rec = run_attempt(&attempt, made, earlier.clone(), host, |cwd, air, br| connect(cwd, air, br));
+        // A turn whose record alone was lost did its work: another attempt would do it twice.
+        let unsaved = rec.error.as_deref().is_some_and(|e| e.starts_with(UNSAVED));
         let again = rec.state == RunState::Failed
+            && !unsaved
             && made < attempts
             && !limit.saturating_sub(started.elapsed()).is_zero();
         if again {
@@ -881,6 +918,7 @@ where
     };
 
     let airgapped = initial_airgapped || airgapped_at(&thread_cwd);
+    ctx.local_only |= airgapped;
     let config = match client.request(
         "config/read",
         json!({"cwd": thread_cwd.to_string_lossy()}),
@@ -1690,7 +1728,7 @@ fn answer<T: Transport>(
             // Q10: the run waits, as an interactive thread in that mode would.
             *waiting_for_approval = true;
             ctx.rec.state = RunState::NeedsApproval;
-            ctx.save();
+            let _ = ctx.save_result();
         }
     } else if !own_chat {
         // Only what needs a person is answered for a helper chat.
