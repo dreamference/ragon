@@ -2394,7 +2394,7 @@ class DreamferenceCLIController:
         start_server_parser.add_argument(
             "--model",
             default=None,
-            help=f"Model name to serve (default: the configured main model; examples: {DEFAULT_MODEL}, llama-3.3-70b)",
+            help=f"Model name to serve (default: the configured main model; examples: {DEFAULT_MODEL}, qwen3.8-flash-next-nvfp4-mtp)",
         )
         start_server_parser.add_argument(
             "--port",

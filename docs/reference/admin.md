@@ -131,7 +131,7 @@ Launch the local model server optimized for DGX Spark unified memory.
 
 | Option | Description |
 |---|---|
-| `--model` | Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, llama-3.3-70b) |
+| `--model` | Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, qwen3.8-flash-next-nvfp4-mtp) |
 | `--port` | Port for the model server's /v1 API. |
 | `--engine` | Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model; SGLang with `sglang`). One of: `ragon`, `sglang`. |
 | `--no-gate` | Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests. |
