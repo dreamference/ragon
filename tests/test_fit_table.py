@@ -6,6 +6,7 @@ mode on a temporary copy. Reads files only; no machine, no network.
 
 import importlib.util
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
