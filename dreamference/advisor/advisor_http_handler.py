@@ -11,7 +11,6 @@ from dreamference.advisor.http_constants import (
     CHAT_PATH,
     DEFAULT_MAX_NEW,
     MAX_BODY,
-    MODEL_ID,
     MODELS_PATH,
 )
 
@@ -31,12 +30,13 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self) -> None:
-        """`/v1/models`: the model, ready while the pair can answer a question."""
+        """`/v1/models`: the model, ready while every stage can answer a question."""
         if self.path != MODELS_PATH:
             self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
         state = "ready" if self.server.ready() else "loading"  # type: ignore[attr-defined]
-        self._send(HTTPStatus.OK, {"data": [{"id": MODEL_ID, "object": "model", "state": state}]})
+        model = self.server.model  # type: ignore[attr-defined]
+        self._send(HTTPStatus.OK, {"data": [{"id": model, "object": "model", "state": state}]})
 
     def _request(self) -> tuple[list[dict], int, bool] | None:
         try:
@@ -97,6 +97,5 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         finally:
             busy.release()
         message = {"role": "assistant", "content": text}
-        self._send(
-            HTTPStatus.OK, {"model": MODEL_ID, "choices": [{"index": 0, "message": message}]}
-        )
+        model = self.server.model  # type: ignore[attr-defined]
+        self._send(HTTPStatus.OK, {"model": model, "choices": [{"index": 0, "message": message}]})

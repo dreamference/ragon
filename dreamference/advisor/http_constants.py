@@ -2,7 +2,6 @@
 
 from typing import Final
 
-MODEL_ID: Final[str] = "glm-5.3-advisor"
 HOST: Final[str] = "127.0.0.1"
 DEFAULT_PORT: Final[int] = 8730
 MAX_BODY: Final[int] = 4 * 1024 * 1024
