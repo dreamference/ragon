@@ -2003,6 +2003,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// The button runs `ragon-admin`, which a Windows node does not have: not even a file of that name
+    /// beside the launcher may bring back a button that answers 502 on every click.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_remote_access_node_is_not_offered_the_phone_button() {
+        let home = scratch("phone-admin-windows");
+        let launcher = home.join("ragon.exe");
+        for name in ["ragon-admin", "ragon-admin.exe"] {
+            std::fs::write(home.join(name), "").unwrap();
+        }
+        assert_eq!(phone_admin_for(&home, &launcher, true), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn ipv6_lan_addresses_are_host_names_but_loopback_and_multicast_are_not() {
         let v6 = |text: &str| lan_ipv6(text.parse().unwrap());
