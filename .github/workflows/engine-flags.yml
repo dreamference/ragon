@@ -30,3 +30,5 @@ jobs:
           git init -q ragon-engine
           git -C ragon-engine fetch --depth 1 https://github.com/dreamference/ragon-engine.git $pins
       - run: python -m pytest -q tests/check_pinned_engine_flags.py
+      # Hugging Face says whether each revision a download is pinned to is still there.
+      - run: python scripts/check_model_pins.py
