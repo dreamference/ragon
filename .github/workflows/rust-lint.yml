@@ -82,5 +82,8 @@ jobs:
           components: clippy
       - name: Clippy (ragon-rs/watchdog)
         run: |
+          set -euo pipefail
           mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
-          cd ragon-rs/watchdog && cargo clippy --all-targets -- -D warnings
+          trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml' EXIT
+          # In a subshell, so the step is still in the checkout when it puts the manifest back.
+          (cd ragon-rs/watchdog && cargo clippy --all-targets -- -D warnings)
