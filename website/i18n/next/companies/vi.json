@@ -10,7 +10,7 @@
   "companies.business_price": "[[companies_month]] USD một tháng",
   "companies.business_terms": "Thanh toán theo năm ([[companies_price]] USD một năm). Tối đa [[companies_nodes]] nút. Giá khởi điểm.",
   "companies.business_node": "Nút là máy phục vụ mô hình. Không giới hạn số người dùng và máy tính khách.",
-  "companies.business_includes": "Thông báo bảo mật, và 15 tháng sửa lỗi cho mỗi dòng phát hành dài hạn.",
+  "companies.business_includes": "Thỏa thuận hỗ trợ có chữ ký, thông báo bảo mật và 15 tháng sửa lỗi cho mỗi dòng phát hành dài hạn.",
   "companies.business_video": "Cuộc gọi video cho sự cố nghiêm trọng.",
   "companies.business_text": "Hỗ trợ trong giờ hành chính, phản hồi đầu tiên trong bốn giờ hành chính. Hỗ trợ dài hạn từ bản phát hành 1.0.",
   "companies.enterprise": "Tập đoàn",

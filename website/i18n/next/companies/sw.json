@@ -10,7 +10,7 @@
   "companies.business_price": "USD [[companies_month]] kwa mwezi",
   "companies.business_terms": "Inatozwa kwa mwaka (USD [[companies_price]] kwa mwaka). Nodi hadi [[companies_nodes]]. Bei ya utangulizi.",
   "companies.business_node": "Nodi ni mashine inayohudumia modeli. Hakuna kikomo cha watumiaji wala kompyuta za wateja.",
-  "companies.business_includes": "Arifa za usalama, na marekebisho ya miezi 15 kwa kila mfululizo wa matoleo ya muda mrefu.",
+  "companies.business_includes": "Mkataba wa usaidizi uliotiwa saini, arifa za usalama, na marekebisho ya miezi 15 kwa kila mfululizo wa matoleo ya muda mrefu.",
   "companies.business_video": "Simu ya video kwa matatizo makubwa.",
   "companies.business_text": "Msaada saa za kazi, na jibu la kwanza ndani ya saa nne za kazi. Msaada wa muda mrefu kuanzia toleo la 1.0.",
   "companies.enterprise": "Shirika kubwa",

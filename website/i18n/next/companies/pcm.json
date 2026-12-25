@@ -10,7 +10,7 @@
   "companies.business_price": "Na [[companies_month]] USD for each month",
   "companies.business_terms": "Dem go charge am for year ([[companies_price]] USD for each year). Up to [[companies_nodes]] nodes. First-time price.",
   "companies.business_node": "One node na machine wey dey serve di model. No limit for users and client computers.",
-  "companies.business_includes": "Security notices, and 15 months of fix dem for every long-term release line.",
+  "companies.business_includes": "Support agreement wey both sides sign, security notices, and 15 months of fix dem for every long-term release line.",
   "companies.business_video": "Video call for serious problem dem.",
   "companies.business_text": "Support for business hours, with first reply inside four business hours. Long-term support from di 1.0 release.",
   "companies.enterprise": "Big company",

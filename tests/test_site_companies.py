@@ -335,6 +335,8 @@ def test_the_business_card_lists_what_the_support_terms_promise(code: str) -> No
     strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
     line = strings["companies.business_includes"]
     assert "15" in line
+    if code == "en":
+        assert line.startswith("Signed support agreement, security notices, ")
     if code != "en":
         assert line != ENGLISH["companies.business_includes"]
     card = f"<p>{strings['companies.business_node']}</p>\n<p>{line}</p>"
