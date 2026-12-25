@@ -499,7 +499,7 @@ mod tests {
 
     /// #3031: a socket's path that is too long for the system is refused before anything is looked at, which
     /// says nothing about a daemon.
-    #[tokio::test]
+    #[test]
     async fn no_daemon_runs_where_a_long_path_has_no_socket() {
         let folder = home(&["app-server-daemon/app-server.pid", "app-server-daemon/drop-selection"]).await;
         let long = folder.path().join("x".repeat(120));
