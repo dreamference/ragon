@@ -59,8 +59,75 @@ SITE_PAGES: Final[tuple[tuple[str, str, str], ...]] = (
 )
 # The front page's sections that state facts. The others are headlines ("Nothing leaves the machine"),
 # comparisons and samples, which leave their exceptions out; so does the privacy page's section on the program.
-FRONT_SECTIONS: Final[frozenset[str]] = frozenset(
-    {"fit", "benchmarks", "platforms", "faq", "companies"}
+# The plans are taken from the companies page, which has them in full.
+FRONT_SECTIONS: Final[frozenset[str]] = frozenset({"fit", "benchmarks", "platforms", "faq"})
+# The companies page's opening (what is free, what is paid) and its plan cards are one passage.
+PLANS: Final[str] = "plans"
+# "Free" as said of a program, not of disk or memory.
+FREE: Final[str] = (
+    r"^free$|\bfree (?:and|of charge|to use|for|forever|software|plan|version|trial)\b|"
+    r"\b(?:is|are|be|stays?|remains?|really|completely|always|for|a) free\b(?! (?:at|when|waits?|chat|memory|disk|space)\b)"
+)
+# Passages that belong together: whatever speaks of the subject on the left is shown with the passage on the right
+# (its address, and a part of its title or text), which has the other half or the conditions. The rule goes by
+# the subject and not by the sentence, so it holds for a sentence that is written later.
+BELONGS: Final[tuple[tuple[re.Pattern[str], str, str], ...]] = (
+    (
+        re.compile(
+            rf"/#procurement\b|{FREE}|[$€£]\d|\b(?:gratis|pric(?:e[sd]?|ing)|paid|pay(?:s|ing|ments?)?|money|usd|"
+            r"invoices?(?!\.)|euros?|dollars?|cents?|fees?|charge[sd]?|billed|billing|subscriptions?|electricity|"
+            r"costs?(?! (?:of|context|results)\b))\b",
+            re.IGNORECASE | re.MULTILINE,
+        ),
+        f"/en/companies/#{PLANS}",
+        "",
+    ),
+    (
+        re.compile(r"air.?gap", re.IGNORECASE),
+        "/docs/reference/privacy/",
+        ": Air-gapped sessions\n",
+    ),
+    (
+        re.compile(r"\b(?:32|36)[ -]?(?:gi?b|gigabytes?)\b", re.IGNORECASE),
+        "/docs/get-started/system-requirements/",
+        ": Memory tiers and 32 GiB refusal\n",
+    ),
+    (
+        re.compile(
+            r"\b(?:openid|oidc|(?<!node )sso|saml|ldap|entra|okta|keycloak)\b", re.IGNORECASE
+        ),
+        "/en/companies/#features",
+        "OpenID Connect provider",
+    ),
+)
+# What a title or a question may name: one kind of machine, one way in, one app. A passage whose title names one is
+# true of that one only, so it is offered only when the question names it too. DGX Spark is not here: the pages
+# take it as the usual node. A title that names three or more compares them.
+SCOPES: Final[tuple[re.Pattern[str], ...]] = tuple(
+    re.compile(rf"\b(?:{words})\b", re.IGNORECASE)
+    for words in (
+        r"macs?|macbooks?|imac|macos|apple|m[1-9]",
+        r"windows|win ?1[01]|powershell",
+        r"amd|ryzen|strix|radeon",
+        r"away|travel\w*|abroad|on the road|remote(?:ly)?|far away|another site|from (?:outside|anywhere)|overlay|"
+        r"netbird|relay|vpn",
+        "vs ?code|editors?|ide|extension",
+        "signal",
+        "matrix",
+        "telegram",
+        "discord",
+        "kakao(?:talk)?",
+        "wechat",
+    )
+)
+# An option's example value is no statement on what is supported.
+EXAMPLE: Final[re.Pattern[str]] = re.compile(r"^Option: .*\b(?:examples?:|e\.g\.)", re.MULTILINE)
+# A note under a table that bears one of these marks belongs to the rows with the same mark; one that speaks of
+# the rows as a whole keeps the table in one piece.
+MARKS: Final[str] = "†‡§¹²³"
+ALL_ROWS: Final[re.Pattern[str]] = re.compile(
+    r"(?:Apart from|Besides|Beyond|Other than|Except for|In addition to) (?:these|those|this|that|them)\b|"
+    r"(?:All|None|Any|Each|Both) of (?:these|those|them)\b|(?:These|Those|They)\b"
 )
 # Sentences of the pages that say more than is true, or are true of one feature and read as if of all of Ragon,
 # with their tracker issues. A passage that holds one is left
@@ -79,13 +146,14 @@ MAIL_LINK: Final[str] = "companies-mail"
 SKIPPED_TAGS: Final[frozenset[str]] = frozenset(
     {"header", "footer", "nav", "script", "style", "svg", "head", "button"}
 )
-# The documentation on prices, privacy and hardware: with the site's pages it is offered for every question.
+# The documentation on prices, privacy (who gets in, and who no longer does) and hardware: with the site's pages it is offered for every question.
 CORE_DOCS: Final[tuple[str, ...]] = (
     "reference/privacy.md",
     "get-started/system-requirements.md",
     "get-started/will-it-run.md",
     "community/faq.md",
-    "nodes/remote.md",
+    "nodes/accounts.md",
+    "nodes/enterprise-sign-in.md",
 )
 STOP: Final[frozenset[str]] = frozenset(
     "a an and are as at be been but by can could did do does for from had has have how i if in into is it its "
@@ -113,36 +181,82 @@ class Section:
     url: str
     blocks: list[str] = field(default_factory=list)
     rows: set[int] = field(default_factory=set)
+    tops: set[int] = field(default_factory=set)
 
     def whole(self) -> str:
         """Return the section's text."""
         return "\n\n".join(self.blocks)
 
+    def add_row(self, text: str, top: bool) -> None:
+        """Add a table row; ``top`` is true for the first one of a table."""
+        self.rows.add(len(self.blocks))
+        if top:
+            self.tops.add(len(self.blocks))
+        self.blocks.append(text)
+
     def pieces(self) -> list[tuple[int, ...]]:
         """Return the passages to cut, each as the numbers of its blocks.
 
-        A short section is one passage, so that no condition or exception is cut off. A longer one gives each
-        table row together with the paragraph before the table, and the whole; only a very long one is cut,
-        between paragraphs.
+        A section is one passage as long as it is short, and also when anything stands under a table in it, so
+        that no condition, exception or note is cut off. Else each table row is a passage too, with the paragraph
+        before its table. Only a very long section is cut: between paragraphs, its rows with their notes.
         """
         every = tuple(range(len(self.blocks)))
         length = len(self.whole())
         if length <= SECTION_CHARS:
             return [every] if " " in self.whole() else []
-        first = min(self.rows, default=0)
-        before = (first - 1,) if first else ()
-        found: list[tuple[int, ...]] = [(*before, row) for row in sorted(self.rows)]
+        found: list[tuple[int, ...]] = []
+        before: set[int] = set()
+        noted = False
+        for table in self.tables():
+            intro = tuple(n for n in (table[0] - 1,) if n >= 0 and n not in self.rows)
+            before.update(intro)
+            notes = self.notes(table[-1])
+            noted = noted or bool(notes)
+            if any(ALL_ROWS.match(self.blocks[note]) for note in notes[:1]):
+                found.append((*intro, *table, notes[0]))
+            else:
+                found.extend((*intro, row, *self.noted(intro, row, notes)) for row in table)
         if length <= WHOLE_CHARS:
-            return [*found, every]
+            return [every] if noted else [*found, every]
         group: tuple[int, ...] = ()
         for number in every:
-            if number in self.rows:
+            if number in self.rows or number in before:
                 continue
             if group and sum(len(self.blocks[n]) for n in (*group, number)) > SECTION_CHARS:
                 found.append(group)
                 group = ()
             group = (*group, number)
         return [*found, group] if group else found
+
+    def tables(self) -> list[list[int]]:
+        """Return the rows of each table."""
+        tables: list[list[int]] = []
+        for row in sorted(self.rows):
+            if tables and row not in self.tops and tables[-1][-1] == row - 1:
+                tables[-1].append(row)
+            else:
+                tables.append([row])
+        return tables
+
+    def notes(self, last: int) -> list[int]:
+        """Return the paragraphs under a table's last row, without the one that opens the next table."""
+        end = min((top for top in self.tops if top > last), default=len(self.blocks) + 1)
+        return list(range(last + 1, end - 1))
+
+    def noted(self, intro: tuple[int, ...], row: int, notes: list[int]) -> tuple[int, ...]:
+        """Return the notes that go with one row: its marks, and the paragraphs next to the table that fit."""
+        marked = [n for n in notes if self.blocks[n][0] in MARKS]
+        kept = [n for n in marked if self.blocks[n][0] in self.blocks[row]]
+        length = sum(len(self.blocks[n]) for n in (*intro, row, *kept))
+        for note in notes:
+            if note in marked:
+                continue
+            length += len(self.blocks[note])
+            if length > SECTION_CHARS or "\n" in self.blocks[note]:
+                break
+            kept.append(note)
+        return tuple(sorted(kept))
 
     def passage(self, piece: tuple[int, ...]) -> Passage:
         """Return one passage of the section."""
@@ -179,6 +293,7 @@ class PageReader(HTMLParser):
         self._heading: str | None = None
         self._head: list[str] = []
         self._row: list[str] | None = None
+        self._top = False
 
     def block(self, row: bool = False) -> None:
         """Close the running paragraph, heading text or table row."""
@@ -187,8 +302,10 @@ class PageReader(HTMLParser):
         if said:
             section = self.sections[-1][1]
             if row:
-                section.rows.add(len(section.blocks))
-            section.blocks.append(said)
+                section.add_row(said, self._top)
+                self._top = False
+            else:
+                section.blocks.append(said)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Track skipped parts, sections, headings and table rows."""
@@ -237,7 +354,7 @@ class PageReader(HTMLParser):
             cells = [" ".join(cell.split()) for cell in self._row]
             self._row = None
             if not self._head:
-                self._head = cells
+                self._head, self._top = cells, True
             elif len(cells) > 1:
                 self._text.append(labelled(self._head, cells))
                 self.block(row=True)
@@ -269,6 +386,26 @@ class PageReader(HTMLParser):
             self._row[-1] += data
 
 
+def joined(sections: list[Section], name: str, url: str) -> Section:
+    """Return sections of a page as one; each keeps its heading as a line."""
+    blocks: list[str] = []
+    for section in sections:
+        heading = section.title.removeprefix(name).removeprefix(": ")
+        blocks.extend([heading, *section.blocks] if heading else section.blocks)
+    return Section(name, url, blocks)
+
+
+def scopes(text: str) -> set[int]:
+    """Return which of the ``SCOPES`` a title or a question names."""
+    return {number for number, words in enumerate(SCOPES) if words.search(text)}
+
+
+def scope(title: str) -> set[int]:
+    """Return what a passage is limited to by its title; nothing for one that compares several."""
+    named = scopes(title)
+    return named if len(named) < 3 else set()
+
+
 def doc_url(relative: Path) -> str:
     """Return the published address of one documentation page."""
     stem = relative.with_suffix("")
@@ -297,12 +434,16 @@ def labelled(names: list[str], row: list[str]) -> str:
 class SiteIndex:
     """BM25 over the public pages' passages; nothing outside ``docs/`` and the built pages."""
 
-    def __init__(self, passages: list[Passage]) -> None:
+    def __init__(self, passages: list[Passage], belongs: bool = False) -> None:
         for passage in passages:
             for one in (passage, *passage.local.values()):
                 if UNFILLED.search(f"{one.title} {one.text}"):
                     raise ValueError(f"unfilled place in the passage {one.title!r} ({one.url})")
         self.passages = passages
+        self.belongs = [
+            (subject, self.other_half(url, part)) for subject, url, part in BELONGS if belongs
+        ]
+        self._scopes = [scope(passage.title) for passage in passages]
         self.core = [passage for passage in passages if passage.core]
         self._terms = [Counter(self.words(f"{p.title} {p.title} {p.text}")) for p in passages]
         self._lengths = [sum(counts.values()) for counts in self._terms]
@@ -310,6 +451,22 @@ class SiteIndex:
         self._frequency: Counter[str] = Counter()
         for counts in self._terms:
             self._frequency.update(counts.keys())
+
+    def other_half(self, url: str, part: str) -> Passage:
+        """Return a passage of ``BELONGS``; without it, the service must not start."""
+        for one in self.passages:
+            if one.url == url and part in f"{one.title}\n{one.text}":
+                return one
+        raise ValueError(f"no passage {part!r} at {url}, which belongs to others")
+
+    def together(self, passages: list[Passage]) -> list[Passage]:
+        """Return the passages, and after them those without which they would mislead."""
+        shown = list(passages)
+        for one in shown:
+            for subject, other in self.belongs:
+                if other not in shown and subject.search(f"{one.url}\n{one.title}\n{one.text}"):
+                    shown.append(other)
+        return shown
 
     @staticmethod
     def words(text: str) -> list[str]:
@@ -339,8 +496,22 @@ class SiteIndex:
                 continue
             core = relative.as_posix() in CORE_DOCS
             for part in cls.split(path.read_text(encoding="utf-8"), doc_url(relative)):
-                passages.extend(replace(part.passage(piece), core=core) for piece in part.pieces())
-        return cls([one for one in passages if not any(said in one.text for said in BLANKET)])
+                general = core and not scope(part.title)
+                pieces = part.pieces()
+                if any(
+                    url == part.url and key == f": {part.title.partition(': ')[2]}\n"
+                    for _, url, key in BELONGS
+                ):
+                    pieces = [tuple(range(len(part.blocks)))]
+                passages.extend(replace(part.passage(piece), core=general) for piece in pieces)
+        return cls(
+            [
+                one
+                for one in passages
+                if not any(said in one.text for said in BLANKET) and not EXAMPLE.search(one.text)
+            ],
+            belongs=True,
+        )
 
     @classmethod
     def site(cls, root: Path) -> list[Passage]:
@@ -364,6 +535,11 @@ class SiteIndex:
             reader = PageReader(url, name)
             reader.feed(page)
             reader.block()
+            if render == "render_companies":
+                parts = [one for anchor, one in reader.sections if anchor in ("", PLANS)]
+                rest = [one for anchor, one in reader.sections if anchor not in ("", PLANS)]
+                there = any(anchor == PLANS for anchor, _ in reader.sections)
+                return [joined(parts, name, f"{url}#{PLANS}"), *rest] if there else rest
             return [
                 section for anchor, section in reader.sections if path or anchor in FRONT_SECTIONS
             ]
@@ -414,7 +590,7 @@ class SiteIndex:
         sections = [Section(url, url)]
         page = ""
         names: list[str] = []
-        joint = ""
+        joint, top = "", False
 
         def add(said: str, hangs: bool) -> None:
             section = sections[-1]
@@ -431,7 +607,7 @@ class SiteIndex:
         for number, part in enumerate(FENCED.split(markdown)):
             if number % 2:
                 add(textwrap.dedent("\n".join(part.strip("\n").split("\n")[1:-1])), hangs=True)
-                joint = "\n"
+                names, joint = [], "\n"
                 continue
             for line in shown(part).splitlines():
                 found = HEADING.match(line)
@@ -446,11 +622,10 @@ class SiteIndex:
                         cell.strip().replace("\\|", "|") for cell in CELL.split(line.strip()[1:-1])
                     ]
                     if not names:
-                        names = row
+                        names, top = row, True
                     elif not all(set(cell) <= set("-: ") for cell in row):
-                        section = sections[-1]
-                        section.rows.add(len(section.blocks))
-                        section.blocks.append(labelled(names, row))
+                        sections[-1].add_row(labelled(names, row), top)
+                        top = False
                 elif line.strip():
                     add(
                         " ".join(line.split()),
@@ -458,12 +633,14 @@ class SiteIndex:
                         and not (joint == " " and line[0] == " " and not ITEM.match(line)),
                     )
                     names, joint = [], " "
-                elif joint:
-                    joint = ""
+                else:
+                    names, joint = [], ""
         return [section for section in sections if section.blocks]
 
     def search(self, query: str, limit: int = 8, minimum: float = 1.5) -> list[Passage]:
         """Return the best passages for a query, or nothing when none is close enough.
+
+        A passage limited to one machine, way in or app is left out unless the query names that.
 
         Args:
             query: The question or its English search words.
@@ -474,9 +651,12 @@ class SiteIndex:
             Passages, best first.
         """
         terms = set(self.words(query))
+        named = scopes(query)
         count = len(self.passages)
         scored: list[tuple[float, int]] = []
         for index, counts in enumerate(self._terms):
+            if self._scopes[index] and not self._scopes[index] & named:
+                continue
             score = 0.0
             for term in terms:
                 seen = counts.get(term, 0)
@@ -487,7 +667,8 @@ class SiteIndex:
                     length = 0.25 + 0.75 * self._lengths[index] / self._average
                     score += rarity * seen * 2.2 / (seen + 1.2 * length)
             if score:
-                scored.append((score, index))
+                # What is said of the very thing the question names goes before what is said in general.
+                scored.append((score * (2 if self._scopes[index] else 1), index))
         scored.sort(key=lambda one: (-one[0], one[1]))
         if not scored or scored[0][0] < minimum:
             return []

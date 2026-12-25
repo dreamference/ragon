@@ -256,7 +256,7 @@ class Assistant:
 
         Of the model's replies only numbers are read, and whether the check says "none". The first look is at every
         passage on prices, privacy and hardware and at the search's; the second is at the few the first one named;
-        and each one chosen is then checked alone against the question.
+        and each one chosen is then checked alone against the question, with what belongs to it.
         """
         core = self.index.core
         offered = [*core, *(passage for passage in found if not passage.core)]
@@ -281,10 +281,11 @@ class Assistant:
         kept = []
         for one in chosen:
             yield chosen
-            user = f"PASSAGE\n\n{one.title}\n{one.text}\n\nQUESTION\n\n{question}"
+            read = self.quoted(self.index.together([one]), "en")
+            user = f"PASSAGE\n\n{read}\n\nQUESTION\n\n{question}"
             if ANSWERED.match(ask(CHECK_PROMPT, user, 60)):
                 kept.append(one)
-        yield kept
+        yield self.index.together(kept)
 
     @staticmethod
     def quoted(passages: list[Passage], code: str) -> str:
