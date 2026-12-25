@@ -2929,6 +2929,15 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_declares_no_browser_server() -> anyhow::Result<()> {
+        // #2960: its tools would be listed and every call would fail.
+        let home = tempfile::tempdir()?;
+        assert_eq!(composer_launch(home.path(), true, false, false).await, ["ragon", "app-server"]);
+        assert_eq!(composer_launch(home.path(), true, true, false).await, ["ragon"]);
+        Ok(())
+    }
+
     /// Asks the real machine, so a native run on each system checks its own answer: nothing on Windows (#1228).
     #[test]
     async fn the_browser_mention_follows_what_this_machine_can_drive() -> anyhow::Result<()> {
