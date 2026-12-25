@@ -1,0 +1,13 @@
+--- a/codex-rs/linux-sandbox/src/bwrap.rs
++++ b/codex-rs/linux-sandbox/src/bwrap.rs
+@@ -444,2 +444,10 @@ fn create_filesystem_args(
+         .collect::<Vec<_>>();
++    // Ragon: a granted file has nothing below it to protect, and no mount can be made there.
++    for writable_file in writable_roots
++        .iter_mut()
++        .filter(|w| !w.root.as_path().is_dir())
++    {
++        writable_file.read_only_subpaths.clear();
++        writable_file.protected_metadata_names.clear();
++    }
+     if writable_roots.is_empty()

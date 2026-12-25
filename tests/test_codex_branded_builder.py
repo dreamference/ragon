@@ -681,6 +681,9 @@ def test_the_patches_stay_small():
     # Tracker #2789: 0071 closes the Windows sandbox account's loopback with the filters of
     # ragon-rs/windows_loopback.rs. Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0071-sandbox-loopback.patch") <= 8_505
+    # Tracker #2588: 0075 leaves out the masks below a writable root that is a file, where no mount can
+    # be made. Its allowance is its own size.
+    assert sizes.pop("0075-one-file-write-grant.patch") <= 525
     # Tracker #2772: 0001 rebrands the expected usage lines of the plugin marketplace help test, which
     # is inline in cli/src/main.rs, where the test patches of codex-tests/ cannot reach (815 bytes).
     assert sum(sizes.values()) - sign_in_growth - log_growth < 133_294
