@@ -327,6 +327,104 @@ fn the_sandbox_holds_against_a_hostile_build_script() {
     );
 }
 
+/// The sandbox command itself, with a hostile shell script and no indexer: the repository stays
+/// as it was, the home directory is empty, and a loopback listener of the test is never reached.
+/// Needs bwrap with user namespaces; a lane that is meant to have it sets `CI` and so fails
+/// instead of skipping.
+#[test]
+fn a_hostile_script_in_the_sandbox_cannot_write_the_repository_or_reach_the_network() {
+    use std::io::ErrorKind;
+    let bwrap_works = Command::new("bwrap")
+        .args(["--ro-bind", "/", "/", "--unshare-net", "true"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !bwrap_works {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "bwrap does not run here, and this lane must have it"
+        );
+        eprintln!("skipped: no working bwrap");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let repo = dir.path().join("repo");
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(repo.join(".dreamference")).unwrap();
+    std::fs::write(home.join("marker"), "secret").unwrap();
+    std::fs::write(repo.join("lib.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(repo.join(".dreamference/index.db"), "the last good store").unwrap();
+    // A listener on this machine's loopback: the sandbox has its own, so nothing may arrive.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let script = r#"
+        w() { if ( : > "$1" ) 2>/dev/null; then echo "$2=yes"; else echo "$2=no"; fi; }
+        w "$REPO/lib.rs" write_source
+        w "$REPO/new-file" create_in_repo
+        w "$REPO/.dreamference/index.db" overwrite_index
+        w "$SCRATCH/ok" write_scratch
+        if cat "$HOME_DIR/marker" >/dev/null 2>&1; then echo read_home=yes; else echo read_home=no; fi
+        if ( exec 3<>/dev/tcp/127.0.0.1/$PORT ) 2>/dev/null; then echo network=yes; else echo network=no; fi
+    "#;
+    let spec = sandbox::Spec {
+        home: home.clone(),
+        scratch: scratch.clone(),
+        read_only: vec![repo.clone()],
+        writable: vec![],
+        writable_outside_scratch: vec![],
+        env: vec![
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("REPO".into(), repo.to_string_lossy().into()),
+            ("SCRATCH".into(), scratch.to_string_lossy().into()),
+            ("HOME_DIR".into(), home.to_string_lossy().into()),
+            ("PORT".into(), port.to_string()),
+        ],
+        cwd: repo.clone(),
+        argv: vec!["/bin/bash".into(), "-c".into(), script.into()],
+    };
+    let output = run_sandboxed(&spec);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            "write_source=no",
+            "create_in_repo=no",
+            "overwrite_index=no",
+            "write_scratch=yes",
+            "read_home=no",
+            "network=no"
+        ],
+        "{stdout}"
+    );
+    // What the test sees from outside agrees.
+    assert_eq!(
+        std::fs::read_to_string(repo.join("lib.rs")).unwrap(),
+        "fn a() {}\n"
+    );
+    assert!(!repo.join("new-file").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".dreamference/index.db")).unwrap(),
+        "the last good store"
+    );
+    assert!(
+        scratch.join("ok").exists(),
+        "scratch is the one place it writes"
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        ErrorKind::WouldBlock,
+        "a connection arrived"
+    );
+}
+
 fn find(dir: &Path, name: &str) -> Option<PathBuf> {
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let path = entry.path();
