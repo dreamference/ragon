@@ -56,7 +56,9 @@ def test_every_language_has_the_band_strings(code: str) -> None:
     assert "[[companies_enterprise_month]]" in strings["companies.enterprise_price"]
     assert "[[companies_enterprise_price]]" in strings["companies.enterprise_terms"]
     # The prices and the node count are written once, in the builder; no string repeats them.
-    assert not [k for k, v in strings.items() if re.search(r"(?:5|10|60|120)[,. \u00a0]?000|\b40\b", v)]
+    assert not [
+        k for k, v in strings.items() if re.search(r"(?:5|10|60|120)[,. \u00a0]?000|\b40\b", v)
+    ]
     assert "0.9.13" in strings["companies.available"]
     footer = json.loads((I18N.parent / "footer" / f"{code}.json").read_text(encoding="utf-8"))
     assert "Ragon" in strings["companies.title"] and "Ragon" in footer["footer.companies"]
@@ -96,7 +98,9 @@ def test_each_page_shows_the_address_as_link_and_text(code: str) -> None:
         assert re.search(rf"(?<!\d){amount}[,.\u00a0]000(?!\d)", band), amount
     assert re.search(r"(?<![\d,.\u00a0])40(?![,.]?\d)", band)
     for gone in ("600", "1.200", "2.400", "4.800", "15.000", "25.000", "2.000", "24.000", "50.000"):
-        assert not re.search(rf"(?<![\d,.\u00a0]){gone.replace('.', '[,.\u00a0]')}(?!\d)", band), gone
+        assert not re.search(rf"(?<![\d,.\u00a0]){gone.replace('.', '[,.\u00a0]')}(?!\d)", band), (
+            gone
+        )
 
 
 def test_the_address_is_written_in_one_source_file() -> None:
