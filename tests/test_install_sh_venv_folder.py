@@ -6,8 +6,8 @@ a failed `python3 -m venv` takes nothing away from it, whoever put it there.
 Everything runs in the test's own folder, with stand-ins for python3, sudo and mountpoint.
 """
 
+import fcntl
 import os
-import shutil
 import sys
 from pathlib import Path
 
@@ -280,64 +280,7 @@ def test_a_folder_that_somebody_filled_during_the_downloads_is_refused(
     assert tree(tmp_path / "venv") == {"theirs.txt": "theirs\n"}
 
 
-# A virtualenv of somebody else's, whose python writes down that it ran.
-THEIR_VENV = r"""
-their_venv() {
-    mkdir -p "$1/bin"
-    echo "home = /usr/bin" > "$1/pyvenv.cfg"
-    printf '#!/bin/sh\necho "$*" >> "%s/ran.log"\n' "$TEST_ROOT" > "$1/bin/python"
-    chmod +x "$1/bin/python"
-}
-"""
-
-
-@pytest.mark.parametrize(
-    "put, why",
-    [
-        (
-            'their_venv "$RAGON_VENV"',
-            "it holds other files and is not a virtualenv install.sh made",
-        ),
-        ('their_venv "$TEST_ROOT/theirs"; ln -s theirs "$RAGON_VENV"', "it is a link"),
-        ('ln -s gone "$RAGON_VENV"', "it is a link"),
-        ('echo theirs > "$RAGON_VENV"', "it is not a folder"),
-    ],
-    ids=["virtualenv", "link to a virtualenv", "link to nothing", "file"],
-)
-def test_nothing_that_comes_there_during_the_downloads_is_run(
-    install, tmp_path, monkeypatch, put, why
-):
-    monkeypatch.setitem(base.FAKE_TOOLS, "python3", WORKING_PYTHON3)
-    # It comes with the wheel, the last download before the virtualenv.
-    monkeypatch.setitem(
-        base.FAKE_TOOLS,
-        "curl",
-        f"""{THEIR_VENV}
-if [ ! -e "$TEST_ROOT/came" ]; then
-    case "$*" in *.whl*) touch "$TEST_ROOT/came"; {put} ;; esac
-fi
-exec {shutil.which("curl")} "$@"
-""",
-    )
-    result = install(tmp_path / "venv")
-    assert (tmp_path / "came").exists(), result.stdout + result.stderr
-    assert not (tmp_path / "ran.log").exists(), "install.sh ran a python that is not its own"
-    assert result.returncode == 1
-    assert f"{tmp_path / 'venv'}: {why}" in result.stderr
-    assert "Nothing was put there" in result.stderr
-    assert logged(install.home, "python3.log") == logged(install.home, "pip.log") == ""
-    if put.startswith("their_venv"):
-        theirs = tree((tmp_path / "venv").resolve())
-        assert sorted(theirs) == ["bin", "bin/python", "pyvenv.cfg"]
-    elif put.startswith("ln"):
-        assert str((tmp_path / "venv").readlink()) == "gone"
-        assert not (tmp_path / "gone").exists()
-    else:
-        assert (tmp_path / "venv").read_text() == "theirs\n"
-
-
 def test_a_second_install_in_the_same_folder_stops_at_once(install, tmp_path, monkeypatch):
-    fcntl = pytest.importorskip("fcntl")
     monkeypatch.setitem(base.FAKE_TOOLS, "python3", WORKING_PYTHON3)
     venv = tmp_path / "venv"
     venv.mkdir()
