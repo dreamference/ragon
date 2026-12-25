@@ -1,6 +1,8 @@
 // A stand-in for the node's admin endpoint, the far end of `connectAdmin`: the page under test uses the real
 // transport, and every message that leaves it lands here, is recorded, and is answered from a small state
 // the test owns. Only the machine on the other side is replaced.
+import { act } from "react";
+import { expect } from "vitest";
 import type { connectAdmin } from "../production";
 
 type AdminMessage = Parameters<Parameters<typeof connectAdmin>[0]>[0];
@@ -46,4 +48,36 @@ export function fakeNode(options: {
     return reply({ ok: true, result: { ok: outcome.ok ?? true, ...outcome } });
   };
   return { send, received, events };
+}
+
+/** Types into a controlled input the way a person does, so the page's onChange runs. */
+export async function typeInto(el: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+/** Waits, without a fixed delay, until a change ran on the node after `before` and the page re-read `reread` after it. */
+export async function settled(node: { events: string[] }, before: number, reread: string) {
+  for (let turn = 0; turn < 400; turn++) {
+    const ran = node.events.findIndex((event, at) => at >= before && event.startsWith("do:"));
+    if (ran >= 0 && node.events.slice(ran).includes(`read:${reread}`)) break;
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  }
+  await act(async () => undefined);
+}
+
+/** The confirmation dialog of a dangerous action: the password, the node's name where it is asked, then the confirming button. */
+export async function confirmDialog(node: { events: string[] }, nodeName: string, reread: string) {
+  const before = node.events.length;
+  const dialog = document.body.querySelector("dialog, [role=dialog]");
+  expect(dialog, "the confirmation dialog did not open").toBeTruthy();
+  const password = dialog!.querySelector<HTMLInputElement>("input[type=password]");
+  if (password) await typeInto(password, "pw");
+  const named = dialog!.querySelector<HTMLInputElement>("[data-testid=confirm-node-name]");
+  if (named) await typeInto(named, nodeName);
+  const buttons = dialog!.querySelectorAll<HTMLButtonElement>(".dialog-buttons button");
+  await act(async () => buttons[buttons.length - 1].click());
+  await settled(node, before, reread);
 }

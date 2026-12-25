@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connectAdmin } from "../../production";
 import type { AdminTransport, NodeInfo, Session } from "../../transport";
-import { fakeNode, PRIMARY, type Outcome, type Risk } from "../fakeNode";
+import { confirmDialog, fakeNode, PRIMARY, settled, typeInto, type Outcome, type Risk } from "../fakeNode";
 import { AccountsPage } from "./AccountsPage";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -83,40 +83,12 @@ async function open(state: State) {
 }
 const control = (id: string) => host.querySelector<HTMLElement>(`[data-admin-control="${id}"]`);
 const press = async (el: HTMLElement | null | undefined) => { expect(el).toBeTruthy(); await act(async () => el!.click()); };
-const typeInto = async (el: HTMLInputElement, value: string) => {
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-};
-// The confirmation dialog: the administrator's password, then the confirming button.
-async function confirm(n: { events: string[] }) {
-  const before = n.events.length;
-  const dialog = document.body.querySelector("dialog, [role=dialog]") ?? host;
-  const password = dialog.querySelector<HTMLInputElement>("input[type=password]");
-  if (password) await typeInto(password, "pw");
-  // Some actions also ask for the node's name, typed.
-  const named = dialog.querySelector<HTMLInputElement>("[data-testid=confirm-node-name]");
-  if (named) await typeInto(named, node.name);
-  const buttons = document.body.querySelectorAll<HTMLButtonElement>(".dialog-buttons button");
-  expect(buttons.length, "the confirmation dialog did not open").toBeGreaterThan(0);
-  await act(async () => buttons[buttons.length - 1].click());
-  await settled(n, before);
-}
+const confirm = (n: { events: string[] }) => confirmDialog(n, node.name, "node.user.list");
 // A button that acts at once, without a confirmation.
 async function pressAndSettle(n: { events: string[] }, el: HTMLElement | null | undefined) {
   const before = n.events.length;
   await press(el);
-  await settled(n, before);
-}
-// Waits, without a fixed delay, until the change ran on the node and the page re-read the list after it.
-async function settled(node_: { events: string[] }, before: number) {
-  for (let turn = 0; turn < 400; turn++) {
-    const ran = node_.events.findIndex((event, at) => at >= before && event.startsWith("do:"));
-    if (ran >= 0 && node_.events.slice(ran).includes("read:node.user.list")) break;
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
-  }
-  await act(async () => undefined);
+  await settled(n, before, "node.user.list");
 }
 
 const fresh = (): State => ({
