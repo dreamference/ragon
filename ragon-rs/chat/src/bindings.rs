@@ -368,6 +368,15 @@ pub struct Primary {
     pub service_key: String,
     /// The primary's CA, when it has its own.
     pub ca_pem: Option<Vec<u8>>,
+    /// The node's id, which its cluster's certificate has to name; an older pairing wrote none.
+    pub node_id: Option<String>,
+}
+
+/// The authority a primary is trusted by, and the id of that primary.
+#[derive(Clone, Copy, Debug)]
+pub struct Authority<'a> {
+    pub pem: &'a [u8],
+    pub node_id: Option<&'a str>,
 }
 
 /// What a person reads when their code was not judged, so it was not counted.
@@ -393,10 +402,14 @@ pub struct Redeemed {
 ///
 /// # Errors
 /// The folder cannot be written.
-pub fn write_primary(dir: &Path, gate: &str, node: &str, ca_pem: Option<&[u8]>) -> std::io::Result<()> {
+pub fn write_primary(dir: &Path, gate: &str, node: &str, authority: Option<Authority<'_>>) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    write_private(&dir.join("primary.json"), &json!({ "gate": gate, "node": node }).to_string())?;
-    if let Some(pem) = ca_pem {
+    let mut primary = json!({ "gate": gate, "node": node });
+    if let Some(id) = authority.and_then(|authority| authority.node_id) {
+        primary["node_id"] = id.into();
+    }
+    write_private(&dir.join("primary.json"), &primary.to_string())?;
+    if let Some(Authority { pem, .. }) = authority {
         write_private(&dir.join("primary-ca.pem"), &String::from_utf8_lossy(pem))?;
     }
     Ok(())
@@ -460,7 +473,8 @@ impl Primary {
         let value: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("primary.json")).ok()?).ok()?;
         let gate = value.get("gate")?.as_str()?.trim_end_matches('/').to_string();
         let node = value.get("node").and_then(Value::as_str).unwrap_or("this node").to_string();
-        Some(Primary { gate, node, service_key, ca_pem: std::fs::read(dir.join("primary-ca.pem")).ok() })
+        let node_id = value.get("node_id").and_then(Value::as_str).map(str::to_string);
+        Some(Primary { gate, node, service_key, ca_pem: std::fs::read(dir.join("primary-ca.pem")).ok(), node_id })
     }
 
     /// The Kakao request path bounds every input before constructing a primary client.
@@ -482,6 +496,7 @@ impl Primary {
             node: config.get("node").and_then(Value::as_str).unwrap_or("this node").into(),
             service_key: key.into(),
             ca_pem,
+            node_id: config.get("node_id").and_then(Value::as_str).map(str::to_string),
         })
     }
 
@@ -491,16 +506,13 @@ impl Primary {
         let mut builder = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10));
         if kakao {
             builder = builder.redirect(reqwest::redirect::Policy::none());
-            if let Some(pem) = &self.ca_pem {
-                let certificate = reqwest::Certificate::from_pem(pem).map_err(|_| Refused::Unreachable)?;
-                builder = builder.add_root_certificate(certificate);
-            }
-            return builder.build().map_err(|_| Refused::Unreachable);
         }
-        if let Some(pem) = &self.ca_pem
-            && let Ok(cert) = reqwest::Certificate::from_pem(pem)
-        {
-            builder = builder.add_root_certificate(cert);
+        if let Some(pem) = &self.ca_pem {
+            // The service key goes to this one primary: a former one has the cluster's certificate too.
+            let gate = reqwest::Url::parse(&self.gate).map_err(|_| Refused::Unreachable)?;
+            let (host, port) = (gate.host_str().unwrap_or_default(), gate.port_or_known_default().unwrap_or_default());
+            let trust = ragon_web_server::accounts_forward::trust(pem, self.node_id.as_deref(), host, port, true);
+            builder = builder.use_preconfigured_tls(trust.config().map_err(|_| Refused::Unreachable)?);
         }
         builder.build().map_err(|_| Refused::Unreachable)
     }
@@ -1161,7 +1173,7 @@ mod tests {
         matrix_and_wechat().save(&real).unwrap();
         std::os::unix::fs::symlink(&real, &linked).unwrap();
         let before = std::fs::read(path(&real)).unwrap();
-        let primary = Primary { gate: "http://gate.test".into(), node: "node".into(), service_key: "key".into(), ca_pem: None };
+        let primary = Primary { gate: "http://gate.test".into(), node: "node".into(), service_key: "key".into(), ca_pem: None, node_id: None };
         let redeemed = || Redeemed { username: "ada".into(), key: "key-2".into() };
         for kind in ["kakao", "wechat", "wecom"] {
             assert!(persist(&linked, &primary, kind, "w", "chat", redeemed()).is_err(), "{kind}");

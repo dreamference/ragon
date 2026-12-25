@@ -132,8 +132,8 @@ fn gate_url(base: &str) -> Result<reqwest::Url, String> {
 
 /// The client for `account`'s primary at `base`, and the origin to call. An address on the overlay
 /// is proven first and must be that primary ([`crate::relay_forward::overlay_primary`]); it is then
-/// called at its overlay name. HTTPS trusts the account's own CA and nothing else.
-async fn relay_client(
+/// called at its overlay name. HTTPS trusts that primary by the account's own CA and nothing else.
+pub(crate) async fn relay_client(
     base: reqwest::Url,
     account: &Account,
     resolver: crate::auth::Resolver<'_>,
@@ -150,8 +150,6 @@ async fn relay_client(
         let pin = Host::current()
             .and_then(|host| load_pin_at(host, &account.home, &account.primary, base.as_str()))
             .map_err(|refusal| refusal.to_string())?;
-        let ca = reqwest::Certificate::from_pem(pin.pem.as_bytes())
-            .map_err(|_| "Cannot load the primary CA.")?;
         let bound = crate::relay_forward::overlay_primary(
             resolver,
             &account.home,
@@ -176,10 +174,9 @@ async fn relay_client(
                 .map_err(|_| "The primary has no usable VPN name.")?;
             (at_name, bound.apply(builder))
         } else {
-            let builder = direct()?
-                .apply(builder)
-                .tls_built_in_root_certs(false)
-                .add_root_certificate(ca);
+            let trust =
+                crate::auth::pin::trust(pin.pem.as_bytes(), &account.primary, base.as_str());
+            let builder = crate::proxy::trusting(direct()?.apply(builder), &trust);
             (base, builder)
         }
     } else if base.host_str() == Some("localhost") {
@@ -391,10 +388,10 @@ fn address_base(address: &str) -> Result<String, String> {
 /// Who asks: the active account of `auth.json` as one read found it. Its bearer and the id of the
 /// primary it signed in to stay together for the whole request, and the CA is the one pinned for that
 /// id, so an account switch meanwhile cannot send one account's bearer to another's primary.
-struct Account {
-    home: PathBuf,
-    bearer: String,
-    primary: String,
+pub(crate) struct Account {
+    pub(crate) home: PathBuf,
+    pub(crate) bearer: String,
+    pub(crate) primary: String,
 }
 
 impl Account {

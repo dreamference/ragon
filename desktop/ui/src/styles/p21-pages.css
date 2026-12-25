@@ -92,6 +92,8 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
 
 /* The Customize page: Skills and Plugins as cards in two columns (app-ui wave 3, area Pages). */
 .page-title { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; max-width: 760px; margin: 0 auto 16px; }
+/* The text gives way and wraps, so wide fonts do not push the tools to a second row (tracker #2666). */
+.page-title > div:first-child { flex: 1 1 240px; min-width: 0; }
 .page-tools { display: flex; align-items: center; gap: 8px; margin-top: -2px; }
 .page-tools input[type="search"] { width: 240px; height: 32px; padding: 0 14px; border-radius: var(--radius-pill); }
 .page-tools > .icon { width: 32px; height: 32px; justify-content: center; border-radius: 50%; }

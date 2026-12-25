@@ -1356,3 +1356,46 @@ async fn linux_and_mac_take_automations_before_the_scheduler_is_admitted() {
         assert_eq!(ask(&api, "POST", "/api/automations/daily-check/run", Value::Null).status, 503, "{system}");
     }
 }
+
+fn write_night_task(rig: &Rig, task_id: &str, status: &str) {
+    let tasks = rig.store.codex_home().join("night/tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    std::fs::write(
+        tasks.join(format!("{task_id}.json")),
+        serde_json::to_vec(&json!({
+            "id": task_id,
+            "repo": "/nonexistent/night-repo",
+            "task": "Fix flaky suite",
+            "status": status,
+            "history": [
+                { "at": "2026-12-05T01:00:00+00:00", "status": "queued" },
+                { "at": "2026-12-05T01:05:00+00:00", "status": status }
+            ],
+            "result": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+// Bug #2359.
+#[test]
+fn a_night_task_queued_by_a_repeating_automation_gets_a_run_with_its_result() {
+    let rig = rig();
+    let task_id = "20261205-0100-abc";
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone("nightly-fix")).status, 201);
+    // What the scheduler saves when a repeating automation queues a task: a finished, archived run that names the task.
+    let mut template_run = finished("run-tmpl-1", "nightly-fix", NOW, false);
+    template_run.archived = true;
+    template_run.final_message = Some(format!("Queued {task_id}"));
+    template_run.night_task_id = Some(task_id.to_owned());
+    rig.store.save_run(&template_run).unwrap();
+    write_night_task(&rig, task_id, "done");
+
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    let runs = listed.body["runs"].as_array().unwrap();
+    let night: Vec<&Value> = runs.iter().filter(|run| run["run_id"] == format!("night-{task_id}")).collect();
+    assert_eq!(night.len(), 1, "the task's own run with its result: {runs:?}");
+    assert_eq!(night[0]["state"], "done");
+    assert_eq!(night[0]["findings"], true);
+}
