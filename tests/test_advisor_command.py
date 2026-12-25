@@ -1664,13 +1664,13 @@ def test_an_older_setup_whose_peer_is_not_one_paired_node_keeps_the_pairing(
         "run",
         lambda *a, **k: asked.append(a) or subprocess.CompletedProcess([], 0, "", ""),
     )
-    assert not NodePairing.remove(names[0])
+    assert not NodePairing.remove("a" * 32)
     out = capsys.readouterr().out
     assert "ragon-admin advisor remove" in out and out.count("\n") == 1
     assert windows_scm.running and NodePairing.record_path("a" * 32).exists()
     assert asked == []  # so the other node keeps the pairing too
     assert run(env, "remove") == 0  # what the sentence says
-    assert NodePairing.remove(names[0]) and len(asked) == 1
+    assert NodePairing.remove("a" * 32) and len(asked) == 1
 
 
 def test_an_incoming_unpair_of_an_older_setup_tells_how_to_finish(
@@ -2777,6 +2777,26 @@ def test_a_failed_setup_clears_an_unreadable_left_over_link_file(env, closed):
     assert run(env, "setup", "--half", "0", "--peer", "p") == 1
     assert recorded(env) == {"state.json"}
     assert AdvisorState.read(env.root).previous_target == DESKTOP
+
+
+@pytest.mark.parametrize("name", LINK_FILES)
+def test_a_failed_setup_keeps_an_installed_link_file_it_cannot_read(env, closed, capsys, name):
+    """#2171: what a setup cannot record it cannot put back, so it refuses before any change."""
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    before = {entry: (env.root / entry).read_bytes() for entry in recorded(env)}
+    assert before.keys() == {*LINK_FILES, "state.json"}
+    sets = list(env.system.sets)
+    env.engine = FailingEngine()
+    unloads: list[bool] = []
+    env.engine.unload = lambda: unloads.append(True)
+    closed.add(env.root / name)
+    capsys.readouterr()
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    said = capsys.readouterr().out
+    closed.clear()
+    assert {entry: (env.root / entry).read_bytes() for entry in recorded(env)} == before
+    assert name in said and "Nothing was switched" in said and "put back" not in said
+    assert not unloads and env.system.sets == sets, "the running half was touched"
 
 
 @pytest.mark.parametrize("request_line", ["revoke-push", "cluster-leave", "certificate", "wipe"])

@@ -36,12 +36,24 @@ def _gone(pid: int) -> bool:
             state = (
                 Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
             )
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return True
         if state == "Z":
             return True
         time.sleep(0.05)
     return False
+
+
+def test_gone_returns_true_when_proc_stat_vanishes_mid_read(monkeypatch):
+    real_read_text = Path.read_text
+
+    def read_vanishing_stat(self, *args, **kwargs):
+        if self.as_posix() == "/proc/99999/stat":
+            raise ProcessLookupError(3, "No such process")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_vanishing_stat)
+    assert _gone(99999) is True
 
 
 @pytest.mark.skipif(

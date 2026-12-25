@@ -13,6 +13,7 @@ import contextlib
 import itertools
 import json
 import os
+import shutil
 import sqlite3
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -71,15 +72,29 @@ def signing_keys(tmp_path_factory: pytest.TempPathFactory) -> dict[str, bytes]:
     return keys
 
 
-SIGNERS: dict[bytes, AccountsJwt] = {}
+SIGNERS: dict[tuple[Path, bytes], AccountsJwt] = {}
 
 
 def signer_for(path: Path) -> AccountsJwt:
-    """The signer of the key at `path`, loaded once per key (loading an RSA key is slow)."""
-    data = path.read_bytes()
-    if data not in SIGNERS:
-        SIGNERS[data] = AccountsJwt(path, issuer="")
-    return SIGNERS[data]
+    """The signer of the key at `path`, loaded once per file and key (loading an RSA key is slow).
+
+    A signer goes on reading beside its own file, so one is never handed out for another path.
+    """
+    loaded = (path, path.read_bytes())
+    if loaded not in SIGNERS:
+        SIGNERS[loaded] = AccountsJwt(path, issuer="")
+    return SIGNERS[loaded]
+
+
+def test_a_signer_does_not_read_an_earlier_tests_folder(tmp_path, signing_keys):
+    """Every test reuses the module's keys, and the folder of an earlier one may be gone by then."""
+    paths = [tmp_path / name / "signing-key.pem" for name in ("earlier", "later")]
+    for path in paths:
+        path.parent.mkdir()
+        path.write_bytes(signing_keys[OLD])
+    signer_for(paths[0]).public.public_numbers()
+    shutil.rmtree(paths[0].parent)
+    assert signer_for(paths[1]).public.public_numbers()
 
 
 class FakeGroup:

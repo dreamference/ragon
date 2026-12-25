@@ -16,6 +16,7 @@ import pytest
 
 from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.node import node_pairing, node_remove
 from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
@@ -43,6 +44,15 @@ RAGON_PATHS = (
     ".ssh/ragon-node_ed25519",
     ".ssh/ragon-node_ed25519.pub",
 )
+
+
+@pytest.fixture(autouse=True)
+def no_advisor_service(monkeypatch):
+    """No Advisor service on this machine: the `subprocess.run` fakes here answer their own commands.
+
+    On Windows, pairing and removal first ask `sc.exe` whether an Advisor stage is registered.
+    """
+    monkeypatch.setattr(WindowsServiceManager, "exists", lambda self: False)
 
 
 @pytest.fixture
@@ -500,7 +510,9 @@ def test_a_wipe_keeps_the_link_to_data_that_it_could_not_delete(monkeypatch, cap
     with monkeypatch.context() as context:
         _refusing(monkeypatch, context, real / "settings")
         assert _wipe(token, TAG) == 1
-    assert capsys.readouterr().out == f"not wiped: could not delete {real}/settings; retry wipe\n"
+    assert (
+        capsys.readouterr().out == f"not wiped: could not delete {real / 'settings'}; retry wipe\n"
+    )
     assert link.is_symlink()
     assert _wipe(token, TAG) == 0
     assert not real.exists() and not os.path.lexists(link)
@@ -560,7 +572,7 @@ def test_a_wipe_that_cannot_delete_the_program_says_what_is_left(monkeypatch, ca
     _refusing(monkeypatch, monkeypatch, program.resolve())
     assert _wipe(token, TAG) == 0
     out = capsys.readouterr().out
-    assert "wiped; delete by hand on it: " in out and ".local/share/dreamference" in out
+    assert "wiped; delete by hand on it: " in out and str(Path(".local/share/dreamference")) in out
     assert auth.read_text() == "" and program.is_file()
     assert not NodeServe.consume_wipe_token(TAG, token, spend=False)
 
@@ -943,6 +955,48 @@ def test_a_reinstalled_machine_pairs_again_after_the_command_the_refusal_names(
     assert exited.value.code == 0
     assert not NodePairing.record_path(NODE_ID).exists()
     assert NodePairing.pin_host_keys(NODE_ID, [new])
+
+
+TWIN_ID = "0a1b2c3d-0000-4000-8000-00000000abce"
+
+
+@pytest.mark.parametrize("options", [[], ["--local-only"], ["--yes"], ["--yes", "--wipe"]])
+@pytest.mark.parametrize("wanted", ["spark-2", "SPARK-2", "0a1b2c3d", "10.0.0.2"])
+def test_a_name_that_fits_two_nodes_removes_neither_and_names_both(
+    paired, store, monkeypatch, capsys, options, wanted
+):
+    """#1964: the first of the two was removed."""
+    from dreamference.accounts import accounts_enterprise_admin, accounts_store  # noqa: F401
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    monkeypatch.setattr(accounts_store, "AccountsStore", lambda: store)
+    twin = {**NodePairing.stored(NODE_ID), "node": TWIN_ID}
+    if wanted == "10.0.0.2":  # what one is called is where the other one is
+        twin |= {"name": wanted, "address": "10.0.0.3"}
+    NodePairing._save(twin)
+    paths = [NodePairing.record_path(node) for node in (NODE_ID, TWIN_ID)]
+    before = [path.read_bytes() for path in paths]
+    with pytest.raises(SystemExit) as exited:
+        DreamferenceCLIController.run_cli(["node", "remove", wanted, *options])
+    said = capsys.readouterr().out
+    assert exited.value.code == 1 and "nothing was removed" in said
+    assert all(f"`ragon-admin node remove {node}`" in said for node in (NODE_ID, TWIN_ID))
+    assert not NodePairing.remove(wanted)
+    said = capsys.readouterr().out
+    assert said.count("\n") == 1 and NODE_ID in said and TWIN_ID in said
+    assert paired == [] and _key_live(store)
+    assert [path.read_bytes() for path in paths] == before
+
+
+def test_an_id_removes_its_node_whatever_the_others_are_called(paired, store):
+    """#1964: a whole id is one node's, also when it is the name of another node."""
+    NodePairing._save({**NodePairing.stored(NODE_ID), "node": TWIN_ID, "name": NODE_ID})
+    assert NodeRemove.remove(NODE_ID, store, local_only=True)["removed"]
+    assert NodePairing.stored(NODE_ID) is None and NodePairing.stored(TWIN_ID) is not None
+    NodePairing._save({"node": "b" * 32, "name": "house"})
+    NodePairing._save({"node": "house-2", "name": "b" * 32})
+    assert NodeRemove.remove("b" * 32, store, local_only=True)["removed"]
+    assert NodePairing.stored("b" * 32) is None and NodePairing.stored("house-2") is not None
 
 
 def _host_keys(count: int) -> list[str]:
@@ -1415,3 +1469,13 @@ def test_a_wipe_cut_before_it_reached_the_node_is_done_by_the_next_run(paired, s
     assert not NodeRemove.remove("spark-2", store, wipe=True)["removed"] and node.key
     node.cut = "after the answer"
     assert NodeRemove.remove("spark-2", store, wipe=True)["wiped"]
+
+
+def test_these_fakes_are_never_asked_about_the_advisor_service(paired, monkeypatch, tmp_path):
+    monkeypatch.setenv("SYSTEMROOT", str(tmp_path))  # what makes a system have a service manager
+
+    def refuse(argv, **_):
+        raise AssertionError(f"not a command of these fakes: {argv}")
+
+    monkeypatch.setattr(node_pairing.subprocess, "run", refuse)
+    assert NodePairing.stop_stage(NodePairing.stored(NODE_ID)) == ""

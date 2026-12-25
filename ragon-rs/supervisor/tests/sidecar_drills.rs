@@ -4,19 +4,37 @@
 //! platform `cargo test` runs on; on Windows they are the bar rows W9 and W11 drills, and the W16
 //! access-violation restart on a node that runs jobs.
 
+use std::collections::HashSet;
 use std::net::TcpListener;
+mod support;
+
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use support::Supervisor;
 
 const SUPERVISOR: &str = env!("CARGO_BIN_EXE_ragon-supervisor");
 const STANDIN: &str = env!("CARGO_BIN_EXE_ragon-standin-engine");
 const DESCRIPTOR: &str = include_str!("sidecars/standin.json");
 const POLICY: &str = include_str!("../sidecars/policy.json");
 
+static USED_PORTS: LazyLock<Mutex<HashSet<u16>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    let mut held = Vec::new();
+    let mut used = USED_PORTS.lock().unwrap();
+    loop {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        if used.insert(port) {
+            return port;
+        }
+        held.push(listener);
+    }
 }
+
+struct PortTaken;
 
 /// `<root>/node` (the state directory), `<root>/sidecars` (the descriptors) and the stand-in's data
 /// folder; the settings file at `<root>/sidecars.json` moves the stand-in to `port`.
@@ -38,26 +56,52 @@ fn layout(name: &str, port: u16, descriptors: &[(&str, String)]) -> (PathBuf, Pa
     (state, dir)
 }
 
-fn run(state: &Path, dir: &Path) -> Child {
+/// A supervisor whose sidecars write their pids below `<root>`, beside its state folder.
+fn spawn(command: &mut Command, state: &Path) -> Supervisor {
+    let mut sup = Supervisor::spawn(command, state);
+    sup.sidecar_root = state.parent().map(Path::to_path_buf);
+    sup
+}
+
+fn run(state: &Path, dir: &Path) -> Supervisor {
     run_with(state, dir, &[])
 }
 
-fn run_with(state: &Path, dir: &Path, extra: &[&str]) -> Child {
+fn run_with(state: &Path, dir: &Path, extra: &[&str]) -> Supervisor {
     let engine_port = free_port();
-    Command::new(SUPERVISOR)
+    let mut command = Command::new(SUPERVISOR);
+    command
         .args(["server", "run", "--state-dir"])
         .arg(state)
         .args(["--port", &engine_port.to_string(), "--sidecars-dir"])
         .arg(dir)
         .args(extra)
-        .args(["--", STANDIN, "--port", &engine_port.to_string()])
-        .spawn()
-        .unwrap()
+        .args(["--", STANDIN, "--port", &engine_port.to_string()]);
+    spawn(&mut command, state)
 }
 
 fn line(state: &Path, id: &str) -> String {
     let text = std::fs::read_to_string(state.join("sidecars.txt")).unwrap_or_default();
     text.lines().find(|l| l.contains(&format!("({id}):"))).unwrap_or_default().to_string()
+}
+
+fn port_was_taken(line: &str, want: &str) -> bool {
+    !want.contains("refused") && line.contains("refused: port ") && line.contains(" is taken by ")
+}
+
+fn wait_ready(state: &Path, id: &str, secs: u64, want: &str) -> Result<String, PortTaken> {
+    let until = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let l = line(state, id);
+        if l.contains(want) {
+            return Ok(l);
+        }
+        if port_was_taken(&l, want) {
+            return Err(PortTaken);
+        }
+        assert!(Instant::now() < until, "after {secs} s the line is {l:?}, not {want:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn wait_for(state: &Path, id: &str, secs: u64, want: &str) -> String {
@@ -72,7 +116,23 @@ fn wait_for(state: &Path, id: &str, secs: u64, want: &str) -> String {
     }
 }
 
-fn stop(mut child: Child, state: &Path) {
+fn with_free_ports<const N: usize, R>(drill: impl FnMut([u16; N]) -> Result<R, PortTaken>) -> R {
+    with_ports(|| std::array::from_fn(|_| free_port()), drill)
+}
+
+fn with_ports<const N: usize, R>(
+    mut next_ports: impl FnMut() -> [u16; N],
+    mut drill: impl FnMut([u16; N]) -> Result<R, PortTaken>,
+) -> R {
+    for _ in 0..8 {
+        if let Ok(done) = drill(next_ports()) {
+            return done;
+        }
+    }
+    panic!("could not start sidecar drill without another program taking its port after 8 attempts");
+}
+
+fn stop(mut child: Supervisor, state: &Path) {
     std::fs::write(state.join("stop"), b"").unwrap();
     let until = Instant::now() + Duration::from_secs(15);
     while child.try_wait().unwrap().is_none() {
@@ -95,20 +155,22 @@ fn kill_pid(pid: u32) {
 /// still reach supervisor.log and a killed sidecar comes back, where `eprintln!` used to panic.
 #[test]
 fn a_stderr_that_refuses_writes_does_not_end_the_loop() {
-    let port = free_port();
-    let (state, dir) = layout("deadstderr", port, &[("standin", DESCRIPTOR.to_string())]);
-    let engine_port = free_port();
-    let mut sup = Command::new(SUPERVISOR)
-        .args(["server", "run", "--state-dir"])
-        .arg(&state)
-        .args(["--port", &engine_port.to_string(), "--sidecars-dir"])
-        .arg(&dir)
-        .args(["--", STANDIN, "--port", &engine_port.to_string()])
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    drop(sup.stderr.take());
-    wait_for(&state, "standin", 30, "): running");
+    let (mut sup, state) = with_free_ports(|[port]| {
+        let (state, dir) = layout("deadstderr", port, &[("standin", DESCRIPTOR.to_string())]);
+        let engine_port = free_port();
+        let mut command = Command::new(SUPERVISOR);
+        command
+            .args(["server", "run", "--state-dir"])
+            .arg(&state)
+            .args(["--port", &engine_port.to_string(), "--sidecars-dir"])
+            .arg(&dir)
+            .args(["--", STANDIN, "--port", &engine_port.to_string()])
+            .stderr(std::process::Stdio::piped());
+        let mut sup = spawn(&mut command, &state);
+        drop(sup.stderr.take());
+        wait_ready(&state, "standin", 30, "): running")?;
+        Ok((sup, state))
+    });
     let pid_file = state.parent().unwrap().join("standin").join("pid");
     let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
     kill_pid(pid);
@@ -123,10 +185,12 @@ fn a_stderr_that_refuses_writes_does_not_end_the_loop() {
 
 #[test]
 fn a_described_sidecar_runs_on_the_set_port_is_restarted_after_a_kill_and_obeys_requests() {
-    let port = free_port();
-    let (state, dir) = layout("run", port, &[("standin", DESCRIPTOR.to_string())]);
-    let sup = run(&state, &dir);
-    let running = wait_for(&state, "standin", 30, "running");
+    let (sup, state, port, running) = with_free_ports(|[port]| {
+        let (state, dir) = layout("run", port, &[("standin", DESCRIPTOR.to_string())]);
+        let sup = run(&state, &dir);
+        let running = wait_ready(&state, "standin", 30, "running")?;
+        Ok((sup, state, port, running))
+    });
     // Then its memory against its share (`, 3 MiB of 256 MiB`), read every 5 s.
     assert!(running.starts_with(&format!("Stand-in (standin): running, port {port}")), "{running}");
     // Its output goes to <data root>/logs/standin.log through the supervisor.
@@ -173,14 +237,16 @@ fn a_sidecar_whose_port_is_taken_is_refused_with_the_port_and_the_setting() {
 
 #[test]
 fn a_sidecar_that_keeps_failing_is_stopped_after_five_and_the_engine_keeps_running() {
-    let port = free_port();
     let flaky = DESCRIPTOR
         .replace("\"standin\"", "\"flaky\"")
         .replace("\"--pid-file\", \"{data}/pid\"", "\"--exit-after-ms\", \"200\"");
-    let (state, dir) = layout("loop", port, &[("flaky", flaky)]);
-    let sup = run(&state, &dir);
-    // Backoff 1, 2, 4, 8 s between the five failures.
-    let stopped = wait_for(&state, "flaky", 40, "stopped after 5 failures in 10 min");
+    let (sup, state, stopped) = with_free_ports(|[port]| {
+        let (state, dir) = layout("loop", port, &[("flaky", flaky.clone())]);
+        let sup = run(&state, &dir);
+        // Backoff 1, 2, 4, 8 s between the five failures.
+        let stopped = wait_ready(&state, "flaky", 40, "stopped after 5 failures in 10 min")?;
+        Ok((sup, state, stopped))
+    });
     assert!(stopped.ends_with("`ragon server sidecar start flaky` tries again"), "{stopped}");
     let status = std::fs::read_to_string(state.join("status.txt")).unwrap();
     assert!(status.contains("state: healthy"), "{status}");
@@ -193,32 +259,34 @@ fn a_sidecar_that_keeps_failing_is_stopped_after_five_and_the_engine_keeps_runni
 #[test]
 fn an_access_violation_after_an_on_demand_switch_is_restarted_and_the_status_stays_fresh() {
     const ACCESS_VIOLATION: i32 = 0xC000_0005_u32 as i32;
-    let (images_port, voice_port) = (free_port(), free_port());
     let on_demand = |id: &str, extra: &str| {
         DESCRIPTOR.replace("\"standin\"", &format!("\"{id}\"")).replace("\"{data}/pid\"", &format!("\"{{data}}/pid\"{extra}"))
     };
-    let (state, dir) = layout(
-        "access-violation",
-        images_port,
-        &[("images", on_demand("images", "")), ("speech", on_demand("speech", &format!(", \"--exit-code\", \"{ACCESS_VIOLATION}\"")))],
-    );
-    let root = state.parent().unwrap().to_path_buf();
-    // Both on demand on every tier, each on its own port.
-    let policy = POLICY.replacen("\"sidecars\": {", "\"sidecars\": {\"images\": {\"share_mb\": 512, \"shed_rank\": 1, \"start\": {\"64\": \"on_demand\", \"128\": \"on_demand\"}}, \"speech\": {\"share_mb\": 512, \"shed_rank\": 2, \"start\": {\"64\": \"on_demand\", \"128\": \"on_demand\"}}, ", 1);
-    std::fs::write(dir.join("policy.json"), policy).unwrap();
-    std::fs::write(root.join("sidecars.json"), format!("{{\"images\": {{\"ports\": {{\"http\": {images_port}}}}}, \"speech\": {{\"ports\": {{\"http\": {voice_port}}}}}}}")).unwrap();
-    let jobs = root.join("jobs");
-    let sup = run_with(&state, &dir, &["--jobs-dir", &jobs.display().to_string()]);
-    let request = |id: &str| {
-        let out = Command::new(SUPERVISOR).args(["server", "sidecar", "start", id, "--state-dir"]).arg(&state).output().unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    };
-    wait_for(&state, "speech", 30, "on demand: not running");
-    request("images");
-    wait_for(&state, "images", 30, "): running");
-    request("speech");
-    wait_for(&state, "speech", 30, "): running");
-    wait_for(&state, "images", 10, "on demand: not running");
+    let (sup, state, root, voice_port) = with_free_ports(|[images_port, voice_port]| {
+        let (state, dir) = layout(
+            "access-violation",
+            images_port,
+            &[("images", on_demand("images", "")), ("speech", on_demand("speech", &format!(", \"--exit-code\", \"{ACCESS_VIOLATION}\"")))],
+        );
+        let root = state.parent().unwrap().to_path_buf();
+        // Both on demand on every tier, each on its own port.
+        let policy = POLICY.replacen("\"sidecars\": {", "\"sidecars\": {\"images\": {\"share_mb\": 512, \"shed_rank\": 1, \"start\": {\"64\": \"on_demand\", \"128\": \"on_demand\"}}, \"speech\": {\"share_mb\": 512, \"shed_rank\": 2, \"start\": {\"64\": \"on_demand\", \"128\": \"on_demand\"}}, ", 1);
+        std::fs::write(dir.join("policy.json"), policy).unwrap();
+        std::fs::write(root.join("sidecars.json"), format!("{{\"images\": {{\"ports\": {{\"http\": {images_port}}}}}, \"speech\": {{\"ports\": {{\"http\": {voice_port}}}}}}}")).unwrap();
+        let jobs = root.join("jobs");
+        let sup = run_with(&state, &dir, &["--jobs-dir", &jobs.display().to_string()]);
+        let request = |id: &str| {
+            let out = Command::new(SUPERVISOR).args(["server", "sidecar", "start", id, "--state-dir"]).arg(&state).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        wait_ready(&state, "speech", 30, "on demand: not running")?;
+        request("images");
+        wait_ready(&state, "images", 30, "): running")?;
+        request("speech");
+        wait_ready(&state, "speech", 30, "): running")?;
+        wait_for(&state, "images", 10, "on demand: not running");
+        Ok((sup, state, root, voice_port))
+    });
     let pid_file = root.join("speech").join("pid");
     let first: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
     // Its first request ends it with the access violation's code.
@@ -261,24 +329,72 @@ fn an_access_violation_after_an_on_demand_switch_is_restarted_and_the_status_sta
 #[test]
 fn the_node_updates_health_wait_brings_an_on_demand_sidecar_up_through_the_real_supervisor() {
     use ragon_node_package::health::{NodeProbe, wait_healthy};
-    let port = free_port();
-    let (state, dir) = layout("node-probe", port, &[("images", DESCRIPTOR.replace("\"standin\"", "\"images\""))]);
-    let root = state.parent().unwrap().to_path_buf();
-    let policy = POLICY.replacen(
-        "\"sidecars\": {",
-        "\"sidecars\": {\"images\": {\"share_mb\": 512, \"shed_rank\": 1, \"start\": {\"64\": \"on_demand\", \"128\": \"on_demand\"}}, ",
-        1,
-    );
-    std::fs::write(dir.join("policy.json"), policy).unwrap();
-    let since = std::time::SystemTime::now();
-    let sup = run(&state, &dir);
-    wait_for(&state, "images", 30, "on demand: not running");
-    let mut probe = NodeProbe::new(&state, Path::new(SUPERVISOR));
-    probe.interval = Duration::from_millis(200);
-    let healthy = wait_healthy(&probe, &["images".to_string()], since, Duration::from_secs(60));
-    let line = line(&state, "images");
-    let _ = root;
+    let (sup, state, healthy, line) = with_free_ports(|[port]| {
+        let (state, dir) = layout("node-probe", port, &[("images", DESCRIPTOR.replace("\"standin\"", "\"images\""))]);
+        let policy = POLICY.replacen(
+            "\"sidecars\": {",
+            "\"sidecars\": {\"images\": {\"share_mb\": 512, \"shed_rank\": 1, \"start\": {\"64\": \"on_demand\", \"128\": \"on_demand\"}}, ",
+            1,
+        );
+        std::fs::write(dir.join("policy.json"), policy).unwrap();
+        let since = std::time::SystemTime::now();
+        let sup = run(&state, &dir);
+        wait_ready(&state, "images", 30, "on demand: not running")?;
+        let mut probe = NodeProbe::new(&state, Path::new(SUPERVISOR));
+        probe.interval = Duration::from_millis(200);
+        let healthy = wait_healthy(&probe, &["images".to_string()], since, Duration::from_secs(60));
+        let current = line(&state, "images");
+        if healthy.is_err() && port_was_taken(&current, "running") {
+            return Err(PortTaken);
+        }
+        Ok((sup, state, healthy, current))
+    });
     stop(sup, &state);
     healthy.unwrap();
     assert!(line.contains("): running"), "{line}");
+}
+
+fn process_alive(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        Command::new("kill").args(["-0", &pid.to_string()]).status().is_ok_and(|s| s.success())
+    }
+    #[cfg(windows)]
+    {
+        Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+    }
+}
+
+/// Tracker #1897: another program can bind the chosen port after `free_port()` releases it and
+/// before the supervisor starts the sidecar; the drill stops that attempt (leaving no supervisor
+/// or stand-in behind) and moves `sidecars.json` to a fresh port.
+#[test]
+fn a_drill_whose_chosen_port_is_taken_before_start_moves_to_a_new_port_and_cleans_up() {
+    let stolen = free_port();
+    let _interloper = TcpListener::bind(("127.0.0.1", stolen)).unwrap();
+    let mut attempts = Vec::new();
+    let mut first = Some(stolen);
+    let (sup, state, chosen) = with_ports(
+        || [first.take().unwrap_or_else(free_port)],
+        |[port]| {
+            let (state, dir) = layout("stolen-port", port, &[("standin", DESCRIPTOR.to_string())]);
+            let sup = run(&state, &dir);
+            attempts.push((port, sup.id()));
+            wait_ready(&state, "standin", 30, "): running")?;
+            Ok((sup, state, port))
+        },
+    );
+    assert_eq!(attempts.len(), 2, "{attempts:?}");
+    assert_eq!(attempts[0].0, stolen);
+    assert_ne!(chosen, stolen);
+    assert!(!process_alive(attempts[0].1), "the failed attempt's supervisor was stopped");
+    assert!(line(&state, "standin").contains(&format!("running, port {chosen}")));
+    stop(sup, &state);
 }
