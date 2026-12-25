@@ -60,6 +60,7 @@ nobody will answer questions: where something is unclear, make the reasonable ch
 Task:
 {task}"""
 
+WINDOWS_OS: Final[str] = "nt"
 NUDGE: Final[str] = "Go ahead and make the change now."
 RESUME: Final[str] = (
     "This task was cut off by the end of last night's window. Continue it where you left off and finish it."
@@ -552,7 +553,7 @@ class NightShiftTaskRun:
             "sysnative",
         }
         if found and not launcher:
-            return found if os.sep == "\\" else "bash"
+            return found if os.name == WINDOWS_OS else "bash"
         git_exe = shutil.which("git")
         if git_exe:
             candidate = Path(git_exe).resolve().parents[1] / "bin" / "bash.exe"
