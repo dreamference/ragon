@@ -210,7 +210,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                 {approvals.map((approval) => {
                   const file = approval.method === "item/fileChange/requestApproval";
                   const scope = file ? changeScope(approval.params.grantRoot, changes[approval.params.itemId] ?? []) : [];
-                  const asked = approvalScope(approval.method, approval.params);
+                  const asked = approvalScope(approval.method, approval.params, file ? { files: changeLines(changes[approval.params.itemId]) } : {});
                   return (
                     <div key={approval.id} role="group" aria-label="Approval">
                       <strong>{file ? "Apply changes on the SSH host?" : "Run this command on the SSH host?"}</strong>
@@ -230,7 +230,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                       )}
                       <ScopeUnshown unshown={asked.unshown} where="Answer it in Ragon on the SSH host." />
                       {(["accept", "decline"] as const).map((decision) => (
-                        <button key={decision} disabled={busy || (decision === "accept" && (asked.unshown.length > 0 || (file && !scope.length)))} onClick={() => void run(async (active) => {
+                        <button key={decision} disabled={busy || (decision === "accept" && asked.unshown.length > 0)} onClick={() => void run(async (active) => {
                           await client.respond(approval.id, { decision });
                           if (active()) setApprovals((entries) => entries.filter((entry) => entry.id !== approval.id));
                         })}>{decision === "accept" ? "Approve once" : "Decline"}</button>
