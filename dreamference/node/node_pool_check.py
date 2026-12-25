@@ -14,11 +14,15 @@ their pairing names this primary, for Admin's page. For each other node it:
 Each node is looked at in a thread of its own and for `NODE_S` at most, so one that hangs holds up
 no other.
 
+A node that runs the advisor is asked for nothing else: it and the machine with the other half go to
+the list's `advisors` and out of the nodes (R34), before any of the steps above.
+
 A node that was just paired and is free gets the primary's model first; the node says itself
 whether it is (`node_first_model.py`). A node that was paired before, or that has a server or a
 model of its own, is never changed from here. A primary whose last node is gone removes the timer.
 """
 
+import asyncio
 import json
 import sys
 import threading
@@ -28,10 +32,13 @@ from contextlib import suppress
 from functools import partial
 from typing import Any, Final, TypeVar
 
+from dreamference.advisor.http_constants import LINK_PORT
 from dreamference.config.file_lock import FileLock
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.node import node_verdict
+from dreamference.node.cluster_tls import ClusterTlsError
 from dreamference.node.door_node_list import DoorNodeList, Row
+from dreamference.node.group_endpoint.advisor_pool import AdvisorPool
 from dreamference.node.group_endpoint.door_nodes import SERVED_FILE
 from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
@@ -192,6 +199,8 @@ class NodePoolCheck:
     def lines() -> list[str]:
         """Return each paired node with its state and the reason."""
         rows, out = DoorNodeList.rows(), []
+        advisors = DoorNodeList.advisors()
+        halves = {*advisors, *(row["peer"] for row in advisors.values())}
         for record in NodePairing.on_record():
             row = rows.get(str(record["node"]))
             own = KeyAccounts.own_state(record)
@@ -201,6 +210,8 @@ class NodePoolCheck:
                 state = "its pairing is not confirmed: pair it again, or remove it"
             elif OldWayNodes.waits(record):
                 state = WAITS.format(name=record["name"])
+            elif record["node"] in halves:
+                state = "runs the advisor, and gets no other request"
             elif row is None:
                 state = "not found on the network yet"
             elif row["tested"]:
@@ -235,10 +246,12 @@ class NodePoolCheck:
         )
         silent = [node for node in records if reports.get(node) is None]
         places = self.each({node: partial(self._places, node) for node in silent}, PLACES_S)
+        advisors = self._advisors(records, rows, places)
         self.each(
             {
                 node: partial(self._look_at, record, reports.get(node), places.get(node, []))
                 for node, record in records.items()
+                if node not in advisors
             },
             NODE_S,
             self._overdue,
@@ -248,6 +261,49 @@ class NodePoolCheck:
             {node: partial(OldWayNodes.look, record, INFO_S) for node, record in old.items()},
             INFO_S,
         )
+
+    def _advisors(
+        self, records: dict[str, Any], rows: dict[str, Row], places: dict[str, list[Place]]
+    ) -> set[str]:
+        """Bring the list of the advisor machines in line and return them, both of each pair.
+
+        One that gives no answer stays listed, since it may be off. Only a machine that refuses the
+        connection runs no advisor any more.
+
+        Args:
+            records: The pairings to look at.
+            rows: The nodes' rows.
+            places: Where the silent nodes may be.
+        """
+        listed = DoorNodeList.advisors()
+        known = {node: [row["host"]] for node, row in (rows | listed).items()}
+        hosts = {
+            node: [*known.get(node, []), *(host for host, _ in places.get(node, []))]
+            for node in records
+        }
+        self.each(
+            {node: partial(self._advisor_at, node, dict.fromkeys(hosts[node])) for node in records},
+            PLACES_S,
+        )
+        found = DoorNodeList.advisors()
+        return {*found, *(str(row["peer"]) for row in found.values())}
+
+    @staticmethod
+    def _advisor_at(node: str, hosts: dict[str, None]) -> None:
+        """Look for the advisor of one node at the addresses that are known for it."""
+        refused = False
+        for host in hosts:
+            try:
+                said = asyncio.run(AdvisorPool.look(None, node, host, LINK_PORT))
+            except NodeFailedError as error:
+                refused = refused or isinstance(error.__cause__, ConnectionRefusedError)
+            except (ClusterTlsError, ValueError):
+                continue
+            else:
+                DoorNodeList.advisor(node, (host, LINK_PORT), str(said.get("peer") or ""))
+                return
+        if refused and node in DoorNodeList.advisors():
+            DoorNodeList.no_advisor(node)
 
     @staticmethod
     def each(

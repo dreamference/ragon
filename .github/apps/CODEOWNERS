@@ -748,6 +748,7 @@
 /dreamference/advisor/ssh_reply.py                @dreamference/nodes
 /dreamference/advisor/advisor_http_handler.py     @dreamference/nodes
 /dreamference/advisor/advisor_http_server.py      @dreamference/nodes
+/dreamference/advisor/advisor_link_server.py      @dreamference/nodes
 /dreamference/advisor/generation_error.py         @dreamference/nodes
 /dreamference/advisor/hf_model_source.py          @dreamference/nodes
 /dreamference/advisor/http_constants.py           @dreamference/nodes
@@ -833,6 +834,7 @@
 /tests/test_front_door.py                        @dreamference/nodes
 /tests/test_front_door_gate.py                   @dreamference/nodes
 /tests/test_front_door_advisor.py                @dreamference/nodes
+/tests/test_advisor_link_server.py               @dreamference/nodes
 /tests/test_unpaired_node.py                     @dreamference/nodes
 /scripts/frontdoor_two_box.py                    @dreamference/nodes
 /tests/test_frontdoor_two_box.py                 @dreamference/nodes

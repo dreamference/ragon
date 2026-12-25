@@ -45,9 +45,12 @@ class NodeFirstModel:
     @classmethod
     def in_use(cls) -> str:
         """Return why this node must be left as it is; empty only when it surely is free."""
+        from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.config import DreamferenceConfig
         from dreamference.night_shift.night_shift_queue import NightShiftQueue
 
+        if AdvisorServeOnly.on():
+            return "it runs a half of the advisor"
         if holder := NightShiftQueue.runner_holder():
             return f"{holder} holds it"
         if DreamferenceConfig().model_assigned:

@@ -13,6 +13,10 @@ The model gate reads the list (`group_endpoint/door_nodes.py`) and sends request
 Beside `nodes`, `new` names the nodes that were just paired and may still get the model, and
 `primary` has the speed of the primary's own model, which the nodes' speeds are compared with.
 
+`advisors`, when there is one, has the cluster's advisor machines: `{"host", "port", "peer"}` by node
+id, where `peer` is the machine with the other half. They stand in `nodes` no more, so the gate sends
+them no coder request (FRONTDOOR R34, tracker #2862).
+
 Each change is one read, one change and one rename under one lock. Nothing slow runs inside it.
 """
 
@@ -154,6 +158,47 @@ class DoorNodeList:
         )
 
     @classmethod
+    def advisors(cls) -> dict[str, Row]:
+        """Return the machines that answer the advisor's questions, by id."""
+        rows: dict[str, Row] = cls.read().get("advisors", {})
+        return rows
+
+    @classmethod
+    def advisor(cls, node_id: str, place: tuple[str, int], peer: str) -> None:
+        """Write that a paired node answers the advisor's questions, and take its pair off the nodes.
+
+        Neither of the two gets a model from here any more, also when the advisor is down.
+
+        Args:
+            node_id: The node. One whose pairing is gone by now gets no row.
+            place: The address and the port of its advisor.
+            peer: The node id of the machine with the other half; empty when it is not known.
+        """
+
+        def change(found: dict[str, Any]) -> None:
+            if not NodePairing.record_path(node_id).is_file():
+                return
+            row = {"host": place[0], "port": place[1], "peer": peer}
+            found.setdefault("advisors", {})[node_id] = row
+            for machine in (node_id, peer):
+                found["nodes"].pop(machine, None)
+            found["new"] = [name for name in found["new"] if name not in (node_id, peer)]
+
+        cls._change(change)
+
+    @classmethod
+    def no_advisor(cls, node_id: str) -> None:
+        """Note that a node runs no advisor any more; the next look takes it as any other node."""
+        cls._change(lambda found: cls._drop_advisor(found, node_id))
+
+    @staticmethod
+    def _drop_advisor(found: dict[str, Any], node_id: str) -> None:
+        advisors = found.get("advisors", {})
+        advisors.pop(node_id, None)
+        if not advisors:
+            found.pop("advisors", None)
+
+    @classmethod
     def forget(cls, node_id: str) -> None:
         """Remove a node: the gate sends it nothing more and ends what still runs there.
 
@@ -162,6 +207,7 @@ class DoorNodeList:
 
         def change(found: dict[str, Any]) -> None:
             found["nodes"].pop(node_id, None)
+            cls._drop_advisor(found, node_id)
             found["new"] = [name for name in found["new"] if name != node_id]
 
         cls._change(change)
@@ -177,6 +223,9 @@ class DoorNodeList:
             for node_id in list(found["nodes"]):
                 if not NodePairing.is_member(node_id):
                     del found["nodes"][node_id]
+            for node_id in list(found.get("advisors", {})):
+                if not NodePairing.is_member(node_id):
+                    cls._drop_advisor(found, node_id)
 
         if cls.path().exists():
             cls._change(change)
