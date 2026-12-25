@@ -76,6 +76,11 @@ def test_voice_cli_lifecycle(monkeypatch, capsys):
     # Restore the implementation that the suite normally disables for server-start tests.
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(SpeechSidecar, "start", REAL_SPEECH_START)
+    # Not air-gapped, and no probe of the speech volume: the Docker calls are scripted below.
+    from dreamference.node.node_job import NodeJob
+
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
+    monkeypatch.setattr(SpeechSidecar, "weights_in_volume", classmethod(lambda cls: False))
     container = "dreamference-stt"
     state = _inspect(container, "{{.State.Status}}")
     network = _inspect(container, "{{.HostConfig.NetworkMode}}")

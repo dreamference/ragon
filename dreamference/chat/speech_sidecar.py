@@ -61,8 +61,37 @@ class SpeechSidecar:
         return result.stdout.strip() if result.returncode == 0 else ""
 
     @classmethod
-    def run_command(cls) -> list[str]:
+    def weights_in_volume(cls) -> bool:
+        """Whether the cache volume already holds the speech model's weights.
+
+        Returns:
+            bool: True when a snapshot of the model with its weights file is in the volume.
+        """
+        folder = "models--" + STT_MODEL.replace("/", "--")
+        try:
+            result = subprocess.run(
+                [
+                    "docker", "run", "--rm", "--entrypoint", "sh",
+                    "-v", f"{STT_CACHE_VOLUME}:/cache:ro", STT_IMAGE,
+                    "-c", f"ls /cache/hub/{folder}/snapshots/*/model.bin",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )  # fmt: skip
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return result.returncode == 0
+
+    @classmethod
+    def run_command(cls, weights_cached: bool = False) -> list[str]:
         """Builds the `docker run` command.
+
+        Args:
+            weights_cached (bool): The model is in the cache volume: the container is told not
+                to ask the model hub about it (`HF_HUB_OFFLINE`), which it does otherwise at load,
+                with the weights there too.
 
         Returns:
             List[str]: The argv: on the sidecar network, published on loopback only.
@@ -76,6 +105,7 @@ class SpeechSidecar:
             "-p", f"127.0.0.1:{STT_HOST_PORT}:8000",
             "-v", f"{STT_CACHE_VOLUME}:/home/ubuntu/.cache/huggingface",
             *TELEMETRY_OPT_OUT_ARGS,
+            *(["-e", "HF_HUB_OFFLINE=1"] if weights_cached else []),
             STT_IMAGE,
         ]  # fmt: skip
 
@@ -109,8 +139,21 @@ class SpeechSidecar:
             )
         state = cls.state()
         if not state:
+            cached = cls.weights_in_volume()
+            if not cached:
+                from dreamference.config.airgapped_resolver import AirgappedResolver
+
+                refusal = AirgappedResolver.refuse_fetch(
+                    f"the speech model {STT_MODEL}, which is missing,",
+                    "copy it into the Docker volume "
+                    f"{STT_CACHE_VOLUME} from a machine that has internet, or lift the air gap "
+                    "with `ragon airgapped default off`.",
+                )
+                if refusal:
+                    cls.problem = refusal
+                    return False
             result = subprocess.run(
-                cls.run_command(), capture_output=True, text=True, timeout=600, check=False
+                cls.run_command(cached), capture_output=True, text=True, timeout=600, check=False
             )
             if result.returncode != 0:
                 cls.problem = (

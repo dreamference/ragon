@@ -13,6 +13,7 @@ import sys
 import tempfile
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,6 +27,7 @@ from dreamference.chat.image_search_sidecar import (
 )
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK
 from dreamference.chat.speech_sidecar import STT_CONTAINER_NAME, SpeechSidecar
+from dreamference.node.node_job import NodeJob
 
 
 class FakeDocker:
@@ -89,6 +91,11 @@ def real_starts(monkeypatch):
 
     monkeypatch.setattr(ImageSearchSidecar, "start", REAL_IMAGE_SEARCH_START)
     monkeypatch.setattr(SpeechSidecar, "start", REAL_SPEECH_START)
+    # Not air-gapped, and no probe of the speech volume: the Docker calls are counted below.
+    from dreamference.node.node_job import NodeJob
+
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
+    monkeypatch.setattr(SpeechSidecar, "weights_in_volume", classmethod(lambda cls: False))
     # These tests exercise the Docker (Linux) path; the launchd path has its own suites.
     monkeypatch.setattr(sys, "platform", "linux")
 
@@ -1206,3 +1213,42 @@ def test_a_siglip_container_that_would_ask_at_every_start_is_replaced(monkeypatc
     assert ImageSearchSidecar.start_siglip()
 
     assert len(fake.runs(SIGLIP_CONTAINER_NAME)) == (0 if current else 1)
+
+
+def test_the_speech_container_is_offline_once_the_model_is_in_the_volume():
+    assert "HF_HUB_OFFLINE=1" in SpeechSidecar.run_command(weights_cached=True)
+    assert "HF_HUB_OFFLINE=1" not in SpeechSidecar.run_command()
+    assert "HF_HUB_OFFLINE=1" not in SpeechSidecar.run_command(weights_cached=False)
+
+
+@pytest.fixture(params=["on", "off"], ids=["airgapped", "open"])
+def level(request, monkeypatch):
+    """The node's air-gap level, as the one reader answers it."""
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: request.param))
+    return request.param
+
+
+def test_the_speech_container_is_not_started_for_missing_weights_when_airgapped(level, monkeypatch):
+    started = []
+    monkeypatch.setattr(speech_sidecar.SidecarNetwork, "ensure", classmethod(lambda c: True))
+    monkeypatch.setattr(
+        speech_sidecar.SidecarNetwork, "network_mode", classmethod(lambda c, n: None)
+    )
+    monkeypatch.setattr(SpeechSidecar, "state", classmethod(lambda cls: ""))
+    monkeypatch.setattr(
+        SpeechSidecar, "weights_in_volume", classmethod(lambda cls: False), raising=False
+    )
+    monkeypatch.setattr(SpeechSidecar, "_fetch_model_in_background", classmethod(lambda c: True))
+
+    def run(argv, **kw):
+        started.append(argv)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(speech_sidecar.subprocess, "run", run)
+    from conftest import REAL_SPEECH_START
+
+    monkeypatch.setattr(SpeechSidecar, "start", REAL_SPEECH_START)
+    assert SpeechSidecar.start(wait_for_model=False) is (level == "off")
+    assert bool(started) is (level == "off")
+    if level == "on":
+        assert "air-gapped" in SpeechSidecar.problem
