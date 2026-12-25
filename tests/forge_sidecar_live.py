@@ -1,9 +1,9 @@
 """Boots a built native forge on free ports and runs its conformance cases against it.
 
-    python tests/forge_sidecar_live.py --stage DIR [--platform windows]
+    python tests/forge_sidecar_live.py --stage DIR [--platform windows] [--http PORT --ssh PORT]
 
 DIR is what `forge/windows/forgejo/stage.sh` lays out: `ragon-forge` and `forge/forgejo` (with
-`.exe` on Windows). The forge gets a fresh data folder and an empty browse result, as on the first
+`.exe` on Windows). Without --http and --ssh it listens on free ports. The forge gets a fresh data folder and an empty browse result, as on the first
 node of a network. Every forge case of tests/test_sidecar_conformance.py runs with
 RAGON_SIDECAR_LIVE, then the listener check and the SSH greeting. The run fails unless each of
 them ran and passed: a skipped or missing case is a failure (tracker issue 1020, row 275).
@@ -133,8 +133,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--platform", choices=("windows", "macos", "linux"), default="windows")
+    parser.add_argument("--http", type=int)
+    parser.add_argument("--ssh", type=int)
     args = parser.parse_args()
-    http, ssh = free_ports(2)
+    free = free_ports(2)
+    http, ssh = args.http or free[0], args.ssh or free[1]
     os.environ["RAGON_SIDECAR_LIVE"] = args.platform
     os.environ["RAGON_SIDECAR_PORTS"] = json.dumps({"forge": http, "forge-ssh": ssh})
     with tempfile.TemporaryDirectory(prefix="ragon-forge-", ignore_cleanup_errors=True) as folder:
