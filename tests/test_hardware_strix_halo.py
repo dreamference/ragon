@@ -358,7 +358,9 @@ def test_paged_plan_fits_the_measured_64_gib_page_pool():
 def test_the_amd_facts_are_read_with_a_named_encoding(tmp_path: Path) -> None:
     """Tracker #2448: an AMD host reads its KFD, DRM and /proc files with warnings as errors."""
     (tmp_path / "kfd" / "0").mkdir(parents=True)
-    (tmp_path / "kfd" / "0" / "properties").write_text("gfx_target_version 110501\n", encoding="utf-8")
+    (tmp_path / "kfd" / "0" / "properties").write_text(
+        "gfx_target_version 110501\n", encoding="utf-8"
+    )
     card = tmp_path / "drm" / "card0" / "device"
     card.mkdir(parents=True)
     (card / "vendor").write_text("0x1002\n", encoding="utf-8")
