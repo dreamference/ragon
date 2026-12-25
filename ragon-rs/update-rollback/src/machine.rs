@@ -61,6 +61,15 @@ pub struct Place {
     pub config: Option<PathBuf>,
 }
 
+/// Whose generation a program belongs to: see [`Place::of_generation`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeptBy {
+    Installation(Place),
+    Nobody,
+    /// Somebody other than an administrator could have written what says so. It was not read; this is why.
+    Ignored(String),
+}
+
 impl Place {
     /// Links in the folder of `config` are resolved here, by the set-up. None is followed later.
     pub fn new(installed: Installed, config: Option<PathBuf>) -> Self {
@@ -93,15 +102,19 @@ impl Place {
     }
 
     /// The installation whose generation holds the program `own`.
-    pub fn of_generation(folders: &Folders, own: &Path) -> Result<Option<Self>> {
+    pub fn of_generation(
+        folders: &Folders,
+        own: &Path,
+        _trusted: fn(&Path) -> Result<()>,
+    ) -> Result<KeptBy> {
         for state in folders.installations(PLACE)? {
             let place = Self::read(&state)?;
             // <generations>/<generation>/client/ragon
             if own.ancestors().nth(3) == Some(&place.layout(folders).generations) {
-                return Ok(Some(place));
+                return Ok(KeptBy::Installation(place));
             }
         }
-        Ok(None)
+        Ok(KeptBy::Nobody)
     }
 
     /// What the set-up wrote into the folder of a record.

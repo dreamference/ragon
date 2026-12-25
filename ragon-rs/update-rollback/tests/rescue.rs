@@ -3,7 +3,7 @@
 
 mod support;
 
-use ragon_update_rollback::machine::{Machine, Place, switched_on};
+use ragon_update_rollback::machine::{KeptBy, Machine, Place, switched_on};
 use ragon_update_rollback::*;
 use std::collections::BTreeMap;
 use std::fs;
@@ -163,13 +163,118 @@ fn a_program_of_a_generation_finds_its_installation() {
     let layout = set_up(root.path(), &place, State::Stable);
     let folders = folders(root.path());
     let own = layout.generation(N1).join("client/ragon");
-    assert_eq!(Place::of_generation(&folders, &own).unwrap(), Some(place));
+    let kept_by = |own: &Path| Place::of_generation(&folders, own, anybody).unwrap();
+    assert_eq!(kept_by(&own), KeptBy::Installation(place));
     // It is the installed version, so it starts nothing else; the program at the old path does.
     assert_eq!(hand_over(&layout, &own).unwrap(), None);
     let old = root.path().join("501/bin/ragon");
     assert_eq!(hand_over(&layout, &old).unwrap(), Some(own));
     let other = root.path().join("generations/502/x/client/ragon");
-    assert_eq!(Place::of_generation(&folders, &other).unwrap(), None);
+    assert_eq!(kept_by(&other), KeptBy::Nobody);
+}
+
+/// Tracker #2664: on Windows a user can make a folder beside the installation's own.
+#[test]
+fn a_program_of_a_generation_reads_only_the_place_of_its_own_installation() {
+    fn own_only(path: &Path) -> Result<()> {
+        if path.to_string_lossy().contains("000_other") {
+            return Err(format!("a user can write {}", path.display()));
+        }
+        Ok(())
+    }
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let layout = set_up(root.path(), &place, State::Stable);
+    let folders = folders(root.path());
+    let own = layout.generation(N1).join("client/ragon");
+    let mut spoofed = client(root.path(), "000_other");
+    spoofed.installed.user = Some("501".into());
+    let spoofed = serde_json::to_string(&spoofed).unwrap();
+    let theirs = folders.state.join("000_other");
+    fs::create_dir_all(&theirs).unwrap();
+    let mut wrong = Vec::new();
+    for (name, text) in [("torn", "{"), ("spoofed", &spoofed)] {
+        fs::write(theirs.join("place.json"), text).unwrap();
+        for trusted in [own_only, anybody] {
+            let found = Place::of_generation(&folders, &own, trusted);
+            if found != Ok(KeptBy::Installation(place.clone())) {
+                wrong.push(format!("{name}: {found:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    // It says of itself which installation it is, and that has to be the one whose folder it lies in.
+    fs::write(
+        layout.state.join("place.json"),
+        &spoofed.replace("501", "000_other"),
+    )
+    .unwrap();
+    let found = Place::of_generation(&folders, &own, anybody).unwrap();
+    assert_eq!(found, KeptBy::Nobody);
+}
+
+/// Tracker #2664: its own one counts only where no user can write it, and is not even read otherwise.
+#[test]
+fn the_place_of_a_generation_that_a_user_wrote_is_not_read() {
+    fn refuse(path: &Path, name: &str) -> Result<()> {
+        if path.ends_with(name) {
+            return Err(format!("a user can write {name}"));
+        }
+        Ok(())
+    }
+    let users: [(&str, fn(&Path) -> Result<()>); 2] = [
+        ("state/501", |path| refuse(path, "state/501")),
+        ("place.json", |path| refuse(path, "place.json")),
+    ];
+    let root = tempfile::tempdir().unwrap();
+    let layout = set_up(root.path(), &client(root.path(), "501"), State::Stable);
+    let folders = folders(root.path());
+    let own = layout.generation(N1).join("client/ragon");
+    let good = fs::read_to_string(layout.state.join("place.json")).unwrap();
+    let mut wrong = Vec::new();
+    for (name, trusted) in users {
+        for text in [good.as_str(), "{"] {
+            fs::write(layout.state.join("place.json"), text).unwrap();
+            let found = Place::of_generation(&folders, &own, trusted);
+            if found != Ok(KeptBy::Ignored(format!("a user can write {name}"))) {
+                wrong.push(format!("{name}: {found:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // In a folder of an administrator a torn one is still said.
+    let torn = Place::of_generation(&folders, &own, anybody).unwrap_err();
+    assert!(torn.contains("place.json"), "{torn}");
+}
+
+/// Tracker #2692: the kept programs lie in the installation's own folder below the shared one.
+#[test]
+fn a_kept_version_that_a_user_can_write_is_not_started() {
+    fn theirs(path: &Path) -> Result<()> {
+        if path.ends_with("generations/501") {
+            return Err("a user can write generations/501".into());
+        }
+        Ok(())
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let root = &folder.path().canonicalize().unwrap();
+    let layout = set_up(root, &client(root, "501"), State::Stable);
+    fs::create_dir_all(layout.state.join("services")).unwrap();
+    fs::write(layout.state.join("services/test.lock"), "").unwrap();
+    let old = root.join("501/bin/ragon");
+    let mut wrong = Vec::new();
+    for args in [
+        &["--resume"] as &[&str],
+        &["--which", "--", old.to_str().unwrap()],
+        &["--start=test", "--", old.to_str().unwrap()],
+    ] {
+        let (code, out) = ask(root, theirs, args);
+        if code == 0 || !out.contains("a user can write generations/501") {
+            wrong.push(format!("{args:?}: {code} {out}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 thread_local! {
