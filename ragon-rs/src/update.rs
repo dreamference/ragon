@@ -3021,7 +3021,7 @@ mod tests {
     /// As install.sh and install.ps1 have them (tests/test_update_rollback_packaging.py compares the lists).
     #[test]
     fn an_update_brings_every_program_that_an_installer_puts_there() {
-        const MAC: [&str; 7] = [
+        const MAC: [&str; 8] = [
             "ragon-search",
             "ragon-fetch",
             "ragon-code",
@@ -3031,7 +3031,7 @@ mod tests {
             "ragon-telemetry-export",
             "ragon-name",
         ];
-        const WINDOWS: [&str; 9] = [
+        const WINDOWS: [&str; 10] = [
             "ragon-search",
             "ragon-fetch",
             "ragon-code",
