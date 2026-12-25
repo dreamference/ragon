@@ -104,7 +104,8 @@ def _verify_kill(
     signals = set()
 
     def audit(event, args):
-        if current_name() == "psi-watchdog":
+        # The event first: looking for the thread's name raises one of its own.
+        if event in ("subprocess.Popen", "os.kill") and current_name() == "psi-watchdog":
             if event == "subprocess.Popen":
                 spawns.append((args[1], frozenset(signals)))
             if event == "os.kill" and args[1] == signal.SIGKILL:
