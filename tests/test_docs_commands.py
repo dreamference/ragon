@@ -273,9 +273,7 @@ def test_accounts_guide_gives_each_account_command_its_real_form() -> None:
     """The rows and the chat note match `plan` in slash.rs and the bridges' commands (#3306)."""
     page = (ROOT / "docs" / "nodes" / "accounts.md").read_text(encoding="utf-8")
     section = _accounts_section("Slash commands")
-    rows = {
-        line.split("`")[1]: line for line in page.splitlines() if line.startswith("| `/")
-    }
+    rows = {line.split("`")[1]: line for line in page.splitlines() if line.startswith("| `/")}
     assert "usage" not in rows["/whoami"]
     assert "/password <current> <new>" in rows and "twice" not in rows["/password <current> <new>"]
     assert "`/sessions revoke <id>`" in rows["/sessions"]
