@@ -50,7 +50,9 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
    then reads an English translation; no translation, no answer), the answer is held until it is checked. While
    it is held the service sends `wait` events, which the panel ignores, so that it does not give up.
    One time limit (60 seconds) covers both asks; an answer cut off by it is withdrawn.
-8. Source links come from the index, never from the model's text.
+8. Source links come from the index, never from the model's text. A "don't know" after the model was asked
+   (it said it is not sure, or the answer was withdrawn) carries them too, so the visitor gets the best page
+   and no guess.
 
 Kept: counters (printed when the service stops). Not kept: questions, audio, answers, addresses (a salted
 hash lives in memory for the limits). A visitor who leaves an e-mail has it appended, with the conversation,
