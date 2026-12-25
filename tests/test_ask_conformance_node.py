@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -102,6 +103,34 @@ def test_a_rebuild_replaces_the_server_and_the_home(ends_by_id, tmp_path, monkey
         assert "http://127.0.0.1:9" in (tmp_path / "node.log").read_text(encoding="utf-8")
     finally:
         NODE["main"](["--home", str(home), "--stop"])
+    assert not NODE["pid_file"](home).exists()
+
+
+def test_a_server_that_windows_does_not_end_is_named_and_stays_on_record(tmp_path, monkeypatch):
+    """Tracker #2873: taskkill is refused in a session with a reduced token."""
+    home = tmp_path / "home"
+    record = json.dumps([4242, "639337885642885683"])
+    NODE["pid_file"](home).write_text(record, encoding="utf-8")
+    alive = {"4242"}
+
+    def run(argv, **kwargs):
+        if argv[0] == "taskkill":
+            if refused:
+                return subprocess.CompletedProcess(argv, 1, "", "ERROR: Access is denied.")
+            alive.remove(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        assert argv[0] == "powershell"
+        return subprocess.CompletedProcess(argv, 0, "639337885642885683\n" if alive else "", "")
+
+    node = NODE["stop"].__globals__
+    monkeypatch.setitem(node, "WINDOWS", os.name)
+    monkeypatch.setitem(node, "subprocess", SimpleNamespace(run=run))
+    refused = True
+    with pytest.raises(PermissionError, match=r"4242.*Access is denied"):
+        NODE["stop"](home)
+    assert NODE["pid_file"](home).read_text(encoding="utf-8") == record
+    refused = False
+    NODE["stop"](home)
     assert not NODE["pid_file"](home).exists()
 
 
