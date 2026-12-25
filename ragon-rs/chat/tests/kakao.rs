@@ -634,11 +634,11 @@ async fn the_answer_reply_shows_a_waiting_approval_first() {
 }
 
 #[tokio::test]
-async fn the_approval_text_is_cut_and_a_multi_option_request_gets_a_pick_per_option() {
+async fn a_multi_option_request_gets_a_pick_per_option() {
     let mut w = world().await;
     w.say("alice", "q", None).await;
     let _ = w.forwarded();
-    w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "n6".into(), text: "x".repeat(3000), options: vec!["Approve for this answer".into(), "A second choice".into(), "Decline".into()] });
+    w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "n6".into(), text: "x".repeat(900), options: vec!["Approve for this answer".into(), "A second choice".into(), "Decline".into()] });
     w.settle().await;
     let shown = w.say("alice", "/answer", None).await;
     assert_eq!(shown.texts()[0].chars().count(), 900);
@@ -646,6 +646,20 @@ async fn the_approval_text_is_cut_and_a_multi_option_request_gets_a_pick_per_opt
     assert_eq!(quick, ["/approve n6", "/pick n6 1", "/decline n6"]);
     w.say("alice", "/pick n6 1", None).await;
     assert_eq!(w.forwarded(), Some(Inbound::Answer { chat: "kakao:alice".into(), approval: "n6".into(), choice: 1 }));
+}
+
+#[tokio::test]
+async fn bug_2962_an_approval_longer_than_kakao_shows_is_not_offered() {
+    let mut w = world().await;
+    w.say("alice", "q", None).await;
+    let _ = w.forwarded();
+    w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "n7".into(), text: "x".repeat(901), options: vec!["Approve once".into(), "Decline".into()] });
+    w.settle().await;
+    let shown = w.say("alice", "/answer", None).await;
+    assert_eq!(shown.texts(), ["A request is too long to approve here. Open the app to review it."]);
+    assert!(shown.quick().is_empty(), "{:?}", shown.quick());
+    w.say("alice", "/approve n7", None).await;
+    assert!(!matches!(w.forwarded(), Some(Inbound::Answer { .. })));
 }
 
 // -- who may speak ------------------------------------------------------------------------------

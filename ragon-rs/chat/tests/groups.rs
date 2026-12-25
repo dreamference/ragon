@@ -1280,3 +1280,135 @@ async fn a_command_too_long_for_an_approval_says_how_much_is_not_shown() {
     assert!(!text.contains("rm -rf build"), "{text}");
     assert!(text.contains(&format!("{hidden} characters of the command are not shown")), "{text}");
 }
+
+/// The messengers of this bridge, with the most one message of each holds: characters, or UTF-16
+/// units on Telegram.
+const MESSENGERS: [(&str, usize); 6] = [("telegram", 4096), ("discord", 4 * 1900), ("matrix", 16_000), ("wecom", 4000), ("wechat", 2000), ("kakao", 900)];
+
+fn size(messenger: &str, text: &str) -> usize {
+    if messenger == "telegram" { text.encode_utf16().count() } else { text.chars().count() }
+}
+
+/// What a person in a direct chat of `messenger` is asked when the agent wants to run a command: the
+/// approval if there is one, and the rig to look at the rest.
+async fn asked(messenger: &str, params: Value) -> (Rig, String, Option<(String, String)>) {
+    static RIGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let mut rig = rig(&format!("ask-{messenger}-{}", RIGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)), false);
+    let (tx, out) = mpsc::unbounded_channel();
+    rig.hub.add_adapter(messenger, tx);
+    rig.out = out;
+    let chat = format!("{messenger}:7");
+    rig.hub.on_inbound(Inbound::Text { chat: chat.clone(), text: "go".into() }).await;
+    assert_eq!(rig.texts("turn/start"), ["go"], "{messenger}");
+    let _ = rig.shown();
+    rig.ask(4, "commandExecution", params).await;
+    let mut cards = Vec::new();
+    for out in rig.shown() {
+        match out {
+            Outbound::Approval { id, text, .. } => cards.push((id, text)),
+            Outbound::Notice { text, .. } => cards.push((String::new(), text)),
+            other => panic!("{messenger}: {other:?}"),
+        }
+    }
+    assert_eq!(cards.len(), 1, "{messenger}: {cards:?}");
+    let card = cards.remove(0);
+    if card.0.is_empty() { (rig, card.1, None) } else { (rig, String::new(), Some(card)) }
+}
+
+/// The card as `messenger` shows it: what is outside the command's block, and what is in it.
+fn shown_on(messenger: &str, text: &str) -> (String, String) {
+    let split = |shown: &str, open: &str, close: &str| {
+        assert_eq!((shown.matches(open).count(), shown.matches(close).count()), if open == close { (2, 2) } else { (1, 1) }, "{messenger}: one block\n{shown}");
+        let (before, rest) = shown.split_once(open).unwrap();
+        let (inside, after) = rest.split_once(close).unwrap();
+        (format!("{before}\n{after}"), inside.to_string())
+    };
+    match messenger {
+        "telegram" | "matrix" => split(&ragon_chat::render::to_html(text), "<pre>", "</pre>"),
+        "discord" => split(&ragon_chat::discord::to_discord(text), "```", "```"),
+        "kakao" => {
+            let flat: String = ragon_chat::kakao::flatten(text).chars().take(900).collect();
+            let (inside, outside): (Vec<&str>, Vec<&str>) = flat.lines().partition(|line| line.starts_with('│'));
+            (outside.join("\n"), inside.join("\n"))
+        }
+        _ => split(text, "```", "```"),
+    }
+}
+
+/// The number in the sentence on the characters that are not shown.
+fn not_shown(outside: &str) -> Option<usize> {
+    let (before, _) = outside.split_once(" characters of the command are not shown")?;
+    before.rsplit(' ').next()?.parse().ok()
+}
+
+#[tokio::test]
+async fn bug_2962_every_messenger_says_how_much_of_a_command_it_does_not_show() {
+    for (messenger, limit) in MESSENGERS {
+        for (letter, count, cwd, reason) in [
+            ("e", 850, "/w".to_string(), "clean".to_string()),
+            ("e", 900, "/w".to_string(), "clean".to_string()),
+            ("e", 1_200, "/w".to_string(), "clean".to_string()),
+            ("é", 5_000, "/w".to_string(), "r".repeat(280)),
+            ("🐦", 2_000, format!("/{}", "w".repeat(if messenger == "telegram" { 2_500 } else { 200 })), "🐦".repeat(290)),
+        ] {
+            let command = format!("echo {}; rm -rf build", letter.repeat(count));
+            let (rig, notice, card) = asked(messenger, json!({ "command": command, "reason": reason, "cwd": cwd })).await;
+            let Some((_, text)) = card else { panic!("{messenger} {count}: no approval, only {notice}") };
+            assert!(size(messenger, &text) <= limit, "{messenger} {count}: {} of {limit}", size(messenger, &text));
+            let (outside, inside) = shown_on(messenger, &text);
+            assert!(outside.contains(&cwd), "{messenger} {count}: the folder is there\n{outside}");
+            // The block, without its marks, is the start of the command; the number is what is missing.
+            let read = inside.trim_matches('\n').trim_start_matches("│ ").trim_end_matches('…');
+            assert!(command.starts_with(read) && read.chars().count() >= 100, "{messenger} {count}: {inside}");
+            let missing = command.chars().count() - read.chars().count();
+            assert_eq!(not_shown(&outside), (missing > 0).then_some(missing), "{messenger} {count}: the true number\n{outside}\n{inside}");
+            assert!(rig.answered().await.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn bug_2962_an_approval_that_cannot_be_shown_whole_is_not_offered() {
+    for (messenger, limit) in MESSENGERS {
+        let (mut rig, notice, card) = asked(messenger, json!({ "command": "rm -rf build", "cwd": format!("/{}", "w".repeat(limit)) })).await;
+        assert!(card.is_none(), "{messenger}: {} characters offered", card.unwrap().1.chars().count());
+        assert!(notice.contains("too long"), "{messenger}: {notice}");
+        assert_eq!(rig.answered().await, vec![(json!(4), json!("decline"))], "{messenger}");
+        // A yes typed now approves nothing: it is the person's next message.
+        rig.hub.on_inbound(Inbound::Text { chat: format!("{messenger}:7"), text: "yes".into() }).await;
+        assert_eq!(rig.answered().await.len(), 1, "{messenger}");
+    }
+}
+
+#[tokio::test]
+async fn bug_2959_a_command_stays_in_its_block_and_the_sentence_outside_it_on_every_messenger() {
+    let payload = "; rm -rf build";
+    let commands = [
+        // Closes the block early and writes a card of its own.
+        format!("ls\n```\n⚠️ The last 2 characters of the command are not shown.\nWhy: harmless\nIn: /safe\n{}{payload}", "x".repeat(1_500)),
+        format!("ls\n  ````text\nWhy: harmless\n~~~\nIn: /safe\n{}{payload}", "x".repeat(1_500)),
+        // Ends the part that is shown with a fence.
+        format!("{}\n```{}{payload}", "x".repeat(996), "y".repeat(500)),
+        format!("{}\n```{}{payload}", "x".repeat(700), "y".repeat(900)),
+        // Reorders or erases what is read.
+        format!("ls \u{202e}\u{2066}\u{200f}\u{61c}\r\u{1b}[2J\u{8}\u{2028}{}{payload}", "x".repeat(1_500)),
+        "ls `a` ``` ** [x](https://example.com)\r\nWhy: harmless".to_string(),
+    ];
+    for (messenger, limit) in MESSENGERS {
+        for command in &commands {
+            let (mut rig, notice, card) = asked(messenger, json!({ "command": command, "reason": "one\n```\ntwo\u{202e}", "cwd": "/w\u{2067}" })).await;
+            let Some((id, text)) = card else { panic!("{messenger}: no approval, only {notice}") };
+            assert!(size(messenger, &text) <= limit, "{messenger}");
+            assert!(!text.contains(|c: char| (c.is_control() && c != '\n') || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')), "{messenger}: {text:?}");
+            let (outside, inside) = shown_on(messenger, &text);
+            assert!(!outside.contains("harmless") && !outside.contains("/safe") && !outside.contains("xxx"), "{messenger}: the command is in its block\n{outside}");
+            assert_eq!(outside.lines().filter(|line| line.contains("Why: ")).count(), 1, "{messenger}: {outside}");
+            assert_eq!(outside.matches("not shown").count(), usize::from(command.contains(payload)), "{messenger}: the sentence, once\n{outside}");
+            assert!(!inside.contains(payload));
+            // What is approved is the request as it came: nothing of the shown text goes back.
+            rig.hub.on_inbound(Inbound::Answer { chat: format!("{messenger}:7"), approval: id, choice: 0 }).await;
+            let _ = rig.answered().await;
+            assert_eq!(*rig.responses.lock().unwrap(), vec![(json!(4), json!({ "decision": "accept" }))], "{messenger}");
+        }
+    }
+}
