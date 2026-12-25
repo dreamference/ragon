@@ -1424,7 +1424,7 @@ async fn an_answers_only_socket_of_an_internet_session_is_held_to_both() {
                 session_gone: Arc::new(|| true),
                 turns: Arc::new(FreeTurns),
             };
-            upgrade.on_upgrade(move |socket| ragon_web_server::relay::run_tab_held(socket, held, None, None, true, true, false, Some(public), false))
+            upgrade.on_upgrade(move |socket| ragon_web_server::relay::run_tab_held(socket, held, None, None, true, true, false, Some(public), false, false))
         }),
     );
     let serving = tokio::spawn(async move { axum::serve(listener, router).await });

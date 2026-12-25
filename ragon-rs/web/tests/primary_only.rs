@@ -501,6 +501,60 @@ async fn a_node_with_the_clusters_certificate_refuses_every_other_machine_signed
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// ragon-tracker #3746: a Linux machine of its own that `ragon-admin node add` paired has the primary's
+/// key and the certificate, and its settings name no primary. Strangers are refused as on any node; its
+/// own person keeps the page.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_machine_that_node_add_paired_refuses_strangers_and_keeps_its_own_person() {
+    use ragon_remote_node::primary_pin;
+    let dir = scratch("added");
+    let home = dir.join("home");
+    pair(&home);
+    std::fs::write(home.join(".config/dreamference/node-advertise.json"), r#"{"advertise": true, "web": true}"#).unwrap();
+    let server = Server::new(Config::for_test(&dir, home.join(".ragon"), 3100)).unwrap();
+    server.primary.follow(&home);
+    let session = format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session());
+    let call = async |method: &str, path: &str, peer: &str, more: &[(&str, &str)]| {
+        let mut request = Request::builder().method(method).uri(path).header(header::HOST, "127.0.0.1:3100").header(header::COOKIE, &session);
+        for (name, value) in more {
+            request = request.header(*name, *value);
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        request.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(format!("{peer}:40000").parse().unwrap()));
+        let answer = server::router(server.clone()).oneshot(request).await.unwrap();
+        let status = answer.status();
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    };
+    assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::OK, "the certificate alone closes nothing");
+    let pin = primary_pin::path(&home);
+    std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
+    for (method, path) in CALLS {
+        let (status, body) = call(method, path, "192.0.2.9", &[]).await;
+        assert!(status == StatusCode::FORBIDDEN && body.contains("primary_only") && body.contains("node-7c1e0c7a"), "{method} {path}: {status} {body}");
+    }
+    let (status, body) = call("GET", "/", "192.0.2.9", &[("accept", PAGE)]).await;
+    assert!(status == StatusCode::SERVICE_UNAVAILABLE && body.contains("node-7c1e0c7a"), "a browser is sent to the primary: {status} {body}");
+    assert_eq!(call("GET", "/api/airgapped", "127.0.0.1", &[("x-forwarded-for", "192.0.2.9")]).await.0, StatusCode::FORBIDDEN);
+    let mut public = Request::builder().uri("/").header(header::ACCEPT, PAGE).body(Body::empty()).unwrap();
+    public.extensions_mut().insert(ragon_web_server::public::FromPublic);
+    assert_eq!(server::router(server.clone()).oneshot(public).await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // The person at the machine: the page, its calls and the tabs that are open.
+    assert_eq!(call("GET", "/api/airgapped", "127.0.0.1", &[]).await.0, StatusCode::OK);
+    assert_eq!(call("GET", "/", "127.0.0.1", &[("accept", PAGE)]).await.0, StatusCode::OK);
+    assert_eq!(primary_only::role(&home), primary_only::Role::Single);
+    assert!(server.primary.ends_tabs(false) && !server.primary.ends_tabs(true));
+
+    // A key that names nobody opens nothing; without the certificate it is no node any more.
+    std::fs::write(&pin, "Primary-Node: ").unwrap();
+    assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::FORBIDDEN);
+    std::fs::remove_file(cluster_certificate::directory(&home).join(NODE_FILE)).unwrap();
+    assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::OK);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A Windows node: its service keeps the pin and the certificate, and pairing changes nothing in the
 /// home of the web server, whose settings name no primary.
 #[test]

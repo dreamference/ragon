@@ -2072,13 +2072,14 @@ async fn answers_websocket(
     state: State<Arc<Server>>,
     from_public: Option<axum::Extension<crate::public::FromPublic>>,
     credential: Option<axum::Extension<SocketCredential>>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     if from_public.is_some() {
         return StatusCode::NOT_FOUND.into_response();
     }
-    websocket(state, None, None, None, Some(axum::Extension(AnswersOnly)), credential, headers, upgrade).await
+    websocket(state, None, None, None, Some(axum::Extension(AnswersOnly)), credential, peer, headers, upgrade).await
 }
 
 /// What `guard` admitted a socket's request with. The upgrade takes the tab's limits from this and
@@ -2137,6 +2138,7 @@ async fn websocket(
     public: Option<axum::Extension<crate::public::PublicSocketSlot>>,
     narrowed: Option<axum::Extension<AnswersOnly>>,
     credential: Option<axum::Extension<SocketCredential>>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -2181,7 +2183,8 @@ async fn websocket(
     let overlay = server.public_host(header_str(&headers, header::HOST));
     let route = crate::phone::route_of(crate::phone::host_of(&headers), overlay, server.through_proxy(&headers) && !overlay);
     let local_route = route != crate::phone::Route::Internet;
-    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, Some(credential), browser.map(|d| d.0.0), bridge, answers, watch, public, local_route))
+    let here = public.is_none() && server.from_this_machine(peer.map(|info| info.0.0.ip()), &headers);
+    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, Some(credential), browser.map(|d| d.0.0), bridge, answers, watch, public, local_route, here))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs
