@@ -906,6 +906,7 @@ impl Shared {
         match tokio::time::timeout(self.options.pair_wait, task).await {
             Ok(Ok(Ok(_))) => say(Line::Paired),
             Ok(Ok(Err(crate::bindings::Refused::Invalid))) => say(Line::WrongCode),
+            Ok(Ok(Err(crate::bindings::Refused::Unreachable))) => say(Line::CodeNotChecked),
             _ => say(Line::Failed),
         }
     }
