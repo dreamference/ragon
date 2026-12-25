@@ -128,8 +128,8 @@ Dreamference and its support cannot reset it, because accounts exist only on you
 ragon logout --all
 ```
 
-It ends every sign-in of your account, the web page on the phone and its notifications included. Your
-computers are signed out too. Then sign in again with `ragon login` and change your password, because the
+`ragon logout --all` ends every sign-in of your account, the web page on the phone and its
+notifications included. Your computers are signed out too. Then sign in again with `ragon login` and change your password, because the
 phone may have saved the old one: inside `ragon`, type `/password <current> <new>`. A password with spaces
 is changed on the web page's **Account** page instead.
 
@@ -137,7 +137,7 @@ No such computer? If your node has a web page for your account, open it on any o
 and on the **Account** page use **Revoke all sessions**, then change your password there. If you cannot
 sign in at all, ask your node's admin to run `ragon-admin node user reset <name>` on the primary.
 
-Signing out does **not** end chat pairings, API keys, paired devices or remote access. End each one the
+Signing out does **not** end chat pairings, API keys, the web page's devices or remote access. End each one the
 phone had.
 
 ### What you can do yourself
@@ -163,7 +163,7 @@ Tell your admin what was on the phone. These commands run on the node:
 * **Signal:** the phone can still write to the bridge, both when it is linked to your Signal account
   (Note to Self) and when it has its own number. Run `ragon signal remove`, or, with more than one Signal
   bridge, `ragon signal remove --name <name>`. It asks for sudo.
-* **Paired devices of the web page:** on the primary, `ragon web devices` lists them: sync agents (from
+* **Devices of the web page:** on the primary, `ragon web devices` lists them: sync agents (from
   `ragon sync enable`), phone bridges and `telegram-app`, which is made when a phone opens the Telegram
   Mini App. `ragon web revoke <device id or name>` ends one.
 * **Remote access:** if the phone joined your node's [private network](remote.md), run
@@ -177,7 +177,7 @@ Tell your admin what was on the phone. These commands run on the node:
 | Sign out everywhere, or a password reset, for the web page | from the next request; an open page closes within 30 seconds, or 5 seconds when it is signed in over the internet |
 | The same for a session token or API key at the model server or another node | within 60 seconds |
 | Revoking a chat pairing | an open chat connection closes within 30 seconds; restart the bridge to be sure |
-| Revoking a paired device | from its next request; an open connection closes within 30 seconds |
+| Revoking a device of the web page | from its next request; an open connection closes within 30 seconds |
 | Removing remote access or the Signal bridge | at once |
 
 No command erases what is already on the phone, such as messenger history and pages it has shown. Use the
