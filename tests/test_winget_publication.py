@@ -593,6 +593,9 @@ def test_winget_negative_controls_fail_when_a_workflow_step_is_broken(
     checker: Callable[[Path, str, str, str], None],
 ) -> None:
     """Breaking missing-token, schema, checksum, or retry logic turns its behavioral check red."""
+    if name == "stale-refresh-tag" and shutil.which("jq") is None:
+        # The broken step is a jq program; the stand-in for a machine without jq does not evaluate it.
+        pytest.skip("needs jq: this case breaks the step's jq filter, and jq is not installed")
     steps = list(_winget_steps())
     assert old in steps[step_index], f"expected {old!r} in winget step {step_index} ({name})"
     steps[step_index] = steps[step_index].replace(old, new, 1)
