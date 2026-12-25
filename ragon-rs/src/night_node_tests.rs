@@ -332,6 +332,37 @@ fn a_remote_run_works_the_task_in_the_sandboxes_folder_and_leaves_the_branch_the
     assert!(!places.queue.join("worktrees").exists());
 }
 
+/// Tracker #3699: Windows cannot cut the network of a task's commands, so an air-gapped node starts none.
+#[cfg(unix)]
+#[test]
+fn an_air_gapped_node_starts_no_task_and_works_it_once_the_gap_is_off() {
+    let (_root, places, base) = node("airgap");
+    assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "Add a line to hello.txt"))).0, 0);
+    import(&places);
+    let root = places.jobs.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
+    let fake = fake_ragon(&root);
+    // The node's model server: it lists its model.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let _ = std::io::Read::read(&mut stream, &mut [0; 4096]);
+            let body = r#"{"object":"list","data":[{"id":"m"}]}"#;
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let calls = || std::fs::read_to_string(root.join("calls")).unwrap_or_default();
+    let status = || night::text(&ask(&places, "night-status", ID).1, "status");
+
+    let said = run_once(&places, &fake, &Handed { host: host.clone(), airgapped: true });
+    assert_eq!(calls(), "", "a task's program ran on an air-gapped node");
+    assert_eq!(status(), "queued", "{said:?}");
+    assert!(said.concat().contains("air-gapped"), "{said:?}");
+
+    run_once(&places, &fake, &Handed { host, airgapped: false });
+    assert!(calls().contains("exec -c"), "{}", calls());
+}
+
 /// JSON as Python's `json.dumps` writes it: every non-ASCII character as `\uXXXX`.
 fn ascii_json(value: &Value) -> String {
     let mut out = String::new();
