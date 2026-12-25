@@ -1,5 +1,6 @@
 {
   "companies.title": "面向企业的 Ragon",
+  "companies.offer": "为您的整个团队提供私有 AI 和支持服务，每月 [[companies_month]] USD。按年计费，运行在您自己的硬件上。",
   "companies.lead": "Ragon 依然免费且开源。想要有人负责答复的企业，可以购买支持服务。",
   "companies.community": "社区版",
   "companies.community_price": "免费",
