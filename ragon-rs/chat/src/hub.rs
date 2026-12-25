@@ -1110,6 +1110,11 @@ fn literal(text: &str) -> String {
     out
 }
 
+/// Why the agent asks, in its own words: one line, so that it cannot look like another part of the card.
+fn prose(reason: &str, limit: usize) -> String {
+    literal(&cut(reason, limit).replace(['\r', '\n'], " "))
+}
+
 /// The permissions a request asks for, in a block: outside one, a messenger takes the asterisks of a
 /// pattern for bold text and leaves them out.
 fn permissions_block(permissions: &Value) -> String {
@@ -3739,7 +3744,7 @@ impl Hub {
                 // The command itself is added last, in the room that everything else leaves (`command_card`).
                 let mut text = String::new();
                 if let Some(reason) = params.get("reason").and_then(Value::as_str) {
-                    text.push_str(&format!("\nWhy: {}", literal(&cut(reason, 300).replace(['\r', '\n'], " "))));
+                    text.push_str(&format!("\nWhy: {}", prose(reason, 300)));
                 }
                 if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
                     text.push_str(&format!("\nIn: {}", literal(&place(cwd)).replace('\n', "\\n")));
@@ -3756,17 +3761,17 @@ impl Hub {
             "item/fileChange/requestApproval" => {
                 let mut text = "Ragon wants to change files".to_string();
                 if let Some(reason) = params.get("reason").and_then(Value::as_str) {
-                    text.push_str(&format!(": {}", cut(reason, 500)));
+                    text.push_str(&format!(": {}", prose(reason, 500)));
                 }
                 if let Some(root) = params.get("grantRoot").and_then(Value::as_str) {
-                    text.push_str(&format!("\nUnder: {}", place(root)));
+                    text.push_str(&format!("\nUnder: {}", literal(&place(root)).replace('\n', "\\n")));
                 }
                 (text, vec!["Approve once".to_string(), "Decline".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
             "item/permissions/requestApproval" => {
                 let mut text = "Ragon asks for more permissions".to_string();
                 if let Some(reason) = params.get("reason").and_then(Value::as_str) {
-                    text.push_str(&format!(": {}", cut(reason, 500)));
+                    text.push_str(&format!(": {}", prose(reason, 500)));
                 }
                 text.push_str(&permissions_block(&params["permissions"]));
                 (text, vec!["Approve for this answer".to_string(), "Decline".to_string()], vec![Reply::Approve, Reply::Decline], false)
