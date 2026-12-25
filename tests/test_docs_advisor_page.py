@@ -52,12 +52,13 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     assert "can lower the level for that project, but cannot raise it above yours" in page
     assert "when two of them share the name you set, neither is asked" in page
     assert "your messages in the session" in page and "the output of its commands" in page
-    assert "ask the advisor on their own only after it is set up on the machine they run on" in page
+    assert "ask the advisor on their own only after it is set up on the machine they run on, " in page
+    assert "or on a pair of machines in the cluster of the primary they use" in page
     assert (
         "A node that only announces an advisor on the network is never asked by a session" in page
     )
-    assert "only when `ragon-admin advisor setup` has run on its own box" in dev
-    assert "from the recorded setup alone" in dev
+    assert "when `ragon-admin advisor setup` has run on its own box, or when the cluster" in dev
+    assert "from the recorded setup or the primary's answer" in dev
     probe = (REPO / "dreamference" / "advisor" / "ssh_link_probe.py").read_text(encoding="utf-8")
     assert "NativeNode.refusal(peer)" in probe
     assert "A native Windows node cannot be one of the two yet." in page
