@@ -1128,6 +1128,21 @@ async fn a_tab_reaches_the_app_server_through_the_policy_and_ask_threads_get_the
     let (frame, _) = next_frame(&mut app_server).await;
     assert_eq!(frame, json!({ "id": 2, "method": "thread/list", "params": {} }));
 
+    // The phone page asks for whole approvals, and gets the change's files and the wider permissions.
+    let hello = json!({ "id": 20, "method": "initialize", "params": { "clientInfo": { "name": "ragon-phone" }, "capabilities": { "experimentalApi": true } } });
+    browser.call(json!({ "type": "work/send", "message": hello })).await;
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame, hello);
+    let started = json!({ "method": "item/started", "params": { "threadId": "t1", "turnId": "u1", "item": { "type": "fileChange", "id": "i1", "changes": [{ "path": "a.ts" }] } } });
+    let approval = json!({ "id": 90, "method": "item/commandExecution/requestApproval", "params": { "threadId": "t1", "turnId": "u1", "itemId": "i2", "command": "ls",
+        "additionalPermissions": { "network": { "enabled": true }, "fileSystem": null } } });
+    for sent in [started, approval] {
+        reply.send(sent.clone()).unwrap();
+        assert_eq!(browser.message().await, sent);
+    }
+    browser.call(json!({ "type": "work/send", "message": { "id": 90, "result": { "decision": "decline" } } })).await;
+    assert_eq!(next_frame(&mut app_server).await.0, json!({ "id": 90, "result": { "decision": "decline" } }));
+
     // An Ask thread: the prompt comes from `ragon prompt show ask --composed`, run in the Ask root;
     // the folder is new, and the UI's cwd, sandbox and instructions are gone.
     let ask = browser
