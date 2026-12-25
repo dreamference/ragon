@@ -928,6 +928,8 @@ struct ReleaseSource {
     running: Option<&'static str>,
     /// The installation and its record of update rollback (update_rollback.rs).
     here: Option<crate::update_rollback::Here>,
+    /// Where the kept versions are, also when `here` is `None`.
+    generations: Option<PathBuf>,
     /// Whether the installed desktop app is running; production asks the machine ([`app_is_running`]).
     app_running: fn() -> bool,
 }
@@ -941,6 +943,7 @@ impl ReleaseSource {
             offer_prerelease: false,
             running: RAGON_VERSION,
             here: crate::update_rollback::here_for_update()?,
+            generations: ragon_update_rollback::Folders::here().ok().map(|folders| folders.generations),
             app_running: app_is_running,
         })
     }
@@ -4718,6 +4721,7 @@ mod windows_candidate {
             offer_prerelease: false,
             running: Some(running.leak()),
             here: None,
+            generations: None,
             app_running: || false,
         };
         let updated = tokio::runtime::Builder::new_current_thread()
