@@ -13,6 +13,9 @@ from dreamference.hardware.hardware_telemetry import HardwareTelemetry
 from dreamference.vllm_server import DEFAULT_VLLM_IMAGE, psi_watchdog
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
+# These tests answer `subprocess.run` themselves, the question for the air-gap level included.
+pytestmark = pytest.mark.usefixtures("airgap_off")
+
 
 class _Proc:
     stdout = None

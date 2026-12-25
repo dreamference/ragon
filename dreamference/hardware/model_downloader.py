@@ -555,6 +555,13 @@ class ModelDownloader:
             _say(f"✅ Model '{model_key}' ({repo_id}) found in local cache ({cache_size}).")
             success = True
         else:
+            from dreamference.config.airgapped_resolver import AirgappedResolver
+
+            AirgappedResolver.require_fetch(
+                f"the weights of '{model_key}' ({repo_id})",
+                "copy them into the Hugging Face cache (HF_HOME) from a machine that has "
+                "internet, or lift the air gap with `ragon airgapped default off`.",
+            )
             at = f" at {revision[:12]}" if revision else ""
             _say(f"📥 Pre-downloading HuggingFace weights for '{model_key}' ({repo_id}){at}...")
             token_val = hf_token or os.getenv("HF_TOKEN") or os.getenv("DREAMFERENCE_HF_TOKEN")

@@ -148,8 +148,38 @@ class HostSafetySetup:
             cls._network_retry_step(),
         ):
             if step is not None:
-                found.append(step)
+                found.append(cls._without_downloads(step))
         return found
+
+    @staticmethod
+    def _without_downloads(step: dict[str, Any]) -> dict[str, Any]:
+        """The step as it is, or, on an air-gapped node, with its package install left to the owner.
+
+        Args:
+            step: One step of `steps()`.
+
+        Returns:
+            dict[str, Any]: The same step; or, when a command installs a package and the node is
+            air-gapped, a manual step that says what is missing and how to bring it.
+        """
+        from dreamference.config.airgapped_resolver import AirgappedResolver
+
+        installs = [
+            command[3:]
+            for command in step.get("commands", [])
+            if command[:3] == ["apt-get", "install", "-y"]
+        ]
+        if not installs:
+            return step
+        packages = " ".join(package for names in installs for package in names)
+        refusal = AirgappedResolver.refuse_fetch(
+            f"the package {packages}",
+            f"install it from your own package mirror or media (`sudo apt-get install -y "
+            f"{packages}`), then run `ragon-admin host setup` again.",
+        )
+        if refusal is None:
+            return step
+        return {"name": step["name"], "why": step["why"], "manual": refusal}
 
     @classmethod
     def root_helper_summary(cls) -> dict[str, object]:
@@ -340,6 +370,7 @@ class HostSafetySetup:
                 "explanation": ok_text,
                 "fix": None,
             }
+        step = cls._without_downloads(step)
         why = str(step.get("why") or "").strip()
         explanation = (why[0].upper() + why[1:] if why else title).rstrip(".") + "."
         return {

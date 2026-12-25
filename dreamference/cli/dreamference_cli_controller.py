@@ -22,6 +22,7 @@ from dreamference.cli.installed_version import InstalledVersion
 from dreamference.cli.monitor_command import MONITOR_COMMAND, MonitorCommand
 from dreamference.cli.peer_command import PEER_COMMAND, PeerCommand
 from dreamference.config import DreamferenceConfig, ProxyBypass
+from dreamference.config.airgap_refusal_error import AirgapRefusalError
 from dreamference.config.dreamference_config import DEFAULT_DIFFUSION_MODEL, DEFAULT_MODEL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.config.setup_logging import command_span, setup_logging
@@ -5437,6 +5438,9 @@ class DreamferenceCLIController:
 
             # Do not block: exit after health check passes (server keeps running)
 
+        except AirgapRefusalError as exc:
+            # Nothing was started or replaced; another engine would need a download as well.
+            raise SystemExit(str(exc)) from None
         except RuntimeError as exc:
             # Before the container ran (the image, Docker, the hardware): the default engine
             # hands over to SGLang; otherwise SGLang is named and the error reported as before.
@@ -5485,6 +5489,20 @@ class DreamferenceCLIController:
             config: The resolved configuration (token, default model, draft model).
         """
         cls.display_header()
+        try:
+            cls._download_models(args, config)
+        except AirgapRefusalError as refusal:
+            sys.exit(str(refusal))
+        sys.exit(0)
+
+    @classmethod
+    def _download_models(cls, args: argparse.Namespace, config: DreamferenceConfig) -> None:
+        """Download what `model download` asks for.
+
+        Args:
+            args: The parsed `model download` arguments.
+            config: The resolved configuration (token, default model, draft model).
+        """
         auto_t = getattr(args, "tensorize", False)
         if getattr(args, "all", False):
             download_all_models(hf_token=config.hf_token, auto_tensorize=auto_t)
@@ -5509,7 +5527,6 @@ class DreamferenceCLIController:
                     "with 'ragon-admin init "
                     "--model <model_name>'"
                 )
-        sys.exit(0)
 
     @classmethod
     def _handle_audit(cls, args: argparse.Namespace) -> None:
@@ -6129,7 +6146,10 @@ class DreamferenceCLIController:
                 sys.exit(AccountsEnterpriseAdmin.run(args))
 
             if args.node_command == _ARG_ENABLE:
-                enabled = NodeAdvertiser.enable(no_web=args.no_web, yes=args.yes)
+                try:
+                    enabled = NodeAdvertiser.enable(no_web=args.no_web, yes=args.yes)
+                except AirgapRefusalError as refusal:
+                    sys.exit(str(refusal))
                 if enabled and not args.no_forge:
                     # The forge is part of the node (FORGEJO O1); a node works without it, so its
                     # failure is reported and does not fail the enable.

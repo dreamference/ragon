@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 from typing import Final
 
+from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
 from dreamference.vllm_server.vllm_server_manager import DEFAULT_VLLM_IMAGE, TELEMETRY_OPT_OUT_ARGS
@@ -169,6 +170,7 @@ class DiffusionServerManager:
             "run",
             "-d",
             *ContainerLogOptions.args("diffusion"),
+            *(["--pull=never"] if AirgappedResolver.node_is_airgapped() else []),
             "--network",
             "host",
             *ContainerRestart.args(),
@@ -195,6 +197,41 @@ class DiffusionServerManager:
         cmd.extend(["--entrypoint", "python3", docker_image, CONTAINER_SERVICE_PATH])
         return cmd
 
+    def require_everything_here(self, model: str, main_model: str) -> None:
+        """On an air-gapped node, stops a start that would fetch the image or the weights.
+
+        Args:
+            model (str): Diffusion model alias or HF repo ID.
+            main_model (str): Main model alias, used to resolve the fallback image.
+
+        Raises:
+            AirgapRefusalError: Naming what is missing and how to bring it.
+        """
+        if not AirgappedResolver.node_is_airgapped():
+            return
+        from dreamference.hardware import resolve_model_hf_repo
+        from dreamference.hardware.model_downloader import ModelDownloader
+
+        image = self.resolve_docker_image(model, main_model)
+        present = subprocess.run(
+            ["docker", "image", "inspect", image],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if present.returncode != 0:
+            AirgappedResolver.require_fetch(
+                f"the Docker image '{image}'",
+                "load it from a file made elsewhere (`docker load -i`), or lift the air gap "
+                "with `ragon airgapped default off`.",
+            )
+        repo = resolve_model_hf_repo(model)
+        if not ModelDownloader.is_model_downloaded(repo):
+            AirgappedResolver.require_fetch(
+                f"the weights of '{model}' ({repo})",
+                "copy them into the Hugging Face cache (HF_HOME) from a machine that has "
+                "internet, or lift the air gap with `ragon airgapped default off`.",
+            )
+
     def start_server(
         self,
         model: str,
@@ -215,7 +252,12 @@ class DiffusionServerManager:
 
         Returns:
             bool: True when `docker run` accepted the container.
+
+        Raises:
+            AirgapRefusalError: When the node is air-gapped and the image or the weights are missing;
+                a sidecar that already runs is left alone.
         """
+        self.require_everything_here(model, main_model)
         container_name = f"dreamference-diffusion-{port}"
         subprocess.run(
             ["docker", "rm", "-f", container_name],

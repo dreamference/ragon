@@ -17,6 +17,9 @@ from dreamference.hardware.model_matrix_registry import (
 from dreamference.vllm_server import DiffusionServerManager
 from dreamference.vllm_server import diffusion_server_manager as dsm
 
+# These tests answer `subprocess.run` themselves, the question for the air-gap level included.
+pytestmark = pytest.mark.usefixtures("airgap_off")
+
 
 class _Response:
     def __init__(self, status_code=200, payload=None):
