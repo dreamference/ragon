@@ -45,6 +45,25 @@ def _free(port: int) -> bool:
         return probe.connect_ex(("127.0.0.1", port)) != 0
 
 
+def _ping_arrived(plane: socket.socket, wait: float) -> bool:
+    """Whether `ping` arrives at the listener within `wait` seconds (an empty probe is skipped)."""
+    end = time.time() + wait
+    while time.time() < end:
+        plane.settimeout(max(end - time.time(), 0.1))
+        try:
+            inbound, _ = plane.accept()
+        except TimeoutError:
+            return False
+        with inbound:
+            inbound.settimeout(5)
+            try:
+                if inbound.recv(4) == b"ping":
+                    return True
+            except OSError:
+                continue
+    return False
+
+
 def _ping_through(port: int, plane: socket.socket, attempts: int = 6, wait: float = 10) -> bytes:
     """Send `ping` through the forward until the listener at its far end has received it.
 
@@ -56,21 +75,8 @@ def _ping_through(port: int, plane: socket.socket, attempts: int = 6, wait: floa
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
                 client.sendall(b"ping")
-                end = time.time() + wait
-                while time.time() < end:
-                    plane.settimeout(max(end - time.time(), 0.1))
-                    try:
-                        inbound, _ = plane.accept()
-                    except TimeoutError:
-                        break
-                    with inbound:
-                        inbound.settimeout(5)
-                        try:
-                            received = inbound.recv(4)
-                        except OSError:
-                            received = b""
-                    if received == b"ping":
-                        return received
+                if _ping_arrived(plane, wait):
+                    return b"ping"
         except OSError:
             time.sleep(0.5)
     raise AssertionError("ping never reached the control-plane listener through the tunnel")
