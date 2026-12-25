@@ -1995,7 +1995,9 @@ class DreamferenceCLIController:
         rows = []
         if AdvisorServeOnly.on():
             off, running = AdvisorServeOnly().status()
-            rows += [("Machine Role", "advisor (serves the advisor model only)"), ("Off Here", off)]
+            rows.append(("Machine Role", "advisor"))
+            if off:
+                rows.append(("Off Here", f"{off} (this machine serves the advisor model only)"))
             if running:
                 rows.append(("Still Running", f"{running} (`ragon-admin server start` stops them)"))
         last = ForgeBackup.status() if ForgeSettings.role() == ROLE_RECORD else None
@@ -2007,7 +2009,7 @@ class DreamferenceCLIController:
             rows.append(
                 (
                     "Code Forge Copies",
-                    f"{held}. An advisor machine holds none; one more normal node gives one more.",
+                    f"{held}. Pair one more node to have one more; an advisor machine holds none.",
                 )
             )
         return rows

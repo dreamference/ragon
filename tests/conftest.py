@@ -256,6 +256,21 @@ def _no_passwordless_sudo(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_boot_target_switch(monkeypatch):
+    # The end of an advisor pairing puts the machine's boot target back through sudo systemctl. A test
+    # never does that for real; a name that is no target still meets the real refusal.
+    from dreamference.advisor.state import valid_target
+    from dreamference.advisor.systemd_host import SystemdHost
+
+    real = SystemdHost.set_default_target
+    monkeypatch.setattr(
+        SystemdHost,
+        "set_default_target",
+        lambda self, target: None if valid_target(target) else real(self, target),
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_wifi_reading(monkeypatch):
     # Whether this machine is on Wi-Fi with power saving on must not decide a test (`host check`,
     # `host setup`, `node enable` and `node prepare` all read it), and the reading is a real
