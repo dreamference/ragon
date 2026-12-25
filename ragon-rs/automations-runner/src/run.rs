@@ -399,7 +399,9 @@ where
     }
 
     let airgapped = ctx.host.airgapped_on(project);
-    let unattended_browser = !airgapped && crate::env::bridge_browser_enabled(input.store.codex_home());
+    let unattended_browser = !airgapped
+        && ctx.host.can_drive_browser()
+        && crate::env::bridge_browser_enabled(input.store.codex_home());
     if unattended_browser {
         ctx.browser_report = Some(BrowserReport::default());
     }
