@@ -333,12 +333,16 @@ pub fn model_answers(host: &str, port: u16, known: &[Option<&Node>], node_file: 
     if urls.into_iter().any(up) {
         return true;
     }
-    // Its model port may be closed to the network (tracker #2047). Any machine may have a web server at
-    // the door's port, so one that does not say that it is a node is not taken for one.
-    let Some(door) = locator::door_of(&base) else { return false };
-    let info = client.get(format!("{door}{}", locator::INFO_PATH)).send().ok().filter(|answer| answer.status().is_success());
-    let info = info.and_then(|answer| read_bounded(answer, 64 * 1024)).and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    info.is_some_and(|info| info["node_id"].as_str().is_some_and(|id| !id.is_empty())) && up(format!("{door}/health"))
+    node_door(&client, &base).is_some_and(|door| up(format!("{door}/health")))
+}
+
+/// The door of the machine at `base`, when the web server there says that it is a node: its model port may be
+/// closed to the network (tracker #2047), and any machine may have a web server at the door's port.
+fn node_door(client: &reqwest::blocking::Client, base: &str) -> Option<String> {
+    let door = locator::door_of(base)?;
+    let info = client.get(format!("{door}{}", locator::INFO_PATH)).send().ok().filter(|answer| answer.status().is_success())?;
+    let info: Value = serde_json::from_str(&read_bounded(info, 64 * 1024)?).ok()?;
+    info["node_id"].as_str().is_some_and(|id| !id.is_empty()).then_some(door)
 }
 
 /// Largest `/health` body read for the session pool; a longer body counts as unknown.
@@ -424,7 +428,13 @@ fn metrics_pool(body: &[u8]) -> Option<usize> {
 fn reports_no_pool(health: HealthPool, metrics: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(metrics) else { return false };
     let has = |prefix: &str| text.lines().any(|line| line.trim_start().starts_with(prefix));
-    !text.contains("ragon:") && (health == HealthPool::Empty || has("sglang:") || has("vllm:"))
+    !text.contains("ragon:") && (health == HealthPool::Empty || has("sglang:") || has("vllm:") || has("llamacpp:"))
+}
+
+/// LM Studio answers 200 to a route that it does not have, and says so in the body.
+fn says_no_route(body: &[u8]) -> bool {
+    let value = serde_json::from_slice::<Value>(body).ok();
+    value.is_some_and(|value| value["error"].as_str().is_some_and(|error| error.starts_with("Unexpected endpoint or method")))
 }
 
 /// The live engine reports its allocated resident slots in the ragon:sessions gauge.
@@ -440,42 +450,66 @@ fn model_session_pool_for(
     known: &[Option<&Node>],
     node_file: &Path,
 ) -> SessionPool {
-    let ask = |question, limit| probe_response_for(question, host, port, limit, known, node_file);
-    let Some((200..300, body)) = ask(Question::Health, HEALTH_BODY_MAX) else { return SessionPool::Unanswered };
+    let mut base = host_base(host, port);
+    let ask = |base: &str, question, limit| probe_response_for(question, base, limit, known, node_file);
+    let mut health = ask(&base, Question::Health, HEALTH_BODY_MAX);
+    // Tracker #2483: the pool is asked where `model_answers` finds the health, the node's door included.
+    if matches!(health, Err(SessionPool::Unanswered))
+        && let Some(door) = asker(Question::Health).and_then(|client| node_door(&client, &base))
+    {
+        base = door;
+        health = ask(&base, Question::Health, HEALTH_BODY_MAX);
+    }
+    let body = match health {
+        Ok((200..300, body)) => body,
+        // Tracker #2514: ragon-serve always has `/health`, so a server without the route (Ollama) has no pool of it.
+        Ok((404, _)) => return SessionPool::NotReported,
+        Ok(_) => return SessionPool::Unanswered,
+        Err(pool) => return pool,
+    };
+    if says_no_route(&body) {
+        return SessionPool::NotReported;
+    }
+    // ragon-serve says a plain `ok`: a server that answers an object may be without `/metrics` (llama.cpp).
+    let object = body.trim_ascii_start().starts_with(b"{");
     let count = match health_pool(&body) {
         None => None,
         Some(HealthPool::Reported(pool)) => Some(pool),
-        Some(health) => match ask(Question::Metrics, METRICS_BODY_MAX) {
-            Some((200..300, metrics)) if reports_no_pool(health, &metrics) => return SessionPool::NotReported,
-            Some((200..300, metrics)) => metrics_pool(&metrics),
+        Some(health) => match ask(&base, Question::Metrics, METRICS_BODY_MAX) {
+            Ok((200..300, metrics)) if reports_no_pool(health, &metrics) => return SessionPool::NotReported,
+            Ok((200..300, metrics)) => metrics_pool(&metrics),
             // SGLang without `--enable-metrics` has no such route; ragon-serve always has it.
-            Some((404, _)) if health == HealthPool::Empty => return SessionPool::NotReported,
-            _ => None,
+            Ok((404, _)) if health == HealthPool::Empty => return SessionPool::NotReported,
+            // llama.cpp without `--metrics` says 501.
+            Ok((404 | 501, _)) if object => return SessionPool::NotReported,
+            Ok(_) => None,
+            Err(pool) => return pool,
         },
     };
     count.filter(|count| *count <= configured.unwrap_or(SESSION_POOL_MAX)).map_or(SessionPool::Unanswered, SessionPool::Known)
 }
 
+/// The status and the body of the answer to `question`, else what is known of the pool without one.
 fn probe_response_for(
     question: Question,
-    host: &str,
-    port: u16,
+    base: &str,
     limit: u64,
     known: &[Option<&Node>],
     node_file: &Path,
-) -> Option<(u16, Vec<u8>)> {
-    let base = host_base(host, port);
-    let urls = asked_at(question, &base, known, |url| vpn::leads_to(url, node_file))?;
-    let client = asker(question)?;
-    let url = urls.into_iter().next()?;
-    let response = client.get(url).send().ok()?;
+) -> Result<(u16, Vec<u8>), SessionPool> {
+    let urls = asked_at(question, base, known, |url| vpn::leads_to(url, node_file)).ok_or(SessionPool::MayNotAsk)?;
+    let sent = urls.into_iter().next().zip(asker(question)).and_then(|(url, client)| client.get(url).send().ok());
+    let response = sent.ok_or(SessionPool::Unanswered)?;
     let status = response.status().as_u16();
-    let mut body = Vec::new();
-    response.take(limit + 1).read_to_end(&mut body).ok()?;
-    if body.len() as u64 > limit {
-        return None;
+    // It wants to know who asks, and nobody is told that before `ragon` has proved who is there.
+    if matches!(status, 401 | 403) {
+        return Err(SessionPool::MayNotAsk);
     }
-    Some((status, body))
+    let mut body = Vec::new();
+    match response.take(limit + 1).read_to_end(&mut body) {
+        Ok(_) if body.len() as u64 <= limit => Ok((status, body)),
+        _ => Err(SessionPool::Unanswered),
+    }
 }
 
 /// Reads at most `limit` bytes of `body` as UTF-8 text. `None` when it is longer than `limit`, not
@@ -594,8 +628,8 @@ fn system_requirements_path() -> Option<PathBuf> {
     }
 }
 
-/// Whether one `requirements.toml` sets `[features] in_app_local_automation = false`.
-/// A missing, non-regular or unparsable file disables nothing.
+/// Whether one `requirements.toml` sets `[features] in_app_local_automation` to anything but `true`:
+/// a value of the wrong type (a string, a number) counts as off, never as absent. A missing, non-regular or unparsable file disables nothing.
 fn requirements_disable_automations(path: &Path) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
     if !meta.file_type().is_file() {
@@ -603,7 +637,7 @@ fn requirements_disable_automations(path: &Path) -> bool {
     }
     let Ok(raw) = std::fs::read_to_string(path) else { return false };
     let Ok(table) = raw.parse::<toml::Table>() else { return false };
-    table.get("features").and_then(toml::Value::as_table).and_then(|f| f.get("in_app_local_automation")).and_then(toml::Value::as_bool) == Some(false)
+    table.get("features").and_then(toml::Value::as_table).and_then(|f| f.get("in_app_local_automation")).is_some_and(|value| value.as_bool() != Some(true))
 }
 
 /// The machine the scheduler runs on.
@@ -1874,7 +1908,7 @@ mod tests {
     fn a_model_server_behind_its_door_is_up() {
         let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/closed_model_port.py");
-            for case in ["serves", "stopped", "another-server", "no-door"] {
+            for case in ["pool", "serves", "stopped", "another-server", "no-door"] {
                 let mut run = Command::new("python3");
                 run.arg(&fixture).arg(case).arg(std::env::current_exe().unwrap());
                 let run = run.args(["--exact", "host::tests::a_model_server_behind_its_door_is_up", "--nocapture"]).output().unwrap();
@@ -1883,7 +1917,10 @@ mod tests {
             return;
         };
         let host = format!("http://[::ffff:127.0.0.1]:{}", std::env::var("RAGON_TEST_MODEL_PORT").unwrap());
-        assert_eq!(model_answers(&host, 8000, &[], Path::new("no-node.json")), case == "serves");
+        assert_eq!(model_answers(&host, 8000, &[], Path::new("no-node.json")), case == "serves" || case == "pool");
+        // Tracker #2483: the pool is asked where the health answered, so that a run can start.
+        let pool = if case == "pool" { SessionPool::Known(5) } else { SessionPool::Unanswered };
+        assert_eq!(model_session_pool_for(&host, 8000, None, &[], Path::new("no-node.json")), pool);
     }
 
     /// Tracker #1898: every request of the scheduler itself to a model server or a node.

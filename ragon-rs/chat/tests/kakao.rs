@@ -730,7 +730,7 @@ async fn stand_in_primary(w: &World, slow: Duration) -> Arc<Mutex<Vec<Value>>> {
                 if fresh {
                     (StatusCode::OK, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-kakao" })))
                 } else {
-                    (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_code" })))
+                    (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "invalid_code" } })))
                 }
             }
         }),
@@ -815,7 +815,7 @@ async fn an_unreachable_or_slow_primary_binds_nothing_and_the_reply_stays_inside
     // No primary known to this bridge at all.
     let w = world_with(|options, _| options.accounts = true).await;
     let none = w.say("carol", "/pair ABC234", None).await;
-    assert_eq!(none.texts(), ["Something went wrong; please try again."]);
+    assert_eq!(none.texts(), [ragon_chat::bindings::CODE_NOT_CHECKED]);
     assert!(ragon_chat::bindings::Bindings::load(&w.dir).is_empty());
     // A primary slower than the reply may wait.
     let w = world_with(|options, _| {
@@ -1119,7 +1119,7 @@ async fn pending_redemption_after(change: &str) {
         release.notify_one();
     };
     let (answer, ()) = tokio::join!(w.say("pending-user", "/pair ABC234", None), change_setup);
-    assert_eq!(answer.texts(), ["Something went wrong; please try again."]);
+    assert_eq!(answer.texts(), [ragon_chat::bindings::CODE_NOT_CHECKED]);
     assert!(ragon_chat::bindings::Bindings::load(&w.dir).get("kakao", "pending-user").is_none());
 }
 
@@ -1139,7 +1139,7 @@ async fn oversized_primary_reply_never_creates_a_binding() {
             }
         }));
         serve_primary(&w, app).await;
-        assert_eq!(w.say("pending-user", "/pair ABC234", None).await.texts(), ["Something went wrong; please try again."]);
+        assert_eq!(w.say("pending-user", "/pair ABC234", None).await.texts(), [ragon_chat::bindings::CODE_NOT_CHECKED]);
         assert!(!w.dir.join("bindings.json").exists(), "no partial binding for overflow");
     }
 }
@@ -1275,7 +1275,7 @@ async fn an_unreachable_primary_does_not_count_as_wrong_codes() {
     let w = world_with(|options, _| options.accounts = true).await;
     for n in 0..4 {
         let down = w.say(&format!("k{n}"), "/pair ABC234", None).await;
-        assert_eq!(down.texts(), ["Something went wrong; please try again."]);
+        assert_eq!(down.texts(), [ragon_chat::bindings::CODE_NOT_CHECKED]);
     }
     stand_in_primary(&w, Duration::ZERO).await;
     let back = w.say("carol", "/pair ABC234", None).await;

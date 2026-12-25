@@ -18,7 +18,8 @@ afterEach(() => {
 });
 
 function setup() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-handoff-test-")));
+  // `native`: Windows may give the temporary folder by its short name (RUNNER~1), and the app names the long one.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-handoff-test-")));
   cleanup.push(root);
   const seed = path.join(root, "origin");
   fs.mkdirSync(seed);
@@ -213,6 +214,32 @@ describe("cross-computer chat handoff", () => {
     expect(run(a, "diff")).toContain("+returned with more changes");
     expect(fs.readFileSync(path.join(subA, "image.bin"))).toEqual(binary);
   }, 20_000);
+
+  it.each(["merge", "rebase", "cherry-pick", "revert"])("refuses a resolved but uncommitted %s and keeps its state", async (operation) => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const change = (content: string, message: string) => {
+      write(subA, "code.txt", content);
+      run(a, "commit", "-qam", message);
+    };
+    run(a, "switch", "-qc", "other");
+    change("theirs\n", "Theirs");
+    run(a, "switch", "-q", "main");
+    change("ours\n", "Ours");
+    if (operation === "revert") change("later\n", "Later");
+    const args = operation === "revert" ? ["HEAD~1"] : ["other"];
+    expect(() => run(a, operation, ...args)).toThrow();
+    write(subA, "code.txt", "resolved\n");
+    run(a, "add", "app/code.txt");
+    const marker = { merge: "MERGE_HEAD", rebase: "rebase-merge", "cherry-pick": "CHERRY_PICK_HEAD", revert: "REVERT_HEAD" }[operation]!;
+
+    await expect(send(source.home, source.request, source.id(), subA, file)).rejects.toThrow(`Finish or abort the ${operation}`);
+
+    expect(fs.existsSync(path.resolve(a, run(a, "rev-parse", "--git-path", marker)))).toBe(true);
+    expect(run(a, "status", "--porcelain")).toBe("M  app/code.txt");
+    expect(run(a, "stash", "list")).toBe("");
+    expect(fs.existsSync(file)).toBe(false);
+  });
 
   it("excludes the wrong subfolder and a different origin before touching Git or chat history", async () => {
     const { root, a, b, subA, subB, file } = setup();
