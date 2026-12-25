@@ -93,7 +93,23 @@ def test_release_cloud_task_base_uses_digest(release_cloud_task_gate):
 
 
 SHELL_CONTROL_WORDS = {
-    "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "esac", "{", "}", "(", ")", "!",
+    "if",
+    "then",
+    "elif",
+    "else",
+    "fi",
+    "for",
+    "while",
+    "until",
+    "do",
+    "done",
+    "case",
+    "esac",
+    "{",
+    "}",
+    "(",
+    ")",
+    "!",
 }
 SHELL_OPERATORS = {"&&", "||", "|", ";", "&", ";;"}
 
@@ -106,7 +122,9 @@ def _check_gate_script(script):
         words = shlex.split(line, comments=True)
         if not words:
             continue
-        assert line == line.lstrip(), f"The gate's commands are not indented (a conditional?): {line!r}"
+        assert line == line.lstrip(), (
+            f"The gate's commands are not indented (a conditional?): {line!r}"
+        )
         assert words[0] not in SHELL_CONTROL_WORDS, f"The gate has a shell control word: {line!r}"
         assert not SHELL_OPERATORS & set(words), f"The gate has a shell operator: {line!r}"
     exports = [
@@ -152,8 +170,10 @@ def test_release_build_requires_the_real_cloud_task(release_cloud_task_gate, rew
     _check_gate_script(script)
 
 
-@pytest.mark.parametrize("wrap", ["if false; then", "if [ -z \"$CI\" ]; then", "while false; do"])
-def test_release_cloud_task_gate_refuses_commands_wrapped_in_a_conditional(release_cloud_task_gate, wrap):
+@pytest.mark.parametrize("wrap", ["if false; then", 'if [ -z "$CI" ]; then', "while false; do"])
+def test_release_cloud_task_gate_refuses_commands_wrapped_in_a_conditional(
+    release_cloud_task_gate, wrap
+):
     """Tracker #2565: the commands inside an indented conditional would never run."""
     closing = "done" if wrap.startswith("while") else "fi"
     lines = release_cloud_task_gate["run"].replace("\\\n", " \\\n").splitlines()
