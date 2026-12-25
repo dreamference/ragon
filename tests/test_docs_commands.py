@@ -52,7 +52,8 @@ def _mentions() -> list[tuple[str, str, str | None]]:
 
 def _problems() -> list[str]:
     """Collect documented commands that the parser does not know."""
-    top = _choices(DreamferenceCLIController.build_parser()) or {}
+    # With the switches on: a page may describe a preview, and says that it is off.
+    top = _choices(DreamferenceCLIController.build_parser(advisor_chain=True)) or {}
     found: list[str] = []
     for where, group, sub in _mentions():
         subs = _choices(top[group]) if group in top else None
@@ -85,7 +86,7 @@ def _doc_command_hits():
 
 def _flag_problems() -> tuple[int, list[str]]:
     """Return (flags checked, documented ``ragon-admin ... --flag`` the parser rejects)."""
-    top = _choices(DreamferenceCLIController.build_parser()) or {}
+    top = _choices(DreamferenceCLIController.build_parser(advisor_chain=True)) or {}
     checked, bad = 0, []
     for path, number, match in _doc_command_hits():
         group, sub = match.groups()

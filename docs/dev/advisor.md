@@ -95,6 +95,19 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 4. Half 1 stays loaded. Half 0 loads its layers for each question and frees them after the answer. While the Advisor is set up the two
    boxes serve it only; a command switches them back.
 
+## Three Macs (`advisor_mac_chain`)
+
+`[features] advisor_mac_chain = true` lets three paired machines hold one model, one stage each. It is off by default. While it is off, `setup` does not know `--machines`, no hook is registered for a recorded chain, and `status` asks no other machine; `remove` always works.
+
+- `ragon-admin advisor setup --machines A B C`: the same line on each machine, the last one first. The machine finds its stage by its node id or host name. A machine that is not named stays an ordinary node, and nothing changes there.
+- `dreamference/advisor/stage_layout.py` holds what differs between the pair and the chain: program, model, layers of each stage, repository and environment. Everything else is one rule for any number of stages.
+- `state.json` lists the machines (`machines`; empty for a pair). `link.peers` holds the key of the stage before this one, for stage 0 of the next one. The middle stage also has `link.next`, the key of the stage behind it.
+- A stage is healthy when its process runs, its files are whole and its record names the same program, model and split as the others. Stage 0 asks the two others for their records over the pairing's ssh. `status` names each stage and exits 1 while one is lost.
+- A consult that fails shows “The advisor did not answer, so this session goes on without advice.” whatever `advisor_time_limit` says. A question the user skipped shows nothing.
+- The program is `ragon-mac-stage`, and releases do not include it yet. The model's files are not pinned in this build, so nothing is downloaded. A native Mac node does not answer the requests between the machines yet, so setup refuses there, as for a native Windows node.
+
+`python3 scripts/advisor_answer_gate.py --prompts P --reference R --out NEW` runs on the machine of stage 0. It asks the 120 recorded questions and compares the tokens, gaps and digests of every answer. Exit 0: all are the same; 1: one differs; 2: not everything could be asked. `tests/test_advisor_answer_gate.py` runs it against three stand-in stages. Speed and memory are measured later, on the real machines.
+
 ## What an advisor machine does not run
 
 An advisor machine needs no desktop session and runs nothing beside its half of the model: no search, image search, speech-to-text, mail, embedding or text-to-speech service, and never the [code forge](forge.md). Updates, the watchdog and status go on. Setup stops these services before the model loads and says so in one line, and `ragon-admin server start` stops one that runs all the same. `ragon-admin status` and `ragon-admin advisor status` show what is off. Containers are stopped, not removed, and the forge's data stays on the disk.
