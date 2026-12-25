@@ -679,34 +679,33 @@ def test_the_nearest_pages_are_linked_when_nothing_fits(site: SiteIndex, tmp_pat
 
 
 @pytest.mark.parametrize(
-    ("page", "question", "reads", "said", "url"),
+    ("page", "question", "reads", "said"),
     [
-        ("de", "Wie wird abgerechnet?", "de: How is it billed?", "ohne Steuern", "/de/companies/"),
+        ("de", "Wie wird abgerechnet?", "de: How is it billed?", "keine Steuern"),
         # The question's language counts, not the page's.
-        ("en", "Como se factura?", "es: How is it billed?", "impuestos", "/es/companies/"),
+        ("en", "Como se factura?", "es: How is it billed?", "impuestos"),
         (
             "de",
             "How is it billed?",
             "en: How is it billed?",
             "does not include taxes",
-            "/en/companies/",
         ),
     ],
 )
 def test_a_passage_is_shown_from_the_page_in_the_visitors_language(
-    site: SiteIndex, page: str, question: str, reads: str, said: str, url: str, tmp_path: Path
+    site: SiteIndex, page: str, question: str, reads: str, said: str, tmp_path: Path
 ) -> None:
     number = _number(site, "How is it billed?")
     model = FakeModel(chooses=str(number), reads=reads, says="Falsch.")
     events = list(_assistant(tmp_path, model, site).answer(question, page))
-    code = url.split("/")[1]
+    code = reads[:2]
     passage = site.core[number - 1].local.get(code, site.core[number - 1])
     assert _text(events) == f"{passage.title}\n{passage.text}"
-    assert events[-1]["sources"][0]["url"].startswith(url)
+    assert events[-1]["sources"][0]["url"].startswith(f"/{code}/companies/")
     language = next(one for one in BUILDER.languages() if one["code"] == code)
     page_text = BUILDER.render_companies(language, BUILDER.languages())
     flat = " ".join(html.unescape(re.sub(r"<[^>]+>", "", page_text)).split())
-    assert passage.text in flat, said
+    assert said in passage.text and passage.text in flat
 
 
 def test_a_passage_the_site_has_in_english_only_says_so(site: SiteIndex, tmp_path: Path) -> None:
@@ -803,7 +802,7 @@ def model_server() -> Iterator[tuple[service.ModelServer, dict[str, Any]]]:
             self.end_headers()
             self.wfile.write(data)
 
-        def log_message(self, format: str, *args: Any) -> None:
+        def log_message(self, *args: Any) -> None:
             return
 
     running = HTTPServer(("127.0.0.1", 0), Reply)
