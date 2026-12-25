@@ -47,6 +47,15 @@ SKIP_HEADERS = {
 }
 
 
+#: A client opens about 8 connections at once; the listen queue of 5 that `http.server` takes is too
+#: short, and macOS resets what does not fit (#2504).
+QUEUE = 128
+
+
+class StandInServer(http.server.ThreadingHTTPServer):
+    request_queue_size = QUEUE
+
+
 class FakePrimary:
     """Records every request and answers `/v1/models` (the launcher's model lookup), else the vendor-shaped 404."""
 
@@ -83,7 +92,7 @@ class FakePrimary:
 
         for verb in ("GET", "POST", "PUT", "DELETE", "PATCH"):
             setattr(Handler, f"do_{verb}", Handler.handle_any)
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = StandInServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
 
@@ -124,7 +133,7 @@ class VendorProxy:
         self.lines = []
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
-        self.sock.listen(16)
+        self.sock.listen(QUEUE)
         self.port = self.sock.getsockname()[1]
         threading.Thread(target=self.loop, daemon=True).start()
 
@@ -446,3 +455,25 @@ def test_t11_the_rpc_row_waits_for_its_own_request_when_the_answer_comes_first(t
         assert [r[1] for r in primary.requests()] == ["/backend-api/wham/usage"]
     finally:
         primary.close()
+
+
+@pytest.mark.parametrize("server", [FakePrimary, VendorProxy])
+def test_t11_a_stand_in_server_queues_a_burst_of_connections(server):
+    """Bug #2504: a client opens about 8 at once; macOS resets what the listen queue cannot hold."""
+    stand_in = server()
+    if server is FakePrimary:
+        stand_in.server.shutdown()  # nothing accepts, so every connection has to wait in the queue
+        address = stand_in.server.server_address
+    else:
+        address = ("127.0.0.1", stand_in.port)  # it waits for the first connection's bytes
+    clients = []
+    try:
+        for _ in range(32):
+            clients.append(socket.create_connection(address, timeout=5))
+    finally:
+        for client in clients:
+            client.close()
+        if server is FakePrimary:
+            stand_in.server.server_close()
+        else:
+            stand_in.close()
