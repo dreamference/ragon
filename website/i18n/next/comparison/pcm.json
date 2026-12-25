@@ -3,7 +3,7 @@
   "comparison.row.licence": "Licence type",
   "comparison.row.where": "Where e dey run",
   "comparison.row.phone_home": "Connections wey phone home",
-  "comparison.ragon.licence": "for LICENSE",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "for your machine",
   "comparison.ragon.phone_home": "0, audit egress don check am",
   "comparison.ollama.licence": "MIT",

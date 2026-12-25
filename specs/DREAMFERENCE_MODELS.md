@@ -29,7 +29,7 @@ Aliases, HF repos and launch recipes are defined in `ModelMatrixRegistry.MATRIX`
 | `qwen3.8-27b-minima-nvfp4-dflash2` | Qwen 3.8 27B Minima (all-NVFP4 + DFlash2, SGLang) | 27B | NVFP4 (compressed-tensors) | 19–70 | — | Candidate for the Minima A/B (§2.2); production's recipe with the checkpoint swapped. Added |
 | `qwen3.8-flash-next-nvfp4-mtp` | Qwen 3.8 Flash-Next (QAD NVFP4 + MTP, vLLM) | 125B (6B active) + 51B n-gram table + 4B MTP | NVFP4 / MXFP8 (QAD) | 100–115 | ✅ | **Trial candidate** (§2.3), status: registry entry ready, not yet booted. Served by **vLLM** nightly. Added |
 | `qwen3.8-27b-dflash2-draft` | Qwen 3.8 27B DFlash2 drafter (NVFP4) | 1B | NVFP4 | 1–2 | — | Drafter named by the main recipe's `speculative_config`; not served on its own. Listed so the memory gates have a size before the snapshot is on disk |
-| `tiny-a2d-coder-0.5b-diffusion` | Tiny-A2D Qwen2.5-Coder 0.5B (bd3lm diffusion) | 0.6B | BF16 | 1.5–3 | — | Default diffusion model (`DEFAULT_DIFFUSION_MODEL_ALIAS`); **not offered while diffusion is switched off** (`DIFFUSION_ENABLED = False`: never started, downloaded or listed). `is_diffusion`: **not** servable by vLLM; runs in the diffusion sidecar |
+| `tiny-a2d-coder-0.5b-diffusion` | Tiny-A2D Qwen2.5-Coder 0.5B (bd3lm diffusion) | 0.6B | BF16 | 1.5–3 | — | Default diffusion model (`DEFAULT_DIFFUSION_MODEL_ALIAS`); **not offered while diffusion is switched off** (the `diffusion_sidecar` lab, off by default: never started, downloaded or listed). `is_diffusion`: **not** servable by vLLM; runs in the diffusion sidecar |
 
 **HF repos:**
 - `RadixArk/Qwen3.8-27B-NVFP4`: the main model, pinned to revision `52d1adc5…`;

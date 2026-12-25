@@ -259,11 +259,50 @@ def test_the_diffusion_sidecar_starts_nothing_that_would_fetch(level, missing, m
     if level == "on":
         with pytest.raises(RuntimeError, match="air-gapped, so"):
             start(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS)
-        assert [argv for argv in runs if argv[1:3] != ["image", "inspect"]] == []
+        assert {argv[2] for argv in runs} == {"inspect"}  # it only looked
     else:
-        assert start(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS) is True
-        assert [argv[1] for argv in runs] == ["rm", "run"]
-        assert "--pull=never" not in runs[1]
+        # Only a missing image keeps it from starting here (it is fetched after the main model).
+        assert start(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS) is (missing != "image")
+        ran = ["rm", "image"] if missing == "image" else ["rm", "image", "run"]
+        assert [argv[1] for argv in runs] == ran
+
+
+@pytest.mark.parametrize("missing", ["image", "weights"])
+@pytest.mark.parametrize(
+    ("made_in", "goes"),
+    [
+        ("ghcr.io/dreamference/ragon-serve@sha256:" + "0" * 64, True),  # an older release's pin
+        ("ghcr.io/dreamference/ragon-serve-hip@sha256:" + "0" * 64, True),
+        ("lmsysorg/sglang@sha256:" + "0" * 64, False),  # an older pin that has torch
+        (None, False),  # no sidecar there
+    ],
+)
+def test_a_refused_diffusion_sidecar_leaves_no_old_one_that_can_never_load(
+    missing, made_in, goes, monkeypatch
+):
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "on"))
+    runs = []
+
+    def run(argv, **_):
+        runs.append(argv)
+        absent = missing == "image" and argv[1:3] == ["image", "inspect"]
+        there = made_in if argv[1:3] == ["container", "inspect"] else ""
+        return SimpleNamespace(
+            returncode=int(absent or there is None), stdout=f"{there or ''}\n", stderr=""
+        )
+
+    monkeypatch.setattr(diffusion_module.subprocess, "run", run)
+    monkeypatch.setattr(
+        ModelDownloader,
+        "is_model_complete",
+        classmethod(lambda c, k, r=None, tokenizer=True: missing == "image"),
+    )
+    manager = diffusion_module.DiffusionServerManager()
+    named = "lmsysorg/sglang@sha256:" if missing == "image" else "the weights of"
+    with pytest.raises(RuntimeError, match=named):
+        manager.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=8011)
+    changed = [argv for argv in runs if argv[2] != "inspect"]
+    assert changed == ([["docker", "rm", "-f", "dreamference-diffusion-8011"]] if goes else [])
 
 
 def test_a_diffusion_sidecar_with_everything_here_starts_and_never_pulls(level, monkeypatch):
@@ -279,7 +318,7 @@ def test_a_diffusion_sidecar_with_everything_here_starts_and_never_pulls(level, 
     )
     manager = diffusion_module.DiffusionServerManager()
     assert manager.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS) is True
-    assert ("--pull=never" in runs[-1]) is (level == "on")
+    assert runs[-1][:2] == ["docker", "run"] and "--pull=never" in runs[-1]
 
 
 # -- #2609: the command says what is missing ---------------------------------------------
@@ -676,6 +715,19 @@ def _speech_offline(tmp_path, **env):
     return offline == "1"
 
 
+# The speech server boots in a Linux container: `docker run` starts its image with the script above
+# as the command, and the three tests below run that script on the host the way the container does.
+# It ends in os.execvp, which on Linux and macOS replaces the process, so what the server it starts
+# prints comes back. On Windows the output is not handed back, so there the boot is not rehearsed on
+# the host.
+boots_in_a_linux_container = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the speech server boots in a Linux container only; its entry point ends in os.execvp, "
+    "which on Windows hands no output back",
+)
+
+
+@boots_in_a_linux_container
 def test_the_speech_server_boots_offline_with_a_whole_model(tmp_path):
     _cached(tmp_path / "hub", speech_sidecar.STT_MODEL, SPEECH_FILES)
     assert _speech_offline(tmp_path)
@@ -683,6 +735,7 @@ def test_the_speech_server_boots_offline_with_a_whole_model(tmp_path):
     assert _speech_offline(tmp_path / "other", HF_HUB_CACHE=str(tmp_path / "hub"))
 
 
+@boots_in_a_linux_container
 @pytest.mark.parametrize("files", SPEECH_BROKEN.values(), ids=SPEECH_BROKEN)
 def test_the_speech_server_boots_online_with_a_broken_model(files, tmp_path):
     _cached(tmp_path / "hub", speech_sidecar.STT_MODEL, files)
@@ -690,6 +743,7 @@ def test_the_speech_server_boots_online_with_a_broken_model(files, tmp_path):
     assert _speech_boot(tmp_path).returncode == 1
 
 
+@boots_in_a_linux_container
 def test_the_speech_server_boots_online_until_its_first_download_is_done(tmp_path):
     assert not _speech_offline(tmp_path)
     _cached(tmp_path / "hub", speech_sidecar.STT_MODEL, SPEECH_FILES, ref=False)

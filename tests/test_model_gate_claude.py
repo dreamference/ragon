@@ -24,6 +24,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 from recorded_engine import MODEL, REPLY, WINDOW, RecordedEngine, completion, with_accounts
+from test_model_gate import stop_gate
 
 from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.node.group_endpoint.errors import GroupEndpointError
@@ -95,9 +96,7 @@ class Gate:
         return body["error"]["message"]
 
     def stop(self):
-        self.loop.call_soon_threadsafe(self.service.server.close)
-        self.loop.call_soon_threadsafe(self.loop.stop)
-        self.thread.join(10)
+        stop_gate(self.loop, self.thread, self.service)
         self.engine.stop()
 
 

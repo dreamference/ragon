@@ -4,6 +4,17 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+// Imported at the top, not inside a hook: Vitest reads a test file's imports before its hooks start, with
+// no time limit on that, while a hook has 10 s. `./App` brings its whole static graph with it (about 300
+// modules, 4.4 MB of source, among them highlight.js, marked and xterm), and the first read of it on a cold
+// disk is a read of every one of those files from the disk.
+import { App } from "./App";
+
+// Set before App.tsx is read: it asks for its host once (`HOST`, and `IN_EDITOR` from it). `vi.hoisted` runs
+// ahead of every import above, whatever their order here, so App.tsx already sees it.
+vi.hoisted(() => {
+  window.ragonWindowType = "ide";
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -15,7 +26,8 @@ let root: Root;
 
 beforeEach(async () => {
   let level = "off";
-  // Set before App.tsx is read: it asks for its host once.
+  // The once-only read of the host happened under `vi.hoisted` above; `bridge.host()` is asked again while
+  // the app runs, and afterEach takes the type away, so every test puts it back before rendering.
   window.ragonWindowType = "ide";
   window.electronBridge = {
     sendMessageFromView: async (message: Message) => {
@@ -37,7 +49,6 @@ beforeEach(async () => {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  const { App } = await import("./App");
   await act(async () => root.render(<App />));
   await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>(".composer textarea")?.disabled).toBe(false));
 });

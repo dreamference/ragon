@@ -4,7 +4,7 @@ Developer notes behind the diffusion line in `AGENTS.md`. Specs: `specs/DREAMFER
 
 ## Switched off
 
-`DIFFUSION_ENABLED = False` in `hardware/model_matrix_registry.py`: the only diffusion model that fits beside the main one, Tiny-A2D 0.5B, was measured unusable in every role tried (RAGON_FAST_TOOLS §1, RAGON_COMPACTION §9.3). While it is off:
+The `diffusion_sidecar` lab (Admin, Labs; `[labs]` in the user's `config.toml`) is off by default: the only diffusion model that fits beside the main one, Tiny-A2D 0.5B, was measured unusable in every role tried (RAGON_FAST_TOOLS §1, RAGON_COMPACTION §9.3). While it is off:
 
 - `server start` starts no sidecar and silently removes one an older Ragon left (it runs with `--restart unless-stopped`); `server stop`/`remove` do the same;
 - `model list`, `model download --all` and `docs/` leave the model out;
@@ -12,7 +12,7 @@ Developer notes behind the diffusion line in `AGENTS.md`. Specs: `specs/DREAMFER
 - `endpoints` prints no diffusion URL, and `diffusion-model` is not a command;
 - the `--diffusion-*` flags are still accepted, with their help suppressed.
 
-The code below is kept for a capable diffusion model later (FAST_TOOLS §3), and setting the constant to `True` restores all of it. What follows describes it as it works when switched on.
+The code below is kept for a capable diffusion model later (FAST_TOOLS §3), and switching the lab on restores all of it. What follows describes it as it works when switched on.
 
 ## Every configuration names a diffusion model beside the main one
 
@@ -21,7 +21,7 @@ Default `tiny-a2d-coder-0.5b-diffusion`, the Tiny-A2D bd3lm conversion of Qwen2.
 Three choices are load-bearing:
 
 - Diffusion checkpoints **cannot be served by vLLM** (`ModelSpec.is_diffusion` records it, and `main-model set`/`diffusion-model set` refuse each other's kind).
-- The sidecar runs in the image of the main model's **first recipe whose engine runs on torch** (`resolve_docker_image`). ragon-serve's image has no torch or transformers, so beside the default model that is the pinned SGLang image, which Docker downloads (about 49 GB unpacked) if it is not there. `DEFAULT_VLLM_IMAGE` is only for a main model without a pin, because it is a bare tag `ensure_docker_image` would *build*. Without such an image (a Strix Halo, or a model with ragon-serve recipes only) the start is refused in one line and the main model starts alone.
+- The sidecar runs in the image of the main model's **first recipe whose engine runs on torch** (`resolve_docker_image`). ragon-serve's image has no torch or transformers, so beside the default model that is the pinned SGLang image (about 15 GB to download, 49 GB on disk; `IMAGE_SIZES`). If it is not there, the main model does not wait: it starts alone, `server start` then downloads the image with Docker's progress shown, and the sidecar starts when the model server is restarted (`server stop`, then `server start`). Only an image the main model runs in too is fetched first. `DEFAULT_VLLM_IMAGE` is only for a main model without a pin, because it is a bare tag `ensure_docker_image` would *build*. Without such an image (a Strix Halo, or a model with ragon-serve recipes only) the start is refused in one line and the main model starts alone.
 - The sidecar starts **before** the vLLM launch, because vLLM's pre-flight reads current free memory: a resident sidecar is accounted for, where the reverse order lets a marginal KV check pass and then lose the sidecar's memory mid-load.
 
 No PSI watchdog: a fixed `--memory=8g` cap (swap equal) turns the worst case into a contained OOM kill.

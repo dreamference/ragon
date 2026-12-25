@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 import recorded_engine  # noqa: E402
 import test_gate_vendor_sdks as vendor  # noqa: E402
 from mock_engine import MODEL, REPLY, MockEngine  # noqa: E402
+from test_model_gate import stop_gate  # noqa: E402
 from test_model_gate_openai import OpenaiGate  # noqa: E402
 
 from dreamference.accounts import AccountsService, AccountsStore  # noqa: E402
@@ -78,9 +79,7 @@ def gate(tmp_path, monkeypatch):
         )
 
     yield {"client": client, "key": key, "enforce": enforce, "engine": engine, "service": service}
-    loop.call_soon_threadsafe(service.server.close)
-    loop.call_soon_threadsafe(loop.stop)
-    thread.join(10)
+    stop_gate(loop, thread, service)
     for server in (accounts,):
         server.shutdown()
         server.server_close()

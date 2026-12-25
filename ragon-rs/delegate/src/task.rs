@@ -1139,6 +1139,9 @@ mod tests {
         let wt = base.join("wt");
         std::fs::create_dir_all(wt.join("src")).unwrap();
         std::fs::write(wt.join(".git"), "gitdir: /nowhere/.git/worktrees/wt\n").unwrap();
+        // The path the code under test hands back: `linked_worktree` canonicalizes it (`\\?\C:\…` on
+        // Windows), and `World` checks the sandbox's start folder against this one.
+        let wt = wt.canonicalize().unwrap();
         let env = TaskEnv {
             codex_home: base.join("home"),
             max_parallel: 2,

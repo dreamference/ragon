@@ -10,7 +10,8 @@ not autoregression), so the sidecar is a plain `docker run` of an image that car
 transformers, with `diffusion_openai_service.py` bind-mounted in as the entrypoint. That image is
 the one a vLLM or SGLang recipe of the main model runs in; ragon-serve's has neither library, so
 beside the default model it is the one of its SGLang recipe. Where there is none, the start is
-refused.
+refused. Where it is not on the machine yet, the main model does not wait for it: the image is
+downloaded once that model serves, and the sidecar starts when the model server is next restarted.
 
 No PSI watchdog and no host-safety gate: the container runs under a fixed memory cap small
 enough that its worst case sits below any pressure threshold, which is the hardening a 0.6B
@@ -26,11 +27,16 @@ import sys
 from pathlib import Path
 from typing import Final
 
+from dreamference.config.airgap_refusal_error import AirgapRefusalError
 from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
 from dreamference.hardware.gpu_platform import PLATFORM_GB10, current_platform
-from dreamference.vllm_server.vllm_server_manager import DEFAULT_VLLM_IMAGE, TELEMETRY_OPT_OUT_ARGS
+from dreamference.vllm_server.vllm_server_manager import (
+    DEFAULT_VLLM_IMAGE,
+    TELEMETRY_OPT_OUT_ARGS,
+    VLLMServerManager,
+)
 
 DEFAULT_DIFFUSION_PORT: Final[int] = 8001
 DEFAULT_DIFFUSION_HOST: Final[str] = "http://localhost:8001"
@@ -71,6 +77,8 @@ class DiffusionServerManager:
             host (str): Target HTTP endpoint URL (default 'http://localhost:8001').
         """
         self.host: str = host.rstrip("/")
+        # The image `start_server` did not find here, for `fetch_missing_image`.
+        self.missing_image: str | None = None
 
     def check_health(self, timeout: float = 2.0) -> bool:
         """Reports whether the sidecar is up with its model loaded.
@@ -185,7 +193,7 @@ class DiffusionServerManager:
             "run",
             "-d",
             *ContainerLogOptions.args("diffusion"),
-            *(["--pull=never"] if AirgappedResolver.node_is_airgapped() else []),
+            "--pull=never",
             "--network",
             "host",
             *ContainerRestart.args(),
@@ -213,6 +221,71 @@ class DiffusionServerManager:
         cmd.extend(["--entrypoint", "python3", docker_image, CONTAINER_SERVICE_PATH])
         return cmd
 
+    @classmethod
+    def image_is_here(cls, image: str) -> bool:
+        """Tells whether Docker has the image, so that a start downloads nothing.
+
+        Args:
+            image (str): Docker image reference.
+
+        Returns:
+            bool: True when it is on this machine.
+        """
+        present = subprocess.run(
+            ["docker", "image", "inspect", image],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return present.returncode == 0
+
+    @classmethod
+    def image_size(cls, image: str) -> str:
+        """Says how large an image is, in brackets after a space, or nothing where it is unknown.
+
+        Args:
+            image (str): Docker image reference.
+
+        Returns:
+            str: The text to put behind the image's name.
+        """
+        from dreamference.hardware.model_matrix_registry import IMAGE_SIZES
+
+        return f" ({IMAGE_SIZES[image]})" if image in IMAGE_SIZES else ""
+
+    def fetch_missing_image(self) -> None:
+        """Downloads the image `start_server` did not find, with Docker's progress shown.
+
+        For after the main model answers: it must not wait for this. The sidecar is not started
+        here. It has to be resident before the main model's pre-flight reads free memory; beside a
+        loaded model it would take memory that check has already given away.
+        """
+        image = self.missing_image
+        if image is None:
+            return
+        _say(
+            f"🌫️  Downloading the diffusion sidecar's image{self.image_size(image)}. The main model "
+            "is already serving; Ctrl-C stops only this download."
+        )
+        try:
+            here = VLLMServerManager().ensure_docker_image(image)
+        except KeyboardInterrupt:
+            here = False
+            _say("")
+        except AirgapRefusalError as refusal:  # switched on since the start
+            here = False
+            _say(f"⚠️  {refusal}")
+        if here:
+            # Stopped first: a second start is refused while the loaded model holds the memory.
+            _say(
+                "🌫️  The diffusion sidecar's image is here. The sidecar starts when you restart the "
+                "model server: `ragon-admin server stop && ragon-admin server start`."
+            )
+        else:
+            _say(
+                "⚠️  The diffusion sidecar's image is not here; the main model keeps serving. The "
+                "next restart of the model server tries again, `--no-diffusion` leaves it out."
+            )
+
     def require_everything_here(self, model: str, main_model: str) -> None:
         """On an air-gapped node, stops a start that would fetch the image or the weights.
 
@@ -229,12 +302,7 @@ class DiffusionServerManager:
         from dreamference.hardware.model_downloader import ModelDownloader
 
         image = self.resolve_docker_image(model, main_model)
-        present = subprocess.run(
-            ["docker", "image", "inspect", image],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if present.returncode != 0:
+        if not self.image_is_here(image):
             AirgappedResolver.require_fetch(
                 f"the Docker image '{image}'",
                 "load it from a file made elsewhere (`docker load -i`), or lift the air gap "
@@ -254,6 +322,7 @@ class DiffusionServerManager:
         main_model: str,
         port: int = DEFAULT_DIFFUSION_PORT,
         hf_token: str | None = None,
+        main_image: str | None = None,
     ) -> bool:
         """Starts the diffusion sidecar container, replacing any previous one on the port.
 
@@ -265,14 +334,17 @@ class DiffusionServerManager:
             main_model (str): Main model alias, used to resolve the image.
             port (int): Host port for the service.
             hf_token (Optional[str]): HuggingFace token for gated checkpoints.
+            main_image (Optional[str]): The image the main model is about to run in. When the
+                sidecar shares it, a missing one is fetched here: the main model needs it anyway.
 
         Returns:
-            bool: True when `docker run` accepted the container; False when it did not, or when
-            there is no image with torch to run it in (said in one line, nothing started).
+            bool: True when `docker run` accepted the container; False when it did not, when
+            there is no image with torch to run it in, or when that image is not on this machine
+            (`missing_image` then names it). Each is said in one line, and nothing is started.
 
         Raises:
             AirgapRefusalError: When the node is air-gapped and the image or the weights are missing;
-                a sidecar that already runs is left alone.
+                a sidecar that is already there stays, unless its image has no torch.
         """
         try:
             image = self.resolve_docker_image(model, main_model)
@@ -281,19 +353,28 @@ class DiffusionServerManager:
             self.remove_leftover(port)
             _say(f"⚠️  Diffusion sidecar not started: {error}")
             return False
-        self.require_everything_here(model, main_model)
+        try:
+            self.require_everything_here(model, main_model)
+        except AirgapRefusalError:
+            if self.leftover_has_no_torch(port):
+                self.remove_leftover(port)
+            raise
         container_name = f"dreamference-diffusion-{port}"
         subprocess.run(
             ["docker", "rm", "-f", container_name],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        # `docker run` pulls a missing image itself, silent for minutes because its output is
-        # captured. Beside the default model it is not the image the main model fetches, so say so.
-        _say(
-            f"🌫️  Starting the diffusion sidecar in {image}; Docker downloads that image first if "
-            "it is not here, which can take a long time."
-        )
+        if not self.image_is_here(image) and not (
+            image == main_image and VLLMServerManager().ensure_docker_image(image)
+        ):
+            self.missing_image = image
+            _say(
+                f"🌫️  Diffusion sidecar not started: its image {image} is not here"
+                f"{self.image_size(image)}. The main model starts now, and Docker downloads the "
+                "image after that. `--no-diffusion` leaves the sidecar out."
+            )
+            return False
         cmd = self.build_launch_command(model, main_model, port=port, hf_token=hf_token)
         env = {**os.environ, "HF_TOKEN": hf_token} if hf_token else None
         result = subprocess.run(cmd, capture_output=True, text=True, env=env)
@@ -315,6 +396,30 @@ class DiffusionServerManager:
             ["docker", "stop", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
         _say(f"✅ Container {container_name} stopped.")
+
+    @classmethod
+    def leftover_has_no_torch(cls, port: int = DEFAULT_DIFFUSION_PORT) -> bool:
+        """Tells whether the sidecar container on the port was made in a ragon-serve image.
+
+        An older Ragon put it there. Without torch it answers 503 for good, and it comes back at
+        every boot. The images are compared by repository, since each release pins another digest.
+
+        Args:
+            port (int): Port the sidecar was started on.
+
+        Returns:
+            bool: True for such a container; False for any other, or when there is none.
+        """
+        from dreamference.hardware.model_matrix_registry import QWEN38_RAGON_IMAGES
+
+        container = f"dreamference-diffusion-{port}"
+        found = subprocess.run(
+            ["docker", "container", "inspect", "--format", "{{.Config.Image}}", container],
+            capture_output=True,
+            text=True,
+        )
+        repository = found.stdout.strip().partition("@")[0]
+        return repository in {image.partition("@")[0] for image in QWEN38_RAGON_IMAGES.values()}
 
     @classmethod
     def remove_leftover(cls, port: int = DEFAULT_DIFFUSION_PORT) -> None:

@@ -3,7 +3,7 @@
   "comparison.row.licence": "Lisensi",
   "comparison.row.where": "Tempat berjalan",
   "comparison.row.phone_home": "Koneksi phone-home",
-  "comparison.ragon.licence": "sesuai LICENSE",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "di mesin Anda",
   "comparison.ragon.phone_home": "0, diverifikasi lewat audit egress",
   "comparison.ollama.licence": "MIT",
