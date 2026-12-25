@@ -527,6 +527,19 @@ thread_local! {
     static TEST_RELEASE_API: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Run once where another update of the same folder can get in before `VERSION` is written.
+    static TEST_BEFORE_VERSION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn test_before_version() {
+    if let Some(run) = TEST_BEFORE_VERSION.with(|run| run.borrow_mut().take()) {
+        run();
+    }
+}
+
 /// Release metadata for the updater and sibling repair. The installer has its own API setting.
 /// Always `GITHUB_API` in a release build; in a `standin-release` build, a loopback
 /// `http://127.0.0.1:<port>/` named by `STANDIN_API_ENV`. The token is still sent to `GITHUB_API`
@@ -1075,7 +1088,9 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     let named = source.running.filter(|_| version_decision == Decision::UpToDate).unwrap_or(latest);
     if stage.is_none() && version_decision == Decision::UpToDate {
         // An updater from before `record_version` left the file at the release it replaced.
-        record_version(install_dir, named);
+        #[cfg(test)]
+        test_before_version();
+        mend_version(install_dir, &exe_name, named).await;
     }
     if should_short_circuit_before_manifest(
         &version_decision,
@@ -1331,8 +1346,10 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         finish_app(staged_app, &work, tag)?;
         return node_result.map(|()| Some(latest.into()));
     }
+    // A staged copy is not the install: it gets no links and names no release in `VERSION`.
     if let Err(error) = install_binaries_async(
         install_dir, &exe_name, latest, source.running, binaries, stage.is_none(),
+        stage.is_none().then_some(named),
     )
     .await
     {
@@ -1342,12 +1359,13 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         let _ = std::fs::remove_dir_all(&work);
         return Err(error);
     }
+    #[cfg(test)]
+    test_before_version();
     place_plugin_mirror(staged_mirror);
     if cfg!(windows) {
         println!("ℹ️  Windows builds are a preview and are not signed: Smart App Control must be off to run them.");
     }
     if stage.is_none() {
-        record_version(install_dir, named);
         println!("✅ Ragon {latest} installed in {}", install_dir.display());
     }
     let node_result = update_nodes(&node, &mac, tag, &assets, &download, &all_sums, &node_binaries).await;
@@ -1355,17 +1373,25 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     node_result.map(|()| Some(latest.into()))
 }
 
-/// Names the installed release in the `VERSION` file that `install.sh` leaves beside the install folder.
-/// An install without the file (install.ps1 writes none) gets none, and a link stays as it is. The programs
-/// are in place by now, so a failure is only said.
-fn record_version(install_dir: &Path, version: &str) {
-    let Some(file) = install_dir.parent().map(|root| root.join("VERSION")) else { return };
+/// The `VERSION` file that `install.sh` leaves beside the install folder, and the line it is to hold, when
+/// it names something else. An install without the file (install.ps1 writes none) gets none, and a link
+/// stays as it is.
+fn version_behind(install_dir: &Path, version: &str) -> Option<(PathBuf, String)> {
+    let file = install_dir.parent()?.join("VERSION");
     let line = format!("v{version}\n");
     if !std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file())
         || std::fs::read_to_string(&file).is_ok_and(|current| current == line)
     {
-        return;
+        return None;
     }
+    Some((file, line))
+}
+
+/// Names the installed release in `VERSION`. The caller holds the destination lock, so that no other update
+/// can put other programs there before the name is written. The programs are in place by now, so a failure
+/// is only said.
+fn record_version(install_dir: &Path, version: &str) {
+    let Some((file, line)) = version_behind(install_dir, version) else { return };
     if let Err(error) = replace_version(&file, &line) {
         println!("⚠️  {} still names the previous release: {error}", file.display());
     }
@@ -1513,6 +1539,29 @@ where
     Ok(binaries)
 }
 
+/// `record_version` for an update that has installed nothing. It takes the destination lock and looks again:
+/// another update may have installed a newer release since this one started, and `VERSION` is then that one's.
+async fn mend_version(install_dir: &Path, launcher_name: &str, version: &str) {
+    if version_behind(install_dir, version).is_none() {
+        return;
+    }
+    let dir = install_dir.to_path_buf();
+    let launcher = launcher_name.to_string();
+    let version = version.to_string();
+    let mended = run_blocking("VERSION worker failed", move || {
+        let _lock = acquire_destination_lock(&dir)?;
+        let installed = installed_launcher_version(&dir, &launcher)?;
+        if decide(Some(&installed), &version) != Decision::NewerThanRelease {
+            record_version(&dir, &version);
+        }
+        Ok(())
+    })
+    .await;
+    if let Err(error) = mended {
+        println!("⚠️  VERSION beside {} still names another release: {error:#}", install_dir.display());
+    }
+}
+
 /// Swaps the fetched binaries into the client's folder under the destination lock and links new
 /// commands onto the PATH.
 fn install_binaries(install_dir: &Path, binaries: Vec<(String, Vec<u8>)>) -> anyhow::Result<()> {
@@ -1527,8 +1576,10 @@ async fn install_binaries_async(
     running_release: Option<&str>,
     binaries: Vec<(String, Vec<u8>)>,
     links: bool,
+    record: Option<&str>,
 ) -> anyhow::Result<()> {
     let dir = install_dir.to_path_buf();
+    let record = record.map(str::to_string);
     let launcher = launcher_name.to_string();
     let latest_version = latest.to_string();
     let running_from_source = running_release.is_none();
@@ -1550,7 +1601,12 @@ async fn install_binaries_async(
                 );
             }
         }
-        install_binaries_locked(&dir, binaries, links)
+        install_binaries_locked(&dir, binaries, links)?;
+        // Still under the lock: the release named is the one whose programs are there.
+        if let Some(version) = record {
+            record_version(&dir, &version);
+        }
+        Ok(())
     })
     .await
 }
@@ -4034,6 +4090,7 @@ mod tests {
                 (AUTOMATIONS_RUNNER_COMMAND.to_string(), b"runner-0.9.12".to_vec()),
             ],
             true,
+            None,
         )
         .await
         .unwrap();
@@ -4095,6 +4152,7 @@ mod tests {
                         (AUTOMATIONS_RUNNER_COMMAND.into(), b"stale runner".to_vec()),
                     ],
                     true,
+                    None,
                 )
                 .await
                 .unwrap_err();
@@ -4126,6 +4184,7 @@ mod tests {
                 (AUTOMATIONS_RUNNER_COMMAND.into(), b"release runner".to_vec()),
             ],
             true,
+            None,
         )
         .await
         .unwrap();
