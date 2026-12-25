@@ -5,6 +5,7 @@ import http.client
 import io
 import json
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -272,14 +273,43 @@ def test_body_limit_and_transfer_encoding_refused(server_url, monkeypatch):
         ("Content-Length", "13", 413),
         ("Transfer-Encoding", "chunked", 400),
     ]:
-        # The headers decide the refusal, and the server closes without reading a body: a body
-        # still being sent then breaks the pipe before the client reads the answer.
+        # The headers alone decide the refusal: no body is needed to be told it.
         connection = http.client.HTTPConnection(address.hostname, address.port, timeout=3)
         try:
             connection.putrequest("POST", "/embeddings")
             connection.putheader(header, value)
             connection.endheaders()
             assert connection.getresponse().status == expected
+        finally:
+            connection.close()
+
+
+def test_the_next_request_is_not_told_busy_while_the_last_one_closes(server_url, monkeypatch):
+    from dreamference.chat import siglip_onnx_server, sidecar_http_server
+
+    close = sidecar_http_server.SidecarHTTPServer.shutdown_request
+
+    def slow_to_end(server, request):
+        close(server, request)
+        time.sleep(0.5)  # the handler's thread has no turn, as on a loaded machine
+
+    monkeypatch.setattr(sidecar_http_server.SidecarHTTPServer, "shutdown_request", slow_to_end)
+    monkeypatch.setattr(siglip_onnx_server, "MAX_BODY_BYTES", 8)
+    test_body_limit_and_transfer_encoding_refused(server_url, monkeypatch)
+
+
+def test_a_body_still_being_sent_does_not_lose_its_refusal(server_url, monkeypatch):
+    from dreamference.chat import siglip_onnx_server
+
+    monkeypatch.setattr(siglip_onnx_server, "MAX_BODY_BYTES", 8)
+    address = urllib.parse.urlsplit(server_url)
+    body = b"x" * (32 * 1024 * 1024)
+    for _ in range(3):
+        connection = http.client.HTTPConnection(address.hostname, address.port, timeout=10)
+        try:
+            connection.request("POST", "/embeddings", body)
+            response = connection.getresponse()
+            assert response.status == 413 and response.read()
         finally:
             connection.close()
 
