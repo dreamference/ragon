@@ -466,7 +466,7 @@ main > section {
   margin: 0;
   padding: 80px var(--gutter);
 }
-.section-intro > h2 { text-wrap: balance; }
+.section-intro > h2 { text-wrap: balance; overflow-wrap: anywhere; }
 .section-intro > p {
   border-inline-start: 1px solid var(--color-line);
   color: var(--color-ink-soft);
@@ -955,7 +955,7 @@ main > section {
   #hero h1 { max-width: 12ch; }
   .lede { font-size: 16px; line-height: 28px; }
   .hero-buttons { flex-direction: column; align-items: stretch; }
-  .hero-requirements-btn { width: 100%; }
+  .hero-requirements-btn { width: 100%; white-space: normal; text-align: center; padding-block: 12px; }
   .hero-install-btn { width: 100%; }
 }
 @media (prefers-reduced-motion: no-preference) {

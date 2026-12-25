@@ -352,6 +352,32 @@ def test_the_certification_sentence_claims_no_standard() -> None:
     assert not re.search(r"ISO ?27001|SOC ?2|certified", page)
 
 
+def test_the_front_page_does_not_scroll_sideways_at_390_px_in_any_language(
+    chrome: Any, base: str
+) -> None:
+    measure = """(() => {
+      const wide = [...document.querySelectorAll('body *')].filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.right > 390.5 && !el.closest('.cp-code, pre, [data-scroll]');
+      }).map((el) => (el.className && String(el.className)) || el.tagName);
+      return { page: document.documentElement.scrollWidth - 390, wide: wide.slice(0, 6) };
+    })()"""
+    problems = []
+    for code in CODES:
+        target, session = OVERLAP._open_session(chrome, f"{base}/{code}/", 390)
+        try:
+            found = chrome.send(
+                "Runtime.evaluate",
+                {"expression": measure, "returnByValue": True},
+                session=session,
+            )["result"]["value"]
+        finally:
+            chrome.send("Target.closeTarget", {"targetId": target})
+        if found["page"] > 0:
+            problems.append(f"{code}: {found}")
+    assert not problems, "\n".join(problems)
+
+
 @pytest.mark.parametrize("width", [390, 1440])
 def test_the_page_fits_without_sideways_scroll_in_every_language(
     chrome: Any, base: str, width: int
