@@ -1969,7 +1969,21 @@ def test_windows_setup_refuses_a_bad_program_before_it_writes_or_fetches(
 
 
 def _contents(folder: Path) -> dict[Path, bytes]:
-    return {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+    return {path: _read(path) for path in folder.rglob("*") if path.is_file()}
+
+
+def _read(path: Path) -> bytes:
+    """The file's bytes, also of an empty lock file that is held.
+
+    A lock is mandatory on Windows: nothing else reads the file while it is held, though its size
+    can still be asked. Only of an empty one does the size tell the content, so any other is an error.
+    """
+    try:
+        return path.read_bytes()
+    except PermissionError:
+        if sys.platform != "win32" or path.suffix != ".lock" or path.stat().st_size:
+            raise
+        return b""
 
 
 # ---- one interval for every change, and no other box asked in it (tracker #603) ---------------
@@ -2001,6 +2015,8 @@ class Watch:
         self.on_delete: Callable[[], None] | None = None
         self.on = False
         env.probe, env.keys = SshLinkProbe(), SshLinkKeys()
+        if scm is None:  # a Linux box: it has no service manager, whatever system runs the test
+            monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: False))
         monkeypatch.setattr(SshLinkProbe, "_connect_s", lambda *_: self._ask("connect") or 0.001)
         monkeypatch.setattr(NodePairing, "_pinned_host_keys", lambda *_: ["ssh-ed25519 AAAAhost"])
         monkeypatch.setattr(SshReply, "read", self._reply)
