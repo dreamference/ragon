@@ -362,17 +362,24 @@ class AccountsEnterpriseLinks:
     def resume(self, user_id: str) -> None:
         """Lifts a suspension: keys and bindings work again, the ended sessions do not."""
         with self.db:
-            # One opened beside the ending was refused, not revoked. A local admin's are kept.
-            self.db.execute(
-                "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL"
-                " AND user_id IN (SELECT s.user_id FROM provider_suspensions s JOIN users u"
-                " USING (user_id) WHERE u.role != ?)",
-                (time.time(), user_id, ROLE_ADMIN),
-            )
             self.db.execute(
                 "UPDATE enterprise_links SET suspended = NULL WHERE user_id = ?", (user_id,)
             )
-            self.db.execute("DELETE FROM provider_suspensions WHERE user_id = ?", (user_id,))
+            self.lift_suspension(self.db, user_id)
+
+    @classmethod
+    def lift_suspension(cls, db: sqlite3.Connection, user_id: str) -> None:
+        """Drops the suspension in the caller's transaction and ends the sessions it refused.
+
+        One opened beside the ending was refused, not revoked. A local admin's are kept.
+        """
+        db.execute(
+            "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL"
+            " AND user_id IN (SELECT s.user_id FROM provider_suspensions s JOIN users u"
+            " USING (user_id) WHERE u.role != ?)",
+            (time.time(), user_id, ROLE_ADMIN),
+        )
+        db.execute("DELETE FROM provider_suspensions WHERE user_id = ?", (user_id,))
 
     # ----- first sign-in -----------------------------------------------------------------
 
@@ -628,7 +635,7 @@ class AccountsEnterpriseLinks:
                     "linked-elsewhere", "This company account belongs to another account."
                 )
             db.execute("DELETE FROM enterprise_links WHERE user_id = ?", (user["user_id"],))
-            db.execute("DELETE FROM provider_suspensions WHERE user_id = ?", (user["user_id"],))
+            self.lift_suspension(db, user["user_id"])
             self.insert(db, (iss, sub), user["user_id"], config, sealed)
             # Only a record an admin cleared for this account got past `denied` above.
             db.execute(
@@ -670,12 +677,12 @@ class AccountsEnterpriseLinks:
             raise AccountsError("Set a password first: it is how you sign in afterwards.")
         with self.writing() as db:
             db.execute("DELETE FROM enterprise_links WHERE user_id = ?", (user_id,))
-            db.execute("DELETE FROM provider_suspensions WHERE user_id = ?", (user_id,))
             ended = db.execute(
                 "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL AND rowid IN"
                 " (SELECT session_id FROM enterprise_company_sessions WHERE user_id = ?)",
                 (self.state.clock(), user_id, user_id),
             ).rowcount
+            self.lift_suspension(db, user_id)
             db.execute("DELETE FROM enterprise_company_sessions WHERE user_id = ?", (user_id,))
             db.execute(
                 "DELETE FROM device_codes WHERE approved_user_id = ? AND consumed = 0", (user_id,)

@@ -212,3 +212,62 @@ def test_after_thirty_days_the_password_is_still_refused(rig):
     with pytest.raises(EnterpriseError, match="suspended"):
         rig.flow.links.signed_in(ISSUER, "sub-alice")
     assert password_grant(rig, "alice")[0] == 400
+
+
+# ----- lifting by unlink or a new link ----------------------------------------------------------
+
+
+def test_unlinking_a_suspended_person_revokes_the_session_opened_beside_the_ending(rig):
+    tokens = running_session(rig, "alice")
+
+    rig.flow.links.unlink(rig.people["alice"]["user"]["user_id"])
+
+    assert userinfo(rig, tokens["access_token"]) == 401
+    assert not rig.store.refresh_token_valid(tokens["refresh_token"])
+
+
+def test_unlinking_a_person_who_was_never_suspended_signs_nobody_out(rig):
+    bob = running_session(rig, "bob")
+    carol = running_session(rig, "carol")
+
+    rig.flow.links.unlink(rig.people["bob"]["user"]["user_id"])
+
+    assert userinfo(rig, bob["access_token"]) == 200
+    assert userinfo(rig, carol["access_token"]) == 200
+
+
+def test_unlinking_a_suspended_admin_keeps_the_sessions(rig):
+    tokens = running_session(rig, "ops")
+
+    rig.flow.links.unlink(rig.people["ops"]["user"]["user_id"])
+
+    assert userinfo(rig, tokens["access_token"]) == 200
+
+
+def link_again(rig, name) -> str:
+    """Links `name` again from a session opened beside the ending; returns its refresh token."""
+    user_id = rig.people[name]["user"]["user_id"]
+    token, session_id = rig.store.open_session(name, "ragon-web", "Browser")
+    with rig.flow.links.writing() as db:
+        db.execute("UPDATE enterprise_links SET review = 1 WHERE user_id = ?", (user_id,))
+    request = {"user_id": user_id, "session_id": session_id}
+    rig.flow.links.link(request, {"iss": ISSUER, "sub": f"sub-{name}"}, "")
+    return token
+
+
+def test_a_suspended_person_cannot_link_again(rig):
+    with pytest.raises(EnterpriseError) as refused:
+        link_again(rig, "alice")
+
+    assert refused.value.code == "session-ended"
+    assert rig.store.provider_suspended(rig.people["alice"]["user"]["user_id"])
+
+
+def test_a_new_link_that_drops_a_suspension_revokes_the_session_opened_beside_it(rig, monkeypatch):
+    # The session check above refuses this today; the lifting must not depend on it.
+    monkeypatch.setattr(rig.store, "session_alive", lambda session_id, user_id: True)
+
+    token = link_again(rig, "alice")
+
+    assert not rig.store.provider_suspended(rig.people["alice"]["user"]["user_id"])
+    assert not rig.store.refresh_token_valid(token)
