@@ -482,7 +482,7 @@ def _check_submission_retries_and_closed(
 
 
 def test_winget_steps_use_nothing_that_needs_bash_4() -> None:
-    """macOS ships bash 3.2, which has no `${VAR,,}` or `${VAR^^}`; the steps must run there."""
+    """The steps must run on macOS, whose bash 3.2 has no `${VAR,,}` or `${VAR^^}`."""
     for index, step in enumerate(_winget_steps()):
         assert not re.search(r"\$\{[A-Za-z_]\w*(?:,,?|\^\^?)[^}]*\}", step), index
 
