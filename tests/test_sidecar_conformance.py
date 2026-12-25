@@ -857,8 +857,19 @@ def test_a_process_that_cannot_be_read_does_not_stop_the_scan_of_port_proxies():
     """Bug #2550: on macOS a process that ends under a command-line read raises OSError (errno 0) out of `process_iter`."""
     import psutil
 
-    words = ["docker-proxy", "-host-ip", "127.0.0.1", "-host-port", "7000", "-proto", "tcp",
-             "-container-ip", "172.17.0.2", "-container-port", "7000"]
+    words = [
+        "docker-proxy",
+        "-host-ip",
+        "127.0.0.1",
+        "-host-port",
+        "7000",
+        "-proto",
+        "tcp",
+        "-container-ip",
+        "172.17.0.2",
+        "-container-port",
+        "7000",
+    ]
 
     class Process:
         def __init__(self, pid):
@@ -873,7 +884,9 @@ def test_a_process_that_cannot_be_read_does_not_stop_the_scan_of_port_proxies():
         for pid in (1, 2, 3):
             yield Process(pid) if pid != 2 else (_ for _ in ()).throw(OSError(0, "sysctl"))
 
-    system = SimpleNamespace(pids=lambda: [1, 2, 3], Process=Process, process_iter=process_iter, Error=psutil.Error)
+    system = SimpleNamespace(
+        pids=lambda: [1, 2, 3], Process=Process, process_iter=process_iter, Error=psutil.Error
+    )
     proxies, unread = sc.LivePlatform._port_proxies(system)
     assert sorted(proxies) == [1, 3]
     assert not unread
