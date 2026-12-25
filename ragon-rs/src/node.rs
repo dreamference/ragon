@@ -6437,7 +6437,12 @@ mod tests {
             match client {
                 "a remote session" => {
                     let plan = crate::remote_attach::prepare(std::env::consts::OS, &home, "fixture-id", &format!("wss://{host}:{port}/"), Some("a-key"), None).unwrap();
-                    info(crate::remote_attach::pinned_client(&plan).unwrap(), &gate).await
+                    let client = crate::remote_attach::pinned_client(&plan).unwrap();
+                    // What a session's start asks first: a refusal ends the start, before Codex gets the key.
+                    let started = crate::remote_default::say_place(&client, &gate, "a-key").await;
+                    let there = info(client, &gate).await;
+                    assert!(there == started.is_ok(), "{gate}: {started:?}");
+                    there
                 }
                 "a relay command" => {
                     let account = crate::relay_cmd::Account { home: home.clone(), bearer: "a-key".into(), primary: "fixture-id".into() };
