@@ -81,6 +81,8 @@ When setup is interrupted, start it again. It keeps the converted files that are
 
 Each computer then runs its half, the program `ragon-advisor-packed.exe` of the node, as the Windows service `RagonAdvisor`, under an account of its own. The service starts only when you start it, also after a restart of the computer.
 
+On the computer with the second half (`--half 1`), setup opens TCP port 7611 in the Windows firewall, so that the other computer can reach it. The rule `Ragon-Advisor-Link` allows incoming connections to `ragon-advisor-packed.exe` only, on private and domain networks, from any address there. The two halves recognize each other by their pairing keys. Setup says this before it opens the port, and `ragon-admin advisor remove` closes it again. The first half opens nothing.
+
 `ragon-admin advisor status` has a line for each half, for example:
 
 ```text
