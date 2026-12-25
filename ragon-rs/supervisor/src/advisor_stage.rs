@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::Digest as _;
@@ -40,7 +40,8 @@ pub const LINK_PORT: u16 = 7611;
 /// Half 0 serves the launcher here (`DEFAULT_PORT` in http_constants.py).
 pub const FRONT_PORT: u16 = 8730;
 
-/// The engine frees the GPU's memory after its input closed; what is left then is killed.
+/// The one limit of a stop: the engine frees the GPU's memory after its input closed, and is killed
+/// when it has not ended by then, whatever it or a writer to it is doing.
 const ENDS_WITHIN: Duration = Duration::from_secs(10);
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 const FAILED: i32 = 1;
@@ -253,10 +254,18 @@ impl Engine {
         Ok(Engine { child: command.spawn()? })
     }
 
-    /// Waits for the end that closing the input asked for; kills what is left.
-    fn end(&mut self) {
+    /// Closes the input, which asks the engine to end, and waits for that; kills what is left.
+    ///
+    /// A question that the engine does not read keeps its writer in the pipe with `input` locked, so
+    /// this never waits for that lock: the kill breaks the pipe and lets the writer go.
+    fn end(&mut self, input: &Mutex<Option<ChildStdin>>) {
         let asked = Instant::now();
         while asked.elapsed() < ENDS_WITHIN {
+            match input.try_lock() {
+                Ok(mut input) => drop(input.take()),
+                Err(TryLockError::Poisoned(input)) => drop(input.into_inner().take()),
+                Err(TryLockError::WouldBlock) => {}
+            }
             if !matches!(self.child.try_wait(), Ok(None)) {
                 return;
             }
@@ -349,8 +358,7 @@ fn serve(
     }
     loop {
         if stop.load(Ordering::SeqCst) {
-            lock(&shared.engine).take();
-            engine.end();
+            engine.end(&shared.engine);
             return Ok(0);
         }
         match engine.child.try_wait() {
