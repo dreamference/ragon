@@ -13,6 +13,7 @@ import threading
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_advisor_real import needs_proc
@@ -118,6 +119,9 @@ class FakeKeys:
 
     def private_key(self) -> Path:
         return self.path
+
+    def own_public(self) -> str:
+        return "ssh-ed25519 AAAAown"
 
     def peer_public(self, peer: str) -> str:
         if self.fail:
@@ -761,6 +765,8 @@ class FakeWindowsSCM:
         self.fail: str | None = None
         self.keep_registration = False
         self.grants: set[str] = set()
+        self.owner = "own"
+        self.opened: dict[str, list[str]] = {}
 
     def run(self, args, *, check, capture_output, encoding, errors, timeout):
         assert check and capture_output and encoding == "utf-8" and errors == "replace"
@@ -800,6 +806,8 @@ class FakeWindowsSCM:
         return ""
 
     def _icacls(self, args):
+        if args[2] in ("/reset", "/inheritance:r"):
+            return self._folder_access(*args[1:])
         model, operation, grant = args[1:]
         if operation == self.fail:
             raise subprocess.CalledProcessError(5, args)
@@ -813,8 +821,22 @@ class FakeWindowsSCM:
             self.grants.discard(model)
         return ""
 
+    def _folder_access(self, folder, operation, *grants):
+        """Who may open a folder of the pair, set while the folder has no secret yet."""
+        if self.fail == "RagonJob" and any("RagonJob" in grant for grant in grants):
+            raise subprocess.CalledProcessError(1332, [folder])
+        if operation == "/reset":
+            self.opened[folder] = []
+        else:
+            assert self.opened[folder] == [], "what was granted before must go first"
+            assert grants[::2] == ("/grant:r",) * (len(grants) // 2)
+            self.opened[folder] = list(grants[1::2])
+        return ""
+
     def _powershell(self, args):
         script = args[-1]
+        if "ReparsePoint" in script:
+            return f"{self.owner}\r\n"
         if self.image is None or (self.fail is not None and self.fail in script):
             raise subprocess.CalledProcessError(1, args)
         if "Get-ItemProperty" in script:  # one line for each property that was asked for
@@ -842,6 +864,9 @@ def windows_scm(env, monkeypatch, tmp_path):
     machine = tmp_path / "machine folder"
     machine.mkdir()
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(lambda: machine))
+    monkeypatch.setattr(
+        WindowsServiceManager, "machine_path", staticmethod(lambda: machine), raising=False
+    )
     monkeypatch.setattr(subprocess, "run", scm.run)
     return scm
 
@@ -1047,7 +1072,7 @@ def test_windows_scm_query_failure_is_distinct_from_missing(
 
 def test_windows_setup_grants_only_model_read_execute_before_start(env, windows_scm, windows_setup):
     assert run(env, *windows_setup) == 0
-    (grant,) = [argv for argv in windows_scm.commands if argv[0].endswith("icacls.exe")]
+    (grant,) = [argv for argv in windows_scm.commands if argv[2] == "/grant:r"]
     assert grant[1:] == [
         str((env.root / "model").resolve()),
         "/grant:r",
@@ -1080,6 +1105,96 @@ def test_windows_acl_failure_blocks_setup_and_allows_retry(env, windows_scm, win
     assert model_files(env)
     windows_scm.fail = None
     assert run(env, "remove", "--purge") == 0
+
+
+def _offer(scm) -> dict | None:
+    """What this box answers the paired nodes with; None when it refuses them."""
+    path = WindowsServiceManager.machine_folder() / "pair" / "offer.json"
+    return json.loads(path.read_text("utf-8")) if path.exists() else None
+
+
+def test_windows_setup_offers_the_half_to_its_peer_until_the_remove(
+    env, windows_scm, windows_setup
+):
+    assert _offer(windows_scm) is None
+    assert run(env, *windows_setup) == 0
+    peer = NodeServe.key_tag("ssh-ed25519 AAAApeer")
+    assert _offer(windows_scm) == {"key": "ssh-ed25519 AAAAown", "peer": peer}
+    assert run(env, "stop") == 0
+    assert _offer(windows_scm)["peer"] == peer
+    assert run(env, "remove") == 0
+    assert _offer(windows_scm) is None
+
+
+def test_windows_setup_offers_its_key_before_it_asks_the_peer(
+    env, windows_scm, windows_setup, capsys
+):
+    """Each box needs the other's key, so the first setup must leave something to ask for."""
+    asked = []
+
+    def refuses(peer):
+        asked.append(_offer(windows_scm))
+        raise RuntimeError(f"{peer} answers nothing yet")
+
+    probe = env.probe
+    env.probe = SimpleNamespace(measure=refuses)
+    assert run(env, *windows_setup) == 1
+    assert asked == [{"key": "ssh-ed25519 AAAAown", "peer": ""}] == [_offer(windows_scm)]
+    assert windows_scm.image is None
+    env.probe = probe
+    assert run(env, *windows_setup) == 0
+    env.probe = SimpleNamespace(measure=refuses)
+    kept = _offer(windows_scm)
+    assert run(env, *windows_setup) == 1  # the one that runs keeps its peer
+    assert kept["peer"] and _offer(windows_scm) == kept
+
+
+def test_windows_offers_nothing_with_the_preview_off(env, windows_scm, windows_setup):
+    env.windows_pair_enabled = False
+    assert run(env, *windows_setup) == 1
+    assert _offer(windows_scm) is None and windows_scm.commands == []
+    env.windows_pair_enabled = True
+    assert run(env, *windows_setup) == 0
+    kept = _offer(windows_scm)
+    env.windows_pair_enabled = False
+    assert run(env, "stop") == 0
+    assert _offer(windows_scm) is None
+    assert run(env, "start") == 1
+    assert _offer(windows_scm) is None
+    env.windows_pair_enabled = True
+    assert run(env, "start") == 0
+    assert _offer(windows_scm) == kept
+
+
+def test_windows_gives_the_paired_login_the_pair_folder_and_nothing_else(
+    env, windows_scm, windows_setup
+):
+    assert run(env, *windows_setup) == 0
+    pair = str(WindowsServiceManager.machine_folder() / "pair")
+    admins = ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"]
+    assert windows_scm.opened[pair] == [*admins, "RagonJob:(OI)(CI)RX"]
+    named = {folder for folder, who in windows_scm.opened.items() if "RagonJob" in str(who)}
+    assert named == {pair}
+
+
+@pytest.mark.parametrize("owner", ["link", "other"])
+def test_windows_setup_refuses_a_folder_that_is_not_the_boxs_own(
+    env, windows_scm, windows_setup, owner, capsys
+):
+    windows_scm.owner = owner
+    assert run(env, *windows_setup) == 1
+    assert "is a link or belongs to another account" in capsys.readouterr().out
+    assert _offer(windows_scm) is None and windows_scm.opened == {}
+    assert windows_scm.image is None
+
+
+def test_windows_setup_says_when_the_box_has_no_paired_login(
+    env, windows_scm, windows_setup, capsys
+):
+    windows_scm.fail = "RagonJob"
+    assert run(env, *windows_setup) == 1
+    assert "native Ragon node of this box and its account RagonJob" in capsys.readouterr().out
+    assert _offer(windows_scm) is None and windows_scm.image is None
 
 
 @pytest.mark.parametrize("peer", ["-x", "two words"])
@@ -1139,6 +1254,9 @@ class NoEngineProgram(StubAdvisorEngine):
 class NoKeys:
     def private_key(self):
         pytest.fail("Windows read the link key")
+
+    def own_public(self):
+        return "ssh-ed25519 AAAAown"
 
     def peer_public(self, peer):
         return "ssh-ed25519 AAAApeer"
@@ -2016,6 +2134,10 @@ class Watch:
         env.probe, env.keys = SshLinkProbe(), SshLinkKeys()
         if scm is None:  # a Linux box: it has no service manager, whatever system runs the test
             monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: False))
+        key = NodePairing.key_path()
+        key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key.write_text("PRIVATE-OWN")
+        key.with_name(f"{key.name}.pub").write_text("ssh-ed25519 AAAAown a comment")
         monkeypatch.setattr(SshLinkProbe, "_connect_s", lambda *_: self._ask("connect") or 0.001)
         monkeypatch.setattr(NodePairing, "_pinned_host_keys", lambda *_: ["ssh-ed25519 AAAAhost"])
         monkeypatch.setattr(SshReply, "read", self._reply)
@@ -2268,6 +2390,9 @@ def test_nobody_sets_up_or_starts_a_stage_while_a_removal_deletes(
 
 class NoSsh:
     """The keys of a pair whose peer is not asked."""
+
+    def own_public(self) -> str:
+        return "ssh-ed25519 AAAAown"
 
     def peer_public(self, peer: str) -> str:
         return "ssh-ed25519 AAAAother"
