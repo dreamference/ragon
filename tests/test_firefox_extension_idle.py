@@ -634,3 +634,21 @@ def test_geckodriver_waits_for_status_and_retries_a_taken_port(tmp_path, monkeyp
         _geckodriver(tmp_path / "fail.log"),
     ):
         pass
+
+
+def test_the_pair_command_pairs_with_a_real_firefox(tmp_path, built_example):
+    # `ragon browser pair` and nothing else of a session: it needs no turn channel.
+    built = os.environ.get("RAGON_BIN")
+    if not built:
+        pytest.skip("set RAGON_BIN to a built ragon")
+    binary = built_example(built)
+    package = build_ff.build(tmp_path / "zip")[0]
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    env = {"HOME": str(home), "CODEX_HOME": str(home), "PATH": os.environ["PATH"]}
+    (home / "config.toml").write_text("[features]\nbrowser_firefox = true\n")
+    with _browser_command(binary, "pair", env) as (_pair, lines):
+        code = _line_matching(lines, r"^Pairing code: (rgx1\.\d+\.[0-9a-f]{64})$")[1]
+        with _firefox(package) as firefox:
+            firefox.script(PAIR_JS, code)
+            _line_matching(lines, r"^Paired\.")
