@@ -111,26 +111,11 @@ filter = """
 | (binary_id(codex-tui) & test(=chatwidget::tests::slash_commands::slash_pets_with_arg_selects_named_pet))
 """
 
-# cli-cloud-auth: 1 test
-[[test]]
-reason = """Patch 0049 allows `ragon cloud` against the user's primary gate (HTTPS or loopback HTTP) and refuses vendor hosts; upstream's test asserts the opposite (refusing loopback and allowing vendor staging)."""
-filter = """
-  (binary_id(codex-cli::cloud_auth) & test(=cloud_list_only_allows_trusted_credential_destinations))
-"""
-
 # cli-update: 1 tests
 [[test]]
 reason = """Patch 0008 makes `update` Ragon's own updater, which looks up Ragon's GitHub releases; the test expects upstream's debug-build refusal and, run here, reaches GitHub."""
 filter = """
   (binary_id(codex-cli::update) & test(=update_does_not_start_interactive_prompt))
-"""
-
-# cli-doctor: 2 tests
-[[test]]
-reason = """Patch 0016 switches off `doctor`'s reachability, sign-in and update checks, which contact the upstream vendor and GitHub; these tests read the provider-reachability result those checks produce."""
-filter = """
-  (binary_id(codex-cli::doctor_enterprise_network) & test(=invalid_custom_ca_falls_back_to_system_roots))
-| (binary_id(codex-cli::doctor_path_safety) & test(=non_interactive_dumb_terminal_preserves_other_doctor_failures))
 """
 
 # analytics: 102 tests
