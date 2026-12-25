@@ -590,6 +590,7 @@
 /desktop/ui/src/admin/accessLive.test.ts          @dreamference/desktop
 /desktop/electron/src/nodes.real.test.ts          @dreamference/desktop
 /desktop/electron/src/nodes.discovery.real.test.ts @dreamference/desktop
+/desktop/electron/src/nodes.discovery.pick.test.ts @dreamference/desktop
 /desktop/electron/src/real-packaged.test.ts       @dreamference/desktop
 /desktop/ui/src/admin/accessDevices.test.ts       @dreamference/desktop
 /dreamference/config/labs_registry.py             @dreamference/agent
