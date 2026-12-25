@@ -5,6 +5,7 @@ or is interrupted, leaves behind: the node's advertised state, the NVFP4 canary'
 the warm-up warning. Nothing here reaches Docker, a model server or the network.
 """
 
+import shutil
 import subprocess
 
 import pytest
@@ -14,6 +15,7 @@ from dreamference.chat.image_search_sidecar import ImageSearchSidecar
 from dreamference.chat.speech_sidecar import SpeechSidecar
 from dreamference.cli import dreamference_cli_controller as controller
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 from dreamference.node import NodeAdvertiser
 from dreamference.vllm_server import DiffusionServerManager, VLLMServerManager
 
@@ -269,3 +271,97 @@ def test_ctrl_c_while_tailing_logs_ends_quietly(monkeypatch, capsys, argv):
     monkeypatch.setattr(VLLMServerManager, "show_request_logs", tail)
     DreamferenceCLIController.run_cli(argv)
     assert "Stopped tailing logs." in capsys.readouterr().out
+
+
+# -- bug #2925: the diffusion sidecar's image is not here ---------------------------------
+
+
+@pytest.fixture
+def no_image(start, airgap_off, monkeypatch):
+    """Diffusion switched on, and a Docker that has the sidecar's image only once it pulled it."""
+    seen = {"order": [], "pull": None, "here": False}
+    real_run, real_which = subprocess.run, shutil.which
+
+    def run(argv, *args, **kwargs):
+        if argv[0] != "docker":
+            return real_run(argv, *args, **kwargs)
+        returncode = 0
+        if argv[1:3] == ["image", "inspect"]:
+            returncode = int(not seen["here"])
+        else:
+            seen["order"].append(argv[1])
+        if argv[1] == "pull":
+            seen["pull_kwargs"] = kwargs
+            if seen["pull"] is not None:
+                raise seen["pull"]
+            seen["here"] = True
+        return subprocess.CompletedProcess(argv, returncode, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name, *a, **k: "/usr/bin/docker" if name == "docker" else real_which(name, *a, **k),
+    )
+    monkeypatch.setattr(ModelMatrixRegistry, "diffusion_enabled", classmethod(lambda cls: True))
+    monkeypatch.setattr(DiffusionServerManager, "check_health", lambda self, timeout=2.0: True)
+    monkeypatch.setattr(DiffusionServerManager, "get_load_state", lambda self, timeout=2.0: "ok")
+    monkeypatch.setattr(
+        VLLMServerManager, "start_server", lambda self, **_: seen["order"].append("main model")
+    )
+    return seen
+
+
+WITH_DIFFUSION = ["server", "start", "--model", "qwen3.8-27b-nvfp4-dflash2"]
+
+
+def test_the_main_model_does_not_wait_for_the_sidecars_image(start, no_image, capsys):
+    DreamferenceCLIController.run_cli(WITH_DIFFUSION)
+    # No `run` after the pull: beside a loaded model the sidecar would take memory that the
+    # pre-flight has already counted as free.
+    assert no_image["order"] == ["rm", "main model", "pull"]
+    assert start["node"] == ["on_server_starting", "on_server_ready"]
+    # Docker's own progress reaches the terminal.
+    assert not {"stdout", "stderr", "capture_output"} & no_image["pull_kwargs"].keys()
+    before, after = capsys.readouterr().out.split("Server Ready!")
+    assert "lmsysorg/sglang@sha256:" in before and "--no-diffusion" in before
+    assert "15 GB to download, 49 GB on disk" in before
+    assert "15 GB to download, 49 GB on disk" in after
+    # A second start alone is refused while the loaded model holds the memory.
+    assert "`ragon-admin server stop && ragon-admin server start`" in after
+    assert "Diffusion model ready" not in before + after
+
+
+@pytest.mark.parametrize(
+    "ends", [KeyboardInterrupt(), subprocess.CalledProcessError(1, "docker pull")]
+)
+def test_a_download_that_ends_early_leaves_the_main_model_serving(start, no_image, capsys, ends):
+    no_image["pull"] = ends
+    DreamferenceCLIController.run_cli(WITH_DIFFUSION)
+    assert no_image["order"] == ["rm", "main model", "pull"]
+    assert start["node"] == ["on_server_starting", "on_server_ready"]
+    out = capsys.readouterr().out
+    assert "the main model keeps serving" in out and "Shutting down" not in out
+
+
+def test_ctrl_c_in_the_checks_of_a_ready_server_starts_no_download(start, no_image, monkeypatch):
+    def interrupted(self):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(VLLMServerManager, "warm_up", interrupted)
+    DreamferenceCLIController.run_cli(WITH_DIFFUSION)
+    assert no_image["order"] == ["rm", "main model"]
+
+
+def test_a_main_model_that_does_not_start_brings_no_download(start, no_image):
+    start["monitor"] = Monitor(polls=99)
+    with pytest.raises(SystemExit):
+        DreamferenceCLIController.run_cli([*WITH_DIFFUSION, "--engine", "ragon"])
+    assert "main model" in no_image["order"] and "pull" not in no_image["order"]
+
+
+def test_an_image_the_main_model_runs_in_too_is_fetched_first(start, no_image, capsys):
+    # The main model needs it anyway, so the sidecar starts with this start, before the model.
+    DreamferenceCLIController.run_cli([*WITH_DIFFUSION, "--engine", "sglang"])
+    assert no_image["order"] == ["rm", "pull", "run", "main model"]
+    assert "Diffusion model ready" in capsys.readouterr().out
