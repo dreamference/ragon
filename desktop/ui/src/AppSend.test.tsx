@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 // The whole window (tracker #262): <App /> against a fake desktop bridge, one message typed into the
 // composer and sent, and the app-server requests that must leave the window for it.
+// Its shortcuts too (#3067 #3160 #3049 #3055 #3109): a key pressed the way a keyboard delivers it, from
+// the focused element up to the window, and what the user gets for it.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +18,11 @@ type Sent = { type: string; message?: Request; cwd?: string; root?: string; valu
 const THREAD = {
   id: "thread-1", preview: "", cwd: "/scratch/ask/1", createdAt: 1, updatedAt: 1, name: null, turns: [],
   status: { type: "idle" }, modelProvider: "ragon", source: "vscode",
+};
+/** The one turn of a chat on screen: an answer with a code block at the start and another at the end. */
+const REPLY = {
+  id: "turn-1", status: "completed", error: null, diff: null,
+  items: [{ id: "item-1", type: "agentMessage", text: "Before.\n\n```sh\necho first\n```\n\nBetween.\n\n```sh\necho last\n```\n\nAfter." }],
 };
 
 /** What `model/list` says of the served model: the efforts it takes, and the one it uses until the user chooses. */
@@ -62,6 +69,8 @@ function fakeBridge({ stallFirstInitialize = false, answers: more = {} }: { stal
 
 let host: HTMLDivElement;
 let root: Root;
+/** Puts the real clipboard back after a test that gave the window one of its own; null when none did. */
+let restoreClipboard: (() => void) | null = null;
 
 beforeEach(() => {
   localStorage.clear();
@@ -76,8 +85,12 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  // A test may have opened the window on Work, or a shortcut moved its address: back to where the page starts.
+  window.location.hash = "";
   delete window.electronBridge;
   delete window.ragonWindowType;
+  restoreClipboard?.();
+  restoreClipboard = null;
   vi.unstubAllGlobals();
 });
 
@@ -86,6 +99,29 @@ function type(textarea: HTMLTextAreaElement, text: string): void {
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
   setter.call(textarea, text);
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+type KeyMods = Pick<KeyboardEventInit, "altKey" | "ctrlKey" | "shiftKey" | "metaKey">;
+
+/** Presses a key: it starts at the focused element, as a pressed key does, and bubbles up to the window's handler. */
+async function press(key: string, mods: Partial<KeyMods> = {}): Promise<void> {
+  await act(async () => {
+    // With nothing focused the page itself is where the key lands.
+    const focused = document.activeElement;
+    (focused?.isConnected ? focused : document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...mods }));
+  });
+}
+
+/** A clipboard the test can read back: what the window wrote is in the mock's calls. The real one is put back in afterEach. */
+function fakeClipboard() {
+  const before = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = vi.fn(async (_text: string) => undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true, writable: true });
+  restoreClipboard = () => {
+    if (before) Object.defineProperty(navigator, "clipboard", before);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  };
+  return writeText;
 }
 
 describe("App", () => {
@@ -1181,5 +1217,119 @@ describe("slash commands typed into the composer", () => {
     await runSlash("worktree");
     await vi.waitFor(() => expect(host.querySelector(".toasts")?.textContent ?? "").toContain("Open a chat to hand it off to a worktree."));
     expect(asked.filter((message) => message.type.startsWith("worktree/"))).toEqual([]);
+  });
+});
+
+describe("Shortcuts of the whole window", () => {
+  it("puts the cursor back in the message box for Alt+L (#3067)", async () => {
+    fakeBridge();
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => {
+      const found = host.querySelector<HTMLTextAreaElement>(".composer textarea");
+      expect(found?.disabled).toBe(false);
+    });
+    // The user has gone elsewhere in the window: another of its controls holds the focus.
+    const elsewhere = host.querySelector<HTMLButtonElement>(".add-button");
+    expect(elsewhere).not.toBeNull();
+    await act(async () => elsewhere!.focus());
+    expect(document.activeElement).toBe(elsewhere);
+
+    await press("l", { altKey: true });
+
+    // The message box on screen has the focus back.
+    await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector(".composer textarea")));
+  });
+
+  it("switches to Ask for Alt+Shift+1 (#3160)", async () => {
+    window.location.hash = "#work";
+    fakeBridge();
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(host.querySelector(".work.view-work")).not.toBeNull());
+    expect(host.querySelector(".work.view-ask")).toBeNull();
+
+    await press("1", { altKey: true, shiftKey: true });
+
+    await vi.waitFor(() => expect(host.querySelector(".work.view-ask")).not.toBeNull());
+    expect(host.querySelector(".work.view-work")).toBeNull();
+  });
+
+  it("starts a new chat in no project for Ctrl+Alt+O (#3049)", async () => {
+    const HOME = "/home/tester";
+    // What the window asked its main process: the home folder is its to answer.
+    const asked: string[] = [];
+    const requests = fakeBridge();
+    const bridge = window.electronBridge!;
+    const answer = bridge.sendMessageFromView;
+    bridge.sendMessageFromView = async (sent) => {
+      const kind = (sent as { type: string }).type;
+      asked.push(kind);
+      return kind === "app/home" ? HOME : answer(sent);
+    };
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(host.querySelector(".work.view-ask")).not.toBeNull());
+
+    await press("o", { ctrlKey: true, altKey: true });
+
+    // Work's page for a chat not started yet, in the home folder: no project's.
+    await vi.waitFor(() => expect(host.querySelector(".work.view-work .work-empty p")?.textContent).toBe(HOME));
+    expect(asked).toContain("app/home");
+    expect(host.querySelector(".work.view-ask")).toBeNull();
+    expect(host.querySelector(".thread-pane .turns .turn")).toBeNull();
+    // Sent from that page, the first message starts a chat in the home folder, for no project.
+    const textarea = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => type(textarea, "where does this chat work?"));
+    await act(async () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!.click());
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("turn/start"));
+    const started = requests.find((request) => request.method === "thread/start")!.params;
+    expect(started).toMatchObject({ cwd: HOME });
+    expect(started).not.toHaveProperty("projectId");
+  });
+
+  it("opens quick chat, an empty question in Ask, for Ctrl+Alt+N (#3055)", async () => {
+    window.location.hash = "#work";
+    fakeBridge();
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(host.querySelector(".work.view-work")).not.toBeNull());
+    // The list of chats is open over the page, as it is on a narrow window.
+    await act(async () => host.querySelector<HTMLButtonElement>(".menu-toggle")!.click());
+    await vi.waitFor(() => expect(host.querySelector(".work.drawer-open")).not.toBeNull());
+
+    await press("n", { ctrlKey: true, altKey: true });
+
+    // Ask's page for a question not asked yet, with nothing typed and the list closed.
+    await vi.waitFor(() => expect(host.querySelector(".work.view-ask .ask-empty")).not.toBeNull());
+    expect(host.querySelector(".work.view-work")).toBeNull();
+    expect(host.querySelector(".work.drawer-open")).toBeNull();
+    expect(host.querySelector(".thread-pane .turns .turn")).toBeNull();
+    expect(host.querySelector<HTMLTextAreaElement>(".composer textarea")?.value).toBe("");
+  });
+
+  it("copies the last code block of the reply for Ctrl+Shift+; (#3109)", async () => {
+    const writeText = fakeClipboard();
+    fakeBridge();
+    const bridge = window.electronBridge!;
+    const answer = bridge.sendMessageFromView;
+    bridge.sendMessageFromView = async (sent) => {
+      const message = sent as { type: string; message?: Request };
+      if (message.type === "work/target") return { cwd: null, thread: THREAD.id };
+      const request = message.message;
+      if (message.type !== "work/send" || request?.method !== "thread/resume") return answer(sent);
+      // The chat as the server knows it: the answer with its two code blocks.
+      queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", {
+        data: { channel: "work://message", payload: { id: request.id, result: { thread: { ...THREAD, turns: [REPLY] } } } },
+      })));
+      return undefined;
+    };
+    window.location.hash = "#work";
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(document.querySelectorAll(".thread-pane .turns pre")).toHaveLength(2));
+    expect(writeText).not.toHaveBeenCalled();
+
+    await press(";", { ctrlKey: true, shiftKey: true });
+
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const written = String(writeText.mock.calls[0][0]);
+    // The block's last newline, which the shortcut strips, can reach the clipboard as a space here (happy-dom's innerText).
+    expect(written.replace(/\s+$/, "")).toBe("echo last");
   });
 });
