@@ -823,7 +823,7 @@ def test_what_other_people_on_the_network_can_do_is_always_offered(
     offered = _offered(site, "Could a visitor in our building send prompts to the node?", tmp_path)
     assert "Another machine on your network can therefore send it prompts" in offered
     assert "nothing is encrypted on the local network" in _offered(
-        site, "Is the connection from my laptop to the node encrypted?", tmp_path
+        site, "Do prompts cross the cable in clear text?", tmp_path
     )
 
 
@@ -870,7 +870,7 @@ def test_the_text_on_this_website_is_no_answer_about_the_program(
     titles = " ".join(_titles(site, "Who gets to see our prompts and files?", tmp_path))
     assert not [title for title in website if title in titles]
     asked = {
-        "Does your website set cookies?": "What this website sets",
+        "Which cookies are there?": "What this website sets",
         "Can I opt out of the advertising?": "How to opt out",
         "What happens to the questions I type on this site?": "The assistant on this site",
     }
@@ -976,7 +976,7 @@ def test_a_leaver_question_gets_the_offboarding_text(
 @pytest.mark.parametrize(
     "question",
     [
-        "I forgot my pasword, how do I get back in?",
+        "A colleague cannot remember their pasword, who can help?",
         "How is an account reset?",
         "Somebody cannot get into their account any more, what now?",
     ],
