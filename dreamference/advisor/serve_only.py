@@ -30,6 +30,12 @@ RECORD_HERE: Final[str] = (
     "to another node first: `ragon-admin forge move <node>`. Without another node, "
     "`ragon-admin forge off` stops it and keeps its data here."
 )
+RECORD_OFF: Final[str] = (
+    "This machine holds the forge of record. It is off now and its data is kept, because an advisor machine "
+    "never runs the code forge. To get it back, run `ragon-admin advisor remove`; move it with "
+    "`ragon-admin forge move <node>` before the next setup."
+)
+WINDOWS: Final[str] = "win32"
 
 
 class AdvisorServeOnly:
@@ -159,18 +165,18 @@ class AdvisorServeOnly:
     def turn_off(self, state: AdvisorState | None = None) -> None:
         """Stops what runs beside the advisor model and says so in one line.
 
-        The forge of record is never stopped here: the cluster's work is in it, so a person moves it.
+        A Windows half says nothing: its services are Windows programs, which are not stopped here.
 
         Args:
             state: The record of a setup that holds the lock and writes it again later.
         """
         from dreamference.advisor.link_authorization import LinkAuthorization
 
+        if sys.platform == WINDOWS:
+            return
         running = self.running()
-        record = self.holds_record()
-        if record and FORGE in running:
-            running.remove(FORGE)
-            self.say(f"⚠️  {RECORD_HERE}")
+        if FORGE in running and self.holds_record():
+            self.say(f"⚠️  {RECORD_OFF}")
         failed: list[str] = []
         if running:
             with LinkAuthorization.lock(self.root):
@@ -181,8 +187,7 @@ class AdvisorServeOnly:
                 )  # before the first stop, so that a stop cut off is undone too
                 failed = [name for name in running if not self._stopped(name)]
             self._advertise()
-        off = self._off([*failed, *([FORGE] if record else [])])
-        self.say(f"💡 {ONLY} Off here: {', '.join(off)}. {BACK}")
+        self.say(f"💡 {ONLY} Off here: {', '.join(self._off(failed))}. {BACK}")
 
     def _off(self, running: list[str]) -> list[str]:
         """What is off here by rule, less what runs all the same. The node API's services are optional."""
@@ -244,6 +249,25 @@ class AdvisorServeOnly:
         if left:
             self.say("The next `ragon-admin server start` tries the rest again.")
 
+    def desktop_again(self) -> None:
+        """Puts the boot target back that setup changed; says how when the host refuses."""
+        from dreamference.advisor.link_authorization import LinkAuthorization
+        from dreamference.advisor.systemd_host import SystemdHost
+
+        with LinkAuthorization.lock(self.root):
+            state = AdvisorState.read(self.root)
+            if not state.previous_target:
+                return
+            try:
+                SystemdHost().set_default_target(state.previous_target)
+            except ERRORS as error:
+                command = f"sudo systemctl set-default {state.previous_target}"
+                self.say(f"⚠️  The desktop stays off ({error}). To get it back, run `{command}`.")
+                return
+            state.previous_target = None
+            state.write(self.root)
+        self.say("The desktop will load again at the next boot.")
+
     def _start_all(self, names: list[str], started: list[str]) -> list[str]:
         """Starts each service, adds it to `started`, and returns those that did not start."""
         left = []
@@ -291,5 +315,7 @@ class AdvisorServeOnly:
 
     def status(self) -> tuple[str, str]:
         """What is off here and what runs all the same, for the status commands."""
+        if sys.platform == WINDOWS:
+            return "", ""
         running = self.running()
         return ", ".join(self._off(running)), ", ".join(self._labels(running))
