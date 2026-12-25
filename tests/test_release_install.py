@@ -2761,6 +2761,7 @@ def test_a_fresh_machine_gets_every_fix_the_check_asks_for(host):
         sar=False,
         oom_problem="No userspace OOM handler is running.",
         earlyoom=None,
+        missing={"earlyoom"},
         swap_gb=8.0,
         areas=[{"name": "/swap.img", "type": "file", "size_gb": 8.0, "used_gb": 0.5}],
         sysctl={"vm.min_free_kbytes": 45_056, "vm.watermark_scale_factor": 10},
@@ -2792,6 +2793,22 @@ def test_a_fresh_machine_gets_every_fix_the_check_asks_for(host):
     assert "/etc/fstab" in swap[5]
     assert commands_of(steps[3])[0] == "sysctl -w vm.min_free_kbytes=1048576"
     assert "/etc/sysctl.d/99-dreamference.conf" in commands_of(steps[3])[1]
+
+
+@pytest.mark.parametrize("airgapped", [True, False], ids=["airgapped", "open"])
+def test_an_installed_earlyoom_that_is_stopped_is_armed_without_a_download(
+    host, monkeypatch, airgapped
+):
+    """Bug #2611: the package is there, so an air-gapped node has nothing to fetch either."""
+    monkeypatch.setattr(
+        "dreamference.config.airgapped_resolver.AirgappedResolver.node_is_airgapped",
+        classmethod(lambda cls: airgapped),
+    )
+    host.update(oom_problem="No userspace OOM handler is running.", earlyoom=None)
+    (step,) = HostSafetySetup.steps()
+    assert "manual" not in step and step["name"] == "arm earlyoom"
+    assert "-m 5,2 -s 100 -r 60" in commands_of(step)[0]
+    assert commands_of(step)[1:] == ["systemctl enable earlyoom", "systemctl restart earlyoom"]
 
 
 def test_a_misconfigured_earlyoom_is_rearmed_not_reinstalled(host):

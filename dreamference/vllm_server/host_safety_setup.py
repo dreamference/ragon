@@ -747,11 +747,13 @@ class HostSafetySetup:
                 "commands": [write_args, ["systemctl", "restart", "earlyoom"]],
                 "helper": [["earlyoom"]],
             }
+        # Installed but stopped, it only has to be started: nothing is downloaded.
+        installed = shutil.which("earlyoom") is not None
         return {
-            "name": "install and arm earlyoom",
+            "name": "arm earlyoom" if installed else "install and arm earlyoom",
             "why": "without a memory-pressure handler a model load can freeze the whole machine",
             "commands": [
-                ["apt-get", "install", "-y", "earlyoom"],
+                *([] if installed else [["apt-get", "install", "-y", "earlyoom"]]),
                 write_args,
                 ["systemctl", "enable", "earlyoom"],
                 ["systemctl", "restart", "earlyoom"],
