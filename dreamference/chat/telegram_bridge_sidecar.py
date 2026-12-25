@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -267,6 +268,28 @@ class TelegramBridgeSidecar:
                 if candidate not in paths:
                     paths.append(candidate)
         return paths
+
+    @staticmethod
+    def node_probe(path: Path, directory: bool = False) -> bool | None:
+        """Look for a node's file or folder, keeping "not there" apart from "may not look".
+
+        `Path.exists` cannot: it raises on a refused access before Python 3.14 and answers False
+        from it on.
+
+        Args:
+            path: The file or folder to look for.
+            directory: Count it only when it is a folder.
+
+        Returns:
+            bool | None: True when it is there, False when it is not, None when access is refused.
+        """
+        try:
+            mode = path.stat().st_mode
+        except PermissionError:
+            return None
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        return stat.S_ISDIR(mode) if directory else True
 
     @classmethod
     def has_configured_token(
