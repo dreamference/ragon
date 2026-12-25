@@ -94,7 +94,8 @@ not run, the app does not save a new task and says why.
 - A run has the limits it has on Linux: 8 GB of memory, four processors' worth of time, a number of
   processes and its minutes.
 - `ragon web stop` stops the web server and its start at your sign-in. `ragon web start` over SSH
-  starts it until the PC restarts, and again when you next sign in at the PC.
+  starts it until the PC restarts, and again when you next sign in at the PC. With `CODEX_HOME` set
+  to another folder than your own `.ragon`, both leave the start at your sign-in as it is.
 - The `ragon automations` commands are on Linux only.
 
 ## What a run may do

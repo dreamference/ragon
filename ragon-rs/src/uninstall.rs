@@ -1164,7 +1164,7 @@ mod platform {
             println!("Kept: the desktop app and its firewall rules (remove it in Settings > Apps > Installed apps).");
         }
         println!("Kept: the sandbox accounts CodexSandboxOffline and CodexSandboxOnline (upstream Codex may use them).");
-        plan.push("the task that starts `ragon web` at your sign-in, if there is one; the web server stops".to_string());
+        plan.push("the task that starts `ragon web` at your sign-in, if there is one; the web server stops (a CODEX_HOME that is not your own .ragon keeps the task)".to_string());
         if let Some(code) = go_ahead(&plan, options.yes) {
             return code;
         }

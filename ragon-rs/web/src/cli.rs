@@ -632,14 +632,20 @@ fn windows_user_task() -> Result<(String, String), String> {
     Ok((user, task))
 }
 
+/// The user's task of [`windows_task`], when there is one.
+#[cfg(windows)]
+fn windows_task_there() -> Result<Option<String>, String> {
+    let (_, task) = windows_user_task()?;
+    Ok(windows_tool("schtasks.exe", &["/Query", "/TN", &task]).is_ok().then_some(task))
+}
+
 /// Removes the task of [`windows_task`]; false when there is none.
 #[cfg(windows)]
 fn remove_windows_task() -> Result<bool, String> {
-    let (_, task) = windows_user_task()?;
-    if windows_tool("schtasks.exe", &["/Query", "/TN", &task]).is_err() {
-        return Ok(false);
+    match windows_task_there()? {
+        Some(task) => windows_tool("schtasks.exe", &["/Delete", "/F", "/TN", &task]).map(|_| true),
+        None => Ok(false),
     }
-    windows_tool("schtasks.exe", &["/Delete", "/F", "/TN", &task]).map(|_| true)
 }
 
 /// Ends the server `server.json` names, on Windows, with what it started; false when none runs.
@@ -662,12 +668,51 @@ fn end_windows_server(state: &Path) -> Result<bool, String> {
     ended.map(|_| running)
 }
 
-/// The task first: it would start the server again.
+/// What starts the server at the user's sign-in (the task on Windows, the agent on macOS) carries no
+/// `CODEX_HOME`: it belongs to the user's own `.ragon`, and only that home may take it away.
+const FOREIGN_HOME: &str = "CODEX_HOME names another folder than your own .ragon";
+
+/// Stops the server of one home on Windows or macOS. `own`: the home is the user's own `.ragon`; any
+/// other leaves the start at the sign-in alone. On macOS that is the only server there is to stop.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code, reason = "Windows and macOS only; tested everywhere"))]
+fn stop_server(
+    system: &str,
+    own: bool,
+    remove_sign_in: impl FnOnce() -> Result<bool, String>,
+    end_server: impl FnOnce() -> Result<bool, String>,
+) -> Result<(), String> {
+    if !own && system == "macos" {
+        return Err(format!(
+            "Nothing was stopped: {FOREIGN_HOME}, and the server that starts at your sign-in belongs to your own. Run `ragon web stop` without CODEX_HOME to stop that one."
+        ));
+    }
+    // The start at the sign-in first: it would start the server again.
+    let removed = if own { remove_sign_in() } else { Ok(false) };
+    let ended = end_server()?;
+    if removed? || ended { Ok(()) } else { Err("The Ragon web server is not running.".to_string()) }
+}
+
+/// For `ragon uninstall`: false when there was nothing to take away. A home that is not the user's own
+/// keeps the start at the sign-in; `there` gives the command that removes it when there is one.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code, reason = "Windows and macOS only; tested everywhere"))]
+fn remove_for(
+    own: bool,
+    there: impl FnOnce() -> Option<String>,
+    remove_sign_in: impl FnOnce() -> Result<bool, String>,
+    end_server: impl FnOnce() -> Result<bool, String>,
+) -> Result<bool, String> {
+    let removed = if own { remove_sign_in() } else { Ok(false) };
+    let ended = end_server()?;
+    if !own && let Some(command) = there() {
+        return Err(format!("kept, because {FOREIGN_HOME}. To remove it: {command}"));
+    }
+    Ok(removed? || ended)
+}
+
 #[cfg(windows)]
-fn stop_windows(state: &Path) -> Result<(), String> {
-    let task = remove_windows_task();
-    let ended = end_windows_server(state)?;
-    if task? || ended { Ok(()) } else { Err("The Ragon web server is not running.".to_string()) }
+fn stop_windows(environment: &Environment) -> Result<(), String> {
+    let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
+    stop_server("windows", own, remove_windows_task, || end_windows_server(&environment.state_dir()))
 }
 
 /// Starts the server on Windows, after ending one running: through a task that also starts it at the
@@ -679,12 +724,12 @@ fn start_windows(environment: &Environment, lan: bool, port: u16) -> Result<(), 
     /// `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`.
     const FLAGS: u32 = 0x0000_0200 | 0x0800_0000;
     let state = environment.state_dir();
-    let _ = stop_windows(&state);
+    let _ = stop_windows(environment);
     auth::private_dir(&state).map_err(|err| format!("Could not create {}: {err}", state.display()))?;
     let serve = windows_serve_args(lan, port, &windows_log(&state));
     // A task has none of this console's environment: it would serve the user's own `.ragon`.
     let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
-    let user = if own { windows_user_task() } else { Err("CODEX_HOME names another folder than your own .ragon.".to_string()) };
+    let user = if own { windows_user_task() } else { Err(format!("{FOREIGN_HOME}.")) };
     let registered = user.and_then(|(user, task)| {
         let file = state.join("web-task.xml");
         let text = ragon_automations_sched::service::utf16le_with_bom(&windows_task(&environment.ragon, &serve, &user));
@@ -738,38 +783,41 @@ fn write_output_to(path: &Path) -> std::io::Result<()> {
 }
 
 /// For `ragon uninstall`: ends the server and takes away what `ragon web start` left to start it at the
-/// next sign-in. False when there was nothing.
+/// next sign-in. False when there was nothing; an error when `codex_home` is not the user's own and
+/// that start stays.
 pub fn remove_service(home: &Path, codex_home: &Path) -> Result<bool, String> {
+    let own = ragon_automations_sched::host::is_owner_home(codex_home, home);
     #[cfg(windows)]
     {
-        let _ = home;
-        let task = remove_windows_task();
-        let ended = end_windows_server(&auth::state_dir(codex_home))?;
-        Ok(task? || ended)
+        let there = || windows_task_there().ok().flatten().map(|task| format!("schtasks /Delete /F /TN \"{task}\""));
+        remove_for(own, there, remove_windows_task, || end_windows_server(&auth::state_dir(codex_home)))
     }
     #[cfg(not(windows))]
     {
-        let _ = codex_home;
         let agent = launchd_plist_path(home);
         if !cfg!(target_os = "macos") || !agent.is_file() {
             return Ok(false);
         }
-        // Not loaded while the user is not signed in at the screen.
-        let _ = launchctl(&["bootout", &format!("{}/{LAUNCHD_LABEL}", launchd_domain())]);
-        std::fs::remove_file(&agent).map(|()| true).map_err(|err| format!("{}: {err}", agent.display()))
+        let target = format!("{}/{LAUNCHD_LABEL}", launchd_domain());
+        let there = || Some(format!("launchctl bootout {target}; rm \"{}\"", agent.display()));
+        let remove = || {
+            // Not loaded while the user is not signed in at the screen.
+            let _ = launchctl(&["bootout", &target]);
+            std::fs::remove_file(&agent).map(|()| true).map_err(|err| format!("{}: {err}", agent.display()))
+        };
+        remove_for(own, there, remove, || Ok(false))
     }
 }
 
 /// Stops the web server: the user unit on Linux, the launchd agent on macOS, the process on Windows.
-fn stop(state: &Path) -> i32 {
-    #[cfg(not(windows))]
-    let _ = state;
+fn stop(environment: &Environment) -> i32 {
     #[cfg(windows)]
-    let result = stop_windows(state);
+    let result = stop_windows(environment);
     #[cfg(not(windows))]
     let result = if cfg!(target_os = "macos") {
+        let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
         let target = format!("{}/{LAUNCHD_LABEL}", launchd_domain());
-        launchctl(&["bootout", &target])
+        stop_server("macos", own, || launchctl(&["bootout", &target]).map(|()| true), || Ok(false))
     } else {
         let stopped = systemctl(&["stop", UNIT_NAME]);
         // A server that had already failed stays "failed" after a stop, and the node monitor would
@@ -994,7 +1042,7 @@ pub async fn run_cli_with_runner_gate(
     match words.first().copied() {
         Some("serve") => serve_command(&args[1..], &environment, runner_gate).await,
         Some("start") => start(&args[1..], &environment),
-        Some("stop") => stop(&state),
+        Some("stop") => stop(&environment),
         Some("status") => status(&state),
         Some("open") if words.contains(&"--print-url") => print_login_url(&state),
         Some("open") => open(&state, words.contains(&"--no-browser")),
@@ -2305,6 +2353,74 @@ mod tests {
         drop(held);
         assert!(!taken_by_another(&state, port));
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// The answer of `stop` or of an uninstall, and the operations it did, in their order.
+    fn done_for<T>(run: impl FnOnce(&dyn Fn(&'static str)) -> T) -> (T, Vec<&'static str>) {
+        let did = std::cell::RefCell::new(Vec::new());
+        let answer = run(&|name| did.borrow_mut().push(name));
+        (answer, did.into_inner())
+    }
+
+    #[test]
+    fn stopping_another_homes_server_keeps_the_users_own_start_at_sign_in() {
+        let stop = |system: &'static str, own: bool, running: bool| {
+            done_for(|did| {
+                let remove = || {
+                    did("sign-in removed");
+                    Ok(true)
+                };
+                let end = || {
+                    did("server ended");
+                    Ok(running)
+                };
+                stop_server(system, own, remove, end)
+            })
+        };
+        for system in ["windows", "macos"] {
+            assert_eq!(stop(system, true, true), (Ok(()), vec!["sign-in removed", "server ended"]), "{system}");
+        }
+        assert_eq!(stop("windows", false, true), (Ok(()), vec!["server ended"]));
+        assert_eq!(stop("windows", false, false), (Err("The Ragon web server is not running.".to_string()), vec!["server ended"]));
+        // The agent is the only server macOS starts, and it is the user's own.
+        let (answer, did) = stop("macos", false, true);
+        assert!(answer.unwrap_err().contains("CODEX_HOME names another folder than your own .ragon"));
+        assert!(did.is_empty(), "{did:?}");
+    }
+
+    #[test]
+    fn uninstalling_another_home_keeps_the_users_own_start_at_sign_in_and_names_it() {
+        let remove_with = |own: bool, there: Option<&str>| {
+            done_for(|did| {
+                let remove = || {
+                    did("sign-in removed");
+                    Ok(true)
+                };
+                let end = || {
+                    did("server ended");
+                    Ok(true)
+                };
+                remove_for(own, || there.map(str::to_string), remove, end)
+            })
+        };
+        assert_eq!(remove_with(true, Some("the command")), (Ok(true), vec!["sign-in removed", "server ended"]));
+        assert_eq!(remove_with(false, None), (Ok(true), vec!["server ended"]));
+        let (answer, did) = remove_with(false, Some("the command"));
+        let why = answer.unwrap_err();
+        assert!(why.contains("CODEX_HOME names another folder than your own .ragon") && why.ends_with("the command"), "{why}");
+        assert_eq!(did, ["server ended"]);
+    }
+
+    #[test]
+    fn a_failed_step_is_said_and_the_server_is_still_ended() {
+        let (answer, did) = done_for(|did| {
+            let end = || {
+                did("server ended");
+                Ok(true)
+            };
+            stop_server("windows", true, || Err("no rights".to_string()), end)
+        });
+        assert_eq!((answer, did), (Err("no rights".to_string()), vec!["server ended"]));
     }
 
     #[test]
