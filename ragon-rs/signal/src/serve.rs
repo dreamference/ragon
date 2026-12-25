@@ -872,6 +872,12 @@ impl Daemon {
         let allowed = groups::Groups::load(&self.state_dir);
         let linked = self.linked();
         let decision = groups::decide(&allowed, &mut self.group_memory, linked, self.strangers_on, own, envelope.source_uuid.as_deref(), envelope.timestamp, now_ms(), message);
+        if decision == groups::Decision::Drop(groups::Drop::StrangersOff)
+            && let Some(sender) = envelope.source_uuid.as_deref()
+            && let Some(kind) = self.strangers.turned_away(&message.group_id, sender, now_ms())
+        {
+            groups::log_refusal(&self.state_dir, kind, &message.group_id, sender);
+        }
         if let groups::Decision::Turn { group, sender, role, text, .. } = decision {
             if role == groups::Role::AnswersOnly {
                 self.on_stranger(&group, &sender, &text).await;
@@ -895,6 +901,9 @@ impl Daemon {
     async fn on_stranger(&mut self, group: &str, sender: &str, text: &str) {
         if self.answers_allowed(group) {
             let next = self.strangers.message(group, sender, text, now_ms());
+            if let Some(kind) = self.strangers.take_refused() {
+                groups::log_refusal(&self.state_dir, kind, group, sender);
+            }
             self.next_answer(group, next).await;
         }
     }
@@ -1613,6 +1622,55 @@ fn swept(age: Duration, held: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn every_refusal_and_rate_limit_of_a_group_is_a_line_with_sender_and_role_and_no_text() {
+        let dir = std::env::temp_dir().join(format!("signal-refusals-{:032x}", rand::random::<u128>()));
+        let mut daemon = fake_daemon(&dir, 9);
+        daemon.config.mode = Mode::Linked { own_device: 2 };
+        daemon.config.own_uuid = Some("own".to_string());
+        let state = daemon.state_dir.clone();
+        groups::Groups::apply(&state, &groups::Change::Allow { group: "room", name: "Group" }).unwrap();
+        let tag = envelope::GroupMessage { group_id: "room".into(), text: "secret words".into(), mentions: vec!["own".into()], quote_author: None, quote_timestamp: None, quote_text: None };
+        let from = envelope::Envelope { source_uuid: Some("stranger".into()), source_number: None, source_device: None, timestamp: now_ms(), body: envelope::Body::Group(tag.clone()) };
+        let lines = |kind: &str| {
+            let log = std::fs::read_to_string(state.join("group-admin.log")).unwrap_or_default();
+            assert!(!log.contains("secret"), "no message text: {log}");
+            let rows: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|r: &Value| r["kind"] == kind).collect();
+            for row in &rows {
+                assert_eq!((row["change"].as_str(), row["group"].as_str(), row["user"].as_str(), row["role"].as_str()), (Some("refusal"), Some("room"), Some("stranger"), Some("answers-only")), "{row}");
+                assert!(row["at"].as_u64().is_some(), "{row}");
+            }
+            rows.len()
+        };
+
+        // Such tags get no answer: the refusal is still a line (GR-15).
+        daemon.strangers_on = false;
+        daemon.on_group(&from, &tag).await;
+        assert_eq!(lines("not-a-member"), 1);
+
+        // One question runs, a few wait, the next is turned away for room.
+        daemon.strangers_on = true;
+        for _ in 0..=crate::group_turns::WAITING + 1 {
+            daemon.on_stranger("room", "stranger", "secret words").await;
+        }
+        assert_eq!(lines("refused-capacity"), 1);
+
+        // Past the hourly limit every try is a line, though the group is told once.
+        for _ in 0..crate::strangers::USER_PER_HOUR {
+            daemon.on_stranger("room", "stranger", "secret words").await;
+        }
+        assert_eq!(lines("refused-rate-user"), crate::group_turns::WAITING + 2);
+
+        // A flood of tags that get no answer cannot grow the file without end.
+        daemon.strangers_on = false;
+        for n in 0..100 {
+            let again = envelope::Envelope { timestamp: from.timestamp + n, ..from.clone() };
+            daemon.on_group(&again, &tag).await;
+        }
+        assert_eq!((lines("not-a-member"), lines("rate-limit")), (crate::strangers::USER_PER_HOUR, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn pending_airgap_holds_only_a_verified_group_question_and_its_sender() {
