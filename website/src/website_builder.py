@@ -92,6 +92,9 @@ ASSIST_FILES: Final[tuple[str, str]] = ("assist-open.css", "assist-open.js", "as
 ASSIST_LAZY: Final[tuple[str, str]] = ("assist.css", "assist.js")
 COOKIE_SCRIPT: Final[str] = "consent.js"
 SECTION_TOKEN: Final[re.Pattern[str]] = re.compile(r"\[\[section:([a-z-]+)\]\]")
+CSS_COMMENT_OR_STRING: Final[re.Pattern[str]] = re.compile(
+    r'("(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\')|/\*.*?\*/', re.DOTALL
+)
 FIT_TABLE_FILE: Final[Path] = WEBSITE_DIR.parent / "release" / "fit-table.json"
 FIT_CMD_UNIX: Final[str] = (
     "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh"
@@ -497,6 +500,23 @@ class WebsiteBuilder:
         return "\n".join(parts) + "\n"
 
     @classmethod
+    def compact_css(cls, css: str) -> str:
+        """Compact a CSS text without touching its string literals.
+
+        Removes CSS comments, the indentation of every line and the blank lines
+        that leaves behind, keeping every string literal as written.
+
+        Args:
+            css: The CSS text to compact.
+
+        Returns:
+            The compacted text, one non-empty line per line, each ending in a newline.
+        """
+        text = CSS_COMMENT_OR_STRING.sub(lambda match: match.group(1) or "", css)
+        lines = (line.strip() for line in text.splitlines())
+        return "".join(f"{line}\n" for line in lines if line)
+
+    @classmethod
     def render_next(cls, language: dict[str, Any], languages: list[dict[str, Any]]) -> str:
         """Render one page of the new front page from ``website/src/next/page.html``.
 
@@ -659,7 +679,7 @@ class WebsiteBuilder:
         """
         languages = cls.languages()
         next_dir = out_dir / NEXT_DIR
-        css_text = cls.concat_files(NEXT_SRC_DIR / "css", ".css")
+        css_text = cls.compact_css(cls.concat_files(NEXT_SRC_DIR / "css", ".css"))
         skip = frozenset() if cls.cookies_enabled() else frozenset({COOKIE_SCRIPT})
         js_text = cls.front_links(cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip))
         fresh: list[tuple[Path, str]] = []
@@ -1158,7 +1178,7 @@ class WebsiteBuilder:
         languages = cls.languages()
         next_dir = out_dir / NEXT_DIR
         next_dir.mkdir(parents=True, exist_ok=True)
-        css_text = cls.concat_files(NEXT_SRC_DIR / "css", ".css")
+        css_text = cls.compact_css(cls.concat_files(NEXT_SRC_DIR / "css", ".css"))
         skip = frozenset() if cls.cookies_enabled() else frozenset({COOKIE_SCRIPT})
         js_text = cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip)
         css = next_dir / "next.css"
