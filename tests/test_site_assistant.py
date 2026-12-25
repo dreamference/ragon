@@ -186,7 +186,7 @@ def _done(events: list[dict[str, Any]]) -> dict[str, Any]:
 UNSURE = {"type": "done", "unknown": True}
 
 
-def test_a_question_no_page_matches_never_reaches_the_model(tmp_path: Path) -> None:
+def test_the_model_is_not_asked_when_there_is_nothing_to_choose_from(tmp_path: Path) -> None:
     assistant = _assistant(tmp_path)
     events = list(assistant.answer("What is the capital of France?", "en"))
     assert _text(events) == "" and events[-1] == {"type": "done", "unknown": True, "sources": []}
