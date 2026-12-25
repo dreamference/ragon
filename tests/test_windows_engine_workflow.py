@@ -5,8 +5,14 @@ The workflow is read, never run: the staged files exist only on the Windows runn
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
+import shutil
+import struct
+import subprocess
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -232,3 +238,146 @@ def test_the_ragon_job_runs_the_chat_crates_tests_of_the_hooks_secret():
     hooks = (ROOT / "ragon-rs" / "chat" / "src" / "hooks.rs").read_text(encoding="utf-8")
     tests = hooks.partition("\nmod tests {")[2]
     assert "fn windows_listener_rejects_a_secret_other_accounts_can_read_or_write()" in tests
+
+
+ADVISOR = "ragon-advisor-packed.exe"
+FIRST_WITH_ADVISOR = (0, 9, 12)
+needs_pwsh = pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs PowerShell")
+
+
+def test_the_pin_of_a_release_with_the_advisor_names_its_program():
+    pin = json.loads(PIN.read_text(encoding="utf-8"))
+    version = tuple(int(part) for part in pin["version"].split("."))
+    assert version < FIRST_WITH_ADVISOR or ADVISOR in pin["files"]
+
+
+def program(*dlls: str) -> bytes:
+    """The smallest file with the import table that the packager reads: a PE32+ of one section."""
+    names, table = b"", b""
+    start = 0x1000 + 20 * (len(dlls) + 1)
+    for dll in dlls:
+        table += struct.pack("<5I", 0, 0, 0, start + len(names), 0)
+        names += dll.encode() + b"\0"
+    body = table + bytes(20) + names
+    optional = struct.pack("<H", 0x20B).ljust(112, b"\0") + bytes(8) + struct.pack("<2I", 0x1000, 1)
+    optional = optional.ljust(240, b"\0")
+    section = b".idata\0\0" + struct.pack("<4I", len(body), 0x1000, len(body), 0x200) + bytes(16)
+    coff = struct.pack("<2H3I2H", 0x8664, 1, 0, 0, 0, len(optional), 0)
+    header = (
+        b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x40) + b"PE\0\0" + coff + optional + section
+    )
+    return header.ljust(0x200, b"\0") + body
+
+
+class Runner:
+    """The release job's packing step on stand-in files; the programs are packed, not started."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder, self.staged = folder, folder / "staged"
+        self.staged.mkdir()
+        (folder / ".github").mkdir()
+        (folder / "scripts").mkdir()
+        (folder / "windows" / "System32").mkdir(parents=True)
+        (folder / "scripts" / PACKAGER.name).write_text(
+            "param($BuildDir, $Version, $Commit, $OutDir, $RuntimeDirs, $VerifyArgs, $VerifyExit,"
+            " [switch]$WithoutAdvisor)\n"
+            f"& '{PACKAGER}' -BuildDir $BuildDir -Version $Version -Commit $Commit -OutDir $OutDir"
+            " -RuntimeDirs $RuntimeDirs -WithoutAdvisor:$WithoutAdvisor\n",
+            encoding="utf-8",
+        )
+        self.stage("ragon-serve.exe", program("engine.dll"))
+        self.stage("engine.dll", program())
+        self.stage(ADVISOR, program("engine.dll", "link.dll"))
+        self.stage("link.dll", program("crypto.dll"))
+        self.stage("crypto.dll", program())
+
+    def stage(self, name: str, data: bytes) -> None:
+        (self.staged / name).write_bytes(data)
+
+    def run(self, version: str, pinned: str, leave_out: tuple[str, ...] = ()) -> tuple[int, str]:
+        files = {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in self.staged.iterdir()
+            if path.name not in leave_out
+        }
+        pin = {
+            "version": pinned,
+            "engine_commit": "0" * 40,
+            "input_dir": str(self.staged),
+            "proven_zip_sha256": "0" * 64,
+            "files": files,
+        }
+        (self.folder / ".github" / PIN.name).write_text(json.dumps(pin), encoding="utf-8")
+        temp = self.folder / "temp"
+        temp.mkdir(exist_ok=True)
+        environment = {
+            **os.environ,
+            "RAGON_VERSION": version,
+            "RUNNER_TEMP": str(temp),
+            "SystemRoot": str(self.folder / "windows"),
+        }
+        (self.folder / "step.ps1").write_text(script(), encoding="utf-8")
+        done = subprocess.run(
+            ["pwsh", "-NoProfile", "-NonInteractive", "-File", "step.ps1"],
+            cwd=self.folder, env=environment, capture_output=True, text=True, timeout=120, check=False,
+        )  # fmt: skip
+        return done.returncode, done.stdout + done.stderr
+
+    def zipped(self, version: str) -> set[str]:
+        path = self.folder / "dist" / f"ragon-engine-{version}-windows-gfx1151.zip"
+        with zipfile.ZipFile(path) as opened:
+            return set(opened.namelist())
+
+
+@needs_pwsh
+def test_the_zip_has_the_advisors_program_and_the_dlls_that_only_it_loads(tmp_path):
+    """Tracker #3152: setup of a Windows pair starts this program from the installed node."""
+    runner = Runner(tmp_path)
+    code, said = runner.run("0.9.12", "0.9.12")
+    assert code == 0, said
+    assert runner.zipped("0.9.12") == {
+        "ragon-serve.exe", "engine.dll", ADVISOR, "link.dll", "crypto.dll", "ENGINE-MANIFEST.txt",
+    }  # fmt: skip
+
+
+@needs_pwsh
+@pytest.mark.parametrize("version", ["0.9.12", "0.9.12-rc.1", "0.9.12-dev.7"])
+def test_a_package_without_the_advisors_program_is_refused(tmp_path, version):
+    runner = Runner(tmp_path)
+    for name in (ADVISOR, "link.dll", "crypto.dll"):
+        (runner.staged / name).unlink()
+    code, said = runner.run(version, "0.9.12")
+    assert code != 0 and f"does not name {ADVISOR}" in said, said
+    assert not (tmp_path / "dist").exists()
+
+
+@needs_pwsh
+def test_a_dry_run_still_packs_the_engine_of_an_older_release_and_warns(tmp_path):
+    runner = Runner(tmp_path)
+    for name in (ADVISOR, "link.dll", "crypto.dll"):
+        (runner.staged / name).unlink()
+    code, said = runner.run("0.9.12-dev.7", "0.9.11")
+    assert code == 0 and f"::warning::the engine pinned for 0.9.11 has no {ADVISOR}" in said, said
+    assert ADVISOR not in runner.zipped("0.9.12-dev.7")
+
+
+@needs_pwsh
+def test_a_dll_that_only_the_advisors_program_loads_must_be_staged(tmp_path):
+    runner = Runner(tmp_path)
+    (runner.staged / "crypto.dll").unlink()
+    code, said = runner.run("0.9.12", "0.9.12")
+    assert code != 0 and "crypto.dll (imported by link.dll)" in said, said
+
+
+@needs_pwsh
+def test_the_packager_itself_refuses_a_build_without_the_advisors_program(tmp_path):
+    runner = Runner(tmp_path)
+    (runner.staged / ADVISOR).unlink()
+    done = subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(PACKAGER), "-BuildDir", str(runner.staged),
+         "-Version", "0.9.12", "-OutDir", str(tmp_path / "out")],
+        env={**os.environ, "SystemRoot": str(tmp_path / "windows")},
+        capture_output=True, text=True, timeout=120, check=False,
+    )  # fmt: skip
+    assert done.returncode != 0 and ADVISOR in done.stdout + done.stderr
+    assert not list(tmp_path.glob("out/*.zip"))
