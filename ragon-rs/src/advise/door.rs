@@ -1,4 +1,4 @@
-//! The cluster's advisor, asked through the primary (specs/DREAMFERENCE_RAGON_FRONTDOOR.md R34, tracker
+//! The cluster's advisor, asked through the primary (specs/DREAMFERENCE_FRONTDOOR.md R34, tracker
 //! #1122). A client signs in at the primary and knows no advisor machine: neither its address nor a
 //! credential of it. A setup recorded on this box goes first, so half 0's own box and a pair without a
 //! cluster ask on loopback as before.
