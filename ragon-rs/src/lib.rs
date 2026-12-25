@@ -701,7 +701,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         #[cfg(target_os = "macos")]
         if user_args.get(index + 1).map(String::as_str) == Some("job") {
-            std::process::exit(ragon_supervisor::job_cli::run(&user_args[index + 2..]));
+            std::process::exit(ragon_supervisor::job_cli::run(&user_args[index + 2..], &|| {
+                airgapped::resolve(None).level == airgapped::Level::On
+            }));
         }
         #[cfg(target_os = "macos")]
         std::process::exit(supervisor_macos::run_cli(&user_args[index + 1..]));

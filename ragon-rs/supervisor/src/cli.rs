@@ -213,6 +213,11 @@ pub trait NodeHooks {
     fn airgapped(&self) -> Option<bool> {
         None
     }
+    /// What [`NodeHooks::airgapped`] asks, for the job queue's own thread: true at `on`. `None`: these
+    /// hooks do not read the level.
+    fn airgap_reader(&self) -> Option<AirgapReader> {
+        None
+    }
     /// The node-record entries of the running sidecars (`(key, port)`: `web`, `search`, `forge`,
     /// `forge-ssh`; [`crate::sidecar_run::record_ports`]), on each change; [`NodeHooks::on_state`]
     /// is called right after, so the record follows at once.
@@ -249,6 +254,9 @@ pub const PORTS_RECHECK: Duration = Duration::from_secs(5);
 /// How often the sidecars' air-gap state is asked again.
 pub const AIRGAP_RECHECK: Duration = Duration::from_secs(30);
 
+/// Reads the node's air-gap level anew at each call: true at `on`.
+pub type AirgapReader = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// No sidecars, nothing on a state change.
 pub struct NoHooks;
 
@@ -276,7 +284,7 @@ pub fn run_with_owned(args: &[String], mut hooks: Box<dyn NodeHooks + Send>) -> 
 /// --service` runs without them: use [`run_with_owned`] for hooks the service should have).
 pub fn run_with(args: &[String], hooks: &mut dyn NodeHooks) -> i32 {
     if args.first().map(String::as_str) == Some("job") {
-        return crate::job_cli::run(&args[1..]);
+        return crate::job_cli::run(&args[1..], &|| hooks.airgapped() == Some(true));
     }
     if args.first().map(String::as_str) == Some(crate::public_service::COMMAND) {
         return crate::public_service::run_cli(&args[1..]);
@@ -468,8 +476,9 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
     }
     // The job runner stops with the supervisor: the service's stop control or the stop file.
     let runner_stop = AtomicBool::new(false);
+    let airgap = hooks.airgap_reader();
     std::thread::scope(|scope| {
-        let runner = spawn_jobs(scope, opts, jobs_dir, &runner_stop);
+        let runner = spawn_jobs(scope, opts, jobs_dir, airgap, &runner_stop);
         // Set on every way out, a panic too: the scope joins the runner before it lets a panic go
         // on, and a runner never told to stop kept a dead loop's process alive (W16, 12-18).
         let threads_stop = StopOnDrop([&runner_stop, &*adopter_stop]);
@@ -493,6 +502,7 @@ fn spawn_jobs<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     opts: &'scope Options,
     jobs_dir: PathBuf,
+    airgap: Option<AirgapReader>,
     stop: &'scope AtomicBool,
 ) -> Option<std::thread::ScopedJoinHandle<'scope, ()>> {
     #[cfg(windows)]
@@ -500,7 +510,7 @@ fn spawn_jobs<'scope>(
         Some(scope.spawn(move || {
             let log = |line: &str| append_log(&opts.state_dir.join(SUPERVISOR_LOG), line);
             if opts.service {
-                crate::job_service::hold(&opts.name, &jobs_dir, stop, &log);
+                crate::job_service::hold(&opts.name, &jobs_dir, airgap.as_ref(), stop, &log);
             } else {
                 crate::job_service::refuse_all(&jobs_dir, &crate::job_service::no_service(&opts.name), stop, &log);
             }
@@ -508,7 +518,7 @@ fn spawn_jobs<'scope>(
     }
     #[cfg(not(windows))]
     {
-        let _ = opts;
+        let _ = (opts, airgap);
         crate::job_cli::spawn_runner_thread(scope, jobs_dir, stop)
     }
 }
