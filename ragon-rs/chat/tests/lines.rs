@@ -37,6 +37,9 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::LabelDecline,
         Line::GroupUnknown,
         Line::NotNamed,
+        Line::GroupsUnsupported,
+        Line::VendorReadsKakao,
+        Line::VendorReadsWeChat,
     ]
 }
 

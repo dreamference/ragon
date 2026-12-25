@@ -1321,3 +1321,84 @@ async fn an_approval_tap_with_trailing_words_is_not_a_tap() {
     w.say("alice", "/approve n7", None).await;
     assert_eq!(w.forwarded(), Some(Inbound::Answer { chat: "kakao:alice".into(), approval: "n7".into(), choice: 0 }), "the plain tap still answers");
 }
+
+// -- KW7 review findings ----------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_wrong_code_lock_lapses_a_window_after_the_last_wrong_try() {
+    let mut w = world_with(|options, _| options.pairing_window = Duration::from_millis(700)).await;
+    let code = kakao::issue_pairing_code(&w.dir).unwrap();
+    for n in 0..3 {
+        assert_eq!(w.say("mallory", &format!("/pair 1111111{n}"), None).await.status, 200);
+    }
+    assert_eq!(w.say("mallory", &format!("/pair {code}"), None).await.status, 404, "locked: even the right code gets nothing");
+    assert_eq!(w.say("mallory", "/pair 33333333", None).await.status, 404, "a locked try does not extend the lock");
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let done = w.say("carol", &format!("/pair {code}"), None).await;
+    assert_eq!(done.texts(), ["Paired. Send a message to start."], "the lock lapsed on its own");
+    assert!(KakaoConfig::load(&w.dir).unwrap().users.contains("carol"));
+    assert_eq!(w.forwarded(), None);
+}
+
+#[tokio::test]
+async fn an_approval_pushed_out_of_the_outbox_cannot_be_answered_any_more() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    w.callbacks.broken.lock().unwrap().insert(path.clone());
+    assert!(w.say("alice", "run ls", Some(&url)).await.uses_callback());
+    let _ = w.forwarded();
+    w.hub_says(approval("old1"));
+    until("the failed approval post", || w.callbacks.count(&path) == 1).await;
+    w.settle().await;
+    for n in 0..250 {
+        w.hub_says(message(&format!("line {n}")));
+    }
+    w.settle().await;
+    let tap = w.say("alice", "/approve old1", None).await;
+    assert_eq!(tap.texts(), ["Nothing is waiting for your answer."]);
+    assert_eq!(w.forwarded(), None, "the evicted request's nonce answers nothing");
+}
+
+#[tokio::test]
+async fn registered_approvals_are_bounded_and_the_overflow_is_never_answerable() {
+    let mut w = world().await;
+    w.say("alice", "run ls", None).await;
+    let _ = w.forwarded();
+    for n in 0..33 {
+        w.hub_says(approval(&format!("b{n:02}")));
+    }
+    w.settle().await;
+    for n in 0..32 {
+        let shown = w.say("alice", "/answer", None).await;
+        assert_eq!(shown.quick()[0].1, format!("/approve b{n:02}"));
+    }
+    assert_eq!(w.say("alice", "/answer", None).await.texts(), ["Still working. Tap Answer in a while."], "the 33rd was not queued");
+    assert_eq!(w.say("alice", "/approve b32", None).await.texts(), ["Nothing is waiting for your answer."], "the 33rd is not registered");
+    assert!(w.forwarded().is_none());
+    w.say("alice", "/approve b00", None).await;
+    assert_eq!(w.forwarded(), Some(Inbound::Answer { chat: "kakao:alice".into(), approval: "b00".into(), choice: 0 }));
+
+    // Shown nonces no longer in the outbox make room for new approvals once 32 are registered.
+    w.hub_says(approval("b33"));
+    w.hub_says(approval("b34"));
+    w.settle().await;
+    assert_eq!(w.say("alice", "/answer", None).await.quick()[0].1, "/approve b33");
+    assert_eq!(w.say("alice", "/answer", None).await.quick()[0].1, "/approve b34");
+    assert_eq!(w.say("alice", "/approve b01", None).await.texts(), ["Nothing is waiting for your answer."], "oldest shown nonce made room");
+}
+
+#[tokio::test]
+async fn an_approval_stays_waiting_when_the_hub_was_gone_for_the_tap() {
+    let mut w = world().await;
+    w.say("alice", "run ls", None).await;
+    let _ = w.forwarded();
+    w.hub_says(approval("n9"));
+    w.settle().await;
+    let shown = w.say("alice", "/answer", None).await;
+    assert_eq!(shown.quick()[0].1, "/approve n9");
+    w.inbound.close();
+    let tap = w.say("alice", "/approve n9", None).await;
+    assert_eq!(tap.texts(), ["Something went wrong; please try again."]);
+    let again = w.say("alice", "/approve n9", None).await;
+    assert_eq!(again.texts(), ["Something went wrong; please try again."], "the nonce was not spent while the hub was gone");
+}

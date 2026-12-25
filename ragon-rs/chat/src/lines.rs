@@ -89,6 +89,12 @@ pub enum Line<'a> {
     GroupUnknown,
     /// A group member the owner has not named tagged the bot: only named members start tasks and approve.
     NotNamed,
+    /// The standing warning on a bridge's status page (KW-8): the vendor reads every message.
+    VendorReadsKakao,
+    /// As above, for WeChat.
+    VendorReadsWeChat,
+    /// This messenger does not deliver group chats to the bot: one-to-one chats only (KW-5).
+    GroupsUnsupported,
 }
 
 /// The language of a message by its script: Hangul wins over Han, so a Korean sentence with a
@@ -224,6 +230,15 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::ImageNotSent, En) => "I couldn't send that image.".into(),
         (Line::ImageNotSent, Ko) => "이미지를 보내지 못했습니다.".into(),
         (Line::ImageNotSent, Zh) => "无法发送图片。".into(),
+        (Line::VendorReadsKakao, En) => "Warning: KakaoTalk reads every message you and Ragon exchange.".into(),
+        (Line::VendorReadsKakao, Ko) => "경고: 카카오톡은 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있습니다.".into(),
+        (Line::VendorReadsKakao, Zh) => "警告:KakaoTalk 会读取您与 Ragon 往来的所有消息。".into(),
+        (Line::VendorReadsWeChat, En) => "Warning: Tencent reads every message you and Ragon exchange.".into(),
+        (Line::VendorReadsWeChat, Ko) => "경고: 텐센트는 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있습니다.".into(),
+        (Line::VendorReadsWeChat, Zh) => "警告:腾讯会读取您与 Ragon 往来的所有消息。".into(),
+        (Line::GroupsUnsupported, En) => "Group chats do not work with this messenger: Ragon answers in one-to-one chats only.".into(),
+        (Line::GroupsUnsupported, Ko) => "이 메신저에서는 단체 채팅을 사용할 수 없습니다. Ragon은 1:1 대화에서만 답합니다.".into(),
+        (Line::GroupsUnsupported, Zh) => "此通讯服务不支持群聊:Ragon 只在一对一对话中回答。".into(),
     }
 }
 
@@ -263,6 +278,9 @@ mod tests {
             Line::LabelAnswer,
             Line::LabelApprove,
             Line::LabelDecline,
+            Line::VendorReadsKakao,
+            Line::VendorReadsWeChat,
+            Line::GroupsUnsupported,
         ]
     }
 
