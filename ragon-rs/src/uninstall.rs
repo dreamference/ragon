@@ -26,9 +26,10 @@
 //! in the user's Dreamference config): the node's own services first, each through
 //! `ragon-admin` and best effort (`node door --remove`, `night disable`, `node disable`, `server stop`,
 //! `server remove`),
-//! then `ragon-admin`'s venv (`RAGON_VENV` or `~/.local/share/dreamference/venv`), its link in
-//! `~/.local/bin`, node identity and advertisement state, docs and code runtimes, and the installer
-//! and admin logs and log salt.
+//! then docs and code runtimes, the installer and admin logs and log salt, and `ragon-admin`'s venv
+//! (`RAGON_VENV` or `~/.local/share/dreamference/venv`) with its link in `~/.local/bin`; of a folder only
+//! what the installer and the set-ups put there (src/uninstall_venv.rs); and node identity and
+//! advertisement state.
 //! The model weights and caches (`~/.cache/dreamference`), the Docker images and the host settings
 //! `sudo ragon-admin node prepare` made stay: they are not Ragon's alone. On Windows the node is
 //! `install.ps1 -Role node -Uninstall`'s (a service, accounts and ACLs: an elevated shell); the
@@ -553,6 +554,10 @@ fn go_ahead(plan: &[String], yes: bool) -> Option<i32> {
 mod mac;
 
 #[cfg(not(windows))]
+#[path = "uninstall_venv.rs"]
+mod venv;
+
+#[cfg(not(windows))]
 mod platform {
     use super::*;
     use crate::install_record::{self, Made, Record};
@@ -800,11 +805,27 @@ mod platform {
         Ok(logs)
     }
 
-    fn remove_node_tree(path: &Path, left: &mut Vec<String>) {
-        if let Err(error) = std::fs::remove_dir_all(path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            left.push(format!("{}: {error}", path.display()));
+    /// The venv of this node's `ragon-admin` when the chosen one has none: where its link leads, or the default.
+    fn other_venv(home: &Path, admin: &Path, link: &Path) -> Option<PathBuf> {
+        let linked = std::fs::read_link(link).ok();
+        let default = home.join(".local/share/dreamference/venv/bin/ragon-admin");
+        let other = linked.into_iter().chain([default]).find(|other| other.ends_with("bin/ragon-admin") && other.is_file())?;
+        (!admin.is_file()).then(|| other.ancestors().nth(2).map(Path::to_path_buf)).flatten()
+    }
+
+    /// What goes of a folder; a folder that stays whole, and what stays in one, are named.
+    fn surveyed(folder: &Path, survey: Result<venv::Survey, String>) -> Option<venv::Survey> {
+        match survey {
+            Ok(survey) => {
+                for path in &survey.kept {
+                    println!("Kept: {} (not the node's).", path.display());
+                }
+                Some(survey)
+            }
+            Err(why) => {
+                println!("Kept: {} ({why}).", folder.display());
+                None
+            }
         }
     }
 
@@ -837,6 +858,13 @@ mod platform {
         run_with_paths(Some(home), options, bin, Some(&home.join(".ragon")), paths)
     }
 
+    /// The same with a `RAGON_VENV` of the caller's.
+    #[cfg(test)]
+    pub fn run_with_venv(home: &Path, options: &Options, bin: &Path, venv: PathBuf) -> i32 {
+        let paths = UninstallPaths { venv: Some(venv), ..UninstallPaths::default() };
+        run_with_paths(Some(home), options, bin, Some(&home.join(".ragon")), paths)
+    }
+
     fn run_with_paths(
         home: Option<&Path>,
         options: &Options,
@@ -865,8 +893,21 @@ mod platform {
             let link = home.join(".local/bin/ragon-admin");
             (venv, admin, link)
         });
+        if let (Some(home), Some((venv, admin, link))) = (node_home, &node)
+            && let Some(other) = other_venv(home, admin, link)
+        {
+            eprintln!("❌ Nothing removed: {} has no ragon-admin; this node's is in {}. Run this again with RAGON_VENV={}", venv.display(), other.display(), crate::compat_hooks::shell_word(&other.to_string_lossy()));
+            return 1;
+        }
         let log_dir = node_home.map(|home| {
             paths.state_home.unwrap_or_else(|| home.join(".local/state")).join("dreamference")
+        });
+        let log_dir = log_dir.filter(|dir| {
+            let why = venv::redirected(dir);
+            if let Some(why) = why {
+                println!("Kept: the logs in {} ({why}).", dir.display());
+            }
+            why.is_none()
         });
         let logs = log_dir.as_deref().map(|dir| matching_logs(dir, is_install_log)).transpose();
         let mut node_trees = Vec::new();
@@ -877,16 +918,11 @@ mod platform {
             // `node disable` writes this file even when the node was never advertised.
             node_files.extend(["node-id", "node-advertise.json", "joins-cluster"].map(|name| config.join(name)));
             if let Some(dir) = &install_dir {
-                // Owned by ragon-admin code setup and docs setup. Keep other lib and models entries.
-                node_trees.push(dir.join("indexers"));
-                for (parent, name) in [
-                    ("lib", "ragon-docs"),
-                    ("models", "snowflake-arctic-embed-m-v2.0-int8"),
-                    ("models", "rapidocr-3.9.2"),
-                ] {
-                    let parent = dir.join(parent);
-                    if std::fs::symlink_metadata(&parent).is_ok_and(|meta| meta.is_dir()) {
-                        node_trees.push(parent.join(name));
+                for (tree, names) in venv::TREES {
+                    let tree = dir.join(tree);
+                    // `lib` and `models` too are no links.
+                    if tree.parent().is_some_and(|parent| std::fs::symlink_metadata(parent).is_ok_and(|meta| meta.is_dir())) {
+                        node_trees.push((tree, names));
                     }
                 }
             }
@@ -899,9 +935,17 @@ mod platform {
             if std::fs::read_link(link).is_ok() || link.is_file() {
                 plan.push(format!("the link {}", link.display()));
             }
-            plan.push(format!("{} (ragon-admin's venv; {})", venv.display(), if admin.is_file() { "installed" } else { "no ragon-admin in it" }));
+            if let Some(home) = node_home {
+                if surveyed(venv, venv::survey(venv, home)).is_some() {
+                    plan.push(format!("{} (ragon-admin's venv; {})", venv.display(), if admin.is_file() { "installed" } else { "no ragon-admin in it" }));
+                }
+                for (tree, names) in &node_trees {
+                    if surveyed(tree, venv::tree(tree, names, home)).is_some() && tree.exists() {
+                        plan.push(tree.display().to_string());
+                    }
+                }
+            }
             plan.extend(node_files.iter().filter(|path| path.exists()).map(|path| path.display().to_string()));
-            plan.extend(node_trees.iter().filter(|path| path.exists()).map(|path| path.display().to_string()));
             if let Some(dir) = &log_dir {
                 plan.push(format!("the installer and admin logs and log salt in {}", dir.display()));
             }
@@ -954,17 +998,19 @@ mod platform {
         if let Some((sudo, program)) = &watchdog {
             left.extend(remove_watchdog(sudo, program, options));
         }
-        if let Some((venv, admin, link)) = &node {
+        if let (Some(home), Some((venv, admin, link))) = (node_home, &node) {
             left.extend(stop_node(admin, options.yes));
-            // The link only when it is ragon-admin's: a real file of the user's stays.
-            if std::fs::read_link(link).is_ok_and(|target| target.starts_with(venv))
-                && let Err(error) = std::fs::remove_file(link)
-            {
-                left.push(format!("{}: {error}", link.display()));
+            if let Ok(survey) = venv::survey(venv, home) {
+                survey.remove(&mut left);
             }
-            remove_node_tree(venv, &mut left);
-            for path in &node_trees {
-                remove_node_tree(path, &mut left);
+            // The link only when it is ragon-admin's, and that is gone: a real file of the user's stays.
+            if !admin.is_file() && std::fs::read_link(link).is_ok_and(|target| target.starts_with(venv)) {
+                remove_node_file(link, &mut left);
+            }
+            for (tree, names) in &node_trees {
+                if let Ok(survey) = venv::tree(tree, names, home) {
+                    survey.remove(&mut left);
+                }
             }
             if let Some(dir) = &log_dir {
                 // Admin commands can create or rotate logs during teardown.
@@ -1045,7 +1091,7 @@ mod platform {
 #[cfg(not(windows))]
 pub use platform::{not_an_install, run_at};
 #[cfg(all(test, not(windows)))]
-use platform::{DOOR_BY_HAND, run_with_watchdog, stop_node};
+use platform::{DOOR_BY_HAND, run_with_venv, run_with_watchdog, stop_node};
 
 /// The one line that says how to remove by hand what an uninstall kept; `None` when it kept nothing.
 #[cfg(not(windows))]
@@ -1692,13 +1738,13 @@ mod tests {
         std::fs::write(log_dir.join("log-salt"), "").unwrap();
         std::fs::write(log_dir.join("logs/admin.log"), "").unwrap();
         let install = bin.parent().unwrap();
-        for relative in [
-            "lib/ragon-docs", "models/snowflake-arctic-embed-m-v2.0-int8",
-            "models/rapidocr-3.9.2", "indexers",
+        for file in [
+            "lib/ragon-docs/libpdfium.so", "models/snowflake-arctic-embed-m-v2.0-int8/model.onnx",
+            "models/rapidocr-3.9.2/tessdata/osd.traineddata", "indexers/node_modules/runtime",
         ] {
-            let path = install.join(relative);
-            std::fs::create_dir_all(&path).unwrap();
-            std::fs::write(path.join("runtime"), "").unwrap();
+            let path = install.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
         }
         std::fs::write(bin.parent().unwrap().join("VERSION"), "0.9.10\n").unwrap();
         symlink(bin.join("ragon"), home.join(".local/bin/ragon")).unwrap();
@@ -1709,6 +1755,13 @@ mod tests {
         std::fs::write(venv_bin.join("ragon-admin"), script).unwrap();
         std::fs::set_permissions(venv_bin.join("ragon-admin"), std::fs::Permissions::from_mode(0o755)).unwrap();
         symlink(venv_bin.join("ragon-admin"), home.join(".local/bin/ragon-admin")).unwrap();
+        // As `python3 -m venv` and pip leave them.
+        let info = home.join(".local/share/dreamference/venv/lib/python3.12/site-packages/dreamference-0.9.10.dist-info");
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::write(home.join(".local/share/dreamference/venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        std::fs::write(info.join("METADATA"), "Name: dreamference\n").unwrap();
+        let name = "dreamference-0.9.10.dist-info";
+        std::fs::write(info.join("RECORD"), format!("../../../bin/ragon-admin,,\n{name}/METADATA,,\n{name}/RECORD,,\n")).unwrap();
         std::fs::write(home.join(".config/dreamference/node-id"), "node-1\n").unwrap();
         std::fs::write(home.join(".config/dreamference/joins-cluster"), "").unwrap();
         std::fs::write(home.join(".cache/dreamference/models/weights.bin"), "w").unwrap();
@@ -1780,6 +1833,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// #2540: files of others in the folders of the node.
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_node_keeps_what_others_put_in_its_folders() {
+        let (home, bin) = node_home("foreign", "no such command");
+        let share = ".local/share/dreamference";
+        let mine = [
+            format!("{share}/ragon/indexers/mine.txt"), format!("{share}/ragon/lib/ragon-docs/mine/one.txt"),
+            format!("{share}/ragon/models/rapidocr-3.9.2/mine.onnx"), format!("{share}/venv/bin/mytool"),
+            format!("{share}/venv/thesis/chapter.txt"),
+        ];
+        for file in &mine {
+            std::fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+            std::fs::write(home.join(file), "mine").unwrap();
+        }
+        let options = Options { node: true, yes: true, ..Options::default() };
+        assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 0);
+        std::fs::remove_file(home.join("admin.log")).unwrap();
+        let mut stays = vec![".cache/dreamference/models/weights.bin".to_string()];
+        stays.extend(mine);
+        stays.push(".ragon/config.toml".to_string());
+        assert_eq!(tree(&home), stays);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #2540: `RAGON_VENV` names a folder that is not the node's venv.
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_node_leaves_a_folder_that_only_the_variable_calls_its_venv() {
+        let (home, bin) = node_home("variable", "no such command");
+        let work = home.join("work");
+        std::fs::create_dir_all(work.join("bin")).unwrap();
+        std::fs::write(work.join("thesis.txt"), "mine").unwrap();
+        let before = tree(&home);
+        let options = Options { node: true, yes: true, ..Options::default() };
+        // The node's own is elsewhere, so its services could not be stopped from here.
+        assert_eq!(run_with_venv(&home, &options, &bin, work.clone()), 1);
+        assert_eq!(tree(&home), before, "nothing goes");
+        // One that has a program of the name, and nothing that shows whose it is.
+        std::fs::copy(home.join(".local/share/dreamference/venv/bin/ragon-admin"), work.join("bin/ragon-admin")).unwrap();
+        std::fs::remove_dir_all(home.join(".local/share/dreamference/venv")).unwrap();
+        assert_eq!(run_with_venv(&home, &options, &bin, work), 0);
+        std::fs::remove_file(home.join("admin.log")).unwrap();
+        assert_eq!(tree(&home), [".cache/dreamference/models/weights.bin", ".local/bin/ragon-admin", ".ragon/config.toml", "work/bin/ragon-admin", "work/thesis.txt"]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// #2540: the folder of the logs is a link into a folder of others.
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_node_follows_no_link_to_other_logs() {
+        let (home, bin) = node_home("linked-logs", "no such command");
+        let logs = home.join(".local/state/dreamference");
+        std::fs::rename(&logs, home.join("others")).unwrap();
+        std::os::unix::fs::symlink(home.join("others"), &logs).unwrap();
+        let options = Options { node: true, yes: true, ..Options::default() };
+        assert_eq!(run_at(Some(&home), &options, &bin, Some(&home.join(".ragon"))), 0);
+        assert!(home.join("others/logs/admin.log").is_file() && home.join("others/log-salt").is_file());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// sudo refused: what is left names a command that needs nothing the uninstall removes.
     #[cfg(unix)]
     #[test]
@@ -1821,7 +1935,7 @@ mod tests {
         assert!(!left.iter().any(|f| f.ends_with("ragon/bin/ragon")), "{left:?}");
         assert!(bin.join(crate::update::DESTINATION_LOCK_FILE).is_file());
         assert!(home.join(".local/state/dreamference/install-20261222-000000.log").is_file());
-        assert!(bin.parent().unwrap().join("lib/ragon-docs/runtime").is_file());
+        assert!(bin.parent().unwrap().join("lib/ragon-docs/libpdfium.so").is_file());
         assert!(home.join(".local/state/dreamference/logs/admin.log").is_file());
         assert!(!home.join("admin.log").exists(), "no service was touched");
         let _ = std::fs::remove_dir_all(&home);
