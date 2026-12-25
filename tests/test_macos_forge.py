@@ -278,6 +278,26 @@ def test_upstream_tests_run_the_sqlite_target_and_a_failure_fails(tmp_path: Path
 
 
 @needs_macos_forge_bash
+def test_the_upstream_tests_get_a_temporary_folder_short_enough_for_a_gpg_agent(
+    tmp_path: Path,
+) -> None:
+    """Tracker #3106: macOS allows a socket path of 104 characters, and gpg refuses a longer one."""
+    env, _ = stand_ins(
+        tmp_path, make_body='echo x > gitea\ntest -d "$TMPDIR" && echo "$TMPDIR" >> "$LOG"\n'
+    )
+    log = tmp_path / "log"
+    env = {**env, "LOG": str(log), "TMPDIR": str(tmp_path)}
+    work = tmp_path / "w"
+    run([str(FORGE / "build.sh"), str(work), str(tmp_path / "o")], env=env)
+    run([str(FORGE / "test_upstream.sh"), str(work)], env=env)
+    given = log.read_text(encoding="utf-8").splitlines()[-1]
+    # The longest of upstream's signing tests, under the name macOS resolves /tmp to.
+    socket = f"/private{given}/TestInstanceSigningPGP3031199907/001/S.gpg-agent.browser"
+    assert len(socket) < 104
+    assert not Path(given).exists()
+
+
+@needs_macos_forge_bash
 def test_sign_dry_run_signs_with_the_hardened_runtime_then_notarises(tmp_path: Path) -> None:
     plan = run([str(FORGE / "sign.sh"), str(tmp_path)], env={"DRY_RUN": "1"}).stdout
     lines = [line for line in plan.splitlines() if line.startswith("+")]

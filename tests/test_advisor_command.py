@@ -51,6 +51,9 @@ from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.removed_nodes import MAX_REASON, RemovedNodes
 
+# The forced command of a box whose node answers the Advisor. A line that names no program is read as
+# the native Windows node on Windows, and every setup is then refused there (`NativeNode.here`).
+SERVE_JOB = "ragon-admin node serve-job --key"
 TEXT = "multi-user.target"
 DESKTOP = "graphical.target"
 
@@ -250,6 +253,28 @@ def test_remove_purge_deletes_the_model(env):
     run(env, "setup", "--half", "0", "--peer", "p")
     assert run(env, "remove", "--purge") == 0
     assert not (env.root / "model").exists()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #2989: a purge that could not delete a file says that the model was deleted",
+)
+def test_a_purge_that_cannot_delete_a_model_file_does_not_report_success(env, monkeypatch):
+    held = env.root / "model" / "held-open.bin"
+    held.parent.mkdir(parents=True)
+    held.write_bytes(b"weights")
+    unlink = os.unlink
+
+    def refused(path, *args, **kwargs):
+        if Path(path).name == held.name:  # as Windows refuses a file that is open
+            raise PermissionError(13, "in use", str(path))
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", refused)
+    code = run(env, "remove", "--purge")
+    assert held.exists()
+    assert code != 0
 
 
 def test_a_corrupted_stored_file_is_fetched_again(env):
@@ -493,14 +518,19 @@ def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_pl
 def test_setup_writes_the_link_files_remove_deletes_them_and_setup_again_renews(env, capsys):
     assert run(env, "setup", "--half", "0", "--peer", "p") == 0
     key, peers = env.root / "link.key", env.root / "link.peers"
-    assert key.read_text() == "PRIVATE-OWN" and key.stat().st_mode & 0o777 == 0o600
+    assert key.read_text() == "PRIVATE-OWN"
+    # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
+    if os.name == "posix":
+        assert key.stat().st_mode & 0o777 == 0o600
     assert peers.read_text() == "ssh-ed25519 AAAApeer\n"
     assert run(env, "remove") == 0
     assert not key.exists() and not peers.exists()
     env.keys.peer_key = "ssh-ed25519 AAAArepaired"
     assert run(env, "setup", "--half", "0", "--peer", "p") == 0
     assert peers.read_text() == "ssh-ed25519 AAAArepaired\n"
-    assert key.stat().st_mode & 0o777 == 0o600
+    # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
+    if os.name == "posix":
+        assert key.stat().st_mode & 0o777 == 0o600
 
 
 def test_setup_again_over_existing_files_replaces_them(env):
@@ -805,7 +835,10 @@ def windows_scm(env, monkeypatch, tmp_path):
     env.system = BrokenSystem()
     env.engine = FailingEngine()
     scm = FakeWindowsSCM()
-    monkeypatch.setenv("SYSTEMROOT", str(tmp_path))
+    # What makes a system have a service manager where none is named. A real SYSTEMROOT is kept: a
+    # child the test starts inherits it, and without the system's folder it cannot open a socket.
+    if not Path(os.environ.get("SYSTEMROOT", "")).is_absolute():
+        monkeypatch.setenv("SYSTEMROOT", str(tmp_path))
     machine = tmp_path / "machine folder"
     machine.mkdir()
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(lambda: machine))
@@ -1233,7 +1266,7 @@ def test_windows_unpair_keeps_its_records_until_the_service_has_stopped(
     tag = NodeServe.key_tag(key)
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
-    auth.write_text(NodePairing.authorized_line(key, f"node serve-job --key {tag}") + "\n")
+    auth.write_text(NodePairing.authorized_line(key, f"{SERVE_JOB} {tag}") + "\n")
 
     def unpair() -> bool:
         if incoming:
@@ -1287,8 +1320,7 @@ def _let_in(*keys: str) -> Path:
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
     lines = [
-        NodePairing.authorized_line(key, f"node serve-job --key {NodeServe.key_tag(key)}")
-        for key in keys
+        NodePairing.authorized_line(key, f"{SERVE_JOB} {NodeServe.key_tag(key)}") for key in keys
     ]
     auth.write_text("\n".join(lines) + "\n")
     return auth
@@ -1936,7 +1968,21 @@ def test_windows_setup_refuses_a_bad_program_before_it_writes_or_fetches(
 
 
 def _contents(folder: Path) -> dict[Path, bytes]:
-    return {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+    return {path: _read(path) for path in folder.rglob("*") if path.is_file()}
+
+
+def _read(path: Path) -> bytes:
+    """The file's bytes, also of an empty lock file that is held.
+
+    A lock is mandatory on Windows: nothing else reads the file while it is held, though its size
+    can still be asked. Only of an empty one does the size tell the content, so any other is an error.
+    """
+    try:
+        return path.read_bytes()
+    except PermissionError:
+        if sys.platform != "win32" or path.suffix != ".lock" or path.stat().st_size:
+            raise
+        return b""
 
 
 # ---- one interval for every change, and no other box asked in it (tracker #603) ---------------
@@ -1968,6 +2014,8 @@ class Watch:
         self.on_delete: Callable[[], None] | None = None
         self.on = False
         env.probe, env.keys = SshLinkProbe(), SshLinkKeys()
+        if scm is None:  # a Linux box: it has no service manager, whatever system runs the test
+            monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: False))
         monkeypatch.setattr(SshLinkProbe, "_connect_s", lambda *_: self._ask("connect") or 0.001)
         monkeypatch.setattr(NodePairing, "_pinned_host_keys", lambda *_: ["ssh-ed25519 AAAAhost"])
         monkeypatch.setattr(SshReply, "read", self._reply)
@@ -2155,6 +2203,7 @@ def test_an_advisor_command_changes_only_under_the_lock_and_asks_only_without_it
 
 
 def test_a_linux_setup_asks_its_peer_only_without_the_lock(env, monkeypatch):
+    _let_in("ssh-ed25519 AAAApeer")  # what tells that this node answers the Advisor
     key = Path.home() / "key"
     key.write_text("key")
     NodePairing._save(PEER_RECORD)
@@ -2474,6 +2523,26 @@ def test_a_stage_registered_while_a_removal_waits_is_changed_only_under_the_lock
         assert _taken(env.root / "link.lock")
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=pytest.fail.Exception,
+    reason="bug #2990: once a wipe has deregistered the stage, others pass the lock of the box",
+)
+def test_a_command_waits_for_a_wipe_that_has_deregistered_the_stage(env, windows_scm, monkeypatch):
+    monkeypatch.setattr(link_authorization, "BOX_WAIT_S", 0.2)
+    with (WindowsServiceManager.machine_folder() / "stage.lock").open("a+b") as wipe:
+        FileLock.lock(wipe)  # the wipe holds the box, and no stage is registered any more
+        try:
+            with pytest.raises(StageStopError), LinkAuthorization.lock(env.root):
+                pass
+        finally:
+            FileLock.unlock(wipe)
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows deletes no file that is open, and the waiter keeps the lock's file open",
+)
 def test_who_waited_for_a_lock_file_that_a_wipe_deleted_takes_the_new_one(tmp_path):
     entered, leave = threading.Event(), threading.Event()
 
@@ -3055,7 +3124,7 @@ def box_for(env, watch, windows_setup, tmp_path, monkeypatch) -> Callable[..., t
             (env.root / "link.bind").write_text("bind")
         if path == "set up":
             assert run(env, "remove", "--purge") == 0
-        line = NodePairing.authorized_line(OTHER_KEY, f"node serve-job --key {OTHER_TAG}")
+        line = NodePairing.authorized_line(OTHER_KEY, f"{SERVE_JOB} {OTHER_TAG}")
         with NodeServe.authorized_keys().open("a") as auth:
             auth.write(line + "\n")
         box = Box(env, watch.scm, tmp_path / "saved")
