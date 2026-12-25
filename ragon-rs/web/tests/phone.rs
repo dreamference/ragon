@@ -164,9 +164,15 @@ async fn signed_in_node(dir: &Path) -> Arc<Server> {
     Server::new(Config { accounts_addr, ..config(dir, 3100) }).unwrap()
 }
 
-const PHONE_ENDPOINTS: [(&str, &str, StatusCode); 4] = [
+fn write_ragon_config(server: &Server, contents: &str) {
+    std::fs::create_dir_all(&server.config.codex_home).unwrap();
+    std::fs::write(server.config.codex_home.join("config.toml"), contents).unwrap();
+}
+
+const PHONE_ENDPOINTS: [(&str, &str, StatusCode); 5] = [
     ("GET", "/phone", StatusCode::OK),
     ("GET", "/phone.js", StatusCode::OK),
+    ("GET", "/phone-sw.js", StatusCode::OK),
     ("GET", "/api/phone/route", StatusCode::OK),
     ("POST", "/api/phone/cloud-task", StatusCode::SERVICE_UNAVAILABLE),
 ];
@@ -188,10 +194,37 @@ async fn phone_page_on_exposes_every_local_endpoint_to_a_signed_in_browser() {
     let scratch = scratch("page-on");
     let server = Server::new(config(&scratch.0, 3100)).unwrap();
     enable_phone_page(&server);
+    write_ragon_config(&server, "[features]\nremote_sessions = true\n");
     let cookie = sign_in(&server).await;
     for (method, path, expected) in PHONE_ENDPOINTS {
         let (status, _) = call(&server, by("lan", method, path, Some(&cookie), Body::empty())).await;
         assert_eq!(status, expected, "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn remote_sessions_switch_gates_notifications_without_disabling_the_phone_page() {
+    let scratch = scratch("notification-switch");
+    let server = Server::new(config(&scratch.0, 3100)).unwrap();
+    enable_phone_page(&server);
+    let cookie = sign_in(&server).await;
+    for (config, enabled) in [
+        (None, false),
+        (Some("[features]\nremote_sessions = true\n"), true),
+        (Some("[features]\nremote_sessions = false\n"), false),
+        (Some("[features]\nremote_sessions = \"true\"\n"), false),
+        (Some("[features\nremote_sessions = true\n"), false),
+    ] {
+        if let Some(config) = config {
+            write_ragon_config(&server, config);
+        }
+        let get = |path| by("lan", "GET", path, Some(&cookie), Body::empty());
+        assert_eq!(call(&server, get("/phone")).await.0, StatusCode::OK);
+        let (status, body) = call(&server, get("/api/phone/route")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["notifications"], json!(enabled), "{config:?}");
+        let worker_status = if enabled { StatusCode::OK } else { StatusCode::NOT_FOUND };
+        assert_eq!(call(&server, get("/phone-sw.js")).await.0, worker_status, "{config:?}");
     }
 }
 
@@ -205,7 +238,7 @@ async fn a_request_without_sign_in_is_refused_on_each_route_and_nothing_is_serve
     // Even with the internet route switched on, and a forged credential.
     std::fs::write(server.config.state_dir.join(phone::INTERNET_MARKER), "").unwrap();
     for route in ROUTES {
-        for (method, uri) in [("GET", "/phone"), ("GET", "/phone.js"), ("GET", "/api/phone/route"), ("POST", "/api/phone/cloud-task"), ("GET", "/ws")] {
+        for (method, uri) in [("GET", "/phone"), ("GET", "/phone.js"), ("GET", "/phone-sw.js"), ("GET", "/api/phone/route"), ("POST", "/api/phone/cloud-task"), ("GET", "/ws")] {
             for cookie in [None, Some("ragon_session=forged"), Some("ragon_device=forged")] {
                 let (status, body) = call(&server, by(route, method, uri, cookie, Body::from("{}"))).await;
                 assert_eq!(status, StatusCode::UNAUTHORIZED, "{route} {method} {uri} {cookie:?}");

@@ -30,9 +30,10 @@ pub const ENV_SWITCH: &str = "DREAMFERENCE_RAGON_APPS";
 /// The command that starts the service when `/status` does not answer.
 pub const START_HINT: &str = "ragon-admin google start";
 
-/// Reads the desk feature switch from the primary user's configuration.
-pub fn desk_work_enabled(config: Option<&std::path::Path>) -> bool {
-    config.and_then(|path| std::fs::read_to_string(path).ok())
+/// Reads the desk feature switch from `<codex_home>/config.toml`.
+pub fn desk_work_enabled(codex_home: Option<&std::path::Path>) -> bool {
+    codex_home
+        .and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok())
         .and_then(|text| text.trim_start_matches('\u{feff}').parse::<toml::Table>().ok())
         .is_some_and(|table| desk_work_enabled_in(&table))
 }
@@ -367,5 +368,39 @@ mod tests {
         for key in ["id", "name", "description", "installUrl", "isAccessible", "distributionChannel"] {
             assert!(keys.contains(&key), "{key}");
         }
+    }
+
+    #[test]
+    fn desk_work_enabled_reads_codex_home_config_toml() {
+        let dir = std::env::temp_dir().join(format!(
+            "ragon-apps-desk-work-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let codex_home = dir.join(".ragon");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        let dreamference_cfg = dir.join(".config/dreamference/config.toml");
+        std::fs::create_dir_all(dreamference_cfg.parent().unwrap()).unwrap();
+        std::fs::write(&dreamference_cfg, "[features]\ndesk_work = true\n").unwrap();
+
+        assert!(!desk_work_enabled(None));
+        assert!(!desk_work_enabled(Some(&codex_home)));
+
+        std::fs::write(codex_home.join("config.toml"), "[features]\ndesk_work = true\n").unwrap();
+        let on = desk_work_enabled(Some(&codex_home));
+
+        let mut off_ok = true;
+        for off in ["[features]\ndesk_work = false\n", "[features]\ndesk_work = \"true\"\n", "[features\n"] {
+            std::fs::write(codex_home.join("config.toml"), off).unwrap();
+            if desk_work_enabled(Some(&codex_home)) {
+                off_ok = false;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(on, "expected desk_work_enabled to read <CODEX_HOME>/config.toml");
+        assert!(off_ok);
     }
 }

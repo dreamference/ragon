@@ -141,6 +141,7 @@ pub mod sync;
 mod content_debug;
 pub mod turn_trace;
 mod turn_trace_hooks;
+pub mod install_record;
 pub mod uninstall;
 pub mod mac_node_update;
 pub mod node_update;
@@ -555,6 +556,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    advise::note_remote(&user_args);
     // In the compatibility mode, `-p` is Claude Code's print mode (compat_print.rs): the task runs
     // as a child `ragon exec --json` and its events are written in the format asked for.
     if compat::mode_now() == compat::Mode::Claude
@@ -1385,7 +1387,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // `docs_search`, `docs_read` and `pdf_search`, as the docs block allows (docs_index.rs).
     let args = docs_index::with_tools(args, &docs_block);
     // One MCP server per declared app (apps.rs).
-    let args = apps::with_servers(command, args, &declared_apps, &codex_home, ragon_airgapped::user_config_file().as_deref()).await;
+    let args = apps::with_servers(command, args, &declared_apps, &codex_home).await;
     let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
     let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default()).await;
     // `image_search`, when image search is set up on this node and the air gap is not `on` (images.rs).
@@ -2840,6 +2842,30 @@ mod tests {
         assert!(!session(false, true, &["app-server", "--listen", "unix:///tmp/ragon.sock"]));
         assert!(!session(false, true, &["app-server", "--listen=ws://localhost:3100"]));
         assert!(!browser_session(false, true, true, &strings(&["app-server"])));
+    }
+
+    /// Tracker #2009 (codex-patches/0068): the warning about ignored settings names a typo and a setting of the
+    /// other file, and nothing that Ragon reads from this one.
+    #[test]
+    async fn a_setting_that_ragon_reads_is_not_called_ignored() -> anyhow::Result<()> {
+        use codex_config::{LoaderOverrides, NoopThreadConfigLoader, loader::load_config_layers_state};
+
+        let home = tempfile::tempdir()?;
+        let warning = async |config: String| -> anyhow::Result<String> {
+            std::fs::write(home.path().join("config.toml"), config)?;
+            let loader = LoaderOverrides::without_managed_config_for_tests();
+            let files = codex_exec_server::LOCAL_FS.as_ref();
+            let stack = load_config_layers_state(files, home.path(), None, &[], loader, &NoopThreadConfigLoader).await?;
+            Ok(stack.startup_warnings().unwrap_or_default().join("\n"))
+        };
+        let ours = include!("../home_settings.rs");
+        let switches = ours.iter().filter_map(|name| name.strip_prefix("features."));
+        let switches = switches.map(|name| format!("{name} = true\n")).collect::<String>();
+        let ours = format!("[automations]\nmax_parallel = 1\n[features]\n{switches}");
+        assert_eq!(warning(ours.clone()).await?, "");
+        let said = warning(format!("{ours}telemetri = true\nnode_health = true\n")).await?;
+        assert!(said.contains("ignoring 2 ") && said.contains("`features.telemetri`") && said.contains("`features.node_health`"), "{said}");
+        Ok(())
     }
 
     #[test]
@@ -4480,31 +4506,82 @@ args = ["apps", "serve", "gmail"]
         assert_eq!(left.into_inner(), 3, "it waited while the client was there");
     }
 
-    /// The whole start of an app-server whose client closed the pipe, in a process of its own.
+    /// The whole start of an app-server whose client closed the pipe, in a process of its own with its
+    /// own home, `PATH` and VPN client: the host's VPN must not decide how it ends (tracker #2413).
     #[cfg(unix)]
     #[test]
     async fn an_app_server_told_to_use_stdio_ends_when_its_client_left() {
-        const CHILD: &str = "RAGON_TEST_CLIENT_LEFT";
-        if std::env::var_os(CHILD).is_none() {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "tests::an_app_server_told_to_use_stdio_ends_when_its_client_left", "--nocapture"])
-                .env(CHILD, "1")
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            drop(child.stdin.take());
-            assert!(child.wait().unwrap().success());
+        const CASE: &str = "RAGON_TEST_CLIENT_LEFT";
+        const NO_NETWORK: &str = "cannot read the installed VPN's network";
+        let Ok(case) = std::env::var(CASE) else {
+            let run = |case: &str| {
+                let home = tempfile::tempdir().unwrap();
+                let bin = home.path().join("bin");
+                std::fs::create_dir(&bin).unwrap();
+                if case == "no VPN" {
+                    // Refused where the test asks for the host's VPN after all.
+                    std::fs::write(bin.join("netbird"), "").unwrap();
+                }
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "tests::an_app_server_told_to_use_stdio_ends_when_its_client_left", "--nocapture"])
+                    .current_dir(home.path())
+                    .env(CASE, case)
+                    // An address for documentation: nobody is there.
+                    .env("DREAMFERENCE_VLLM_HOST", "http://192.0.2.1:9")
+                    .env("DREAMFERENCE_CONFIG_PATH", home.path().join("config.toml"))
+                    .env("HOME", home.path())
+                    .env("CODEX_HOME", home.path())
+                    .env("PATH", &bin)
+                    .env_remove(ragon_node_locator::PIN_ENV)
+                    .env_remove(ragon_node_locator::SESSION_ENV)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let client = child.stdin.take().filter(|_| case == "failing, client there");
+                let end = child.wait_with_output().unwrap();
+                drop(client);
+                let text = format!("{case}: {}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr));
+                (!end.status.success()).then_some(text)
+            };
+            let failed: Vec<String> = std::thread::scope(|scope| {
+                let runs = ["no VPN", "missing", "late", "failing", "failing, client there"].map(|case| scope.spawn(move || run(case)));
+                runs.into_iter().filter_map(|run| run.join().unwrap()).collect()
+            });
+            assert!(failed.is_empty(), "{} cases failed\n{}", failed.len(), failed.join("\n"));
             return;
+        };
+        let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        // Late: the first question gets no answer at all, so its time limit always ends it.
+        let answer = match case.as_str() {
+            "late" => "[ $(/usr/bin/wc -l < \"$0.asked\") -gt 1 ] || exec /bin/sleep 60\necho '{\"netbirdIp\": \"100.101.102.103/16\", \"fqdn\": \"peer.overlay.invalid\"}'",
+            _ => "exit 1",
+        };
+        match case.as_str() {
+            "no VPN" => destination::without_vpn(),
+            "missing" => destination::vpn_program(None),
+            _ => {
+                use std::os::unix::fs::PermissionsExt;
+                let program = home.join("vpn");
+                std::fs::write(&program, format!("#!/bin/sh\necho \"$*\" >> \"$0.asked\"\n{answer}\n")).unwrap();
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                destination::vpn_program(Some(program));
+            }
         }
-        // An address for documentation: nobody is there.
-        unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", "http://192.0.2.1:9") };
-        for listen in [&["--listen", "stdio://"][..], &["--listen=stdio://"], &[]] {
+        let listens = [&["--listen", "stdio://"][..], &["--listen=stdio://"], &[]];
+        for listen in listens.into_iter().take(if case == "no VPN" { 3 } else { 1 }) {
             let command = codex_like();
             let args = ["ragon", "app-server"].iter().chain(listen).map(OsString::from).collect();
             let start = tokio::time::timeout(Duration::from_secs(40), prepare_args(&command, args));
             let error = start.await.expect("the wait ends").unwrap_err();
-            assert_eq!(error.to_string(), node::CLIENT_LEFT, "{listen:?}");
+            // A VPN that cannot be read ends the start by itself, whether or not the client is there.
+            let reason = if case.starts_with("failing") { NO_NETWORK } else { node::CLIENT_LEFT };
+            assert_eq!(error.to_string(), reason, "{listen:?}");
         }
+        let questions = std::fs::read_to_string(home.join("vpn.asked")).unwrap_or_default();
+        assert!(questions.lines().all(|line| line == "status --json"), "{questions}");
+        assert_eq!(questions.lines().count() >= 2, !["no VPN", "missing"].contains(&case.as_str()), "{questions}");
     }
 
     #[test]

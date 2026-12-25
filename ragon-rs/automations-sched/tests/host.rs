@@ -2,6 +2,7 @@
 
 mod common;
 
+use ragon_automations_sched::engine::SessionPool;
 use ragon_automations_sched::host;
 
 #[cfg(target_os = "linux")]
@@ -1128,7 +1129,7 @@ fn ok_reply(body: &[u8]) -> Vec<u8> {
 #[test]
 fn a_configuration_alone_never_grants_unobserved_capacity() {
     let (url, handle) = serve_health(ok_reply(b"ok"));
-    assert_eq!(host::model_session_pool(&url, 1, Some(6)), None);
+    assert_eq!(host::model_session_pool(&url, 1, Some(6)), SessionPool::Unanswered);
     handle.join().unwrap();
 }
 
@@ -1136,7 +1137,7 @@ fn a_configuration_alone_never_grants_unobserved_capacity() {
 #[test]
 fn a_pool_the_engine_reports_wins_over_the_configuration() {
     let (url, handle) = serve_health(ok_reply(br#"{"session_pool":6}"#));
-    assert_eq!(host::model_session_pool(&url, 1, Some(10)), Some(6));
+    assert_eq!(host::model_session_pool(&url, 1, Some(10)), SessionPool::Known(6));
     handle.join().unwrap();
 }
 
@@ -1145,15 +1146,15 @@ fn a_pool_the_engine_reports_wins_over_the_configuration() {
 fn a_health_answer_that_is_not_healthy_or_has_no_usable_pool_is_unknown() {
     for body in [&br#"{}"#[..], br#"{"session_pool":0}"#, br#"{"session_pool":-3}"#, br#"{"session_pool":"4"}"#, b"not json", b"", b"error", br#"{"status":"down"}"#, br#"{"status":"down","session_pool":4}"#, br#"{"session_pool":4097}"#, br#"{"session_pool":6}"#] {
         let (url, handle) = serve_health(ok_reply(body));
-        assert_eq!(host::model_session_pool(&url, 1, Some(4)), None, "{}", String::from_utf8_lossy(body));
+        assert_eq!(host::model_session_pool(&url, 1, Some(4)), SessionPool::Unanswered, "{}", String::from_utf8_lossy(body));
         handle.join().unwrap();
     }
     let reply = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec();
     let (url, handle) = serve_health(reply);
-    assert_eq!(host::model_session_pool(&url, 1, Some(4)), None, "a non-2xx answer is not trusted");
+    assert_eq!(host::model_session_pool(&url, 1, Some(4)), SessionPool::Unanswered, "a non-2xx answer is not trusted");
     handle.join().unwrap();
     let (url, handle) = serve_health(Vec::new());
-    assert_eq!(host::model_session_pool(&url, 1, Some(4)), None, "a failed connection is unknown");
+    assert_eq!(host::model_session_pool(&url, 1, Some(4)), SessionPool::Unanswered, "a failed connection is unknown");
     handle.join().unwrap();
 }
 
@@ -1168,7 +1169,7 @@ fn an_oversized_or_chunked_health_body_is_unknown() {
     reply.extend(&big);
     reply.extend(b"\r\n0\r\n\r\n");
     let (url, handle) = serve_health(reply);
-    assert_eq!(host::model_session_pool(&url, 1, Some(4)), None);
+    assert_eq!(host::model_session_pool(&url, 1, Some(4)), SessionPool::Unanswered);
     handle.join().unwrap();
 }
 
@@ -1200,7 +1201,7 @@ fn a_chunked_or_incomplete_metrics_response_cannot_grant_capacity_from_its_prefi
         });
         let result = host::model_session_pool(&format!("http://{addr}"), addr.port(), None);
         drop(TcpStream::connect(addr));
-        assert_eq!(result, None);
+        assert_eq!(result, SessionPool::Unanswered);
         server.join().unwrap();
     }
 }

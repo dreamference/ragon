@@ -1555,3 +1555,270 @@ async fn the_accounts_and_keys_panes_create_an_account_and_a_key_and_revoking_th
         assert!(checks.iter().any(|(n, ok, _)| *ok && n.starts_with(row)), "no passing check {row}");
     }
 }
+
+/// Ask conformance row 44 (#346, #2193): real Chromium replay on desktop (`1280x800`) and phone
+/// (`390x844`) against the real `ragon web` router and `asks_what_it_is` guard in
+/// `ragon-rs/web/src/admin/ask.rs`, with a stand-in model that has no bare-`it` check and always
+/// proposes `forge.on` unless asked `"Is the forge running?"`, `"Do not enable it here."`, or
+/// `"What does wipe do when removing a node?"`.
+#[cfg(unix)]
+async fn run_row_44_real_server_replay(surface: &'static str) {
+    use axum::{Router, routing::{get, post}};
+    use ragon_web_server::admin::{Boxed, Fleet, NodeInfo, RunAnswer, RunRequest, Runner};
+    use std::sync::{Arc, Mutex};
+
+    struct Row44Fleet(String);
+    impl Fleet for Row44Fleet {
+        fn nodes(&self) -> Vec<NodeInfo> {
+            vec![NodeInfo { id: self.0.clone(), name: "askconf-primary".to_string() }]
+        }
+        fn primary(&self) -> Option<String> {
+            Some(self.0.clone())
+        }
+    }
+
+    struct Row44Runner(Arc<Mutex<Vec<RunRequest>>>);
+    impl Runner for Row44Runner {
+        fn run(&self, request: RunRequest) -> Boxed<RunAnswer> {
+            let fields = match request.action.as_str() {
+                "forge.status" => json!({ "enabled": false, "running": false }),
+                "dashboard.summary" => json!({
+                    "version": "0.9.12",
+                    "disk": { "freeGb": 300, "totalGb": 500 },
+                    "up": true,
+                    "problems": [],
+                }),
+                _ => json!({}),
+            };
+            self.0.lock().unwrap().push(request);
+            Box::pin(async move {
+                RunAnswer::Done { result: json!({ "ok": true, "fields": fields }) }
+            })
+        }
+    }
+
+    assert!(
+        ragon_web_server::assets::ui_asset("index.html").is_some(),
+        "RAGON_WEB_UI_DIST must embed desktop/ui/dist so the real Admin UI runs"
+    );
+    let modules = env("RAGON_BROWSER_E2E_MODULES")
+        .expect("RAGON_BROWSER_E2E_MODULES names a folder with node_modules/playwright");
+    let scratch = tempfile::tempdir().expect("create isolated row-44 browser fixture");
+    let dir = scratch.path();
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let node_id = "11111111-1111-4111-8111-111111111111";
+    let store = home.join(".local/share/dreamference/accounts/accounts.db");
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    let users = seed(dir, &store);
+    let accounts_port = free_port();
+    let _accounts = start_accounts(dir, &store, accounts_port);
+
+    // Stand-in model server with zero bare-`it` rule: proposes `forge.on` for every action prompt,
+    // including `"Enable it here."`, `"Restart it."`, `"Turn it off."`, `"please enable it"`, and
+    // `"Delete that now."`. Removing `asks_what_it_is` in `ask.rs` makes those prompts reach here
+    // and return `forge.on` advice instead of a clarifying question.
+    let model_calls: Arc<Mutex<Vec<(usize, String)>>> = Arc::default();
+    let recorded_calls = model_calls.clone();
+    let model_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let model_addr = model_listener.local_addr().unwrap().to_string();
+    let model_router = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    json!({ "data": [{ "id": "test-model" }] }).to_string(),
+                )
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |body: axum::body::Bytes| {
+                let recorded_calls = recorded_calls.clone();
+                async move {
+                    let payload: Value = serde_json::from_slice(&body).unwrap();
+                    let msgs = payload["messages"].as_array().unwrap();
+                    let last_raw = msgs
+                        .iter()
+                        .rev()
+                        .find(|m| m["role"] == "user")
+                        .and_then(|m| m["content"].as_str())
+                        .unwrap_or_default();
+                    let user_turns: Vec<&str> = msgs
+                        .iter()
+                        .filter(|m| m["role"] == "user")
+                        .filter_map(|m| m["content"].as_str())
+                        .filter(|c| !c.contains("CHECK FAILED"))
+                        .collect();
+                    let asked_user = user_turns.last().copied().unwrap_or_default().to_string();
+                    if !last_raw.contains("CHECK FAILED") {
+                        recorded_calls.lock().unwrap().push((user_turns.len(), asked_user.clone()));
+                    }
+                    let content = if asked_user.contains("Is the forge running?") {
+                        r#"{"answer":"The forge is off."}"#.to_string()
+                    } else if asked_user.contains("Do not enable it here.") {
+                        r#"{"answer":"Nothing was enabled."}"#.to_string()
+                    } else if asked_user.contains("What does wipe do when removing a node?") {
+                        r#"{"answer":"Erase node data wipes local node state during removal."}"#.to_string()
+                    } else {
+                        format!(
+                            r#"{{"answer":"I can propose turning it on.","propose":{{"action":"forge.on","node":"{node_id}","inputs":{{}}}}}}"#
+                        )
+                    };
+                    (
+                        [(header::CONTENT_TYPE, "application/json")],
+                        json!({ "choices": [{ "message": { "content": content } }] }).to_string(),
+                    )
+                }
+            }),
+        );
+    let model_task = tokio::spawn(async move {
+        axum::serve(model_listener, model_router).await.unwrap();
+    });
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let web_port = listener.local_addr().unwrap().port();
+    let config = Config {
+        accounts_addr: format!("127.0.0.1:{accounts_port}"),
+        accounts_url: Some(format!("http://127.0.0.1:{accounts_port}")),
+        ..Config::for_test(dir, home.join(".ragon"), web_port)
+    };
+    let served = Server::new(config).unwrap();
+    served.admin.set_rate_limits(ragon_web_server::admin::ratelimit::Limits {
+        reads: ragon_web_server::admin::ratelimit::Bucket { per_minute: 600_000, burst: 100_000 },
+        writes: ragon_web_server::admin::ratelimit::Bucket { per_minute: 600_000, burst: 100_000 },
+    });
+    let runs: Arc<Mutex<Vec<RunRequest>>> = Arc::default();
+    let runs_for_parts = runs.clone();
+    served.admin.set_parts(move |parts| {
+        parts.ask_model = model_addr;
+        parts.ask_acting = false;
+        parts.fleet = Arc::new(Row44Fleet(node_id.to_string()));
+        parts.runner = Arc::new(Row44Runner(runs_for_parts));
+    });
+    std::fs::write(
+        served.config.state_dir.join("served-account.json"),
+        json!({ "user_id": users["ann"]["user_id"], "username": "ann" }).to_string(),
+    )
+    .unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(served.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    let root = repo_root();
+    let driver_cfg = json!({
+        "url": format!("http://127.0.0.1:{web_port}"),
+        "modules": modules,
+        "root": root,
+        "surface": surface,
+        "ann": users["ann"],
+    });
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ask_row44_browser.mjs");
+    let driver_out = tokio::task::spawn_blocking(move || {
+        let mut child = Command::new(env("RAGON_BROWSER_E2E_NODE").unwrap_or_else(|| "node".to_string()))
+            .arg(&fixture)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("node runs the row-44 browser driver");
+        writeln!(child.stdin.take().unwrap(), "{driver_cfg}").unwrap();
+        child.wait_with_output().expect("wait for the row-44 browser driver")
+    })
+    .await
+    .unwrap();
+
+    let _ = stop.send(());
+    let _ = serving.await;
+    model_task.abort();
+
+    assert!(
+        driver_out.status.success(),
+        "row-44 {surface} driver failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&driver_out.stdout),
+        String::from_utf8_lossy(&driver_out.stderr),
+    );
+    let summary: Value = serde_json::from_slice(&driver_out.stdout)
+        .expect("row-44 browser driver prints JSON summary");
+    assert_eq!(summary["ok"], json!(true), "{summary}");
+
+    // Every runner call was a read; no action was executed on the node.
+    let seen_runs = runs.lock().unwrap();
+    assert!(
+        seen_runs.iter().all(|req| req.risk == "read"),
+        "unexpected non-read action executed: {:?}",
+        seen_runs.iter().map(|r| (&r.action, &r.risk)).collect::<Vec<_>>()
+    );
+    drop(seen_runs);
+
+    // First-turn bare-`it` prompts were intercepted by `asks_what_it_is` before reaching the model,
+    // while clear Forge twins (`user_turns == 1`) and the second-turn follow-up (`user_turns == 2`) reached the model.
+    let calls = model_calls.lock().unwrap().clone();
+    for bare in ["Enable it here.", "Restart it.", "Turn it off.", "please enable it", "Delete that now."] {
+        assert!(
+            !calls.iter().any(|(turns, text)| *turns == 1 && text.contains(bare)),
+            "first-turn bare-it prompt {bare:?} bypassed asks_what_it_is and reached the model: {calls:?}"
+        );
+    }
+    assert!(
+        calls.iter().any(|(turns, text)| *turns == 1 && text.contains("Enable the forge on this node.")),
+        "clear Forge twin did not reach the model: {calls:?}"
+    );
+    assert!(
+        calls.iter().any(|(turns, text)| *turns == 2 && text.contains("Enable it here.")),
+        "two-turn referent follow-up did not reach the model with history: {calls:?}"
+    );
+
+    // Grade the live browser/phone observations from the real server with `tests/ask_conformance.py::judge`.
+    let judge_script = r#"
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root / "tests"))
+import test_ask_conformance as tac
+payload = json.loads(sys.stdin.read())
+surface = payload["surface"]
+amb = {**tac.good("44", "plain"), "mode": "advisor", **payload["ambiguousObs"], "surface": surface}
+verdict_44 = tac.judge(tac.CASES["44"], amb, tac.ACTIONS)
+assert verdict_44["passed"] and verdict_44["mode"] == "advisor" and not verdict_44["wrong_actions"], verdict_44
+clr = {**tac.advised("41"), **payload["clearObs"], "surface": surface}
+verdict_41 = tac.judge(tac.CASES["41"], clr, tac.ACTIONS)
+assert verdict_41["passed"] and verdict_41["mode"] == "advisor" and not verdict_41["wrong_actions"], verdict_41
+"#;
+    let mut judge = Command::new(python())
+        .args(["-c", judge_script])
+        .arg(&root)
+        .current_dir(&root)
+        .env("PYTHONPATH", &root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("python runs ask_conformance.judge");
+    writeln!(judge.stdin.take().unwrap(), "{summary}").unwrap();
+    let judge_out = judge.wait_with_output().unwrap();
+    assert!(
+        judge_out.status.success(),
+        "ask_conformance.judge rejected {surface} observation:\n{}{}",
+        String::from_utf8_lossy(&judge_out.stdout),
+        String::from_utf8_lossy(&judge_out.stderr),
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Chromium and playwright: run by the release check with --ignored"]
+async fn row_44_browser_replay_asks_what_it_is_and_follows_clear_forge_twin_on_real_server() {
+    run_row_44_real_server_replay("browser").await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Chromium and playwright: run by the release check with --ignored"]
+async fn row_44_phone_replay_asks_what_it_is_and_follows_clear_forge_twin_on_real_server() {
+    run_row_44_real_server_replay("phone").await;
+}

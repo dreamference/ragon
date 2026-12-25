@@ -97,7 +97,7 @@ on:
         type: string
         default: ""
       dmg_arches:
-        description: "JSON list of the Mac dmgs mac-preview.yml builds (arm64, x64); empty: both. release.yml's mac-clients job leaves out a staged dmg"
+        description: "JSON list of the Mac dmgs mac-preview.yml builds (arm64, x64); empty: both. release.yml's mac-clients job leaves out a staged dmg. The macOS Stop and Revert job needs the arm64 dmg in this run (artifact desktop-mac-arm64): a caller that leaves arm64 out must stage it, or that job fails"
         type: string
         default: ""
       build_mac_engine:
@@ -447,7 +447,10 @@ jobs:
           cache: pip
           cache-dependency-path: setup.py
       - name: Python for the node with accounts
-        run: pip install -e .
+        # Accounts and the model gate need only these two; the embedding stack has no place here.
+        run: |
+          python -m pip install --no-deps -e .
+          python -m pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
       - name: Desktop first account and sign-out
         working-directory: desktop/electron
         run: |
@@ -1499,6 +1502,10 @@ jobs:
           name: plugins-mirror-egress
           path: ${{ runner.temp }}/plugin-egress/plugins-mirror-egress.txt
           if-no-files-found: error
+      # Tracker #1998: install.sh --role client from the built release folder in a clean container of
+      # the runner's architecture, with no checkout and no network, then run the installed `ragon --version`.
+      - name: Install the client with install.sh in a clean container
+        run: python scripts/ci/client_install_container.py --installer install.sh --dist dist --version "$VERSION" --target "$(uname -m)-unknown-linux-gnu"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         id: binaries
         with:

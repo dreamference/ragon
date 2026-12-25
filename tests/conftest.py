@@ -26,6 +26,44 @@ from weakref import WeakKeyDictionary
 
 import pytest
 
+
+def _ask_platform_without_wmi() -> None:
+    """Keeps Python's WMI helper thread from closing a handle that is not its own.
+
+    On Windows `platform` asks WMI from a helper thread, which works on its caller's stack frame.
+    A query that times out (a loaded machine) leaves that frame, and the thread later closes
+    whatever number stands there: pytest's saved stderr, then `OSError: [Errno 9]` in some test.
+    Python 3.12 brought the query and 3.13.4 repaired it (its changelog: a race in WMI calls, an
+    "invalid handle" under high load). Between them the processor comes from Windows itself, also
+    for x64 Python on ARM64, and the rest from `platform`'s own way without WMI. This runs before
+    the imports below, because importing argon2 asks for the machine.
+    """
+    if sys.platform != "win32" or not (3, 12) <= sys.version_info < (3, 13, 4):
+        return
+    import ctypes
+    import platform
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel.IsWow64Process2.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    process, native = ctypes.c_ushort(), ctypes.c_ushort()
+    found = kernel.IsWow64Process2(
+        kernel.GetCurrentProcess(), ctypes.byref(process), ctypes.byref(native)
+    )
+    # The machine's PE number to the number WMI's Win32_Processor gives for it.
+    codes = {0x014C: "0", 0x8664: "9", 0xAA64: "12"}
+    code = codes.get(native.value) if found else None
+
+    def without_wmi(table: str, *keys: str) -> Iterator[str]:
+        if (table, keys) == ("CPU", ("Architecture",)) and code:
+            return iter((code,))
+        raise OSError("not supported")
+
+    platform._wmi_query = without_wmi
+
+
+_ask_platform_without_wmi()
+
 # Resolved before any test changes HOME. Every dreamference module is imported here, so the
 # constants they compute from the home folder at import exist to be redirected below.
 REAL_HOME = os.path.realpath(Path("~").expanduser())
@@ -3453,8 +3491,13 @@ LINUX_ONLY_TESTS = {
     "test_amd_linux_release_check.py": (
         "the half of the AMD Linux release check that runs on the box needs flock and GNU stat",
         (
+            "test_a_box_that_cannot_be_looked_at_is_refused",
+            "test_a_box_that_holds_anything_of_a_node_is_refused_before_the_first_change",
             "test_a_broken_install_server_start_or_model_list_fails_the_check",
             "test_a_ctest_run_of_fewer_than_25_tests_fails_though_ctest_exits_zero",
+            "test_a_failed_clean_up_is_a_failed_check_that_keeps_what_recovery_needs",
+            "test_a_port_spelled_unlike_the_products_is_refused_before_the_first_change",
+            "test_a_resident_server_on_another_port_is_refused_too",
             "test_ctest_failure_fails",
             "test_default_image_is_the_registry_pinned_digest",
             "test_host_device_gid_is_passed_once_to_docker",
@@ -3463,6 +3506,9 @@ LINUX_ONLY_TESTS = {
             "test_no_install_smoke_requested_fails_unless_explicitly_skipped",
             "test_passes_and_prints_one_line",
             "test_server_stop_runs_only_after_this_smoke_started_one",
+            "test_the_installer_is_told_to_leave_the_host_and_port_8000_alone",
+            "test_the_smoke_removes_all_it_created_and_can_run_again",
+            "test_what_comes_up_during_the_install_is_refused_and_kept",
             "test_wrong_id_fails_non_zero",
         ),
     ),

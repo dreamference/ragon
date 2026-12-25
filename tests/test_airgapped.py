@@ -7,6 +7,7 @@ Python, the launcher and the web commands must agree on -- the default level, an
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -123,7 +124,7 @@ def test_only_on_is_described_as_having_no_network():
 # -- the one reader as Python asks it (spec §6.5) --------------------------------------------------
 
 
-def _answering(tmp_path, case) -> str:
+def _answering(tmp_path, case, delay_s: float = 0.0) -> str:
     """A `ragon` that answers as the case says: its output and exit status, never, or not at all."""
     if case.get("timeout"):
         body = "import time\ntime.sleep(30)\n"
@@ -132,19 +133,38 @@ def _answering(tmp_path, case) -> str:
     else:
         stdout_file = tmp_path / "stdout"
         stdout_file.write_text(case["stdout"], encoding="utf-8")
+        if os.name != "nt" and not delay_s:
+            script = tmp_path / "ragon"
+            script.write_text(
+                f"#!/bin/sh\ncat {shlex.quote(str(stdout_file))}\nexit {int(case['status'])}\n",
+                encoding="utf-8",
+            )
+            script.chmod(0o755)
+            return str(script)
+        wait = f"import time\ntime.sleep({delay_s})\n" if delay_s else ""
         body = (
-            "import pathlib, sys\n"
+            f"{wait}import pathlib, sys\n"
             f"sys.stdout.write(pathlib.Path({str(stdout_file)!r}).read_text(encoding='utf-8'))\n"
             f"raise SystemExit({int(case['status'])})\n"
         )
     return str(write_python_standin(tmp_path, "ragon", body))
 
 
+def _resolve_answer_case(tmp_path, monkeypatch, case, delay_s: float = 0.0) -> str:
+    timeout = 0.5 if case.get("timeout") else None
+    monkeypatch.setattr(resolver_mod, "RESOLVE_TIMEOUT_SECONDS", timeout)
+    return AirgappedResolver.level(binary=_answering(tmp_path, case, delay_s=delay_s))
+
+
 @pytest.mark.parametrize("case", CASES["answer"], ids=[case["name"] for case in CASES["answer"]])
 def test_an_answer_is_off_only_when_it_is_well_formed_and_says_off(tmp_path, monkeypatch, case):
     # The shared cases: desktop/electron/src/airgapped.test.ts runs the same ones.
-    monkeypatch.setattr(resolver_mod, "RESOLVE_TIMEOUT_SECONDS", 0.5)
-    assert AirgappedResolver.level(binary=_answering(tmp_path, case)) == case["expect"]
+    assert _resolve_answer_case(tmp_path, monkeypatch, case) == case["expect"]
+
+
+def test_a_slow_starting_reader_still_answers_off_for_notes_case(tmp_path, monkeypatch):
+    case = next(c for c in CASES["answer"] if c["name"] == "notes do not change the level")
+    assert _resolve_answer_case(tmp_path, monkeypatch, case, delay_s=0.7) == "off"
 
 
 def test_the_answer_cases_cover_every_way_of_failing():

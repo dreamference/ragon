@@ -1861,7 +1861,7 @@
         "risk": "change",
         "long": false,
         "root": "helper",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 1
       },
@@ -2765,7 +2765,7 @@
         "risk": "change",
         "long": true,
         "root": "none",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 2
       },
@@ -2792,7 +2792,7 @@
         "risk": "change",
         "long": true,
         "root": "none",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 2
       },
@@ -2855,7 +2855,7 @@
         "risk": "change",
         "long": true,
         "root": "none",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 3
       },
@@ -2953,7 +2953,7 @@
         "risk": "risky",
         "long": true,
         "root": "none",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 3
       },
@@ -2999,7 +2999,7 @@
         "risk": "risky",
         "long": true,
         "root": "none",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 3,
         "atMostOne": [
@@ -3019,7 +3019,7 @@
         "risk": "change",
         "long": true,
         "root": "none",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 3
       },

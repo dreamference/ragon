@@ -15,7 +15,7 @@ use ragon_automations::{
 use ragon_node_locator::{self as locator, Node};
 use serde_json::{Value, json};
 
-use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX, REASON_MODEL_DOWN, REASON_NO_LIVE_APP_SERVER};
+use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX, REASON_MODEL_DOWN, REASON_NO_LIVE_APP_SERVER, SessionPool};
 use crate::place::{self, Held, Place};
 use crate::vpn;
 
@@ -384,9 +384,13 @@ fn parse_pool(text: &str) -> Option<usize> {
 
 const METRICS_BODY_MAX: u64 = 256 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HealthPool {
     Reported(usize),
+    /// ragon-serve's answer; its metrics tell the pool.
     ReadMetrics,
+    /// SGLang and vLLM answer with an empty body; the metrics settle it.
+    Empty,
 }
 
 fn health_pool(body: &[u8]) -> Option<HealthPool> {
@@ -394,6 +398,9 @@ fn health_pool(body: &[u8]) -> Option<HealthPool> {
         return None;
     }
     let text = std::str::from_utf8(body).ok()?.trim();
+    if text.is_empty() {
+        return Some(HealthPool::Empty);
+    }
     if text.eq_ignore_ascii_case("ok") {
         return Some(HealthPool::ReadMetrics);
     }
@@ -435,9 +442,18 @@ fn metrics_pool(body: &[u8]) -> Option<usize> {
     pool
 }
 
+/// Whether these metrics are of an engine that has no session pool to report. ragon-serve writes `ragon:`
+/// series beside the `sglang:` ones, so one `ragon:` series, readable or not, is a pool that is not known now.
+/// SGLang may write no series before its first request: then the empty health answer alone tells.
+fn reports_no_pool(health: HealthPool, metrics: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(metrics) else { return false };
+    let has = |prefix: &str| text.lines().any(|line| line.trim_start().starts_with(prefix));
+    !text.contains("ragon:") && (health == HealthPool::Empty || has("sglang:") || has("vllm:"))
+}
+
 /// The live engine reports its allocated resident slots in the ragon:sessions gauge.
 /// A configured limit can restrict admission, but cannot supply an unobserved capacity.
-pub fn model_session_pool(host: &str, port: u16, configured: Option<usize>) -> Option<usize> {
+pub fn model_session_pool(host: &str, port: u16, configured: Option<usize>) -> SessionPool {
     model_session_pool_for(host, port, configured, &[], Path::new(""))
 }
 
@@ -447,22 +463,21 @@ fn model_session_pool_for(
     configured: Option<usize>,
     known: &[Option<&Node>],
     node_file: &Path,
-) -> Option<usize> {
-    let (status, body) = probe_response_for(Question::Health, host, port, HEALTH_BODY_MAX, known, node_file)?;
-    if !(200..300).contains(&status) {
-        return None;
-    }
-    let count = match health_pool(&body)? {
-        HealthPool::Reported(pool) => pool,
-        HealthPool::ReadMetrics => {
-            let (status, metrics) = probe_response_for(Question::Metrics, host, port, METRICS_BODY_MAX, known, node_file)?;
-            if !(200..300).contains(&status) {
-                return None;
-            }
-            metrics_pool(&metrics)?
-        }
+) -> SessionPool {
+    let ask = |question, limit| probe_response_for(question, host, port, limit, known, node_file);
+    let Some((200..300, body)) = ask(Question::Health, HEALTH_BODY_MAX) else { return SessionPool::Unanswered };
+    let count = match health_pool(&body) {
+        None => None,
+        Some(HealthPool::Reported(pool)) => Some(pool),
+        Some(health) => match ask(Question::Metrics, METRICS_BODY_MAX) {
+            Some((200..300, metrics)) if reports_no_pool(health, &metrics) => return SessionPool::NotReported,
+            Some((200..300, metrics)) => metrics_pool(&metrics),
+            // SGLang without `--enable-metrics` has no such route; ragon-serve always has it.
+            Some((404, _)) if health == HealthPool::Empty => return SessionPool::NotReported,
+            _ => None,
+        },
     };
-    (count <= configured.unwrap_or(SESSION_POOL_MAX)).then_some(count)
+    count.filter(|count| *count <= configured.unwrap_or(SESSION_POOL_MAX)).map_or(SessionPool::Unanswered, SessionPool::Known)
 }
 
 fn probe_response_for(
@@ -1195,7 +1210,7 @@ impl Machine for HostMachine {
         benchmark_reason(&self.night_dir, &self.home, crate::service::wave2_enabled(&self.codex_home))
     }
 
-    fn session_pool(&self) -> Option<usize> {
+    fn session_pool(&self) -> SessionPool {
         let (url, node) = self.model_server();
         model_session_pool_for(
             &url,
@@ -1978,5 +1993,20 @@ mod capacity_tests {
         }
         assert!(health_pool(br#"{"status":"down","session_pool":4}"#).is_none());
         assert!(health_pool(br#"{"session_pool":4097}"#).is_none());
+    }
+
+    #[test]
+    fn an_engine_without_a_pool_is_told_from_a_ragon_serve_that_says_too_little() {
+        let (ok, empty) = (health_pool(b"ok").unwrap(), health_pool(b"").unwrap());
+        for (health, metrics, never) in [
+            (empty, "", true),
+            (empty, "vllm:num_requests_running 0", true),
+            (ok, "sglang:num_running_reqs 0", true),
+            (ok, "", false),
+            (ok, "sglang:num_running_reqs 0\nragon:batch 4", false),
+            (empty, "ragon:sessions x", false),
+        ] {
+            assert_eq!(reports_no_pool(health, metrics.as_bytes()), never, "{health:?} {metrics:?}");
+        }
     }
 }

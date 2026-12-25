@@ -64,6 +64,7 @@ def node(tmp_path, monkeypatch):
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "node-1"))
     for other in (GoogleService, ImageSearchSidecar, SpeechSidecar):
         monkeypatch.setattr(other, "ensure_on_node", classmethod(lambda cls, *a: None))
+    monkeypatch.setattr(ImageSearchSidecar, "renew_siglip", classmethod(lambda cls: None))
     machine = Machine(tmp_path, FakeDocker.install(tmp_path / "docker", monkeypatch))
     monkeypatch.setattr(docs_index_setup, "DOCS_MODEL_DIR", str(machine.model_folder))
     return machine
@@ -130,6 +131,39 @@ def test_a_second_start_creates_them_anew(node):
     node.start()
     made = [argv for argv in node.docker.argv() if argv[0] == "run"]
     assert len(made) == 4 and node.running() == {EMBEDDINGS, TTS}
+
+
+# -- on an air-gapped node ---------------------------------------------------------------------------
+
+
+def test_an_air_gapped_node_starts_the_embedding_service_and_refuses_text_to_speech(
+    node, monkeypatch, capsys
+):
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "on")
+    node.start()
+    assert node.running() == {EMBEDDINGS}
+    assert value(node.runs()[EMBEDDINGS], "--pull") == "never"
+    assert [argv for argv in node.docker.argv() if argv[0] == "exec"] == []  # no model is fetched
+    (warning,) = [line for line in capsys.readouterr().out.splitlines() if "⚠️" in line]
+    assert "text-to-speech service was not started" in warning and "air-gapped" in warning
+
+
+def test_an_air_gapped_node_keeps_the_text_to_speech_service_that_runs(node, monkeypatch, capsys):
+    node.start()
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "on")
+    node.start()
+    made = [value(argv, "--name") for argv in node.docker.argv() if argv[0] == "run"]
+    assert made == [EMBEDDINGS, TTS, EMBEDDINGS] and node.running() == {EMBEDDINGS, TTS}
+    assert "⚠️" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("settings", ["", ON + OWN])
+def test_an_air_gapped_node_still_removes_what_is_switched_off(node, monkeypatch, settings):
+    node.start()
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "on")
+    node.settings.write_text(settings)
+    node.start()
+    assert node.running() == set()
 
 
 # -- when Ragon's own service does not run -----------------------------------------------------------

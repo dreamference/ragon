@@ -1165,7 +1165,6 @@ fn a_persons_claim_is_taken_back_only_when_its_own_delivery_failed() {
 }
 
 /// The run that comes while the delivery fails waits for the outcome instead of being refused.
-#[cfg(unix)]
 #[test]
 fn a_run_never_sees_a_persons_claim_that_is_taken_back() {
     let dir = TempDir::new().unwrap();

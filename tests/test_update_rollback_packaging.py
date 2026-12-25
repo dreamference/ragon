@@ -64,6 +64,7 @@ def test_it_is_built_in_the_run_of_the_client_and_installed_beside_it(monkeypatc
         "AUTOMATIONS_RUNNER",
         "AUTOMATIONS_CLI",
         "WATCHDOG",
+        "EXPORT",
     ):
         monkeypatch.setattr(cbb, f"BUILDS_{name}", False)
     monkeypatch.setattr(cbb, "IS_WINDOWS", False)

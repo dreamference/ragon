@@ -73,6 +73,8 @@ class FakeRelease:
     def __init__(self, assets, tag="v9.9.9", need_token=None, indent=2, rate_limited=False):
         self.indent = indent
         self.rate_limited = rate_limited
+        self.browser_base = None
+        self.rate_limit_assets = False
         self.assets_gone = False
         self.assets = dict(assets)
         self.tag = tag
@@ -86,24 +88,10 @@ class FakeRelease:
 
             def do_GET(self):
                 release.requests.append((self.path, self.headers.get("Authorization")))
-                if release.rate_limited:
-                    return self._send(403, RATE_LIMIT_BODY)
-                if (
-                    release.need_token
-                    and self.headers.get("Authorization") != f"Bearer {release.need_token}"
-                ):
-                    return self._send(404, b'{"message": "Not Found"}')
-                if self.path.endswith("/releases/latest") or self.path.endswith(
-                    f"/releases/tags/{release.tag}"
-                ):
-                    return self._send(200, release.document(self.server.server_address[1]).encode())
-                if "/releases/assets/" in self.path:
-                    index = int(self.path.rsplit("/", 1)[1])
-                    if release.assets_gone and "code-mode-host" in list(release.assets)[index]:
-                        return self._send(404, b'{"message": "Not Found"}')
-                    return self._send(200, list(release.assets.values())[index])
-                self._send(404, b'{"message": "Not Found"}')
-                return None
+                code, body = release._reply(
+                    self.path, self.headers.get("Authorization"), self.server
+                )
+                self._send(code, body)
 
             def _send(self, code, body):
                 self.send_response(code)
@@ -119,16 +107,47 @@ class FakeRelease:
             target=lambda: self.server.serve_forever(poll_interval=0.02), daemon=True
         ).start()
 
+    def _reply(self, path, auth, server):
+        if self.rate_limited:
+            return 403, RATE_LIMIT_BODY
+        if self.need_token and auth != f"Bearer {self.need_token}":
+            return 404, b'{"message": "Not Found"}'
+        if path.endswith(("/releases/latest", f"/releases/tags/{self.tag}")):
+            return 200, self.document(server.server_address[1]).encode()
+        return self._asset_reply(path)
+
+    def _asset_reply(self, path):
+        if "/releases/assets/" in path:
+            if self.rate_limit_assets:
+                return 403, RATE_LIMIT_BODY
+            index = int(path.rsplit("/", 1)[1])
+            name = list(self.assets)[index]
+            body = list(self.assets.values())[index]
+        elif f"/releases/download/{self.tag}/" in path:
+            name = path.split(f"/releases/download/{self.tag}/", 1)[1]
+            if name not in self.assets:
+                return 404, b'{"message": "Not Found"}'
+            body = self.assets[name]
+        else:
+            return 404, b'{"message": "Not Found"}'
+        if self.assets_gone and "code-mode-host" in name:
+            return 404, b'{"message": "Not Found"}'
+        return 200, body
+
     def requested_assets(self):
         names = list(self.assets)
-        return [
-            names[int(path.rsplit("/", 1)[1])]
-            for path, _ in self.requests
-            if "/releases/assets/" in path
-        ]
+        download_prefix = f"/releases/download/{self.tag}/"
+        requested = []
+        for path, _ in self.requests:
+            if "/releases/assets/" in path:
+                requested.append(names[int(path.rsplit("/", 1)[1])])
+            elif download_prefix in path:
+                requested.append(path.split(download_prefix, 1)[1])
+        return requested
 
     def document(self, port):
         base = f"http://127.0.0.1:{port}/repos/test/ragon"
+        dl_base = self.browser_base or f"http://127.0.0.1:{port}"
         return json.dumps(
             {
                 "url": f"{base}/releases/1",
@@ -141,6 +160,9 @@ class FakeRelease:
                         "name": name,
                         "uploader": {"login": "bot", "url": "http://127.0.0.1/users/bot"},
                         "size": len(body),
+                        "browser_download_url": (
+                            f"{dl_base}/test/ragon/releases/download/{self.tag}/{name}"
+                        ),
                     }
                     for index, (name, body) in enumerate(self.assets.items())
                 ],
@@ -1151,8 +1173,7 @@ def linux_release(target=TARGET, deb="ragon_9.9.9_arm64.deb", listed=None):
 
 
 def asset_requested(server, name):
-    index = list(server.assets).index(name)
-    return any(path.endswith(f"/releases/assets/{index}") for path, _ in server.requests)
+    return name in server.requested_assets()
 
 
 @pytest.mark.parametrize(
@@ -4885,3 +4906,39 @@ def test_the_update_container_exception_covers_only_the_scenario_argv(monkeypatc
     external.mkdir()
     (tmp_path / "fixture").symlink_to(external, target_is_directory=True)
     assert not allowed(request(), good)
+
+
+@pytest.mark.parametrize("indent", [2, None])
+def test_anonymous_install_downloads_assets_from_browser_download_url_with_one_api_call(
+    tmp_path, release_server, indent
+):
+    """Bug #2057: anonymous public installs take browser_download_url and use 1 API call."""
+    downloads = release_server(binaries())
+    api = release_server(binaries(), indent=indent)
+    api.browser_base = downloads.url
+    api.rate_limit_assets = True
+    home = tmp_path / "anon"
+    home.mkdir()
+    result = run_install(
+        home,
+        api,
+        "--role",
+        "client",
+        env_extra={"RAGON_RELEASE_REPO": "dreamference/ragon"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [path for path, _ in api.requests] == ["/repos/dreamference/ragon/releases/latest"]
+    assert "ragon-aarch64-unknown-linux-gnu.gz" in downloads.requested_assets()
+    assert all(auth is None for _, auth in downloads.requests)
+
+    # Authenticated / private-repo fetches keep api.github.com/releases/assets/<id>.
+    auth_downloads = release_server(binaries())
+    auth_api = release_server(binaries(), indent=indent, need_token="sekret")
+    auth_api.browser_base = auth_downloads.url
+    auth_home = tmp_path / "authed"
+    auth_home.mkdir()
+    authed = run_install(auth_home, auth_api, "--role", "client", token="sekret")
+    assert authed.returncode == 0, authed.stdout + authed.stderr
+    assert auth_downloads.requests == []
+    assert "ragon-aarch64-unknown-linux-gnu.gz" in auth_api.requested_assets()
+    assert all(auth == "Bearer sekret" for _, auth in auth_api.requests)

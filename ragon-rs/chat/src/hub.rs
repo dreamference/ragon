@@ -839,6 +839,10 @@ enum Reply {
     Choice(&'static str),
 }
 
+/// Every request in a Discord chat is answered with its buttons, and one whose text could not be shown
+/// whole has none. So a typed yes never answers one there: it could approve what nobody has read.
+const DISCORD_BUTTONS_ONLY: &str = "Answer with the buttons on the request, or at a computer: a typed answer does not count in Discord.";
+
 /// The browser's questions waiting on the phone at once; more are refused.
 const MAX_BROWSER_QUESTIONS: usize = 32;
 
@@ -3601,7 +3605,12 @@ impl Hub {
                     });
                     return;
                 }
-                let Some(text) = ragon_web_server::automation_tool::phone_question_with_code(&op, &approval[..8]) else { return };
+                // On Discord only the buttons answer, so its card asks for no typed answer.
+                let discord = adapter_of(&chat) == "discord";
+                let Some(mut text) = ragon_web_server::automation_tool::phone_question_with_code(&op, if discord { "" } else { &approval[..8] }) else { return };
+                if discord && let Some(question) = text.strip_suffix("\n\nReply YES or NO.") {
+                    text = question.to_string();
+                }
                 (text, vec!["Yes".to_string(), "No".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
             "mcpServer/elicitation/request" if ragon_web_server::phone_browser::is_question(method, &json!({ "params": &params })) => {
@@ -3953,6 +3962,10 @@ impl Hub {
                 })
                 .map(|(id, _)| id.clone());
             if let Some(approval) = matched {
+                if adapter_of(chat) == "discord" {
+                    self.notice(chat, DISCORD_BUTTONS_ONLY);
+                    return true;
+                }
                 self.resolve(&approval, if approve { Reply::Approve } else { Reply::Decline });
                 return true;
             }
@@ -3984,6 +3997,14 @@ impl Hub {
         let looks_like_generic_reply = ragon_web_server::automation_tool::parse_automation_confirmation(text).is_some()
             || matches!(word.as_str(), "yes" | "y" | "approve" | "ok" | "✅" | "no" | "n" | "decline" | "❌")
             || ragon_web_server::ascii_uint::<usize>(&word).is_some_and(|n| (1..=9).contains(&n));
+
+        // Before any choice of a card, so a typed yes never reaches an older one either.
+        if adapter_of(chat) == "discord" {
+            if looks_like_generic_reply {
+                self.notice(chat, DISCORD_BUTTONS_ONLY);
+            }
+            return looks_like_generic_reply;
+        }
 
         if let Some((auto_id, _)) = open.iter().filter(|(_, p)| p.method == "item/tool/call").max_by_key(|(_, p)| p.seq) {
             let code = &auto_id[..8.min(auto_id.len())];
@@ -4040,7 +4061,7 @@ impl Hub {
             self.airgapped = (self.airgap)();
             self.airgap_read = now;
             if let Some(file) = &self.config.settings_file {
-                self.config.settings = ChatSettings::load_from(Some(file));
+                self.config.settings = ChatSettings::load_for(self.config.browser_home.as_deref(), Some(file));
             }
         }
         self.withhold_sealed();

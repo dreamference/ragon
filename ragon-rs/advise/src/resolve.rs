@@ -210,6 +210,11 @@ pub fn status_message(node: &str, limit_minutes: u64) -> String {
     format!("Advisor on {node} is reviewing (up to {limit_minutes} min)")
 }
 
+/// Whether a running hook's message is [`status_message`]'s.
+pub fn is_consult(message: &str) -> bool {
+    message.contains("Advisor on ") && message.contains(" is reviewing (up to ")
+}
+
 /// One word of a command line, quoted for the shell Codex runs hook commands through (a path with a
 /// space or a metacharacter stays one word and runs nothing else; AD1 F7).
 pub fn shell_word(word: &str) -> String {

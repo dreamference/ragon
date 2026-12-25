@@ -41,7 +41,7 @@ impl Host for FakeHost {
     fn airgapped_in_thread(&self, thread: &str, _cwd: &Path) -> bool {
         AIRGAPPED_CHAT.with(|chat| chat.get() == Some(thread))
     }
-    fn desk_work_enabled(&self) -> bool { self.desk_work }
+    fn desk_work_enabled(&self, _codex_home: &Path) -> bool { self.desk_work }
     fn now_ms(&self) -> i64 {
         1_800_000_000_000
     }
@@ -392,10 +392,16 @@ fn automation(fx: &Fixture, kind: AutomationKind, prompt: &str, mode: RunMode) -
     fx.store.create(&file, Some(&sidecar)).unwrap()
 }
 
+const fn scales_runner_limits(os: &str) -> bool {
+    matches!(os.as_bytes(), b"windows" | b"macos")
+}
+
 /// A run's time limit and the waits measured against it. The runner's own steps count too, and on
-/// Windows (file scans, a 15 ms clock tick) they alone can take the few hundred milliseconds.
+/// Windows and macOS (file scans, timer ticks) they alone can take the few hundred milliseconds.
 fn ms(limit: u64) -> Duration {
-    Duration::from_millis(if cfg!(windows) { limit * 5 } else { limit })
+    let scaled = cfg!(any(windows, target_os = "macos"));
+    assert_eq!(scaled, scales_runner_limits(std::env::consts::OS));
+    Duration::from_millis(if scaled { limit * 5 } else { limit })
 }
 
 fn go(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, airgapped: bool, wait: Option<Duration>) -> (ragon_automations::RunRecord, Log, bool) {
@@ -2507,6 +2513,81 @@ fn a_scheduled_desk_task_produces_its_file_and_its_undo_snapshot() {
 }
 
 #[test]
+fn system_host_desk_work_switch_reads_codex_home_config_toml() {
+    use ragon_automations_runner::run::SystemHost;
+
+    let fx = fixture();
+    assert!(!SystemHost.desk_work_enabled(&fx.codex_home));
+    let dreamference_cfg = fx.codex_home.join(".config/dreamference/config.toml");
+    std::fs::create_dir_all(dreamference_cfg.parent().unwrap()).unwrap();
+    std::fs::write(&dreamference_cfg, "[features]\ndesk_work = true\n").unwrap();
+    assert!(!SystemHost.desk_work_enabled(&fx.codex_home));
+
+    std::fs::write(
+        fx.codex_home.join("config.toml"),
+        "[features]\nchat_heartbeats = true\ndesk_work = true\n",
+    )
+    .unwrap();
+    assert!(
+        SystemHost.desk_work_enabled(&fx.codex_home),
+        "expected SystemHost::desk_work_enabled to read <CODEX_HOME>/config.toml"
+    );
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Undo is not available on Windows yet (issue 1076)")]
+fn system_host_scheduled_desk_run_reads_codex_home_config_toml() {
+    use ragon_automations_runner::run::SystemHost;
+    use ragon_desk::undo::SnapshotStore;
+
+    struct RealDeskSwitchHost;
+    impl Host for RealDeskSwitchHost {
+        fn airgapped_on(&self, _cwd: &Path) -> bool {
+            false
+        }
+        fn airgapped_in_thread(&self, _thread: &str, _cwd: &Path) -> bool {
+            false
+        }
+        fn desk_work_enabled(&self, codex_home: &Path) -> bool {
+            SystemHost.desk_work_enabled(codex_home)
+        }
+        fn now_ms(&self) -> i64 {
+            1_800_000_000_000
+        }
+    }
+
+    let fx = fixture();
+    std::fs::write(
+        fx.codex_home.join("config.toml"),
+        "[features]\nchat_heartbeats = true\ndesk_work = true\n",
+    )
+    .unwrap();
+    std::fs::write(fx.project.join("notes.txt"), "mine").unwrap();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (transport, _log) = spawn_stub(Stub::new(Turn::Complete { text: "report", touch: true }));
+    let input = RunInput {
+        store: &fx.store,
+        automation: &auto,
+        run_id: "run-codex-home".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: Some("node-a".to_owned()),
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let rec = run(&input, &RealDeskSwitchHost, |_cwd, _air, _browser| {
+        Ok(Client::new(transport))
+    });
+    assert_eq!(rec.state, ragon_automations::RunState::Done);
+    let snaps = SnapshotStore::open(&fx.codex_home, &fx.project)
+        .unwrap()
+        .list()
+        .unwrap();
+    assert_eq!(snaps.len(), 1, "expected pre-run undo snapshot when <CODEX_HOME>/config.toml enables desk_work");
+    assert_eq!(snaps[0].task_id, "run-codex-home");
+}
+
+#[test]
 fn a_code_project_run_takes_no_desk_snapshot() {
     use ragon_desk::undo::SnapshotStore;
     let fx = Fixture { desk_work: true, ..fixture() };
@@ -2684,6 +2765,15 @@ fn run_one_heartbeat_without_a_reachable_socket_skips_and_never_spawns_an_app_se
         assert_eq!(saved.skip_reason.as_deref(), Some("no live app-server"));
     }
     assert!(!marker.exists(), "a private app-server was spawned");
+}
+
+#[test]
+fn macos_and_windows_scale_runner_test_time_limits() {
+    assert!(scales_runner_limits("windows"));
+    assert!(scales_runner_limits("macos"));
+    assert!(!scales_runner_limits("linux"));
+    let expected = if cfg!(any(windows, target_os = "macos")) { 2_000 } else { 400 };
+    assert_eq!(ms(400), Duration::from_millis(expected));
 }
 
 fn with_best_of(fx: &Fixture, best_of: Option<u32>) -> LoadedAutomation {

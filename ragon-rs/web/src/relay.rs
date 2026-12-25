@@ -457,6 +457,11 @@ struct Tab {
     bridge: bool,
     answers: bool,
     watch: bool,
+    /// Whether this tab may be a linked host's (`work/start` with `host`): a signed-in person's
+    /// browser, not on the internet route.
+    may_link: bool,
+    /// The linked host this tab is for, from its first `work/start` on (phone_hosts.rs).
+    host: Option<String>,
 }
 
 fn event(channel: &str, payload: Value) -> Value {
@@ -484,7 +489,7 @@ pub async fn run_tab_with_bridge(
     answers: bool,
     watch: bool,
 ) {
-    run_tab_held(socket, server, device_token, browser_device, bridge, answers, watch, None).await;
+    run_tab_held(socket, server, device_token, browser_device, bridge, answers, watch, None, false).await;
 }
 
 /// Waits for an internet session's end; never resolves for a tab without one.
@@ -498,6 +503,7 @@ async fn session_end(ended: &mut Option<futures::future::BoxFuture<'static, ()>>
 /// [`run_tab_with_bridge`], and for a tab of an internet session (`public`, PW-30, PW-31) held to
 /// that session: the session is checked before each message is dispatched, and the tab closes
 /// (with a policy close frame, nothing queued sent after it) when the session ends, while idle too.
+/// `local_route`: the socket did not come by the internet route, which reaches no linked host.
 pub async fn run_tab_held(
     socket: WebSocket,
     server: Arc<Server>,
@@ -507,7 +513,9 @@ pub async fn run_tab_held(
     answers: bool,
     watch: bool,
     public: Option<crate::public::PublicSocket>,
+    local_route: bool,
 ) {
+    let may_link = local_route && public.is_none() && browser_device.is_some() && !bridge && !answers;
     let (public_check, mut public_ended, public_gone, turns) = match public {
         Some(hold) => (Some(hold.check), Some(hold.ended), Some(hold.session_gone), Some(hold.turns)),
         None => (None, None, None, None),
@@ -571,6 +579,8 @@ pub async fn run_tab_held(
         bridge,
         answers,
         watch,
+        may_link,
+        host: None,
     };
     if let Some(slots) = turns {
         let _ = tab.shared.public_turns.set(PublicTurns::new(slots));
@@ -662,7 +672,14 @@ impl Tab {
     async fn handle(&mut self, message: Value) -> Result<Value, String> {
         let kind = message.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
         match kind.as_str() {
-            "work/start" => self.start().await,
+            "work/start" => match message.get("host").filter(|host| !host.is_null()) {
+                Some(host) => self.start_host(host.as_str().unwrap_or_default()).await,
+                None if self.host.is_some() => Err("This page is open on a linked computer. Reload it for this one.".into()),
+                None => self.start().await,
+            },
+            "work/send" if self.host.is_some() => {
+                self.send_host(message.get("message").unwrap_or(&Value::Null)).map(|()| Value::Null)
+            }
             "work/send" => {
                 // A trace beside the message counts only from a phone bridge: a program that signed in
                 // for this account. A page's is not read, whoever it names.
@@ -778,6 +795,78 @@ impl Tab {
             let _ = out.send(event("work://exit", Value::Null));
         }));
         Ok(self.started(started))
+    }
+
+    /// Opens this tab on a host linked to the account instead of this node (phone_hosts.rs). Nothing of
+    /// this node goes there: no sign-in of the page, no folder, no repository watch.
+    async fn start_host(&mut self, host: &str) -> Result<Value, String> {
+        self.drop_finished();
+        if !self.may_link || self.watch || !crate::phone_hosts::id_ok(host) || !crate::phone_hosts::on(&self.server) {
+            return Err("This page cannot open a linked computer.".into());
+        }
+        if self.upstream_tx.is_some() || self.host.as_deref().is_some_and(|own| own != host) {
+            return Err("This page is already open on a computer. Reload it for another one.".into());
+        }
+        let (mut sink, mut stream) = crate::phone_hosts::connect(&self.server, host).await?.split();
+        self.host = Some(host.to_string());
+        let (upstream_tx, mut upstream_rx) = mpsc::unbounded_channel::<UpstreamMessage>();
+        self.upstream_writer = Some(tokio::spawn(async move {
+            while let Some(message) = upstream_rx.recv().await {
+                if sink.send(message).await.is_err() {
+                    break;
+                }
+            }
+        }));
+        self.upstream_tx = Some(upstream_tx);
+        let (server, shared, out) = (self.server.clone(), self.shared.clone(), self.out.clone());
+        self.reader = Some(tokio::spawn(async move {
+            use crate::phone_hosts::FromHost;
+            while let Some(Ok(frame)) = stream.next().await {
+                let text = match frame {
+                    UpstreamMessage::Text(text) => text,
+                    UpstreamMessage::Close(_) => break,
+                    _ => continue,
+                };
+                let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                if !crate::phone_hosts::on(&server) {
+                    break;
+                }
+                let mut pending = shared.pending.lock().unwrap_or_else(|p| p.into_inner());
+                match crate::phone_hosts::from_host(&value) {
+                    FromHost::Hide => continue,
+                    FromHost::Approval(id) => {
+                        pending.insert(id);
+                    }
+                    FromHost::Resolved(id) => {
+                        pending.remove(&id);
+                    }
+                    FromHost::Show => {}
+                }
+                drop(pending);
+                let _ = out.send(event("work://message", value));
+            }
+            shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            let _ = out.send(event("work://exit", Value::Null));
+        }));
+        Ok(json!({ "started": false }))
+    }
+
+    /// One message of the page to its linked host.
+    fn send_host(&mut self, message: &Value) -> Result<(), String> {
+        self.drop_finished();
+        if !crate::phone_hosts::on(&self.server) {
+            return Err("This page cannot open a linked computer.".into());
+        }
+        let Some(upstream_tx) = self.upstream_tx.as_ref() else {
+            return Err("the linked computer is not connected".to_string());
+        };
+        let mut pending = self.shared.pending.lock().unwrap_or_else(|p| p.into_inner());
+        let message = crate::phone_hosts::page_message(message, |id| pending.contains(id))?;
+        upstream_tx.send(UpstreamMessage::text(message.to_string())).map_err(|_| "the linked computer is not connected".to_string())?;
+        if message.get("method").is_none() {
+            pending.remove(&message["id"].to_string());
+        }
+        Ok(())
     }
 
     /// The answer to `work/start`. `telemetry` is there only while this tab's turns are traced: the
@@ -1846,6 +1935,8 @@ mod tests {
             bridge: false,
             answers: false,
             watch: false,
+            may_link: false,
+            host: None,
         };
         (tab, rx)
     }

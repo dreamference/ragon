@@ -19,6 +19,17 @@ Ask Ragon from Element X using a private Matrix homeserver on your node.
 
 If you use Ragon's [remote access](../../nodes/remote.md), the homeserver can use that private network. For a new homeserver, use `ragon-admin matrix start --network overlay` and follow the printed connection details. Keep the homeserver's address stable because Matrix account IDs include it.
 
+## Who can read a direct chat {#matrix-private}
+
+Before the bot reads a message in a direct chat, and before each thing it sends there, it asks the
+homeserver who can read the room. It uses the room only when you are the one other person in it.
+Someone who is invited and has not joined yet counts. So does anyone who could join without an invitation.
+
+People who join a Matrix room later can often read its earlier messages. The bot turns that off for
+new messages in a direct chat. In a room where it may not change this setting it says so and leaves.
+Use the direct chat it opened with you, or start a new one. If the homeserver does not answer, the bot
+reads and sends nothing.
+
 ## Answer in a room with other people {#matrix-groups}
 
 The bot leaves every room with more than one other person. To let it stay, add this to the node's
@@ -32,9 +43,9 @@ messenger_groups = true
 matrix_groups = true
 ```
 
-1. Create a new unencrypted room, and invite the bot once someone else has joined. It accepts an invitation from a person who already has a direct chat with it, and leaves encrypted rooms. Your direct chat cannot become a group: the bot leaves it when another person joins.
+1. Create a new unencrypted room, and invite the others before you write to the bot. It accepts an invitation from a person who already has a direct chat with it, and leaves encrypted rooms. Your direct chat cannot become a group: the bot leaves it when another person is invited.
 2. Mention the bot. It answers once, with the command that allows this room and the room's ID.
-3. Run that command on the primary, and name each other member who may ask: `ragon chat matrix group members add '<room>' '<@user:server>'`. Keep the quotes: a shell reads the `!` of a room ID otherwise.
+3. Run that command on the primary, type `yes` after the notice that every member can read the answers, and name each other member who may ask: `ragon chat matrix group members add '<room>' '<@user:server>'`. Keep the quotes: a shell reads the `!` of a room ID otherwise.
 
 Named members, and you once your own account is paired with `ragon pair`, then mention the bot with a question or a task. It reads
 only messages that mention it or reply to it, and no files or edits. Mention it with `/stop` to stop

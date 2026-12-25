@@ -377,6 +377,33 @@ fn adv_t2_the_skip_key_ends_the_wait_at_once() {
     assert!(session_log(&b)[0].contains("skipped by the user"));
 }
 
+/// What the terminal's key does (#1371), against a hook that waits: with no file, and with one left
+/// from before the hook, which alone is no skip.
+#[test]
+fn adv_t2_the_key_s_own_write_ends_the_wait_also_over_an_old_file() {
+    for old in [false, true] {
+        let stub = Stub::start(Mode::Never, vec![]);
+        let mut b = session_box(&stub);
+        b.env.wait = Duration::from_secs(20);
+        let home = b.dir.join("codex home");
+        let file = ragon_advise::skip_file(&|name| (name == "CODEX_HOME").then(|| home.to_string_lossy().into_owned()));
+        assert_eq!(file, home.join("advisor").join("skip"));
+        b.env.skip_file = file.clone();
+        if old {
+            ragon_advise::press_skip(&file).unwrap();
+        }
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            ragon_advise::press_skip(&file).unwrap();
+        });
+        let started = Instant::now();
+        assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(3), false), None);
+        assert!(started.elapsed() >= Duration::from_millis(300), "the old file is no skip");
+        assert!(started.elapsed() < Duration::from_secs(10), "old {old}: {:?}", started.elapsed());
+        assert!(session_log(&b)[0].contains("skipped by the user"), "old {old}: {:?}", session_log(&b));
+    }
+}
+
 /// The hook finds the node, writes the ledger and runs git before it asks. A skip pressed in that
 /// time counts, and then nothing is sent. The file is made by the step itself: no clock decides.
 #[test]

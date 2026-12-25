@@ -329,8 +329,10 @@ def test_the_docs_hold_runnable_commands() -> None:
         "commands must come from more than the commands page"
     )
     readme = [argv for page, _, argv in commands if page == "README.md"]
-    assert ["update"] in readme
-    assert ["airgapped", "default", "on"] in readme
+    assert ["web", "start"] in readme
+    everywhere = [argv for _, _, argv in commands]
+    assert ["update"] in everywhere
+    assert ["airgapped", "default", "on"] in everywhere
 
 
 def test_usage_inherits_the_isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

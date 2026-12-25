@@ -710,6 +710,43 @@ impl Kakao {
     }
 }
 
+/// One try held against the pairing limit while the primary is asked about its code. Dropped before it
+/// was settled (the redeem's task died), it gives its place back and charges no wrong code.
+struct Reservation {
+    shared: Arc<Shared>,
+    held: bool,
+}
+
+impl Reservation {
+    fn new(shared: &Arc<Shared>, state: &mut State) -> Reservation {
+        state.pending_redemptions += 1;
+        Reservation { shared: shared.clone(), held: true }
+    }
+
+    /// Asks the primary through `redeem` and settles the try with its answer: only a refused code counts.
+    async fn redeem<T>(mut self, redeem: impl Future<Output = Result<T, crate::bindings::Refused>>) -> Result<T, crate::bindings::Refused> {
+        let result = redeem.await;
+        self.held = false;
+        let mut state = self.shared.lock();
+        state.pending_redemptions -= 1;
+        match &result {
+            Ok(_) => state.wrong_codes = 0,
+            Err(crate::bindings::Refused::Invalid) => state.wrong_codes = state.wrong_codes.saturating_add(1),
+            Err(_) => {}
+        }
+        drop(state);
+        result
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if self.held {
+            self.shared.lock().pending_redemptions -= 1;
+        }
+    }
+}
+
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -850,7 +887,7 @@ impl Shared {
             return self.stranger_line(&mut state, &request).and_then(|bytes| serde_json::from_slice(&bytes).ok());
         }
         let code = code.trim().to_ascii_uppercase();
-        {
+        let reservation = {
             let mut state = self.lock();
             if state.wrong_codes.saturating_add(state.pending_redemptions) >= self.options.pairing_attempts
                 || state.pending_redemptions >= 16 { return None; }
@@ -858,22 +895,14 @@ impl Shared {
                 state.wrong_codes = state.wrong_codes.saturating_add(1);
                 return say(Line::WrongCode);
             }
-            state.pending_redemptions += 1;
-        }
-        let shared = self.clone();
+            Reservation::new(self, &mut state)
+        };
+        let dir = self.dir.clone();
         let user = request.user;
-        let task = tokio::spawn(async move {
-            let home = crate::bindings::home_of(&shared.dir);
-            let result = crate::bindings::pair_kakao(&shared.dir, &home, &code, &user, &setup).await;
-            let mut state = shared.lock();
-            state.pending_redemptions -= 1;
-            match &result {
-                Ok(_) => state.wrong_codes = 0,
-                Err(crate::bindings::Refused::Invalid) => state.wrong_codes = state.wrong_codes.saturating_add(1),
-                _ => {}
-            }
-            result
-        });
+        let task = tokio::spawn(reservation.redeem(async move {
+            let home = crate::bindings::home_of(&dir);
+            crate::bindings::pair_kakao(&dir, &home, &code, &user, &setup).await
+        }));
         match tokio::time::timeout(self.options.pair_wait, task).await {
             Ok(Ok(Ok(_))) => say(Line::Paired),
             Ok(Ok(Err(crate::bindings::Refused::Invalid))) => say(Line::WrongCode),
@@ -957,6 +986,8 @@ impl Shared {
                     ("/decline", Some(count)) => Some(count - 1),
                     (_, Some(count)) => words.next().and_then(|n| ragon_web_server::ascii_uint::<usize>(n)).filter(|n| *n < count),
                 };
+                // A tap is exactly the text of its quick reply: with more words behind it, it is not one.
+                let choice = choice.filter(|_| words.next().is_none());
                 let Some(choice) = choice else { return reply(&[lines::render(&Line::NothingPending, lang)], &[]) };
                 if self.hub.try_send(Inbound::Answer { chat: chat_key(&user), approval: nonce.to_string(), choice }).is_err() {
                     return reply(&[lines::render(&Line::Failed, lang)], &[]);
@@ -1422,6 +1453,40 @@ mod tests {
         config.users.insert("paired".into());
         config.save(dir).unwrap();
         config
+    }
+
+    /// A redeem task that dies (a panic, an abort) gives its place in the limit back, so it can never
+    /// lock pairing for good, and charges no wrong code. A refused code is charged as before.
+    #[tokio::test]
+    async fn a_redeem_task_that_dies_frees_its_reservation() {
+        use crate::bindings::Refused;
+        let dir = tempfile::tempdir().unwrap();
+        let config = paired_config(dir.path());
+        let (hub, _inbound) = mpsc::channel(1);
+        let shared = Kakao::new(dir.path().into(), &config, hub, Options::new(&config)).shared;
+        let counts = || {
+            let state = shared.lock();
+            (state.pending_redemptions, state.wrong_codes)
+        };
+        let reserve = || Reservation::new(&shared, &mut shared.lock());
+
+        let panicking = tokio::spawn(reserve().redeem::<()>(async { panic!("the redeem died") }));
+        assert!(panicking.await.unwrap_err().is_panic());
+        assert_eq!(counts(), (0, 0), "after a panic");
+
+        let hanging = tokio::spawn(reserve().redeem::<()>(std::future::pending()));
+        tokio::task::yield_now().await;
+        assert_eq!(counts(), (1, 0), "held while the primary is asked");
+        hanging.abort();
+        assert!(hanging.await.unwrap_err().is_cancelled());
+        assert_eq!(counts(), (0, 0), "after an abort");
+
+        assert!(reserve().redeem::<()>(async { Err(Refused::Unreachable) }).await.is_err());
+        assert_eq!(counts(), (0, 0), "an outage is no wrong code");
+        assert!(reserve().redeem::<()>(async { Err(Refused::Invalid) }).await.is_err());
+        assert_eq!(counts(), (0, 1), "a refused code is");
+        assert!(reserve().redeem(async { Ok(()) }).await.is_ok());
+        assert_eq!(counts(), (0, 0), "a right code clears the count");
     }
 
     fn request(text: &str, params: Value) -> Vec<u8> {

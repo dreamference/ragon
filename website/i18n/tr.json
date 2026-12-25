@@ -75,7 +75,7 @@
  "features.h310": "🧩 Mevcut becerilerin",
  "features.p11": "Claude Code, Gemini CLI, OpenClaw veya Hermes için zaten yazdığın beceriler değişmeden çalışır.",
  "features.h312": "💬 Ask, tarayıcıda",
- "features.p13": "Web araması, görsel araması ve dikte ile sorular ve ajan oturumların; bu makineden ya da eşleştirilmiş bir telefondan, aynı yerel model üzerinde.",
+ "features.p13": "Web araması, görsel araması ve dikte ile sorular ve ajan oturumların; bu makineden ya da hesabınla oturum açılmış bir telefondan, aynı yerel model üzerinde.",
  "features.h314": "🪟 Masaüstü uygulaması <span class=\"tag\">önizleme</span>",
  "features.p15": "Ask ve Work tek pencerede; DGX Spark'da, Mac'te, Linux'ta veya Windows'ta: onaylı ajan oturumları, bir inceleme bölmesi, worktree'ler ve geri alma.",
  "features.h316": "📬 Gmail, Drive, Calendar <span class=\"tag\">önizleme</span>",

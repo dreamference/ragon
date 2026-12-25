@@ -22,7 +22,6 @@ from typing import ClassVar, Final
 
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
-from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.host_mount_sources import HostMountSources
@@ -134,8 +133,11 @@ class GoogleService:
     @staticmethod
     def _stage_desk_work(folder: pathlib.Path, name: str, enabled_value: bytes) -> None:
         """Project the user configuration into the mount without exposing the configuration."""
+        from dreamference.runner.codex_installer import CodexInstaller
+
         try:
-            config = ConfigFileStorageManager.parse_config_file(ConfigPathResolver.user_path())
+            config_path = pathlib.Path(CodexInstaller.home_dir()) / "config.toml"
+            config = ConfigFileStorageManager.parse_config_file(config_path)
             features = config.get("features")
             enabled = isinstance(features, dict) and features.get("desk_work") is True
         except (OSError, ValueError):

@@ -1753,7 +1753,8 @@ pub(crate) fn overlay_target(home: &Path, host: &str, node: Option<&Node>) -> an
 }
 
 /// A session to a node by its overlay name (REMOTE_ACCESS §16.4.1): proves the node under its pin
-/// first and returns `https://<overlay name>:<port>`, with the name bound to the addresses the proof
+/// first and returns `https://<overlay name>:<port>`, the port being the model port or, where nobody
+/// answers there, the door's ([`crate::auth::prove_overlay`]), with the name bound to the addresses the proof
 /// used and the pin as the only root for every launcher client and, through patch 0047, Codex's. A
 /// node that does not prove itself is a refusal: there is no plain HTTP, no `<node>.local` and no pin
 /// taken over the overlay. Run at every start; nothing proven is kept for the next one.
@@ -1825,7 +1826,7 @@ async fn overlay_proven(
     match proof {
         Ok(proven) => {
             crate::proxy::bind_overlay(Some(proven.binding));
-            Ok((format!("https://{}:{}", node.remote, node.model_port), proven.follows))
+            Ok((format!("https://{}:{}", node.remote, proven.port), proven.follows))
         }
         Err(proof) => {
             let text = overlay_refusal(node, &proof);
@@ -5869,7 +5870,7 @@ mod tests {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     async fn a_primary_is_reached_at_its_door_while_its_model_port_is_closed() {
-        const CASES: [&str; 15] = ["remembered", "replaced", "unattended", "found", "benchmark", "address", "open-again", "door-off", "stopped", "another-server", "no-door", "impostor", "intercepted", "both-open", "both-impostor"];
+        const CASES: [&str; 18] = ["remembered", "replaced", "unattended", "found", "found-forged", "found-other-id", "found-open", "benchmark", "address", "open-again", "door-off", "stopped", "another-server", "no-door", "impostor", "intercepted", "both-open", "both-impostor"];
         const DOOR: &str = "https://fixture.local";
         let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
@@ -5899,6 +5900,12 @@ mod tests {
         let pin = crate::auth::pin::path(&home, "fixture-id");
         // The cluster's authority is kept beside the model port's, never in its place.
         let at_door = pin.with_file_name("door-ca.pem");
+        // The machine's own is kept there too when the pin is the cluster's (tracker #2321).
+        let own = pin.with_file_name("machine-ca.pem");
+        let over_vpn = async || {
+            let here = |_: &str, port: u16| vec![std::net::SocketAddr::from(([127, 0, 0, 1], port))];
+            crate::auth::prove_overlay(&here, "ragon-fixture-id.netbird.selfhosted", node.model_port, &home, "fixture-id").await
+        };
         let door_holds = |ca: &str| std::fs::read(&at_door).is_ok_and(|held| held == std::fs::read(home.join(ca)).unwrap());
         let hold = |ca: &str| {
             std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
@@ -5956,6 +5963,34 @@ mod tests {
                 assert!(!pin.exists(), "a list remembers no certificate");
                 assert_eq!(search(&Inputs::default(), &Fixed::new(vec![advert]), true).await.unwrap(), DOOR);
                 assert!(holds("cluster.pem"));
+                // Tracker #2321: over the VPN the machine shows its own authority's certificate.
+                let proven = over_vpn().await.unwrap_or_else(|refused| panic!("refused over the VPN: {refused:?}"));
+                assert_eq!((proven.port, proven.binding.ca_path), (locator::DOOR_PORT, own.clone()));
+                assert_eq!(std::fs::read(&own).unwrap(), std::fs::read(home.join("machine.pem")).unwrap());
+                assert!(holds("cluster.pem"), "the pin stays the cluster's");
+            }
+            // An authority that this machine cannot prove, or that a machine of another id names.
+            "found-forged" | "found-other-id" => {
+                assert_eq!(search(&Inputs::default(), &Fixed::new(vec![advert]), true).await.unwrap(), DOOR);
+                assert!(holds("cluster.pem") && !own.exists(), "it was kept");
+                assert!(matches!(over_vpn().await, Err(crate::auth::OverlayProof::Failed(_))));
+            }
+            // First met at the door, and later at its model port: one primary, no question.
+            "found-open" => {
+                let port = format!("{DOOR}:{}", node.model_port);
+                for entry in ["wait", "start", "login"] {
+                    let _ = std::fs::remove_dir_all(home.join("nodes"));
+                    met(entry, DOOR).await.unwrap();
+                    assert!(holds("cluster.pem"), "{entry}");
+                    met(entry, &port).await.unwrap_or_else(|asked| panic!("{entry} at the model port: {asked}"));
+                    assert!(holds("cluster.pem"), "{entry}: the pin stays the cluster's");
+                }
+                assert_eq!(crate::auth::trust_pinned_ca(&port, &home).await.unwrap(), Some(own.clone()));
+                assert_eq!(model_listing(&port).await.unwrap().id, "stub");
+                // Another machine there is still another one: what is kept is no word for it.
+                let stranger = std::fs::read_to_string(home.join("stranger.pem")).unwrap();
+                std::fs::write(&own, stranger).unwrap();
+                assert!(met("wait", &port).await.unwrap_err().is::<crate::auth::pin::Replaced>());
             }
             "address" => {
                 let saved = Inputs { configured: Some(node.model_url()), saved: true, ..Inputs::default() };
@@ -5965,8 +6000,10 @@ mod tests {
             }
             "open-again" => {
                 hold("cluster.pem");
-                for session in [true, false] {
-                    assert_eq!(search(&remembered, &nobody, session).await.unwrap(), DOOR);
+                // The door says once which machine this is; from then on its model port is known (tracker #2321).
+                let port = crate::auth::https_gate_for(&node.model_url(), "fixture").unwrap();
+                for (session, gate) in [(true, DOOR), (false, &port), (true, &port)] {
+                    assert_eq!(search(&remembered, &nobody, session).await.unwrap(), gate);
                 }
                 assert!(holds("cluster.pem"));
             }

@@ -40,7 +40,7 @@ def identify(home: Path) -> None:
     config = home / ".config" / "dreamference"
     config.mkdir(parents=True, exist_ok=True)
     (config / "node-id").write_text(f"{uuid.uuid4()}\n", encoding="utf-8")
-    advertised = {"name": socket.gethostname(), "auth": "primary"}
+    advertised = {"name": socket.gethostname(), "auth": "primary", "advertise": True}
     (config / "node-advertise.json").write_text(json.dumps(advertised), encoding="utf-8")
 
 

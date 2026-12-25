@@ -75,7 +75,7 @@
  "features.h310": "🧩 Các kỹ năng sẵn có của bạn",
  "features.p11": "Những kỹ năng bạn đã viết cho Claude Code, Gemini CLI, OpenClaw hay Hermes chạy được nguyên vẹn.",
  "features.h312": "💬 Ask, trong trình duyệt",
- "features.p13": "Hỏi đáp với tìm kiếm web, tìm kiếm hình ảnh và đọc chính tả, cùng các phiên tác tử của bạn, từ máy này hoặc điện thoại đã ghép đôi, trên cùng một mô hình cục bộ.",
+ "features.p13": "Hỏi đáp với tìm kiếm web, tìm kiếm hình ảnh và đọc chính tả, cùng các phiên tác tử của bạn, từ máy này hoặc điện thoại đã đăng nhập tài khoản của bạn, trên cùng một mô hình cục bộ.",
  "features.h314": "🪟 Ứng dụng desktop <span class=\"tag\">bản xem trước</span>",
  "features.p15": "Ask và Work trong một cửa sổ, trên DGX Spark, Mac, Linux hoặc Windows: phiên tác tử có phê duyệt, khung xem xét, worktree và hoàn tác.",
  "features.h316": "📬 Gmail, Drive, Calendar <span class=\"tag\">bản xem trước</span>",

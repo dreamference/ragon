@@ -1635,7 +1635,9 @@ try {
         }
         $Tag = $Release.tag_name
         $Assets = @{}
-        foreach ($Asset in $Release.assets) { $Assets[$Asset.name] = $Asset.url }
+        foreach ($Asset in $Release.assets) {
+            $Assets[$Asset.name] = if (-not $Token -and $Asset.browser_download_url) { $Asset.browser_download_url } else { $Asset.url }
+        }
         # Offline, every release must be signed: a folder's tag is only a file name.
         if ($Source -and -not $Assets.ContainsKey("SHA256SUMS.sig")) { Fail "$Source has no SHA256SUMS.sig; an offline install needs the release's signed checksums. Nothing was installed." }
 
