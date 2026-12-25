@@ -145,11 +145,18 @@ pub fn check_relative(rel: &str, what: &str) -> Result<(), String> {
     if rel.starts_with('-') {
         return Err(format!("{what} may not start with `-`"));
     }
-    let p = Path::new(rel);
-    if p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
+    if !stays_inside(rel) {
         return Err(format!("{what} must be relative and inside the repository"));
     }
     Ok(())
+}
+
+/// True when `rel`, joined to a folder, cannot lead out of it. On Windows `/x` and `C:x` do, and
+/// `Path::is_absolute` is false for both: it asks for a drive and a root.
+pub(crate) fn stays_inside(rel: &str) -> bool {
+    !Path::new(rel)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
 }
 
 /// Validates a request and returns the canonical repository folder.
