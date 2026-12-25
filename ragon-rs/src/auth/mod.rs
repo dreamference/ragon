@@ -866,7 +866,14 @@ pub(crate) async fn meet_at(codex_home: &Path, gate: &str, info: &Info, presente
         }
     };
     let Ok(client) = door.client(codex_home, Duration::from_secs(15)) else { return Err(refused) };
-    if fetch_info(&client, gate).await.is_none_or(|by_name| by_name.node_id != info.node_id) {
+    let by_name = fetch_info(&client, gate).await;
+    let host = node_label(gate);
+    // A certificate names the primary and no address, so at a number nothing says who answers: only the name is
+    // missing, and dropping the remembered certificate would not help.
+    if by_name.is_none() && host.parse::<std::net::IpAddr>().is_ok() {
+        anyhow::bail!("Ragon cannot check the certificate at the address {host}. Reach your primary by its name, not by a number.");
+    }
+    if by_name.is_none_or(|by_name| by_name.node_id != info.node_id) {
         return Err(refused);
     }
     // Another primary at a remembered name stays a question, whatever it proves.

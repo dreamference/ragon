@@ -6065,6 +6065,18 @@ mod tests {
                 }
                 assert!(asked.is_empty(), "{}", asked.join("\n"));
                 assert_eq!(kept, [true; 3], "each of them keeps the cluster's authority");
+                // Tracker #2417: a certificate names the primary and no address, so a door typed as a number
+                // cannot be asked under it. Only the name is missing: nothing says the primary was replaced.
+                for entry in ["wait", "start", "login"] {
+                    hold("machine.pem");
+                    let _ = std::fs::remove_file(&at_door);
+                    let refused = met(entry, "https://127.0.0.1").await.unwrap_err();
+                    let text = format!("{refused:#}");
+                    assert!(!refused.is::<crate::auth::pin::Replaced>() && !text.contains("reset-pin") && !text.contains("replaced"), "{entry}: {text}");
+                    assert!(text.contains("by its name, not by a number"), "{entry}: {text}");
+                    assert!(holds("machine.pem") && !at_door.exists(), "{entry}");
+                }
+                met("wait", DOOR).await.unwrap();
                 // Somebody in between who passes on what the door says is asked about, and so is another
                 // primary at a name that this computer remembers: neither leaves a trace.
                 let refuses = async |entry: &str| met(entry, DOOR).await.unwrap_err().is::<crate::auth::pin::Replaced>();
