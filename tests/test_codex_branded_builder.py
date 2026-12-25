@@ -650,6 +650,9 @@ def test_the_patches_stay_small():
     # Tracker #2009: 0068 keeps the settings of ragon-rs/home_settings.rs out of Codex's warning about
     # ignored settings. Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0068-ragon-home-settings.patch") <= 360
+    # Tracker #2147: 0069 lets a damaged value of an opt-in switch in [features] count as off.
+    # Its allowance is its own size (1,674 bytes) and gives the rest no extra room.
+    assert sizes.pop("0069-feature-switch-values.patch") <= 1_674
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
@@ -1020,6 +1023,7 @@ def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, m
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
+    monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
     monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
@@ -1046,6 +1050,7 @@ def test_on_linux_a_build_without_the_monitor_binary_is_not_current(tmp_path, mo
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
+    monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
     monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
@@ -1072,6 +1077,7 @@ def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
+    monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
     monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
@@ -1098,6 +1104,7 @@ def test_on_linux_a_build_without_the_automations_cli_is_not_current(tmp_path, m
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", True)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
+    monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
     monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
@@ -1131,6 +1138,7 @@ def test_on_linux_a_build_without_the_signal_bridge_is_not_current(tmp_path, mon
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
+    monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
     monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
@@ -2099,6 +2107,7 @@ def _installed_ragon(tmp_path, monkeypatch, key="k"):
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
+    monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
     monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: key))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")

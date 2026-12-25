@@ -1527,7 +1527,8 @@ class NodePairing:
             browse: Whether to look the node up on the network for its current address.
 
         Returns:
-            Optional[Dict[str, Any]]: The record, or None if no paired node matches.
+            Optional[Dict[str, Any]]: The record, or None if no paired node matches. None also when
+            several do, and standard error names them.
         """
         record = cls._look_up(name, cls.paired)
         if record is None or KeyAccounts.own_state(record) != CONFIRMED:
@@ -1544,7 +1545,8 @@ class NodePairing:
             name: Its name, address or id.
 
         Returns:
-            dict[str, Any] | None: The record as it is stored.
+            dict[str, Any] | None: The record as it is stored; None also when several fit, and
+            standard error names them.
         """
         return cls._look_up(name, cls.on_record)
 
@@ -1552,6 +1554,31 @@ class NodePairing:
     def _look_up(
         cls, name: str, records: Callable[[], list[dict[str, Any]]]
     ) -> dict[str, Any] | None:
+        found = cls.fitting(name, records)
+        if len(found) > 1:
+            sys.stderr.write(f"⚠️  {cls.several(name, found)}\n")
+        return found[0] if len(found) == 1 else None
+
+    @staticmethod
+    def several(name: str, found: list[dict[str, Any]]) -> str:
+        """Returns a sentence that names each of the nodes a name fits, with its id."""
+        nodes = ", ".join(f"{record['name']} ({record['node']})" for record in found)
+        return f"{name} fits {len(found)} nodes, name one by its id: {nodes}."
+
+    @classmethod
+    def fitting(
+        cls, name: str, records: Callable[[], list[dict[str, Any]]] | None = None
+    ) -> list[dict[str, Any]]:
+        """Finds every node that a name fits: two nodes may report one name (#1964).
+
+        Args:
+            name: A name, an address, an id or the beginning of one. A whole id is one node's,
+                whatever the others are called.
+            records: The records to look in; by default those of `on_record`.
+
+        Returns:
+            list[dict[str, Any]]: Their records. Only the one of a list of one may be used.
+        """
         wanted = name.strip().lower()
         # Full fleet IDs are authoritative, even when the pairing has since disappeared.
         try:
@@ -1559,17 +1586,20 @@ class NodePairing:
         except ValueError:
             canonical = None
         if canonical == wanted:
-            return cls._monitor_record(wanted)
-        for record in records():
-            if wanted in (
+            record = cls._monitor_record(wanted)
+            return [] if record is None else [record]
+        found = [
+            record
+            for record in (records or cls.on_record)()
+            if wanted
+            in (
                 record.get("name", "").lower(),
                 str(record.get("address") or "").lower(),
                 record["node"].lower(),
-            ) or (
-                len(wanted) >= MIN_PARTIAL_ID_LENGTH and record["node"].lower().startswith(wanted)
-            ):
-                return record
-        return None
+            )
+            or (len(wanted) >= MIN_PARTIAL_ID_LENGTH and record["node"].lower().startswith(wanted))
+        ]
+        return [record for record in found if record["node"].lower() == wanted] or found
 
     @classmethod
     def add(cls, name: str, user: str | None = None, ssh_port: int = 22) -> bool:
@@ -2190,26 +2220,31 @@ class NodePairing:
         follow: str,
         probe: Path,
     ) -> bool:
-        node = record["node"]
+        node, hosts = record["node"], cls.known_hosts()
         cls._hold_pin(node)
+        keep_empty = hosts.is_file() and not cls._pinned_host_keys(hosts, node)
+        pins = sorted(cls._pinned_host_keys(probe, node))
+        if not cls._append_host_keys(hosts, node, pins):
+            return False
+        authorized = False
         try:
             cls._publish_provisional(record)
+            authorized = True
             return cls._authorize_push(session, admin, record, public_key, follow, probe)
         finally:
             # The disk decides, also when `publish` is broken off: a confirmed record needs its key.
             kept, login = cls.stored(node), (session, admin, public_key)
-            if kept is None:
+            if kept is None and authorized:
                 if cls._key_taken_back(record, login, probe):
                     cls._note_taken_back(record)
                 else:
                     _say(
                         "❌ SSH cleanup could not be confirmed on the secondary. Retry to reconcile it."
                     )
-            elif kept.get(UNCONFIRMED) is True:
+            elif kept is not None and kept.get(UNCONFIRMED) is True:
                 cls._end_unconfirmed(kept, None, record, login, probe)
-                if cls.stored(node) is not None:  # `node remove` asks the node over the key
-                    pins = sorted(cls._pinned_host_keys(probe, node))
-                    cls._append_host_keys(cls.known_hosts(), node, pins)
+            if cls.stored(node) is None and not cls.removal_path(node).is_file():
+                cls._unpin_host_keys(hosts, node, keep_empty=keep_empty)
 
     @classmethod
     def _authorize_push(
@@ -2373,6 +2408,24 @@ class NodePairing:
         return True
 
     @classmethod
+    def _unpin_host_keys(cls, path: Path, node_id: str, *, keep_empty: bool) -> None:
+        if not path.is_file():
+            return
+        alias = cls.host_alias(node_id)
+        kept = [
+            line
+            for line in path.read_text().splitlines()
+            if not (line.split() and cls._names_alias(line.split()[0], alias))
+        ]
+        if not kept and not keep_empty:
+            path.unlink(missing_ok=True)
+            return
+        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        with staging.open("w") as handle:
+            handle.writelines(f"{line}\n" for line in kept)
+        staging.replace(path)
+
+    @classmethod
     def authorize_on_node(
         cls, record: dict[str, Any], public_key: str, identity: Path | None = None
     ) -> bool | None:
@@ -2505,10 +2558,11 @@ class NodePairing:
         Returns:
             bool: True if a pairing was removed.
         """
-        record = cls.find_on_record(name)
-        if record is None:
-            print(f"❌ No paired node named {name}.")
+        found = cls.fitting(name)
+        if len(found) != 1:
+            print(f"❌ {cls.several(name, found) if found else f'No paired node named {name}.'}")
             return False
+        [record] = found
         try:
             warning = cls.forget(record)
         except OSError:

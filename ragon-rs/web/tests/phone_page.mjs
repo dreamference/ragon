@@ -5,6 +5,7 @@ import vm from "node:vm";
 import assert from "node:assert/strict";
 
 const source = fs.readFileSync(process.argv[2], "utf8");
+const html = fs.readFileSync(process.argv[2].replace(/phone\.js$/, "phone.html"), "utf8");
 class El {
   constructor() { this.children = []; this.textContent = ""; this.hidden = false; this.disabled = false; this.className = ""; this.value = ""; }
   append(...c) { for (const x of c) { x.parent = this; this.children.push(x); } }
@@ -20,8 +21,8 @@ const flush = async () => {
   for (let quiet = 0; quiet < 2; quiet = pending ? 0 : quiet + 1) await new Promise((r) => setTimeout(r, 2));
 };
 
-async function page({ reject, holdDecision, holdTurn, taskResponse }) {
-  const els = {};
+async function page({ reject, holdDecision, holdTurn, taskResponse, browser, hash, release = { notifications: true } }) {
+  const els = { notify: Object.assign(new El(), { hidden: /<button id="notify" hidden>/.test(html) }) };
   const document = {
     getElementById: (id) => (els[id] ||= new El()),
     createElement: () => new El(),
@@ -52,11 +53,36 @@ async function page({ reject, holdDecision, holdTurn, taskResponse }) {
     emit(payload) { this.onmessage({ data: JSON.stringify({ event: { channel: "work://message", payload } }) }); }
     close() { this.onclose(); }
   }
-  const fetch = async (url) => url.endsWith("cloud-task") && taskResponse ? taskResponse : new Response(JSON.stringify({ route: "lan" }));
-  const ctx = { document, WebSocket, fetch, TextDecoder, location: { protocol: "http:", host: "h" }, JSON, Map, Promise, Error, setTimeout };
+  // The node: `linked` names the hosts it would open now, `push` keeps what the page asked of it.
+  const node = { linked: new Set(), push: [], refuse: false, ...browser?.node };
+  const fetch = async (url, options = {}) => {
+    if (url.endsWith("cloud-task") && taskResponse) return taskResponse;
+    if (node.refuse) return new Response("{}", { status: 401 });
+    if (url.startsWith("/api/phone/push")) {
+      if (options.method) { node.push.push([options.method, options.body && JSON.parse(options.body)]); return new Response("{}"); }
+      const on = new URL(url, "http://h").searchParams.get("host");
+      return new Response(JSON.stringify({ allowed: on === null || node.linked.has(on), key: "AQID" }));
+    }
+    return new Response(JSON.stringify({ route: "lan", ...release }));
+  };
+  const location = { protocol: "http:", host: "h", reloads: 0, reload() { this.reloads += 1; } };
+  const ctx = { document, WebSocket, fetch, TextDecoder, location, JSON, Map, Promise, Error, setTimeout, atob };
+  // A browser with notifications: what was shown, the stored preference and the worker's messages.
+  if (browser) {
+    Object.assign(document, { hidden: false });
+    ctx.Notification = { permission: browser.permission, requestPermission: async () => (ctx.Notification.permission = browser.answer) };
+    ctx.localStorage = { getItem: (k) => browser.stored.get(k) ?? null, setItem: (k, v) => browser.stored.set(k, v), removeItem: (k) => browser.stored.delete(k) };
+    const registration = { pushManager: browser.pushManager, showNotification: async (title, options) => { browser.shown.push({ title, ...options }); } };
+    ctx.navigator = { serviceWorker: {
+      register: async (url, options) => { browser.registered = [url, options.scope]; return registration; },
+      ready: Promise.resolve(registration),
+      addEventListener: (_, handler) => { browser.message = handler; },
+    } };
+  }
+  ctx.location.hash = hash || "";
   vm.runInNewContext(source, ctx);
   await flush(); await flush(); await flush();
-  return { els, get socket() { return socket; } };
+  return { els, document, node, context: ctx, browserMessage: (data) => browser.message({ data }), get socket() { return socket; } };
 }
 const approval = (id, thread) => ({ id, method: "item/commandExecution/requestApproval", params: { threadId: thread, command: "cmd-" + id } });
 const click = async (el) => { el.onclick(); await flush(); await flush(); };
@@ -218,5 +244,246 @@ for (const method of ["item/permissions/requestApproval", "item/tool/requestUser
   })) });
   await p.els.task.onclick();
   assert.match(p.els.taskout.textContent, /too large/i);
+}
+// Notifications from a background page, and the tap back to the exact thread.
+const phone = (over) => ({ permission: "default", answer: "granted", stored: new Map(), shown: [], ...over });
+const completed = (thread, status = "completed") => ({ method: "turn/completed", params: { threadId: thread, turn: { status } } });
+const resumed = (p) => p.socket.sent.filter((f) => f.message.message?.method === "thread/resume").map((f) => f.message.message.params.threadId);
+{
+  const browser = phone();
+  const p = await page({ browser });
+  await click(p.els.sessions.children[0]);
+  await click(p.els.sessions.children[1]);
+  p.document.hidden = true;
+  // Off until switched on: nothing is shown and nothing is asked.
+  p.socket.emit(completed("t1"));
+  assert.equal(browser.shown.length, 0);
+  assert.equal(p.context.Notification.permission, "default");
+  await click(p.els.notify);
+  assert.deepEqual(browser.registered, ["/phone-sw.js", "/phone"]);
+  // In front: no notification.
+  p.document.hidden = false;
+  p.socket.emit(completed("t1"));
+  await flush();
+  assert.equal(browser.shown.length, 0);
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  p.socket.emit(approval("n1", "t2"));
+  p.socket.emit(approval("n1", "t2"));
+  p.socket.emit(completed("t1", "interrupted"));
+  p.socket.emit(completed("bad id"));
+  await flush();
+  assert.deepEqual(browser.shown.map((n) => [n.body, n.data.thread]), [["A turn finished.", "t1"], ["An approval is waiting.", "t2"]]);
+  assert.ok(!JSON.stringify(browser.shown).includes("cmd-n1"), "no session content on the lock screen");
+  // The tap opens the thread it names, not the one on screen.
+  browser.message({ data: { type: "ragon-open", thread: "t1" } });
+  await flush(); await flush();
+  assert.equal(p.els.title.textContent, "one");
+  assert.equal(resumed(p).at(-1), "t1");
+  browser.message({ data: { type: "ragon-open", thread: "t2" } });
+  await flush(); await flush();
+  assert.equal(p.els.title.textContent, "two");
+  assert.equal(resumed(p).at(-1), "t2");
+  // Switched off again: silent.
+  await click(p.els.notify);
+  p.socket.emit(completed("t2"));
+  assert.equal(browser.shown.length, 2);
+  assert.equal(browser.stored.size, 0);
+}
+// The preference is kept across loads, and a permission the browser took back silences it.
+{
+  const browser = phone({ permission: "granted", stored: new Map([["ragon-phone-notify", "on"]]) });
+  const p = await page({ browser });
+  await click(p.els.sessions.children[0]);
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  await flush();
+  assert.equal(browser.shown.length, 1);
+  p.context.Notification.permission = "denied";
+  p.socket.emit(completed("t1"));
+  assert.equal(browser.shown.length, 1);
+}
+// A previous preference or tap cannot override a missing or disabled release switch.
+for (const release of [{}, { notifications: false }, { notifications: "true" }]) {
+  const browser = phone({ permission: "granted", stored: new Map([["ragon-phone-notify", "on"]]) });
+  const p = await page({ browser, release, hash: "#thread=t2" });
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  p.socket.emit(approval("off", "t2"));
+  await flush();
+  assert.equal(p.els.notify.hidden, true, "release switch off hides the notification control");
+  assert.equal(browser.registered, undefined, "release switch off does not register a worker");
+  assert.equal(browser.shown.length, 0);
+  assert.deepEqual(resumed(p), [], "release switch off ignores a stale tap");
+  await click(p.els.sessions.children[0]);
+  assert.deepEqual(resumed(p), ["t1"], "manual attach works with notifications off");
+}
+// A running page and its installed worker cannot use the old switch value.
+{
+  const release = { notifications: true };
+  const browser = phone({ permission: "granted", stored: new Map([["ragon-phone-notify", "on"]]) });
+  const p = await page({ browser, release });
+  assert.ok(browser.registered);
+  release.notifications = false;
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  p.socket.emit(approval("disabled", "t2"));
+  browser.message({ data: { type: "ragon-open", thread: "t2" } });
+  await flush(); await flush();
+  assert.equal(browser.shown.length, 0, "running page checks the release switch before showing");
+  assert.deepEqual(resumed(p), [], "running page checks the release switch before reopening");
+}
+// A refused permission says so and stores nothing.
+{
+  const browser = phone({ answer: "denied" });
+  const p = await page({ browser });
+  await click(p.els.notify);
+  assert.match(p.els.notifyout.textContent, /blocked/);
+  assert.equal(browser.stored.size, 0);
+}
+const on = (over) => phone({ permission: "granted", stored: new Map([["ragon-phone-notify", "on"]]), ...over });
+// The socket of a page in the background is gone: a tap loads the page again at the thread it names.
+{
+  const p = await page({ browser: on() });
+  p.socket.close();
+  const before = resumed(p).length;
+  p.browserMessage({ type: "ragon-open", host: null, thread: "t1" });
+  await flush(); await flush();
+  assert.equal(p.context.location.hash, "#thread=t1");
+  assert.equal(p.context.location.reloads, 1);
+  assert.equal(resumed(p).length, before, "nothing is sent on the closed socket");
+}
+// A revoked device, or one that switched the notifications off: a tap opens nothing.
+for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["opted out", (p) => p.context.localStorage.removeItem("ragon-phone-notify")]]) {
+  const p = await page({ browser: on() });
+  change(p);
+  p.socket.close();
+  p.browserMessage({ type: "ragon-open", host: null, thread: "t1" });
+  await flush(); await flush();
+  assert.equal(p.context.location.reloads, 0, name);
+  assert.deepEqual(resumed(p), [], name);
+}
+// The page a tap opened anew attaches to the thread in its address, on this node.
+{
+  const p = await page({ browser: on(), hash: "#thread=t2" });
+  await flush(); await flush();
+  assert.deepEqual(resumed(p), ["t2"]);
+  assert.deepEqual(p.socket.sent[0].message, { type: "work/start" });
+}
+{
+  const p = await page({ browser: phone({ permission: "granted" }), hash: "#thread=t2" });
+  await flush(); await flush();
+  assert.deepEqual(resumed(p), [], "never switched on in this browser");
+}
+// A tap for a linked computer opens that computer and that thread.
+{
+  const p = await page({ browser: on({ node: { linked: new Set(["h1"]) } }), hash: "#host=h1&thread=t2" });
+  await flush(); await flush();
+  assert.deepEqual(p.socket.sent[0].message, { type: "work/start", host: "h1" });
+  assert.deepEqual(resumed(p), ["t2"]);
+  assert.equal(p.els.back.hidden, false);
+  // The host unlinked: its connection ends and the page says so.
+  p.socket.onmessage({ data: JSON.stringify({ event: { channel: "work://exit", payload: null } }) });
+  assert.match(p.els.route.textContent, /not connected any more/);
+  await click(p.els.back);
+  assert.deepEqual([p.context.location.hash, p.context.location.reloads], ["", 1]);
+}
+// A linked computer that is not this account's now, or is no longer: its thread opens nowhere, and
+// never on this node under the same id.
+{
+  const p = await page({ browser: on(), hash: "#host=h2&thread=t2" });
+  await flush(); await flush();
+  assert.deepEqual(p.socket.sent[0].message, { type: "work/start" });
+  assert.deepEqual(resumed(p), []);
+}
+// An open page and a tap for another computer: it loads again there, and only if the node allows it.
+{
+  const p = await page({ browser: on({ node: { linked: new Set(["h1"]) } }) });
+  p.browserMessage({ type: "ragon-open", host: "h2", thread: "t1" });
+  await flush(); await flush();
+  assert.equal(p.context.location.reloads, 0);
+  p.browserMessage({ type: "ragon-open", host: "h1", thread: "t1" });
+  await flush(); await flush();
+  assert.deepEqual([p.context.location.hash, p.context.location.reloads], ["#host=h1&thread=t1", 1]);
+  assert.deepEqual(resumed(p), [], "never on this node");
+}
+// With push: the subscription goes to the node, the page raises none of its own, and off is off.
+{
+  let mine = null, asked;
+  const pushManager = {
+    getSubscription: async () => mine,
+    subscribe: async (options) => {
+      asked = options;
+      return (mine = { options, unsubscribe: async () => { mine = null; return true; }, toJSON: () => ({ endpoint: "https://push/1" }) });
+    },
+  };
+  const browser = phone({ pushManager });
+  const p = await page({ browser });
+  assert.equal(mine, null, "nothing before the button");
+  assert.deepEqual(p.node.push, []);
+  await click(p.els.notify);
+  assert.deepEqual([asked.userVisibleOnly, [...asked.applicationServerKey]], [true, [1, 2, 3]]);
+  assert.deepEqual(p.node.push, [["POST", { endpoint: "https://push/1" }]]);
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  await flush();
+  assert.equal(browser.shown.length, 0, "the node pushes it");
+  await click(p.els.notify);
+  assert.deepEqual(p.node.push.at(-1), ["DELETE", undefined]);
+  assert.equal(mine, null);
+  assert.equal(browser.stored.size, 0);
+  // A subscription made for another node's key is replaced.
+  browser.permission = "granted";
+  browser.stored.set("ragon-phone-notify", "on");
+  let ended = false;
+  mine = { options: { applicationServerKey: Uint8Array.from([9]).buffer }, unsubscribe: async () => { ended = true; mine = null; return true; } };
+  await page({ browser });
+  assert.ok(ended && mine);
+}
+// The worker: a tap goes to the open phone page, else opens one; a bad id does neither.
+{
+  const worker = fs.readFileSync(process.argv[2].replace(/phone\.js$/, "phone-sw.js"), "utf8");
+  // `node` answers the worker's question: a status and a body, or null when it cannot be reached.
+  const run = async (kind, event, windows = [], node = [200, { allowed: true }]) => {
+    const done = [], handlers = {};
+    let waited;
+    vm.runInNewContext(worker, { URL, encodeURIComponent,
+      fetch: async (url) => {
+        done.push(["ask", url]);
+        if (!node) throw new Error("offline");
+        return new Response(JSON.stringify(node[1]), { status: node[0] });
+      },
+      self: { addEventListener: (name, h) => { handlers[name] = h; }, registration: { showNotification: async (title, o) => done.push(["show", title, o]) }, clients: {
+        matchAll: async () => windows.map(([url, visibilityState]) => ({ url, visibilityState, postMessage: (m) => done.push(["post", url, m.host, m.thread]), focus: async () => done.push(["focus", url]) })),
+        openWindow: async (url) => done.push(["open", url]),
+      } } });
+    handlers[kind]({ ...event, waitUntil: (p) => { waited = p; } });
+    await waited;
+    return done;
+  };
+  const tap = (windows, thread, host) => run("notificationclick", { notification: { data: { thread, host }, close() {} } }, windows.map((url) => [url, "hidden"]));
+  assert.deepEqual(await tap(["https://h/", "https://h/phone"], "t2"), [["post", "https://h/phone", null, "t2"], ["focus", "https://h/phone"]]);
+  assert.deepEqual(await tap(["https://h/phone"], "t2", "h1"), [["post", "https://h/phone", "h1", "t2"], ["focus", "https://h/phone"]]);
+  assert.deepEqual(await tap(["https://h/"], "t2"), [["open", "/phone#thread=t2"]]);
+  assert.deepEqual(await tap([], "t2", "h1"), [["open", "/phone#host=h1&thread=t2"]]);
+  assert.deepEqual(await tap(["https://h/phone"], "../x y"), []);
+  assert.deepEqual(await tap(["https://h/phone"], "t2", "h1&x"), []);
+  // A push with no page open: shown with ids and a fixed text, and only while the node allows it.
+  const push = (message, windows, node) => run("push", { data: { json: () => message } }, windows, node);
+  const event = { v: 1, host: "h1", thread: "t2", kind: "approval" };
+  const shown = (done) => done.filter(([what]) => what === "show").map(([, title, o]) => [title, o.body, o.data]);
+  const notice = [["Ragon", "An approval is waiting.", { host: "h1", thread: "t2" }]];
+  assert.deepEqual(JSON.parse(JSON.stringify(shown(await push(event)))), notice);
+  assert.deepEqual((await push(event))[0], ["ask", "/api/phone/push?host=h1"]);
+  assert.equal(shown(await push({ ...event, host: null, kind: "turn" }))[0][1], "A turn finished.");
+  assert.equal(shown(await push(event, [["https://h/phone", "hidden"]])).length, 1);
+  assert.equal(shown(await push(event, [["https://h/phone", "visible"]])).length, 0, "someone is looking at the page");
+  for (const node of [[401, {}], [403, {}], [404, {}], [200, { allowed: false }], [200, {}]]) {
+    assert.equal(shown(await push(event, [], node)).length, 0, "refused: " + JSON.stringify(node));
+  }
+  assert.equal(shown(await push(event, [], null)).length, 1, "a phone off the LAN still learns that something waits");
+  for (const bad of [{ ...event, thread: "../x" }, { ...event, host: "a&b" }, { ...event, kind: "text" }, { ...event, v: 2 }, null]) {
+    assert.deepEqual(await push(bad), []);
+  }
 }
 console.log("ok");

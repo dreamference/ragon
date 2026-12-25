@@ -258,11 +258,9 @@ fn verify(openssl: &str, ca: &Path, leaf: &Path, name: &str) -> (bool, String) {
 }
 
 #[test]
+#[cfg_attr(not(has_openssl), ignore = "no OpenSSL (LibreSSL does not count)")]
 fn openssl_accepts_the_leaves_and_enforces_the_constraints() {
-    let Some(openssl) = openssl() else {
-        eprintln!("no OpenSSL (LibreSSL does not count): the interoperability test is skipped");
-        return;
-    };
+    let openssl = openssl().expect("no OpenSSL (LibreSSL does not count)");
     let scratch = Scratch::new();
     ensure(&scratch.dirs, &["remote.example.org", "relay.example.org"]).unwrap();
     let ca = ca_certificate(&scratch.dirs);
@@ -282,11 +280,9 @@ fn openssl_accepts_the_leaves_and_enforces_the_constraints() {
 }
 
 #[test]
+#[cfg_attr(not(has_openssl), ignore = "no OpenSSL (LibreSSL does not count)")]
 fn a_ca_made_by_the_linux_openssl_command_issues_here() {
-    let Some(openssl) = openssl() else {
-        eprintln!("no OpenSSL (LibreSSL does not count): the interoperability test is skipped");
-        return;
-    };
+    let openssl = openssl().expect("no OpenSSL (LibreSSL does not count)");
     let scratch = Scratch::new();
     fs::create_dir_all(ca_dir(&scratch.dirs)).unwrap();
     // remote_certificate_authority.py `ensure`, argument for argument.
@@ -314,6 +310,27 @@ fn a_ca_made_by_the_linux_openssl_command_issues_here() {
     let leaf_der = der_of(&leaf);
     let (_, parsed) = X509Certificate::from_der(&leaf_der).unwrap();
     assert_eq!(parsed.issuer().as_raw(), ca.subject().as_raw());
+}
+
+#[test]
+fn the_openssl_interoperability_tests_are_marked_ignored_when_built_without_openssl() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--list", "--format", "terse", "--ignored"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let ignored = String::from_utf8(output.stdout).unwrap();
+    let expected = openssl().is_none();
+    for name in [
+        "ca::tests::openssl_accepts_the_leaves_and_enforces_the_constraints: test",
+        "ca::tests::a_ca_made_by_the_linux_openssl_command_issues_here: test",
+    ] {
+        assert_eq!(
+            ignored.lines().any(|line| line == name),
+            expected,
+            "expected ignored={expected} for {name}, got:\n{ignored}"
+        );
+    }
 }
 
 fn certs_left(dirs: &RemoteDirs) -> Vec<String> {

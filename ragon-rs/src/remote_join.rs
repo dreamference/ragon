@@ -1748,13 +1748,13 @@ impl Request {
                 "--code" => {
                     let value = rest.next().map(String::as_str).unwrap_or_default();
                     code = enrol_server::parse_pairing_code(value);
-                    short = parse_code(value).is_some();
+                    short = enrol_server::is_short_pairing_code(value);
                 }
                 "--node" => node = rest.next().cloned(),
                 other => match other.strip_prefix("--code=") {
                     Some(value) => {
                         code = enrol_server::parse_pairing_code(value);
-                        short = parse_code(value).is_some();
+                        short = enrol_server::is_short_pairing_code(value);
                     }
                     None => return Request::Usage,
                 },
@@ -2810,7 +2810,8 @@ mod tests {
         );
         for bad in [
             "join",
-            "join --code 12345678.bad",
+            "join --code not-digits.bad",
+            "join --code 12345678.!!!",
             "leave --code 12345678",
         ] {
             assert_eq!(Request::from_args(&args(bad)), Request::Usage, "{bad}");
@@ -2824,6 +2825,24 @@ mod tests {
             let request = Request::from_args(&args);
             assert!(!matches!(request, Request::Join { .. }), "a join needs the full pairing code");
             assert_ne!(request, Request::Usage, "the refusal says what to do");
+        }
+    }
+
+    #[test]
+    fn a_code_cut_short_after_the_dot_asks_for_the_full_code() {
+        for line in [
+            ["--code", "12345678."].as_slice(),
+            &["--code", "1234-5678."],
+            &["--code", "12345678.bad"],
+            &["--code=1234-5678.abcd-efgh"],
+            &["--code=12345678.ABCDEFGHIJKLMNOPQRSTUVWX123456"],
+        ] {
+            let args: Vec<String> = ["join"]
+                .iter()
+                .chain(line)
+                .map(|word| word.to_string())
+                .collect();
+            assert_eq!(Request::from_args(&args), Request::ShortCode, "{line:?}");
         }
     }
 

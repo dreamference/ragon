@@ -1,0 +1,342 @@
+"""The "Ragon for companies" band and page: tiers, price, contact address, feature table, README, layout."""
+
+from __future__ import annotations
+
+import html
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+WEBSITE = ROOT / "website"
+I18N = WEBSITE / "i18n" / "next" / "companies"
+LANGUAGES = json.loads((WEBSITE / "src" / "languages.json").read_text(encoding="utf-8"))
+CODES = [language["code"] for language in LANGUAGES]
+ENGLISH = json.loads((I18N / "en.json").read_text(encoding="utf-8"))
+SITE_LINK = "https://ragon.dreamference.ai/#companies"
+TRACKER_LINK = "[public issue tracker](https://github.com/dreamference/ragon/issues)"
+
+
+def _load(name: str, path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+OVERLAP = _load("site_overlap_for_companies", ROOT / "tests" / "test_site_nav_overlap.py")
+BUILDER = _load("builder_for_companies", WEBSITE / "src" / "website_builder.py")
+chrome = OVERLAP.chrome
+base = OVERLAP.base
+
+
+def _band(code: str) -> str:
+    page = (WEBSITE / code / "index.html").read_text(encoding="utf-8")
+    start = page.index('<section id="companies">')
+    return page[start : page.index("</section>", start)]
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_every_language_has_the_band_strings(code: str) -> None:
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    assert list(strings) == list(ENGLISH)
+    assert all(value.strip() for value in strings.values())
+    assert "[[companies_price]]" in strings["companies.business_price"]
+    assert "[[companies_minimum]]" in strings["companies.business_terms"]
+    assert "[[companies_enterprise_price]]" in strings["companies.enterprise_price"]
+    assert "[[companies_enterprise_minimum]]" in strings["companies.enterprise_terms"]
+    # Price and minimum are written once, in the builder; no string repeats them.
+    assert not [k for k, v in strings.items() if re.search(r"\b15 ?USD|10[,. \u00a0]?000", v)]
+    assert "0.9.13" in strings["companies.available"]
+    footer = json.loads((I18N.parent / "footer" / f"{code}.json").read_text(encoding="utf-8"))
+    assert "Ragon" in strings["companies.title"] and "Ragon" in footer["footer.companies"]
+    if code != "en":
+        same = {k for k, v in strings.items() if v == ENGLISH[k]}
+        assert not same, f"{code}: still English: {sorted(same)}"
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_each_page_shows_the_address_as_link_and_text(code: str) -> None:
+    band, address = _band(code), BUILDER.COMPANIES_EMAIL
+    assert f'href="mailto:{address}"' in band
+    assert f'<span class="companies-address" dir="ltr">{address}</span>' in band
+    assert "<form" not in band and "<script" not in band
+    page = (WEBSITE / code / "index.html").read_text(encoding="utf-8")
+    assert f'<a href="{BUILDER.WebsiteBuilder.companies_path(code)}">' in page
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    path = BUILDER.WebsiteBuilder.companies_path(code)
+    entry = f'<a class="top-btn top-plain" href="{path}">{strings["companies.page_menu"]}</a>'
+    assert entry in page[: page.index("</header>")]
+    full = (WEBSITE / code / "companies" / "index.html").read_text(encoding="utf-8")
+    for paper in ("support-terms", "data-processing", "licences", "lifecycle"):
+        name = strings["companies.paper_" + paper.replace("-", "_")]
+        link = f'<a href="https://dreamference.ai/legal/{paper}/" hreflang="en">{name}</a>'
+        assert link in band and link in full
+    # ragon-admin exists on Linux nodes only; a Windows node audits with ragon itself.
+    for key, command in (
+        ("page_trust_audit", "ragon-admin"),
+        ("page_trust_audit_windows", "ragon"),
+    ):
+        assert (
+            f'<p>{strings["companies." + key]}</p>\n<code class="cp-code" dir="ltr">{command} audit egress</code>'
+            in full
+        )
+    assert "Windows" not in strings["companies.page_trust_audit"]
+    assert re.search(r"(?<!\d)2[,.\u00a0]400", band)
+
+
+def test_the_address_is_written_in_one_source_file() -> None:
+    found = subprocess.run(
+        ["git", "grep", "-lF", BUILDER.COMPANIES_EMAIL],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    sources = [
+        path for path in found if not (path.startswith("website/") and path.endswith("index.html"))
+    ]
+    assert sources == ["website/src/website_builder.py"]
+    builder = (WEBSITE / "src" / "website_builder.py").read_text(encoding="utf-8")
+    assert builder.count(BUILDER.COMPANIES_EMAIL) == 1
+
+
+def test_the_readme_and_the_sign_in_page_match_the_site() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    start = readme.index("## Ragon for companies")
+    part = readme[start : readme.index("\n## ", start + 1)]
+    plain = part.replace(TRACKER_LINK, "public issue tracker")
+    for key in (
+        "title",
+        "lead",
+        "community_text",
+        "business_price",
+        "business_terms",
+        "business_node",
+        "business_text",
+        "enterprise_price",
+        "enterprise_terms",
+        "enterprise_text",
+        "available",
+    ):
+        text = ENGLISH[f"companies.{key}"]
+        for name, amount in (
+            ("price", BUILDER.COMPANIES_PRICE_USD),
+            ("minimum", BUILDER.COMPANIES_MINIMUM_USD),
+            ("enterprise_price", BUILDER.COMPANIES_ENTERPRISE_PRICE_USD),
+            ("enterprise_minimum", BUILDER.COMPANIES_ENTERPRISE_MINIMUM_USD),
+        ):
+            text = text.replace(f"[[companies_{name}]]", f"{amount:,}")
+        assert text in plain, key
+    assert SITE_LINK in part
+    # The band sits where the page has it: before the closing call to action.
+    assert readme.index("\n## ", start + 1) == readme.index(
+        "\n## Your code stays on your desk, and"
+    )
+    assert "https://ragon.dreamference.ai/en/companies/" in part
+    sign_in = (ROOT / "docs" / "nodes" / "enterprise-sign-in.md").read_text(encoding="utf-8")
+    assert SITE_LINK in sign_in
+
+
+MEASURE_JS = """(() => {
+  const band = document.getElementById('companies');
+  const wide = [...band.querySelectorAll('*')].filter((el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && (r.left < -0.5 || r.right > innerWidth + 0.5 || el.scrollWidth > el.clientWidth + 1
+      && getComputedStyle(el).display !== 'inline');
+  }).map((el) => el.className || el.tagName);
+  const tops = [...band.querySelectorAll('.companies-tier')].map((el) => Math.round(el.getBoundingClientRect().top));
+  const page = document.documentElement.scrollWidth - innerWidth;
+  return { page, wide, rows: new Set(tops).size, tiers: tops.length };
+})()"""
+
+
+@pytest.mark.parametrize("width,rows", [(390, 3), (1440, 1)])
+def test_the_band_fits_without_sideways_scroll_in_every_language(
+    chrome: Any, base: str, width: int, rows: int
+) -> None:
+    problems = []
+    for code in CODES:
+        target, session = OVERLAP._open_session(chrome, f"{base}/{code}/", width)
+        try:
+            found = chrome.send(
+                "Runtime.evaluate",
+                {"expression": MEASURE_JS, "returnByValue": True},
+                session=session,
+            )["result"]["value"]
+        finally:
+            chrome.send("Target.closeTarget", {"targetId": target})
+        if found["page"] > 0 or found["wide"] or found["rows"] != rows or found["tiers"] != 3:
+            problems.append(f"{code}: {found}")
+    assert not problems, "\n".join(problems)
+
+
+FEATURES = json.loads((WEBSITE / "src" / "company_features.json").read_text(encoding="utf-8"))
+ROWS = [row for group in FEATURES["groups"] for row in group["rows"]]
+# The milestone of each row's issue in dreamference/ragon-tracker, read on 2026-12-24.
+MILESTONES = {
+    2232: "0.9.13",
+    2233: "0.9.13",
+    2242: "0.9.13",
+    2237: "0.9.14",
+    2244: "0.9.14",
+    2246: "0.9.14",
+    2238: "0.9.15",
+    2250: "0.9.15",
+    2258: "0.9.15",
+    2251: "0.9.16",
+    2265: "0.9.16",
+    2272: "1.0",
+}
+
+
+def _page(code: str) -> str:
+    return (WEBSITE / code / "companies" / "index.html").read_text(encoding="utf-8")
+
+
+def test_each_planned_row_states_its_issues_milestone() -> None:
+    planned = {row["issue"]: row["release"] for row in ROWS if "issue" in row}
+    assert planned == MILESTONES
+    assert len([row for row in ROWS if "issue" in row]) == len(MILESTONES)
+
+
+@pytest.mark.skipif(
+    not os.environ.get("RAGON_TRACKER_CHECK"),
+    reason="set RAGON_TRACKER_CHECK=1 and GH_TOKEN to compare with the tracker's milestones now",
+)
+def test_the_rows_match_the_tracker_now() -> None:
+    differ = []
+    for row in ROWS:
+        if "issue" not in row:
+            continue
+        found = subprocess.run(
+            [
+                "gh",
+                "issue",
+                "view",
+                str(row["issue"]),
+                "-R",
+                "dreamference/ragon-tracker",
+                "--json",
+                "milestone",
+                "-q",
+                ".milestone.title",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        if found != row["release"]:
+            differ.append(f"#{row['issue']}: page {row['release']}, tracker {found}")
+    assert not differ, "\n".join(differ)
+
+
+def test_the_support_releases_are_the_band_and_long_term_ones() -> None:
+    releases = {row["id"]: row.get("release") for row in ROWS}
+    for key in ("email", "notices", "custom"):
+        assert releases[key] in ENGLISH["companies.available"]
+    assert releases["lts"] == "1.0"
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_the_page_is_complete_in_every_language(code: str) -> None:
+    page, builder = _page(code), BUILDER.WebsiteBuilder
+    assert "{{" not in page and "[[" not in page
+    for anchor in (
+        "plans",
+        "features",
+        "replies",
+        "deployment",
+        "sizing",
+        "trust",
+        "procurement",
+        "lifecycle",
+    ):
+        assert f'id="{anchor}"' in page
+    for row in ROWS:
+        cells = page[page.index(f'data-feature="{row["id"]}"') :].split("</tr>", 1)[0]
+        assert cells.count("<td>") == 3
+        if "release" in row:
+            assert f'data-release="{row["release"]}"' in cells
+            assert f"<bdi>{row['release']}</bdi>" in cells
+        else:
+            assert "data-release" not in cells
+    assert f"mailto:{BUILDER.COMPANIES_EMAIL}" in page
+    for amount in ("2.400", "15.000", "4.800", "50.000"):
+        assert re.search(amount.replace(".", "[,.\u00a0]"), page), amount
+    home = f"/{code}/"
+    assert f'href="{home}#install"' in page
+    assert f'href="{builder.privacy_path(code)}"' in page
+    assert f"{BUILDER.SITE_URL}{builder.companies_path(code)}" in page
+    assert f'href="{builder.companies_path("de")}"' in page
+    assert f'href="{builder.companies_path(code)}"' in (WEBSITE / code / "index.html").read_text(
+        encoding="utf-8"
+    )
+    alternates = re.findall(r'<link rel="alternate" hreflang="[^"]+" href="([^"]+)">', page)
+    expected = [BUILDER.SITE_URL + builder.companies_path(other) for other in CODES]
+    assert sorted(alternates) == sorted(
+        [*expected, BUILDER.SITE_URL + builder.companies_path("en")]
+    )
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_each_language_states_the_ruled_long_term_support_lengths(code: str) -> None:
+    # Tracker #2272: 15 months for each line, a new line every 12 months, 3 months of overlap.
+    path = WEBSITE / "i18n" / "next" / "companies" / f"{code}.json"
+    strings = json.loads(path.read_text(encoding="utf-8"))
+    assert "15" in strings["companies.page_f_lts"]
+    for months in ("15", "12", "3"):
+        assert re.search(rf"(?<![0-9.]){months}(?![0-9])", strings["companies.page_life_lts_text"])
+    assert strings["companies.page_f_lts"] in html.unescape(_page(code))
+
+
+def test_the_sizing_table_leads_with_one_dgx_spark_row() -> None:
+    sizing = _page("en").split('id="sizing"', 1)[1].split("</table>", 1)[0]
+    rows = sizing.split("<tbody>", 1)[1]
+    assert rows.count("DGX Spark") == 1
+    assert rows.index("NVIDIA DGX Spark (GB10)") < rows.index("Apple")
+
+
+def test_the_certification_sentence_claims_no_standard() -> None:
+    assert BUILDER.CERTIFICATION_NAME == ""
+    assert ENGLISH["companies.page_certification"] == "A third-party certification is under way."
+    page = _page("en")
+    assert ENGLISH["companies.page_certification"] in page
+    assert not re.search(r"ISO ?27001|SOC ?2|certified", page)
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_the_page_fits_without_sideways_scroll_in_every_language(
+    chrome: Any, base: str, width: int
+) -> None:
+    measure = """(() => {
+      const main = document.getElementById('companies-page');
+      main.querySelectorAll('details').forEach((d) => d.open = true);
+      const wide = [...main.querySelectorAll('*')].filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && !el.closest('.cp-code') && (r.left < -0.5 || r.right > innerWidth + 0.5);
+      }).map((el) => el.className || el.tagName);
+      return { page: document.documentElement.scrollWidth - innerWidth, wide: wide.slice(0, 5) };
+    })()"""
+    problems = []
+    for code in CODES:
+        target, session = OVERLAP._open_session(chrome, f"{base}/{code}/companies/", width)
+        try:
+            found = chrome.send(
+                "Runtime.evaluate",
+                {"expression": measure, "returnByValue": True},
+                session=session,
+            )["result"]["value"]
+        finally:
+            chrome.send("Target.closeTarget", {"targetId": target})
+        if found["page"] > 0 or found["wide"]:
+            problems.append(f"{code}: {found}")
+    assert not problems, "\n".join(problems)

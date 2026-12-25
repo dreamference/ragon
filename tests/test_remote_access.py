@@ -3066,6 +3066,36 @@ def test_a_code_ends_with_a_status_and_a_word_for_every_outcome(
     assert words in capsys.readouterr().out
 
 
+def test_a_pairing_certificate_oserror_is_not_reported_as_a_port_failure(monkeypatch, capsys):
+    """#1655: an OSError while building the pairing certificate is named for what failed."""
+    _code_ready(monkeypatch, "enrolled:laptop")
+
+    def broken_tls(_cls):
+        raise OSError("temporary directory unavailable")
+
+    monkeypatch.setattr(RemoteEnrolment, "pairing_tls", classmethod(broken_tls))
+    monkeypatch.setattr(
+        RemoteEnrolment, "serve", classmethod(lambda cls, *a, **k: pytest.fail("listened"))
+    )
+    assert RemoteAccess.code() == 1
+    said = capsys.readouterr().out
+    assert "pairing certificate" in said and "temporary directory unavailable" in said
+    assert "Could not listen on port" not in said
+
+
+def test_remote_code_prints_a_grouped_case_insensitive_pairing_code(monkeypatch, capsys):
+    """#1655: the hand-typed pairing code is shorter, grouped and case-insensitive."""
+    _code_ready(monkeypatch, "enrolled:laptop")
+    assert RemoteAccess.code() == 0
+    said = capsys.readouterr().out
+    pattern = r"\d{4}-\d{4}\.(?:[a-z2-7]{4}-){6}[a-z2-7]{2}"
+    shown = re.search(r"Code:\s+(\S+)", said)
+    command = re.search(r"ragon node remote join --code\s+(\S+)", said)
+    assert shown is not None and command is not None
+    assert shown.group(1) == command.group(1)
+    assert re.fullmatch(pattern, shown.group(1)), shown.group(1)
+
+
 @pytest.mark.skipif(
     sys.platform == "win32", reason="RemoteJoinScript generates a Linux bash join script"
 )

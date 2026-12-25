@@ -461,6 +461,7 @@
 /codex-patches/0066-move-to-the-same-file.patch  @dreamference/agent
 /codex-patches/0067-advisor-skip-key.patch @dreamference/agent
 /codex-patches/0065-failed-write-delta.patch     @dreamference/agent
+/codex-patches/0069-feature-switch-values.patch    @dreamference/agent
 /ragon-rs/tests/direct_executor.rs @dreamference/agent
 /ragon-rs/web/src/app_session.rs                  @dreamference/web @dreamference/security
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
@@ -1240,6 +1241,7 @@
 /scripts/fit_table.py                           @dreamference/release
 /tests/test_fit_table.py                        @dreamference/release
 /tests/test_site_fit.py                         @dreamference/docs
+/tests/test_site_security_txt.py               @dreamference/docs
 /ragon-rs/test_home.rs                                 @dreamference/agent
 /ragon-rs/src/test_home_tests.rs                       @dreamference/agent
 /ragon-rs/test-home-macros/Cargo.toml                  @dreamference/agent
