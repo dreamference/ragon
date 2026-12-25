@@ -211,7 +211,7 @@ def test_accounts_guide_says_how_to_cut_off_a_lost_phone() -> None:
     assert commands[0] == "ragon logout --all", "the one thing to do comes first"
     for way, command in (
         ("web sign-in", "ragon-admin node user reset <name>"),
-        ("saved password", "/password"),
+        ("saved password", "/password <current> <new>"),
         ("chat pairing", "ragon-admin node user unbind <name> <kind> <identity>"),
         ("Signal", "ragon signal remove"),
         ("API key", "/apikey revoke <name>"),
