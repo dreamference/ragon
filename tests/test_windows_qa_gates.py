@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -356,3 +357,12 @@ def test_a_file_that_ends_its_pytest_costs_neither_the_others_nor_the_count(tmp_
         assert total in told
     # No part may be empty and green.
     assert _run_suite_step(work, runner_temp, c_temp, summary, []).returncode == 1
+
+
+def test_the_launcher_tests_job_installs_what_the_pairing_test_starts(tmp_path: Path) -> None:
+    """ragon-rs/tests/pairing_live.rs starts the accounts service, which needs argon2 (#2950)."""
+    steps = _jobs()["launcher-tests"]["steps"]
+    install = next(s for s in steps if s.get("name") == "Install the builder")["run"]
+    assert "-r .github/ci-requirements/launcher-tests.txt" in install
+    pinned = (ROOT / ".github/ci-requirements/launcher-tests.txt").read_text(encoding="utf-8")
+    assert re.search(r"(?m)^argon2[-_]cffi==", pinned)
