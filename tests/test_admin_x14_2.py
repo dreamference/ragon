@@ -767,3 +767,95 @@ def test_removing_a_pairing_on_windows_takes_the_bridges_lock(
     else:
         assert res["ok"] is True, res
         assert locked == ["lock:untouched", "unlock:written"]
+
+
+def _refuse_node_dir(monkeypatch: pytest.MonkeyPatch, node: Path) -> None:
+    """Make everything inside `node` answer "access denied", as a node's folder does to a plain user."""
+    real_stat = Path.stat
+
+    def stat(self: Path, *args: Any, **kwargs: Any) -> os.stat_result:
+        if node in self.parents:
+            raise PermissionError(13, "Access is denied", str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+
+
+@pytest.fixture(params=["explicit", "windows-default"])
+def refused_node(
+    request: pytest.FixtureRequest,
+    chat_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    """A supervised node whose folder this account may not look into (bug #3479)."""
+    del chat_home
+    node = tmp_path / "Ragon"
+    node.mkdir()
+    if request.param == "explicit":
+        monkeypatch.setenv("RAGON_NODE_DIR", str(node))
+    else:
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setenv("PROGRAMDATA", str(tmp_path))
+        monkeypatch.delenv("CODEX_HOME")
+    monkeypatch.setattr("dreamference.audit.egress_audit.shutil.which", lambda _name: None)
+    _refuse_node_dir(monkeypatch, node)
+    return node
+
+
+def test_egress_audit_says_it_could_not_read_the_node(refused_node: Path) -> None:
+    from dreamference.audit.egress_audit import EgressAudit
+
+    [line] = [line for line in EgressAudit.declared_exceptions() if str(refused_node) in line]
+    assert "administrator" in line
+    assert EgressAudit.unreadable_node_line() == line
+
+
+def test_admin_chat_actions_say_an_unreadable_node_needs_an_administrator(
+    refused_node: Path,
+) -> None:
+    del refused_node
+    for action, inputs in (
+        (AdminChatActions.chat_telegram_setup, {"botToken": "1:x"}),
+        (AdminChatActions.chat_telegram_off, {}),
+        (AdminChatActions.chat_telegram_users, {}),
+        (AdminChatActions.chat_telegram_remove, {"id": "5"}),
+    ):
+        answer = action(inputs)
+        assert answer["ok"] is False and "administrator" in answer["summary"]
+    status = AdminChatActions.chat_status({})
+    assert status["ok"] is True and "administrator" in status["summary"]
+    assert status["fields"]["items"][0]["needsAdministrator"] is True
+    assert AdminChatActions.telegram_user_ids() == []
+
+
+def test_an_unreadable_default_node_folder_is_reported_under_an_explicit_codex_home(
+    chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dreamference.audit.egress_audit import EgressAudit
+
+    del chat_home  # it sets CODEX_HOME, as `ragon` does for every command it runs
+    (tmp_path / "Ragon").mkdir()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path))
+    monkeypatch.setattr("dreamference.audit.egress_audit.shutil.which", lambda _name: None)
+    _refuse_node_dir(monkeypatch, tmp_path / "Ragon")
+    assert any(str(tmp_path / "Ragon") in line for line in EgressAudit.declared_exceptions())
+
+
+def test_an_audit_that_could_not_read_the_node_does_not_come_out_clean(
+    refused_node: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dreamference.audit.egress_audit import EgressAudit
+    from dreamference.audit.egress_verdict import PASS, EgressVerdict
+
+    said: list[str] = []
+    monkeypatch.setattr("dreamference.audit.egress_audit.shutil.which", lambda name: name)
+    monkeypatch.setattr("dreamference.audit.egress_audit._say", said.append)
+    monkeypatch.setattr(EgressAudit, "trace_session", lambda *a, **k: (None, True, None))
+    monkeypatch.setattr(EgressAudit, "judge", lambda *a, **k: EgressVerdict(PASS))
+    monkeypatch.setattr(EgressAudit, "render", lambda _trace, verdict, *a: list(verdict.problems))
+    monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
+    assert EgressAudit.run(ragon_bin="ragon", vllm_host="http://127.0.0.1:8000") == 2
+    assert any(str(refused_node) in line for line in said)
+    assert not any("needs the model server" in line for line in said)
