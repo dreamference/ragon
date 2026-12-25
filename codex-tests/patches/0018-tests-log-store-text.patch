@@ -1,0 +1,22 @@
+diff --git a/codex-rs/app-server/src/request_processors/feedback_log_snapshot_tests.rs b/codex-rs/app-server/src/request_processors/feedback_log_snapshot_tests.rs
+--- a/codex-rs/app-server/src/request_processors/feedback_log_snapshot_tests.rs
++++ b/codex-rs/app-server/src/request_processors/feedback_log_snapshot_tests.rs
+@@ -57,8 +57,16 @@
+         .await;
+         assert_eq!(sqlite_logs.is_some(), scenario == Scenario::Healthy);
+         let logs = String::from_utf8(snapshot.log_attachment(sqlite_logs).buffer)?;
+-        assert!(logs.contains("persisted log"));
+-        assert!(logs.contains("latest log"));
++        // Ragon (patch 0037): the log store keeps the length of a message, not its text. A healthy store
++        // is what the attachment is read from; after a failure it comes from memory, which has the text.
++        let from_store = scenario == Scenario::Healthy;
++        for (text, stored) in [
++            ("persisted log", "message=[13 bytes]"),
++            ("latest log", "message=[10 bytes]"),
++        ] {
++            assert_eq!(logs.contains(text), !from_store, "{logs}");
++            assert_eq!(logs.contains(stored), from_store, "{logs}");
++        }
+         let expected_error = match scenario {
+             Scenario::Healthy => None,
+             Scenario::WriteFailure => Some("constraint"),
