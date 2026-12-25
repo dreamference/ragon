@@ -186,11 +186,17 @@ class Rig:
 
     def stop(self):
         self.process.terminate()
-        self.process.wait(10)
+        try:
+            self.process.wait(10)
+        except subprocess.TimeoutExpired:  # a gate that will not end must not outlive the run
+            self.process.kill()
+            self.process.wait()
 
     def close(self):
-        self.stop()
-        self.engine.stop()
+        try:
+            self.stop()
+        finally:
+            self.engine.stop()
 
     def until(self, done):
         deadline = time.time() + 20
