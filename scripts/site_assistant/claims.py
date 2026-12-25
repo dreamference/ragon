@@ -17,6 +17,7 @@ NOTHING: Final[re.Pattern[str]] = re.compile(
     r"|\b(?:your|the) (?:data|code|prompts?|files?) never (?:leaves?|goes)\b"
     r"|\byour (?:data|code|prompts?|files?) (?:all )?(?:stays?|remains?) (?:with you|on your|local\b|private\b)"
     r"|\bwe never (?:see|receive|get|collect)\b"
+    r"|\ball (?:of )?(?:this|that|it|these) (?:is|are) (?:switched |turned )?(?:off|blocked)\b"
     r"|\b(?:(?:does|do|will|would)(?: not|n't)|never) sends? (?:anything|any data|any information)\b"
     r"|\bno (?:data|information) (?:is (?:ever )?)?(?:sent|leaves)\b"
     r"|\bsends? no (?:data|information)\b"

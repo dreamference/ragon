@@ -101,6 +101,7 @@ SECTIONS: Final[tuple[tuple[re.Pattern[str], str, tuple[str, ...]], ...]] = tupl
             ("Enterprise sign-in", "Entra ID and Okta", "The modes", "What a security team should know"),
         ),
         (r"password|forgot|reset|locked.?out", "nodes/accounts.md", ("Admin commands",)),
+        (r"password|forgot|reset", "reference/admin.md", ("`ragon-admin node user reset`",)),
         (
             r"client|connect|laptop|join",
             "get-started/system-requirements.md",
