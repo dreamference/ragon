@@ -10,13 +10,17 @@ whole checkpoint counts as cached. #2614: the speech container decides that at e
 import argparse
 import hashlib
 import json
+import os
 import subprocess
+import sys
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from conftest import REAL_FORGE_SETUP, REAL_RELEASE_DOWNLOAD
+from conftest import REAL_FORGE_SETUP, REAL_RELEASE_DOWNLOAD, REAL_SPEECH_START
 
+from dreamference.chat import speech_sidecar
+from dreamference.chat.speech_sidecar import SpeechSidecar
 from dreamference.forge import forge_container
 from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_service import ForgeService
@@ -627,3 +631,214 @@ def test_server_start_refuses_a_broken_checkpoint_only_behind_the_air_gap(
         if refused:
             assert ("o/draft" in str(exc)) is (case == "no drafter")
     assert bool(downloads) is not refused
+
+
+# -- #2614: the speech container decides at every boot, and starts nothing it cannot run ----
+
+SPEECH_IMAGE_COMMAND = ["uvicorn", "--factory", "speaches.main:create_app"]
+SPEECH_FILES = {
+    "README.md": "---\nlicense: mit\n---\n",
+    "config.json": "{}",
+    "tokenizer.json": "{}",
+    "vocabulary.txt": "a\n",
+    "model.bin": "weights",
+}
+SPEECH_BROKEN = {
+    "no weights": {k: v for k, v in SPEECH_FILES.items() if k != "model.bin"},
+    "empty weights": {**SPEECH_FILES, "model.bin": ""},
+    "a link to nothing": {**SPEECH_FILES, "model.bin": None},
+    "no tokenizer": {k: v for k, v in SPEECH_FILES.items() if k != "tokenizer.json"},
+    "half a tokenizer": {**SPEECH_FILES, "tokenizer.json": "{"},
+    "no vocabulary": {k: v for k, v in SPEECH_FILES.items() if k != "vocabulary.txt"},
+    "no model card, so the server does not list it": {
+        k: v for k, v in SPEECH_FILES.items() if k != "README.md"
+    },
+}
+
+
+def _speech_boot(tmp_path, *command, **env):
+    """Runs the container's entry point against a cache folder, as the container does."""
+    return subprocess.run(
+        [sys.executable, "-c", speech_sidecar.STT_BOOT_SCRIPT, *command],
+        env={"PATH": os.environ["PATH"], "HF_HOME": str(tmp_path), **env},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+def _speech_offline(tmp_path, **env):
+    server = "import os, sys; print(os.environ.get('HF_HUB_OFFLINE'), *sys.argv[1:])"
+    done = _speech_boot(tmp_path, sys.executable, "-c", server, "--factory", **env)
+    offline, *arguments = done.stdout.split()
+    assert arguments == ["--factory"], done.stderr
+    return offline == "1"
+
+
+def test_the_speech_server_boots_offline_with_a_whole_model(tmp_path):
+    _cached(tmp_path / "hub", speech_sidecar.STT_MODEL, SPEECH_FILES)
+    assert _speech_offline(tmp_path)
+    assert _speech_boot(tmp_path).returncode == 0
+    assert _speech_offline(tmp_path / "other", HF_HUB_CACHE=str(tmp_path / "hub"))
+
+
+@pytest.mark.parametrize("files", SPEECH_BROKEN.values(), ids=SPEECH_BROKEN)
+def test_the_speech_server_boots_online_with_a_broken_model(files, tmp_path):
+    _cached(tmp_path / "hub", speech_sidecar.STT_MODEL, files)
+    assert not _speech_offline(tmp_path)
+    assert _speech_boot(tmp_path).returncode == 1
+
+
+def test_the_speech_server_boots_online_until_its_first_download_is_done(tmp_path):
+    assert not _speech_offline(tmp_path)
+    _cached(tmp_path / "hub", speech_sidecar.STT_MODEL, SPEECH_FILES, ref=False)
+    assert not _speech_offline(tmp_path)
+    folder = tmp_path / "hub" / ("models--" + speech_sidecar.STT_MODEL.replace("/", "--"))
+    (folder / "refs").mkdir(exist_ok=True)
+    (folder / "refs" / "main").write_text("r1")
+    (folder / "blobs").mkdir(exist_ok=True)
+    half = folder / "blobs" / "b1.0a.incomplete"
+    half.write_text("half")
+    assert not _speech_offline(tmp_path)
+    half.unlink()
+    assert _speech_offline(tmp_path)
+
+
+class SpeechDocker:
+    """A Docker with one image, one volume and at most one speech container."""
+
+    def __init__(self, image=True, volume=True, whole=True, state="", listed=True, offline=True):
+        self.image, self.volume, self.whole = image, volume, whole
+        self.state, self.listed, self.offline = state, listed, offline
+        self.command = None  # what the existing container runs; None: this version's
+        self.commands = []
+
+    def __call__(self, argv, **kwargs):
+        self.commands.append(list(argv))
+        code, output = self._answer(list(argv))
+        return subprocess.CompletedProcess(argv, code, output, "")
+
+    def _answer(self, argv):
+        code, output = 0, ""
+        if argv[:3] == ["docker", "image", "inspect"]:
+            config = {"Entrypoint": None, "Cmd": SPEECH_IMAGE_COMMAND}
+            code, output = (0, json.dumps(config)) if self.image else (1, "")
+        elif argv[:3] == ["docker", "volume", "inspect"]:
+            code = 0 if self.volume else 1
+        elif argv[:2] == ["docker", "pull"]:
+            self.image = True
+        elif argv[:2] == ["docker", "inspect"]:
+            code, output = self._container(argv[-1])
+        elif argv[:2] == ["docker", "run"] and "--rm" in argv:
+            code = 0 if self.whole else 1
+        elif argv[:2] == ["docker", "run"]:
+            self.state = "running"
+        elif argv[:2] == ["docker", "exec"] and "/proc/1/environ" in " ".join(argv):
+            code = 0 if self.offline else 1
+        elif argv[:2] == ["docker", "exec"] and "POST" not in argv:
+            models = [{"id": speech_sidecar.STT_MODEL}] if self.listed else []
+            output = json.dumps({"data": models})
+        return code, output
+
+    def _container(self, wanted):
+        if not self.state:
+            return 1, ""
+        if "Config.Cmd" in wanted:
+            ours = ["-c", speech_sidecar.STT_BOOT_SCRIPT, *SPEECH_IMAGE_COMMAND]
+            return 0, json.dumps(ours if self.command is None else self.command)
+        return 0, self.state if "State" in wanted else speech_sidecar.SIDECAR_NETWORK
+
+    def did(self, *verbs):
+        """The commands that change something, or those of the verbs asked for."""
+        verbs = verbs or ("pull", "run", "rm", "start", "restart", "network")
+        return [c for c in self.commands if c[1] in verbs and "--rm" not in c]
+
+
+def _speech_start(monkeypatch, docker, **arguments):
+    monkeypatch.setattr(speech_sidecar.subprocess, "run", docker)
+
+    def network(cls):
+        docker.commands.append(["docker", "network", "create"])
+        return True
+
+    monkeypatch.setattr(speech_sidecar.SidecarNetwork, "ensure", classmethod(network))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(SpeechSidecar, "start", REAL_SPEECH_START)
+    monkeypatch.setattr(SpeechSidecar, "problem", "")
+    return SpeechSidecar.start(**arguments)
+
+
+@pytest.mark.parametrize("missing", ["image", "volume", "whole"])
+def test_the_speech_start_names_what_is_missing_and_starts_nothing(level, missing, monkeypatch):
+    docker = SpeechDocker(**{missing: False})
+    started = _speech_start(monkeypatch, docker)
+    assert started is (level == "off")
+    assert bool(docker.did()) is (level == "off")
+    if level == "on":
+        name = speech_sidecar.STT_IMAGE if missing == "image" else speech_sidecar.STT_MODEL
+        assert "air-gapped" in SpeechSidecar.problem
+        assert name in SpeechSidecar.problem
+        # Looking makes nothing either: `docker run -v` would create the volume it looks into.
+        looks = [c for c in docker.commands if "--rm" in c]
+        assert len(looks) == (1 if missing == "whole" else 0)
+        assert all("--pull=never" in c and c[c.index("--network") + 1] == "none" for c in looks)
+    else:
+        assert bool(docker.did("pull")) is (missing == "image")
+
+
+def test_the_speech_container_runs_the_images_command_behind_the_boot_script(level, monkeypatch):
+    docker = SpeechDocker()
+    assert _speech_start(monkeypatch, docker)
+    (run,) = docker.did("run")
+    script = speech_sidecar.STT_BOOT_SCRIPT
+    assert run[run.index(speech_sidecar.STT_IMAGE) :] == [
+        speech_sidecar.STT_IMAGE, "-c", script, *SPEECH_IMAGE_COMMAND,
+    ]  # fmt: skip
+    assert run[run.index("--entrypoint") + 1] == "python"
+    assert ("--pull=never" in run) is (level == "on")
+    assert "HF_HUB_OFFLINE=1" not in run  # the boot script's word, at every start
+
+
+@pytest.mark.parametrize("wait", [True, False])
+def test_an_unlisted_speech_model_is_fetched_only_without_the_air_gap(level, wait, monkeypatch):
+    docker = SpeechDocker(listed=False)
+    assert _speech_start(monkeypatch, docker, wait_for_model=wait) is (level == "off" or not wait)
+    asked = [c for c in docker.commands if c[1] == "exec" and "POST" in " ".join(c)]
+    assert bool(asked) is (level == "off")
+    if level == "on" and wait:
+        assert "air-gapped" in SpeechSidecar.problem
+        assert speech_sidecar.STT_MODEL in SpeechSidecar.problem
+
+
+@pytest.mark.parametrize("state", ["running", "exited"])
+@pytest.mark.parametrize("old", [True, False])
+def test_an_older_speech_container_is_replaced(level, old, state, monkeypatch):
+    docker = SpeechDocker(state=state)
+    docker.command = SPEECH_IMAGE_COMMAND if old else None
+    assert _speech_start(monkeypatch, docker)
+    assert bool(docker.did("rm")) is old
+    assert len(docker.did("run")) == (1 if old else 0)
+    assert len(docker.did("start")) == (1 if state == "exited" and not old else 0)
+
+
+def test_a_refused_speech_start_leaves_the_old_container_alone(level, monkeypatch):
+    docker = SpeechDocker(state="running", whole=False)
+    docker.command = SPEECH_IMAGE_COMMAND
+    assert _speech_start(monkeypatch, docker) is (level == "off")
+    assert bool(docker.did("rm")) is (level == "off")
+
+
+def test_a_running_speech_container_stays_when_its_image_lost_its_name(level, monkeypatch):
+    docker = SpeechDocker(state="running", image=False)
+    assert _speech_start(monkeypatch, docker)
+    assert not docker.did("pull", "run", "rm", "start", "restart")
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_a_speech_server_that_booted_online_restarts_behind_the_air_gap(
+    level, offline, monkeypatch
+):
+    docker = SpeechDocker(state="running", offline=offline)
+    assert _speech_start(monkeypatch, docker)
+    assert bool(docker.did("restart")) is (level == "on" and not offline)
