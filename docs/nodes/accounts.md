@@ -196,8 +196,8 @@ password, API keys, sessions and pairings.
 | `/apikey`, `/apikey new [name]`, `/apikey revoke <name>` | lists, mints and revokes your API keys |
 | `/sessions`, `/sessions revoke <id>`, `/sessions revoke --all` | lists your signed-in sessions, ends one or all; phone and chat pairings are on the web [Account page](#a-lost-or-stolen-phone) |
 | `/logout` | signs this machine out |
-| `/users` | admins only: lists the accounts; to change one, use `ragon-admin node user` on the primary |
-| `/delete-account <your username>` | removes your account, the name confirming it; the last admin cannot |
+| `/users` | admins only: lists people; `/users reset\|promote\|demote\|remove <name> <your password>` needs your own password again |
+| `/delete-account` | removes your account after you type your username; the last admin cannot |
 
 In a Telegram, Discord, Matrix or other chat run by `ragon chat`, only `/whoami` and `/sessions` of these
 exist. There `/sessions` lists your paired chats and `/sessions revoke <n>` unpairs one. Signal has neither.
