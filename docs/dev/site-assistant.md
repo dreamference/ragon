@@ -29,7 +29,9 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
 5. Fixed passages by subject (`TOPICS` in `retrieval.py`): prices, plans, reply times and company matters get
    the companies page's plans, reply times and procurement answers, first in what the model reads; hardware, privacy, sign-in and
    air-gap questions get the section that answers them; sign-in, password, client and website-cookie questions
-   get the named documentation sections (`SECTIONS`), and who makes Ragon comes from the site's footer.
+   and questions about somebody leaving get the named documentation sections (`SECTIONS`), and who makes Ragon
+   comes from the site's footer. A table row in these sections and in the block is given with each cell under its
+   column's name.
    A block on what leaves the machine (`PRIVACY_BLOCK`: the table and air-gap section of the privacy
    reference, the remote-access text, the Mac page's egress-audit statement) goes with every question that is not
    plainly about prices or hardware. It is read from `docs/` when the service starts; a section that is renamed
@@ -41,9 +43,13 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
    do not spell the same way, an unfilled `[[...]]`, or an amount they do not state (`amounts.py`: money, node
    counts, durations, any number from 100 on).
    A finished answer is also refused (`claims.py`) when it says that nothing is sent without naming web search,
-   downloads or updates, and mail or messengers, or names the egress audit without Linux and Windows. The model
-   is asked once more, then the visitor gets the "don't know" line. With the privacy block, or in another
-   language (the check reads an English translation), the answer is held until it is checked.
+   downloads or updates, and mail or messengers, or names the egress audit without Linux and Windows. Such a
+   claim is also refused when it opens the answer, or shuts out its own exceptions ("to anyone", "not even"),
+   with the exceptions listed or not. The model is asked once more, then the visitor gets the "don't know" line.
+   With the privacy block, or an answer that does not read as English whatever the page's language (the check
+   then reads an English translation; no translation, no answer), the answer is held until it is checked. While
+   it is held the service sends `wait` events, which the panel ignores, so that it does not give up.
+   One time limit (60 seconds) covers both asks; an answer cut off by it is withdrawn.
 8. Source links come from the index, never from the model's text.
 
 Kept: counters (printed when the service stops). Not kept: questions, audio, answers, addresses (a salted
