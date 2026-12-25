@@ -35,7 +35,7 @@ def test_the_every_page_line_says_ragon_sends_nothing_and_never_no_cookies():
 
 def test_the_privacy_page_has_both_sections_and_lists_the_planned_networks():
     text = (SITE / "en" / "privacy" / "index.html").read_text(encoding="utf-8")
-    assert "What Ragon sends: nothing" in text and "What this website sets" in text
+    assert "What Ragon does not send" in text and "What this website sets" in text
     for needle in ("Reddit", "Google", "Global Privacy Control", "Do Not Track", "opt out"):
         assert needle in text, needle
 
