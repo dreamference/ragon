@@ -5,6 +5,7 @@ it, in the scratch home (`RAGON_MAC_PREFIX`, as that script's own tests do), wit
 tools, so its removal runs here too.
 """
 
+import ast
 import gzip
 import hashlib
 import os
@@ -128,10 +129,10 @@ def node_home(tmp_path, release_server, node_assets):
         },
     )
     assert install.returncode == 0, install.stdout + install.stderr
-    assert (tmp_path / "admin.log").read_text().splitlines() == INSTALL_CALLS
+    assert (tmp_path / "admin.log").read_text(encoding="utf-8").splitlines() == INSTALL_CALLS
     assert {path.name for path in (home / INSTALL / "bin").iterdir()} == set(RELEASE_BINARIES)
     assert (home / INSTALL / MIRROR).read_bytes() == node_assets[MIRROR]
-    assert (home / ".config/dreamference/node-id").read_text().strip() == NODE_ID
+    assert (home / ".config/dreamference/node-id").read_text(encoding="utf-8").strip() == NODE_ID
     assert not (home / ".config/dreamference/node-advertise.json").exists()
     assert list((home / STATE / "dreamference").glob("install-*.log"))
     assert (home / STATE / "dreamference/logs/admin.log").is_file()
@@ -211,6 +212,19 @@ def home_tree(home):
     """Name every entry, including directories and dangling links."""
     return {path.relative_to(home) for path in home.rglob("*")}
 
+def test_the_install_record_and_packaging_modules_read_their_files_as_utf8():
+    """The files these tests read hold non-ASCII text; Windows reads without a name as cp1252."""
+    tests = Path(__file__).parent
+    bare = []
+    for name in ("test_node_uninstall", "test_mac_install_record", "test_telemetry_export_packaging"):
+        path = tests / f"{name}.py"
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            is_read = isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "read_text"
+            if is_read and not (call.args or any(w.arg == "encoding" for w in call.keywords)):
+                bare.append(f"{name}.py:{call.lineno}")
+    assert not bare, bare
+
+
 
 @pytest.mark.parametrize("setting", [None, "false"], ids=["default", "explicitly-off"])
 def test_node_uninstall_rejects_disabled_switch(node_home, setting):
@@ -231,7 +245,7 @@ def test_node_uninstall_rejects_disabled_switch(node_home, setting):
     assert result.returncode == 2, result.stdout + result.stderr
     assert "--node is disabled" in result.stderr
     assert home_tree(node_home) == installed
-    assert (node_home.parent / "admin.log").read_text().splitlines() == INSTALL_CALLS
+    assert (node_home.parent / "admin.log").read_text(encoding="utf-8").splitlines() == INSTALL_CALLS
 
 
 def test_node_uninstall_removes_node_and_keeps_user_data(node_home):
@@ -259,9 +273,9 @@ def test_node_uninstall_removes_node_and_keeps_user_data(node_home):
     assert home_tree(node_home) == expected_tree
     assert (
         node_home.parent / "admin.log"
-    ).read_text().splitlines() == INSTALL_CALLS + UNINSTALL_CALLS
+    ).read_text(encoding="utf-8").splitlines() == INSTALL_CALLS + UNINSTALL_CALLS
     for relative, content in preserved.items():
-        assert (node_home / relative).read_text() == content
+        assert (node_home / relative).read_text(encoding="utf-8") == content
 
 
 MAC_LABELS = (
@@ -272,7 +286,7 @@ MAC_LABELS = (
 )
 INSTALLER = Path(__file__).parents[1] / "install.sh"
 # The install record's name, as the installer has it.
-RECORD = re.search(r'^MAC_RECORD="\$MAC_PREFIX/([^"]+)"', INSTALLER.read_text(), re.M).group(1)
+RECORD = re.search(r'^MAC_RECORD="\$MAC_PREFIX/([^"]+)"', INSTALLER.read_text(encoding="utf-8"), re.M).group(1)
 SWITCH = "[features]\nnode_uninstall = true\n"
 MAC_TOOLS = {
     # The run is root's in its sandbox, so nothing goes through sudo; what removes is written down.
@@ -473,7 +487,7 @@ def test_a_second_mac_node_uninstall_is_clean(mac_node):
     home, mac = mac_node
     ragon = (home / INSTALL / "bin/ragon").read_bytes()
     assert uninstall_mac(home, mac).returncode == 0
-    log = (mac / "root.log").read_text()
+    log = (mac / "root.log").read_text(encoding="utf-8")
     # Another user's ragon, or a fresh client.
     again = home / INSTALL / "bin/ragon"
     again.parent.mkdir(parents=True, exist_ok=True)
@@ -487,7 +501,7 @@ def test_a_second_mac_node_uninstall_is_clean(mac_node):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "no Ragon node is left" in result.stdout
-    assert (mac / "root.log").read_text() == log
+    assert (mac / "root.log").read_text(encoding="utf-8") == log
 
 
 def refused_mac(home, mac, *args, **env):
@@ -530,7 +544,7 @@ def test_mac_node_uninstall_purge_keeps_a_codex_home_of_others(mac_node):
     result = uninstall_mac(home, mac, "--purge", CODEX_HOME=str(home / ".codex"))
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (home / ".codex/auth.json").read_text() == "codex"
+    assert (home / ".codex/auth.json").read_text(encoding="utf-8") == "codex"
     assert f"Kept: {home}/.codex (CODEX_HOME names it" in result.stdout
     for path in (".local/bin/ragon", INSTALL / "bin/ragon", INSTALL / "VERSION"):
         assert f"  {home / path} (this user's client)" in result.stdout
@@ -589,7 +603,7 @@ def test_mac_node_uninstall_keeps_what_a_person_put_under_the_nodes_names(mac_no
 
     assert result.returncode == 0, result.stdout + result.stderr
     for path in mine:
-        assert path.is_file() and path.read_text() == "a person's", path
+        assert path.is_file() and path.read_text(encoding="utf-8") == "a person's", path
     # One line for each owner says how to remove the rest, and a shell reads it as it is.
     by_hand = [
         shlex.split(line.partition(HAND)[2]) for line in result.stdout.splitlines() if HAND in line
@@ -657,7 +671,7 @@ def test_mac_node_uninstall_prints_no_command_for_a_folder_above_the_nodes(mac_n
     home, mac = mac_node
     logs = mac / "Library/Logs/Ragon"
     record = mac / "lib/ragon" / RECORD
-    lines = record.read_text().splitlines(keepends=True)
+    lines = record.read_text(encoding="utf-8").splitlines(keepends=True)
     record.write_text("".join(line for line in lines if not line.endswith(f"\t{logs}\n")))
 
     result = uninstall_mac(home, mac)
