@@ -211,3 +211,31 @@ def test_a_missing_row_source_and_an_unhashable_family_are_caught(copy_root: Pat
     errors = _edit(copy_root, change)
     assert any("source" in e and "none.md" in e for e in errors)
     assert any("unknown family" in e for e in errors)
+
+
+def test_the_mac_conversation_counts_are_what_the_node_starts_with():
+    """The front page's fit table and the companies page state one figure (#3706)."""
+    from dreamference.hardware.metal_recipes import METAL_PLANNED_CONVERSATIONS
+
+    root = Path(__file__).resolve().parents[1]
+    table = json.loads((root / "release" / "fit-table.json").read_text(encoding="utf-8"))
+    stated = {
+        row["memory_gb"]: row["conversations"]["value"]
+        for row in table["rows"]
+        if row["os"] == "macos" and "conversations" in row
+    }
+    assert stated == METAL_PLANNED_CONVERSATIONS
+    words = {2: "two", 4: "four"}
+    companies = json.loads(
+        (root / "website" / "i18n" / "next" / "companies" / "en.json").read_text(encoding="utf-8")
+    )
+    for memory_gb, key in ((64, "companies.page_m5pro"), (128, "companies.page_m5max")):
+        said = f"{words[METAL_PLANNED_CONVERSATIONS[memory_gb]]} conversations at once"
+        assert said in companies[key].lower()
+    front = (root / "website" / "index.html").read_text(encoding="utf-8")
+    body = front.split('<table class="fit-table"', 1)[1].split("</table>", 1)[0]
+    for chip_row in body.split("<tr>"):
+        if "macOS" in chip_row and '<span class="fit-kind">estimated' in chip_row:
+            memory_gb = 64 if "64 GB" in chip_row else 128
+            count = METAL_PLANNED_CONVERSATIONS[memory_gb]
+            assert f'<span class="fit-val">{count}</span>' in chip_row
