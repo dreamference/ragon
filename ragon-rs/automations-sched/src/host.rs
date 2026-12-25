@@ -103,15 +103,21 @@ pub fn local_timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string())
 }
 
-/// The account's home directory: `HOME`, else `USERPROFILE` (Windows has no `HOME`). Empty values
+/// The account's home directory: `HOME`; on Windows `USERPROFILE`, else `HOME`. Empty values
 /// count as unset.
 pub fn home_dir() -> Option<PathBuf> {
-    home_dir_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+    let (home, profile) = (std::env::var_os("HOME"), std::env::var_os("USERPROFILE"));
+    if cfg!(windows) {
+        home_dir_from(profile, home)
+    } else {
+        home_dir_from(home, profile)
+    }
 }
 
-/// [`home_dir`] over given values, so it is testable without touching the environment.
-pub fn home_dir_from(home: Option<OsString>, userprofile: Option<OsString>) -> Option<PathBuf> {
-    [home, userprofile].into_iter().flatten().find(|value| !value.is_empty()).map(PathBuf::from)
+/// The first of two values that is set and not empty, so the rule is testable without touching
+/// the environment.
+pub fn home_dir_from(first: Option<OsString>, second: Option<OsString>) -> Option<PathBuf> {
+    [first, second].into_iter().flatten().find(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 /// How many times `/proc/locks` is read before a lock counts as not held. The kernel hands the
