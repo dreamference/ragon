@@ -41,8 +41,20 @@ def _exec_argv(unit: str) -> list[str]:
 
 
 def _free(port: int) -> bool:
+    """Whether nothing listens on the loopback `port`; refused, the probe leaves no connection."""
     with socket.socket() as probe:
         return probe.connect_ex(("127.0.0.1", port)) != 0
+
+
+def _arrives(plane: socket.socket, wait: float) -> bool:
+    """Whether the listener receives one connection within `wait` seconds; it is closed unread."""
+    plane.settimeout(max(wait, 0.1))
+    try:
+        inbound, _ = plane.accept()
+    except TimeoutError:
+        return False
+    inbound.close()
+    return True
 
 
 def _read_ping(inbound: socket.socket) -> bool:
@@ -180,10 +192,16 @@ def test_the_rendered_unit_opens_a_real_reverse_forward_against_a_loopback_sshd(
             time.sleep(1)
             tunnel = subprocess.Popen(argv, stderr=subprocess.PIPE, text=True)
             deadline = time.time() + 20
+            # A bound port only says sshd took the forward; the forward is there once it carries. The
+            # poll connects exactly once, when the port is bound, and that connection is the one waited
+            # for at the listener before the ping: the queue of `listen(1)` holds two, and behind the
+            # probes left there the ping's own connection was dropped and came back only at a later
+            # SYN retransmission, seconds behind. Nothing is left queued when the ping follows.
             while time.time() < deadline and _free(BOX_TUNNEL_PORT):
                 assert tunnel.poll() is None, tunnel.stderr.read()
                 time.sleep(0.2)
-            assert not _free(BOX_TUNNEL_PORT), "the box's loopback tunnel port never opened"
+            carried = _arrives(plane, deadline - time.time())
+            assert carried, "the box's reverse forward never carried a connection to the listener"
             assert _ping_through(BOX_TUNNEL_PORT, plane) == b"ping"
         finally:
             for proc in (tunnel, daemon):
