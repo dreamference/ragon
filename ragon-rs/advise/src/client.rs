@@ -1,8 +1,11 @@
 //! A small blocking HTTP/1.1 client for the advisor's OpenAI-style server: `GET /v1/models` (the
 //! probe) and `POST /v1/chat/completions`. The channel is `https` to a paired node: the connection
 //! trusts the node's pinned CA and nothing else (no system roots, no proxy, no redirect), so the node's
-//! identity, not its name or its address, says it is the paired node (AD1 F2). Plain `http` is for the
+//! identity, not its name or its address, says it is the paired node (AD1 F2). The authority of a
+//! cluster signs for every machine of it, so a certificate with a role of a cluster also has to name
+//! the paired node's id (`ragon_remote_node::primary_trust`). Plain `http` is for the
 //! same machine only (a loopback address), and the bearer token never goes over it to another.
+use ragon_remote_node::primary_trust;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
@@ -20,6 +23,8 @@ pub struct Endpoint {
     pub https: bool,
     /// The paired node's pinned CA, PEM. Required for `https`; `None` refuses the connection.
     pub ca_pem: Option<String>,
+    /// The id of the paired node whose CA that is, when it is known.
+    pub node: Option<String>,
 }
 
 /// `http://host:port` or `https://host:port` (a path is ignored). `None` for anything else.
@@ -45,7 +50,7 @@ pub fn parse_url(url: &str, token: Option<String>) -> Option<Endpoint> {
             None => (authority, default_port),
         }
     };
-    (!host.is_empty()).then(|| Endpoint { host: host.to_string(), port, token, https, ca_pem: None })
+    (!host.is_empty()).then(|| Endpoint { host: host.to_string(), port, token, https, ca_pem: None, node: None })
 }
 
 /// A loopback address literal: the one place plain `http` and a bare token are allowed, because
@@ -97,14 +102,16 @@ fn read_reply(reader: impl Read) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn request_tls(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>) -> Result<Response, String> {
+/// The TLS configuration of a call to the paired node: nothing is sent before it has passed.
+pub(crate) fn pinned(ep: &Endpoint) -> Result<rustls::ClientConfig, String> {
     let pem = ep.ca_pem.as_deref().ok_or("no pinned CA")?;
-    let ca = reqwest::Certificate::from_pem(pem.as_bytes()).map_err(|e| e.to_string())?;
+    primary_trust::given(&[primary_trust::Given { pem: pem.as_bytes().to_vec(), node: ep.node.clone() }])
+}
+
+fn request_tls(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, timeout: Option<Duration>) -> Result<Response, String> {
     let host = if ep.host.contains(':') { format!("[{}]", ep.host) } else { ep.host.clone() };
     let client = reqwest::blocking::Client::builder()
-        .use_rustls_tls()
-        .tls_built_in_root_certs(false)
-        .add_root_certificate(ca)
+        .use_preconfigured_tls(pinned(ep)?)
         .no_proxy()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -117,7 +124,7 @@ fn request_tls(ep: &Endpoint, method: &str, path: &str, body: Option<&str>, time
     if let Some(token) = &ep.token {
         call = call.bearer_auth(token);
     }
-    let response = call.send().map_err(|e| e.to_string())?;
+    let response = call.send().map_err(|e| primary_trust::refusal(&e).unwrap_or_else(|| e.to_string()))?;
     let status = response.status().as_u16();
     let bytes = read_reply(response)?;
     let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);

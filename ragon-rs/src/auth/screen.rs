@@ -20,6 +20,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use codex_login::{AuthCredentialsStoreMode, AuthDotJson, AuthKeyringBackendKind, AuthManager};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ragon_remote_node::primary_trust::Trust;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -728,7 +729,11 @@ fn client(node: &Node) -> anyhow::Result<reqwest::Client> {
     if let Some(ca) = &node.ca {
         // The password goes only to the gate whose CA was pinned at first contact.
         let pem = std::fs::read(ca)?;
-        builder = builder.tls_built_in_root_certs(false).add_root_certificate(reqwest::Certificate::from_pem(&pem)?);
+        let authority = reqwest::Certificate::from_pem(&pem)?;
+        builder = match super::pin::node_of(ca) {
+            Some(id) => crate::proxy::trusting(builder, &Trust { pem, node: Some(id), at_door: super::pin::shows_door(&node.gate), system: false, any_name: false }),
+            None => builder.tls_built_in_root_certs(false).add_root_certificate(authority),
+        };
     }
     // At the overlay name: the proven addresses, the pin only, no redirect (REMOTE_ACCESS §16.4.1).
     Ok(crate::proxy::bound_for(&node.gate, builder).build()?)

@@ -621,6 +621,91 @@ describe("the session and the trust root", () => {
     }
   });
 
+  // Tracker #2430. A primary shows its machine's own authority at the page and the model port, and the
+  // cluster's at its door; the launcher keeps the one that is not the pin beside it.
+  const MACHINE = CA.replace("AAAA", "MMMM");
+  const DOOR = CA.replace("AAAA", "DDDD");
+  it.each([
+    ["first met at its door, used there", "https://primary.example", { "machine-ca.pem": MACHINE }, CA, MACHINE],
+    ["first met at its door, used at its model port", "https://primary.example:8000", { "machine-ca.pem": MACHINE }, MACHINE, MACHINE],
+    ["first met at its model port, used at its door", "https://primary.example", { "door-ca.pem": DOOR }, DOOR, CA],
+    ["used over the VPN", "https://ragon-1.netbird.selfhosted", { "machine-ca.pem": MACHINE }, MACHINE, MACHINE],
+    ["met at an older door", "https://primary.example", {}, CA, CA],
+  ])("asks a primary %s, by the authority each port shows", async (_case, gate, kept, atGate, atPage) => {
+    const { home } = accountFixture();
+    try {
+      fs.writeFileSync(path.join(home, "config.toml"), `chatgpt_base_url = "${gate}/backend-api/"`);
+      for (const [file, pem] of Object.entries(kept)) fs.writeFileSync(path.join(home, "nodes", NODE, file), pem);
+      const seen: [string, string | null][] = [];
+      const { transport } = node(granted);
+      const session = new AdminSession(() => home, home, (request) => {
+        seen.push([request.method, request.ca]);
+        return transport(request);
+      });
+      expect(await answer(session)).toEqual({ ok: true });
+      expect(seen).toEqual([["GET", atGate], ["POST", atPage]]);
+      expect(await session.caFor(NODE)).toBe(atPage);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("asks nobody by a kept authority whose pin is gone", async () => {
+    const { home } = accountFixture();
+    try {
+      fs.rmSync(pinnedCaPath(home, NODE));
+      for (const file of ["machine-ca.pem", "door-ca.pem"]) fs.writeFileSync(path.join(home, "nodes", NODE, file), MACHINE);
+      const transport = vi.fn<AdminTransport>();
+      const session = new AdminSession(() => home, home, transport);
+      expect(await session.state()).toEqual({ wants: null });
+      expect(await session.signIn(server, "signIn", username, "fixture-password")).toMatchObject({ ok: true });
+      expect(transport).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["its own machine", "a stranger"])("sends the password to the page of a primary met at its door only when it is %s", async (who) => {
+    const { home } = accountFixture();
+    const dir = path.join(home, "tls");
+    fs.mkdirSync(dir);
+    const openssl = (...args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "ignore" });
+    for (const name of ["cluster", "machine", "stranger"]) {
+      openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", `/CN=${name}`, "-keyout", `${name}.key`, "-out", `${name}.pem`);
+    }
+    const signer = who === "a stranger" ? "stranger" : "machine";
+    fs.writeFileSync(path.join(dir, "ext"), "subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n");
+    openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=page", "-keyout", "page.key", "-out", "page.csr");
+    openssl("x509", "-req", "-in", "page.csr", "-CA", `${signer}.pem`, "-CAkey", `${signer}.key`, "-CAcreateserial", "-days", "1", "-extfile", "ext", "-out", "page.pem");
+    const asked: string[] = [];
+    const read = (file: string) => fs.readFileSync(path.join(dir, file));
+    const primary = https.createServer({ key: read("page.key"), cert: read("page.pem") }, (req, res) => {
+      asked.push(req.url ?? "");
+      res.end(granted.body);
+    });
+    try {
+      await new Promise<void>((resolve) => primary.listen(0, "localhost", resolve));
+      const port = String((primary.address() as AddressInfo).port);
+      vi.stubEnv("RAGON_E2E_ADMIN_WEB_PORT", port);
+      vi.resetModules();
+      const fresh = await import("./admin-connection");
+      fs.writeFileSync(path.join(home, "config.toml"), 'chatgpt_base_url = "https://localhost/backend-api/"');
+      fs.writeFileSync(pinnedCaPath(home, NODE), read("cluster.pem"));
+      fs.writeFileSync(path.join(home, "nodes", NODE, "machine-ca.pem"), read("machine.pem"));
+      const session = new fresh.AdminSession(() => home, home);
+      const atDoor = { request: async () => ({ result: { ...identity, issuer: "https://localhost" } }) };
+      await session.signIn(atDoor, "signIn", username, "fixture-password");
+      const own = who === "its own machine";
+      expect(asked).toEqual(own ? ["/api/auth/login"] : []);
+      expect((await session.target())?.url ?? null).toBe(own ? `https://localhost:${port}` : null);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+      primary.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     [{ status: 400, body: '{"error":"invalid_grant"}' }, { ok: false, reason: "password", seconds: 0 }],
     [{ status: 400, body: '{"error":"invalid_grant"}', headers: { "retry-after": "1" } }, { ok: false, reason: "password", seconds: 1 }],
@@ -877,16 +962,16 @@ describe("the transport (a loopback server with its own certificate)", () => {
       const port = (server.address() as AddressInfo).port;
       const url = `https://127.0.0.1:${port}/api/admin/nodes`;
       try {
-        const reply = await pinnedHttps({ method: "GET", url, ca: good.cert, headers, body: null });
+        const reply = await pinnedHttps({ method: "GET", url, ca: good.cert, node: null, headers, body: null });
         expect(reply).toMatchObject({ status: 200, body: '{"ok":true}' });
         // The reply's headers come back lower-cased, so Retry-After can reach the Ask box.
         expect(reply.headers?.["content-type"]).toBe("application/json");
         expect(reply.bodyBytes).toBeUndefined();
         expect(requests).toEqual([`GET /api/admin/nodes Bearer t host=127.0.0.1:${port}`]);
-        await expect(pinnedHttps({ method: "GET", url, ca: other.cert, headers, body: null })).rejects.toThrow(/pinned CA/);
+        await expect(pinnedHttps({ method: "GET", url, ca: other.cert, node: null, headers, body: null })).rejects.toThrow(/pinned CA/);
         expect(requests).toHaveLength(1);
         // The name must match too: a CA-signed certificate for another host is refused.
-        await expect(pinnedHttps({ method: "GET", url: `https://localhost:${port}/x`, ca: good.cert, headers, body: null })).resolves.toMatchObject({ status: 200 });
+        await expect(pinnedHttps({ method: "GET", url: `https://localhost:${port}/x`, ca: good.cert, node: null, headers, body: null })).resolves.toMatchObject({ status: 200 });
       } finally {
         server.close();
       }
@@ -903,7 +988,7 @@ describe("the transport (a loopback server with its own certificate)", () => {
       await new Promise<void>((resolve) => wrong.listen(0, "127.0.0.1", resolve));
       try {
         const url = `https://127.0.0.1:${(wrong.address() as AddressInfo).port}/x`;
-        await expect(pinnedHttps({ method: "GET", url, ca: named.cert, headers, body: null })).rejects.toThrow(/pinned CA/);
+        await expect(pinnedHttps({ method: "GET", url, ca: named.cert, node: null, headers, body: null })).rejects.toThrow(/pinned CA/);
       } finally {
         wrong.close();
       }
@@ -916,7 +1001,7 @@ describe("the transport (a loopback server with its own certificate)", () => {
       await new Promise<void>((resolve) => resetting.listen(0, "127.0.0.1", resolve));
       try {
         const url = `https://127.0.0.1:${(resetting.address() as AddressInfo).port}/x`;
-        await expect(pinnedHttps({ method: "GET", url, ca: good.cert, headers, body: null })).rejects.toThrow(/did not answer/);
+        await expect(pinnedHttps({ method: "GET", url, ca: good.cert, node: null, headers, body: null })).rejects.toThrow(/did not answer/);
       } finally {
         resetting.close();
       }
@@ -926,7 +1011,7 @@ describe("the transport (a loopback server with its own certificate)", () => {
   });
 
   it.skipIf(!openssl)("shows the page a plain sentence when nothing listens, never the address", async () => {
-    await expect(pinnedHttps({ method: "GET", url: "https://127.0.0.1:1/x", ca: CA, headers, body: null })).rejects.toThrow(/^The primary did not answer\.$/);
+    await expect(pinnedHttps({ method: "GET", url: "https://127.0.0.1:1/x", ca: CA, node: null, headers, body: null })).rejects.toThrow(/^The primary did not answer\.$/);
   });
 
   it("reads the primary's public certificate authority without a token, and says when there is none", async () => {
@@ -944,7 +1029,7 @@ describe("the transport (a loopback server with its own certificate)", () => {
     expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: "PEM", ...own } });
     expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: null, web: null } });
     expect(await ask()).toEqual({ status: 500, body: {} });
-    expect(seen[0]).toEqual({ method: "GET", url: `${origin}/ragon/v1/ca.pem`, ca: CA, headers: {}, body: null });
+    expect(seen[0]).toEqual({ method: "GET", url: `${origin}/ragon/v1/ca.pem`, ca: CA, node: NODE, headers: {}, body: null });
     await expect(forwarder.forward({ type: "admin/public/authority", path: "/x" })).rejects.toBeInstanceOf(AdminRefusal);
     expect(seen).toHaveLength(3);
   });
