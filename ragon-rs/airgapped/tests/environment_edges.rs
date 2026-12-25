@@ -126,6 +126,9 @@ fn the_process_environment_is_read_as_the_command_would_see_it() {
     let gate = home.join(".local/state/dreamference/model-gate/runtime");
     write(&gate.join("app-server.sock"), "");
     assert!(host_sockets_at(true).contains(&gate), "#2166");
+    let door = home.join(".local/state/dreamference/door");
+    write(&door.join("web.sock"), "");
+    assert!(host_sockets_at(true).contains(&door), "#2409");
     assert!(host_sockets().contains(&run.join("bus")));
     assert!(host_sockets_at(true).contains(&run.join("bus")));
     assert_eq!(host_sockets_at(false), Vec::<PathBuf>::new());
