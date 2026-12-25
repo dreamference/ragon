@@ -808,7 +808,7 @@ pub fn export_read_only_network_choice() {
         return;
     }
     let user_args: Vec<String> = std::env::args().skip(1).collect();
-    if network_refused(&user_args, &config_layers()) {
+    if network_refused(&user_args, &config_layers(), crate::home::old_home_refuses_network()) {
         // SAFETY: see above; no other thread can be reading the environment yet.
         unsafe { std::env::set_var(ragon_airgapped::READ_ONLY_NETWORK_ENV_VAR, "off") };
     }
@@ -823,10 +823,11 @@ pub fn read_only_network_now() -> bool {
 
 /// Whether the user set `sandbox_workspace_write.network_access = false`: the last `-c` of the key
 /// decides, then the configuration files (a later layer before an earlier one). `layers` are as
-/// [`config_layers`] returns them.
-fn network_refused(user_args: &[String], layers: &[(String, toml::Table)]) -> bool {
+/// [`config_layers`] returns them. `old_home` is [`crate::home::old_home_refuses_network`]: it holds
+/// whatever the files say, and only a `-c` goes before it.
+fn network_refused(user_args: &[String], layers: &[(String, toml::Table)], old_home: bool) -> bool {
     let cli = network_after(config_settings(user_args)).and_then(|value| value.as_bool());
-    let access = cli.or_else(|| {
+    let access = cli.or(old_home.then_some(false)).or_else(|| {
         layers.iter().rev().find_map(|(_, table)| table.get("sandbox_workspace_write")?.get("network_access")?.as_bool())
     });
     access == Some(false)
@@ -1435,25 +1436,28 @@ mod tests {
         let refused = layers(&[("user.toml", "[sandbox_workspace_write]\nnetwork_access = false\n")]);
         let allowed = layers(&[("user.toml", "[sandbox_workspace_write]\nnetwork_access = true\n")]);
         // Nothing said, or the launcher's own `true`: the read-only sandbox gets the network.
-        assert!(!network_refused(&[], &layers(&[])));
-        assert!(!network_refused(&[], &allowed));
-        assert!(network_refused(&[], &refused));
+        assert!(!network_refused(&[], &layers(&[]), false));
+        assert!(!network_refused(&[], &allowed, false));
+        assert!(network_refused(&[], &refused, false));
+        assert!(network_refused(&[], &allowed, true), "the old home folder's refusal holds");
+        assert!(!network_refused(&args(&["-c", "sandbox_workspace_write.network_access=true"]), &allowed, true));
         // A project's file is a later layer than the user's.
         let project = layers(&[("user.toml", "[sandbox_workspace_write]\nnetwork_access = true\n"), ("project.toml", "sandbox_workspace_write.network_access = false\n")]);
-        assert!(network_refused(&[], &project));
+        assert!(network_refused(&[], &project, false));
         // The command line beats the files, and its last word counts.
-        assert!(network_refused(&args(&["-c", "sandbox_workspace_write.network_access=false"]), &allowed));
-        assert!(network_refused(&args(&["--config=sandbox_workspace_write.network_access = false"]), &layers(&[])));
-        assert!(network_refused(&args(&["-csandbox_workspace_write.network_access=false"]), &layers(&[])));
-        assert!(network_refused(&args(&["-c", "sandbox_workspace_write={network_access=false}"]), &allowed));
-        assert!(network_refused(&args(&["exec", "--", "-csandbox_workspace_write.network_access=true"]), &refused));
-        assert!(!network_refused(&args(&["-c", "sandbox_workspace_write.network_access=true"]), &refused));
+        assert!(network_refused(&args(&["-c", "sandbox_workspace_write.network_access=false"]), &allowed, false));
+        assert!(network_refused(&args(&["--config=sandbox_workspace_write.network_access = false"]), &layers(&[]), false));
+        assert!(network_refused(&args(&["-csandbox_workspace_write.network_access=false"]), &layers(&[]), false));
+        assert!(network_refused(&args(&["-c", "sandbox_workspace_write={network_access=false}"]), &allowed, false));
+        assert!(network_refused(&args(&["exec", "--", "-csandbox_workspace_write.network_access=true"]), &refused, false));
+        assert!(!network_refused(&args(&["-c", "sandbox_workspace_write.network_access=true"]), &refused, false));
         assert!(!network_refused(
             &args(&["-c", "sandbox_workspace_write.network_access=false", "-c", "sandbox_workspace_write.network_access=true"]),
-            &layers(&[])
+            &layers(&[]),
+            false
         ));
         // Another key, or a value that is not a boolean, says nothing.
-        assert!(!network_refused(&args(&["-c", "sandbox_mode=read-only", "-c", "sandbox_workspace_write.network_access=nope"]), &layers(&[])));
+        assert!(!network_refused(&args(&["-c", "sandbox_mode=read-only", "-c", "sandbox_workspace_write.network_access=nope"]), &layers(&[]), false));
     }
 
     #[test]

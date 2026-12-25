@@ -116,6 +116,55 @@ export function userHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.
   return (platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) || null;
 }
 
+/** On Windows the folder that `HOME` names beside another profile folder: `ragon` kept its files there before it went
+ *  by the profile folder (`ragon_airgapped::old_home_dir`). They stay there; what they hold back still counts. */
+export function oldHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== "win32" || !env.HOME || !env.USERPROFILE) return null;
+  const spelled = (folder: string) => folder.replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
+  const real = (folder: string) => {
+    try {
+      return fs.realpathSync.native(folder);
+    } catch {
+      return spelled(folder);
+    }
+  };
+  const same = spelled(env.HOME) === spelled(env.USERPROFILE) || real(env.HOME) === real(env.USERPROFILE);
+  return same ? null : env.HOME;
+}
+
+/** In `ragon`'s home folder: the old home folder the user was told of, by the launcher or here (`OLD_HOME_MARKER`). */
+const OLD_HOME_MARKER = ".old-home-told";
+
+/** What to say once of the files left in `oldHome`, or null: there are none, it was said, or `CODEX_HOME` was chosen. */
+export function oldHomeNotice(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): { message: string; detail: string; told: () => void } | null {
+  const old = oldHome(env, platform);
+  const home = codexHome(env, platform);
+  if (!old || !home || env.CODEX_HOME) return null;
+  const marker = path.join(home, OLD_HOME_MARKER);
+  try {
+    if (fs.readFileSync(marker, "utf8").trim() === old) return null;
+  } catch {
+    // Not said yet.
+  }
+  const data = path.join(old, ".ragon");
+  const left = [data, path.join(old, ".config", "dreamference", "config.toml")].filter((file) => fs.existsSync(file));
+  if (left.length === 0) return null;
+  return {
+    message: "Your earlier Ragon files are in another folder",
+    detail: `On Windows Ragon now keeps its files in ${home}, not in the folder that HOME names. Your earlier files are still in ${left.join(" and ")}: nothing was copied, moved or deleted, so sign-in, threads and settings start anew.`
+      + (left.includes(data) ? ` To go on with them, set the CODEX_HOME environment variable to ${data} and restart Ragon.` : "")
+      + ' An air gap or "no network" set there still holds.',
+    told: () => {
+      try {
+        // Not into a folder that is not there: `ragon` makes it, and copies what it finds of Codex then.
+        if (fs.existsSync(home)) fs.writeFileSync(marker, old);
+      } catch {
+        // Said again at the next start.
+      }
+    },
+  };
+}
+
 /** `ragon`'s home folder: `$CODEX_HOME`, else `.ragon` in the user's home. */
 export function codexHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | null {
   if (env.CODEX_HOME) return env.CODEX_HOME;

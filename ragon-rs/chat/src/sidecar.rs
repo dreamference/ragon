@@ -160,8 +160,10 @@ impl AirgapWatch {
             }
         }
         let user_cfg = home.join(".config/dreamference/config.toml");
-        if !paths.contains(&user_cfg) {
-            paths.push(user_cfg);
+        for user_cfg in ragon_airgapped::with_old_home(&user_cfg) {
+            if !paths.contains(&user_cfg) {
+                paths.push(user_cfg);
+            }
         }
         let startup_sup_env =
             supervisor_env_airgapped(std::env::var("RAGON_AIRGAPPED").ok().as_deref());

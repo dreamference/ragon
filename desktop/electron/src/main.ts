@@ -36,7 +36,7 @@ import {
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
-import { codexHome, findAdminTool, findRagon, remoteSessionsEnabled } from "./bridge";
+import { codexHome, findAdminTool, findRagon, oldHomeNotice, remoteSessionsEnabled } from "./bridge";
 import { desktopFileEdit, FileEdits } from "./file-edit";
 import { officePreview } from "./office";
 import { findEditors, openCommand, openOrReveal, terminalCommand, type Editor } from "./editors";
@@ -763,6 +763,11 @@ export async function main(options: MainOptions): Promise<void> {
     openWindow({ kind: "full", view: last ? (options.work ? "work" : "ask") : saved.view, bounds: saved.bounds, maximized: saved.maximized, target: last ? options.work ?? undefined : undefined });
   }
   if (restored.length === 0) showView(options.work ? "work" : "ask", options.work ?? undefined);
+  // Files that Ragon kept in another home folder before: said once.
+  const earlier = options.audit === null ? oldHomeNotice() : null;
+  if (earlier) {
+    void dialog.showMessageBox({ type: "info", message: earlier.message, detail: earlier.detail, buttons: ["OK"] }).then(earlier.told);
+  }
   // The pet, when Settings › Pets has it on (never in the egress audit's session).
   if (options.audit === null) syncPet();
   // Earlier questions (recall.ts): the skill and the copies' folder as Settings › Memories says.

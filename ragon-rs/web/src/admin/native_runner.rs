@@ -251,7 +251,25 @@ fn known_node_ids(home: &Path) -> Vec<String> {
     out
 }
 
+/// The first of `files` that sets the air gap, or cannot be read.
+fn sets_airgap(files: &[PathBuf]) -> Option<&PathBuf> {
+    files.iter().find(|file| {
+        ragon_airgapped::read_file(file).is_some_and(|text| {
+            let read = [((*file).clone(), text)];
+            ragon_airgapped::resolve_read(None, None, &read).level == ragon_airgapped::Level::On
+        })
+    })
+}
+
+/// The user-level files beside the one Admin writes: on Windows the one in the folder that `HOME` names.
+fn old_config_paths(home: &Path) -> Vec<PathBuf> {
+    ragon_airgapped::with_old_home(&user_config_path(home)).split_off(1)
+}
+
 fn node_airgap_level(home: &Path) -> String {
+    if sets_airgap(&old_config_paths(home)).is_some() {
+        return "on".to_string();
+    }
     let cfg = user_config_path(home);
     if let Ok(text) = std::fs::read_to_string(&cfg)
         && let Ok(parsed) = text.parse::<toml::Table>()
@@ -1242,6 +1260,13 @@ fn air_gap_status(home: &Path, not_confirmed: impl Fn(&Path) -> Option<String>) 
     )
 }
 
+/// Admin does not answer "off" while a file that it does not write keeps the air gap on.
+fn refused_by_old_home(files: &[PathBuf]) -> Option<Value> {
+    let file = sets_airgap(files)?;
+    let why = format!("Air-gap stays on: {} still says so. Change ragon_airgapped there first.", file.display());
+    Some(refused(&why, "stricter_tier"))
+}
+
 fn action_airgap_set(home: &Path, inputs: &Value) -> Value {
     set_air_gap(home, inputs, telemetry_export::ended, telemetry_export::lifted)
 }
@@ -1270,6 +1295,11 @@ fn set_air_gap(
             "Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped.",
             "stricter_tier",
         );
+    }
+    if wanted == "off"
+        && let Some(refusal) = refused_by_old_home(&old_config_paths(home))
+    {
+        return refusal;
     }
     let path = user_config_path(home);
     let mut table = std::fs::read_to_string(&path)
@@ -2855,6 +2885,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_file_that_admin_does_not_write_holds_the_air_gap_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("config.toml");
+        let files = [old.clone()];
+        assert!(refused_by_old_home(&files).is_none(), "no file");
+        std::fs::write(&old, "ragon_airgapped = \"off\"\n").unwrap();
+        assert!(refused_by_old_home(&files).is_none());
+        for text in ["ragon_airgapped = \"on\"\n", "note = \"open\nragon_airgapped = \"off\"\n"] {
+            std::fs::write(&old, text).unwrap();
+            let refusal = refused_by_old_home(&files).expect("it says on, or cannot be read");
+            assert_eq!(refusal["ok"], false, "{refusal}");
+            assert!(refusal["summary"].as_str().unwrap().contains(&old.display().to_string()), "{refusal}");
+        }
+    }
 
     #[test]
     fn the_air_gap_is_confirmed_only_after_the_telemetry_export_ended() {
