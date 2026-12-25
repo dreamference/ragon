@@ -552,6 +552,30 @@ def test_a_claim_left_by_a_dead_process_does_not_hold_the_store(
     assert not claim.exists()
 
 
+def _files_of_a_change(module, store: Path) -> tuple[list[str], bytes | None, list[str]]:
+    """The files of an unused store while `module` changes it, the claim's text, the files after."""
+    claim = store / ".cloud-store.claim"
+    with module.CloudTasks(str(store)).changing():
+        held = sorted(entry.name for entry in store.iterdir())
+        side = claim.read_bytes() if claim.exists() else None
+    return held, side, sorted(entry.name for entry in store.iterdir())
+
+
+_CLAIMED_BY_WINDOWS = (
+    [".cloud-store.claim", ".cloud-store.lock"],
+    b"windows",
+    [".cloud-store.lock"],
+)
+
+
 def test_a_store_no_windows_host_has_used_gets_no_claim_file(tmp_path: Path) -> None:
-    with CloudTasks(str(tmp_path)).changing():
-        assert [entry.name for entry in tmp_path.iterdir()] == []
+    """On native Windows this process is the host that uses the store: it claims, then releases."""
+    expected = _CLAIMED_BY_WINDOWS if mgc.fcntl is None else ([], None, [])
+    assert _files_of_a_change(mgc, tmp_path) == expected
+
+
+def test_a_windows_host_claims_from_its_first_use_of_the_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _windows_host(monkeypatch)
+    assert _files_of_a_change(host, tmp_path) == _CLAIMED_BY_WINDOWS
