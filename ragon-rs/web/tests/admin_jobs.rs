@@ -2401,9 +2401,9 @@ sys.exit(2)
     assert_ne!(jw["result"]["summary"], j1["result"]["summary"]);
 }
 
-/// Tracker #1913: the records are what the node's `job.status` answers, with `changed` inside `fields`.
+/// Tracker #1913 and #2537: the records are what the node's `job.status` answers, with `changed` inside `fields`.
 #[tokio::test]
-async fn a_failed_rollback_says_whether_the_version_changed() {
+async fn a_failed_update_says_whether_the_version_changed() {
     let (env, board) = with_board("rollback-changed").await;
     let line = "The previous version is installed, but version 0.9.12 failed its health check.";
     let id = "eeeeeeeeeeeeeeee";
@@ -2412,7 +2412,11 @@ async fn a_failed_rollback_says_whether_the_version_changed() {
         ("update.rollback", json!({ "changed": false }), json!({ "summary": line, "changed": false })),
         // Not known, so nothing is claimed.
         ("update.rollback", json!({}), Value::Null),
-        ("update.run", json!({ "changed": true }), Value::Null),
+        ("update.run", json!({ "changed": true }), json!({ "summary": line, "changed": true })),
+        ("update.run", json!({ "changed": false }), json!({ "summary": line, "changed": false })),
+        ("update.roll", json!({ "changed": true }), json!({ "summary": line, "changed": true })),
+        ("update.roll", json!({ "changed": false }), json!({ "summary": line, "changed": false })),
+        ("update.run", json!({}), Value::Null),
     ] {
         let mut record = entry(id, N1, action, "failed", "2026-12-01T11:00:00Z");
         record["result"] = json!({ "ok": false, "summary": line, "fields": fields });
