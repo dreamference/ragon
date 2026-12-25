@@ -851,6 +851,12 @@ fn a_run_whose_worktree_is_gone_is_still_ours_when_the_home_is_a_symlink() {
     let (real, home) = (dir.path().join("real"), dir.path().join("home"));
     std::fs::create_dir(&real).unwrap();
     link_dir(&real, &home);
+    // Windows' redirection guard (on in an ssh session) follows no junction that an ordinary account
+    // made (error 448), so there is no linked home to test.
+    if cfg!(windows) && std::fs::metadata(home.join(".")).is_err_and(|e| e.raw_os_error() == Some(448)) {
+        eprintln!("not run: Windows does not let this account follow the junction it made");
+        return;
+    }
     let (rig, work, repo, wt) = managed(rig_with_home(dir, &home), "run-8");
     let branch = "automation/fix-answer/run-8";
     let mut rec = finished("run-8", "fix-answer", NOW, true);
