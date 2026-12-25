@@ -162,6 +162,7 @@ def test_the_readme_and_the_sign_in_page_match_the_site() -> None:
         "business_price",
         "business_terms",
         "business_node",
+        "business_includes",
         "business_text",
         "business_video",
         "enterprise_price",
@@ -359,6 +360,18 @@ def test_business_and_enterprise_include_a_video_call_for_serious_problems(code:
     assert row.count("<svg") == 2 and row.count(f'aria-label="{strings["companies.page_no"]}"') == 1
     assert strings["companies.page_q_serious"] in html.unescape(page)
     assert strings["companies.page_a_serious"] in html.unescape(page)
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_the_business_card_lists_what_the_support_terms_promise(code: str) -> None:
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    line = strings["companies.business_includes"]
+    assert "15" in line
+    if code != "en":
+        assert line != ENGLISH["companies.business_includes"]
+    card = f"<p>{strings['companies.business_node']}</p>\n<p>{line}</p>"
+    for text in (_band(code), _page(code)):
+        assert card in text or card in html.unescape(text)
 
 
 def test_the_certification_sentence_claims_no_standard() -> None:
