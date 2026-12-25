@@ -232,3 +232,16 @@ def test_a_file_that_nothing_uses_does_not_spoil_the_audit(
         close_access(home / name)
     code, said = clean_audit(monkeypatch)
     assert code == 0 and not any("Not checked" in line for line in said), said
+
+
+def test_a_file_that_cannot_be_followed_is_unread_and_a_missing_one_is_not(tmp_path):
+    """What is not there says nothing; what is there and leads nowhere is not checked."""
+    folder, plain, broken = tmp_path / "folder", tmp_path / "plain", tmp_path / "broken"
+    folder.mkdir()
+    plain.write_text("x", encoding="utf-8")
+    broken.symlink_to(tmp_path / "gone")
+    (tmp_path / "link").symlink_to(folder)
+    absent = [folder / "a", tmp_path / "no" / "a", tmp_path / "link" / "a", plain]
+    assert EgressAudit._first_unread(absent) is None
+    for unread in (broken, broken / "a", plain / "a"):
+        assert EgressAudit._first_unread([*absent, unread]) == unread

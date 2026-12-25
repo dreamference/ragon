@@ -902,15 +902,25 @@ pub fn read_file(path: &Path) -> Option<FileRead> {
 }
 
 fn file_tier(path: &Path, result: std::io::Result<String>) -> Option<FileRead> {
-    let dangling = |part: &Path| part.is_symlink() && !part.exists();
     match result {
         Ok(text) => Some(Ok(text)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => path
-            .ancestors()
-            .any(dangling)
-            .then(|| Err("a link on the way to it leads to nothing".into())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (!is_missing(path))
+            .then(|| Err("something on the way to it is no folder, or a link to nothing".into())),
         Err(err) => Some(Err(err.to_string())),
     }
+}
+
+/// Whether nothing is at `path`: the nearest thing on the way to it is a folder. Windows says "not
+/// found" also where a file is in a folder's place.
+fn is_missing(path: &Path) -> bool {
+    for (above, part) in path.ancestors().enumerate() {
+        match part.symlink_metadata() {
+            Ok(_) => return above > 0 && part.is_dir(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 /// Maximum bytes read from any one automation configuration tier.
@@ -2629,7 +2639,13 @@ mod tests {
         assert_eq!(read_file(&dir.join("folder/inner/absent.toml")), None);
 
         std::fs::remove_dir_all(&real).unwrap();
-        let mut unread = vec![through, dir.join("folder/config.toml"), dir.join("folder")];
+        std::fs::write(dir.join("file"), "").unwrap();
+        let mut unread = vec![
+            dir.join("file/config.toml"),
+            through,
+            dir.join("folder/config.toml"),
+            dir.join("folder"),
+        ];
         #[cfg(unix)]
         {
             let file = dir.join("config.toml");

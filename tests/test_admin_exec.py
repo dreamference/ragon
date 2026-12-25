@@ -3267,6 +3267,9 @@ def test_the_admin_air_gap_reads_a_link_to_nothing_as_on_and_no_file_as_off(tmp_
     folder.rmdir()
     folder.symlink_to(tmp_path / "gone")
     assert AdminRunner._read_configured_airgap() == ("on", False)
+    folder.unlink()
+    folder.write_text("not a folder", encoding="utf-8")
+    assert AdminRunner._read_configured_airgap() == ("on", False)
 
 
 def test_a1f3_airgap_stricter_tiers_and_unwritable_targets_refuse_and_rollback(
