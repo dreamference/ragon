@@ -442,8 +442,15 @@ class ClusterDoorSetup:
             return 1
         if ModelGate.local_only():
             cls._say("The model port is closed to the network already.")
-            return 0
-        return cls._replace_gate()
+            code = 0
+        else:
+            code = cls._replace_gate()
+        if code == 0:
+            from dreamference.forge.forge_service import ForgeService
+
+            # This machine's forge asks the sign-in at an address fixed at its start.
+            ForgeService.rebind()
+        return code
 
     @classmethod
     def _replace_gate(cls) -> int:

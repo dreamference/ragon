@@ -28,13 +28,20 @@ GateTls = gate_tls.ModelGateTls
 IPV6_SEPARATOR: Final[str] = ":"
 
 Handler = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
+# Whether a caller's address is served, and over TLS when the second argument says so.
+Admits = Callable[[str, bool], bool]
 
 
 class ModelGateListener(asyncio.AbstractServer):
     """A listening socket that serves each connection over TLS or plain HTTP, by its first byte."""
 
     def __init__(
-        self, sock: socket.socket, handler: Handler, context: ssl.SSLContext, limit: int
+        self,
+        sock: socket.socket,
+        handler: Handler,
+        context: ssl.SSLContext,
+        limit: int,
+        admits: Admits | None = None,
     ) -> None:
         """Set up the listener; `open` starts it.
 
@@ -43,8 +50,11 @@ class ModelGateListener(asyncio.AbstractServer):
             handler: Called with each connection's reader and writer.
             context: The server's TLS context.
             limit: The stream reader's buffer limit.
+            admits: Asked before a caller's first byte is read, and again before it is shown the
+                certificate; a caller it refuses is closed. Everyone is served without it.
         """
         self.sock = sock
+        self.admits = admits
         self.handler = handler
         self.context = context
         self.limit = limit
@@ -55,7 +65,12 @@ class ModelGateListener(asyncio.AbstractServer):
 
     @classmethod
     async def open(
-        cls, address: tuple[str, int], handler: Handler, context: ssl.SSLContext, limit: int
+        cls,
+        address: tuple[str, int],
+        handler: Handler,
+        context: ssl.SSLContext,
+        limit: int,
+        admits: Admits | None = None,
     ) -> "ModelGateListener":
         """Binds `address` and starts accepting.
 
@@ -64,6 +79,7 @@ class ModelGateListener(asyncio.AbstractServer):
             handler: Called with each connection's reader and writer.
             context: The server's TLS context.
             limit: The stream reader's buffer limit.
+            admits: Which callers are served, as `__init__` takes it.
 
         Returns:
             ModelGateListener: The running listener.
@@ -72,7 +88,7 @@ class ModelGateListener(asyncio.AbstractServer):
         family = socket.AF_INET6 if IPV6_SEPARATOR in host else socket.AF_INET
         sock = socket.create_server((host, port), family=family, backlog=128)
         sock.setblocking(False)
-        return cls(sock, handler, context, limit)
+        return cls(sock, handler, context, limit, admits)
 
     @property
     def sockets(self) -> tuple[socket.socket, ...]:
@@ -94,18 +110,26 @@ class ModelGateListener(asyncio.AbstractServer):
             self.connections.add(task)
             task.add_done_callback(self.connections.discard)
 
+    def admitted(self, connection: socket.socket, *, tls: bool) -> bool:
+        """Whether this caller is served here."""
+        return self.admits is None or self.admits(connection.getpeername()[0], tls)
+
     async def serve_connection(self, connection: socket.socket) -> None:
         """Tells TLS from plain HTTP by the first byte and hands the stream to the handler."""
         try:
+            if not self.admitted(connection, tls=False):
+                connection.close()
+                return
             first = await asyncio.wait_for(GateTls.peek(connection), gate_tls.SNIFF_TIMEOUT_S)
-            if not first:
+            tls = GateTls.is_tls(first)
+            if not first or (tls and not self.admitted(connection, tls=True)):
                 connection.close()
                 return
             reader = asyncio.StreamReader(limit=self.limit)
             protocol = asyncio.StreamReaderProtocol(reader, self.handler)
             options: dict[str, Any] = (
                 {"ssl": self.context, "ssl_handshake_timeout": gate_tls.HANDSHAKE_TIMEOUT_S}
-                if GateTls.is_tls(first)
+                if tls
                 else {}
             )
             await self.loop.connect_accepted_socket(lambda: protocol, connection, **options)
