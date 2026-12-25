@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import tarfile
+import threading
 import urllib.parse
 from pathlib import Path
 
@@ -59,6 +60,7 @@ class World:
         self.cloudflare_delete_fails = False
         self.box_fail_from: int | None = None
         self.boxes: dict[str, dict[str, bytes]] = {}
+        self.dead_boxes: set[str] = set()
         self.timer: list[str] = []
         self.monkeypatch = monkeypatch
         self.add({"type": "A", "name": BOX, "content": "192.0.2.7", "proxied": False})
@@ -156,6 +158,8 @@ class World:
 
         def box_run(cls, argv, input_bytes=None, timeout=600):
             command = argv[-1]
+            if world.dead_boxes & set(argv):
+                return _done(argv, code=255, err="no route to host")
             if "stage.tgz" in command or command.startswith("mkdir"):
                 if "box" in world.fail or (
                     world.box_fail_from is not None and len(world.uploads) >= world.box_fail_from
@@ -800,83 +804,26 @@ def test_a_setup_rerun_on_the_same_box_carries_the_hooks_name_and_another_box_do
     assert RemoteAccess._carried({"dns_name": BOX}, BOX) == {}
 
 
-def test_reopen_gives_the_redeployed_box_and_tunnel_the_hooks_rule_again(world):
+RERUN = {
+    "dns_name": BOX,
+    "ssh_to": "the-box",
+    "existing": {"dns_name": BOX, "hooks_name": HOOKS},
+}
+
+
+def test_a_failed_rerun_says_so_when_the_box_cannot_take_the_rule_back_out(world, capsys):
     assert RemoteHooks.on() == 0
-    world.events.clear()
-    world.uploads.clear()
-    assert RemoteHooks.reopen(_record()) is True
-    assert world.events == ["box:upload", "box:script", "tunnel:hooks"]
-    assert HOOKS in world.uploads[-1]["haproxy.cfg"].decode()
-    # --box-only starts nothing on the node: the box only.
-    world.events.clear()
-    assert RemoteHooks.reopen(_record(), tunnel=False) is True
-    assert world.events == ["box:upload", "box:script"]
-
-
-def test_reopen_with_no_name_on_changes_nothing_and_a_refusing_box_leaves_it_closed(world, capsys):
-    assert RemoteHooks.reopen(_record()) is True and world.events == []
-    assert RemoteHooks.on() == 0
-    world.events.clear()
-    world.fail.add("box")
-    assert RemoteHooks.reopen(_record()) is False
-    assert "tunnel:hooks" not in world.events, (
-        "the tunnel's second port is not opened without the box's rule"
-    )
-    assert "hooks off" in capsys.readouterr().out
-
-
-def test_the_setup_stage_reopens_only_for_a_recorded_name(world):
-    assert RemoteAccess._stage_hooks({}) is True and world.events == []
-    assert RemoteHooks.on() == 0
-    world.events.clear()
-    assert RemoteAccess._stage_hooks({}) is True
-    assert world.events == ["box:upload", "box:script", "tunnel:hooks"]
-
-
-def test_reopen_closes_the_box_again_when_only_the_tunnel_step_fails(world, capsys):
-    assert RemoteHooks.on() == 0
-    world.events.clear()
-    world.uploads.clear()
-
-    def tunnel_install(cls, dns_name, hooks=False):
-        world.events.append(f"tunnel:{'hooks' if hooks else 'plain'}")
-        world.unit_hooks.append(hooks)
-        return not hooks  # only the second port's start fails; putting the plain tunnel back works
-
-    world.monkeypatch.setattr(RemoteTunnel, "install", classmethod(tunnel_install))
-    assert RemoteHooks.reopen(_record()) is False
-    # the box took the rule, the tunnel did not: the rule and the permission are taken back out
-    assert world.events.count("box:script") == 2 and world.unit_hooks[-1] is False
-    assert "use_backend hooks" not in world.uploads[-1]["haproxy.cfg"].decode()
-    assert world.uploads[-1]["authorized_keys"].decode().count("permitlisten") == 1
-    out = capsys.readouterr().out
-    assert "closed again" in out and "stays closed" not in out
-
-
-def test_reopen_says_so_when_the_box_cannot_take_the_rule_back_out(world, capsys):
-    assert RemoteHooks.on() == 0
-    world.events.clear()
-    world.uploads.clear()
-    world.fail.add("tunnel")
-    world.box_fail_from = 1  # the first upload (the rule) works, the rollback's does not
-    assert RemoteHooks.reopen(_record()) is False
+    world.fail.update({"tunnel", "box"})
+    assert RemoteAccess._stage_tunnel(RERUN) is False
     out = capsys.readouterr().out
     assert "did not confirm its rule is gone" in out and "hooks off" in out
     assert "closed again" not in out
 
 
-def test_reopen_names_the_tunnel_when_the_box_confirmed_and_only_the_plain_tunnel_fails(
-    world, capsys
-):
+def test_a_failed_rerun_names_the_tunnel_when_only_the_plain_tunnel_fails(world, capsys):
     assert RemoteHooks.on() == 0
-    world.events.clear()
-    world.uploads.clear()
-
-    def tunnel_install(cls, dns_name, hooks=False):
-        return False  # neither the second port nor the plain restore works; the box is fine
-
-    world.monkeypatch.setattr(RemoteTunnel, "install", classmethod(tunnel_install))
-    assert RemoteHooks.reopen(_record()) is False
+    world.fail.add("tunnel")  # neither the second port nor the plain restore works; the box is fine
+    assert RemoteAccess._stage_tunnel(RERUN) is False
     out = capsys.readouterr().out
     assert "plain tunnel was not restored" in out and "hooks off" in out
     assert "did not confirm its rule is gone" not in out and "closed again" not in out
@@ -894,8 +841,7 @@ def test_stage_tunnel_closes_the_box_again_when_hooks_tunnel_start_fails(world, 
         return not hooks
 
     world.monkeypatch.setattr(RemoteTunnel, "install", classmethod(tunnel_install))
-    run = {"dns_name": BOX, "ssh_to": "the-box", "existing": {"dns_name": BOX, "hooks_name": HOOKS}}
-    assert RemoteAccess._stage_tunnel(run) is False
+    assert RemoteAccess._stage_tunnel(RERUN) is False
     assert "use_backend hooks" not in world.uploads[-1]["haproxy.cfg"].decode()
     assert world.uploads[-1]["authorized_keys"].decode().count("permitlisten") == 1
     assert world.unit_hooks == [True, False]
@@ -904,6 +850,7 @@ def test_stage_tunnel_closes_the_box_again_when_hooks_tunnel_start_fails(world, 
 
 # -- a whole `remote setup` while a hooks name is on -------------------------------------------------
 
+OTHER_BOX = "remote2.example.org"
 DISPLACED = {"type": "A", "name": HOOKS, "content": "192.0.2.99", "proxied": True, "comment": "old"}
 
 
@@ -960,6 +907,10 @@ def _hooks_open_on(world, box):
     )
 
 
+def _listener():
+    return json.loads(RemoteSettings.path("hooks.json").read_text(encoding="utf-8"))["enabled"]
+
+
 def _hooks_records(world):
     return [{k: v for k, v in r.items() if k != "id"} for r in world.records if r["name"] == HOOKS]
 
@@ -984,3 +935,132 @@ def test_a_setup_rerun_keeps_the_cleanup_of_an_on_that_did_not_finish(setup_worl
     assert RemoteAccess.setup(BOX, yes=True) == 0
     assert RemoteHooks.off() == 0
     assert _hooks_records(setup_world) == [DISPLACED]
+
+
+def test_a_name_closed_while_setup_asks_is_not_opened_again(setup_world, monkeypatch):
+    assert RemoteHooks.on() == 0
+    monkeypatch.setattr(
+        RemoteAccess, "_confirm", classmethod(lambda cls, question: RemoteHooks.off() == 0)
+    )
+    assert RemoteAccess.setup(BOX) == 0
+    assert not _hooks_open_on(setup_world, "the-box") and setup_world.unit_hooks[-1] is False
+    assert not {"hooks_name", "hooks_cleanup"} & set(_record())
+
+
+def test_hooks_off_during_a_setup_waits_and_then_closes(setup_world, monkeypatch, capsys):
+    assert RemoteHooks.on() == 0
+    result: list[int] = []
+    closing = threading.Thread(target=lambda: result.append(RemoteHooks.off()))
+    waited: list[bool] = []
+
+    def control_plane(cls, run):
+        run["token"] = "t"
+        closing.start()
+        closing.join(1)
+        waited.append(closing.is_alive())
+        return True
+
+    monkeypatch.setattr(RemoteAccess, "_stage_control_plane", classmethod(control_plane))
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    closing.join(30)
+    assert result == [0] and not _hooks_open_on(setup_world, "the-box")
+    assert setup_world.unit_hooks[-1] is False and _listener() is False
+    assert not {"hooks_name", "hooks_cleanup"} & set(_record())
+    assert waited == [True] and "waiting" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("box_only", [False, True])
+def test_a_switch_to_another_box_closes_the_old_boxs_hooks_name(setup_world, box_only, capsys):
+    setup_world.add(DISPLACED)
+    assert RemoteHooks.on() == 0
+    assert RemoteAccess.setup(OTHER_BOX, yes=True, box_only=box_only) == 0
+    assert not _hooks_open_on(setup_world, "the-box")
+    assert not _hooks_open_on(setup_world, OTHER_BOX)
+    assert setup_world.unit_hooks[-1] is False and _listener() is False
+    assert _hooks_records(setup_world) == [DISPLACED]
+    record = _record()
+    assert record["dns_name"] == OTHER_BOX and not {"hooks_name", "hooks_cleanup"} & set(record)
+    assert f"{HOOKS} is closed" in capsys.readouterr().out
+
+
+def test_a_switch_stops_and_says_so_when_the_old_box_does_not_close(setup_world, capsys):
+    assert RemoteHooks.on() == 0
+    setup_world.dead_boxes.add("the-box")
+    assert RemoteAccess.setup(OTHER_BOX, yes=True) == 1
+    out = capsys.readouterr().out
+    assert f"{HOOKS} may still be open on {BOX}" in out and "remote hooks off" in out
+    assert OTHER_BOX not in setup_world.boxes, "nothing went to the new box"
+    record = _record()
+    assert record["dns_name"] == BOX and record["hooks_name"] == HOOKS
+    assert _listener() is False and setup_world.unit_hooks[-1] is False
+    setup_world.dead_boxes.clear()
+    assert RemoteAccess.setup(OTHER_BOX, yes=True) == 0
+    assert not _hooks_open_on(setup_world, "the-box") and "hooks_name" not in _record()
+
+
+@pytest.mark.parametrize("journal", [True, False])
+@pytest.mark.parametrize("rollback", ["closed", "box fails", "tunnel fails", "both fail"])
+def test_a_rerun_whose_tunnel_fails_leaves_the_name_closed_until_hooks_on(
+    setup_world, monkeypatch, capsys, rollback, journal
+):
+    assert RemoteHooks.on() == 0
+    if not journal:  # a record a 0.9.11 setup wrote
+        RemoteSettings.write({k: v for k, v in _record().items() if k != "hooks_cleanup"})
+    secret = RemoteSettings.read_private("hooks_secret")
+    setup_world.events.clear()
+
+    def tunnel_install(cls, dns_name, hooks=False):
+        if rollback in ("box fails", "both fail"):
+            setup_world.fail.add("box")
+        return not hooks and rollback in ("closed", "box fails")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(RemoteTunnel, "install", classmethod(tunnel_install))
+        assert RemoteAccess.setup(BOX, yes=True) == 1
+    setup_world.fail.clear()
+    out = capsys.readouterr().out
+    assert HOOKS in out and ("closed again" in out) is (rollback == "closed")
+    assert ("remote hooks off" in out) is (rollback != "closed")
+    assert _listener() is False and "restart-chat" in setup_world.events
+    assert RemoteHooks.status() == 1 and "closed" in capsys.readouterr().out
+
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    assert "stays closed" in capsys.readouterr().out
+    assert not _hooks_open_on(setup_world, "the-box") and setup_world.unit_hooks[-1] is False
+    assert _listener() is False
+    if journal:
+        assert RemoteHooks.on() == 0 and _hooks_open_on(setup_world, "the-box")
+        assert RemoteSettings.read_private("hooks_secret") == secret, "the skill URL stays"
+        assert RemoteHooks.off() == 0
+
+
+def test_a_failed_rerun_on_a_full_disk_still_closes_the_box_and_says_what_is_left(
+    setup_world, monkeypatch, capsys
+):
+    assert RemoteHooks.on() == 0
+
+    def disk_full(cls, *args):
+        raise OSError(28, "No space left on device")
+
+    def tunnel_install(cls, dns_name, hooks=False):
+        if hooks:
+            monkeypatch.setattr(RemoteSettings, "write_private", classmethod(disk_full))
+            return False
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(RemoteTunnel, "install", classmethod(tunnel_install))
+    assert RemoteAccess.setup(BOX, yes=True) == 1
+    out = capsys.readouterr().out
+    assert "the listener was not switched off" in out and "plain tunnel was not restored" in out
+    assert "may still be open" in out and "closed again" not in out
+    assert not _hooks_open_on(setup_world, "the-box"), "the box is closed all the same"
+
+
+def test_a_setup_rerun_does_not_open_a_name_that_off_has_half_closed(setup_world):
+    assert RemoteHooks.on() == 0
+    setup_world.cloudflare_delete_fails = True
+    assert RemoteHooks.off() == 1
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    assert not _hooks_open_on(setup_world, "the-box") and setup_world.unit_hooks[-1] is False
+    setup_world.cloudflare_delete_fails = False
+    assert RemoteHooks.off() == 0 and _hooks_records(setup_world) == []

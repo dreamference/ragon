@@ -32,7 +32,7 @@ import shlex
 import stat
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Final
 
@@ -430,62 +430,75 @@ class RemoteHooks:
         return True
 
     @classmethod
-    def reopen(cls, record: dict[str, Any], *, tunnel: bool = True) -> bool:
-        """Gives a redeployed box and tunnel the hooks rule an unchanged `hooks_name` still needs.
-
-        `remote setup` (and `--box-only`) rewrite haproxy's configuration and the tunnel account's
-        line without the hooks rule; the name, its certificate and the node's files stay. A rerun
-        puts the rule back instead of leaving `hooks status` to fail on a name that nothing reaches.
+    def stays_closed(cls, record: dict[str, Any]) -> bool:
+        """Whether a recorded name was closed, or half closed, after `on`: only `on` opens it again.
 
         Args:
-            record: `remote.json` as the rerun wrote it.
-            tunnel: Whether to start the tunnel with its second port (False for `--box-only`, which
-                starts nothing on the node).
+            record: `remote.json`.
 
         Returns:
-            bool: True when no name is on, or the box and the tunnel took the name again.
+            bool: True when the cleanup record or the listener's switch says closed. A record without
+            either (written by an earlier version) counts as open.
         """
-        name = record.get(RECORD_KEY)
-        if not isinstance(name, str) or not name:
+        journal = record.get(JOURNAL)
+        if journal is not None and not journal.get("active"):
             return True
-        if not cls.update_box(record, name) or (
-            tunnel and not RemoteTunnel.install(record["dns_name"], hooks=True)
-        ):
-            cls.rollback_reopen(record, name, tunnel=tunnel)
+        try:
+            settings = json.loads(RemoteSettings.path(SETTINGS_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             return False
-        _say(f"✅ The hooks name {name} is open again on the redeployed box.")
+        return isinstance(settings, dict) and settings.get("enabled") is False
+
+    @classmethod
+    def _switch_listener_off(cls) -> bool:
+        """Closes the node's end alone: the certificate, its key and the path secret stay for `on`."""
+        try:
+            RemoteSettings.write_private(SETTINGS_FILE, json.dumps({"enabled": False}) + "\n")
+        except OSError:
+            return False
+        cls.restart_listener()
         return True
 
     @classmethod
-    def rollback_reopen(cls, record: dict[str, Any], name: str, *, tunnel: bool = True) -> None:
-        """Closes the box rule and restores the plain tunnel after a failed hooks reopen.
+    def rollback_reopen(cls, box: dict[str, Any], name: str) -> None:
+        """Closes the hooks name after a setup rerun whose tunnel did not start, and says what is left.
+
+        The name is marked closed first, so that neither a later rerun nor a crash here opens it.
 
         Args:
-            record: `remote.json` or box destination dictionary (`dns_name`, optional `ssh`).
-            name: The hooks name that could not be reopened.
-            tunnel: Whether to restore the plain tunnel on the node.
+            box: The box this run deployed (`dns_name`, optional `ssh`).
+            name: The hooks name the rerun was to keep.
         """
-        box_closed = cls.update_box(record, None)
-        tunnel_closed = RemoteTunnel.install(record["dns_name"], hooks=False) if tunnel else True
-        if box_closed and tunnel_closed:
+        record = RemoteSettings.read() or {}
+        if record.get(JOURNAL):
+            record[JOURNAL]["active"] = False
+            # A full disk must not keep the steps below from closing what they can.
+            with suppress(OSError):
+                RemoteSettings.write(record)
+        listener_closed = cls._switch_listener_off()
+        box_closed = cls.update_box(box, None)
+        try:
+            tunnel_closed = RemoteTunnel.install(box["dns_name"], hooks=False)
+        except OSError:
+            tunnel_closed = False
+        left = [
+            part
+            for part, closed in (
+                ("the listener was not switched off", listener_closed),
+                ("the box did not confirm its rule is gone", box_closed),
+                ("the plain tunnel was not restored", tunnel_closed),
+            )
+            if not closed
+        ]
+        if left:
             _say(
-                f"⚠️  The box or the tunnel did not take the hooks name {name} again after "
-                "the setup: it is closed again. `ragon-admin remote hooks status` says what "
-                "is missing; `ragon-admin remote hooks on` opens it again."
+                f"❌ The tunnel did not take the hooks name {name} again after the setup, and it may "
+                f"still be open ({'; '.join(left)}): run `ragon-admin remote hooks off`."
             )
         else:
-            failed = " and ".join(
-                part
-                for part, ok in (
-                    ("the box did not confirm its rule is gone", box_closed),
-                    ("the plain tunnel was not restored", tunnel_closed),
-                )
-                if not ok
-            )
             _say(
-                f"❌ The box or the tunnel did not take the hooks name {name} again after "
-                f"the setup, and the restoration is incomplete ({failed}): "
-                "run `ragon-admin remote hooks off`."
+                f"⚠️  The tunnel did not take the hooks name {name} again after the setup: it is "
+                "closed again and stays so. `ragon-admin remote hooks on` opens it."
             )
 
     @classmethod
@@ -504,12 +517,23 @@ class RemoteHooks:
 
     @staticmethod
     @contextmanager
-    def _lock() -> Iterator[None]:
+    def lock() -> Iterator[None]:
+        """The lock of every command that changes the hooks name, `remote setup` among them.
+
+        Not re-entrant: a caller that holds it uses the steps, never `on`, `off` or `renew`.
+
+        Yields:
+            None: While this process holds the lock.
+        """
         folder = RemoteSettings.folder()
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         flags = os.O_RDWR | os.O_CREAT
         with os.fdopen(_open_nofollow(folder / "hooks.lock", flags, 0o600), "r+b") as handle:
-            FileLock.lock(handle)
+            try:
+                FileLock.lock(handle, wait=False)
+            except BlockingIOError:
+                _say("Another remote access command is running; waiting for it to finish…")
+                FileLock.lock(handle)
             try:
                 yield
             finally:
@@ -581,7 +605,7 @@ class RemoteHooks:
             int: 0 when the name is open and presents the node's certificate or the listener has not
             started yet (said so); 1 when a step failed (nothing is left open).
         """
-        with cls._lock():
+        with cls.lock():
             return cls._on(name, staging)
 
     @classmethod
@@ -624,7 +648,7 @@ class RemoteHooks:
         Returns:
             int: 0 when everything is closed; 1 while anything remains (`off` can be repeated).
         """
-        with cls._lock():
+        with cls.lock():
             return cls._off()
 
     @classmethod
@@ -655,6 +679,34 @@ class RemoteHooks:
         RemoteSettings.write({k: v for k, v in record.items() if k not in (RECORD_KEY, JOURNAL)})
         _say(f"✅ {name} is closed: the box, the tunnel, the records and the certificate are gone.")
         return 0
+
+    @classmethod
+    def close_before_switch(cls, record: dict[str, Any], dns_name: str) -> bool:
+        """`remote setup`'s step before another box: a hooks name belongs to the box it was opened on.
+
+        Called with `lock` held.
+
+        Args:
+            record: `remote.json`, still the old box's.
+            dns_name: The box the setup goes to.
+
+        Returns:
+            bool: True when no name was recorded or the old box's is closed.
+        """
+        name = record.get(RECORD_KEY) or (record.get(JOURNAL) or {}).get("name")
+        if not name:
+            return True
+        old = record["dns_name"]
+        _say(f"🔒 The hooks name {name} belongs to {old}: closing it before {dns_name} is set up…")
+        if cls._off() == 0:
+            _say(f"   `ragon-admin remote hooks on` opens one on {dns_name} after the setup.")
+            return True
+        _say(
+            f"❌ {name} may still be open on {old}, so {dns_name} was not set up. When {old} answers, "
+            "run `ragon-admin remote hooks off`, then the setup again. If that box is gone for good, "
+            "`ragon-admin remote remove --purge` starts over (every client enrols again)."
+        )
+        return False
 
     @classmethod
     def off_if_on(cls, record: dict[str, Any] | None) -> int:
@@ -707,6 +759,12 @@ class RemoteHooks:
         if record is None or not isinstance(name, str) or not name:
             _say("hooks: off")
             return 0
+        if cls.stays_closed(record):
+            _say(
+                f"hooks: closed, {name} (a step failed): `ragon-admin remote hooks on` opens it, "
+                "`ragon-admin remote hooks off` removes what is left."
+            )
+            return 1
         _say(f"hooks: on, {name}")
         secret = RemoteSettings.path(SECRET_FILE)
         private = not secret.is_symlink() and secret.is_file() and is_private_path(secret)
@@ -730,7 +788,7 @@ class RemoteHooks:
             bool: True when the node's files hold lego's current certificate. The listener reads them
             again by itself; nothing restarts and nothing goes to the box.
         """
-        with cls._lock():
+        with cls.lock():
             current_record = RemoteSettings.read() or {}
             if current_record.get(RECORD_KEY) != record.get(RECORD_KEY) or not (
                 current_record.get(JOURNAL) or {}
