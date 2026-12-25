@@ -224,12 +224,23 @@ fn refuse_airgapped(control: &dyn Control, own: &str, store: &Store) -> String {
 
 /// Keeps the job service of `service` running until `stop` is set, then stops it; while `airgapped`
 /// says that the node is at `on`, it is kept stopped. A change is told to `log`.
-pub fn hold_with(control: &dyn Control, service: &str, store: &Store, airgapped: Option<&AirgapReader>, stop: &AtomicBool, log: &dyn Fn(&str)) {
+pub fn hold_with(
+    control: &dyn Control,
+    service: &str,
+    store: &Store,
+    airgapped: Option<&AirgapReader>,
+    stop: &AtomicBool,
+    log: &dyn Fn(&str),
+) {
     let own = name(service);
     let mut said = String::new();
     while !stop.load(Ordering::SeqCst) {
         let on = airgapped.is_some_and(|on| on());
-        let line = if on { refuse_airgapped(control, &own, store) } else { keep_running(control, service, &own, store) };
+        let line = if on {
+            refuse_airgapped(control, &own, store)
+        } else {
+            keep_running(control, service, &own, store)
+        };
         if !line.is_empty() && line != said {
             log(&line);
             said = line;
@@ -265,7 +276,10 @@ mod windows {
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
-    use super::{Control, Removal, command_line, foreign, hold_with, is_ours, name, node_of, split_command_line};
+    use super::{
+        Control, Removal, command_line, foreign, hold_with, is_ours, name, node_of,
+        split_command_line,
+    };
     use crate::cli::AirgapReader;
     use crate::jobs::Store;
     use crate::model_inbox::service_sid;
@@ -383,9 +397,26 @@ mod windows {
     }
 
     /// [`hold_with`] on the installed job service of `service`.
-    pub fn hold(service: &str, jobs_dir: &Path, airgapped: Option<&AirgapReader>, stop: &AtomicBool, log: &dyn Fn(&str)) {
-        let control = Installed { service, own: name(service), program: program(service) };
-        hold_with(&control, service, &Store::new(jobs_dir), airgapped, stop, log);
+    pub fn hold(
+        service: &str,
+        jobs_dir: &Path,
+        airgapped: Option<&AirgapReader>,
+        stop: &AtomicBool,
+        log: &dyn Fn(&str),
+    ) {
+        let control = Installed {
+            service,
+            own: name(service),
+            program: program(service),
+        };
+        hold_with(
+            &control,
+            service,
+            &Store::new(jobs_dir),
+            airgapped,
+            stop,
+            log,
+        );
     }
 }
 
@@ -514,20 +545,44 @@ mod tests {
             ("stopped", false, "queued", &["start", "stop"]),
             ("running", false, "queued", &["stop"]),
         ] {
-            let root = std::env::temp_dir().join(format!("ragon-job-service-airgap-{}", std::process::id()));
+            let root = std::env::temp_dir()
+                .join(format!("ragon-job-service-airgap-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             let store = Store::new(root.clone());
             let id = "20261225-2000-001";
             std::fs::create_dir_all(store.job_dir(id).unwrap()).unwrap();
-            store.write(&Value::Object(vec![("id".into(), Value::str(id)), ("status".into(), Value::str("queued"))])).unwrap();
+            store
+                .write(&Value::Object(vec![
+                    ("id".into(), Value::str(id)),
+                    ("status".into(), Value::str("queued")),
+                ]))
+                .unwrap();
             let stop = AtomicBool::new(false);
-            let control = OneLook { state: std::cell::Cell::new(Some(at)), did: Default::default(), stop: &stop };
+            let control = OneLook {
+                state: std::cell::Cell::new(Some(at)),
+                did: Default::default(),
+                stop: &stop,
+            };
             let reader: AirgapReader = std::sync::Arc::new(move || on);
-            hold_with(&control, "ragon-node", &store, Some(&reader), &stop, &|_| {});
+            hold_with(
+                &control,
+                "ragon-node",
+                &store,
+                Some(&reader),
+                &stop,
+                &|_| {},
+            );
             let record = store.read(id).unwrap();
             assert_eq!(jobs::status_of(&record), wanted, "{at}, air-gapped {on}");
-            assert_eq!(control.did.borrow().as_slice(), did, "{at}, air-gapped {on}");
-            let note = record.get("note").and_then(Value::as_str).unwrap_or_default();
+            assert_eq!(
+                control.did.borrow().as_slice(),
+                did,
+                "{at}, air-gapped {on}"
+            );
+            let note = record
+                .get("note")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             assert_eq!(note.contains("air-gapped"), on, "{note}");
             let _ = std::fs::remove_dir_all(&root);
         }
