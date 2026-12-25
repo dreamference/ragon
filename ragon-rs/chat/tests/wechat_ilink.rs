@@ -1599,7 +1599,7 @@ async fn an_answer_from_an_earlier_pairing_or_setup_is_not_delivered() {
     }
 }
 
-// ------------------------------------------------------------------ pairing and the primary (#2414)
+// ------------------------------------------------------------------ pairing and the primary (#2414, #2415)
 
 /// A primary's redeem route that answers `status` (200 redeems, 400 is the gate's `invalid_code`),
 /// the number of redeems it got, and its address.
@@ -1672,6 +1672,25 @@ async fn an_unreachable_primary_does_not_lock_wechat_pairing() {
     assert!(paired(&dir), "and pairs");
     assert_eq!(replies.len(), 10, "each try is answered: {replies:?}");
     assert!(replies.iter().all(|r| r.contains("accounts server")), "the reply says what is wrong: {replies:?}");
+}
+
+#[tokio::test]
+async fn a_refused_service_key_is_not_a_wrong_wechat_code() {
+    use std::sync::atomic::Ordering;
+    let (stand, dir, mut poller) = unpaired_poller("refused-key").await;
+    let (gate, status, hits) = redeem_primary().await;
+    ragon_chat::bindings::write_primary(&dir, &gate, "node", None).unwrap();
+    status.store(401, Ordering::SeqCst);
+    send_codes(&stand, &mut poller, 1, 5).await;
+    status.store(403, Ordering::SeqCst);
+    send_codes(&stand, &mut poller, 6, 5).await;
+    let replies = stand.sent_texts();
+    assert_eq!(replies.len(), 10, "each try is answered: {replies:?}");
+    assert!(replies.iter().all(|r| r.contains("refused this node")), "the reply says what is wrong: {replies:?}");
+    status.store(200, Ordering::SeqCst);
+    send_codes(&stand, &mut poller, 11, 1).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 11, "a refused key is not counted");
+    assert!(paired(&dir));
 }
 
 #[tokio::test]
