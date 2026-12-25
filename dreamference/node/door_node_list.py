@@ -165,9 +165,10 @@ class DoorNodeList:
 
     @classmethod
     def advisor(cls, node_id: str, place: tuple[str, int], peer: str) -> None:
-        """Write that a paired node answers the advisor's questions, and take its pair off the nodes.
+        """Write that a paired node answers the advisor's questions, and take it off the nodes.
 
-        Neither of the two gets a model from here any more, also when the advisor is down.
+        It gets no model from here any more, also when the advisor is down. What it says of its
+        peer changes nothing for that one: each machine is judged by its own answers.
 
         Args:
             node_id: The node. One whose pairing is gone by now gets no row.
@@ -180,11 +181,20 @@ class DoorNodeList:
                 return
             row = {"host": place[0], "port": place[1], "peer": peer}
             found.setdefault("advisors", {})[node_id] = row
-            for machine in (node_id, peer):
-                found["nodes"].pop(machine, None)
-            found["new"] = [name for name in found["new"] if name not in (node_id, peer)]
+            found["nodes"].pop(node_id, None)
+            found["new"] = [name for name in found["new"] if name != node_id]
 
         cls._change(change)
+
+    @classmethod
+    def advisor_peers(cls) -> set[str]:
+        """Return the ids that the advisor machines name as their other half; they may be wrong."""
+        return {str(row["peer"]) for row in cls.advisors().values()}
+
+    @classmethod
+    def unlist(cls, node_id: str) -> None:
+        """Remove a paired node's row; the next look at which it answers adds it again."""
+        cls._change(lambda found: found["nodes"].pop(node_id, None))
 
     @classmethod
     def no_advisor(cls, node_id: str) -> None:

@@ -45,7 +45,7 @@ from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import NodeReport
 from dreamference.node.key_accounts import SENT, TAKEN_BACK, KeyAccounts
 from dreamference.node.node_certificate import NODE_TIMEOUT_S, NodeCertificate
-from dreamference.node.node_first_model import IN_USE, LEFT_ALONE
+from dreamference.node.node_first_model import ADVISOR_HALF, IN_USE, LEFT_ALONE
 from dreamference.node.node_pairing import INFO_OPERATION, NODE_ID, NodePairing
 from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_self_test import GENERATION_S, REPORT_S, NodeSelfTest
@@ -200,7 +200,7 @@ class NodePoolCheck:
         """Return each paired node with its state and the reason."""
         rows, out = DoorNodeList.rows(), []
         advisors = DoorNodeList.advisors()
-        halves = {*advisors, *(row["peer"] for row in advisors.values())}
+        peers = DoorNodeList.advisor_peers()
         for record in NodePairing.on_record():
             row = rows.get(str(record["node"]))
             own = KeyAccounts.own_state(record)
@@ -210,7 +210,10 @@ class NodePoolCheck:
                 state = "its pairing is not confirmed: pair it again, or remove it"
             elif OldWayNodes.waits(record):
                 state = WAITS.format(name=record["name"])
-            elif record["node"] in halves:
+            elif record["node"] in advisors or (
+                # Named by the other half, and no coder node by its own answer.
+                record["node"] in peers and (row is None or row.get("silent"))
+            ):
                 state = "runs the advisor, and gets no other request"
             elif row is None:
                 state = "not found on the network yet"
@@ -265,7 +268,7 @@ class NodePoolCheck:
     def _advisors(
         self, records: dict[str, Any], rows: dict[str, Row], places: dict[str, list[Place]]
     ) -> set[str]:
-        """Bring the list of the advisor machines in line and return them, both of each pair.
+        """Bring the list of the advisor machines in line and return them.
 
         One that gives no answer stays listed, since it may be off. Only a machine that refuses the
         connection runs no advisor any more.
@@ -285,8 +288,7 @@ class NodePoolCheck:
             {node: partial(self._advisor_at, node, dict.fromkeys(hosts[node])) for node in records},
             PLACES_S,
         )
-        found = DoorNodeList.advisors()
-        return {*found, *(str(row["peer"]) for row in found.values())}
+        return set(DoorNodeList.advisors())
 
     @staticmethod
     def _advisor_at(node: str, hosts: dict[str, None]) -> None:
@@ -368,11 +370,28 @@ class NodePoolCheck:
                 DoorNodeList.place(node, host, port)
                 break
         else:
+            if report is None and self._other_half(record):
+                return
             if places and node not in DoorNodeList.rows():  # else it may be off: its row stays
                 DoorNodeList.place(node, *places[0])
+        DoorNodeList.note(node, silent=report is None)
         row = DoorNodeList.rows().get(node)
         if row is not None:
             self._judge(record, row, report)
+
+    def _other_half(self, record: dict[str, Any]) -> bool:
+        """Tell whether a silent node is to be left alone as the other half of an advisor.
+
+        The name that the first half gives may be wrong or old, so the node is asked itself: only its
+        own word takes its row away, and one that says it is free gets a row and its first model.
+        """
+        node = str(record["node"])
+        if node not in DoorNodeList.advisor_peers():
+            return False
+        used = self._in_use(record)
+        if used == ADVISOR_HALF:
+            DoorNodeList.unlist(node)
+        return bool(used) and node not in DoorNodeList.rows()
 
     @staticmethod
     def _places(node: str) -> list[Place]:

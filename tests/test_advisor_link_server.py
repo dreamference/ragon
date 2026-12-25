@@ -26,7 +26,7 @@ from dreamference.node import node_pool_check
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.node_certificate import NodeCertificate
-from dreamference.node.node_first_model import NodeFirstModel
+from dreamference.node.node_first_model import ADVISOR_HALF, NodeFirstModel
 from dreamference.node.node_pool_check import NodePoolCheck
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
@@ -194,14 +194,14 @@ def test_the_ports_are_apart():
 
 @pytest.fixture
 def pair(cluster, tmp_path, monkeypatch):  # noqa: F811 - the fixture above
-    """OTHER runs half 0 and NODE half 1; both were just paired, and each has a coder's server too."""
+    """OTHER runs half 0 and NODE half 1; both were just paired. Only OTHER has a coder's server."""
     certificates_of(monkeypatch, cluster.nodes[OTHER])
     root = tmp_path / "advisor"
     root.mkdir()
     made = Front(root)
     monkeypatch.setattr(node_pool_check, "LINK_PORT", made.port)
+    cluster.node(OTHER, "a")
     for node_id in (NODE, OTHER):
-        cluster.node(node_id, "a")
         DoorNodeList.welcome(node_id)
     cluster.pair(NODE, OTHER)
     yield cluster, made
@@ -218,15 +218,14 @@ def test_the_node_check_lists_the_advisor_and_gives_the_pair_no_coder_request(
     assert DoorNodeList.advisors() == {
         OTHER: {"host": "127.0.0.1", "port": front.port, "peer": NODE}
     }
-    assert DoorNodeList.rows() == {} and DoorNodeList.read()["new"] == [] and sent == []
+    assert DoorNodeList.rows() == {} and sent == []
     assert capsys.readouterr().out.count("runs the advisor") == 2
     assert ClusterConnections._door_places() == {f"127.0.0.1:{front.port}": OTHER}
     # A client's question goes the whole way, and the coder's turn to the primary's own engine.
     assert info(cluster.front)["advisor"] is True
     assert advice(ask(cluster.front, "POST", CHAT, QUESTION)) == "advice"
     assert cluster.answered() == "m"
-    for node_id in (NODE, OTHER):
-        assert cluster.machines[node_id].engine.bodies == []
+    assert cluster.machines[OTHER].engine.bodies == []
 
 
 def test_a_client_that_leaves_ends_a_streamed_answer_at_the_advisor(pair):
@@ -252,6 +251,96 @@ def test_an_advisor_that_is_silent_stays_listed_and_one_that_is_gone_does_not(pa
     assert set(DoorNodeList.rows()) <= {NODE, OTHER}
 
 
+def names(front, peer):
+    """What half 0 says of its peer from now on."""
+    (front.link._root / "state.json").write_text(json.dumps({"half": 0, "peer_node": peer}))
+
+
+def test_a_wrong_peer_takes_no_healthy_node_out(pair, monkeypatch, capsys):
+    """#3643: what one machine says never takes another one out."""
+    cluster, front = pair  # noqa: F811
+    names(front, "")
+    cluster.node(NODE, "a")
+    NodePoolCheck().look()
+    assert DoorNodeList.rows()[NODE]["tested"]
+    names(front, NODE)
+    for _ in range(2):
+        NodePoolCheck().look()
+        assert DoorNodeList.advisors()[OTHER]["peer"] == NODE
+        assert DoorNodeList.rows()[NODE]["tested"]
+    assert NodePoolCheck.run() == 0
+    said = capsys.readouterr().out
+    assert said.count("runs the advisor") == 1 and "passed its self-test" in said
+    cluster.front.until(lambda: cluster.answered() == "a")
+    # The same with half 0 switched off afterwards.
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        monkeypatch.setattr(node_pool_check, "LINK_PORT", silent.getsockname()[1])
+        NodePoolCheck().look()
+        assert DoorNodeList.advisors()[OTHER]["peer"] == NODE
+        assert DoorNodeList.rows()[NODE]["tested"]
+
+
+def test_a_former_half_is_a_coder_node_again_while_its_id_is_stale(pair, monkeypatch, capsys):
+    """The halves changed, and half 0 is off and still listed with the old id."""
+    cluster, _front = pair  # noqa: F811
+    NodePoolCheck().look()
+    assert DoorNodeList.rows() == {} and NODE in DoorNodeList.read()["new"]
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        monkeypatch.setattr(node_pool_check, "LINK_PORT", silent.getsockname()[1])
+        cluster.node(NODE, "a")
+        assert NodePoolCheck.run() == 0
+        assert DoorNodeList.advisors()[OTHER]["peer"] == NODE
+        assert DoorNodeList.rows()[NODE]["tested"]
+        assert capsys.readouterr().out.count("runs the advisor") == 1
+
+
+def on_the_network(cluster, monkeypatch):  # noqa: F811
+    """NODE is found, and serves nothing; return the nodes that get a first model."""
+    sent = []
+    monkeypatch.setattr(node_pool_check.NodePoolTimer, "send_model", sent.append)
+    browse = cluster.browse
+    monkeypatch.setattr(
+        node_pool_check.NodePairing,
+        "model_probe_addresses",
+        classmethod(lambda cls, ids: {**browse(cls, ids), NODE: ["127.0.0.1:1"]}),
+    )
+    return sent
+
+
+def test_a_real_second_half_gets_no_request_and_no_first_model(pair, monkeypatch, capsys):
+    cluster, _front = pair  # noqa: F811
+    sent = on_the_network(cluster, monkeypatch)
+    cluster.used = ADVISOR_HALF
+    for _ in range(2):
+        assert NodePoolCheck.run() == 0
+        assert capsys.readouterr().out.count("runs the advisor") == 2
+        # No row either: with one, the primary would schedule and cap its users' sessions.
+        assert DoorNodeList.rows() == {} and sent == []
+    assert cluster.answered() == "m"
+
+
+def test_a_coder_node_that_becomes_the_second_half_leaves_by_its_own_word(pair, monkeypatch):
+    cluster, _front = pair  # noqa: F811
+    node = cluster.node(NODE, "a")
+    NodePoolCheck().look()
+    assert DoorNodeList.rows()[NODE]["tested"]
+    node.close()
+    cluster.off.add(NODE)
+    NodePoolCheck().look()
+    assert DoorNodeList.rows()[NODE]["tested"], "silent, as while it starts again"
+    cluster.off.clear()
+    cluster.used = ADVISOR_HALF
+    NodePoolCheck().look()
+    assert DoorNodeList.rows() == {}
+
+
+def test_a_new_node_with_a_stale_peers_id_gets_its_first_model(pair, monkeypatch):
+    cluster, _front = pair  # noqa: F811
+    sent = on_the_network(cluster, monkeypatch)
+    NodePoolCheck().look()
+    assert DoorNodeList.advisors()[OTHER]["peer"] == NODE and sent == [NODE]
+
+
 def test_an_advisor_that_is_removed_from_the_cluster_leaves_the_list(pair):
     NodePoolCheck().look()
     DoorNodeList.forget(OTHER)
@@ -262,4 +351,4 @@ def test_a_machine_with_a_half_takes_no_first_model(tmp_path):
     root = AdvisorServeOnly.home()
     root.mkdir(parents=True)
     (root / "state.json").write_text(json.dumps({"half": 1}))
-    assert NodeFirstModel.in_use() == "it runs a half of the advisor"
+    assert NodeFirstModel.in_use() == ADVISOR_HALF
