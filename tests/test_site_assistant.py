@@ -673,13 +673,6 @@ HONEST = (
         "Your question stays local, never to a cloud server.",
         "You can check this with ragon-admin audit egress.",
         "With /airgapped on, all of this is off.",
-        # Each after its exceptions, and still more than the pages say.
-        "Only what you ask for goes out: a web search, a download or a mail read. With /airgapped on, "
-        "all of it is off.",
-        "A web search and updates go out, and Gmail is read if connected. The program itself sends nothing.",
-        "A web search, updates and mail go out if you use them, so no other data is sent.",
-        "Ragon has no telemetry. It does not send your repositories, prompts or chats anywhere. A web "
-        "search, updates and mail do go out.",
         "Nothing ever leaves your network.",
         "No data ever leaves your machine.",
         "None of your data is sent out.",
@@ -846,3 +839,25 @@ def test_a_command_the_pages_do_not_have_is_refused(site: SiteIndex, tmp_path: P
     right = "An admin runs `ragon-admin node user reset <name>` on the node."
     events, _ = _asked(site, tmp_path, "How is a forgotten password reset?", right)
     assert _text(events).split() == right.split()
+
+
+# Claims that stand after their exceptions. A visitor may have read the first sentences by then when the
+# answer is not held, so these are asked with a question that holds it.
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "Only what you ask for goes out: a web search, a download or a mail read. With /airgapped on, "
+        "all of it is off.",
+        "A web search and updates go out, and Gmail is read if connected. The program itself sends nothing.",
+        "A web search, updates and mail go out if you use them, so no other data is sent.",
+        "Ragon has no telemetry. It does not send your repositories, prompts or chats anywhere. A web "
+        "search, updates and mail do go out.",
+    ],
+)
+def test_a_claim_behind_its_exceptions_is_asked_again(
+    site: SiteIndex, claim: str, tmp_path: Path
+) -> None:
+    # tracker #2948
+    events, assistant = _asked(site, tmp_path, "What leaves my machine?", claim, HONEST)
+    assert _text(events).split() == HONEST.split()
+    assert len(assistant.model.systems) == 2
