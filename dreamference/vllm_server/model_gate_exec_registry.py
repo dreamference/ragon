@@ -47,6 +47,10 @@ TICKET: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_-]{43}")
 MAX_REGISTRATIONS: Final[int] = 64
 TICKET_TTL: Final[float] = 60.0
 RECONNECT_TTL: Final[float] = 120.0
+# A relay socket is pinged this often and closed after this long without any frame from its peer,
+# so a client or executor that vanished without closing gives its slot free (#2420).
+PING_INTERVAL: float = 20.0
+IDLE_LIMIT: float = 60.0
 # The pinned exec-server Noise relay uses this limit for a WebSocket message.
 FRAME_LIMIT: Final[int] = 256 * 1024
 BODY_LIMIT: Final[int] = 8192
@@ -104,6 +108,8 @@ class ExecRegistry:
             response = (
                 NOT_FOUND if error.status == HTTPStatus.NOT_FOUND else {"detail": error.detail}
             )
+            if error.code is not None:
+                response = {**response, "error": {"code": error.code, "message": error.detail}}
             await self.control.answer_json(writer, error.status, response)
         except (ValueError, RecursionError):
             await self.control.answer_json(writer, 400, {"detail": "Invalid registry request"})
@@ -135,6 +141,10 @@ class ExecRegistry:
         entry = self.entries.get(identity)
         if action == REGISTER:
             return self.register(identity, entry, document, origin, now)
+        if entry is not None and entry.link is None and action == CONNECT:
+            # Registered but its executor is between sockets (a client's cut link closes the
+            # executor's leg too): the pinned client retries this answer, never a 404 (#2420).
+            raise RelayError(409, "Environment is offline", "environment_offline")
         if entry is None or entry.link is None:
             raise RelayError(404, "Environment unavailable")
         if action == CONNECT:
@@ -236,6 +246,7 @@ class ExecRegistry:
             return
         entry, harness = claim
         accepted = False
+        watchdog = asyncio.create_task(self.keepalive(link))
         try:
             accepted = await self.control.accept(writer, headers)
             if not accepted:
@@ -250,7 +261,22 @@ class ExecRegistry:
         except (ConnectionError, ValueError, TimeoutError):
             pass
         finally:
+            watchdog.cancel()
             await self.detach(entry, harness, link, accepted)
+
+    @staticmethod
+    async def keepalive(link: WsLink) -> None:
+        """Ping a socket and close it once its peer was silent past the idle limit."""
+        while True:
+            await asyncio.sleep(PING_INTERVAL)
+            if time.monotonic() - link.last_read > IDLE_LIMIT:
+                break
+            try:
+                await asyncio.wait_for(link.ping(), PING_INTERVAL)
+            except (OSError, TimeoutError, ConnectionError):
+                break
+        with contextlib.suppress(Exception):
+            await link.close()
 
     @staticmethod
     def peer(entry: Executor, harness: Harness | None, link: WsLink) -> WsLink | None:
