@@ -126,7 +126,7 @@ def main() -> int:
     base_env = {k: v for k, v in os.environ.items() if not k.upper().endswith("_PROXY")}
     base_env |= {"CODEX_HOME": str(home), "RAGON_HOME": str(home), "NO_PROXY": "127.0.0.1"}
     (home / "config.toml").write_text(
-        'sandbox_mode = "workspace-write"\n[windows]\nsandbox = "elevated"\n'
+        '[windows]\nsandbox = "elevated"\n'
         f"[projects.'{project}']\ntrust_level = \"trusted\"\n"
         "[sandbox_workspace_write]\nnetwork_access = false\n",
         encoding="utf-8",
@@ -193,7 +193,9 @@ def main() -> int:
 
     everything = set(names)
     proxy = {label for label in names if label.startswith("tcp-") and label.endswith("port1")}
-    sandboxed = [ragon, "sandbox", "--", *probe]
+    # Writable, as a turn's commands are: in the read-only default PowerShell takes its constrained
+    # language, which cannot open a socket, and no probe would be made.
+    sandboxed = [ragon, "sandbox", "-c", 'sandbox_mode="workspace-write"', "--", *probe]
     restricted = [ragon, "sandbox", "-c", 'sandbox_mode="workspace-write"']
     restricted += ["-c", "sandbox_workspace_write.network_access=false", "--", *probe]
     through_first = {"HTTP_PROXY": f"http://127.0.0.1:{first.port}"}
