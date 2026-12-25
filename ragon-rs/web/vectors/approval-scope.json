@@ -1,0 +1,1258 @@
+{
+ "about": "What an approval card shows for a request, for desktop/ui/src/approval-scope.ts and ragon-rs/web/static/phone.js. `ran` and `changes` are of the item the request names. Anything in `unshown`: no Approve.",
+ "cases": [
+  {
+   "name": "a command alone",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls"
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": []
+   }
+  },
+  {
+   "name": "every field the app-server sends",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "kind": "command",
+    "approvalId": null,
+    "environmentId": "local",
+    "reason": "to look",
+    "cwd": "/work",
+    "networkApprovalContext": null,
+    "commandActions": [
+     {
+      "type": "listFiles",
+      "command": "ls",
+      "path": null
+     }
+    ],
+    "additionalPermissions": {
+     "network": {
+      "enabled": true
+     },
+     "fileSystem": {
+      "read": [
+       "/srv/in"
+      ],
+      "write": [
+       "/srv/out"
+      ],
+      "globScanMaxDepth": 3,
+      "entries": [
+       {
+        "path": {
+         "type": "path",
+         "path": "/srv/in"
+        },
+        "access": "read"
+       },
+       {
+        "path": {
+         "type": "path",
+         "path": "/srv/out"
+        },
+        "access": "write"
+       },
+       {
+        "path": {
+         "type": "glob_pattern",
+         "pattern": "/srv/**/*.env"
+        },
+        "access": "deny"
+       },
+       {
+        "path": {
+         "type": "special",
+         "value": {
+          "kind": "slash_tmp"
+         }
+        },
+        "access": "write"
+       }
+      ]
+     }
+    },
+    "proposedExecpolicyAmendment": [
+     "ls"
+    ],
+    "proposedNetworkPolicyAmendments": [],
+    "availableDecisions": [
+     "accept",
+     "decline",
+     "cancel"
+    ]
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "to look",
+    "files": [],
+    "lines": [
+     [
+      "In folder",
+      "/work"
+     ],
+     [
+      "Network access",
+      "on, to any host"
+     ],
+     [
+      "May read",
+      "/srv/in"
+     ],
+     [
+      "May write",
+      "/srv/out\n/tmp"
+     ],
+     [
+      "May not open",
+      "/srv/**/*.env (pattern)"
+     ],
+     [
+      "Patterns reach",
+      "3 folders deep"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "the folder",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "cwd": "/work"
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "In folder",
+      "/work"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "a network host, which comes without a command",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": null,
+    "cwd": null,
+    "networkApprovalContext": {
+     "host": "files.example",
+     "protocol": "https"
+    }
+   },
+   "shown": {
+    "command": "",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "Network host",
+      "files.example (https)"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "a network host for a command that is known",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "networkApprovalContext": {
+     "host": "files.example",
+     "protocol": "socks5Tcp"
+    }
+   },
+   "ran": "curl x",
+   "shown": {
+    "command": "curl x",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "Network host",
+      "files.example (socks5Tcp)"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "network permission",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": {
+      "enabled": true
+     },
+     "fileSystem": null
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "Network access",
+      "on, to any host"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "a folder to read",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": [
+       "/srv/in"
+      ],
+      "write": null
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May read",
+      "/srv/in"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "a folder to write",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": [
+       "/srv/out"
+      ]
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May write",
+      "/srv/out"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "the special place root",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "special",
+         "value": {
+          "kind": "root"
+         }
+        },
+        "access": "write"
+       }
+      ]
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May write",
+      "the whole disk"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "the special place minimal",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "special",
+         "value": {
+          "kind": "minimal"
+         }
+        },
+        "access": "write"
+       }
+      ]
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May write",
+      "the system's own files"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "the special place project_roots",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "special",
+         "value": {
+          "kind": "project_roots"
+         }
+        },
+        "access": "write"
+       }
+      ]
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May write",
+      "the project's folders"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "the special place tmpdir",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "special",
+         "value": {
+          "kind": "tmpdir"
+         }
+        },
+        "access": "write"
+       }
+      ]
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May write",
+      "the temporary folder ($TMPDIR)"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "the special place slash_tmp",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "special",
+         "value": {
+          "kind": "slash_tmp"
+         }
+        },
+        "access": "write"
+       }
+      ]
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May write",
+      "/tmp"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "a part of the project",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "special",
+         "value": {
+          "kind": "project_roots",
+          "subpath": "docs"
+         }
+        },
+        "access": "read"
+       }
+      ]
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May read",
+      "the project's folders, docs"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "another environment",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "environmentId": "build-box"
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "Environment",
+      "build-box"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "input for a running program",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "kind": "writeStdin"
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "Kind",
+      "input for a program that is already running"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "empty permissions ask for nothing",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": null
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": []
+   }
+  },
+  {
+   "name": "unseen and reordering characters are written out",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls \u202etxt",
+    "cwd": "/work\nNetwork access: off",
+    "reason": "a\u200bb"
+   },
+   "shown": {
+    "command": "ls \\u{202e}txt",
+    "reason": "a\\u{200b}b",
+    "files": [],
+    "lines": [
+     [
+      "In folder",
+      "/work\\nNetwork access: off"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "a field that is not known",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "deviceAccess": [
+     "usb"
+    ]
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "deviceAccess"
+    ]
+   }
+  },
+  {
+   "name": "a field that is not known and empty",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "deviceAccess": null
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": []
+   }
+  },
+  {
+   "name": "a kind that is not known",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "kind": "script"
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "kind"
+    ]
+   }
+  },
+  {
+   "name": "a folder that is no text",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "cwd": {
+     "path": "/work"
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "cwd"
+    ]
+   }
+  },
+  {
+   "name": "a network request with no host",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "networkApprovalContext": {
+     "protocol": "https"
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "networkApprovalContext.host"
+    ]
+   }
+  },
+  {
+   "name": "a network protocol that is not known",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "networkApprovalContext": {
+     "host": "h.example",
+     "protocol": "quic"
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "Network host",
+      "h.example"
+     ]
+    ],
+    "unshown": [
+     "networkApprovalContext.protocol"
+    ]
+   }
+  },
+  {
+   "name": "a network field that is not known",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "networkApprovalContext": {
+     "host": "h.example",
+     "protocol": "http",
+     "port": 22
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "Network host",
+      "h.example (http)"
+     ]
+    ],
+    "unshown": [
+     "networkApprovalContext.port"
+    ]
+   }
+  },
+  {
+   "name": "a permission that is not known",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": null,
+     "clipboard": true
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "additionalPermissions.clipboard"
+    ]
+   }
+  },
+  {
+   "name": "permissions that are no object",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": [
+     "all"
+    ]
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "additionalPermissions"
+    ]
+   }
+  },
+  {
+   "name": "a network permission field that is not known",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": {
+      "enabled": null,
+      "hosts": [
+       "h"
+      ]
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "additionalPermissions.network.hosts"
+    ]
+   }
+  },
+  {
+   "name": "a file permission field that is not known",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "execute": [
+       "/bin"
+      ]
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "additionalPermissions.fileSystem.execute"
+    ]
+   }
+  },
+  {
+   "name": "a list with an entry that is no text",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": [
+       "/srv",
+       7
+      ]
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "additionalPermissions.fileSystem.write"
+    ]
+   }
+  },
+  {
+   "name": "a special place that is not known",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "special",
+         "value": {
+          "kind": "unknown",
+          "path": ":x",
+          "subpath": null
+         }
+        },
+        "access": "write"
+       }
+      ]
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "additionalPermissions.fileSystem.entries"
+    ]
+   }
+  },
+  {
+   "name": "an access that is not known",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "path",
+         "path": "/srv"
+        },
+        "access": "execute"
+       }
+      ]
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "additionalPermissions.fileSystem.entries"
+    ]
+   }
+  },
+  {
+   "name": "an entry field that is not known",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "path",
+         "path": "/srv"
+        },
+        "access": "read",
+        "recursive": true
+       }
+      ]
+     }
+    }
+   },
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "additionalPermissions.fileSystem.entries"
+    ]
+   }
+  },
+  {
+   "name": "no command and no host",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1
+   },
+   "shown": {
+    "command": "",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "command"
+    ]
+   }
+  },
+  {
+   "name": "a change of files",
+   "method": "item/fileChange/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "reason": "to save"
+   },
+   "changes": [
+    {
+     "path": "src/a.ts",
+     "kind": {
+      "type": "add"
+     },
+     "diff": ""
+    },
+    {
+     "path": "b.ts",
+     "kind": {
+      "type": "delete"
+     },
+     "diff": ""
+    },
+    {
+     "path": "c.ts",
+     "kind": {
+      "type": "update",
+      "move_path": null
+     },
+     "diff": ""
+    },
+    {
+     "path": "d.ts",
+     "kind": {
+      "type": "update",
+      "move_path": "/srv/d.ts"
+     },
+     "diff": ""
+    }
+   ],
+   "shown": {
+    "command": "",
+    "reason": "to save",
+    "files": [
+     "Create src/a.ts",
+     "Delete b.ts",
+     "Change c.ts",
+     "Move d.ts to /srv/d.ts"
+    ],
+    "lines": [],
+    "unshown": []
+   }
+  },
+  {
+   "name": "a change that asks for a folder",
+   "method": "item/fileChange/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "grantRoot": "/srv/shared"
+   },
+   "changes": [
+    {
+     "path": "src/a.ts",
+     "kind": {
+      "type": "add"
+     },
+     "diff": ""
+    }
+   ],
+   "shown": {
+    "command": "",
+    "reason": "",
+    "files": [
+     "Create src/a.ts"
+    ],
+    "lines": [
+     [
+      "Write anywhere under, until this session ends",
+      "/srv/shared"
+     ]
+    ],
+    "unshown": []
+   }
+  },
+  {
+   "name": "a change with a field that is not known",
+   "method": "item/fileChange/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "grantHome": true
+   },
+   "changes": [
+    {
+     "path": "src/a.ts",
+     "kind": {
+      "type": "add"
+     },
+     "diff": ""
+    }
+   ],
+   "shown": {
+    "command": "",
+    "reason": "",
+    "files": [
+     "Create src/a.ts"
+    ],
+    "lines": [],
+    "unshown": [
+     "grantHome"
+    ]
+   }
+  },
+  {
+   "name": "a change whose files are not known",
+   "method": "item/fileChange/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1
+   },
+   "shown": {
+    "command": "",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "files"
+    ]
+   }
+  },
+  {
+   "name": "a change with a file that cannot be read",
+   "method": "item/fileChange/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1
+   },
+   "shown": {
+    "command": "",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "files"
+    ]
+   },
+   "changes": [
+    {
+     "path": "a.ts",
+     "kind": {
+      "type": "add"
+     },
+     "diff": ""
+    },
+    {
+     "path": null,
+     "kind": {
+      "type": "add"
+     },
+     "diff": ""
+    }
+   ]
+  }
+ ]
+}

@@ -486,4 +486,44 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
     assert.deepEqual(await push(bad), []);
   }
 }
+// An approval shows all it asks for: each case of the list the app's cards are held to as well.
+const text = (node) => [node.textContent, ...node.children.map(text)].filter(Boolean).join("\n");
+const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/approval-scope.json", import.meta.url), "utf8"));
+for (const { name, method, params, ran, changes, shown } of vectors.cases) {
+  const p = await page({});
+  assert.deepEqual(p.socket.sent.find((f) => f.message.message?.method === "initialize").message.message.params.capabilities, { experimentalApi: true });
+  await click(p.els.sessions.children[0]);
+  const item = changes ? { type: "fileChange", id: "i1", changes } : { type: "commandExecution", id: "i1", command: ran ?? "" };
+  p.socket.emit({ method: "item/started", params: { threadId: "t1", item: { ...item, id: "i0", command: "another", changes: [] } } });
+  p.socket.emit({ method: "item/started", params: { threadId: "t1", item } });
+  p.socket.emit({ id: "s1", method, params });
+  const card = p.els.approvals.children[0], read = text(card);
+  for (const [label, value] of shown.lines) assert.ok(read.includes(`${label}: ${value}`), `${name}: ${label}\n${read}`);
+  for (const word of [shown.command, shown.reason, ...shown.files]) assert.ok(read.includes(word), `${name}: ${word}\n${read}`);
+  const buttons = card.children.filter((child) => child.onclick);
+  assert.deepEqual(buttons.map((b) => b.textContent), shown.unshown.length ? ["Decline"] : ["Approve", "Decline"], name);
+  assert.equal(read.includes(`cannot show (${shown.unshown.join(", ")})`), shown.unshown.length > 0, name);
+  await click(buttons[0]);
+  assert.deepEqual(p.socket.sent.at(-1).message.message, { id: "s1", result: { decision: shown.unshown.length ? "decline" : "accept" } }, name);
+  assert.equal(p.els.approvals.children.length, 0, name);
+}
+// The files of a change that began before the page opened the session come with the session, and a
+// change that is heard of after its request completes the card.
+{
+  const p = await page({});
+  const send = p.socket.send;
+  p.socket.send = function (raw) {
+    const inner = JSON.parse(raw).message?.message;
+    if (inner?.method !== "thread/resume") return send.call(this, raw);
+    this.onmessage({ data: JSON.stringify({ answer: JSON.parse(raw).call, result: {} }) });
+    this.emit({ id: inner.id, result: { thread: { id: "t1", turns: [{ items: [{ type: "fileChange", id: "i1", changes: [{ path: "old.ts", kind: { type: "delete" } }] }] }] } } });
+  };
+  await click(p.els.sessions.children[0]);
+  p.socket.emit({ id: "s1", method: "item/fileChange/requestApproval", params: { threadId: "t1", itemId: "i1" } });
+  assert.match(text(p.els.approvals), /Delete old\.ts[^]*Approve/);
+  p.socket.emit({ id: "s2", method: "item/fileChange/requestApproval", params: { threadId: "t1", itemId: "i2" } });
+  assert.doesNotMatch(text(p.els.approvals.children[1]), /Approve/);
+  p.socket.emit({ method: "item/started", params: { threadId: "t1", item: { type: "fileChange", id: "i2", changes: [{ path: "new.ts", kind: { type: "add" } }] } } });
+  assert.match(text(p.els.approvals.children[1]), /Create new\.ts[^]*Approve/);
+}
 console.log("ok");
