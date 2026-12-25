@@ -526,6 +526,23 @@ def airgap_off(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_model_server_of_this_machine(monkeypatch):
+    # A half's setup refuses beside a model server, and the machine that runs the suite may well
+    # serve one: a test sees only the servers of its own stand-in.
+    import subprocess
+
+    original = subprocess.run
+
+    def run(*args, **kwargs):
+        argv = args[0] if args else kwargs.get("args")
+        if _asks_for_model_servers(argv):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+@pytest.fixture(autouse=True)
 def _refuse_real_docker(monkeypatch, request):
     # A test that reached the retired web chat's Gmail start ran `docker rm -f dreamference-gmail`
     # and `docker run` for real, replacing the live Gmail sidecar with one mounting a pytest temp
@@ -3028,6 +3045,11 @@ NETWORK_CHANGING_WORDS: tuple = (
 def _changes_network(argv) -> bool:
     words = [str(w) for w in argv[1:]] if isinstance(argv, (list, tuple)) else str(argv).split()[1:]
     return any(word in NETWORK_CHANGING_WORDS for word in words)
+
+
+def _asks_for_model_servers(argv) -> bool:
+    words = [str(w) for w in argv] if isinstance(argv, (list, tuple)) else []
+    return words[:2] == ["docker", "ps"] and any("name=^dreamference-vllm-" in w for w in words)
 
 
 def _changes_something(argv) -> bool:
