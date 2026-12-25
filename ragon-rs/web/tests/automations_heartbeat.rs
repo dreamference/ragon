@@ -762,3 +762,37 @@ async fn a_heartbeat_is_paused_only_when_its_chat_was_really_archived() {
         fixture.abort();
     }
 }
+
+/// Tracker #2590: a signed-in page or Desktop on Windows learns through the real route that nothing
+/// runs automations here, and the same server takes them once the scheduler is admitted.
+#[tokio::test]
+async fn windows_answers_say_nothing_runs_until_the_scheduler_is_admitted() {
+    let scratch = scratch("web-not-admitted");
+    let home = scratch.0.join("home");
+    let codex_home = home.join(".ragon");
+    write_node_id(&home, "node-local");
+    let server = Server::new(Config::for_test(&scratch.0, codex_home.clone(), 3100)).unwrap();
+    let cookie = format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session());
+    let (prepared, api) = ragon_automations_sched::serve::prepare_on("windows", codex_home.clone(), home.clone(), Arc::new(|| false));
+    assert!(install_automations(&server, &home, api));
+    let body = json!({
+        "id": "daily", "kind": "cron", "name": "Daily", "prompt": "Check.", "status": "ACTIVE",
+        "rrule": "RRULE:FREQ=DAILY;BYHOUR=6;BYMINUTE=0", "cwds": [], "model": null,
+        "reasoning_effort": null, "target_thread_id": null, "destination": null
+    });
+
+    let (status, listed) = call_json(&server, authed_req("GET", "/api/automations", &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(listed["not_run_here"].as_str().is_some_and(|why| why.contains("sandbox")), "{listed}");
+    let (status, refused) = call_json(&server, authed_req("POST", "/api/automations", &cookie, Some(body.clone()))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(refused["error"].as_str().is_some_and(|why| why.starts_with("The automation was not saved. ")), "{refused}");
+    assert!(!codex_home.join("automations/daily").exists());
+
+    let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
+    let (status, created) = call_json(&server, authed_req("POST", "/api/automations", &cookie, Some(body))).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let (_, listed) = call_json(&server, authed_req("GET", "/api/automations", &cookie, None)).await;
+    assert!(listed.get("not_run_here").is_none(), "{listed}");
+    handle.stop();
+}

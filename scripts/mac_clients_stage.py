@@ -47,8 +47,9 @@ ARCH = {"aarch64-apple-darwin": "arm64", "x86_64-apple-darwin": "x64"}
 TARGETS = (LINUX, *ARCH)
 # The binaries scripts/package_ragon.sh packs on every target (the Linux-only ones never on a Mac).
 BINARIES = ("ragon", "codex-code-mode-host", "ragon-search", "ragon-fetch", "ragon-code")
-# The program of the update rollback and the telemetry exporter are in the clients from this version on.
-SINCE_0912 = ("ragon-rescue", "ragon-telemetry-export")
+# The program of the update rollback, the runner of scheduled automations and the telemetry
+# exporter are in the clients from this version on.
+SINCE_0912 = ("ragon-rescue", "ragon-automation-run-one", "ragon-telemetry-export")
 SINCE = (0, 9, 12)
 HEX64 = re.compile(r"[0-9a-f]{64}")
 KEYS = ("version", "staged_release", "files", "minos", "built_on")

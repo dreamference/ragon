@@ -19,8 +19,14 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 RESCUE = "ragon-rescue"
 CLIENT = ["ragon", "codex-code-mode-host", "ragon-search", "ragon-fetch", "ragon-code"]
-# Each Windows build makes these three beside `ragon`, and no Windows client goes out without them.
-WINDOWS_PROGRAMS = [RESCUE, "ragon-primary-watchdog", "ragon-telemetry-export", "ragon-name"]
+# Each Windows build makes these beside `ragon`, and no Windows client goes out without them.
+WINDOWS_PROGRAMS = [
+    RESCUE,
+    "ragon-primary-watchdog",
+    "ragon-telemetry-export",
+    "ragon-name",
+    "ragon-automation-run-one",
+]
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell scripts")
 
 

@@ -873,9 +873,12 @@ fn a_run_whose_worktree_is_gone_is_still_ours_when_the_home_is_a_symlink() {
         }
         assert!(!git_cmd(&repo, &["branch", "--list", branch]).is_empty(), "the branch is kept");
     };
-    for foreign in [outside.join("run-8"), home.join("away/run-8"), home.join("session-worktrees/run-9"), home.join("session-worktrees/gone/../run-8")] {
+    for foreign in [outside.join("run-8"), home.join("away/run-8"), home.join("session-worktrees/run-9")] {
         refused(foreign);
     }
+    // Windows takes `..` off the name before it looks, so there this names the run's own folder.
+    #[cfg(unix)]
+    refused(home.join("session-worktrees/gone/../run-8"));
     std::fs::remove_dir(home.join("session-worktrees")).unwrap();
     link_dir(&outside, &home.join("session-worktrees"));
     refused(wt);
@@ -1260,6 +1263,98 @@ fn heartbeat_active_cap_of_twenty_and_quiet_no_findings_reports() {
     let report_items = reports.body["reports"].as_array().unwrap();
     assert_eq!(report_items.len(), 1);
     assert_eq!(report_items[0]["run_id"], "run-hb-loud");
+}
+
+/// One request to an API that `serve::prepare_on` made.
+fn ask(api: &Api, method: &str, path: &str, body: Value) -> ApiResponse {
+    let bytes = if body.is_null() { Vec::new() } else { body.to_string().into_bytes() };
+    api.handle(method, path, &HashMap::new(), &bytes, NOW).expect("an automations route")
+}
+
+fn paused(id: &str) -> Value {
+    let mut body = standalone(id);
+    body["status"] = json!("PAUSED");
+    body
+}
+
+/// Tracker #2590: until Windows admits the scheduler (the elevated sandbox), every answer says that
+/// nothing runs automations here and nothing new is saved; once admitted the same API takes them.
+#[tokio::test]
+async fn windows_says_nothing_runs_until_the_scheduler_is_admitted() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    let store = AutomationStore::new(&home);
+    // What was saved before: one active and two paused automations.
+    for body in [standalone("was-active"), paused("was-paused"), paused("to-delete")] {
+        let seed = Api::open(&home, ragon_automations_sched::host::machine_name(&home), Arc::default(), Arc::new(|| {}), Arc::new(|| false));
+        assert_eq!(ask(&seed, "POST", "/api/automations", body).status, 201);
+    }
+    let (prepared, api) = ragon_automations_sched::serve::prepare_on("windows", home.clone(), home.clone(), Arc::new(|| false));
+    let says = |answer: &ApiResponse| answer.body["not_run_here"].as_str().is_some_and(|why| why.contains("Nothing on this PC runs scheduled automations now") && why.contains("sandbox"));
+
+    let listed = ask(&api, "GET", "/api/automations", Value::Null);
+    assert_eq!(listed.status, 200);
+    assert_eq!(listed.body["automations"].as_array().unwrap().len(), 3, "the list stays whole");
+    assert!(says(&listed), "list: {}", listed.body);
+
+    for body in [standalone("new-active"), paused("new-paused")] {
+        let id = body["id"].as_str().unwrap().to_owned();
+        let refused = ask(&api, "POST", "/api/automations", body);
+        // 409 and not 503: the desktop saves in its own store after a 503.
+        assert_eq!(refused.status, 409, "create {id}: {}", refused.body);
+        let why = refused.body["error"].as_str().unwrap();
+        assert!(why.starts_with("The automation was not saved. Nothing on this PC runs"), "{why}");
+        assert!(store.load(&id).is_err(), "{id} was written");
+    }
+
+    let refused = ask(&api, "PATCH", "/api/automations/was-paused", json!({ "status": "ACTIVE", "name": "renamed" }));
+    assert_eq!(refused.status, 409, "resume: {}", refused.body);
+    assert!(refused.body["error"].as_str().unwrap().starts_with("The automation was not resumed. Nothing on this PC runs"), "{}", refused.body);
+    let kept = store.load("was-paused").unwrap().file.unwrap();
+    assert_eq!((kept.status, kept.name.as_str()), (ragon_automations::AutomationStatus::Paused, "was-paused"));
+
+    // An edit, a pause and a delete still work, and say it too.
+    for (id, patch) in [("was-paused", json!({ "name": "renamed" })), ("was-active", json!({ "status": "ACTIVE", "name": "renamed" })), ("was-active", json!({ "status": "PAUSED" }))] {
+        let changed = ask(&api, "PATCH", &format!("/api/automations/{id}"), patch.clone());
+        assert_eq!(changed.status, 200, "{id} {patch}: {}", changed.body);
+        assert!(says(&changed), "patch {id} {patch}: {}", changed.body);
+    }
+    let deleted = ask(&api, "DELETE", "/api/automations/to-delete", Value::Null);
+    assert_eq!(deleted.status, 200);
+    assert!(says(&deleted), "delete: {}", deleted.body);
+    assert_eq!(ask(&api, "POST", "/api/automations/was-active/run", Value::Null).status, 503);
+
+    // Admitted later: the same API object, no restart. This test does not await, so no tick runs.
+    let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
+    let listed = ask(&api, "GET", "/api/automations", Value::Null);
+    assert!(listed.body.get("not_run_here").is_none(), "{}", listed.body);
+    let created = ask(&api, "POST", "/api/automations", standalone("new-active"));
+    assert_eq!(created.status, 201, "{}", created.body);
+    assert!(created.body.get("not_run_here").is_none(), "{}", created.body);
+    let resumed = ask(&api, "PATCH", "/api/automations/was-paused", json!({ "status": "ACTIVE" }));
+    assert_eq!(resumed.status, 200, "{}", resumed.body);
+    assert!(resumed.body.get("not_run_here").is_none(), "{}", resumed.body);
+    handle.stop();
+}
+
+/// Linux and macOS admit the scheduler a moment after `ragon web` starts: their answers stay as they are.
+#[tokio::test]
+async fn linux_and_mac_take_automations_before_the_scheduler_is_admitted() {
+    for system in ["linux", "macos"] {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().to_path_buf();
+        let (_prepared, api) = ragon_automations_sched::serve::prepare_on(system, home.clone(), home, Arc::new(|| false));
+        let created = ask(&api, "POST", "/api/automations", paused("daily-check"));
+        assert_eq!(created.status, 201, "{system}: {}", created.body);
+        let resumed = ask(&api, "PATCH", "/api/automations/daily-check", json!({ "status": "ACTIVE" }));
+        assert_eq!(resumed.status, 200, "{system}: {}", resumed.body);
+        let listed = ask(&api, "GET", "/api/automations", Value::Null);
+        let deleted = ask(&api, "DELETE", "/api/automations/daily-check", Value::Null);
+        for answer in [&created, &resumed, &listed, &deleted] {
+            assert!(answer.body.get("not_run_here").is_none(), "{system}: {}", answer.body);
+        }
+        assert_eq!(ask(&api, "POST", "/api/automations/daily-check/run", Value::Null).status, 503, "{system}");
+    }
 }
 
 fn write_night_task(rig: &Rig, task_id: &str, status: &str) {

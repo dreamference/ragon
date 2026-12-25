@@ -220,9 +220,9 @@ jobs:
           "$RAGON_BIN/ragon-search" --help | head -3
           "$RAGON_BIN/ragon-fetch" --help | head -3
           "$RAGON_BIN/ragon-code" --help | head -3
+          test -x "$RAGON_BIN/ragon-automation-run-one"
           test -x "$RAGON_BIN/ragon-name"
           if [[ "$(uname -s)" == "Linux" ]]; then
-            test -x "$RAGON_BIN/ragon-automation-run-one"
             test -x "$RAGON_BIN/ragon-automations"
             "$RAGON_BIN/ragon-automations" --help | head -3
           fi
@@ -397,6 +397,23 @@ jobs:
             cargo test --release --manifest-path "$RAGON_EXPORT/ragon/$crate/Cargo.toml" 2>&1 | tee "$RUNNER_TEMP/$crate.log"
           done
           grep -q '^test macos_launchd_registration_records_one_run \.\.\. ok$' "$RUNNER_TEMP/automations-sched.log"
+          # One run of a saved automation through the built ragon and its app-server (#1350).
+          RAGON_BIN="$RAGON_BIN/ragon" cargo test --release --manifest-path "$RAGON_EXPORT/ragon/automations-runner/Cargo.toml" \
+            --test scheduled_app_server -- --ignored --nocapture
+          # The scheduler of `ragon web` starts the packaged runner for a run that came due.
+          # It has a ragon of its own; RAGON_BIN, here a folder, would be taken for that program.
+          cd "$RAGON_EXPORT"
+          env -u RAGON_BIN RAGON_AUTOMATIONS_RUNNER_TEST_BIN="$RAGON_BIN/ragon-automation-run-one" \
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+            cargo test --release -p ragon-web-server --lib -- --ignored --nocapture \
+            the_packaged_runner_completes_the_retained_occurrence_from_a_native_path
+          # As a user does it: launchd starts the server, and its scheduler ticks.
+          "$RAGON_BIN/ragon" web start
+          tick="$HOME/.ragon/ragon-automations/scheduler.json"
+          for _ in $(seq 90); do [ -s "$tick" ] && break; sleep 1; done
+          cat "$tick" || { cat "$HOME/Library/Logs/ragon-web.log"; exit 1; }
+          launchctl print "gui/$(id -u)/ai.dreamference.ragon-web" | grep -m 1 'state = running'
+          "$RAGON_BIN/ragon" web stop
       - name: Remove the Developer ID
         if: ${{ always() && steps.apple.outputs.sign == 'true' }}
         run: scripts/macos/remove_identity.sh

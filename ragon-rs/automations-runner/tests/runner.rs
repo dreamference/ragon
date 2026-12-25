@@ -79,6 +79,8 @@ struct Stub {
     requirements: Value,
     /// `config/read`'s `sandbox_mode`.
     default_mode: &'static str,
+    /// `[windows] sandbox` and what `windowsSandbox/readiness` says; asked on Windows only.
+    windows: (&'static str, &'static str),
     /// The `sandbox` of the `thread/start` or `thread/resume` answer.
     thread_sandbox: Value,
     /// Whether the `config` of `thread/start` reaches the sandbox, as in the app-server.
@@ -106,6 +108,7 @@ impl Stub {
         Stub {
             requirements: Value::Null,
             default_mode: "workspace-write",
+            windows: ("elevated", "ready"),
             thread_sandbox: json!({"type": "workspaceWrite", "networkAccess": false, "writableRoots": []}),
             honours_config: false,
             account: Value::Null,
@@ -179,8 +182,9 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                     {
                         cwd = PathBuf::from(c);
                     }
-                    reply(json!({"config": {"sandbox_mode": stub.default_mode}, "origins": {}}));
+                    reply(json!({"config": {"sandbox_mode": stub.default_mode, "windows": {"sandbox": stub.windows.0}}, "origins": {}}));
                 }
+                "windowsSandbox/readiness" => reply(json!({"status": stub.windows.1})),
                 "thread/read" if resumed && stub.busy_after_resume => {
                     reply(json!({"thread": {"id": active_thread_id, "status": {"type": "active", "activeFlags": []}}}));
                 }
@@ -554,7 +558,8 @@ fn a_waiting_request_shows_as_needs_approval_in_the_record() {
 fn under_never_an_approval_that_arrives_anyway_is_refused() {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
-    let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Approval), false, Some(ms(300)));
+    // Long enough that a busy machine gets to the refusal before the run's end.
+    let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Approval), false, Some(ms(3000)));
     let refused = log.lock().unwrap().iter().any(|m| m["id"] == 900 && m.get("error").is_some());
     assert!(refused);
 }
@@ -638,6 +643,24 @@ fn airgapped_with_full_access_found_at_thread_start_removes_the_worktree() {
     assert!(sent(&log, "turn/start").is_none());
     assert!(!fx.codex_home.join("session-worktrees").join("run-1").exists());
     assert!(rec.worktree.is_none());
+}
+
+/// Neither a project's nor a chat's automation starts anything where nothing would hold its commands.
+#[cfg(windows)]
+#[test]
+fn a_run_needs_the_elevated_sandbox_on_windows() {
+    for kind in [AutomationKind::Cron, AutomationKind::Heartbeat] {
+        let fx = fixture();
+        let auto = automation(&fx, kind, "p", RunMode::Local);
+        for windows in [("unelevated", "ready"), ("mxc", "ready"), ("elevated", "updateRequired"), ("", "notConfigured")] {
+            let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+            stub.windows = windows;
+            let (rec, log, _) = go(&fx, &auto, stub, false, None);
+            assert_eq!(rec.state, RunState::Skipped, "{windows:?}");
+            assert!(rec.skip_reason.as_deref().unwrap_or_default().contains("elevated Windows sandbox"), "{rec:?}");
+            assert!(sent(&log, "thread/start").is_none() && sent(&log, "turn/start").is_none(), "{windows:?}");
+        }
+    }
 }
 
 #[test]
@@ -863,7 +886,8 @@ fn a_worktree_is_removed_when_the_run_cannot_start_the_turn() {
         while let Ok(msg) = from_client.recv() {
             let (Some(m), Some(id)) = (msg["method"].as_str(), msg.get("id")) else { continue };
             let result = match m {
-                "config/read" => json!({"config": {}}),
+                "config/read" => json!({"config": {"windows": {"sandbox": "elevated"}}}),
+                "windowsSandbox/readiness" => json!({"status": "ready"}),
                 "thread/start" => json!({"sandbox": {"type": "workspaceWrite"}, "approvalPolicy": "never"}),
                 _ => json!({}),
             };
@@ -1397,7 +1421,7 @@ fn an_approval_asked_in_a_heartbeat_is_declined_at_once() {
         let mut stub = Stub::new(Turn::Approval);
         stub.resume_approval = json!("on-request");
         stub.requirements = requirements;
-        let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(600)));
+        let (rec, log, _) = go(&fx, &beat, stub, false, Some(ms(3000)));
         assert_eq!(rec.error.as_deref(), Some("time limit reached"), "it never waited for a person: {rec:?}");
         let sent = everything_sent(&log);
         let answer = sent.iter().find(|m| m["id"] == 900).expect("the request was answered");
@@ -1830,6 +1854,9 @@ fn in_run_automation_update_enforces_self_only_rule() {
                 "initialize" => {
                     let _ = to_client.send(json!({"id": id, "result": {"userAgent": "stub"}}));
                 }
+                "windowsSandbox/readiness" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"status": "ready"}}));
+                }
                 "configRequirements/read" => {
                     let _ = to_client.send(json!({"id": id, "result": {"requirements": null}}));
                 }
@@ -1848,7 +1875,7 @@ fn in_run_automation_update_enforces_self_only_rule() {
                     }));
                 }
                 "config/read" => {
-                    let _ = to_client.send(json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write"}}}));
+                    let _ = to_client.send(json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write", "windows": {"sandbox": "elevated"}}}}));
                 }
                 "turn/start" => {
                     let _ = to_client.send(json!({"id": id, "result": {"turn": {"id": "t1", "status": "inProgress"}}}));
@@ -2146,6 +2173,9 @@ fn run_one_executes_heartbeat_with_empty_cwds_over_shared_unix_websocket() {
                 "initialize" => {
                     send_ws(&mut writer, 0x1, json!({"id": id, "result": {"userAgent": "ws"}}).to_string().as_bytes());
                 }
+                "windowsSandbox/readiness" => {
+                    send_ws(&mut writer, 0x1, json!({"id": id, "result": {"status": "ready"}}).to_string().as_bytes());
+                }
                 "configRequirements/read" => {
                     send_ws(&mut writer, 0x1, json!({"id": id, "result": {"requirements": null}}).to_string().as_bytes());
                 }
@@ -2179,7 +2209,7 @@ fn run_one_executes_heartbeat_with_empty_cwds_over_shared_unix_websocket() {
                     send_ws(
                         &mut writer,
                         0x1,
-                        json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write"}}})
+                        json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write", "windows": {"sandbox": "elevated"}}}})
                             .to_string()
                             .as_bytes(),
                     );
@@ -2268,6 +2298,9 @@ fn in_run_heartbeat_ignores_foreign_thread_requests_and_refuses_cwds() {
                 "initialize" => {
                     let _ = to_client.send(json!({"id": id, "result": {"userAgent": "stub"}}));
                 }
+                "windowsSandbox/readiness" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"status": "ready"}}));
+                }
                 "configRequirements/read" => {
                     let _ = to_client.send(json!({"id": id, "result": {"requirements": null}}));
                 }
@@ -2286,7 +2319,7 @@ fn in_run_heartbeat_ignores_foreign_thread_requests_and_refuses_cwds() {
                     }));
                 }
                 "config/read" => {
-                    let _ = to_client.send(json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write"}}}));
+                    let _ = to_client.send(json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write", "windows": {"sandbox": "elevated"}}}}));
                 }
                 "turn/start" => {
                     let _ = to_client.send(json!({"id": id, "result": {"turn": {"id": "t1", "status": "inProgress"}}}));

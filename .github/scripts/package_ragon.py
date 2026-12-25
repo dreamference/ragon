@@ -19,8 +19,15 @@ from dreamference.runner.codex_branded_builder import EXE_SUFFIX, IS_WINDOWS, Co
 REQUIRED = ("ragon", "codex-code-mode-host")
 OPTIONAL = ("ragon-search", "ragon-fetch", "ragon-code")
 # The update rollback cannot be set up without the first, nor the primary's watchdog without the second,
-# the node's supervisor starts the third, and the public name commands start the fourth.
-WINDOWS_REQUIRED = ("ragon-rescue", "ragon-primary-watchdog", "ragon-telemetry-export", "ragon-name")
+# the node's supervisor starts the third, the public name commands start the fourth, and the scheduler
+# starts the fifth.
+WINDOWS_REQUIRED = (
+    "ragon-rescue",
+    "ragon-primary-watchdog",
+    "ragon-telemetry-export",
+    "ragon-name",
+    "ragon-automation-run-one",
+)
 WINDOWS_ONLY = ("codex-windows-sandbox-setup", "codex-command-runner")
 
 
