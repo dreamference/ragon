@@ -106,6 +106,12 @@ SECTIONS: Final[tuple[tuple[re.Pattern[str], str, tuple[str, ...]], ...]] = tupl
             "get-started/system-requirements.md",
             ("Connect to a node as a client",),
         ),
+        (
+            r"offboard|leaver|lose[sd]? (?:their )?access|let go\b|fired\b|resign|"
+            r"(?:leav\w+|left|quits?) (?:the )?(?:company|firm|team|organi[sz]ation)|locked out",
+            "nodes/enterprise-sign-in.md",
+            ("Offboarding by the re-check", "What a security team should know"),
+        ),
         (r"website|web site|cookie|track", "reference/privacy.md", ("This website",)),
         (r"admin|watch", "nodes/remote-sessions.md", ("Driving a session from another machine",)),
         (r"revoke|lost|stolen", "nodes/remote.md", ("How do I set it up?",)),
@@ -278,7 +284,28 @@ def section(markdown: str, heading: str) -> str:
             body.append(line)
     if body is None:
         raise ValueError(f"the documentation has no section {heading!r}")
-    return MARKUP.sub(" ", "\n".join(body)).strip()
+    return MARKUP.sub(" ", "\n".join(labelled(body))).strip()
+
+
+def labelled(lines: list[str]) -> list[str]:
+    """Return the lines with each table row as its own statement, every cell under its column's name."""
+    said: list[str] = []
+    names: list[str] = []
+    for line in lines:
+        if not line.lstrip().startswith("|"):
+            names = []
+            said.append(line)
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if not names:
+            names = cells
+        elif not all(set(cell) <= set("-: ") for cell in cells):
+            if len(cells) == len(names):
+                pairs = "; ".join(f"{name}: {cell}" for name, cell in zip(names[1:], cells[1:]))
+                said.append(f"- {cells[0]}. {pairs}")
+            else:
+                said.append(line)
+    return said
 
 
 class SiteIndex:
