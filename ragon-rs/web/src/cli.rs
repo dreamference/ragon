@@ -1683,10 +1683,15 @@ fn spawn_gated_scheduler(
     GatedScheduler { stop_tx, task }
 }
 
+/// Whether a failed bind means that the port is not to be had.
+fn port_is_held(failed: std::io::ErrorKind, _windows: bool) -> bool {
+    failed == std::io::ErrorKind::AddrInUse
+}
+
 /// Whether a program other than this user's running server listens on `port` here. launchd would start
 /// the new server over and over, and the caller be told that it runs.
-fn taken_by_another(state: &Path, port: u16) -> bool {
-    let busy = std::net::TcpListener::bind(("127.0.0.1", port)).is_err_and(|err| err.kind() == std::io::ErrorKind::AddrInUse);
+fn taken_by_another(state: &Path, port: u16, _lan: bool) -> bool {
+    let busy = std::net::TcpListener::bind(("127.0.0.1", port)).is_err_and(|err| port_is_held(err.kind(), cfg!(windows)));
     busy && !(running_port(state) == port && probe(state, port).is_some())
 }
 
@@ -1709,7 +1714,7 @@ fn start(args: &[String], environment: &Environment) -> i32 {
         eprintln!("{refused}");
         return 1;
     }
-    if !cfg!(target_os = "linux") && taken_by_another(&environment.state_dir(), port) {
+    if !cfg!(target_os = "linux") && taken_by_another(&environment.state_dir(), port, lan) {
         eprintln!(
             "Port {port} is taken by another program (a node's own page has {DEFAULT_PORT}). Choose another: `ragon web start --port {}`.",
             port.checked_add(1).unwrap_or(DEFAULT_PORT)
@@ -2384,12 +2389,34 @@ mod tests {
         let told_as_free = (0..10).any(|_| {
             let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = held.local_addr().unwrap().port();
-            assert!(taken_by_another(&state, port));
+            assert!(taken_by_another(&state, port, false));
+            assert!(taken_by_another(&state, port, true));
             drop(held);
-            !taken_by_another(&state, port)
+            !taken_by_another(&state, port, false) && !taken_by_another(&state, port, true)
         });
         assert!(told_as_free);
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// Bug #2663: `--lan` binds every address, so a program on any of them keeps the port. macOS lets
+    /// the loopback alone be bound beside a wildcard; Linux has the whole 127/8 to hold one of.
+    #[test]
+    fn a_port_held_on_another_address_is_taken_for_the_lan() {
+        let state = scratch("port-taken-lan");
+        let other = if cfg!(target_os = "linux") { "127.0.0.2:0" } else { "0.0.0.0:0" };
+        let held = std::net::TcpListener::bind(other).unwrap();
+        assert!(taken_by_another(&state, held.local_addr().unwrap().port(), true));
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// Bug #2663: Windows says "access denied" for a port held for one program alone or reserved; on
+    /// Unix the same word means a port below 1024, which no program needs to hold.
+    #[test]
+    fn a_denied_port_is_taken_on_windows_only() {
+        use std::io::ErrorKind;
+        assert!(port_is_held(ErrorKind::PermissionDenied, true) && !port_is_held(ErrorKind::PermissionDenied, false));
+        assert!(port_is_held(ErrorKind::AddrInUse, true) && port_is_held(ErrorKind::AddrInUse, false));
+        assert!(!port_is_held(ErrorKind::AddrNotAvailable, true));
     }
 
     /// Bug #2662: `ragon web start` and `stop` with another `CODEX_HOME` leave the user's own agent or
