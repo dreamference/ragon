@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -82,9 +83,31 @@ def node():
     server.server_close()
 
 
+# macOS has no strace. There the program runs inside the system sandbox with every outbound
+# connection except loopback refused, and a refused attempt ends the program at once: a client that
+# reaches for a vendor, a resolver or a mirror fails the run, a client that stays on loopback passes.
+MAC_PROFILE = (
+    "(version 1)(allow default)"
+    "(deny network-outbound (with send-signal SIGKILL))"
+    '(allow network-outbound (remote ip "localhost:*"))'
+)
+
+
+def sandboxed(command: list[str]) -> list[str]:
+    """`command` under the macOS sandbox that refuses every connection beyond loopback."""
+    return ["sandbox-exec", "-p", MAC_PROFILE, *command]
+
+
+def on_mac(platform: str | None = None) -> bool:
+    return (platform or sys.platform) == "darwin"
+
+
 def require_tools() -> None:
     assert Path(BINARY).is_file(), f"RAGON_E2E_RAGON is not a built ragon: {BINARY!r}"
-    assert shutil.which("strace"), "strace is required"
+    if on_mac():
+        assert shutil.which("sandbox-exec"), "sandbox-exec is required on macOS"
+    else:
+        assert shutil.which("strace"), "strace is required"
 
 
 def vendor_home(home: Path) -> Path:
@@ -106,6 +129,20 @@ def test_exec_opens_no_vendor_sign_in_and_contacts_no_vendor(node, tmp_path):
     env["HOME"] = str(home)
     trace_path = tmp_path / "trace.txt"
     reply = tmp_path / "reply.txt"
+    if on_mac():
+        done = subprocess.run(
+            sandboxed([BINARY, "exec", "--skip-git-repo-check", "-o", str(reply), "say hi"]),
+            cwd=repo,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=240,
+        )
+        # A refused connection kills the program (returncode -9): no reply, so no pass.
+        assert done.returncode == 0, (done.returncode, done.stderr[-2000:])
+        assert reply.read_text() == "hi"
+        return
     syscalls = f"{TRACED_SYSCALLS},openat"
     done = subprocess.run(
         [
@@ -134,6 +171,10 @@ def test_exec_opens_no_vendor_sign_in_and_contacts_no_vendor(node, tmp_path):
     assert not reads, reads[:5]
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="the terminal interface's trace needs strace; on macOS only `exec` is checked (#2506)",
+)
 def test_the_terminal_interface_contacts_no_vendor(node, tmp_path):
     require_tools()
     trace, replied, _ = EgressAudit.trace_session(
@@ -141,3 +182,4 @@ def test_the_terminal_interface_contacts_no_vendor(node, tmp_path):
     )
     verdict = EgressAudit.judge(trace, EgressAudit.allowed_ports(node, TUI), replied)
     assert verdict.status == PASS, (verdict.problems, getattr(EgressAudit, "tui_stage", ""))
+
