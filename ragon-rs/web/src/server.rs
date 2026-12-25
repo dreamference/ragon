@@ -3390,6 +3390,54 @@ mod tests {
         addr
     }
 
+    /// Bug #3131: a phone bridge's device or session that ends after `guard` admitted its request is
+    /// a phone bridge's to the handler still, and one that only watches still only watches.
+    #[tokio::test]
+    async fn a_handler_holds_a_bridge_to_its_limits_when_its_credential_ends_after_the_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        std::fs::create_dir_all(&server.config.state_dir).unwrap();
+        let state = server.config.state_dir.clone();
+        let ask = |method: &'static str, path: &'static str, cookie: String, end: Arc<dyn Fn() + Send + Sync>| {
+            let app = Router::new()
+                .route("/api/projects/folder", post(project_folder).delete(project_folder_remove))
+                .route("/api/projects/file", post(project_file))
+                .layer(axum::middleware::from_fn(move |request: Request, next: Next| {
+                    end();
+                    next.run(request)
+                }))
+                .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
+                .with_state(server.clone());
+            async move {
+                let request = axum::http::Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("host", "localhost:3100")
+                    .header("origin", "http://localhost:3100")
+                    .header("cookie", cookie)
+                    .body(axum::body::Body::from(r#"{"name":"From a phone"}"#))
+                    .unwrap();
+                let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+                let status = response.status().as_u16();
+                let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+                (status, serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"].clone())
+            }
+        };
+        for (method, path) in [
+            ("POST", "/api/projects/folder"),
+            ("DELETE", "/api/projects/folder?folder=x"),
+            ("POST", "/api/projects/file?folder=x&path=y"),
+        ] {
+            let (id, token) = auth::add_device(&state, "signal-bridge").unwrap();
+            let cookie = format!("{}={token}", auth::DEVICE_COOKIE);
+            assert_eq!(ask(method, path, cookie.clone(), Arc::new(|| ())).await, (403, json!("bridge")), "{method} {path}: a live device");
+            let state = state.clone();
+            let revoke = Arc::new(move || drop(auth::revoke_device(&state, &id)));
+            assert_eq!(ask(method, path, cookie, revoke).await, (403, json!("bridge")), "{method} {path}: a device revoked after the guard");
+        }
+        assert!(!crate::project_folders::projects_root(&server.config.codex_home).exists(), "no folder was made");
+    }
+
     #[tokio::test]
     async fn an_upgrade_keeps_the_credential_the_guard_admitted() {
         let dir = tempfile::tempdir().unwrap();
