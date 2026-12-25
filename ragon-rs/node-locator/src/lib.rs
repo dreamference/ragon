@@ -498,11 +498,31 @@ fn hex4(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<u32> {
     u32::from_str_radix(&code, 16).ok()
 }
 
-/// The user's home folder: `HOME`, or `USERPROFILE` on Windows.
+/// The user's home folder: `HOME`; on Windows `USERPROFILE`, else `HOME` (Git Bash sets a
+/// `HOME` of its own, which the desktop app and Windows itself do not use).
 pub fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()))
+    home_from(
+        std::env::var_os("HOME"),
+        std::env::var_os("USERPROFILE"),
+        cfg!(windows),
+    )
+}
+
+/// [`home_dir`] on given values.
+fn home_from(
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+    windows: bool,
+) -> Option<PathBuf> {
+    let order = if windows {
+        [userprofile, home]
+    } else {
+        [home, userprofile]
+    };
+    order
+        .into_iter()
+        .flatten()
+        .find(|value| !value.is_empty())
         .map(PathBuf::from)
 }
 
@@ -1809,6 +1829,26 @@ fn json_number_strict(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> O
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_home_is_the_profile_folder_when_home_names_another_one() {
+        let (shell, profile) = (
+            || Some(std::ffi::OsString::from("E:\\shell-home")),
+            || Some(std::ffi::OsString::from("D:\\profile")),
+        );
+        assert_eq!(
+            super::home_from(shell(), profile(), true),
+            Some(std::path::PathBuf::from("D:\\profile"))
+        );
+        assert_eq!(
+            super::home_from(shell(), None, true),
+            Some(std::path::PathBuf::from("E:\\shell-home"))
+        );
+        assert_eq!(
+            super::home_from(shell(), profile(), false),
+            Some(std::path::PathBuf::from("E:\\shell-home"))
+        );
+    }
+
     use super::*;
 
     fn node() -> Node {

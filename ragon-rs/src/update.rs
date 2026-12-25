@@ -945,7 +945,7 @@ async fn update_release_from(mut source: ReleaseSource) -> anyhow::Result<()> {
 /// REST asset `url` when authenticated (private repositories require Bearer auth on the API host,
 /// and `sends_token` never sends a token elsewhere) or when a stand-in omits
 /// `browser_download_url`.
-fn asset_download_url(asset: &serde_json::Value, authenticated: bool) -> Option<&str> {
+pub(crate) fn asset_download_url(asset: &serde_json::Value, authenticated: bool) -> Option<&str> {
     let non_empty = |key: &str| asset[key].as_str().filter(|url| !url.is_empty());
     if authenticated {
         non_empty("url")
@@ -1309,7 +1309,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             crate::node_update::put_into_copy(copy, &live, tag, &assets, &download, &all_sums, &node_binaries).await?;
         } else {
             let engine = crate::mac_node_update::fetch_engine(tag, &assets, &download, &all_sums).await?;
-            crate::mac_node_update::put_into_copy(copy, ragon, &engine)?;
+            crate::mac_node_update::put_into_copy(copy, ragon, &node_binaries, &engine)?;
         }
     }
     let staged_mirror = match stage_plugin_mirror(install_dir, plugin_mirror) {

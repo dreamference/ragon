@@ -3362,6 +3362,7 @@ dependencies = [
  "opentelemetry_sdk",
  "pretty_assertions",
  "prost",
+ "ragon-whole-write",
  "rcgen",
  "rustix 1.1.4",
  "rustls",
@@ -13470,6 +13471,13 @@ dependencies = [
  "toml 0.9.11+spec-1.1.0",
  "tower",
  "x509-parser 0.18.1",
+]
+
+[[package]]
+name = "ragon-whole-write"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

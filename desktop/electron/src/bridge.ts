@@ -111,10 +111,16 @@ export class BusyTracker {
   }
 }
 
-/** `ragon`'s home folder: `$CODEX_HOME`, else `~/.ragon` (`ragon-rs/src/home.rs`; on Windows the profile folder's). */
-export function codexHome(env: NodeJS.ProcessEnv = process.env): string | null {
+/** The user's home folder, by `ragon`'s rule (`ragon_node_locator::home_dir`): the profile folder on
+ *  Windows, where a `HOME` a shell set may name another one; `HOME` elsewhere. */
+export function userHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | null {
+  return (platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) || null;
+}
+
+/** `ragon`'s home folder: `$CODEX_HOME`, else `.ragon` in the user's home. */
+export function codexHome(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | null {
   if (env.CODEX_HOME) return env.CODEX_HOME;
-  const home = env.HOME || env.USERPROFILE;
+  const home = userHome(env, platform);
   return home ? path.join(home, ".ragon") : null;
 }
 

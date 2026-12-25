@@ -36,6 +36,9 @@ def test_a_wmi_time_out_cannot_reach_the_suite_and_the_machine_is_still_right():
     done = subprocess.run(
         [sys.executable, "-c", PROBE],
         env={**os.environ, "PYTHONPATH": os.pathsep.join((str(tests), str(tests.parent)))},
+        # `-c` puts the working folder first on the path, and the repository's root holds its own
+        # `conftest.py`: from there the probe would import that one and not the suite's guard.
+        cwd=tests,
         capture_output=True,
         text=True,
         timeout=120,

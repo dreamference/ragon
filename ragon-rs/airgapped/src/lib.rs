@@ -495,13 +495,18 @@ pub fn resolve_read(
     }
 }
 
-/// The user's home folder: `HOME`, or `USERPROFILE` (Windows, where `HOME` is usually unset).
+/// The user's home folder: `HOME`; on Windows `USERPROFILE`, else `HOME`.
 /// The same rule as the node locator's, so the copies cannot disagree.
 pub fn home_dir() -> Option<PathBuf> {
-    home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+    let (home, profile) = (std::env::var_os("HOME"), std::env::var_os("USERPROFILE"));
+    if cfg!(windows) {
+        home_from(profile, home)
+    } else {
+        home_from(home, profile)
+    }
 }
 
-/// [`home_dir`] on given values: the first that is set and not empty.
+/// The first of the two values that is set and not empty, in the order [`home_dir`] gives them.
 pub fn home_from(
     home: Option<std::ffi::OsString>,
     userprofile: Option<std::ffi::OsString>,

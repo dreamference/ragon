@@ -61,8 +61,11 @@ pub const REASON_ALREADY_QUEUED_PREFIX: &str = "already queued on ";
 pub enum SessionPool {
     /// ragon-serve reports this many sessions.
     Known(usize),
-    /// The engine answers and never reports a pool (SGLang, vLLM): `max_parallel` is the limit.
+    /// The engine answers and never reports a pool (SGLang, vLLM, llama.cpp, Ollama, LM Studio): `max_parallel` is the limit.
     NotReported,
+    /// Nobody may ask it here: the server is inside the VPN, where only a run's own `ragon` proves who is there,
+    /// or it refuses a caller without a token. `max_parallel` is the limit, as no later try learns more.
+    MayNotAsk,
     /// No usable answer just now: nothing starts, so no run can take a session that belongs to a person.
     Unanswered,
 }
@@ -135,7 +138,7 @@ pub struct Settings {
     /// The IANA zone the schedule's local times are in.
     pub timezone: String,
     /// `[automations] max_parallel`: runs at once of the `cron` and `heartbeat` kinds (1-2) on an engine
-    /// that reports no session pool. On any other the cap is the pool minus the sessions kept for people (AU-3).
+    /// that reports no session pool, or whose pool may not be asked. On any other the cap is the pool minus the sessions kept for people (AU-3).
     pub max_parallel: usize,
     /// `[automations] heartbeat_floor_minutes` (Q5).
     pub heartbeat_floor_minutes: u32,
@@ -747,7 +750,7 @@ impl Scheduler {
             match machine.session_pool() {
                 SessionPool::Known(pool) if pool > PEOPLE_SESSIONS => (pool - PEOPLE_SESSIONS, None),
                 SessionPool::Known(_) => (0, Some(REASON_POOL_SMALL)),
-                SessionPool::NotReported => (self.settings.max_parallel.clamp(1, 2), None),
+                SessionPool::NotReported | SessionPool::MayNotAsk => (self.settings.max_parallel.clamp(1, 2), None),
                 SessionPool::Unanswered => (0, Some(REASON_POOL_UNANSWERED)),
             }
         };

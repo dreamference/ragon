@@ -379,6 +379,9 @@ pub struct Authority<'a> {
     pub node_id: Option<&'a str>,
 }
 
+/// What a person reads when their code was not judged, so it was not counted.
+pub const CODE_NOT_CHECKED: &str = "I could not check that code: the accounts server did not answer, or it refused this node. It was not counted as a wrong code. Try again in a moment, or ask the node's owner.";
+
 /// Why a code did not bind.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -553,12 +556,10 @@ impl Primary {
                 _ => Err(Refused::Unreachable),
             };
         }
-        let wrong_code = if kind == "wecom" {
-            status == reqwest::StatusCode::BAD_REQUEST
-                && value.pointer("/error/code").and_then(Value::as_str) == Some("invalid_code")
-        } else {
-            status.is_client_error()
-        };
+        // Only the gate's `invalid_code` is a wrong code: a refused service key (401, 403) or any
+        // other answer says nothing about the code the person typed (#2415).
+        let wrong_code = status == reqwest::StatusCode::BAD_REQUEST
+            && value.pointer("/error/code").and_then(Value::as_str) == Some("invalid_code");
         if wrong_code { Err(Refused::Invalid) } else { Err(Refused::Unreachable) }
     }
 }

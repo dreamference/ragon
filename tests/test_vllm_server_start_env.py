@@ -5,6 +5,8 @@ command line or the console; with no token the engine runs cache-only. A command
 Docker runs directly, without the memory-pressure watchdog that only a container can be killed by.
 """
 
+import subprocess
+
 import pytest
 
 from dreamference.hardware.hardware_telemetry import HardwareTelemetry
@@ -42,7 +44,10 @@ def _start(monkeypatch, cmd, **kwargs):
         ),
     )
     monkeypatch.setattr(mgr, "build_launch_command", lambda **kw: list(cmd))
-    monkeypatch.setattr("subprocess.run", lambda c, **k: runs.append((list(c), k)))
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda c, **k: runs.append((list(c), k)) or subprocess.CompletedProcess(c, 0),
+    )
     monkeypatch.setattr("subprocess.Popen", lambda c, **k: popens.append((list(c), k)) or _Proc())
     monkeypatch.setattr(mgr.streamer, "start_streaming", lambda stream: None)
     monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: None)
