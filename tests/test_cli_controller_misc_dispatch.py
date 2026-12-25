@@ -89,6 +89,42 @@ def test_clear_caches(monkeypatch, tmp_path):
     assert _go(tmp_path, "clear-tensorize-cache") == 1
 
 
+def test_clear_model_cache_and_tensorize_cache_remove_only_their_own_directories(
+    monkeypatch, tmp_path
+):
+    # The CLI dispatch must reach the real cache removal (not a stand-in): with a temporary
+    # cache directory, each command deletes the intended files and keeps the others.
+    from dreamference.hardware import model_downloader
+
+    hf = tmp_path / "huggingface"
+    dream = tmp_path / "dreamference"
+    for path in [hf / "hub" / "weights", dream / "tensorizer" / "tensors", dream / "vllm" / "f"]:
+        path.mkdir(parents=True)
+        (path / "f").write_text("x", encoding="utf-8")
+    (hf / "token").write_text("hf_secret", encoding="utf-8")
+    monkeypatch.setenv("HF_HOME", str(hf))
+    monkeypatch.setattr(
+        model_downloader.ModelDownloader, "TENSORIZER_CACHE_HOME", dream / "tensorizer"
+    )
+
+    # `clear tensorize-cache` removes the tensorizer cache only.
+    assert _go(tmp_path, "clear", "tensorize-cache") == 0
+    assert not (dream / "tensorizer").exists()
+    assert (hf / "hub" / "weights" / "f").exists()
+    assert (hf / "token").read_text(encoding="utf-8") == "hf_secret"
+    assert (dream / "vllm" / "f").exists()
+
+    # `clear model-cache` removes the hub and the tensorizer cache, but keeps the HF token
+    # and the build caches that sit beside them.
+    (dream / "tensorizer" / "tensors").mkdir(parents=True)
+    (dream / "tensorizer" / "tensors" / "f").write_text("x", encoding="utf-8")
+    assert _go(tmp_path, "clear", "model-cache") == 0
+    assert not (hf / "hub").exists()
+    assert not (dream / "tensorizer").exists()
+    assert (hf / "token").read_text(encoding="utf-8") == "hf_secret"
+    assert (dream / "vllm" / "f").exists()
+
+
 def test_status_command(monkeypatch, tmp_path):
     called = []
     monkeypatch.setattr(
