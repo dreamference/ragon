@@ -48,7 +48,7 @@ def _install_lines():
         m = re.search(r"download/install\.sh \| (.*?)\bbash(?: -s --(.*))?$", line)
         if m:
             env = dict(p.split("=", 1) for p in shlex.split(m.group(1)) if "=" in p)
-            out.append((str(path), line, env, shlex.split(m.group(2) or "")))
+            out.append((path.as_posix(), line, env, shlex.split(m.group(2) or "")))
     return out
 
 
@@ -57,7 +57,7 @@ def _script_lines():
     for path, line in _doc_lines():
         m = re.match(r"(?:python3?|\.venv/bin/python) ((?:scripts|tests)/[\w./-]+\.py)(.*)$", line)
         if m:
-            out.append((str(path), line, m.group(1), shlex.split(m.group(2).split(" #")[0])))
+            out.append((path.as_posix(), line, m.group(1), shlex.split(m.group(2).split(" #")[0])))
     return out
 
 
