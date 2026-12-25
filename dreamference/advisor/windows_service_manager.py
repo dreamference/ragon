@@ -26,7 +26,7 @@ _FOLDERS: Final = (PAIR_FOLDER, LINK_FOLDER, RUN_FOLDER)
 _NODE: Final = Path("Ragon", "current")
 _HOST: Final = Path("bin", "ragon.exe")
 _ENGINE: Final = Path("engine", "ragon-advisor-packed.exe")
-_LINK_RULE: Final = "Ragon-Advisor-Link"
+LINK_RULE: Final = "Ragon-Advisor-Link"
 _OWN: Final = "own"
 _CLOSED: Final = ("*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
 _WAIT: Final = "[TimeSpan]::FromSeconds(20)"
@@ -228,8 +228,8 @@ class WindowsServiceManager:
         program = str(engine).replace("'", "''")
         self._powershell(
             "open the port of",
-            f"$ErrorActionPreference = 'Stop'; New-NetFirewallRule -Name '{_LINK_RULE}' "
-            f"-DisplayName '{_LINK_RULE}' -Direction Inbound -Action Allow -Protocol TCP "
+            f"$ErrorActionPreference = 'Stop'; New-NetFirewallRule -Name '{LINK_RULE}' "
+            f"-DisplayName '{LINK_RULE}' -Direction Inbound -Action Allow -Protocol TCP "
             f"-LocalPort {port} -Program '{program}' -Profile Private,Domain | Out-Null",
         )
 
@@ -238,7 +238,7 @@ class WindowsServiceManager:
         self._powershell(
             "close the port of",
             "$ErrorActionPreference = 'Stop'; "
-            f"Get-NetFirewallRule | Where-Object Name -EQ '{_LINK_RULE}' | Remove-NetFirewallRule",
+            f"Get-NetFirewallRule | Where-Object Name -EQ '{LINK_RULE}' | Remove-NetFirewallRule",
         )
 
     def grant_model_access(self, model_dir: Path) -> None:
