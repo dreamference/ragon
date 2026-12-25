@@ -502,7 +502,9 @@ def test_log_file_rotate_reopens_when_the_lock_is_held_elsewhere(tmp_path, monke
 
 
 @pytest.mark.parametrize("held", [True, False])
-def test_log_file_rotate_on_windows_takes_the_lock_the_other_writers_take(tmp_path, monkeypatch, held):
+def test_log_file_rotate_on_windows_takes_the_lock_the_other_writers_take(
+    tmp_path, monkeypatch, held
+):
     """Bug #2318: with no `fcntl`, two processes could rotate one log at once and lose a file.
 
     The Rust sink locks all of `<component>.lock`, so a lock on its first byte excludes it.
