@@ -276,7 +276,9 @@ def _no_raised_watermark(tmp_path_factory, monkeypatch):
     # What this machine's kernel holds back must not decide a test, nor be changed by one.
     from dreamference.advisor import start_memory
 
-    monkeypatch.setattr(start_memory, "ZONEINFO", tmp_path_factory.mktemp("zones") / "none")
+    nowhere = tmp_path_factory.mktemp("zones")
+    monkeypatch.setattr(start_memory, "ZONEINFO", nowhere / "none")
+    monkeypatch.setattr(start_memory, "RESERVE_RATIO", nowhere / "ratio", raising=False)
 
 
 @pytest.fixture(autouse=True)
