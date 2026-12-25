@@ -1420,7 +1420,9 @@ fn replace_version(file: &Path, line: &str) -> std::io::Result<()> {
     use crate::install_record::{self, Record};
     let path = file.with_file_name(install_record::NAME);
     let mut sums = vec![hex_sha256(line.as_bytes())];
-    let record = std::fs::read_to_string(&path).ok().and_then(|text| Record::parse(&text).ok());
+    // As `install_record::note` and `uninstall` do: what a link points to is not this folder's record (#2726).
+    let is_file = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+    let record = is_file.then(|| std::fs::read_to_string(&path).ok()).flatten().and_then(|text| Record::parse(&text).ok());
     // Without a whole record the folder must still be install.sh's own: another package's `VERSION` stays.
     if record.is_none() && !is_install_sh_folder(&file) {
         return Ok(());
@@ -3941,6 +3943,25 @@ mod tests {
         record_version(&bin, "0.9.12");
         assert_eq!(std::fs::read_to_string(bin.with_file_name("VERSION")).unwrap(), "2.3.4\n");
         assert!(!bin.with_file_name(crate::install_record::NAME).exists(), "no record is begun beside it");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #2726: a link at the record's name is no record of this folder, so another package's `VERSION` stays.
+    #[cfg(unix)]
+    #[test]
+    async fn an_update_does_not_read_the_install_record_through_a_link() {
+        use crate::install_record;
+        let root = install_scratch("linked-record");
+        let bin = root.join("opt/pkg/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let version = bin.with_file_name("VERSION");
+        std::fs::write(&version, "2.3.4\n").unwrap();
+        let elsewhere = root.join("client-record");
+        let sum = install_record::sha256(&version).unwrap();
+        std::fs::write(&elsewhere, format!("{}\nfile\t{sum}\tVERSION\n", install_record::HEADER)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, bin.with_file_name(install_record::NAME)).unwrap();
+        record_version(&bin, "0.9.12");
+        assert_eq!(std::fs::read_to_string(&version).unwrap(), "2.3.4\n");
         let _ = std::fs::remove_dir_all(&root);
     }
 
