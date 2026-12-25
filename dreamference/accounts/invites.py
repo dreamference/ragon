@@ -22,6 +22,7 @@ from dreamference.accounts.accounts_enterprise_enforcement import (
     AccountsEnterpriseEnforcement as Enforcement,
 )
 from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_invite_error import AccountsInviteError
 from dreamference.accounts.accounts_store import (
     NO_CREDENTIAL,
     PASSWORD_NONE,
@@ -39,7 +40,15 @@ CODE_ALPHABET: Final[str] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CODE_LENGTH: Final[int] = 8
 KIND_INVITE: Final[str] = "invite"
 KIND_RESET: Final[str] = "reset"
-LINK_PATH: Final[str] = "/invite?token="
+# The token is a fragment: a browser sends it to no server, so no log, proxy or referrer has it.
+LINK_PATH: Final[str] = "/invite#token="
+# The codes of an `AccountsInviteError`.
+INVALID: Final[str] = "invalid_invite"
+BAD_NAME: Final[str] = "bad_name"
+NAME_TAKEN: Final[str] = "name_taken"
+PASSWORD_REFUSED: Final[str] = "password_refused"
+COMPANY: Final[str] = "company"
+NO_ADMIN: Final[str] = "no_admin"
 
 SCHEMA: Final[str] = """
 CREATE TABLE IF NOT EXISTS invites (
@@ -235,6 +244,23 @@ class AccountsInvites:
                 ).fetchone()
         return None
 
+    def kind_of(self, secret: str) -> str | None:
+        """The kind of the open invite or reset behind a token or short code, or None."""
+        digests = (self._hash(secret), self._hash(self.normalize_code(secret)))
+        row = self.store.db.execute(
+            "SELECT kind FROM invites WHERE (token_hash = ? OR code_hash = ?)"
+            " AND used IS NULL AND revoked IS NULL AND expires > ?",
+            (*digests, self.clock()),
+        ).fetchone()
+        return None if row is None else str(row["kind"])
+
+    def _taken(self, username: str) -> bool:
+        try:
+            self.store.user_by_name(username)
+        except AccountsError:
+            return False
+        return True
+
     def _give_back(self, row: sqlite3.Row) -> None:
         self.store.db.execute(
             "UPDATE invites SET used = NULL WHERE invite_id = ?", (row["invite_id"],)
@@ -253,27 +279,31 @@ class AccountsInvites:
             dict[str, Any]: The new user.
 
         Raises:
-            AccountsError: When the invite is invalid, used, revoked or expired, or the name or
-                password is refused (the invite is then still open).
+            AccountsInviteError: When the invite is invalid, used, revoked or expired, or the name
+                or password is refused (the invite is then still open).
         """
-        self.store.check_username(username)
-        self.store.check_password(password)
+        with AccountsInviteError.coded(BAD_NAME):
+            self.store.check_username(username)
+        with AccountsInviteError.coded(PASSWORD_REFUSED):
+            self.store.check_password(password)
         row = self._claim(secret, KIND_INVITE)
         if row is None:
-            raise AccountsError(TEXT["invite.invalid"])
+            raise AccountsInviteError(INVALID, TEXT["invite.invalid"])
         if row["role"] != ROLE_ADMIN and self.store._admins() == 0:
             # The first account would become admin and could not be demoted: refuse now.
             self._give_back(row)
-            raise AccountsError(TEXT["invite.no_admin"])
+            raise AccountsInviteError(NO_ADMIN, TEXT["invite.no_admin"])
         if Enforcement.invite_refused(self.store, str(row["role"]), username):
             self._give_back(row)
-            raise AccountsError(USE_COMPANY)
+            raise AccountsInviteError(COMPANY, USE_COMPANY)
         try:
             user = self.store.create_user(username, password)
-        except AccountsError:
-            # The name was taken: no account was made, give the invite back.
+        except AccountsError as error:
+            # No account was made: give the invite back.
             self._give_back(row)
-            raise
+            if self._taken(username):
+                raise AccountsInviteError(NAME_TAKEN, TEXT["invite.name_taken"]) from error
+            raise AccountsInviteError(PASSWORD_REFUSED, str(error)) from error
         if user["role"] != row["role"]:
             self.store.set_role(username, row["role"])
             user = self.store.user_by_name(username)
@@ -355,6 +385,7 @@ class AccountsInvites:
                 "page": TEXT["reset.hand_over_page"].format(name=user["username"]),
             }
             via = "hand-over"
+        self._end_other_resets(user["user_id"], made["invite_id"])
         self.store.revoke_sessions(user["user_id"])
         self.add_notice(user["user_id"], TEXT["notice.reset_issued"])
         self.store.audit(
@@ -364,6 +395,15 @@ class AccountsInvites:
             "ok",
         )
         return answer
+
+    def _end_other_resets(self, user_id: str, invite_id: str) -> None:
+        """Ends the person's earlier reset links: only the newest one works."""
+        self.store.db.execute(
+            "UPDATE invites SET revoked = ? WHERE kind = ? AND user_id = ? AND invite_id != ?"
+            " AND used IS NULL AND revoked IS NULL",
+            (self.clock(), KIND_RESET, user_id, invite_id),
+        )
+        self.store.db.commit()
 
     def _drop(self, invite_id: str) -> None:
         self.store.db.execute("DELETE FROM invites WHERE invite_id = ?", (invite_id,))
@@ -377,27 +417,28 @@ class AccountsInvites:
             password: The person's new password.
 
         Returns:
-            dict[str, Any]: `{"username": ...}`.
+            dict[str, Any]: The person.
 
         Raises:
-            AccountsError: When the link is invalid, used or expired, or the password is refused.
+            AccountsInviteError: When the link is invalid, used or expired, or the password is refused.
         """
-        self.store.check_password(password)
+        with AccountsInviteError.coded(PASSWORD_REFUSED):
+            self.store.check_password(password)
         row = self._claim(secret, KIND_RESET)
         if row is None:
-            raise AccountsError(TEXT["invite.invalid"])
+            raise AccountsInviteError(INVALID, TEXT["invite.invalid"])
         user = self.store.user_by_id(row["user_id"])
         if user is None:
-            raise AccountsError(TEXT["invite.invalid"])
+            raise AccountsInviteError(INVALID, TEXT["invite.invalid"])
         if Enforcement.reset_refused(self.store, user):
             self._give_back(row)
-            raise AccountsError(USE_COMPANY)
+            raise AccountsInviteError(COMPANY, USE_COMPANY)
         try:
             self.store.set_password(user["username"], password)
-        except AccountsError:
+        except AccountsError as error:
             # Refused (the password policy): no password changed, so the link stays usable.
             self._give_back(row)
-            raise
+            raise AccountsInviteError(PASSWORD_REFUSED, str(error)) from error
         self.store.revoke_sessions(user["user_id"])
         hand = bool(row["hand_over"])
         self.add_notice(
@@ -409,7 +450,7 @@ class AccountsInvites:
             "web",
             "ok",
         )
-        return {"username": user["username"]}
+        return user
 
     def add_notice(self, user_id: str, text: str) -> None:
         """Queues a notice shown at the person's next sign-in and on a chat bound later."""
