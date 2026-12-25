@@ -173,19 +173,27 @@ def _stop(server, release, serving):
     serving.join(3)
 
 
+def _unread(request: socket.socket) -> bytes:
+    """The first byte the server has not read, or nothing. Portable: Windows has no MSG_DONTWAIT."""
+    try:
+        request.setblocking(False)
+        return request.recv(1, socket.MSG_PEEK)
+    except OSError:
+        return b""
+
+
 def test_a_refused_client_that_reads_late_still_gets_the_503_and_a_clean_close(monkeypatch):
     # bug #3764: the refusal was closed with the request unread, which resets the connection; a
     # Windows client then loses the 503 (WinError 10054). A Linux client keeps the data it was
     # sent before the reset, so the test also looks at what the server left unread when it closed.
+    # bug #3807: the look must work without the POSIX-only flag, as on Windows.
+    monkeypatch.delattr(socket, "MSG_DONTWAIT", raising=False)
     unread: list[bytes] = []
     closed = threading.Event()
 
     class Recording(SidecarHTTPServer):
         def shutdown_request(self, request):
-            try:
-                unread.append(request.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT))
-            except OSError:
-                unread.append(b"")
+            unread.append(_unread(request))
             super().shutdown_request(request)
             closed.set()
 
@@ -230,16 +238,62 @@ def test_a_refused_endless_sender_neither_blocks_the_accept_loop_nor_is_kept(mon
         _stop(server, release, serving)
 
 
+def _read_all(conn: socket.socket) -> bytes:
+    raw = b""
+    while chunk := conn.recv(65536):
+        raw += chunk
+    return raw
+
+
 def test_refusals_in_flight_are_bounded(monkeypatch):
-    monkeypatch.setattr(sidecar_http_server, "DRAIN_SECONDS", 1.0)
+    # Long enough that only the client's close can end a drain within this test.
+    monkeypatch.setattr(sidecar_http_server, "DRAIN_SECONDS", 30.0)
     monkeypatch.setattr(sidecar_http_server, "MAX_REFUSALS", 2)
     server, release, serving = _busy_server(monkeypatch)
+    drain = server._drain_refusal
+    close = server.shutdown_request
+    draining: list[int] = []
+    closed: list[int] = []
+    drained = threading.Semaphore(0)
+
+    def recording_drain(request):
+        draining.append(request.getpeername()[1])
+        drain(request)
+        drained.release()
+
+    def recording_close(request):
+        try:
+            port = request.getpeername()[1]
+        except OSError:
+            port = 0  # a drain ends after the client has left
+        close(request)
+        closed.append(port)
+
+    monkeypatch.setattr(server, "_drain_refusal", recording_drain)
+    monkeypatch.setattr(server, "shutdown_request", recording_close)
+    held: list[socket.socket] = []
+
+    def refused() -> int:
+        # One at a time, each answer read before the next connects: the backlog holds only 5.
+        conn = socket.create_connection(server.server_address, timeout=3)
+        held.append(conn)
+        assert _read_all(conn) == BUSY
+        return conn.getsockname()[1]
+
     try:
-        before = threading.active_count()
-        held = [socket.create_connection(server.server_address, timeout=3) for _ in range(8)]
-        time.sleep(0.4)
-        assert threading.active_count() - before <= 2
+        ports = [refused() for _ in range(6)]
+        # the accept thread handles one connection at a time: a seventh answer means the sixth is done
+        ports.append(refused())
+        assert draining == ports[:2]
+        assert closed[:4] == ports[2:6], "past the limit a refusal is closed at once"
         for conn in held:
             conn.close()
+        assert drained.acquire(timeout=3)
+        assert drained.acquire(timeout=3)
+        # the places are free again: the next refusal is drained, not closed at once
+        later = refused()
+        assert draining == [*ports[:2], later]
     finally:
+        for conn in held:
+            conn.close()
         _stop(server, release, serving)
