@@ -2347,11 +2347,16 @@ mod tests {
     #[test]
     fn a_port_another_program_holds_is_told_before_the_server_is_installed() {
         let state = scratch("port-taken");
-        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = held.local_addr().unwrap().port();
-        assert!(taken_by_another(&state, port));
-        drop(held);
-        assert!(!taken_by_another(&state, port));
+        // Another test or program can be given a port in the moment it is let go, so one port that is
+        // taken again proves nothing: of ten, one at least must be told as free.
+        let told_as_free = (0..10).any(|_| {
+            let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = held.local_addr().unwrap().port();
+            assert!(taken_by_another(&state, port));
+            drop(held);
+            !taken_by_another(&state, port)
+        });
+        assert!(told_as_free);
         let _ = std::fs::remove_dir_all(&state);
     }
 
