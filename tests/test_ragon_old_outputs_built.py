@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -124,6 +125,8 @@ class Handler(BaseHTTPRequestHandler):
 @pytest.fixture
 def account(request):
     """A throwaway home and folder outside /tmp, where `ragon` refuses to make its helpers."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX only: the scratch home and the PATH of these tests")
     import pwd
 
     cache = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache"
