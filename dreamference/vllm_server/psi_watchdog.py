@@ -271,6 +271,11 @@ class MemoryPressureWatchdog:
         ended = self._thread is not None and not self._thread.is_alive()
         return ended and not self.tripped and not self.stop_requested
 
+    def kill_failed(self) -> bool:
+        """True once a trip is over, reports included, and no path reported a kill."""
+        ended = self._thread is not None and not self._thread.is_alive()
+        return ended and self.tripped and not self.killed
+
     def stop(self) -> None:
         """Stops watching. Safe to call whether or not the watchdog was started or has fired.
 
@@ -773,7 +778,8 @@ def main(argv: list[str] | None = None) -> int:
 
     Returns:
         int: 0 when stopped, 1 when the watchdog fired, 2 on a usage error or without PSI,
-        EXIT_SAMPLER_LOST when nobody watches any more, so that the unit starts the guard again.
+        EXIT_SAMPLER_LOST when nobody watches any more. After a kill it stays until it is stopped;
+        after one that failed it ends by itself, so that the unit starts the guard again.
     """
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
@@ -809,6 +815,8 @@ def main(argv: list[str] | None = None) -> int:
             if watchdog.sampler_lost():
                 sys.stdout.write("the memory watchdog stopped sampling; it has to start again\n")
                 return EXIT_SAMPLER_LOST
+            if watchdog.kill_failed():
+                break  # Without a word: the reports are out, and the journal may be what blocks.
     finally:
         watchdog.stop()  # Also after an error: a trip under way gets its kill and its reports out.
     return 1 if watchdog.tripped else 0

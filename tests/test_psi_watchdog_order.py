@@ -670,6 +670,25 @@ def test_the_foreground_guard_exits_with_an_error_when_its_sampler_ends(
     assert "stopped sampling" in host.out.getvalue()
 
 
+@pytest.mark.parametrize("host", ["fallback"], indirect=True)
+def test_the_foreground_guard_ends_after_a_failed_kill_so_that_its_unit_starts_it_again(
+    host, foreground
+):
+    host.status = 1  # `docker kill` fails too, and the pressure goes on.
+    host.pressure.set()
+    thread, codes = _main_in_a_thread()
+    thread.join(timeout=SOON_S)
+    ended_by_itself = not thread.is_alive()
+    foreground()
+    thread.join(timeout=10)
+
+    assert host.guard.tripped and not host.guard.killed
+    assert ended_by_itself, "the unit stays active and nobody samples"
+    assert codes == [1]  # Restart=on-failure
+    assert host.record() == ONCE
+    assert "every path to kill" in host.out.getvalue()
+
+
 @pytest.mark.parametrize("tripped", [False, True], ids=["watching", "tripped"])
 def test_the_foreground_guard_stays_until_it_is_stopped(host, foreground, tripped):
     if tripped:

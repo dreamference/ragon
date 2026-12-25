@@ -308,14 +308,15 @@ raise SystemExit(psi_watchdog.main(["test-container"]))
 
 
 @linux_only
-def test_the_guard_process_kills_in_time_when_nothing_answers(tmp_path, full_pipe, capfd):
+@pytest.mark.parametrize("status", [0, 1], ids=["killed", "kill fails"])
+def test_the_guard_process_kills_in_time_when_nothing_answers(tmp_path, full_pipe, capfd, status):
     # The unit's own process, with a full journal pipe, a trip file that cannot be opened, an
     # inbox command that hangs and a container service that accepts and never answers.
     os.mkfifo(_trip_file(tmp_path))
     tools = tmp_path / "bin"
     tools.mkdir()
     scripts = {
-        "docker": f'[ "$1" = kill ] && date +%s.%N > "{tmp_path}/killed"\nexit 0\n',
+        "docker": f'[ "$1" = kill ] && date +%s.%N > "{tmp_path}/killed"\nexit {status}\n',
         "coord-inbox": "exec sleep 60\n",
     }
     for name, body in scripts.items():
@@ -346,6 +347,9 @@ def test_the_guard_process_kills_in_time_when_nothing_answers(tmp_path, full_pip
             with capfd.disabled():
                 sys.stderr.write(f"\ntrip to last kill action, nothing answers: {took:.2f} s\n")
             assert took <= WORST_KILL_S
+            if status:  # It ends by itself, although the journal never takes its line.
+                assert guard.wait(timeout=20) == 1
+                return
             guard.terminate()
             assert guard.wait(timeout=10) == 1
         finally:
