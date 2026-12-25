@@ -358,6 +358,14 @@ def test_it_runs_as_a_program_with_the_standard_library_only(previous, tmp_path)
             "names = plan.planned_assets(plan.ROOT, sys.argv[2], json.loads(sys.argv[3])); "
             "sys.exit(0 if names else 1)"
         )
-        command = [sys.executable, "-S", "-c", code, str(script.parent), VERSION, json.dumps(INPUTS)]
+        command = [
+            sys.executable,
+            "-S",
+            "-c",
+            code,
+            str(script.parent),
+            VERSION,
+            json.dumps(INPUTS),
+        ]
     done = subprocess.run(command, capture_output=True, text=True, check=False)
     assert done.returncode == 0 and "::" not in done.stdout, done.stdout + done.stderr
