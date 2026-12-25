@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => { window.ragonWindowType = "electron"; });
 
 import { App } from "./App";
-import { AvatarMenu, FirstSteps, PREVIEW_DELAY, RowPreview, SearchPalette, SidebarFoot, SpaceRail, TipButton } from "./SidebarParts";
+import { AvatarMenu, FirstSteps, PREVIEW_DELAY, RowPreview, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
 import { StatusButton, statusLines } from "./StatusButton";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -66,6 +66,30 @@ describe("the rail", () => {
     expect(buttons.some((button) => button.hasAttribute("title"))).toBe(false);
     expect(buttons[0].querySelector(".icon-house")!.getAttribute("width")).toBe("20");
     expect(host.querySelector(".rail-line")!.nextElementSibling).toBe(buttons[4]);
+  });
+
+  it("pins a place to the rail from the More menu with its own pin, and unpins it from there (tracker #3538)", async () => {
+    const onPin = vi.fn();
+    const openSpace = vi.fn();
+    const spaces: Space[] = [{ id: "activity", label: "Activity", icon: "activity", open: openSpace }];
+    const rail = (pinned: string[]) => <SpaceRail spaces={spaces} pinned={pinned} onPin={onPin} onHome={noop} onScheduled={noop} onCustomize={noop} scheduledBadge={0} avatar={null} homeActive />;
+    const pin = () => host.querySelector<HTMLButtonElement>(".rail-menu .pin-space")!;
+    const pinShows = () => [pin().getAttribute("aria-label"), pin().getAttribute("aria-pressed"), pin().getAttribute("title"), pin().querySelector("svg")!.getAttribute("class")];
+    await show(rail([]));
+    expect(host.querySelector(".rail-line")).toBeNull();
+    await act(async () => host.querySelector<HTMLElement>(".rail-more > button")!.click());
+    expect(pinShows()).toEqual(["Pin", "false", "Pin Activity to the rail", "icon-svg icon-pin"]);
+    await act(async () => pin().click());
+    expect(onPin.mock.calls).toEqual([["activity"]]);
+    // The pin only pins: it does not open the place, and the menu stays for the next one.
+    expect(openSpace).not.toHaveBeenCalled();
+    expect(host.querySelector(".rail-menu")).not.toBeNull();
+    await show(rail(["activity"]));
+    expect(pinShows()).toEqual(["Unpin", "true", "Unpin Activity from the rail", "icon-svg icon-check"]);
+    expect(host.querySelector(".rail-line")).not.toBeNull();
+    expect(host.querySelector('.rail-button[aria-label="Activity"]')).not.toBeNull();
+    await act(async () => pin().click());
+    expect(onPin.mock.calls).toEqual([["activity"], ["activity"]]);
   });
 
   it("groups the account menu: who, then Settings and the theme, then Help and Log out", async () => {
