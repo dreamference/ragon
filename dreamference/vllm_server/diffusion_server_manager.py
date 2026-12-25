@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 from typing import Final
 
+from dreamference.config.airgap_refusal_error import AirgapRefusalError
 from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
@@ -272,7 +273,7 @@ class DiffusionServerManager:
 
         Raises:
             AirgapRefusalError: When the node is air-gapped and the image or the weights are missing;
-                a sidecar that already runs is left alone.
+                a sidecar that is already there stays, unless its image has no torch.
         """
         try:
             image = self.resolve_docker_image(model, main_model)
@@ -281,7 +282,12 @@ class DiffusionServerManager:
             self.remove_leftover(port)
             _say(f"⚠️  Diffusion sidecar not started: {error}")
             return False
-        self.require_everything_here(model, main_model)
+        try:
+            self.require_everything_here(model, main_model)
+        except AirgapRefusalError:
+            if self.leftover_has_no_torch(port):
+                self.remove_leftover(port)
+            raise
         container_name = f"dreamference-diffusion-{port}"
         subprocess.run(
             ["docker", "rm", "-f", container_name],
@@ -315,6 +321,30 @@ class DiffusionServerManager:
             ["docker", "stop", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
         _say(f"✅ Container {container_name} stopped.")
+
+    @classmethod
+    def leftover_has_no_torch(cls, port: int = DEFAULT_DIFFUSION_PORT) -> bool:
+        """Tells whether the sidecar container on the port was made in a ragon-serve image.
+
+        An older Ragon put it there. Without torch it answers 503 for good, and it comes back at
+        every boot. The images are compared by repository, since each release pins another digest.
+
+        Args:
+            port (int): Port the sidecar was started on.
+
+        Returns:
+            bool: True for such a container; False for any other, or when there is none.
+        """
+        from dreamference.hardware.model_matrix_registry import QWEN38_RAGON_IMAGES
+
+        container = f"dreamference-diffusion-{port}"
+        found = subprocess.run(
+            ["docker", "container", "inspect", "--format", "{{.Config.Image}}", container],
+            capture_output=True,
+            text=True,
+        )
+        repository = found.stdout.strip().partition("@")[0]
+        return repository in {image.partition("@")[0] for image in QWEN38_RAGON_IMAGES.values()}
 
     @classmethod
     def remove_leftover(cls, port: int = DEFAULT_DIFFUSION_PORT) -> None:

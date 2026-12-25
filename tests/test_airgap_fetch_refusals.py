@@ -259,11 +259,49 @@ def test_the_diffusion_sidecar_starts_nothing_that_would_fetch(level, missing, m
     if level == "on":
         with pytest.raises(RuntimeError, match="air-gapped, so"):
             start(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS)
-        assert [argv for argv in runs if argv[1:3] != ["image", "inspect"]] == []
+        assert {argv[2] for argv in runs} == {"inspect"}  # it only looked
     else:
         assert start(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS) is True
         assert [argv[1] for argv in runs] == ["rm", "run"]
         assert "--pull=never" not in runs[1]
+
+
+@pytest.mark.parametrize("missing", ["image", "weights"])
+@pytest.mark.parametrize(
+    ("made_in", "goes"),
+    [
+        ("ghcr.io/dreamference/ragon-serve@sha256:" + "0" * 64, True),  # an older release's pin
+        ("ghcr.io/dreamference/ragon-serve-hip@sha256:" + "0" * 64, True),
+        ("lmsysorg/sglang@sha256:" + "0" * 64, False),  # an older pin that has torch
+        (None, False),  # no sidecar there
+    ],
+)
+def test_a_refused_diffusion_sidecar_leaves_no_old_one_that_can_never_load(
+    missing, made_in, goes, monkeypatch
+):
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "on"))
+    runs = []
+
+    def run(argv, **_):
+        runs.append(argv)
+        absent = missing == "image" and argv[1:3] == ["image", "inspect"]
+        there = made_in if argv[1:3] == ["container", "inspect"] else ""
+        return SimpleNamespace(
+            returncode=int(absent or there is None), stdout=f"{there or ''}\n", stderr=""
+        )
+
+    monkeypatch.setattr(diffusion_module.subprocess, "run", run)
+    monkeypatch.setattr(
+        ModelDownloader,
+        "is_model_complete",
+        classmethod(lambda c, k, r=None, tokenizer=True: missing == "image"),
+    )
+    manager = diffusion_module.DiffusionServerManager()
+    named = "lmsysorg/sglang@sha256:" if missing == "image" else "the weights of"
+    with pytest.raises(RuntimeError, match=named):
+        manager.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=8011)
+    changed = [argv for argv in runs if argv[2] != "inspect"]
+    assert changed == ([["docker", "rm", "-f", "dreamference-diffusion-8011"]] if goes else [])
 
 
 def test_a_diffusion_sidecar_with_everything_here_starts_and_never_pulls(level, monkeypatch):
