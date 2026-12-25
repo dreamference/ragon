@@ -374,7 +374,8 @@ class AdvisorService:
                     raise ValueError(PEER_CHANGED)
                 state = AdvisorState.read(root)
                 state.begin_setup(half, peer, peer_node, link)
-                state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
+                state.files = self.store.inventory()
+                state.manifest = self.env.stage_manifest or self.env.manifest_sha256 or ""
                 self._register_windows_stage(manager, state, peer_key, registered)
                 if self.windows_control("start"):
                     return 1
