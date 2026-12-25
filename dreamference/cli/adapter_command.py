@@ -300,13 +300,22 @@ class AdapterCommand:
     def _remove(cls, args: argparse.Namespace, base: dict[str, str] | None) -> int:
         """`adapter remove <name>`: off the gate's list, then its files, its entry last.
 
-        In this order an interrupted removal is finished by running it again.
+        In this order an interrupted removal is finished by running it again, and so is one that
+        could not delete every file.
         """
         if AdapterStore.get(args.name) is None:
             print(f"❌ No adapter named {args.name} is installed (`ragon-admin adapter list`).")
             return 1
         AdapterServing.withdraw(args.name)
-        AdapterInstaller.remove(args.name)
+        try:
+            AdapterInstaller.remove(args.name)
+        except ValueError as error:
+            print(f"❌ {args.name} is not removed: {error}")
+            print(
+                f"    {args.name} stays in the installed set. Clear the cause, then run "
+                f"`ragon-admin adapter remove {args.name}` again to finish."
+            )
+            return 1
         print(
             f"✅ Removed {args.name}. A session using it is refused at its next request; "
             "`/adapter off` or a new session returns to the base model."
