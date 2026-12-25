@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import importlib.util
 import math
 import re
@@ -69,7 +70,48 @@ TOPICS: Final[tuple[tuple[re.Pattern[str], tuple[str, ...]], ...]] = tuple(
             r"telemetry|privacy|private|send|sent|leaves?\b|leaving|collect|phone.?home|tracking|my (?:code|data)",
             ("/en/privacy/#ragon",),
         ),
+        (r"users?\b|people|concurren|at once|same time|simultaneous|team\b", ("/en/companies/#sizing",)),
     )
+)
+# What leaves the machine, taken whole from the documentation when the service starts, never written here.
+# It goes with every question that is not plainly about something else.
+PRIVACY_BLOCK: Final[tuple[tuple[str, str], ...]] = (
+    ("reference/privacy.md", "What reaches the network, and when"),
+    ("reference/privacy.md", "Air-gapped sessions"),
+    ("nodes/remote.md", "Away from home"),
+    ("nodes/remote.md", "What does this change about privacy?"),
+)
+# Pages whose statements about the egress audit join the block: where there is none, the page says so.
+AUDIT_PAGES: Final[tuple[str, ...]] = ("nodes/mac.md",)
+ABOUT_PRIVACY: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:priva|send|sent|leav|telemetry|collect|track|phon(?:e|es|ing).?home|my (?:code|data|e?mail|prompts)|"
+    r"internet|network|cloud|server|upload|offline|air.?gap|disconnect|remote|away|travel|relay|search|online|"
+    r"e?mail|gmail|calendar|messenger|telegram|discord|signal\b|matrix|updat|download|audit|encrypt|secur|safe)",
+    re.IGNORECASE,
+)
+# A question on one of these is also given these sections of the documentation.
+SECTIONS: Final[tuple[tuple[re.Pattern[str], str, tuple[str, ...]], ...]] = tuple(
+    (re.compile(rf"\b(?:{words})", re.IGNORECASE), page, headings)
+    for words, page, headings in (
+        (
+            r"sign.?in|log.?in|sso\b|single sign|oidc|openid|saml|ldap|active directory|scim|entra|azure|okta|"
+            r"keycloak|identity provider",
+            "nodes/enterprise-sign-in.md",
+            ("Enterprise sign-in", "Entra ID and Okta", "What a security team should know"),
+        ),
+        (r"password|forgot|reset|locked.?out", "nodes/accounts.md", ("Admin commands",)),
+        (
+            r"client|connect|laptop|join",
+            "get-started/system-requirements.md",
+            ("Connect to a node as a client",),
+        ),
+        (r"website|web site|cookie|track", "reference/privacy.md", ("This website",)),
+    )
+)
+# Who makes Ragon is said in the site's footer, which is otherwise not read.
+MAKER: Final[re.Pattern[str]] = re.compile(
+    r"\bwho\b.{0,30}\b(?:behind|makes?|made|owns?|are you)|\bcompany behind\b|\bdreamference\b|\bvendor\b",
+    re.IGNORECASE,
 )
 STOP: Final[frozenset[str]] = frozenset(
     "a an and are as at be been but by can could did do does for from had has have how i if in into is it its "
@@ -212,11 +254,42 @@ class PageReader(HTMLParser):
             self._text.append(data)
 
 
+def doc_url(relative: Path) -> str:
+    """Return the published address of one documentation page."""
+    stem = relative.with_suffix("")
+    parts = stem.parts[:-1] if stem.name == "index" else stem.parts
+    return "/docs/" + "".join(f"{part}/" for part in parts)
+
+
+def section(markdown: str, heading: str) -> str:
+    """Return the text under one heading, up to the next heading; a heading that is gone stops the service."""
+    body: list[str] | None = None
+    for line in markdown.splitlines():
+        found = HEADING.match(line) or re.match(r"^####\s+(.*)$", line)
+        if found:
+            if body is not None:
+                break
+            if MARKUP.sub("", found.group(1)).strip() == heading:
+                body = []
+        elif body is not None:
+            body.append(line)
+    if body is None:
+        raise ValueError(f"the documentation has no section {heading!r}")
+    return MARKUP.sub(" ", "\n".join(body)).strip()
+
+
 class SiteIndex:
     """BM25 over the public pages' passages; nothing outside ``docs/`` and the built English pages."""
 
-    def __init__(self, passages: list[Passage]) -> None:
-        for passage in passages:
+    def __init__(
+        self,
+        passages: list[Passage],
+        block: list[Passage] | None = None,
+        sections: list[tuple[re.Pattern[str], Passage]] | None = None,
+    ) -> None:
+        self.block = block or []
+        self.sections = sections or []
+        for passage in [*passages, *self.block, *(one for _, one in self.sections)]:
             if UNFILLED.search(f"{passage.title} {passage.text}"):
                 raise ValueError(f"unfilled place in the passage {passage.title!r} ({passage.url})")
         self.passages = passages
@@ -253,10 +326,7 @@ class SiteIndex:
             # A link out of docs/ would put a file that is not public into the index.
             if relative.parts[0] in EXCLUDED or not path.resolve().is_relative_to(docs.resolve()):
                 continue
-            stem = relative.with_suffix("")
-            parts = stem.parts[:-1] if stem.name == "index" else stem.parts
-            url = "/docs/" + "".join(f"{part}/" for part in parts)
-            passages.extend(cls.split(path.read_text(encoding="utf-8"), url))
+            passages.extend(cls.split(path.read_text(encoding="utf-8"), doc_url(relative)))
         module = site_builder(root)
         builder = module.WebsiteBuilder
         languages = builder.languages()
@@ -275,7 +345,38 @@ class SiteIndex:
             reader.feed(page)
             reader.flush()
             passages.extend(reader.passages)
-        return cls(passages)
+
+        def piece(page: str, heading: str, text: str) -> Passage:
+            return Passage(f"{heading} ({page})", doc_url(Path(page)), text)
+
+        def read(page: str) -> str:
+            return (docs / page).read_text(encoding="utf-8")
+
+        block = [
+            piece(page, heading, section(read(page), heading)) for page, heading in PRIVACY_BLOCK
+        ]
+        for page in AUDIT_PAGES:
+            said = [
+                part
+                for part in re.split(r"\n\s*\n|\n(?=- )", read(page))
+                if "egress audit" in part.lower() and not part.startswith("#")
+            ]
+            block.append(piece(page, "Egress audit", MARKUP.sub(" ", "\n".join(said)).strip()))
+        sections = [
+            (pattern, piece(page, heading, section(read(page), heading)))
+            for pattern, page, headings in SECTIONS
+            for heading in headings
+        ]
+        footer = re.findall(r"<footer.*?</footer>", pages[0][0], re.DOTALL)
+        said = [
+            " ".join(html.unescape(line).split())
+            for line in re.sub(r"<[^>]+>", "\n", "".join(footer)).split("\n")
+            if "Dreamference" in line
+        ]
+        if said:
+            text = "\n".join(dict.fromkeys(said))
+            sections.append((MAKER, Passage("Ragon website: who makes Ragon", "/", text)))
+        return cls(passages, block, sections)
 
     @staticmethod
     def split(markdown: str, url: str) -> list[Passage]:
@@ -313,7 +414,25 @@ class SiteIndex:
             The passages of those sections; empty when the question touches none.
         """
         wanted = {url for pattern, urls in TOPICS if pattern.search(query) for url in urls}
-        return [passage for passage in self.passages if passage.url in wanted]
+        found = [passage for passage in self.passages if passage.url in wanted]
+        return found + [passage for pattern, passage in self.sections if pattern.search(query)]
+
+    def privacy(self, query: str, matched: bool) -> list[Passage]:
+        """Return the block on what leaves the machine, unless the question is plainly about something else.
+
+        Args:
+            query: The question in English.
+            matched: Whether anything else was found for it; a question nothing matches gets no block.
+
+        Returns:
+            The block's passages, or none.
+        """
+        if ABOUT_PRIVACY.search(query):
+            return self.block
+        prices, hardware = TOPICS[0][0], TOPICS[3][0]
+        if not matched or prices.search(query) or hardware.search(query):
+            return []
+        return self.block
 
     def search(self, query: str, limit: int = 8, minimum: float = 1.5) -> list[Passage]:
         """Return the best passages for a query, or nothing when none is close enough.
