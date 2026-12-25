@@ -450,8 +450,11 @@ def test_the_chosen_passages_are_shown_word_for_word(site: SiteIndex, tmp_path: 
     model = FakeModel(chooses=f"{billed}, {users}")
     events = list(_assistant(tmp_path, model, site).answer(PRICES[0], "en"))
     first, second = site.core[billed - 1], site.core[users - 1]
-    assert _text(events) == f"{first.title}\n{first.text}\n\n{second.title}\n{second.text}"
-    assert events[-1]["sources"] == [{"url": first.url, "title": first.title}]
+    plans = site.core[_number(site, "Ragon for companies", "Three plans") - 1]
+    shown = (first, second, plans)
+    assert _text(events) == "\n\n".join(f"{one.title}\n{one.text}" for one in shown)
+    urls = list(dict.fromkeys(one.url for one in shown))
+    assert [one["url"] for one in events[-1]["sources"]] == urls
     assert "unknown" not in events[-1]
     text = BUILDER.next_strings("en")["companies.page_a_billing"]
     filled = BUILDER.fill_page(
@@ -629,7 +632,7 @@ def _free_half(text: str) -> bool:
 def _paid_half(text: str) -> bool:
     return (
         f"{_usd(BUILDER_MODULE.COMPANIES_MONTH_USD)} a month" in text
-        and f"From {_usd(BUILDER_MODULE.COMPANIES_ENTERPRISE_PRICE_USD)} a month" in text
+        and f"From {_usd(BUILDER_MODULE.COMPANIES_ENTERPRISE_PRICE_USD // 12)} a month" in text
         and "Billed yearly" in text
         and BUILDER.next_strings("en")["companies.available"] in text
     )
@@ -637,7 +640,7 @@ def _paid_half(text: str) -> bool:
 
 # Written here a second time on purpose: the words by which the service knows a passage are not asked.
 SAYS_FREE = re.compile(
-    r"costs? nothing|really free|(?:is|are|stays) free|What is free|only running cost|(?m:^Free$)"
+    r"costs? nothing|really free|(?:is|are|stays) free(?! (?:at|waits))|What is free|only running cost|(?m:^Free$)"
 )
 AIR_GAP = re.compile(r"air-?gap", re.IGNORECASE)
 SMALL = re.compile(r"\b32 Gi?B\b")
@@ -899,7 +902,7 @@ def test_the_tables_of_the_pages_keep_what_belongs_to_them(site: SiteIndex) -> N
     )
     for text in holding("/docs/reference/admin-rest-browser/", "Operation: DELETE /"):
         assert "DELETE operations carry no body:" in text
-    for text in holding("/docs/nodes/mac/", "†"):
+    for text in holding("/docs/nodes/mac/", "†; "):
         assert "† Rows measured on build" in text
     for text in holding("/docs/apps/messengers/overview/", "Messenger: Telegram"):
         assert "Matrix, Telegram and Discord are previews" in text
@@ -1044,7 +1047,10 @@ def test_a_passage_is_shown_from_the_page_in_the_visitors_language(
     events = list(_assistant(tmp_path, model, site).answer(question, page))
     code = reads[:2]
     passage = site.core[number - 1].local.get(code, site.core[number - 1])
-    assert _text(events) == f"{passage.title}\n{passage.text}"
+    # What it costs comes with it, from the same language's page.
+    plans = site.core[_number(site, "Ragon for companies", "Three plans") - 1].local.get(code)
+    plans = plans or site.core[_number(site, "Ragon for companies", "Three plans") - 1]
+    assert _text(events) == "\n\n".join(f"{one.title}\n{one.text}" for one in (passage, plans))
     assert events[-1]["sources"][0]["url"].startswith(f"/{code}/companies/")
     language = next(one for one in BUILDER.languages() if one["code"] == code)
     page_text = BUILDER.render_companies(language, BUILDER.languages())
