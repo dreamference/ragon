@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import html
 import http.client
 import importlib.util
 import json
+import re
 import sys
 import threading
 from collections.abc import Iterator
@@ -17,6 +19,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "site_assistant"))
 
+import retrieval  # noqa: E402
 import service  # noqa: E402
 from limits import Gate, RateLimiter  # noqa: E402
 from retrieval import Passage, SiteIndex  # noqa: E402
@@ -33,7 +36,8 @@ def _builder() -> ModuleType:
     return module
 
 
-BUILDER = _builder().WebsiteBuilder
+BUILDER_MODULE = _builder()
+BUILDER = BUILDER_MODULE.WebsiteBuilder
 CODES = [language["code"] for language in BUILDER.languages()]
 
 
@@ -93,6 +97,7 @@ class FakeModel:
     def __init__(self, pieces: list[str]) -> None:
         self.pieces = pieces
         self.asked: list[str] = []
+        self.systems: list[str] = []
 
     def alive(self) -> bool:
         return True
@@ -102,6 +107,7 @@ class FakeModel:
 
     def stream(self, system: str, user: str, tokens: int) -> Iterator[str]:
         self.asked.append(user)
+        self.systems.append(system)
         yield from self.pieces
 
     def transcribe(self, audio: bytes, media: str) -> str:
@@ -286,3 +292,143 @@ def test_a_public_page_calls_the_service_by_its_own_name(tmp_path: Path) -> None
     finally:
         running.shutdown()
         running.server_close()
+
+
+@pytest.fixture(scope="module")
+def site() -> SiteIndex:
+    """The index of this checkout, as the service builds it."""
+    return SiteIndex.from_repository(ROOT)
+
+
+def _sent_to_the_model(site: SiteIndex, question: str, tmp_path: Path) -> str:
+    """Return everything the model is given for one English question."""
+    model = FakeModel(["Yes."])
+    assistant = service.Assistant(index=site, model=model, leads_file=tmp_path / "leads.jsonl")
+    list(assistant.answer(question, "en"))
+    return model.systems[0] if model.systems else ""
+
+
+def _usd(amount: int) -> str:
+    return f"{amount:,} USD"
+
+
+def test_the_index_holds_no_unfilled_place(site: SiteIndex) -> None:
+    # tracker #2856
+    text = "\n".join(f"{p.title} {p.text}" for p in site.passages)
+    assert "[[" not in text and "{{" not in text.replace("${{", "")
+    assert _usd(BUILDER_MODULE.COMPANIES_MONTH_USD) in text
+
+
+def test_an_unfilled_place_enters_neither_the_index_nor_an_answer(tmp_path: Path) -> None:
+    # tracker #2856
+    with pytest.raises(ValueError):
+        SiteIndex([Passage("Plans", "/", "Business is [[companies_month]] USD a month.")])
+    pieces = ["Install for [[companies_", "price]] USD. ", "Then run it."]
+    events = list(_assistant(tmp_path, pieces).answer("install Ragon", "en"))
+    assert events[-1] == {"type": "done", "unknown": True}
+    assert "[[" not in _text(events)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How much do the Business and Enterprise plans cost?",
+        "How fast do you reply to a company?",
+        "How many nodes does Business cover?",
+    ],
+)
+def test_company_questions_carry_the_facts_the_site_is_built_from(
+    site: SiteIndex, question: str, tmp_path: Path
+) -> None:
+    # tracker #2856
+    given = _sent_to_the_model(site, question, tmp_path)
+    facts = given.partition("\nFACTS\n")[2].partition("\nPAGES\n")[0]
+    for amount in (
+        BUILDER_MODULE.COMPANIES_MONTH_USD,
+        BUILDER_MODULE.COMPANIES_PRICE_USD,
+        BUILDER_MODULE.COMPANIES_ENTERPRISE_MONTH_USD,
+        BUILDER_MODULE.COMPANIES_ENTERPRISE_PRICE_USD,
+    ):
+        assert _usd(amount) in facts, amount
+    assert f"Up to {BUILDER_MODULE.COMPANIES_NODES} nodes" in facts
+    strings = BUILDER.next_strings("en")
+    for key in ("companies.page_one_day", "companies.page_hours", "companies.page_a_billing"):
+        filled = BUILDER.fill_page(
+            "{{" + key + "}}", {**BUILDER.languages()[0], "code": "en"}, BUILDER.languages(), "/"
+        )
+        assert strings[key] and re.sub(r"<[^>]+>", "", html.unescape(filled)) in facts, key
+
+
+def test_the_facts_follow_the_builders_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # tracker #2856
+    builder = retrieval.site_builder(ROOT)
+    monkeypatch.setattr(builder, "COMPANIES_MONTH_USD", 7_654)
+    changed = SiteIndex.from_repository(ROOT)
+    assert "7,654 USD a month" in _sent_to_the_model(changed, "What is the price?", tmp_path)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Business costs 49 USD a month.",
+        "Enterprise starts at $199.",
+        "Business covers up to 5 nodes.",
+        "We reply within 4 business hours.",
+        "Business is 5.500 USD im Monat.",
+    ],
+)
+def test_an_amount_the_pages_do_not_have_is_refused(
+    site: SiteIndex, answer: str, tmp_path: Path
+) -> None:
+    # tracker #2856
+    model = FakeModel([word + " " for word in answer.split()])
+    assistant = service.Assistant(index=site, model=model, leads_file=tmp_path / "leads.jsonl")
+    events = list(assistant.answer("What do the plans cost?", "en"))
+    assert events == [{"type": "done", "unknown": True}]
+
+
+def test_an_amount_the_site_states_is_answered(site: SiteIndex, tmp_path: Path) -> None:
+    said = (
+        f"Business is {_usd(BUILDER_MODULE.COMPANIES_MONTH_USD)} a month for up to "
+        f"{BUILDER_MODULE.COMPANIES_NODES} nodes, with a reply within one working day."
+    )
+    model = FakeModel([said])
+    assistant = service.Assistant(index=site, model=model, leads_file=tmp_path / "leads.jsonl")
+    assert _text(list(assistant.answer("What does Business cost?", "en"))) == said
+
+
+def test_pieces_follow_the_sites_own_sections(site: SiteIndex) -> None:
+    # tracker #2859
+    urls = {passage.url for passage in site.passages}
+    assert {"/#platforms", "/#faq", "/en/companies/#replies", "/en/privacy/#ragon"} <= urls
+    demo = "This demo answers the three suggested questions"
+    assert not [p for p in site.passages if demo in p.text]
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        (
+            "What hardware and memory do I need to run a Ragon node?",
+            ["DGX Spark", "Apple silicon", "Linux on AMD", "Windows 11 on AMD"],
+        ),
+        ("Which computers can it run on?", ["DGX Spark", "Apple silicon", "Linux on AMD"]),
+        (
+            "Does Ragon send any code, prompts or telemetry outside our network?",
+            ["no telemetry"],
+        ),
+        (
+            "Can a team share one Ragon node on an air-gapped network with company sign-in?",
+            ["OpenID Connect", "no offline installer", "provider inside your network"],
+        ),
+    ],
+)
+def test_questions_find_the_public_texts_that_answer_them(
+    site: SiteIndex, question: str, expected: list[str], tmp_path: Path
+) -> None:
+    # tracker #2859
+    given = _sent_to_the_model(site, question, tmp_path)
+    for text in expected:
+        assert text in given, text
