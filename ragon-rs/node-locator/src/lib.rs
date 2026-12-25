@@ -1126,7 +1126,11 @@ pub fn shows_door(host: &str, port: u16) -> bool {
 /// without the pin, and without them the pin does.
 pub fn authority_file(pin: &Path, host: &str, port: u16) -> PathBuf {
     let door = port == DOOR_PORT && !is_overlay_name(host, None);
-    let beside = pin.with_file_name(if door { "door-ca.pem" } else { "machine-ca.pem" });
+    let beside = pin.with_file_name(if door {
+        "door-ca.pem"
+    } else {
+        "machine-ca.pem"
+    });
     if pin.is_file() && beside.is_file() {
         beside
     } else {
