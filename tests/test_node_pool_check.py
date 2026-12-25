@@ -95,6 +95,7 @@ class Cluster:
     def __init__(self, tmp_path, made, monkeypatch):
         self.tmp_path, self.nodes = tmp_path, made
         self.machines, self.off, self.infos, self.looked = {}, set(), {}, []
+        self.started = []  # every machine ever made: a replaced one still has its process
         self.used = ""
         self.front = self.machine(PRIMARY, ClusterTls.directory(), "m")
         for node_id in (NODE, OTHER):
@@ -116,6 +117,7 @@ class Cluster:
     def machine(self, node_id, folder, model, key=SYNC_KEY, version=__version__):
         made = Machine(self.tmp_path / f"gate-{node_id}", node_id, Talker(model), folder)
         self.machines[node_id] = made
+        self.started.append(made)
         self.serve(made, key, version)
         return made
 
@@ -158,8 +160,14 @@ class Cluster:
         return self.front.turn()
 
     def close(self):
-        for machine in self.machines.values():
-            machine.close()
+        failed = []
+        for machine in self.started:  # every one: a replaced machine still has its process
+            try:
+                machine.close()
+            except Exception as error:  # noqa: BLE001 - the others must still be stopped
+                failed.append(error)
+        if failed:
+            raise failed[0]
 
 
 MATRIX = ModelMatrixRegistry.MATRIX
@@ -170,6 +178,17 @@ def cluster(nodes, tmp_path, monkeypatch):  # noqa: F811 - the fixture above
     made = Cluster(tmp_path, nodes, monkeypatch)
     yield made
     made.close()
+
+
+def test_closing_the_cluster_stops_every_gate_it_started_also_one_a_node_call_replaced(cluster):
+    """#2979: a second `node()` for one id used to orphan the first gate, alive after the run."""
+    cluster.node(NODE, "a")
+    first = cluster.machines[NODE]
+    cluster.node(NODE, "a")
+    assert cluster.machines[NODE] is not first
+    started = [first, cluster.machines[NODE], cluster.front]
+    cluster.close()
+    assert [each.process.poll() is not None for each in started] == [True, True, True]
 
 
 def row(node_id=NODE):
