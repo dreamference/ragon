@@ -1386,6 +1386,12 @@ def test_every_way_to_set_up_a_primary_installs_a_helper_it_cannot_use(
         helper.chmod(0o755)
     if fault != "no sudoers":
         sudoers.write_text("")
+    # The machine that runs this test may follow a primary itself; its settings must not count.
+    entry = pwd.getpwuid(os.getuid())
+    home = str(tmp_path / "home")
+    monkeypatch.setattr(
+        pwd, "getpwnam", lambda name: pwd.struct_passwd((*entry[:5], home, entry[6]))
+    )
     installs = []
 
     def install(cls, *, yes=False, name=None):

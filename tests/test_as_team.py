@@ -222,6 +222,18 @@ def test_every_tracked_path_has_an_owner_of_its_own_or_from_its_folder():
     assert unnamed == [], "no owner for the folder: add a line in .github/apps/CODEOWNERS"
 
 
+def test_the_owner_check_of_every_tracked_path_is_fast():
+    """Bug #2441: the check compiled a regex per path and rule; it took 36 s here, 600 s+ on a loaded Mac."""
+    import time
+
+    owners = as_team.TeamRegistry().code_owners
+    paths = git(ROOT, "ls-files").splitlines()
+    started = time.process_time()
+    for path in paths:
+        owners.has_owner(path)
+    assert time.process_time() - started < 8
+
+
 def test_a_new_file_inherits_the_owner_of_its_folder():
     owners = as_team.CodeOwners.parse(
         "*  @o/quality\n/docs/  @o/docs\n/scripts/a.py  @o/benchmarks\n"
