@@ -867,6 +867,18 @@ def _admin_case(tmp_path: Path, case: str, report: dict | str | None, ended: int
     return done.returncode, done.stdout
 
 
+def _node_info(gate: subprocess.Popen, port: int) -> dict | None:
+    """What the gate says of its node, or None when it ended or said nothing for 30 s."""
+    deadline = time.monotonic() + 30
+    while gate.poll() is None and time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/ragon/v1/info", timeout=5) as r:
+                return json.load(r)
+        except OSError:
+            time.sleep(0.1)
+    return None
+
+
 @linux_only
 @pytest.mark.parametrize("kind", ["accounts", "local"])
 def test_the_disposable_primary_of_an_admin_case_starts(tmp_path: Path, kind: str) -> None:
@@ -893,16 +905,7 @@ def test_the_disposable_primary_of_an_admin_case_starts(tmp_path: Path, kind: st
     with log.open("w") as out:
         gate = subprocess.Popen(command, env=env, stdout=out, stderr=subprocess.STDOUT)
     try:
-        info = None
-        deadline = time.monotonic() + 30
-        while info is None and gate.poll() is None and time.monotonic() < deadline:
-            try:
-                with urllib.request.urlopen(
-                    f"http://127.0.0.1:{port}/ragon/v1/info", timeout=5
-                ) as r:
-                    info = json.load(r)
-            except OSError:
-                time.sleep(0.1)
+        info = _node_info(gate, port)
         assert info is not None, log.read_text()[-2000:]
         assert info["accounts"] is (kind == "accounts")
     finally:
