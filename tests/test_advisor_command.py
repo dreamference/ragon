@@ -1263,6 +1263,30 @@ def test_windows_setup_after_an_update_starts_the_new_program(env, windows_scm, 
     assert restarted() and run(env, "status") == 0
 
 
+@pytest.mark.parametrize("which", ["peer", "own"])
+@pytest.mark.parametrize("fail", [None, "Stop-Service", "Start-Service"])
+def test_windows_setup_with_a_new_key_leaves_no_stage_running_on_the_old_one(
+    env, windows_scm, windows_setup, which, fail
+):
+    """The service read its files when it started, so what it runs on is what lay there then."""
+    assert run(env, *windows_setup) == 0
+    if which == "peer":
+        env.keys.peer_key = "ssh-ed25519 AAAAnewpeer"
+    else:
+        env.keys.path.write_text("PRIVATE-NEW")
+    if fail:  # a setup that ends half way is run again, and must not take the files for the stage
+        windows_scm.fail = fail
+        assert run(env, *windows_setup) == 1
+        windows_scm.fail = None
+        assert windows_scm.running == (fail == "Stop-Service")
+    stopped_before = not windows_scm.running
+    windows_scm.commands.clear()
+    assert run(env, *windows_setup) == 0
+    scripts = [argv[-1] for argv in windows_scm.commands]
+    assert stopped_before or any("Stop-Service" in script for script in scripts)
+    assert windows_scm.running
+
+
 HEALTH = [
     (0, "up", "", "ready, and connected to the other half", "connected", 0),
     (
