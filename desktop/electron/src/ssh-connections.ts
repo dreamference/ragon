@@ -1,13 +1,45 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { glob, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import type { SshConnection } from "../../shared/ssh-connection";
 import type { Prefs } from "./prefs";
 
-const ssh = promisify(execFile);
+const SSH_G_TIMEOUT_MS = 2_000;
+const SSH_G_MAX_BYTES = 128 * 1024;
+
+// Runs `ssh -G` and returns its output. Stdin is ignored, not a pipe: OpenSSH for Windows waits on an open pipe
+// even with -G, whether or not it is closed afterwards. Too long a run, too much output, a non-zero exit or a
+// start that fails all reject, as execFile did.
+function sshConfigDump(args: string[], cwd: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("ssh", args, { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let done = false;
+    const finish = (error: Error | null, out = "") => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (error) {
+        child.kill();
+        reject(error);
+      } else {
+        resolve(out);
+      }
+    };
+    const timer = setTimeout(() => finish(new Error("ssh -G timed out")), SSH_G_TIMEOUT_MS);
+    child.stdout.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > SSH_G_MAX_BYTES) return finish(new Error("ssh -G output too large"));
+      chunks.push(chunk);
+    });
+    child.stderr.on("data", () => undefined);
+    child.on("error", (error) => finish(error));
+    child.on("close", (code) => finish(code === 0 ? null : new Error(`ssh -G exited with ${code}`), Buffer.concat(chunks).toString("utf8")));
+  });
+}
 const MAX_CONFIG_BYTES = 256 * 1024;
 const MAX_CONFIG_FILES = 64;
 const MAX_ALIASES = 128;
@@ -97,12 +129,7 @@ async function snapshot(configDir: string, folder: string, userHome: string): Pr
 async function resolve(root: string, alias: string): Promise<SshConnection["endpoint"]> {
   try {
     // Config discovery is local. Disable hostname canonicalization, which can do DNS lookups.
-    const run = ssh("ssh", ["-G", "-F", root, "-o", "CanonicalizeHostname=no", "--", alias], {
-      cwd: path.dirname(root), maxBuffer: 128 * 1024, timeout: 2_000, windowsHide: true,
-    });
-    // execFile leaves stdin as an open pipe; OpenSSH for Windows waits on it even with -G. Nothing is sent: close it.
-    run.child.stdin?.end();
-    const { stdout } = await run;
+    const stdout = await sshConfigDump(["-G", "-F", root, "-o", "CanonicalizeHostname=no", "--", alias], path.dirname(root));
     const settings = new Map(stdout.split(/\r?\n/).map((line) => {
       const space = line.indexOf(" ");
       return [line.slice(0, space), line.slice(space + 1)];

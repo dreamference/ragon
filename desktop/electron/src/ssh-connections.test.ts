@@ -2,6 +2,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
+
+// Passes every call through, and notes how each child was started.
+const started = vi.hoisted(() => [] as { file: string; args: readonly string[]; options: { stdio?: unknown } }[]);
+vi.mock("node:child_process", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...real,
+    spawn: ((file: string, args: string[], options: { stdio?: unknown }) => {
+      started.push({ file, args, options });
+      return real.spawn(file, args, options as never);
+    }) as typeof real.spawn,
+  };
+});
 import type { Prefs } from "./prefs";
 import { SshConnections } from "./ssh-connections";
 
@@ -56,4 +69,17 @@ test("ssh -G is given a closed stdin, so a client that reads stdin to its end st
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+test("ssh -G starts with stdin ignored, never with a pipe that the child may wait on", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ssh-stdio-"));
+  folders.push(home);
+  fs.mkdirSync(path.join(home, ".ssh"));
+  fs.writeFileSync(path.join(home, ".ssh", "config"), "Host Quiet\n    HostName quiet.example.invalid\n");
+  started.length = 0;
+  const prefs = { read: () => ({ sshConnections: {} }), write: () => undefined } as unknown as Prefs;
+  await new SshConnections(home, prefs).list();
+  const calls = started.filter((call) => call.args.includes("-G"));
+  expect(calls).toHaveLength(1);
+  expect(calls[0].options.stdio).toEqual(["ignore", "pipe", "pipe"]);
 });
