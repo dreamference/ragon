@@ -51,9 +51,12 @@ class OpenHandsInstaller:
 
         try:
             res = subprocess.run(
-                ["docker", "images", "-q", OPENHANDS_IMAGE], capture_output=True, text=True
+                # Not `docker images -q`: that lists nothing for a digest-pinned name.
+                ["docker", "image", "inspect", "--format", "{{.Id}}", OPENHANDS_IMAGE],
+                capture_output=True,
+                text=True,
             )
-            return res.returncode == 0 and len(res.stdout.strip()) > 0
+            return res.returncode == 0
         except Exception:
             return False
 
