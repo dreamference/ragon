@@ -1105,6 +1105,8 @@ mod tests {
         assert_eq!(group["hooks"][0]["type"].as_str(), Some("command"));
         assert_eq!(group["hooks"][0]["command"].as_str(), Some("/opt/ragon ledger"));
         assert_eq!(group["hooks"][0]["timeout"].as_integer(), Some(10));
+        // The hook gives git up first, with time left to answer.
+        assert!(crate::ledger::HOOK_GIT_LIMIT.as_secs() + 2 < LEDGER_HOOK.timeout as u64);
         let key = "/home/u/.ragon/config.toml:session_start:0:0";
         assert_eq!(
             parsed["hooks"]["state"][key]["trusted_hash"].as_str(),

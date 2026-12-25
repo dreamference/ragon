@@ -16,7 +16,7 @@
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -320,17 +320,22 @@ pub fn git_status_by(cwd: &Path, deadline: Option<Instant>) -> Option<String> {
     ragon_advise::git_output(cwd, &args, deadline).map(|output| String::from_utf8_lossy(&output).into_owned())
 }
 
+/// How long the hook waits for git. Codex ends the hook itself after `compaction::LEDGER_HOOK`'s 10 s, with
+/// nothing said and git left running.
+pub(crate) const HOOK_GIT_LIMIT: Duration = Duration::from_secs(7);
+
 /// Answers the hook: `input` is the JSON Codex writes to a `SessionStart` hook's stdin. Returns
 /// the JSON to print, or `None` when there is nothing to add (the session start was not a
 /// compaction, the rollout cannot be read, or no command has run).
 pub fn hook(input: &str) -> Option<String> {
+    let limit = Instant::now() + HOOK_GIT_LIMIT;
     let input: Value = serde_json::from_str(input).ok()?;
     if input["source"].as_str().is_some_and(|source| source != "compact") {
         return None;
     }
     let rollout = std::fs::read_to_string(input["transcript_path"].as_str()?).ok()?;
     let cwd = PathBuf::from(input["cwd"].as_str()?);
-    let ledger = Ledger::from_rollout(&rollout, &cwd, git_status(&cwd).as_deref());
+    let ledger = Ledger::from_rollout(&rollout, &cwd, git_status_by(&cwd, Some(limit)).as_deref());
     if ledger.is_empty() {
         return None;
     }
@@ -403,25 +408,46 @@ mod tests {
 
     const COMPACTED: &str = r#"{"type":"compacted","payload":{"message":"summary"}}"#;
 
-    /// Tracker #2965: a git that hangs is ended after 30 s, and the ledger takes the files from the patches.
+    /// A checkout where git status stops at a pipe that nothing writes to. Lets a git that nobody ends go on
+    /// after `released`, so that the test fails instead of hanging.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn a_status_that_git_does_not_finish_is_given_up() {
-        let dir = scratch("hung-status");
+    fn status_hangs(name: &str, released: Duration) -> PathBuf {
+        let dir = scratch(name);
         let run = |program: &str, args: &[&str]| assert!(std::process::Command::new(program).args(args).current_dir(&dir).status().unwrap().success());
         run("git", &["init", "--quiet"]);
         let pipe = dir.join(".git/info/exclude");
         let _ = std::fs::remove_file(&pipe);
         run("mkfifo", &[pipe.to_str().unwrap()]);
-        // Lets a git that nobody ends go on after 60 s, so that the test fails instead of hanging.
-        let late = pipe.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(60));
-            while late.exists() {
-                let _ = std::fs::OpenOptions::new().write(true).open(&late);
+            std::thread::sleep(released);
+            while pipe.exists() {
+                let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
             }
         });
+        dir
+    }
+
+    /// Tracker #2965: a git that hangs is ended after 30 s.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_status_that_git_does_not_finish_is_given_up() {
+        let dir = status_hangs("hung-status", Duration::from_secs(60));
         assert_eq!(git_status(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Tracker #2965: the hook gives git up before Codex ends the hook, and takes the files from the patches.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_hook_answers_from_the_patches_when_git_does_not_finish() {
+        let dir = status_hangs("hung-hook", Duration::from_secs(20));
+        let patch = json!({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch",
+            "call_id": "1", "input": "*** Begin Patch\n*** Update File: only/in_the_patch.py\n@@\n-a\n+b\n*** End Patch"}});
+        let rollout = dir.join("rollout.jsonl");
+        std::fs::write(&rollout, [patch.to_string(), call("2", "true"), output("2", 0, ""), COMPACTED.to_string()].join("\n")).unwrap();
+        let answer = hook(&json!({"source": "compact", "transcript_path": rollout, "cwd": dir}).to_string()).unwrap();
+        // A git status that ended later names the untracked rollout and not the patch.
+        assert!(answer.contains("only/in_the_patch.py") && !answer.contains("?? rollout.jsonl"), "{answer}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
