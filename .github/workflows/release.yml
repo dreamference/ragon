@@ -558,9 +558,12 @@ jobs:
             flags+=(--require "ragon-sidecars-${VERSION}-windows-x86_64.zip")
             # The update rollback's program, new in 0.9.12.
             flags+=(--require "ragon-rescue-x86_64-pc-windows-msvc.gz")
+            # The telemetry exporter the node's supervisor starts, new in 0.9.12 (bug #2528).
+            flags+=(--require "ragon-telemetry-export-x86_64-pc-windows-msvc.gz")
           fi
           if [[ "$BUILD_CLIENTS" == "true" ]]; then
             flags+=(--require "ragon-rescue-aarch64-apple-darwin.gz" --require "ragon-rescue-x86_64-apple-darwin.gz")
+            flags+=(--require "ragon-telemetry-export-aarch64-apple-darwin.gz" --require "ragon-telemetry-export-x86_64-apple-darwin.gz")
           fi
           # install.sh and `ragon update` install the desktop app of the machine's architecture.
           # The desktop job runs only with build_desktop and build_ragon (the app bundles the ragon binaries),
