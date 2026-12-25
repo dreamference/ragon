@@ -17,6 +17,8 @@ use std::path::Path;
 use serde_json::Value as Json;
 use toml::Value as Toml;
 
+use crate::paths::existing;
+
 /// The built-in protected paths: `(what, glob)`. A glob is matched, case-insensitively, against
 /// a path relative to the repository and against each of its parent folders; `**` is any number
 /// of folders, `*` and `?` stay within one name.
@@ -95,35 +97,36 @@ pub const DEFAULT_EXCLUDES: &[(&str, &str)] = &[
     ("the quality gates (the RBRB scripts)", "docs/rbrb.json"),
 ];
 
-/// The existing file an acceptance command names (a pytest node id's file, an npm test pattern
-/// that is a path), relative to the worktree; `None` for a cargo filter or a bare name.
-pub fn acceptance_file(runner: &str, target: &str, cwd: Option<&str>) -> Option<String> {
+/// The names of the file an acceptance command names (a pytest node id's file, an npm test
+/// pattern that is a path), relative to the worktree: as given, then, when it exists, where it
+/// leads and its own. Empty for a cargo filter or a bare name.
+pub fn acceptance_file(
+    worktree: &Path,
+    runner: &str,
+    target: &str,
+    cwd: Option<&str>,
+) -> Vec<String> {
     if runner == "cargo" {
-        return None;
+        return vec![];
     }
     let file = target.split("::").next().unwrap_or("").trim();
     if file.is_empty() || !file.contains('/') && !file.contains('.') {
-        return None;
+        return vec![];
     }
-    let file = file.trim_start_matches("./");
-    Some(match cwd.map(|c| c.trim_matches('/')).filter(|c| !c.is_empty()) {
-        Some(c) => format!("{c}/{file}"),
-        None => file.to_string(),
-    })
+    let cwd = cwd.unwrap_or("");
+    let mut names = vec![format!("{cwd}/{file}")];
+    names.extend(existing(worktree, &worktree.join(cwd).join(file)));
+    names
 }
 
-/// Why a change to `file`, the existing file the acceptance command names, is refused: any
-/// status but a new file (`?` or `A`) counts, so a task cannot edit the test that judges it.
-/// A new test file stays allowed.
-pub fn acceptance_file_change(
-    entries: &[(String, char)],
-    file: Option<&str>,
-) -> Option<String> {
-    let file = file?;
-    let want = segments(file);
+/// Why a change to the existing file the acceptance command names (`names`, from
+/// [`acceptance_file`]) is refused: any status but a new file (`?` or `A`) counts, so a task
+/// cannot edit the test that judges it. A new test file stays allowed.
+pub fn acceptance_file_change(entries: &[(String, char)], names: &[String]) -> Option<String> {
+    let want: Vec<Vec<String>> = names.iter().map(|n| segments(n)).collect();
     entries
         .iter()
-        .find(|(p, c)| segments(p) == want && !matches!(c, '?' | 'A'))
+        .find(|(p, c)| want.contains(&segments(p)) && !matches!(c, '?' | 'A'))
         .map(|(p, _)| {
             format!("{p} is the existing file the acceptance command names; a task never edits the test that judges it")
         })
@@ -920,31 +923,32 @@ mod tests {
 
     #[test]
     fn the_acceptance_file_is_found_and_an_existing_one_is_refused() {
+        let wt = Path::new("/no/worktree");
         assert_eq!(
-            acceptance_file("pytest", "tests/test_a.py::test_b", None).as_deref(),
-            Some("tests/test_a.py")
+            segments(&acceptance_file(wt, "pytest", "tests/test_a.py::test_b", None)[0]),
+            ["tests", "test_a.py"]
         );
         assert_eq!(
-            acceptance_file("npm", "src/a.test.ts", Some("desktop/ui/")).as_deref(),
-            Some("desktop/ui/src/a.test.ts")
+            segments(&acceptance_file(wt, "npm", "src/a.test.ts", Some("desktop/ui/"))[0]),
+            ["desktop", "ui", "src", "a.test.ts"]
         );
-        assert_eq!(acceptance_file("cargo", "my_test", None), None);
-        assert_eq!(acceptance_file("npm", "keymap", None), None);
-        let file = acceptance_file("pytest", "tests/test_a.py::t", None);
+        assert!(acceptance_file(wt, "cargo", "my_test", None).is_empty());
+        assert!(acceptance_file(wt, "npm", "keymap", None).is_empty());
+        let file = acceptance_file(wt, "pytest", "tests/test_a.py::t", None);
         for code in ['M', 'D', 'R'] {
-            let why = acceptance_file_change(&[("tests/test_a.py".into(), code)], file.as_deref())
+            let why = acceptance_file_change(&[("tests/test_a.py".into(), code)], &file)
                 .unwrap_or_else(|| panic!("{code}"));
             assert!(why.contains("acceptance command names"), "{why}");
         }
         for code in ['?', 'A'] {
             assert_eq!(
-                acceptance_file_change(&[("tests/test_a.py".into(), code)], file.as_deref()),
+                acceptance_file_change(&[("tests/test_a.py".into(), code)], &file),
                 None,
                 "a new test file stays allowed"
             );
         }
         assert_eq!(
-            acceptance_file_change(&[("tests/test_b.py".into(), 'M')], file.as_deref()),
+            acceptance_file_change(&[("tests/test_b.py".into(), 'M')], &file),
             None
         );
     }
