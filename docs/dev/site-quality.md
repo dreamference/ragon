@@ -16,6 +16,7 @@ main (the proofs are in the job report of that day).
 | Check | Where it runs | What fails it |
 |---|---|---|
 | `website/src/site_static_check.py [SITE] [--skip DIR]` | the suite (`tests/test_site_static_check.py`), docs.yml before the upload, the builder | a class with no rule in the stylesheets its page links, an id nothing names, a linked stylesheet, script, icon or image missing from the build |
+| `website/src/site_readme_check.py [REPO]` | the suite (`tests/test_site_readme.py`) | `README.md` differing from the built English front page in section order, headings, numbers or button targets (law 10.15: change the README in the same landing) |
 | the builder's gate (`WebsiteBuilder.check_front_styles`) | every `website_builder.py` run that writes the new page | the static check on the rendered new pages; it refuses to make the new page the front page (`FRONT_DEFAULT = "next"`, or the new page written into `website/`), and a preview build into another directory only warns |
 | `scripts/site_quality.py TARGET` | docs.yml before the upload (`_site`), and the `verify` job after the deploy (the live URL) | rendered in headless Chrome at 1440x900 and 390x844 on `/`, `/de/`, `/ar/` (right to left) and one inner page (`/docs/`, else `/en/privacy/`) |
 
@@ -47,3 +48,10 @@ other change.
 A class or id that carries no style on purpose goes in `HOOK_CLASSES` or `HOOK_IDS` of `site_static_check.py`
 with its reason. An id on a section, landmark or heading, or one that a link, label, ARIA attribute or script
 names, needs no entry.
+
+## Keeping README.md in step (law 10.15)
+
+`README.md` closely matches the built English front page (`website/index.html`): the same section order,
+headings, numbers and button targets, apart from the short allowlist in `website/src/site_readme_check.py`
+naming what GitHub Markdown cannot carry. Change the README in the same landing whenever you change the
+front page.
