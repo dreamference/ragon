@@ -30,6 +30,7 @@ setup(
     package_data={
         "dreamference.accounts": ["data/common_passwords.txt.gz", "data/common_passwords.LICENSE.txt"],
         "dreamference.admin": ["admin_actions.json", "fleet_routes.json", "units/*"],
+        "dreamference.advisor": ["data/*"],
         "dreamference.cli": ["code_index_pins/*"],
         "dreamference.swe_bench": ["image_digests/*"],
         "dreamference.remote": ["task_image/*"],
