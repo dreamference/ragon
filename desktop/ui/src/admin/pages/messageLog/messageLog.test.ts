@@ -113,6 +113,21 @@ describe("KW-6 message log page", () => {
     expect(states(html)).toEqual({ older: false, newer: true });
   });
 
+  it("shows a stranger's text without control characters or direction overrides", () => {
+    const hostile = "a\u001b[2J\u0007b\u007fc\u0085d\u009be\u202ef\u202cg\u2066h\u2069i";
+    const row = (fields: object) => render(h(MessageLogPage, { source: log(0), initial: {
+      records: [{ time: 1_000, direction: "in", chat: "wecom:u", sender: "u", text: "t", ...fields }],
+      keepDays: 30, hasPrevious: false, hasNext: false, failed: false } }));
+    for (const field of ["chat", "sender", "text"]) {
+      const html = row({ [field]: `${hostile}\n\tj` });
+      // eslint-disable-next-line no-control-regex
+      expect(html, field).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+      expect(html, field).toContain("cdefghi");
+    }
+    expect(row({ text: "one\n\ttwo" })).toContain("<bdi>one\n\ttwo</bdi>");
+    expect(row({ sender: "\u5f20\u4e09 \u0645\u0631\u062d\u0628\u0627" })).toContain("\u5f20\u4e09 \u0645\u0631\u062d\u0628\u0627");
+  });
+
   it("is a section of the fleet audit log for an admin, and only while the primary offers the log", () => {
     const base = mockPrimary();
     const offered: AdminTransport = { ...base, messageLogOn: () => true, messageLog: async () => ({ records: [], next: null, keepDays: 30 }) };

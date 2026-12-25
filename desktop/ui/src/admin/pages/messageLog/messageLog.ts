@@ -1,4 +1,6 @@
 /** The Admin view of the 30-day message log (KW-6): the primary's `messageLog` v1 operation, read a page at a time. */
+import { stripControlAndBidi } from "../../../browserCardModel";
+
 export const MESSAGE_LOG_PAGE = 50;
 export const MESSAGE_LOG_MAX_PAGE = 200;
 
@@ -29,6 +31,11 @@ export function parseMessageLogPage(answer: unknown, limit: number = MESSAGE_LOG
 export function messageLogRequest(node: string, after: number, limit: number): { type: "admin/v1/messageLog"; node: string; after: number; limit: number } {
   if (!count(after) || !Number.isInteger(limit) || limit < 1 || limit > MESSAGE_LOG_MAX_PAGE) throw new Error("messageLog");
   return { type: "admin/v1/messageLog", node, after, limit };
+}
+
+/** A stranger's text as the page shows it: no C0 or C1 control characters (line breaks and tabs stay in a message), no direction overrides. */
+export function displayText(text: string, message = false): string {
+  return stripControlAndBidi(text, message).replace(/[\u0080-\u009f]/g, "");
 }
 
 export interface MessageLogView { records: MessageLogRecord[]; keepDays: number; hasPrevious: boolean; hasNext: boolean; failed: boolean }

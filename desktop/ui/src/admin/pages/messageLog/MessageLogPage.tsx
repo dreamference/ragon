@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatDateTime } from "../../../i18n";
-import { messageLogController, type MessageLogSource, type MessageLogView } from "./messageLog";
+import { displayText, messageLogController, type MessageLogSource, type MessageLogView } from "./messageLog";
 import { messageLogText as t } from "./messageLogText";
 
 const when = (seconds: number) => formatDateTime(seconds * 1000, { dateStyle: "medium", timeStyle: "medium" });
@@ -31,8 +31,8 @@ export function MessageLogPage({ source, initial }: { source: MessageLogSource; 
       : <table><thead><tr>{Object.values(t.columns).map(column => <th key={column}>{column}</th>)}</tr></thead>
         <tbody>{view.records.map((record, index) => <tr key={index}>
           <td><time dateTime={new Date(record.time * 1000).toISOString()}>{when(record.time)}</time></td>
-          <td>{t.directions[record.direction]}</td><td><bdi>{record.chat}</bdi></td><td><bdi>{record.sender}</bdi></td>
-          <td><bdi>{record.text}</bdi></td></tr>)}</tbody></table>)}
+          <td>{t.directions[record.direction]}</td><td><bdi>{displayText(record.chat)}</bdi></td><td><bdi>{displayText(record.sender)}</bdi></td>
+          <td><bdi>{displayText(record.text, true)}</bdi></td></tr>)}</tbody></table>)}
     <button type="button" data-admin-control="message-log.older" disabled={busy || !view?.hasPrevious} onClick={() => void show(controller.back)}>{t.older}</button>
     <button type="button" data-admin-control="message-log.newer" disabled={busy || !view?.hasNext} onClick={() => void show(controller.forward)}>{t.newer}</button>
   </section>;
