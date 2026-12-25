@@ -1661,6 +1661,168 @@ mod tests {
         );
     }
 
+    /// Run by the tests below in a child process, as [`user_policy_probe`] is: a policy that was there
+    /// for a while and left no trace in the times that a program may set.
+    #[test]
+    fn hidden_change_probe() {
+        use std::fs::{create_dir_all, remove_file, rename, write};
+        let Some(home) = std::env::var_os("RAGON_AIRGAPPED_USER_PROBE").map(PathBuf::from) else {
+            return;
+        };
+        let file = user_config_file().unwrap();
+        assert!(file.starts_with(&home), "never the caller's own settings");
+        let folder = file.parent().unwrap();
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(20));
+        let id = "thread-of-this-probe";
+        let now = || {
+            tick();
+            let open = Open::now(&[id], &[&home.join("work")]);
+            let open = open.expect("nothing here is air-gapped");
+            assert!(open.still());
+            tick();
+            open
+        };
+        let on = "ragon_airgapped = \"on\"\n";
+        create_dir_all(folder).unwrap();
+        // `place` is away for a while, and a folder with a policy is there.
+        let moved = |place: &Path, policy: &Path| {
+            let (aside, other) = (home.join("aside"), home.join("other"));
+            let inside = other.join(policy);
+            create_dir_all(inside.parent().unwrap()).unwrap();
+            write(&inside, on).unwrap();
+            let open = now();
+            rename(place, &aside).unwrap();
+            rename(&other, place).unwrap();
+            assert!(!open.still());
+            rename(place, &other).unwrap();
+            rename(&aside, place).unwrap();
+            assert!(!open.still(), "it was on in between, in another plain folder");
+        };
+        // A file that is there for a while, in a folder that is there before and after.
+        let came_and_went = |file: &Path, text: &str| {
+            create_dir_all(file.parent().unwrap()).unwrap();
+            let open = now();
+            write(file, text).unwrap();
+            assert!(!open.still());
+            remove_file(file).unwrap();
+            assert!(!open.still(), "it was on in between");
+        };
+        match std::env::var("RAGON_AIRGAPPED_PROBE_CASE")
+            .unwrap()
+            .as_str()
+        {
+            "folder" => moved(folder, Path::new("config.toml")),
+            "above" => {
+                let above = folder.parent().unwrap();
+                moved(above, file.strip_prefix(above).unwrap());
+            }
+            "session" => came_and_went(&session_file(id).unwrap(), "on"),
+            "seal" => came_and_went(&runtime_dir().unwrap().join(SEAL_DIR).join(id), "1"),
+            "first" => {
+                // The first level of any session makes the folder too, and nothing takes it away.
+                let session = session_file(id).unwrap();
+                let open = now();
+                create_dir_all(session.parent().unwrap()).unwrap();
+                write(&session, "on").unwrap();
+                assert!(!open.still());
+                remove_file(&session).unwrap();
+                assert!(!open.still(), "it was on in between, in a new folder");
+            }
+            "busy" => {
+                // What else happens beside these folders does not keep a turn on this machine.
+                let open = now();
+                write(home.join("note"), "").unwrap();
+                write(folder.parent().unwrap().join("note"), "").unwrap();
+                create_dir_all(codex_home().unwrap().join("sessions")).unwrap();
+                write(runtime_dir().unwrap().join("socket"), "").unwrap();
+                assert!(open.still(), "no policy changed");
+            }
+            "file-times" => {
+                write(&file, "ragon_airgapped = \"off\"\n").unwrap();
+                let open = now();
+                let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+                for level in ["ragon_airgapped = \"on\" \n", "ragon_airgapped = \"off\"\n"] {
+                    write(&file, level).unwrap();
+                }
+                let writer = std::fs::File::options().write(true).open(&file).unwrap();
+                writer.set_modified(before).unwrap();
+                assert!(!open.still(), "it was on in between, and its time was set back");
+            }
+            #[cfg(unix)]
+            "folder-times" => {
+                let open = now();
+                let before = std::fs::metadata(folder).unwrap().modified().unwrap();
+                write(&file, on).unwrap();
+                remove_file(&file).unwrap();
+                let writer = std::fs::File::open(folder).unwrap();
+                writer.set_modified(before).unwrap();
+                assert!(!open.still(), "it was on in between, and its time was set back");
+            }
+            "at-once" => {
+                // Without a pause: the look and the change may fall into one tick of the clock that
+                // the times are taken from.
+                for round in 0..200 {
+                    write(folder.join("note"), "").unwrap();
+                    let open = Open::now(&[id], &[&home.join("work")]).unwrap();
+                    write(&file, on).unwrap();
+                    remove_file(&file).unwrap();
+                    assert!(!open.still(), "it was on in between, round {round}");
+                }
+            }
+            case => panic!("{case}"),
+        }
+        println!("user policy probe done");
+    }
+
+    /// #2599: a folder that was moved keeps the time of its last change.
+    #[test]
+    fn a_plain_policy_folder_that_moved_and_returned_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "folder");
+    }
+
+    #[test]
+    fn a_folder_above_the_policy_that_moved_and_returned_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "above");
+    }
+
+    /// #2620: only the folders of the configuration files were watched.
+    #[test]
+    fn a_session_level_that_came_and_went_in_between_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "session");
+    }
+
+    #[test]
+    fn a_seal_that_came_and_went_in_between_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "seal");
+    }
+
+    #[test]
+    fn the_first_session_level_that_came_and_went_in_between_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "first");
+    }
+
+    #[test]
+    fn a_change_beside_the_policy_folders_leaves_open() {
+        in_a_home_of_its_own("hidden_change_probe", "busy");
+    }
+
+    /// #2622: a program may set the time of the last write, not that of the last change.
+    #[test]
+    fn a_policy_file_whose_time_was_set_back_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "file-times");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_policy_folder_whose_time_was_set_back_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "folder-times");
+    }
+
+    #[test]
+    fn a_policy_that_came_and_went_right_after_the_look_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "at-once");
+    }
+
     /// Run by the tests below in a child process, as [`user_policy_probe`] is: the folder of the
     /// user-level file is a link.
     #[cfg(unix)]
