@@ -184,6 +184,8 @@ def test_the_published_programs_step_verifies_downloaded_archives_and_skips_desk
         f"ragon-{TARGET}.gz": gzip.compress(b"ragon-exe"),
         f"codex-code-mode-host-{TARGET}.gz": gzip.compress(b"host-exe"),
         f"ragon-search-{TARGET}.gz": gzip.compress(b"search-exe"),
+        f"codex-windows-sandbox-setup-{TARGET}.gz": gzip.compress(b"setup-exe"),
+        f"codex-command-runner-{TARGET}.gz": gzip.compress(b"runner-exe"),
     }
     desk_line = f"{'c0' * 32}  ragon-desk-{TARGET}.tar.zst\n"
     base_sums = (
@@ -243,6 +245,9 @@ def test_the_published_programs_step_verifies_downloaded_archives_and_skips_desk
     assert (
         work / "desktop" / "electron" / "resources" / "codex-code-mode-host.exe"
     ).read_bytes() == b"host-exe"
+    # Tracker #2788: the app the check packages needs the sandbox's helpers, as the release's does.
+    for name in ("codex-windows-sandbox-setup", "codex-command-runner"):
+        assert (work / "desktop" / "electron" / "resources" / f"{name}.exe").is_file(), name
 
     # A corrupted .gz archive is rejected before anything is unpacked.
     tampered = {**programs, f"ragon-search-{TARGET}.gz": gzip.compress(b"tampered")}

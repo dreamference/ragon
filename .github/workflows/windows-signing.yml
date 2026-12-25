@@ -73,7 +73,9 @@ jobs:
           for file in clients/*-"$target.gz"; do
             gunzip -c "$file" > "programs/$(basename "$file" "-$target.gz").exe"
           done
-          cp programs/ragon.exe programs/codex-code-mode-host.exe desktop/electron/resources/
+          for name in ragon codex-code-mode-host codex-windows-sandbox-setup codex-command-runner; do
+            cp "programs/$name.exe" desktop/electron/resources/
+          done
           (cd desktop/ui && npm ci)
           cd desktop/electron
           npm ci
