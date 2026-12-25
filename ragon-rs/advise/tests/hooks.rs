@@ -1552,3 +1552,39 @@ fn short_context_tight_budget_retains_the_evidence_or_returns_an_error() {
             .contains("too little room")
     );
 }
+
+/// Tracker #1182: a diff that does not end by the time limit is said, not taken for no change.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_diff_that_outlasts_the_advisor_time_limit_ends_the_review_with_one_notice() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    git(&b.dir, &["init", "--quiet"]);
+    let path = b.dir.join("tracked.txt");
+    std::fs::write(&path, "original\n").unwrap();
+    git(&b.dir, &["add", "--", "tracked.txt"]);
+    std::fs::write(&path, "changed\n").unwrap();
+    // A pipe that nothing writes to: git stops where it opens it.
+    let pipe = b.dir.join(".git/info/attributes");
+    let _ = std::fs::remove_file(&pipe);
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    // Lets a git that nobody ends go on, so that the test fails instead of hanging.
+    let late = pipe.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(20));
+        // git opens it more than once.
+        while late.exists() {
+            let _ = std::fs::OpenOptions::new().write(true).open(&late);
+        }
+    });
+    let lines = [user("fix it"), patch("tracked.txt"), assistant("Fixed.")];
+
+    let started = std::time::Instant::now();
+    set_limit(&mut b, "[features]\nadvisor_time_limit = true");
+    let answer = hook(&b, Event::Stop, &lines, false);
+
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    let answer: Value = serde_json::from_str(&answer.expect("one notice")).unwrap();
+    assert_eq!(answer, json!({"systemMessage": "The advisor did not answer. Continuing without advice."}));
+    assert!(stub.requests().is_empty());
+}

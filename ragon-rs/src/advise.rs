@@ -201,7 +201,7 @@ fn answer_hook(
         return None;
     }
     let ledger = |rollout: &str, cwd: &Path| {
-        let status = crate::ledger::git_status(cwd);
+        let status = crate::ledger::git_status_by(cwd, env.deadline());
         crate::ledger::Ledger::from_rollout(rollout, cwd, status.as_deref()).render()
     };
     let find = |env: &mut ragon_advise::Env| bind_record(env, setup, config, discover);
@@ -786,6 +786,71 @@ mod tests {
         let asked: Vec<String> = requests.try_iter().collect();
         assert_eq!(asked.len(), 2, "{asked:?}");
         assert!(asked[1].starts_with("POST /v1/chat/completions"), "{asked:?}");
+    }
+
+    /// Tracker #1182: the diff and the ledger are collected before the question, within its limit.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_checkout_that_git_takes_long_over_counts_against_the_advisor_time_limit() {
+        const LIMIT: Duration = Duration::from_secs(8);
+        const STUCK: Duration = Duration::from_secs(30);
+        let home = tempfile::tempdir().unwrap();
+        let (port, certificate, _requests) = slow_advisor();
+        std::fs::write(home.path().join("device-a.pem"), certificate).unwrap();
+        let setup = paired_setup(home.path(), &format!("https://127.0.0.1:{port}"), "device-a");
+        let mut env = ragon_advise::Env::new(&home.path().join("advisor"));
+        env.set_up = true;
+        env.wait = LIMIT;
+        let discover = || {
+            let mut advisor = record(home.path(), "device-a", "advisor-box", "127.0.0.1", true);
+            advisor.advert.node.model_port = port;
+            Discovery { paired: vec![advisor], unpaired: Vec::new() }
+        };
+        let line = |payload: serde_json::Value| serde_json::json!({"type": "response_item", "payload": payload}).to_string();
+        let lines: Vec<String> = ["c1", "c2", "c3"]
+            .iter()
+            .flat_map(|id| {
+                [
+                    line(serde_json::json!({"type": "function_call", "name": "exec_command", "call_id": id, "arguments": "{\"cmd\":\"pytest\"}"})),
+                    line(serde_json::json!({"type": "function_call_output", "call_id": id, "output": "Process exited with code 1\nOutput:\nFAILED"})),
+                ]
+            })
+            .collect();
+        let rollout = home.path().join("rollout.jsonl");
+        std::fs::write(&rollout, lines.join("\n")).unwrap();
+        let checkout = home.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let run = |program: &str, args: &[&str]| assert!(std::process::Command::new(program).args(args).current_dir(&checkout).status().unwrap().success());
+        run("git", &["init", "--quiet"]);
+        std::fs::write(checkout.join("tracked.txt"), "one\n").unwrap();
+        run("git", &["add", "tracked.txt"]);
+        std::fs::write(checkout.join("tracked.txt"), "two\n").unwrap();
+        // A pipe that nothing writes to: git stops where it opens it, the diff at one and the status at the other.
+        let pipes = ["attributes", "exclude"].map(|name| checkout.join(".git/info").join(name));
+        for pipe in &pipes {
+            let _ = std::fs::remove_file(pipe);
+            run("mkfifo", &[pipe.to_str().unwrap()]);
+        }
+        // Lets a git that nobody ends go on, so that the test fails instead of hanging.
+        for pipe in pipes {
+            std::thread::spawn(move || {
+                std::thread::sleep(STUCK);
+                // git may open it more than once.
+                while pipe.exists() {
+                    let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
+                }
+            });
+        }
+        let input = serde_json::json!({"session_id": "s1", "transcript_path": rollout, "cwd": checkout, "tool_use_id": "c3"}).to_string();
+
+        let started = Instant::now();
+        env.set_time_limit(&"[features]\nadvisor_time_limit = true".parse().unwrap(), started);
+        let answer = answer_hook(ragon_advise::Event::PostToolUse, &input, &env, &setup, None, &discover);
+        let took = started.elapsed();
+
+        assert!(took >= LIMIT && took < LIMIT + Duration::from_secs(6), "{took:?}");
+        let answer: serde_json::Value = serde_json::from_str(&answer.expect("one notice")).unwrap();
+        assert_eq!(answer, serde_json::json!({"systemMessage": "The advisor did not answer. Continuing without advice."}));
     }
 
     #[test]
