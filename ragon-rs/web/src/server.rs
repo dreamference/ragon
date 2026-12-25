@@ -2215,6 +2215,12 @@ async fn websocket(
     let limit = socket_message_max(answers, public.as_ref().map(|hold| hold.message_max));
     let upgrade = upgrade.max_message_size(limit);
     let upgrade = if public.is_some() || answers { upgrade.max_frame_size(limit) } else { upgrade };
+    // A page can put its CSRF value (checked at the public door) only in a subprotocol, and a browser
+    // drops a socket whose answer selects none of those it offered.
+    let upgrade = match public.as_ref().and_then(|_| crate::public_signin::csrf_subprotocol(&headers)) {
+        Some(offered) => upgrade.protocols([offered]),
+        None => upgrade,
+    };
     let overlay = server.public_host(header_str(&headers, header::HOST));
     let route = crate::phone::route_of(crate::phone::host_of(&headers), overlay, server.through_proxy(&headers) && !overlay);
     let local_route = route != crate::phone::Route::Internet;
