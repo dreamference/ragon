@@ -5,6 +5,7 @@ machines: the gate reads the client's address there as from its own port.
 """
 
 import asyncio
+import base64
 import io
 import json
 import socket
@@ -13,6 +14,8 @@ import urllib.error
 from types import SimpleNamespace
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from test_model_gate import live, write  # noqa: F401 - fixture
 
 from dreamference.accounts.accounts_migrate import AccountsMigrate
@@ -23,11 +26,19 @@ from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_service import ForgeService
 from dreamference.forge.forge_settings import ForgeSettings
 from dreamference.node import node_provisioner
+from dreamference.node.cluster_door import ClusterDoor
 from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls
+from dreamference.node.cluster_upgrade import NO_DOOR, ClusterUpgrade
+from dreamference.node.node_admin_hop import NodeAdminHop
+from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
 from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_leave import NodeLeave
 from dreamference.node.node_primary_only import NodePrimaryOnly
 from dreamference.node.node_provisioner import NodeProvisioner
+from dreamference.node.node_serve import NodeServe
+from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.node.node_settings import EVERY_INTERFACE, LOOPBACK, NodeSettings
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
@@ -495,3 +506,150 @@ def test_the_primary_checks_a_paired_node_over_the_link(provisioner, locked_node
 def test_a_paired_node_that_gives_no_answer_on_the_link_is_not_verified(provisioner, locked_node):
     locked_node.test.speed = ValueError("a short request got no whole answer")
     assert provisioner._verify("node-b", 8000, "org/model").startswith("failed: ")
+
+
+# -- a machine of its own that `ragon-admin node add` paired (ragon-tracker #3746) --------------------
+
+
+@pytest.fixture
+def added(machine, monkeypatch, capsys):
+    """What `node add` on the primary leaves on a machine that waited for nobody.
+
+    The steps are the primary's own, in its order: the key with its pin, the first request over that
+    key, and the certificate, whose content other tests check.
+    """
+    monkeypatch.setattr(AccountsService, "follow_role", classmethod(lambda cls: False))
+    NodeSettings._write({"advertise": True})
+    der = (
+        rsa.generate_private_key(65537, 2048)
+        .public_key()
+        .public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    )
+    own = NodeIdentity.ensure()
+    key = f"ssh-ed25519 AAAA {PIN_COMMENT}:{PRIMARY}:{own}:{base64.b64encode(der).decode()}"
+    tag = NodeServe.key_tag(key)
+    assert NodeServe.authorize(key) and NodeServe.serve("info", key_tag=tag) == 0
+    assert not NodePrimaryOnly.on(), "without the certificate the pairing is half done"
+    assert NodeSettings.search_bind_address() == EVERY_INTERFACE
+    certificate(ClusterTls.directory())
+    NodePrimaryOnly.apply()
+    capsys.readouterr()
+    return SimpleNamespace(tag=tag, key=key, own=own)
+
+
+def shared(gate, machine):
+    """The gate reads what this machine writes for it."""
+    model_gate.ModelGate.write_node_info()
+    (gate.state / "node.json").write_text((machine.state / "node.json").read_text())
+    certificate(gate.folder)
+
+
+def test_a_machine_added_with_node_add_refuses_strangers_on_every_route(gate, machine, added):
+    shared(gate, machine)
+    for method, path in EVERY_ROUTE:
+        status, body = gate.call(ask(path, method), THIRD)
+        assert status == 403, f"{method} {path}"
+        error = json.loads(body)["error"]
+        assert error["code"] == "primary_only" and "alpha" in error["message"]
+    assert SEEN == []
+    assert machine.published == LOOPBACK, "its web search is for this machine only too"
+
+
+def test_the_person_at_a_machine_added_with_node_add_keeps_everything(gate, machine, added):
+    """It stays a machine with a role of its own: only other machines are sent to the primary."""
+    shared(gate, machine)
+    for peer in (None, "127.0.0.1", OWN):
+        assert gate.call(ask("/v1/models"), peer)[0] == 200, peer
+        # Else `ragon` with this machine's own address would leave for the primary.
+        assert "follows" not in json.loads(gate.call(ask("/ragon/v1/info"), peer)[1]), peer
+    assert json.loads(gate.call(ask("/ragon/v1/info"), THIRD)[1])["follows"] == PRIMARY
+    assert NodeSettings.pinned_primary() is None and NodeSettings.primary_unchosen()
+    record = json.loads((machine.state / "node.json").read_text())
+    assert record["secondary"] is False and record["follows"] is None
+
+
+def test_a_machine_added_with_node_add_is_no_primary_on_the_network(added):
+    assert not ClusterDoor.open_here()
+    assert NodeServiceFile.place({"role": ""}, "ready", False) == ("node", None, PRIMARY)
+
+
+def test_an_update_or_a_first_account_leaves_a_machine_added_with_node_add_closed(
+    machine, added, monkeypatch
+):
+    from dreamference.accounts.accounts_admin import AccountsAdmin
+    from dreamference.accounts.accounts_store import AccountsStore
+
+    store = AccountsStore(AccountsStore.default_path())
+    store.create_user("alice", "correct horse battery")
+    AccountsAdmin._first_account(store)
+    AccountsService.first_account(store)
+    assert ClusterUpgrade.decide() == NO_DOOR
+    assert NodePrimaryOnly.primary() == PRIMARY and not NodeSettings.auth_primary()
+
+
+@pytest.mark.parametrize("way", ["added again", "updated"])
+def test_a_machine_that_an_earlier_build_left_open_is_closed(machine, added, way):
+    """It has its certificate, so no new one is sent: the primary only reads the one it holds."""
+    NodeSettings.write_value("ports_closed", None)
+    (machine.state / "node.json").unlink()
+    machine.published = EVERY_INTERFACE
+    if way == "updated":
+        assert ClusterUpgrade.tell() == 0
+    else:
+        assert NodeServe.authorize(added.key)
+        assert NodeServe.serve("certificate-read", key_tag=added.tag) == 0
+    assert machine.published == LOOPBACK
+    assert json.loads((machine.state / "node.json").read_text())["follows_name"] == "alpha"
+
+
+def test_a_removed_machine_is_closed_by_no_pairing_any_more(gate, machine, added):
+    with NodeAdminRuntime.pin_lock() as pin:
+        NodeLeave.leave(pin, added.tag)
+    assert not NodePrimaryOnly.on() and not NodeAdminHop.primary_key_path().exists()
+    # A removed machine waits for a primary (OP39); made one itself, it serves clients again.
+    assert NodeSettings.unpaired()
+    AccountsMigrate.choose_primary(None)
+    AccountsMigrate.follow_role()
+    assert machine.published == EVERY_INTERFACE and ClusterDoor.open_here()
+    (gate.state / "node.json").write_text((machine.state / "node.json").read_text())
+    assert gate.call(ask("/v1/models"), THIRD)[0] == 200
+
+
+@pytest.mark.parametrize("pin", ["Primary-Node: ", "-----BEGIN PUBLIC KEY-----\n"])
+def test_a_pin_that_names_nobody_keeps_the_machine_closed(gate, machine, added, pin):
+    NodeAdminHop.primary_key_path().write_text(pin)
+    assert NodePrimaryOnly.primary() == ""
+    NodePrimaryOnly.apply()
+    shared(gate, machine)
+    assert gate.call(ask("/v1/models"), THIRD)[0] == 403
+
+
+def test_a_certificate_that_cannot_be_written_whole_leaves_the_machine_as_it_was(
+    machine, added, monkeypatch
+):
+    folder = ClusterTls.directory()
+    (folder / NODE_FILE).unlink()  # removed before; the trust of that time stays
+    NodePrimaryOnly.apply()
+    monkeypatch.setattr(NodeCertificateReceiver, "_refuse_older", classmethod(lambda cls, t: None))
+    monkeypatch.setattr(
+        NodeCertificateReceiver,
+        "check",
+        classmethod(lambda cls, *_: SimpleNamespace(public_key=lambda: "k")),
+    )
+    monkeypatch.setattr(
+        NodeCertificateReceiver,
+        "_load_key",
+        staticmethod(lambda pem: SimpleNamespace(public_key=lambda: "k")),
+    )
+    (folder / "node.key").write_text("key")
+    write_file = ClusterTls.write
+
+    def full(path, data):
+        if path.name == TRUST_FILE:
+            raise OSError("No space left on device")
+        write_file(path, data)
+
+    monkeypatch.setattr(ClusterTls, "write", staticmethod(full))
+    with pytest.raises(OSError, match="No space"):
+        NodeCertificateReceiver.install("certificate", "trust")
+    assert not NodePrimaryOnly.on() and (folder / "node.key").exists()
