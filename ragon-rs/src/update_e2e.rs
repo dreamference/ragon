@@ -70,6 +70,11 @@ fn serve_with(
         let asset = assets.iter_mut().find(|(name, _)| name.starts_with(tampered)).expect("an asset to tamper with");
         asset.1 = gz(b"something else");
     }
+    publish(tag, prerelease, signer, assets, sums)
+}
+
+/// Serves `assets` as release `tag`, with `sums` as its signed SHA256SUMS.
+fn publish(tag: &str, prerelease: bool, signer: &SigningKey, mut assets: Vec<(String, Vec<u8>)>, sums: String) -> Served {
     let signature = sign(sums.as_bytes(), signer, release_signature::RELEASE_NAMESPACE);
     assets.push((release_signature::SUMS_ASSET.into(), sums.into_bytes()));
     assets.push((release_signature::SIGNATURE_ASSET.into(), signature.into_bytes()));
@@ -172,6 +177,8 @@ fn update_with_probe(
         running: Some(OLD),
         here,
         app_running,
+        target: None,
+        mac_node: None,
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1323,5 +1330,195 @@ mod mac_app {
         assert_eq!(version_of(&bin), NEW);
         assert_eq!(app_version(&app), format!("Ragon {NEW}"));
         assert_eq!(recorded_version(root.path()), format!("v{NEW}"));
+    }
+}
+
+/// #2640: `ragon update` on a Mac node that is on the release without the telemetry exporter. The updater of
+/// 0.9.11 leaves that. The release is a Mac's whatever machine runs the tests; the node's `ragon` is a script.
+mod mac_node_exporter {
+    use super::*;
+    use crate::mac_node_update::{MacNode, engine_asset, node_at};
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    const TARGET: &str = "aarch64-apple-darwin";
+    const TAG: &str = "v0.9.12";
+
+    /// Where the release's exporter is named: its asset list, the target's sums and the signed SHA256SUMS.
+    struct Named {
+        list: bool,
+        target_sums: bool,
+        signed_sums: bool,
+    }
+
+    const EVERYWHERE: Named = Named { list: true, target_sums: true, signed_sums: true };
+    const NOWHERE: Named = Named { list: false, target_sums: false, signed_sums: false };
+
+    struct Mac {
+        root: tempfile::TempDir,
+        key: SigningKey,
+        node: MacNode,
+    }
+
+    fn write(path: &Path, bytes: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    impl Mac {
+        /// A client on 0.9.12 with all that belongs beside it, and a node on `version` without the exporter.
+        fn on(version: &str) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let client = root.path().join("client/bin");
+            write(&client.join("ragon"), &program("ragon 0.9.12"));
+            for sibling in [AUTOMATIONS_RUNNER_COMMAND, AUTOMATIONS_CLI_COMMAND, MONITOR_COMMAND] {
+                write(&client.join(sibling), &program(sibling));
+            }
+            write(&root.path().join("client").join(PLUGIN_MIRROR_ASSET), b"mirror");
+            let prefix = root.path().join("node");
+            write(&prefix.join("bin/ragon"), &daemon(root.path(), "old"));
+            write(&prefix.join(format!("engine-{version}/bin/ragon-serve")), b"old");
+            symlink(format!("engine-{version}"), prefix.join("engine")).unwrap();
+            // Only root can give files to root.
+            let me = std::fs::metadata(root.path()).unwrap();
+            let node = MacNode { owner: format!("{}:{}", me.uid(), me.gid()), ..node_at(&prefix).unwrap() };
+            Self { root, key: SigningKey::from_bytes(&[7; 32]), node }
+        }
+
+        fn release(&self, exporter: &Named) -> Served {
+            let engine = tempfile::tempdir().unwrap();
+            write(&engine.path().join("bin/ragon-serve"), b"new");
+            let engine = std::process::Command::new("tar").args(["-czf", "-", "-C"]).arg(engine.path()).arg("bin").output().unwrap().stdout;
+            let exporter_asset = format!("{EXPORT_COMMAND}-{TARGET}.gz");
+            let sums = |assets: &[(String, Vec<u8>)], named: bool| -> String {
+                let listed = assets.iter().filter(|(name, _)| named || *name != exporter_asset);
+                listed.map(|(name, body)| format!("{}  {name}\n", hex_sha256(body))).collect()
+            };
+            let mut assets = vec![
+                (format!("ragon-{TARGET}.gz"), gz(&daemon(self.root.path(), "new"))),
+                (format!("{CODE_MODE_HOST}-{TARGET}.gz"), gz(b"host")),
+                (exporter_asset.clone(), gz(b"the release's exporter")),
+            ];
+            let of_target = sums(&assets, exporter.target_sums);
+            assets.push((format!("ragon-{TARGET}.sha256sums"), of_target.into_bytes()));
+            assets.push((engine_asset(TAG), engine));
+            let signed = sums(&assets, exporter.signed_sums);
+            assets.retain(|(name, _)| exporter.list || *name != exporter_asset);
+            publish(TAG, false, &self.key, assets, signed)
+        }
+
+        /// The real update by a client on `running`: the version it installed, or `None` when nothing was due.
+        fn update(&self, running: &'static str, exporter: &Named) -> anyhow::Result<Option<String>> {
+            let source = ReleaseSource {
+                api: self.release(exporter).api,
+                install_dir: Some(self.root.path().join("client/bin")),
+                extra_keys: parse_keys_for_test(&self.key),
+                offer_prerelease: false,
+                running: Some(running),
+                here: None,
+                app_running: || false,
+                target: Some(TARGET.into()),
+                // Looked up again in every run, as the product does.
+                mac_node: node_at(&self.node.prefix).map(|found| MacNode { owner: self.node.owner.clone(), ..found }),
+            };
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(install_release(&source, None))
+        }
+
+        /// What the node's `ragon` was asked, but for the question whether a job runs.
+        fn asked(&self) -> Vec<String> {
+            let log = std::fs::read_to_string(self.root.path().join("asked")).unwrap_or_default();
+            log.lines().filter(|line| !line.ends_with("job list")).map(str::to_string).collect()
+        }
+
+        /// Every file of the client and the node.
+        fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+            let (mut found, mut folders) = (BTreeMap::new(), vec![self.root.path().join("client"), self.node.prefix.clone()]);
+            while let Some(folder) = folders.pop() {
+                for entry in std::fs::read_dir(folder).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_symlink() {
+                        found.insert(path.clone(), std::fs::read_link(&path).unwrap().into_os_string().into_encoded_bytes());
+                    } else if path.is_dir() {
+                        folders.push(path);
+                    } else {
+                        found.insert(path.clone(), std::fs::read(&path).unwrap());
+                    }
+                }
+            }
+            found
+        }
+    }
+
+    /// The node's `ragon`: healthy, with no job, and it writes down what it is asked.
+    fn daemon(root: &Path, name: &str) -> Vec<u8> {
+        let log = root.join("asked");
+        format!("#!/bin/sh\nshift\necho \"{name} $*\" >> '{}'\n[ \"$1 $2\" != 'job list' ] || echo '[]'\n", log.display()).into_bytes()
+    }
+
+    #[test]
+    fn an_update_brings_the_exporter_once() {
+        let mac = Mac::on("0.9.12");
+        let client = std::fs::read(mac.root.path().join("client/bin/ragon")).unwrap();
+        assert_eq!(mac.update("0.9.12", &EVERYWHERE).unwrap().as_deref(), Some("0.9.12"));
+        assert_eq!(std::fs::read_to_string(mac.node.exporter()).unwrap(), "the release's exporter");
+        let asked = mac.asked();
+        assert!(asked[0] == "old stop" && asked[1].starts_with("new start"), "{asked:?}");
+        assert_eq!(std::fs::read(mac.root.path().join("client/bin/ragon")).unwrap(), client, "the client was current");
+        let after = mac.files();
+        assert_eq!(mac.update("0.9.12", &EVERYWHERE).unwrap(), None);
+        assert!(mac.files() == after && mac.asked() == asked, "the second run found something due");
+    }
+
+    #[test]
+    fn a_release_without_the_exporter_leaves_the_node_alone() {
+        let mac = Mac::on("0.9.12");
+        let before = mac.files();
+        assert_eq!(mac.update("0.9.12", &NOWHERE).unwrap(), None);
+        assert!(mac.files() == before && mac.asked().is_empty());
+    }
+
+    #[test]
+    fn a_newer_node_is_not_moved_back_for_it_and_an_older_one_is_updated_without_it() {
+        let newer = Mac::on("0.9.13");
+        let before = newer.files();
+        assert_eq!(newer.update("0.9.12", &EVERYWHERE).unwrap(), None);
+        assert!(newer.files() == before && newer.asked().is_empty());
+        let older = Mac::on("0.9.11");
+        assert_eq!(older.update("0.9.12", &NOWHERE).unwrap().as_deref(), Some("0.9.12"));
+        assert_eq!(std::fs::read_link(older.node.engine_link()).unwrap(), Path::new("engine-0.9.12"));
+        assert!(!older.node.exporter().exists());
+    }
+
+    /// Whether the release has the exporter is what its signed files say. A list that says otherwise, either
+    /// way, ends the update with nothing changed.
+    #[test]
+    fn a_release_list_that_differs_from_the_signed_manifest_stops_the_update() {
+        for (case, named, why) in [
+            ("signed, not in the list", Named { list: false, ..EVERYWHERE }, "is missing ragon-telemetry-export-aarch64-apple-darwin.gz"),
+            ("in the list, not signed", Named { list: true, ..NOWHERE }, "SHA256SUMS has no checksum for ragon-telemetry-export-aarch64-apple-darwin.gz"),
+            ("in SHA256SUMS alone", Named { signed_sums: true, ..NOWHERE }, "SHA256SUMS lists ragon-telemetry-export-aarch64-apple-darwin.gz"),
+        ] {
+            let mac = Mac::on("0.9.12");
+            let before = mac.files();
+            let error = match mac.update("0.9.12", &named) {
+                Ok(done) => panic!("{case}: the update said nothing of it and ended with {done:?}"),
+                Err(error) => format!("{error:#}"),
+            };
+            assert!(error.contains(why) && error.contains("nothing was installed"), "{case}: {error}");
+            assert!(mac.files() == before && mac.asked().is_empty(), "{case}: something changed");
+        }
+    }
+
+    /// The same for the update of the client and an older node: not "carries none; keeping the installed one".
+    #[test]
+    fn an_update_to_a_release_whose_list_hides_the_exporter_is_refused() {
+        let mac = Mac::on("0.9.11");
+        let before = mac.files();
+        let error = format!("{:#}", mac.update("0.9.11", &Named { list: false, ..EVERYWHERE }).expect_err("the list hides the exporter"));
+        assert!(error.contains("is missing ragon-telemetry-export-aarch64-apple-darwin.gz"), "{error}");
+        let mut after = mac.files();
+        after.retain(|path, _| !path.ends_with(DESTINATION_LOCK_FILE));
+        assert!(after == before && mac.asked().is_empty());
     }
 }

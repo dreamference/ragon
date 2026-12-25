@@ -495,6 +495,14 @@ pub fn target_for(arch: &str, os: &str) -> Option<String> {
     matches!(arch, "aarch64" | "x86_64").then(|| format!("{arch}-{system}"))
 }
 
+/// The system a release target is for, as `std::env::consts::OS` names it: this one's for a name that says none.
+fn system_of(target: &str) -> &'static str {
+    ["linux", "macos", "windows"]
+        .into_iter()
+        .find(|os| target_for("aarch64", os).is_some_and(|known| target.ends_with(known.trim_start_matches("aarch64"))))
+        .unwrap_or(std::env::consts::OS)
+}
+
 /// The Windows sandbox's helpers, which Codex looks for beside its own executable. Windows
 /// releases carry them; they are optional like the web commands.
 pub const WINDOWS_SANDBOX_HELPERS: [&str; 2] = ["codex-windows-sandbox-setup", "codex-command-runner"];
@@ -957,6 +965,9 @@ struct ReleaseSource {
     here: Option<crate::update_rollback::Here>,
     /// Whether the installed desktop app is running; production asks the machine ([`app_is_running`]).
     app_running: fn() -> bool,
+    /// A test's release target and Mac node; production finds both itself.
+    target: Option<String>,
+    mac_node: Option<crate::mac_node_update::MacNode>,
 }
 
 impl ReleaseSource {
@@ -969,6 +980,8 @@ impl ReleaseSource {
             running: RAGON_VERSION,
             here: crate::update_rollback::here_for_update()?,
             app_running: app_is_running,
+            target: None,
+            mac_node: None,
         })
     }
 }
@@ -1008,7 +1021,7 @@ pub(crate) fn asset_download_url(asset: &serde_json::Value, authenticated: bool)
 /// `stage` is the folder of the programs in a copy of the installed version: then only that copy changes,
 /// and no link on `PATH`.
 async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow::Result<Option<String>> {
-    let Some(target) = target() else {
+    let Some(target) = source.target.clone().or_else(target) else {
         bail!(
             "`ragon update` has no release builds for {} on {}; releases carry Linux, macOS and Windows builds",
             std::env::consts::ARCH,
@@ -1018,7 +1031,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     // With `stage` the installed node is in the copy, and its old folder stays as it is.
     let live = source.install_dir.is_none() && stage.is_none();
     let installed_node = || live.then(crate::node_update::installed).flatten();
-    let installed_mac = || live.then(crate::mac_node_update::installed).flatten();
+    let installed_mac = || source.mac_node.clone().or_else(|| live.then(crate::mac_node_update::installed).flatten());
     // On a Windows node, `ragon` in a new shell is the node's own copy (C:\Ragon\bin is on the
     // machine PATH); it must not update itself, so it stops before anything is downloaded.
     if let Some(node) = installed_node() {
@@ -1560,7 +1573,7 @@ where
         }
     }
     let mut wanted = vec![(ragon_asset, exe_name), (host_asset, installed_name(CODE_MODE_HOST))];
-    for name in optional_on(std::env::consts::OS) {
+    for name in optional_on(system_of(target)) {
         let asset = format!("{name}-{target}.gz");
         if assets.contains_key(asset.as_str()) {
             wanted.push((asset, installed_name(name)));
