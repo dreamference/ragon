@@ -79,7 +79,7 @@ When setup is interrupted, start it again. It keeps the converted files that are
 
 ### Running the pair
 
-Each computer then runs its half as the Windows service `RagonAdvisor`, under an account of its own. The service starts only when you start it, also after a restart of the computer.
+Each computer then runs its half, the program `ragon-advisor-packed.exe` of the node, as the Windows service `RagonAdvisor`, under an account of its own. The service starts only when you start it, also after a restart of the computer.
 
 `ragon-admin advisor status` has a line for each half, for example:
 
