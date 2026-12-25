@@ -2955,3 +2955,12 @@ fn main() {
         if "tell Codex what to do" in snap.read_text(encoding="utf-8")
     ]
     assert offending_snaps == []
+
+
+def test_the_docs_name_the_copy_a_move_keeps_as_the_crate_makes_it():
+    root = Path(__file__).resolve().parents[1]
+    crate = (root / "ragon-rs/same-file/src/lib.rs").read_text(encoding="utf-8")
+    assert 'format!(".ragon-{}-{count}", std::process::id())' in crate
+    text = (root / "docs/dev/codex-build.md").read_text(encoding="utf-8")
+    move = next(line for line in text.splitlines() if "`0066-move-to-the-same-file`" in line)
+    assert "keep a copy beside the file (`.ragon-<pid>-<count>`)" in move
