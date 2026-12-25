@@ -489,17 +489,19 @@ def test_below_48_gb_an_older_mac_is_a_client_for_both(tmp_path, release_server,
 def test_a_small_m5_hears_the_same_from_the_fit_check_and_the_installer(
     tmp_path, release_server, chip, gb
 ):
-    """Below 48 GB both say: counted as a client, installable by hand (tracker #1422)."""
+    """From 32 GB to below 48 GB both say: counted as a client, installable by hand (#1422, #2357).
+
+    Below 32 GB the model does not fit, so neither offers it; the installer only warns."""
     result = dry_run(tmp_path, release_server, FAKE_CHIP=f"Apple {chip}", FAKE_MEM_GB=str(gb))
     assert result.returncode == 0, result.stdout + result.stderr
     fit = fit_check(tmp_path, f"Apple {chip}", gb)
     text = fit_check_text(tmp_path)
     small = gb < 48
     assert (fit["tier"] == "client") == small
-    assert (installer_constant("MAC_CLIENT_NOTE") in result.stdout) == small
-    # Under 16 GB, the smallest size the fit check names, it does not offer the install by hand.
+    by_hand = 32 <= gb < 48
+    assert (installer_constant("MAC_CLIENT_NOTE") in result.stdout) == by_hand
     offered = "This Mac can still be installed as a node by hand (install.sh --role node)" in text
-    assert offered == (16 <= gb < 48)
+    assert offered == by_hand
     assert ("Tier: client only" in text) == small
     if small:
         assert "client only" in installer_constant("MAC_CLIENT_NOTE")
@@ -507,6 +509,18 @@ def test_a_small_m5_hears_the_same_from_the_fit_check_and_the_installer(
     if offered:
         for answer in (text, installer_constant("MAC_CLIENT_NOTE")):
             assert "one short conversation at a time" in answer
+
+
+@pytest.mark.parametrize(
+    "why",
+    [{"FAKE_MACOS": "26.7"}, {"FAKE_NO_CLT": "1"}],
+    ids=["old-macos", "no-command-line-tools"],
+)
+def test_a_refused_m5_is_not_told_it_can_be_installed_by_hand(tmp_path, release_server, why):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M5", FAKE_MEM_GB="32", **why)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Nothing was installed." in result.stderr
+    assert installer_constant("MAC_CLIENT_NOTE") not in result.stdout
 
 
 @pytest.mark.parametrize("chip", ["M1", "M3", "M4 Pro"])

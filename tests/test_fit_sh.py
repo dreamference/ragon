@@ -342,6 +342,14 @@ def test_the_macos_floor_is_27_2_and_compares_major_and_minor(tmp_path):
         assert got["json"]["tier"] == "full"
 
 
+@pytest.mark.parametrize("gb", [16, 24, 32, 36])
+def test_the_install_by_hand_is_offered_only_where_the_model_fits(tmp_path, gb):
+    """#2357: below 32 GB a Mac cannot serve the model, so the fit check does not offer it."""
+    got = _variant("m5-32-macos27", tmp_path, memsize=f"{gb * 1073741824}\n")
+    assert got["json"]["tier"] == "client"
+    assert ("installed as a node by hand" in got["text"]) == (gb >= 32)
+
+
 def test_a_reading_under_the_smallest_step_is_not_unknown_memory(tmp_path):
     got = _variant("m5max-128-macos26", tmp_path, memsize=str(8 * 1073741824) + "\n")
     assert got["json"]["facts"]["memory_gb"] == 0
