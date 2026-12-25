@@ -2374,6 +2374,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&state);
     }
 
+    /// Bug #2662: `ragon web start` and `stop` with another `CODEX_HOME` leave the user's own agent or
+    /// unit alone. The real commands, in a child process whose only `launchctl` and `systemctl` are
+    /// stand-ins that write down what they were asked.
+    #[cfg(unix)]
+    #[test]
+    fn start_and_stop_with_another_codex_home_leave_the_users_own_server_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "RAGON_WEB_START_TEST_CHILD";
+        if let Some(home) = std::env::var_os(CHILD).map(PathBuf::from) {
+            let environment = |codex_home: PathBuf| Environment { codex_home, home: home.clone(), ragon: home.join("bin/ragon"), child_env: Vec::new() };
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+            let args = ["--port".to_string(), port];
+            let asked = || std::fs::read_to_string(home.join("asked")).unwrap_or_default();
+            let own = environment(home.join(".ragon"));
+            assert_eq!(start(&args, &own), 0);
+            let (before, service) = (asked(), if cfg!(target_os = "macos") { launchd_plist_path(&home) } else { home.join(".config/systemd/user").join(UNIT_NAME) });
+            let written = std::fs::read(&service).unwrap();
+            assert!(before.contains("bootstrap") || before.contains("restart"), "{before}");
+
+            let other = environment(home.join("other"));
+            assert_eq!(start(&["--port".to_string(), "1".to_string()], &other), 1, "started: {}", asked());
+            assert_eq!(stop(&other), 1, "stopped: {}", asked());
+            assert_eq!((asked(), std::fs::read(&service).unwrap()), (before, written));
+            assert_eq!(stop(&own), 0);
+            return;
+        }
+        let home = scratch("start-other-home");
+        for folder in ["bin", ".ragon", "other"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        for tool in ["launchctl", "systemctl"] {
+            let path = home.join("bin").join(tool);
+            std::fs::write(&path, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", home.join("asked").display())).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["cli::tests::start_and_stop_with_another_codex_home_leave_the_users_own_server_alone", "--exact", "--nocapture"])
+            .env(CHILD, &home)
+            .env("PATH", home.join("bin"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// The answer of `stop` or of an uninstall, and the operations it did, in their order.
     fn done_for<T>(run: impl FnOnce(&dyn Fn(&'static str)) -> T) -> (T, Vec<&'static str>) {
         let did = std::cell::RefCell::new(Vec::new());
@@ -2401,10 +2446,12 @@ mod tests {
         }
         assert_eq!(stop("windows", false, true), (Ok(()), vec!["server ended"]));
         assert_eq!(stop("windows", false, false), (Err("The Ragon web server is not running.".to_string()), vec!["server ended"]));
-        // The agent is the only server macOS starts, and it is the user's own.
-        let (answer, did) = stop("macos", false, true);
-        assert!(answer.unwrap_err().contains("CODEX_HOME names another folder than your own .ragon"));
-        assert!(did.is_empty(), "{did:?}");
+        // The agent or unit is the only server macOS and Linux start, and it is the user's own.
+        for system in ["macos", "linux"] {
+            let (answer, did) = stop(system, false, true);
+            assert!(answer.unwrap_err().contains("CODEX_HOME names another folder than your own .ragon"), "{system}");
+            assert!(did.is_empty(), "{system}: {did:?}");
+        }
     }
 
     #[test]
