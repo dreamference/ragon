@@ -345,6 +345,67 @@ mod bound_record {
         gate.received_requests().await.unwrap().iter().map(|request| request.url.path().to_string()).collect()
     }
 
+    /// The same gate over HTTPS, as another machine reaches it; its address and its authority.
+    async fn https(gate: &wiremock::MockServer) -> (String, String) {
+        let signed = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::try_from(signed.signing_key.serialize_der()).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![signed.cert.der().clone()], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("https://{}", listener.local_addr().unwrap());
+        let behind = *gate.address();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(stream).await else { return };
+                    let mut plain = tokio::net::TcpStream::connect(behind).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut tls, &mut plain).await;
+                });
+            }
+        });
+        (address, signed.cert.pem())
+    }
+
+    /// Another machine than the primary: the pin of the primary, its id and the account decide.
+    #[test]
+    async fn a_client_asks_over_https_with_the_primarys_pin_and_its_own_account() {
+        use ragon_launcher::{advise::meet, auth::pin, proxy::trust_node_ca};
+        const ID: &str = "0f8b5a52-3f0e-4d0c-9a51-6f7c1f2d3e4a";
+        let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // SAFETY: this test runs in its own process; nothing reads the environment meanwhile.
+        unsafe {
+            std::env::set_var("RAGON_ADVISOR_STATE_DIR", state.path());
+            std::env::set_var("CODEX_HOME", codex.path());
+            std::env::set_var("RAGON_API_KEY", "account-key");
+        }
+        let gate = primary(true).await;
+        let (address, authority) = https(&gate).await;
+
+        // Nobody whom this process trusts answers there: it learns of no advisor.
+        meet(&address).await;
+        assert_eq!(handed(setup::DOOR), None);
+        trust_node_ca(authority.as_bytes(), Some(ID), &address);
+        meet(&address).await;
+        assert_eq!(handed(setup::DOOR), None, "a consult would have no pin to check the primary by");
+
+        let file = pin::path(codex.path(), ID);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, &authority).unwrap();
+        meet(&address).await;
+        assert_eq!((handed(setup::DOOR), handed(setup::DOOR_NODE)), (Some(address), Some(ID.to_string())));
+        assert_eq!(tokio::task::spawn_blocking(|| super::run_cli(&super::args(&["What changed?"]))).await.unwrap(), 0);
+        let requests = gate.received_requests().await.unwrap();
+        let asked: Vec<_> = requests.iter().filter(|one| one.url.path().starts_with("/ragon/v1/advisor/")).collect();
+        assert_eq!(asked.len(), 2);
+        assert!(asked.iter().all(|one| one.headers["authorization"] == "Bearer account-key"));
+    }
+
     /// FRONTDOOR R34, tracker #1122.
     #[test]
     async fn a_session_asks_the_clusters_advisor_through_the_primary() {
