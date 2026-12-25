@@ -41,3 +41,8 @@ def test_the_english_answer_is_not_the_blanket_sentence() -> None:
 def test_the_built_page_carries_the_answer(lang: str) -> None:
     page = (ROOT / "website" / lang / "privacy" / "index.html").read_text(encoding="utf-8")
     assert LIST_LINK in page
+
+
+def test_the_english_heading_does_not_promise_nothing() -> None:
+    heading = json.loads((SECTION / "en.json").read_text(encoding="utf-8"))["privacy.sent_heading"]
+    assert "nothing" not in heading.lower()
