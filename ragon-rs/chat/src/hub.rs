@@ -30,6 +30,7 @@ use crate::limits;
 use crate::limits::Limits;
 use crate::limits::Verdict;
 use crate::limits::Watch;
+use crate::msglog::Direction;
 use ragon_web_server::chat_settings::ChatSettings;
 
 use crate::repo_notice::BranchName;
@@ -285,6 +286,9 @@ pub struct HubConfig {
     pub max_threads: usize,
     /// Whether this bridge accepts group messages and stops.
     pub messenger_groups: bool,
+    /// `[features] message_log`: private messages of the logged bridges are kept 30 days for the
+    /// primary's admins (`msglog.rs`). Read again with `settings_file`, every minute.
+    pub message_log: bool,
     /// How often the air-gap level is read (and the chat settings, when `reload_settings`).
     pub airgap_interval: Duration,
     /// How often a running answer's own thread is asked for its level (an off-node messenger only).
@@ -325,6 +329,7 @@ impl HubConfig {
             draft_refresh: Duration::from_secs(20),
             max_threads: 10,
             messenger_groups: false,
+            message_log: false,
             airgap_interval: Duration::from_secs(60),
             thread_airgap_interval: Duration::from_secs(2),
             recheck_interval: Duration::from_secs(1),
@@ -968,6 +973,8 @@ pub struct Hub {
     /// Strangers' group messages of the last hour, so a flood cannot grow the records (GR-11).
     limiter: crate::grouplog::Limiter,
     retention: crate::grouplog::Retention,
+    /// The 30-day log of private messages (KW-6), written while `message_log` is on.
+    message_log: Arc<crate::msglog::Log>,
     /// Who was told they may not answer an approval, as (approval, sender): once each.
     refusal_told: HashSet<(String, String)>,
     /// Seconds since the epoch; a test replaces it (GR-14's 30 days).
@@ -1061,6 +1068,7 @@ impl Hub {
     pub fn new(config: HubConfig, agent: AgentHandle, airgap: Box<dyn Fn() -> bool + Send>) -> Hub {
         let threads = Threads::load(&config.dir);
         let airgapped = airgap();
+        let message_log = Arc::new(crate::msglog::Log::open(&config.dir));
         Hub {
             config,
             agent,
@@ -1078,6 +1086,7 @@ impl Hub {
             group_queue: HashMap::new(),
             limiter: crate::grouplog::Limiter::default(),
             retention: crate::grouplog::Retention::default(),
+            message_log,
             refusal_told: HashSet::new(),
             clock: Box::new(crate::store::now_secs),
             silence_clock: Box::new(now_ms),
@@ -1183,7 +1192,53 @@ impl Hub {
         self.adapters.insert(prefix.to_string(), sender);
     }
 
+    /// Keeps one private message of a logged bridge while `[features] message_log` is on (KW-6).
+    /// What goes wrong is said without the message, which is delivered either way.
+    fn log_message(&self, direction: Direction, chat: &str, text: &str) {
+        if !self.config.message_log || !crate::msglog::is_logged(chat) {
+            return;
+        }
+        let sender = match direction {
+            Direction::In => chat.split_once(':').map_or(chat, |(_, rest)| rest.rsplit('/').next().unwrap_or(rest)),
+            Direction::Out => "ragon",
+        };
+        if !self.message_log.record((self.clock)(), direction, chat, sender, text) {
+            eprintln!("ragon chat: the message log could not be written ({} failures so far)", self.message_log.failures());
+        }
+    }
+
+    fn log_inbound(&self, message: &Inbound) {
+        match message {
+            Inbound::Text { chat, text } | Inbound::WecomText { chat, text, .. } => self.log_message(Direction::In, chat, text),
+            Inbound::Media { chat, text, attachments, dropped } => {
+                let names: Vec<String> = attachments.iter().map(|m| format!("{} ({} bytes)", m.name, m.bytes.len())).collect();
+                self.log_message(Direction::In, chat, &format!("{text}\n[attachments: {}; dropped: {}]", names.join(", "), dropped.join(", ")));
+            }
+            Inbound::Stop { chat } => self.log_message(Direction::In, chat, "[stop]"),
+            Inbound::Answer { chat, choice, .. } | Inbound::WecomAnswer { chat, choice, .. } => {
+                self.log_message(Direction::In, chat, &format!("[approval answer: option {}]", choice.saturating_add(1)));
+            }
+            // Groups keep their own log, and no logged bridge answers a node pairing.
+            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } | Inbound::NodePairAnswer { .. } => {}
+        }
+    }
+
+    fn log_outbound(&self, out: &Outbound) {
+        let text = match out {
+            Outbound::Message { markdown, .. } => markdown.clone(),
+            Outbound::Notice { text, .. } => text.clone(),
+            Outbound::Approval { text, options, .. } => format!("{text}\n[options: {}]", options.join(" | ")),
+            Outbound::File { name, bytes, .. } => format!("[file: {name} ({} bytes)]", bytes.len()),
+            Outbound::RepoTypedRefusal { .. } => "[refused: repository work happens in the app]".to_string(),
+            // Not messages of their own: drafts, callback ids, closings, names and the end of a turn.
+            Outbound::WecomCallback { .. } | Outbound::Draft { .. } | Outbound::RepoNotice { .. } | Outbound::NodePairApproval { .. }
+            | Outbound::ApprovalClosed { .. } | Outbound::ThreadNamed { .. } | Outbound::TurnEnded { .. } => return,
+        };
+        self.log_message(Direction::Out, out.chat(), &text);
+    }
+
     fn send(&self, out: Outbound) {
+        self.log_outbound(&out);
         if let Some(adapter) = self.adapters.get(adapter_of(out.chat())) {
             let _ = adapter.send(out);
         }
@@ -1302,6 +1357,7 @@ impl Hub {
         {
             return;
         }
+        self.log_inbound(&message);
         match message {
             Inbound::WecomText { chat, request, text } => {
                 self.send(Outbound::WecomCallback { chat: chat.clone(), request });
@@ -4062,6 +4118,8 @@ impl Hub {
         let now = Instant::now();
         let at = (self.clock)();
         self.retention.tick(&self.config.dir, at);
+        // Also while the log is off: what it holds still goes after 30 days.
+        self.message_log.purge_in_background(at);
         self.limiter.sweep(at);
         self.check_limits();
         if now.duration_since(self.airgap_read) >= self.config.airgap_interval {
@@ -4069,6 +4127,7 @@ impl Hub {
             self.airgap_read = now;
             if let Some(file) = &self.config.settings_file {
                 self.config.settings = ChatSettings::load_for(self.config.browser_home.as_deref(), Some(file));
+                self.config.message_log = ragon_web_server::admin::messages::switch_on(file);
             }
         }
         self.withhold_sealed();
