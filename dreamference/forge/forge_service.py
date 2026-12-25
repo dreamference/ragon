@@ -269,9 +269,10 @@ class ForgeService:
             ForgeSettings.update_state(record_address_at_start=record_address or "")
         addresses = ForgeBind.advertised_addresses()
         ForgeSettings.update_state(addresses_at_start=sorted(addresses))
-        from dreamference.forge.forge_oauth_client import ForgeOauthClient
+        from dreamference.forge.forge_oauth_client import STATE_GATEWAY, ForgeOauthClient
 
         hosts, mounts, environment = ForgeOauthClient.container_arguments()
+        ForgeSettings.update_state(**{STATE_GATEWAY: ForgeOauthClient.closed_port_gateway()})
         return ForgeContainer.run_arguments(
             data, addresses, record_address, mounts, hosts, environment
         )
@@ -302,26 +303,33 @@ class ForgeService:
 
     @classmethod
     def rebind(cls) -> bool:
-        """Restart the forge when it listens elsewhere than where the node advertises itself now.
+        """Restart the forge when what its container was started with no longer holds.
 
-        `node disable` runs it, so do a pairing and its end (`NodePrimaryOnly.apply`), and the
-        tick: the forge then follows the node off the LAN, back onto it, and through a DHCP
-        change. A failed `ip` reads as no LAN, so the forge falls back to loopback and returns at
-        the next tick.
+        `node disable` runs it, so do a pairing and its end (`NodePrimaryOnly.apply`), closing the
+        model port, and the tick: the forge then follows the node off the LAN, back onto it, and
+        through a DHCP change, and asks the Ragon sign-in where the gate listens. A failed `ip`
+        reads as no LAN, so the forge falls back to loopback and returns at the next tick.
 
         Returns:
             bool: Whether the forge was restarted.
         """
         if ForgeSettings.role() not in ROLES or not ForgeContainer.running():
             return False
+        from dreamference.forge.forge_oauth_client import STATE_GATEWAY, ForgeOauthClient
+
         published = ForgeSettings.state().get("addresses_at_start")
         addresses = sorted(ForgeBind.advertised_addresses())
-        if addresses == published or (published is None and addresses):
+        asked = ForgeSettings.state().get(STATE_GATEWAY) or ""
+        moved = ForgeOauthClient.closed_port_gateway() != asked
+        if not moved and (addresses == published or (published is None and addresses)):
             # A forge started before its addresses were kept has nothing to compare: it is left
             # alone unless it must leave the LAN.
             return False
         print(
-            "💡 The node's advertised addresses changed; the forge listens on "
+            "💡 The model port was closed or opened; restarting the forge's container, so its "
+            "Ragon sign-in reaches the gate."
+            if moved
+            else "💡 The node's advertised addresses changed; the forge listens on "
             f"{', '.join(addresses) or 'loopback only'} now; restarting its container."
         )
         restarted = cls.restart()

@@ -972,6 +972,18 @@ def test_the_model_port_is_closed_only_while_the_door_answers(docker, monkeypatc
     assert ClusterDoorSetup.close_model_port() == 1
 
 
+def test_closing_the_model_port_restarts_the_forge_that_asked_it(docker, monkeypatch):
+    """Tracker #2463: the forge of this machine asks the issuer at an address fixed at its start."""
+    from dreamference.forge.forge_service import ForgeService
+
+    seen = []
+    monkeypatch.setattr(
+        ForgeService, "rebind", classmethod(lambda cls: seen.append(ModelGate.local_only()) or True)
+    )
+    assert ClusterDoorSetup.close_model_port() == 0
+    assert seen == [True]
+
+
 @pytest.mark.parametrize("fault", ["the new gate", "the door behind it"])
 def test_a_gate_that_does_not_start_closed_gives_way_to_the_one_before(
     docker, monkeypatch, capsys, fault
