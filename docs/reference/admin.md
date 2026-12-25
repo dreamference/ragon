@@ -141,7 +141,7 @@ Launch the local model server optimized for DGX Spark unified memory.
 | `--draft-model` | Speculative decoding draft model (e.g. qwen2.5-coder-1.5b) |
 | `--num-speculative-tokens` | Number of speculative tokens to propose. |
 | `--hf-token` | HuggingFace API access token. |
-| `--num-scheduler-steps` | Multi-step scheduling iterations per step. |
+| `--num-scheduler-steps` | Refused: no engine Ragon starts takes a scheduler-step count. |
 | `--attention-backend` | Attention backend (FLASHINFER, FLASH_ATTN, auto) |
 | `--kv-cache-dtype` | KV cache precision (auto, fp8) |
 | `--api-key` | API key for the model server's /v1 API (optional; not set by default) |
