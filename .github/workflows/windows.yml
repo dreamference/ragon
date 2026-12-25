@@ -861,7 +861,8 @@ jobs:
   # The Windows node's engine, ragon-engine-<version>-windows-gfx1151.zip: install.ps1 and
   # `ragon node update` take it from the release's signed SHA256SUMS. The release ships the build
   # that was measured and signed off, not a new one: ragon-serve.exe and the 15 DLLs it was proven
-  # with, staged on the self-hosted box in the directory .github/release-engine-windows.json names,
+  # with (from 0.9.12 on also ragon-advisor-packed.exe, the Advisor's stage program, and its DLLs),
+  # staged on the self-hosted box in the directory .github/release-engine-windows.json names,
   # each with its pinned SHA-256. This job refuses any other file there, packs them with
   # scripts/package_windows_engine.ps1 (which walks the import closure again and starts the
   # executable with PATH cut to System32, so a missing DLL fails here and not on a node), checks
@@ -917,6 +918,17 @@ jobs:
           }
           $want = @{}
           foreach ($p in $pin.files.PSObject.Properties) { $want[$p.Name.ToLowerInvariant()] = $p.Value.ToLowerInvariant() }
+          # Without this program no node can set the Advisor up. Only a dry run may still package the
+          # engine of a release that did not have it.
+          $advisor = 'ragon-advisor-packed.exe'
+          $older = $env:RAGON_VERSION -match '-dev\.' -and [version]$pin.version -lt [version]'0.9.12'
+          $without = $older -and -not $want.ContainsKey($advisor)
+          if ($without) {
+            Write-Output "::warning::the engine pinned for $($pin.version) has no $advisor; a release needs it"
+          } elseif (-not $want.ContainsKey($advisor)) {
+            Write-Output "::error::.github/release-engine-windows.json does not name $advisor, which the Advisor's setup on a Windows node starts"
+            exit 1
+          }
           $in = $pin.input_dir
           if (-not (Test-Path -LiteralPath $in -PathType Container)) {
             Write-Output "::error::the engine is not staged on this runner: $in"
@@ -934,7 +946,8 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP 'ragon-engine'
           if (Test-Path $work) { Remove-Item -Recurse -Force $work }
           & ./scripts/package_windows_engine.ps1 -BuildDir $in -Version $env:RAGON_VERSION `
-            -Commit $pin.engine_commit -OutDir $work -RuntimeDirs @() -VerifyArgs '--help' -VerifyExit 2
+            -Commit $pin.engine_commit -OutDir $work -RuntimeDirs @() -VerifyArgs '--help' -VerifyExit 2 `
+            -WithoutAdvisor:$without
           $name = "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip"
           $zipPath = Join-Path $work $name
           # The zip: every pinned file with its pinned SHA-256, and the manifest, nothing else.
