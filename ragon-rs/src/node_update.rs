@@ -799,6 +799,8 @@ mod tests {
         jobs: usize,
         /// Starts that fail, by call number (1-based).
         failing_starts: Vec<usize>,
+        /// The model server is stopped and a later part of the stop fails, as the Advisor's service.
+        failing_stop: bool,
         /// Renames that fail, by call number (1-based).
         failing_renames: Vec<usize>,
         renames: RefCell<usize>,
@@ -820,7 +822,7 @@ mod tests {
         }
         fn stop(&self) -> anyhow::Result<()> {
             self.calls.borrow_mut().push("stop".into());
-            Ok(())
+            if self.failing_stop { bail!("the Advisor's service did not stop") } else { Ok(()) }
         }
         fn start_healthy(&self) -> anyhow::Result<()> {
             let number = self.calls.borrow().iter().filter(|c| c.starts_with("start")).count() + 1;
@@ -898,6 +900,7 @@ mod tests {
             install,
             jobs,
             failing_starts: failing.to_vec(),
+            failing_stop: false,
             failing_renames: Vec::new(),
             renames: RefCell::new(0),
             calls: RefCell::new(Vec::new()),
@@ -1005,6 +1008,18 @@ mod tests {
         assert_eq!(std::fs::read(install.models().join("whisper/ggml-small.bin")).unwrap(), b"model v1");
         assert!(!install.models().join(".rollback").exists());
         assert!(!install.current().join("bin/sidecars").exists(), "the old tree has no sidecars");
+    }
+
+    #[test]
+    fn a_stop_that_fails_half_way_starts_the_old_version_again() {
+        let install = node("stop-half-way");
+        let mut host = host(&install, 0, &[]);
+        host.failing_stop = true;
+        let error = format!("{:#}", swap(&install, &host, "v0.9.11").unwrap_err());
+        assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "start old"], "the model server was stopped already");
+        assert!(error.contains("the Advisor's service did not stop") && error.contains("the old version was started again"), "{error}");
+        assert!(!error.contains("nothing was changed"), "{error}");
+        assert!(install.staging().is_dir(), "nothing was swapped");
     }
 
     #[test]
