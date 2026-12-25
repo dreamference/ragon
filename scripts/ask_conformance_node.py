@@ -168,6 +168,16 @@ def stop(home: Path) -> None:
     record.unlink()
 
 
+def stop_started(server: subprocess.Popen[bytes], home: Path) -> None:
+    """Stop the server this very process started: its handle ends it where Windows refuses its id."""
+    try:
+        stop(home)
+    except PermissionError:
+        server.kill()
+        server.wait()
+        pid_file(home).unlink()
+
+
 ADMIN_ENTRY = ROOT / "scripts" / "ask_conformance_admin.py"
 WRAPPER = "askconf-ragon-admin"
 
@@ -476,7 +486,7 @@ def rebuild(options: argparse.Namespace) -> dict[str, str]:
         node = primary(options.url, token)
         still_primary(home)
     except BaseException:
-        stop(home)
+        stop_started(server, home)
         stop(stage_a.member_home(home))
         raise
     values |= {"$node_primary": node["id"], "$name_primary": node["name"]}
