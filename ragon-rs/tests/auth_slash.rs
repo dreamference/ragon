@@ -60,13 +60,16 @@ fn every_command_maps_to_its_endpoint() {
     assert_eq!(asked("sessions", "revoke --all", None).1, "/ragon/v1/users/me/sessions");
     assert_eq!(asked("sessions", "revoke s1", None).1, "/ragon/v1/users/me/sessions/s1");
     assert_eq!(asked("users", "", None).1, "/ragon/v1/users");
-    assert_eq!(asked("users", "promote bob", None), ("POST".into(), "/ragon/v1/users/bob/promote".into(), None));
-    assert_eq!(asked("users", "remove bob", None).0, "DELETE");
+    let typed = |password: &str| Some(serde_json::json!({ "password": password }));
+    assert_eq!(asked("users", "promote bob my pass  word ", None), ("POST".into(), "/ragon/v1/users/bob/promote".into(), typed("my pass  word")));
+    assert_eq!(asked("users", " reset  bob  pw", None), ("POST".into(), "/ragon/v1/users/bob/reset".into(), typed("pw")));
+    assert_eq!(asked("users", "demote bob pw", None).1, "/ragon/v1/users/bob/demote");
+    assert_eq!(asked("users", "remove bob pw", None), ("DELETE".into(), "/ragon/v1/users/bob".into(), typed("pw")));
 }
 
 #[test]
 fn bad_arguments_get_a_usage_line_and_never_a_request() {
-    for (cmd, args) in [("password", "only-one"), ("apikey", "revoke"), ("sessions", "x"), ("users", "promote"), ("users", "remove ../x"), ("whoami", "")] {
+    for (cmd, args) in [("password", "only-one"), ("apikey", "revoke"), ("sessions", "x"), ("users", "promote"), ("users", "promote bob"), ("users", "remove ../x pw"), ("whoami", "")] {
         assert!(matches!(slash::plan(cmd, args, Some("ann")), Plan::Say(_)), "{cmd} {args}");
     }
 }
@@ -88,4 +91,7 @@ fn answers_read_as_lines() {
     assert_eq!(slash::render("users", 200, r#"[{"name":"ann","role":"admin"}]"#), vec!["name=ann  role=admin"]);
     assert_eq!(slash::render("password", 400, r#"{"error":{"message":"wrong password"}}"#), vec!["/password: wrong password"]);
     assert_eq!(slash::render("delete-account", 204, ""), vec!["Done."]);
+    let wrong = r#"{"error":{"code":"invalid_password","message":"The password is wrong."}}"#;
+    assert_eq!(slash::render("users", 403, wrong), vec!["/users: The password is wrong."]);
+    assert_eq!(slash::render("users", 200, r#"{"message":"bob is now admin."}"#), vec!["bob is now admin."]);
 }

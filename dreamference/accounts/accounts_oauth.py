@@ -84,6 +84,7 @@ from dreamference.accounts.accounts_store import (
 )
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
+from dreamference.accounts.accounts_user_admin import AccountsUserAdmin
 from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 from dreamference.accounts.refresh_rotation import RefreshRotation
 from dreamference.node.join_transport import (
@@ -444,8 +445,10 @@ class AccountsOauth:
             return self.only(method, DELETE) or self.remove_binding(
                 headers, route[len(BINDINGS_PATH) + 1 :]
             )
-        if route == ME_PATH or route.startswith(ME_PATH + "/"):
-            return self.me(method, route, headers, body)
+        if route.startswith(USERS_PATH + "/"):
+            own = route == ME_PATH or route.startswith(ME_PATH + "/")
+            handler = self.me if own else AccountsUserAdmin(self).handle
+            return handler(method, route, headers, body)
         if AccountsPluginMirror.handles(route):
             return self.plugins.handle(method, route, headers)
         return self.api_error(404, "unknown_url", f"Unknown path {route}.")
@@ -1308,9 +1311,13 @@ class AccountsOauth:
         typed = None if fields is None else fields.get("password")
         if not isinstance(typed, str):
             return self.api_error(400, "invalid_request", "password is required.")
-        result = self.step_up.check(user["username"], typed)
+        return self.step_up_refused(user["username"], typed) or (200, {}, {"ok": True})
+
+    def step_up_refused(self, username: str, typed: str) -> Answer | None:
+        """The refusal of a password typed again, or None when it is right."""
+        result = self.step_up.check(username, typed)
         if result == OK:
-            return 200, {}, {"ok": True}
+            return None
         refusals = {
             LOCKED: (429, "step_up_locked", STEP_UP_TEXT["accounts.stepUp.locked"]),
             NO_PASSWORD: (403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"]),

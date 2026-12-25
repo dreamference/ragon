@@ -1083,6 +1083,7 @@
 /ragon-rs/tests/fixtures/slow_lookup.c            @dreamference/agent
 /ragon-rs/tests/auth_https_discovery.rs           @dreamference/security
 /ragon-rs/tests/auth_slash.rs                     @dreamference/security
+/ragon-rs/tests/auth_users_live.rs                @dreamference/security
 /ragon-rs/tests/auth_strings.rs                   @dreamference/security
 /ragon-rs/tests/auth_device.rs                    @dreamference/security
 /ragon-rs/web/examples/admin_openapi.rs          @dreamference/web @dreamference/security
