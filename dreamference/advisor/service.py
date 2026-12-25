@@ -326,7 +326,9 @@ class AdvisorService:
         else:
             self._text_only(state, on=True)
         state.write(root)  # the engine reads the peer from here
-        AdvisorServeOnly(root, self.say).turn_off(state)  # the model needs their memory
+        others = AdvisorServeOnly(root, self.say)
+        others.turn_off(state)  # the model needs their memory
+        others.refuse_beside_a_server()
         self.say(
             f"Starting {self.env.layout.called(half)}; loading the model can take some minutes."
         )
