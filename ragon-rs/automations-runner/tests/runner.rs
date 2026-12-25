@@ -298,6 +298,9 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                         }
                         Turn::ToolCall => {
                             let _ = to_client.send(json!({"id": 901, "method": "item/tool/call", "params": {"tool": "automation_update"}}));
+                            // The turn ends only after the answer, so the log holds it when the run returns.
+                            let Ok(answer) = from_client.recv() else { return };
+                            seen.lock().unwrap().push(answer);
                             said("done");
                             done("completed", None);
                         }
