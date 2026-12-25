@@ -279,6 +279,141 @@ def test_files_that_cannot_be_deleted_are_named_and_the_next_run_finishes(
     assert left_behind(repo, kept) == []
 
 
+def on_disk(repo):
+    """Every file and link of a repository, with what it holds or points to."""
+    return {
+        str(path.relative_to(repo)): path.readlink() if path.is_symlink() else path.read_bytes()
+        for path in repo.rglob("*")
+        if path.is_symlink() or path.is_file()
+    }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no unreadable folders by mode")
+@pytest.mark.parametrize("mode", [0o000, 0o311, 0o444])
+@pytest.mark.parametrize(
+    ("layout", "locked"),
+    [
+        *(
+            (layout, locked)
+            for layout in ("one revision", "two revisions")
+            for locked in (".", "blobs", "refs", "snapshots", f"snapshots/{RUST}")
+        ),
+        ("two revisions", f"snapshots/{NEWER}"),
+        ("two revisions", f"snapshots/{NEWER}/nested"),
+    ],
+)
+def test_a_folder_that_cannot_be_read_is_not_empty_and_nothing_is_deleted(
+    typed, capsys, layout, locked, mode
+):
+    repo, kept = lay_out(layout)
+    if locked.endswith("nested"):
+        # The only link of the other revision to a blob that both use.
+        (repo / locked).mkdir()
+        (repo / locked / "one.bin").symlink_to("../../../blobs/one")
+        kept = sorted([*kept, repo / locked / "one.bin", repo / "blobs" / "one"])
+    before = on_disk(repo)
+    (repo / locked).chmod(mode)
+    try:
+        code, out = typed(), capsys.readouterr().out
+    finally:
+        (repo / locked).chmod(0o755)
+    assert on_disk(repo) == before
+    assert code == 1
+    assert "Permission denied" in out and str(repo / locked) in out
+    assert "✅" not in out and "ragon-admin adapter remove rust" in out
+    assert AdapterStore.get("rust") is not None
+    assert typed() == 0
+    assert left_behind(repo, kept) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no unreadable folders by mode")
+@pytest.mark.parametrize("missing", [False, True])
+def test_another_revision_on_a_disk_that_cannot_be_reached_is_not_taken_for_none(
+    typed, tmp_path, missing
+):
+    repo, _ = lay_out("two revisions")
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    newer = repo / "snapshots" / NEWER
+    shutil.move(newer, disk / NEWER)
+    newer.symlink_to(disk / NEWER)
+    (disk / NEWER / "shared.bin").unlink()
+    (disk / NEWER / "shared.bin").symlink_to(repo / "blobs" / "shared")
+    if missing:
+        disk.rename(tmp_path / "unmounted")
+    else:
+        disk.chmod(0o000)
+    before = on_disk(repo)
+    try:
+        code = typed()
+    finally:
+        if missing:
+            (tmp_path / "unmounted").rename(disk)
+        disk.chmod(0o755)
+    assert code == 1 and on_disk(repo) == before
+    assert AdapterStore.get("rust") is not None
+    assert typed() == 0
+    assert (newer / "shared.bin").read_bytes() == b"shared"
+    assert not (repo / "snapshots" / RUST).exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no unreadable folders by mode")
+@pytest.mark.parametrize("mode", [0o000, 0o311, 0o444])
+@pytest.mark.parametrize("locked", [".", "blobs", "refs", "snapshots", f"snapshots/{RUST}"])
+@pytest.mark.parametrize("layout", ["copied files", "one revision", "two revisions"])
+def test_an_unrelated_repository_that_cannot_be_read_does_not_stop_the_removal(
+    typed, capsys, layout, locked, mode
+):
+    repo, kept = lay_out(layout)
+    foreign = repo.with_name("models--org--foreign")
+    for folder in ("blobs", "refs", f"snapshots/{RUST}"):
+        (foreign / folder).mkdir(parents=True)
+    # The same commit and the same blob name as the adapter's own.
+    (foreign / "blobs" / "one").write_bytes(b"foreign")
+    (foreign / "snapshots" / RUST / "one.bin").symlink_to("../../blobs/one")
+    (foreign / "refs" / "main").write_text(RUST, encoding="utf-8")
+    before = on_disk(foreign)
+    (foreign / locked).chmod(mode)
+    try:
+        code, out = typed(), capsys.readouterr().out
+    finally:
+        (foreign / locked).chmod(0o755)
+    assert code == 0 and "✅ Removed rust" in out
+    assert on_disk(foreign) == before
+    assert left_behind(repo, kept) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows")
+@pytest.mark.parametrize("other", ["none", "readable", "unreadable"])
+def test_a_file_in_the_librarys_shared_store_goes_only_when_no_repository_may_use_it(typed, other):
+    """The library's store holds a file once for all repositories that have it."""
+    store_module = pytest.importorskip("huggingface_hub.utils._shared_blobs")
+    repo, kept = lay_out("one revision")
+    hub, name = repo.parent, "ab" * 32
+    users = [repo / "blobs" / "one"]
+    foreign = hub / "models--org--foreign"
+    if other != "none":
+        (foreign / "blobs").mkdir(parents=True)
+        users.append(foreign / "blobs" / "one")
+    for blob in users:
+        blob.write_bytes(b"payload")
+        assert store_module.publish_blob_to_shared_store(
+            blob_path=str(blob), xet_hash=name, cache_dir=hub, expected_size=len(b"payload")
+        )
+        assert blob.is_symlink()
+    stored = store_module.shared_blob_path(hub, name)
+    if other == "unreadable":
+        (foreign / "blobs").chmod(0o000)
+    try:
+        code = typed()
+    finally:
+        if other == "unreadable":
+            (foreign / "blobs").chmod(0o755)
+    assert code == 0 and left_behind(repo, kept) == []
+    assert stored.exists() == (other != "none")
+    assert all(blob.read_bytes() == b"payload" for blob in users[1:])
+
+
 def test_a_disk_error_the_library_does_not_catch_is_said_and_keeps_the_record(
     typed, capsys, monkeypatch
 ):

@@ -183,6 +183,21 @@ jobs:
             echo "::error::'$VERSION' is a full version; a pre-release carries a suffix like -beta.1 or -rc.1"
             exit 1
           fi
+      # The job token cannot create a release on a commit whose .github/workflows differs from the
+      # default branch's (HTTP 403, bug #1661): said here, not by the last job after hours of builds.
+      # The repository variable RELEASE_WORKFLOW_CHECK is off, shadow (a warning; the default) or live.
+      # Only live may stop the run, so a check that itself breaks is a warning otherwise (bug #2905).
+      - name: Check that the workflow files equal the default branch's
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MODE: ${{ vars.RELEASE_WORKFLOW_CHECK || 'shadow' }}
+        run: |
+          status=0
+          python3 scripts/release_workflow_files.py --default-branch "$DEFAULT_BRANCH" --mode "$MODE" || status=$?
+          if [[ "$status" != 0 ]]; then
+            [[ "$MODE" != "live" ]] || exit "$status"
+            echo "::warning::The comparison of the workflow files broke (exit $status). Shadow: the run goes on; live would have stopped it here."
+          fi
       - name: Require release CI jobs
         env:
           CANDIDATE: ${{ inputs.prerelease || inputs.draft }}
@@ -225,6 +240,25 @@ jobs:
           else
             echo "::error::$(cat notes-error.txt). A published release needs its notes; dispatch with draft to build one without them."
             exit 1
+          fi
+      # A required file that no job builds is found by the release job's asset check, after hours of
+      # builds (0.9.11: the Windows sidecar archive). The same check runs here over the names the
+      # build workflows would give their files.
+      # The repository variable RELEASE_ASSET_PLAN is off, shadow (a warning; the default) or live.
+      # Only live may stop the run, so a check that itself breaks is a warning otherwise (bug #2905).
+      - name: Check that the jobs build every file the release must carry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUTS: ${{ toJSON(inputs) }}
+          MODE: ${{ vars.RELEASE_ASSET_PLAN || 'shadow' }}
+          SKIP_RELEASE_NOTES: ${{ steps.release-notes.outputs.skip_release_notes }}
+        run: |
+          status=0
+          python3 scripts/release_asset_plan.py --version "$VERSION" \
+            --skip-release-notes "$SKIP_RELEASE_NOTES" --mode "$MODE" || status=$?
+          if [[ "$status" != 0 ]]; then
+            [[ "$MODE" != "live" ]] || exit "$status"
+            echo "::warning::The check of the files to be built broke (exit $status). Shadow: the run goes on; live would have stopped it here."
           fi
 
       # A release's published benchmark result is docs/releases/<version>.json, recorded by

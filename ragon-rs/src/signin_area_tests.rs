@@ -181,6 +181,122 @@ async fn a_machine_without_accounts_that_is_its_own_primary_says_local() {
     assert_eq!(status_json(&host, &codex_home, Lang::En).await["local"], false);
 }
 
+/// A gate without accounts on a plain local port, with `info` as its info page.
+fn gate_without_accounts(info: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let gate = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut asked = [0; 2048];
+            let read = stream.read(&mut asked).unwrap_or(0);
+            let (status, body) = if asked[..read].starts_with(b"GET /ragon/v1/info ") { ("200 OK", info) } else { ("404 Not Found", "{}") };
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    gate
+}
+
+/// `local` for the account whose home is the test's, at the gate itself and at the other addresses of the
+/// same node: its `.local` name and an address on the network. They must agree.
+async fn local_at_each_address(gate: &str, codex_home: &Path) -> bool {
+    use super::auth::commands::{connect, status_doc, status_json};
+    use super::auth::strings::Lang;
+    let doc = status_json(gate, codex_home, Lang::En).await;
+    assert!(doc["reachable"] == true && doc["accounts"] == false, "{doc}");
+    let mut primary = connect(gate, codex_home).await.unwrap();
+    for address in ["https://t-node.local:8000", "https://192.0.2.7:8000"] {
+        primary.gate = address.into();
+        assert_eq!(status_doc(&primary, Lang::En).await["local"], doc["local"], "{address}");
+    }
+    doc["local"] == true
+}
+
+/// The machine's node `id`, as its installer leaves it for every account of a machine with `os`.
+fn leave_public_id(os: &'static str, root: &Path, id: &str) {
+    let (file, text) = match os {
+        // As NodeServiceFile.render writes it, with the forge's block first.
+        "linux" => (
+            root.join("etc/avahi/services/ragon-node.service"),
+            format!(
+                "<?xml version=\"1.0\" standalone='no'?>\n<service-group>\n  <name replace-wildcards=\"yes\">%h</name>\n  <service>\n    \
+                 <type>_ragon-forge._tcp</type>\n    <port>3000</port>\n    <txt-record>node=t-forge</txt-record>\n  </service>\n  <service>\n    \
+                 <type>_ragon-node._tcp</type>\n    <port>8000</port>\n    <txt-record>proto=1</txt-record>\n    \
+                 <txt-record>node={id}</txt-record>\n    <txt-record>state=stopped</txt-record>\n  </service>\n</service-group>\n"
+            ),
+        ),
+        "macos" => (root.join("Library/Application Support/Ragon/.config/dreamference/node-id"), format!("{id}\n")),
+        // The one file of the machine, under the test's own ProgramData.
+        _ => (ragon_node_locator::node_id_file().unwrap(), format!("{id}\n")),
+    };
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+}
+
+/// The systems whose folders this test can stand in for: Windows' only on Windows, where the locator
+/// itself knows the machine's file.
+fn systems() -> &'static [&'static str] {
+    if cfg!(windows) { &["windows"] } else { &["linux", "macos"] }
+}
+
+/// #2564, #2863: every account of the machine that runs the model is told so, at each of its addresses.
+#[test]
+async fn every_account_of_a_primary_without_accounts_is_told_local() {
+    let Some(dir) = in_child("every_account_of_a_primary_without_accounts_is_told_local", "every-account") else {
+        return;
+    };
+    let gate = gate_without_accounts(r#"{"node_id":"t-node","accounts":false}"#);
+    let following = gate_without_accounts(r#"{"node_id":"t-node","accounts":false,"follows":"t-primary"}"#);
+    let own = ragon_node_locator::node_id_file().unwrap();
+    for &os in systems() {
+        let root = dir.join(os);
+        *super::auth::commands::TEST_SYSTEM.lock().unwrap() = Some((os, root.clone()));
+        let _ = std::fs::remove_file(&own);
+        assert!(!local_at_each_address(&gate, &dir).await, "{os}: nothing names this machine's node");
+        // Another account: it has no id of its own.
+        leave_public_id(os, &root, "t-node");
+        assert!(local_at_each_address(&gate, &dir).await, "{os}: another account");
+        assert!(!local_at_each_address(&following, &dir).await, "{os}: the node follows another primary");
+        // The owner's account.
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "t-node\n").unwrap();
+        assert!(local_at_each_address(&gate, &dir).await, "{os}: the owner's account");
+    }
+}
+
+/// #2864: a gate on localhost that is not this machine's node (another primary behind a tunnel, or a second
+/// gate) is not said to be, with this machine's own node installed and stopped, for any account.
+#[test]
+async fn another_gate_on_localhost_is_not_told_local() {
+    let Some(dir) = in_child("another_gate_on_localhost_is_not_told_local", "another-gate") else {
+        return;
+    };
+    let tunnel = gate_without_accounts(r#"{"node_id":"t-remote","accounts":false}"#);
+    let second = gate_without_accounts(r#"{"node_id":"t-forge","accounts":false}"#);
+    let own = ragon_node_locator::node_id_file().unwrap();
+    for &os in systems() {
+        let root = dir.join(os);
+        *super::auth::commands::TEST_SYSTEM.lock().unwrap() = Some((os, root.clone()));
+        let _ = std::fs::remove_file(&own);
+        leave_public_id(os, &root, "t-node");
+        for gate in [&tunnel, &second] {
+            assert!(!local_at_each_address(gate, &dir).await, "{os}: another account, {gate}");
+        }
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "t-node\n").unwrap();
+        for gate in [&tunnel, &second] {
+            assert!(!local_at_each_address(gate, &dir).await, "{os}: the owner's account, {gate}");
+        }
+    }
+    // `node disable` without root empties the file: nothing names the node then.
+    if !cfg!(windows) {
+        std::fs::remove_file(&own).unwrap();
+        *super::auth::commands::TEST_SYSTEM.lock().unwrap() = Some(("linux", dir.join("linux")));
+        std::fs::write(dir.join("linux/etc/avahi/services/ragon-node.service"), "").unwrap();
+        assert!(!local_at_each_address(&gate_without_accounts(r#"{"node_id":"t-node","accounts":false}"#), &dir).await);
+    }
+}
+
 #[test]
 async fn the_wait_ends_at_once_on_the_plain_local_address() {
     let host = plain_server();
