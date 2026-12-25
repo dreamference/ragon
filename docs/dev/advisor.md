@@ -33,7 +33,7 @@ Setup is both a `ragon-admin` command and a page in Admin.
 - `ragon-admin advisor setup --half {0,1} --peer NAME [--keep-desktop]`: which half of the model this box runs, and the other box's name. Without `--keep-desktop` the box goes text-only.
 - `ragon-admin advisor status`: the pair's state (exit 3 when it is not set up).
 - `ragon-admin advisor text-only {on,off}`: switch the desktop off or back on.
-- `ragon-admin advisor remove [--purge]`: remove the Advisor; the model stays on disk unless `--purge` is given.
+- `ragon-admin advisor remove [--purge]`: remove the Advisor; the model stays on disk unless `--purge` is given. When some of it could not be deleted, as Windows refuses for a file that a program has open, it names the folder and exits 1; the same command can be repeated.
 
 Setup needs the Advisor's engine program, `ragon-glm53-pair`, on the PATH. Releases do not include it yet. Without it, setup says that the Advisor is not available on this box and changes nothing, and status says the same.
 
