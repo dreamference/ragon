@@ -12,6 +12,7 @@ import type { ForView } from "./api";
 import { samePath } from "./platform";
 import { AppServer } from "./server";
 import { nodeScript } from "./test-ragon";
+import { skipWithoutLinks } from "./symlink-support";
 
 const scratches: string[] = [];
 const scratch = (tag: string) => {
@@ -134,11 +135,12 @@ describe("Ask folders", () => {
     expect(new MessagePrompts(root, null).deskShellPath("/desk/budget", "files")).toBeNull();
   });
 
-  it("let @Browser switch browser use on only where the launcher's note says the user's settings have it off", () => {
+  it("let @Browser switch browser use on only where the launcher's note says the user's settings have it off", (context) => {
     const home = scratch("browser");
     expect(browserSwitchableIn(home, 42)).toBe(false);
     fs.mkdirSync(path.join(home, "browser"), { mode: 0o700 });
     fs.writeFileSync(path.join(home, "outside"), "{}");
+    skipWithoutLinks(context);
     fs.symlinkSync(path.join(home, "outside"), path.join(home, "browser", "switchable.json"));
     expect(browserSwitchableIn(home, 42), "a link is not the launcher's note").toBe(false);
     fs.rmSync(path.join(home, "browser", "switchable.json"));
