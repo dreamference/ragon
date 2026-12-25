@@ -59,9 +59,14 @@ class WindowsPairSource(MakingSource):
         return self._pins.entries()
 
     def scratch(self, missing: list[ManifestEntry]) -> int:
-        """The bytes that making `missing` needs beside them: one checkpoint file."""
-        packed = any(_PACKED.fullmatch(entry.name) for entry in missing)
-        return self._pins.largest_file if packed else 0
+        """The bytes that making `missing` needs beside them: one checkpoint file.
+
+        What a setup that was cut off left of one is on the disk already, and `_take` uses or
+        deletes it before it downloads another.
+        """
+        if not any(_PACKED.fullmatch(entry.name) for entry in missing):
+            return 0
+        return max(0, self._pins.largest_file - self._store.size_bytes())
 
     def open(self, name: str) -> Iterable[bytes]:
         """The bytes of one file. ModelStore asks in the manifest's order, so an index comes last."""
