@@ -337,11 +337,27 @@ def test_the_first_job_runs_it_in_shadow_before_any_build():
     assert "continue-on-error" not in steps[at] and "if" not in steps[at]
 
 
-def test_it_runs_as_a_program_with_the_standard_library_only(previous):
-    done = subprocess.run(
-        [sys.executable, "-S", str(ROOT / "scripts/release_asset_plan.py"), "--version", VERSION],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def _may_link(folder: Path) -> bool:
+    """Whether this account can make a symbolic link (an ordinary Windows user cannot)."""
+    try:
+        (folder / "probe").symlink_to(folder, target_is_directory=True)
+    except OSError:
+        return False
+    return True
+
+
+def test_it_runs_as_a_program_with_the_standard_library_only(previous, tmp_path):
+    script = ROOT / "scripts/release_asset_plan.py"
+    if _may_link(tmp_path):
+        command = [sys.executable, "-S", str(script), "--version", VERSION]
+    else:
+        # The check step links the checkout as `source`, a right the child process cannot borrow
+        # from the wrapper in conftest.py; the plan itself needs no link, and still runs bare.
+        code = (
+            "import json, sys; sys.path.insert(0, sys.argv[1]); import release_asset_plan as plan; "
+            "names = plan.planned_assets(plan.ROOT, sys.argv[2], json.loads(sys.argv[3])); "
+            "sys.exit(0 if names else 1)"
+        )
+        command = [sys.executable, "-S", "-c", code, str(script.parent), VERSION, json.dumps(INPUTS)]
+    done = subprocess.run(command, capture_output=True, text=True, check=False)
     assert done.returncode == 0 and "::" not in done.stdout, done.stdout + done.stderr
