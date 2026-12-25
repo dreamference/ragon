@@ -1,6 +1,7 @@
 """`web public enable`: the gates, the typed notice, the order of the steps, and the way back."""
 
 import datetime
+import json
 import os
 import socket
 import ssl
@@ -82,9 +83,13 @@ class Page(Node):
         )
         RemotePublicRecord.write(PublicRouteRecord(BOX, NAME, True, None))
         store = AccountsStore(AccountsStore.default_path())
-        store.create_user("alice", PASSWORD)
-        store.create_user("shorty", "short")
+        users = {
+            name: store.create_user(name, password)["user_id"]
+            for name, password in (("alice", PASSWORD), ("bob", PASSWORD), ("shorty", "short"))
+        }
         store.db.close()
+        self.users = users
+        self.serve("alice")
         page = self
 
         class Service(self.switch.service):
@@ -134,6 +139,12 @@ class Page(Node):
         self.switch.service = Service
         self.certificate = Certificate()
         self.timer = Timer
+
+    def serve(self, name: str) -> None:
+        """Makes `name`'s the account `ragon web` serves here."""
+        file = Path.home() / ".ragon" / "web" / "served-account.json"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps({"user_id": self.users[name], "username": name}))
 
     def enable(self, name: str | None = None, *, staging: bool = True) -> int:
         accounts = PublicWebAccounts(
@@ -232,16 +243,69 @@ def test_enable_wants_the_route_and_its_name(page: Page, capsys) -> None:
 )
 def test_enable_wants_an_account_the_internet_sign_in_accepts(page, capsys, sign_in, said) -> None:
     page.sign_in = sign_in
+    if sign_in[0] in page.users:
+        page.serve(sign_in[0])
     assert page.enable() == 1 and page.untouched()
     out = capsys.readouterr().out
     assert said in out and PASSWORD not in out and "I accept" not in out
 
 
 def test_enable_is_refused_when_every_account_is_barred(page: Page, capsys) -> None:
-    for user in ("alice", "shorty"):
+    for user in page.users:
         page.store.set_denied(user, True)
     assert page.enable() == 1 and page.untouched()
     assert "no account can sign in" in capsys.readouterr().out
+
+
+def test_enable_takes_only_the_account_the_page_serves(page: Page, capsys) -> None:
+    """#2986: the public sign-in refuses every account but the one `ragon web` serves."""
+    page.serve("bob")
+    assert page.enable() == 1 and page.untouched()
+    assert "serves only the account bob" in capsys.readouterr().out
+    page.store.set_denied("bob", True)
+    assert page.enable() == 1 and page.untouched()
+    assert "the account this node's web page serves cannot sign in" in capsys.readouterr().out
+    page.store.set_denied("bob", False)
+    page.sign_in = ("bob", PASSWORD)
+    assert page.enable() == 0
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        None,
+        "{",
+        "[]",
+        '{"active": "n", "entries": {"n": {}}}',
+        '{"active": "n", "entries": {"n": {"tokens": {"account_id": ""}}}}',
+        '{"active": ["n"], "entries": {}}',
+    ],
+)
+def test_enable_is_refused_while_the_page_serves_no_account(page: Page, capsys, auth) -> None:
+    """#2986: without a served account the public sign-in refuses everybody."""
+    home = Path.home() / ".ragon"
+    (home / "web" / "served-account.json").unlink()
+    if auth is not None:
+        (home / "auth.json").write_text(auth)
+    assert page.enable() == 1 and page.untouched()
+    assert "serves no account yet" in capsys.readouterr().out
+
+
+def test_the_served_account_is_read_as_ragon_web_reads_it(page: Page, monkeypatch) -> None:
+    """`served_account_in` (ragon-rs/web/src/server.rs): the file first, then the active sign-in."""
+    home = Path.home() / "elsewhere"
+    served = home / "web" / "served-account.json"
+    served.parent.mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    signed_in = {"tokens": {"account_id": page.users["alice"]}}
+    (home / "auth.json").write_text(json.dumps({"active": "n", "entries": {"n": signed_in}}))
+    assert PublicWebAccounts.served_account() == page.users["alice"]
+    served.write_text("{")
+    assert PublicWebAccounts.served_account() == page.users["alice"]
+    served.write_text('{"user_id": ""}')
+    assert PublicWebAccounts.served_account() is None
+    served.write_text(json.dumps({"user_id": page.users["bob"]}))
+    assert PublicWebAccounts.served_account() == page.users["bob"]
 
 
 def test_enable_is_refused_without_accounts_or_a_readable_bar_list(page: Page, capsys) -> None:
