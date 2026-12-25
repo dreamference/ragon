@@ -690,6 +690,10 @@ pub enum Served {
     /// `model-sync-version <key>` (probe) and `model-sync-v2 <key>`: the verified-file transfer
     /// (node_model_transfer.rs); a sender falls back to `model-have`/`model-receive` when refused.
     ModelTransfer { key: String, probe: bool },
+    /// `advisor-probe <bytes>`, `advisor-key`, `advisor-status`, `advisor-record`: about this box's half
+    /// of an Advisor pair (ragon_supervisor::advisor_answers). Refused as any unknown request while no
+    /// setup offers one here, and always on a node other than a Windows one.
+    Advisor(Vec<String>),
 }
 
 /// Why a node other than a Linux or Windows one (the Mac node) takes no Night Shift task from
@@ -708,6 +712,7 @@ pub fn route(words: &[String]) -> Option<Served> {
     let word = |w: &String| !w.is_empty() && !w.starts_with('-') && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '='));
     match (operation.as_str(), arguments) {
         ("info", []) => Some(Served::Info),
+        _ if ragon_supervisor::advisor_answers::is_request(words) => Some(Served::Advisor(words.to_vec())),
         (op, []) if cluster_certificate::OPERATIONS.contains(&op) => Some(Served::Certificate(operation.clone())),
         ("model-sync-version" | "model-sync-v2", [key]) if word(key) => Some(Served::ModelTransfer {
             key: key.clone(), probe: operation == "model-sync-version",
@@ -853,6 +858,7 @@ pub fn run_serve_job(args: &[String]) -> i32 {
             report_unpair(&authorized_keys_path(&home), tag)
         }
         Served::Night(words) => serve_night(&words),
+        Served::Advisor(words) => serve_advisor(&words, tag),
         Served::Model(key, size) => serve_model(&key, Some(&size)),
         Served::ModelHave(key) => serve_model(&key, None),
         Served::Server(words) => {
@@ -860,6 +866,17 @@ pub fn run_serve_job(args: &[String]) -> i32 {
             Command::new(exe).arg("server").args(words).status().ok().and_then(|s| s.code()).unwrap_or(1)
         }
     }
+}
+
+/// Answers the other half of an Advisor pair, or refuses like any request that is none.
+fn serve_advisor(words: &[String], tag: &str) -> i32 {
+    use ragon_supervisor::advisor_answers;
+
+    let (now, mut out, mut err) = (std::time::SystemTime::now(), std::io::stdout(), std::io::stderr());
+    advisor_answers::folder().and_then(|folder| advisor_answers::serve(&folder, words, tag, now, &mut out, &mut err)).unwrap_or_else(|| {
+        eprintln!("{REFUSAL}");
+        2
+    })
 }
 
 /// The two requests a pairing itself needs, which a Mac node's forced command (node_job_macos.rs)
@@ -1884,6 +1901,12 @@ mod tests {
     #[test]
     fn only_the_node_operations_are_served_and_nothing_reaches_a_shell() {
         assert_eq!(route(&words(&["info"])), Some(Served::Info));
+        for request in [&["advisor-probe", "67108864"][..], &["advisor-key"], &["advisor-status"], &["advisor-record"]] {
+            assert_eq!(route(&words(request)), Some(Served::Advisor(words(request))));
+        }
+        for refused in [&["advisor-probe"][..], &["advisor-probe", "-1"], &["advisor-key", "private"], &["advisor-stage"]] {
+            assert_eq!(route(&words(refused)), None, "{refused:?}");
+        }
         assert_eq!(route(&words(&["unpair"])), Some(Served::Unpair));
         for operation in ["certificate-read", "certificate-install"] {
             assert_eq!(route(&words(&[operation])), Some(Served::Certificate(operation.into())));
