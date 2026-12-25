@@ -380,9 +380,7 @@ def test_the_page_fits_without_sideways_scroll_in_every_language(
 
 
 @pytest.mark.parametrize("width", [390, 1440])
-def test_the_reply_tables_break_no_word_in_any_language(
-    chrome: Any, base: str, width: int
-) -> None:
+def test_the_reply_tables_break_no_word_in_any_language(chrome: Any, base: str, width: int) -> None:
     measure = """(() => {
       const broken = [];
       for (const cell of document.querySelectorAll('.cp-replies th, .cp-replies td, .cp-levels th')) {
