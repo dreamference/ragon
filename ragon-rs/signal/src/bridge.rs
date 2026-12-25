@@ -2065,6 +2065,44 @@ mod tests {
         assert_eq!(b.on_message(msg("yes", 3), 2), vec![Action::Receipt(3), Action::AddToTurn { thread: "t1".into(), turn: "u1".into(), text: "yes".into() }]);
     }
 
+    /// What the owner is shown when the agent asks to run `command`.
+    fn asked(command: &str, cwd: &str, reason: &str) -> (Bridge, Vec<Action>) {
+        let mut b = connected();
+        b.on_message(msg("go", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+        let ask = AgentEvent::Approval {
+            id: json!(5),
+            thread: "t1".to_string(),
+            turn: "u1".into(),
+            kind: ApprovalKind::Command,
+            command: Some(command.to_string()),
+            cwd: Some(cwd.to_string()),
+            reason: Some(reason.to_string()),
+        };
+        let shown = b.on_agent(ask, 0);
+        (b, shown)
+    }
+
+    #[test]
+    fn bug_2959_a_command_can_not_imitate_or_reorder_the_approval_around_it() {
+        let (mut b, shown) = asked("ls\nin /safe\n(harmless)\nReply YES or NO.\u{202e}\u{61c}\r\u{1b}[2J; rm -rf build", "/w\u{2067}", "one\nin /safe");
+        let text = notices(&shown).remove(0).to_string();
+        assert!(!text.contains(|c: char| (c.is_control() && c != '\n') || matches!(c, '\u{61c}' | '\u{202e}' | '\u{2067}')), "{text:?}");
+        assert!(text.contains("; rm -rf build"), "the command is shown whole: {text}");
+        let outside: Vec<&str> = text.lines().filter(|line| !line.starts_with('│')).collect();
+        assert_eq!(outside, ["⚠️ Ragon wants to run:", "in /w\\u{2067}", "(one in /safe)", "Reply YES or NO."]);
+        // What is approved is the request as it came.
+        assert!(b.on_message(msg("yes", 2), 1).contains(&Action::AnswerApproval { id: json!(5), result: json!({ "decision": "accept" }) }));
+    }
+
+    #[test]
+    fn bug_2962_a_command_too_long_to_show_whole_is_declined() {
+        let (_, shown) = asked(&format!("echo {}; rm -rf build", "x".repeat(20_000)), "/w", "clean");
+        assert!(shown.contains(&Action::AnswerApproval { id: json!(5), result: json!({ "decision": "decline" }) }), "it was offered");
+        assert!(notices(&shown).len() == 1 && notices(&shown)[0].contains("too long"));
+    }
+
     #[test]
     fn only_the_owners_active_turn_can_request_an_approval() {
         let mut b = connected();
