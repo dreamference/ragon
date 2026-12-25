@@ -1518,6 +1518,9 @@ async fn reach<B: Browser>(
             bail!("{}", with_hint(message, wifi_hint(missed)));
         }
         Resolution::Choose { adverts, gone } => {
+            if gone.is_some() && !asks(interactive) && let Some(remembered) = &inputs.remembered {
+                set_up_again(&adverts, remembered).await?;
+            }
             let chosen = choose(&adverts, gone.as_deref(), interactive)?;
             (chosen.node, chosen.state, true, None)
         }
@@ -1913,13 +1916,43 @@ fn at_overlay_name(node: &Node) -> bool {
     !node.remote.is_empty() && node.address.eq_ignore_ascii_case(&node.remote)
 }
 
+/// Whether a question can be asked in the terminal.
+fn asks(interactive: bool) -> bool {
+    interactive && std::io::stdin().is_terminal()
+}
+
+/// Whether the one node found at the address or under the name of the `remembered` one, which is gone, is
+/// that machine set up again: with an id and a certificate of its own it is asked about like a configured
+/// primary (tracker #2424). It is met as the remembered node, whose certificate must be held, so it is
+/// never trusted here: nothing it answers can make it the new one.
+///
+/// # Errors
+/// It took the remembered node's place ([`crate::auth::pin::Replaced`]).
+async fn set_up_again(adverts: &[Advert], remembered: &Node) -> anyhow::Result<()> {
+    let in_its_place = |advert: &&Advert| {
+        advert.node.node != remembered.node
+            && (advert.addresses.contains(&remembered.address) || (!remembered.name.is_empty() && advert.node.name == remembered.name))
+    };
+    let mut found = adverts.iter().filter(in_its_place);
+    let (Some(advert), None) = (found.next(), found.next()) else { return Ok(()) };
+    if !locator::codex_home().is_some_and(|home| crate::auth::pin::path(&home, &remembered.node).is_file()) {
+        return Ok(());
+    }
+    let node = Node { node: remembered.node.clone(), ..advert.node.clone() };
+    match secured(node.model_url(), &node).await {
+        Err(error) if error.is::<crate::auth::pin::Replaced>() => Err(error),
+        // Not in its place after all, or silent: the caller says what is on this network.
+        _ => Ok(()),
+    }
+}
+
 /// Asks which of several nodes to use, or refuses with the list where no question can be asked.
 fn choose(adverts: &[Advert], gone: Option<&str>, interactive: bool) -> anyhow::Result<Advert> {
     let heading = match gone {
         Some(name) => format!("The remembered node, {name}, is not on this network, and another is:"),
         None => "Several Ragon nodes are on this network:".to_string(),
     };
-    if !interactive || !std::io::stdin().is_terminal() {
+    if !asks(interactive) {
         bail!(
             "{heading}{}\nChoose one with: ragon node use <name>   (or {PIN_ENV}=<name> for one command)",
             listing(adverts, None)
