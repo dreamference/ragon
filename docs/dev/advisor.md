@@ -152,7 +152,7 @@ The Windows engine opens packed weights (`ragon-advisor-nvfp4-i8-v2`), not the p
 - Disk: 88.7 GB for half 0 or 88.2 GB for half 1, and beside it one checkpoint file of at most 8.9 GB. Setup counts both before it starts. The download is the whole checkpoint, 204.5 GB in 33 weight files, on each box.
 - Checks: each checkpoint file against its pinned hash, and each packed file against `dreamference/advisor/data/windows_pair_manifest.json`. A box whose arithmetic differs is refused at its first file. Packing gave the same bytes on arm64 Linux and, for the two checkpoint files tried, on x86-64 Linux; it has not run on Windows yet.
 - Time: about 10 seconds for a checkpoint file on a 32-core x86-64 box, with at most 5 GB of memory. The download takes far longer.
-- An interrupted setup goes on after the last finished packed file. The checkpoint file in work stays in `model/checkpoint` for it and is deleted at the end.
+- An interrupted setup goes on after the last finished packed file. The checkpoint file in work stays in `model/checkpoint` for it, counts toward the room that setup asks for, and is deleted at the end.
 - The engine gets the SHA-256 of the packed `manifest.json`. That is not the model store's digest, which also covers `tokenizer.json`.
 
 To pin another pack, run `python -m dreamference.cli.advisor_windows_weights pack CHECKPOINT NEW_DIR`, replace the manifest file with the new `manifest.json`, and set the numbers in `windows_pair_pins.py`.
