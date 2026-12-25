@@ -2,9 +2,11 @@
 //! one, or the step itself, has just written (patch 0066, tracker #1999). The filesystem may be a
 //! sandbox helper's or another machine's, so everything is asked of it.
 
+use std::future::Future;
 use std::io;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use anyhow::Context;
 use codex_exec_server::CopyOptions;
@@ -477,12 +479,21 @@ pub async fn rename_case(
     .await;
     if renamed.is_err() {
         // The old name comes back only when the new one is gone. The copy holds the content.
-        let _ = kept.remove(target).await;
+        let _ = in_time(kept.remove(target)).await;
     }
     kept.settle(renamed, target, exact).await
 }
 
 const COPY: CopyOptions = CopyOptions { recursive: false };
+
+/// For each call after a failure: a lost remote connection must not hold up the answer (#2436).
+const AFTER_FAILURE: Duration = Duration::from_secs(5);
+
+async fn in_time<T>(call: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    tokio::time::timeout(AFTER_FAILURE, call)
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+}
 
 /// A file about to be changed, and the copy beside it that holds its content until that is done.
 struct Kept<'a> {
@@ -525,7 +536,7 @@ impl<'a> Kept<'a> {
             sandbox,
         };
         if let Err(error) = copied {
-            let _ = kept.remove(&kept.copy).await;
+            let _ = in_time(kept.remove(&kept.copy)).await;
             return Err(failed(&error));
         }
         Ok(kept)
@@ -540,12 +551,14 @@ impl<'a> Kept<'a> {
         self.fs.remove(path, options, self.sandbox).await
     }
 
-    async fn is_whole(&self) -> bool {
+    /// `None`: no answer in time, so nobody can say what the file holds.
+    async fn is_whole(&self) -> Option<bool> {
         let options = ReadFileOptions {
             follow_symlinks: self.follow_symlinks,
         };
         let now = self.fs.read_file_text(self.file, options, self.sandbox);
-        now.await.is_ok_and(|now| now == self.content)
+        let now = tokio::time::timeout(AFTER_FAILURE, now).await.ok()?;
+        Some(now.is_ok_and(|now| now == self.content))
     }
 
     /// The end of the change: the copy goes, after a failure once the file is as it was.
@@ -557,20 +570,20 @@ impl<'a> Kept<'a> {
     ) -> anyhow::Result<()> {
         let copy = self.copy.inferred_native_path_string();
         if let Err(error) = done {
-            if !self.is_whole().await {
-                let _ = self
-                    .fs
-                    .copy(&self.copy, self.file, COPY, self.sandbox)
-                    .await;
+            let mut whole = self.is_whole().await;
+            if whole == Some(false) {
+                let back = self.fs.copy(&self.copy, self.file, COPY, self.sandbox);
+                let _ = in_time(back).await;
+                whole = self.is_whole().await;
             }
-            if !self.is_whole().await {
+            if whole != Some(true) {
                 *exact = false;
                 return Err(write_failed(
                     path,
                     format!("{error}; the content it had is in {copy}"),
                 ));
             }
-            let left = match self.remove(&self.copy).await {
+            let left = match in_time(self.remove(&self.copy)).await {
                 Ok(()) => String::new(),
                 Err(_) => format!("; a copy of it is left in {copy}"),
             };
@@ -589,7 +602,14 @@ impl<'a> Kept<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codex_exec_server::CreateDirectoryOptions;
+    use codex_exec_server::ExecutorFileSystemFuture;
+    use codex_exec_server::FileMetadata;
+    use codex_exec_server::FileSystemReadStream;
     use codex_exec_server::LOCAL_FS;
+    use codex_exec_server::ReadDirectoryEntry;
+    use codex_exec_server::WalkOptions;
+    use codex_exec_server::WalkOutcome;
 
     #[tokio::test]
     async fn two_names_are_one_file_only_when_the_disk_says_so() {
@@ -689,5 +709,137 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// A remote machine that refuses a write and then loses its connection: no later read answers.
+    #[derive(Default)]
+    struct LostAfterRefusal {
+        lost: std::sync::atomic::AtomicBool,
+    }
+
+    impl ExecutorFileSystem for LostAfterRefusal {
+        fn canonicalize<'a>(
+            &'a self,
+            path: &'a PathUri,
+            sandbox: Option<&'a FileSystemSandboxContext>,
+        ) -> ExecutorFileSystemFuture<'a, PathUri> {
+            LOCAL_FS.canonicalize(path, sandbox)
+        }
+
+        fn read_file<'a>(
+            &'a self,
+            path: &'a PathUri,
+            options: ReadFileOptions,
+            sandbox: Option<&'a FileSystemSandboxContext>,
+        ) -> ExecutorFileSystemFuture<'a, Vec<u8>> {
+            if self.lost.load(Ordering::SeqCst) {
+                return Box::pin(std::future::pending());
+            }
+            LOCAL_FS.read_file(path, options, sandbox)
+        }
+
+        fn write_file<'a>(
+            &'a self,
+            _path: &'a PathUri,
+            _contents: Vec<u8>,
+            _options: WriteFileOptions,
+            _sandbox: Option<&'a FileSystemSandboxContext>,
+        ) -> ExecutorFileSystemFuture<'a, ()> {
+            self.lost.store(true, Ordering::SeqCst);
+            Box::pin(async { Err(io::ErrorKind::PermissionDenied.into()) })
+        }
+
+        fn get_metadata<'a>(
+            &'a self,
+            path: &'a PathUri,
+            options: GetMetadataOptions,
+            sandbox: Option<&'a FileSystemSandboxContext>,
+        ) -> ExecutorFileSystemFuture<'a, FileMetadata> {
+            LOCAL_FS.get_metadata(path, options, sandbox)
+        }
+
+        fn remove<'a>(
+            &'a self,
+            path: &'a PathUri,
+            options: RemoveOptions,
+            sandbox: Option<&'a FileSystemSandboxContext>,
+        ) -> ExecutorFileSystemFuture<'a, ()> {
+            LOCAL_FS.remove(path, options, sandbox)
+        }
+
+        fn create_directory<'a>(
+            &'a self,
+            path: &'a PathUri,
+            options: CreateDirectoryOptions,
+            sandbox: Option<&'a FileSystemSandboxContext>,
+        ) -> ExecutorFileSystemFuture<'a, ()> {
+            LOCAL_FS.create_directory(path, options, sandbox)
+        }
+
+        fn copy<'a>(
+            &'a self,
+            source: &'a PathUri,
+            target: &'a PathUri,
+            options: CopyOptions,
+            sandbox: Option<&'a FileSystemSandboxContext>,
+        ) -> ExecutorFileSystemFuture<'a, ()> {
+            LOCAL_FS.copy(source, target, options, sandbox)
+        }
+
+        fn read_file_stream<'a>(
+            &'a self,
+            path: &'a PathUri,
+            sandbox: Option<&'a FileSystemSandboxContext>,
+        ) -> ExecutorFileSystemFuture<'a, FileSystemReadStream> {
+            LOCAL_FS.read_file_stream(path, sandbox)
+        }
+
+        fn read_directory<'a>(
+            &'a self,
+            path: &'a PathUri,
+            sandbox: Option<&'a FileSystemSandboxContext>,
+        ) -> ExecutorFileSystemFuture<'a, Vec<ReadDirectoryEntry>> {
+            LOCAL_FS.read_directory(path, sandbox)
+        }
+
+        fn walk<'a>(
+            &'a self,
+            path: &'a PathUri,
+            options: WalkOptions,
+            sandbox: Option<&'a FileSystemSandboxContext>,
+        ) -> ExecutorFileSystemFuture<'a, WalkOutcome> {
+            LOCAL_FS.walk(path, options, sandbox)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_machine_does_not_hold_up_a_refused_move_and_the_copy_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("b.txt"), "old\n").unwrap();
+        let folder = PathUri::from_host_native_path(dir.path()).unwrap();
+        let target = folder.join("b.txt").unwrap();
+        let fs = LostAfterRefusal::default();
+        let mut exact = true;
+        let limit = std::time::Duration::from_secs(20);
+        let replaced = replace(&target, "old\n", "new\n", &fs, true, None, &mut exact);
+        let error = tokio::time::timeout(limit, replaced)
+            .await
+            .expect("no answer while the machine is gone")
+            .unwrap_err()
+            .to_string();
+        assert!(!exact);
+        let copy = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".ragon-")
+            })
+            .expect("the copy was removed");
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "old\n");
+        let name = copy.file_name().unwrap().to_string_lossy();
+        assert!(error.contains(name.as_ref()), "{error}");
     }
 }
