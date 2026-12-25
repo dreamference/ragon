@@ -4552,22 +4552,15 @@ args = ["apps", "serve", "gmail"]
             assert!(failed.is_empty(), "{} cases failed\n{}", failed.len(), failed.join("\n"));
             return;
         };
-        let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
-        // Late: the first question gets no answer at all, so its time limit always ends it.
-        let answer = match case.as_str() {
-            "late" => "[ $(/usr/bin/wc -l < \"$0.asked\") -gt 1 ] || exec /bin/sleep 60\necho '{\"netbirdIp\": \"100.101.102.103/16\", \"fqdn\": \"peer.overlay.invalid\"}'",
-            _ => "exit 1",
-        };
+        // Answered in this process: a stand-in program has to be started within the first question's
+        // two seconds, and a busy machine does not manage that (tracker #2413).
+        let network = serde_json::json!({ "netbirdIp": "100.101.102.103/16", "fqdn": "peer.overlay.invalid" });
         match case.as_str() {
             "no VPN" => destination::without_vpn(),
             "missing" => destination::vpn_program(None),
-            _ => {
-                use std::os::unix::fs::PermissionsExt;
-                let program = home.join("vpn");
-                std::fs::write(&program, format!("#!/bin/sh\necho \"$*\" >> \"$0.asked\"\n{answer}\n")).unwrap();
-                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-                destination::vpn_program(Some(program));
-            }
+            // Late: the first question gets no answer.
+            "late" => destination::vpn_answers(&[None, Some(network)]),
+            _ => destination::vpn_answers(&[None]),
         }
         let listens = [&["--listen", "stdio://"][..], &["--listen=stdio://"], &[]];
         for listen in listens.into_iter().take(if case == "no VPN" { 3 } else { 1 }) {
@@ -4579,9 +4572,12 @@ args = ["apps", "serve", "gmail"]
             let reason = if case.starts_with("failing") { NO_NETWORK } else { node::CLIENT_LEFT };
             assert_eq!(error.to_string(), reason, "{listen:?}");
         }
-        let questions = std::fs::read_to_string(home.join("vpn.asked")).unwrap_or_default();
-        assert!(questions.lines().all(|line| line == "status --json"), "{questions}");
-        assert_eq!(questions.lines().count() >= 2, !["no VPN", "missing"].contains(&case.as_str()), "{questions}");
+        // A question with no answer is asked again with more time; a case without a client asks none.
+        let asked = destination::vpn_questions();
+        match case.as_str() {
+            "no VPN" | "missing" => assert!(asked.is_empty(), "{asked:?}"),
+            _ => assert_eq!(asked[..2], [Duration::from_secs(2), Duration::from_secs(15)], "{asked:?}"),
+        }
     }
 
     #[test]

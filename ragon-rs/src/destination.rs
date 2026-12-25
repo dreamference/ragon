@@ -101,6 +101,10 @@ impl Network {
         if let Some(network) = tests::FAKE_NETWORK.with(|value| value.borrow().clone()) {
             return Self::remember_at(path, Some(network));
         }
+        #[cfg(all(test, unix))]
+        if tests::VPN_ANSWERS.with(|slot| slot.borrow().is_some()) {
+            return Self::ask(path, tests::answer_vpn_question);
+        }
         let program = netbird_program();
         #[cfg(test)]
         let program = tests::VPN_PROGRAM.with(|slot| slot.borrow().clone()).unwrap_or(program);
@@ -535,6 +539,20 @@ pub(crate) fn netbird_status() -> Option<String> {
 #[cfg(all(test, not(unix)))]
 pub(crate) fn without_vpn() {}
 
+/// This thread's test gets these as its installed VPN client's answers, one per question and the
+/// last one again after that; `None` is a question that got no answer. No process is started, so
+/// how busy the machine is decides nothing (tracker #2413).
+#[cfg(all(test, unix))]
+pub(crate) fn vpn_answers(answers: &[Option<serde_json::Value>]) {
+    tests::VPN_ANSWERS.with(|slot| *slot.borrow_mut() = Some((answers.to_vec(), Vec::new())));
+}
+
+/// The time each question asked of [`vpn_answers`] was given.
+#[cfg(all(test, unix))]
+pub(crate) fn vpn_questions() -> Vec<std::time::Duration> {
+    tests::VPN_ANSWERS.with(|slot| slot.borrow().as_ref().map(|(_, asked)| asked.clone()).unwrap_or_default())
+}
+
 /// This thread's test finds `program` as the installed VPN client, or none, and never the host's own.
 #[cfg(all(test, unix))]
 pub(crate) fn vpn_program(program: Option<PathBuf>) {
@@ -579,9 +597,20 @@ mod tests {
 
     thread_local! {
         pub(super) static NO_VPN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(super) static VPN_ANSWERS: std::cell::RefCell<Option<(Vec<Option<serde_json::Value>>, Vec<std::time::Duration>)>> = const { std::cell::RefCell::new(None) };
         pub(super) static VPN_PROGRAM: std::cell::RefCell<Option<Option<PathBuf>>> = const { std::cell::RefCell::new(None) };
         pub(super) static FAKE_ADDRESS: std::cell::Cell<Option<IpAddr>> = const { std::cell::Cell::new(None) };
         pub(super) static FAKE_NETWORK: std::cell::RefCell<Option<Network>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(unix)]
+    pub(super) fn answer_vpn_question(limit: std::time::Duration) -> Option<serde_json::Value> {
+        VPN_ANSWERS.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let (answers, asked) = slot.as_mut()?;
+            asked.push(limit);
+            answers.get(asked.len() - 1).or_else(|| answers.last()).cloned().flatten()
+        })
     }
 
     #[cfg(unix)]
