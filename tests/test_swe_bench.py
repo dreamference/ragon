@@ -6752,6 +6752,7 @@ def test_a_resumed_shard_keeps_its_shard_and_a_merged_run_is_never_run(bench, ca
     assert "only reports" in capsys.readouterr().out
 
 
+@pytest.mark.usefixtures("followed_junction")
 def test_merged_shards_report_as_one_run(bench):
     bench["docker"].modes = dict.fromkeys(IDS, "with_tests")
     assert run(bench, name="s1", shard="1/2", evaluate=True) == 0
@@ -6793,28 +6794,11 @@ def test_merged_shards_report_as_one_run(bench):
     )
 
 
-def _skip_where_a_junction_cannot_be_followed(folder: Path) -> None:
-    """Windows may refuse to follow a junction an ordinary account made (Redirection Trust)."""
-    from dreamference import link_or_copy as link_module
-
-    target, link = folder / "junction-target", folder / "junction-probe"
-    target.mkdir()
-    link_module._junction(target, link)
-    try:
-        list(link.iterdir())  # open() would lose the Windows error number
-    except OSError as error:
-        if getattr(error, "winerror", None) != 448:
-            raise
-        pytest.skip("this session does not follow a junction its account made (WinError 448)")
-
-
+@pytest.mark.usefixtures("followed_junction")
 def test_merged_shards_link_scratch_without_the_symlink_privilege(
     bench, monkeypatch, no_symlinks, tmp_path
 ):
     from dreamference import link_or_copy as link_module
-
-    if sys.platform == "win32":
-        _skip_where_a_junction_cannot_be_followed(tmp_path)
 
     junctions: list[tuple[Path, Path]] = []
     if sys.platform != "win32":

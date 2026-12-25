@@ -4157,6 +4157,25 @@ def ask_docker(request, monkeypatch):
 
 
 @pytest.fixture
+def followed_junction(tmp_path_factory) -> None:
+    """Skips where Windows refuses to follow a junction this account made (Redirection Trust)."""
+    if sys.platform != "win32":
+        return
+    from dreamference import link_or_copy
+
+    folder = tmp_path_factory.mktemp("junction-probe")
+    target, link = folder / "target", folder / "link"
+    target.mkdir()
+    link_or_copy._junction(target, link)
+    try:
+        os.listdir(link)  # open() would lose the Windows error number
+    except OSError as error:
+        if getattr(error, "winerror", None) != 448:
+            raise
+        pytest.skip("this session does not follow a junction its account made (WinError 448)")
+
+
+@pytest.fixture
 def no_symlinks(monkeypatch) -> None:
     """A Windows account without the privilege to create symbolic links (WinError 1314)."""
 

@@ -578,6 +578,7 @@ def test_real_pair_and_serve_drive_firefox_after_idle(tmp_path, built_example):
             assert firefox.windows() == before
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in geckodriver is a #! script")
 def test_geckodriver_waits_for_status_and_retries_a_taken_port(tmp_path, monkeypatch):
     real_sleep = time.sleep
     monkeypatch.setattr(time, "sleep", lambda seconds: real_sleep(min(seconds, 0.001)))

@@ -95,6 +95,13 @@ def test_trip_inbox_is_optional(monkeypatch, present):
     assert watchdog.killed
 
 
+def _fake_unix_socket(monkeypatch, fake: type) -> None:
+    """Puts `fake` where the container service's Unix socket is opened, on Windows too."""
+    # Windows has no AF_UNIX, and without it the watchdog never opens the socket.
+    monkeypatch.setattr(socket, "AF_UNIX", getattr(socket, "AF_UNIX", 1), raising=False)
+    monkeypatch.setattr(socket, "socket", lambda *args: fake())
+
+
 @pytest.mark.parametrize("running", [False, True], ids=["stopped", "running"])
 def test_a_lost_reply_is_checked_only_after_the_fallback_kill(monkeypatch, running):
     requests, commands = [], []
@@ -128,7 +135,7 @@ def test_a_lost_reply_is_checked_only_after_the_fallback_kill(monkeypatch, runni
 
     socket_path = "/run/test-docker.sock"
     monkeypatch.setenv("DOCKER_HOST", f"unix://{socket_path}")
-    monkeypatch.setattr("socket.socket", lambda *args: Socket())
+    _fake_unix_socket(monkeypatch, Socket)
     monkeypatch.setattr("subprocess.run", inspect)
     monkeypatch.setattr("subprocess.Popen", inspect)
     watchdog._unclaimed.clear()  # The reports are not looked at here.
@@ -279,7 +286,7 @@ def test_the_container_calls_before_the_last_kill_share_one_time_limit(monkeypat
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
 
     monkeypatch.setenv("DOCKER_HOST", "unix:///run/test-docker.sock")
-    monkeypatch.setattr("socket.socket", lambda *args: Socket())
+    _fake_unix_socket(monkeypatch, Socket)
     monkeypatch.setattr("subprocess.run", docker)
     monkeypatch.setattr("subprocess.Popen", docker)
     monkeypatch.setattr(psi_watchdog.time, "monotonic", lambda: clock[0])

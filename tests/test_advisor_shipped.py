@@ -37,6 +37,12 @@ else:
 """
 
 
+# Native Windows has its own Advisor preview behind a switch, and cannot start a #! stand-in.
+linux_box = pytest.mark.skipif(
+    sys.platform == "win32", reason="the Linux box's set-up; Windows has its own Advisor preview"
+)
+
+
 def _program(folder: Path, name: str, text: str) -> None:
     folder.mkdir(exist_ok=True)
     path = folder / name
@@ -68,6 +74,7 @@ def _pair(name: str, node: str, *, pinned: bool = True, **fields: object) -> Non
             hosts.write(f"{NodePairing.host_alias(node)} ssh-ed25519 AAAAhost\n")
 
 
+@linux_box
 @pytest.mark.parametrize("half", ["0", "1"])
 def test_the_shipped_setup_says_no_engine_is_available_and_changes_nothing(
     shipped, tmp_path: Path, capsys: pytest.CaptureFixture[str], half: str
@@ -83,6 +90,7 @@ def test_the_shipped_setup_says_no_engine_is_available_and_changes_nothing(
     assert "not available on this box" in capsys.readouterr().out
 
 
+@linux_box
 def test_the_shipped_setup_refuses_an_untrusted_peer_in_one_line(
     shipped, tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -179,6 +187,7 @@ RECORDS = {
 }
 
 
+@linux_box
 @pytest.mark.parametrize("case", product(("peer", "This box"), ("peer", "new-name"), RECORDS))
 def test_the_shipped_setup_refuses_a_native_windows_node_before_it_writes_anything(
     shipped, paired: Path, tmp_path: Path, monkeypatch, capsys, case: tuple[str, str, str]
@@ -207,6 +216,7 @@ def test_the_shipped_setup_refuses_a_native_windows_node_before_it_writes_anythi
     assert _contents(tmp_path) == before
 
 
+@linux_box
 def test_a_native_node_refuses_setup_without_looking_for_the_other_box(
     shipped, paired: Path, tmp_path: Path, monkeypatch, capsys
 ) -> None:

@@ -992,7 +992,11 @@ def test_completion_retries_with_one_locked_pairing(
         if interruption == "record":
             raise OSError("interrupted after publishing the atomic record")
 
+    run = subprocess.run
+
     def record_ssh(argv, **kwargs):
+        if not any(arg.startswith("UserKnownHostsFile=") for arg in argv):
+            return run(argv, **kwargs)  # Windows: the programs that make a file private.
         _record_locked_probe(argv, kwargs, pair, monkeypatch)
         probes.append(argv)
         answer = "node-other" if interruption == "probe" and len(probes) == 1 else pair.secondary_id

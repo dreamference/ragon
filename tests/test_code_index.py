@@ -179,6 +179,7 @@ def test_the_npm_indexers_install_without_the_symlink_privilege(tmp_path, monkey
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="directory junctions are a Windows thing")
+@pytest.mark.usefixtures("followed_junction")
 def test_toolchains_are_recorded_without_the_symlink_privilege(tmp_path, monkeypatch, no_symlinks):
     """Bug #1380: a junction needs no privilege, and goes away with its toolchain."""
     indexers = tmp_path / "indexers"
@@ -194,6 +195,7 @@ def test_toolchains_are_recorded_without_the_symlink_privilege(tmp_path, monkeyp
     assert (tmp_path / "jdk-21" / "bin" / "javac").is_file()
 
 
+@pytest.mark.usefixtures("followed_junction")
 def test_a_toolchain_that_cannot_be_opened_is_not_said_to_be_recorded(
     tmp_path, monkeypatch, capsys
 ):

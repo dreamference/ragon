@@ -476,7 +476,7 @@ def test_a_bundle_has_no_log_from_behind_a_linked_folder(tmp_path, link_folder):
     assert not [name for name in names if "elsewhere" in name or name.startswith("logs/cache/")]
 
 
-@pytest.mark.usefixtures("_quiet_probes")
+@pytest.mark.usefixtures("_quiet_probes", "followed_junction")
 def test_a_home_behind_a_link_still_gives_its_records_and_logs(tmp_path, link_folder):
     home = tmp_path / "home"
     home.mkdir()
