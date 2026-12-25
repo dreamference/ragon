@@ -16,7 +16,7 @@
 use anyhow::Context;
 use ragon_update_rollback::machine::{Machine, Place};
 use ragon_update_rollback::{
-    Adopt, Engine, Folders, Host, Installed, Launch, Layout, OFF, Outcome, Stage, UpdateLock, cli,
+    Adopt, Engine, Folders, Host, Installed, Launch, Layout, NOT_SET_UP, OFF, Outcome, Stage, UpdateLock, cli,
     only_administrators_write,
 };
 use std::collections::BTreeMap;
@@ -160,7 +160,7 @@ pub fn run(args: &[String]) -> Option<i32> {
     Some(if has(SET_UP) {
         set_up(args, on, here(), crate::update::RAGON_VERSION, &mut io)
     } else {
-        rollback(args, on, here(), &mut io)
+        rollback_where(args, on, here(), only_administrators_write, &mut io)
     })
 }
 
@@ -213,7 +213,19 @@ fn package_manager(client: &Path) -> Option<&'static str> {
     scoop.then_some("Scoop")
 }
 
+/// A rollback in the folders of a test, which belong to its user.
+#[cfg(all(test, unix))]
 pub(crate) fn rollback(args: &[String], enabled: bool, here: anyhow::Result<Here>, io: &mut cli::Io) -> i32 {
+    rollback_where(args, enabled, here, |_| Ok(()), io)
+}
+
+fn rollback_where(
+    args: &[String],
+    enabled: bool,
+    here: anyhow::Result<Here>,
+    trusted: fn(&Path) -> ragon_update_rollback::Result<()>,
+    io: &mut cli::Io,
+) -> i32 {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut rest: Vec<&str> = args.iter().copied().filter(|arg| *arg != "--rollback").collect();
     rest.sort_unstable();
@@ -225,6 +237,7 @@ pub(crate) fn rollback(args: &[String], enabled: bool, here: anyhow::Result<Here
     let refused = match here {
         // Off is off, whatever else is wrong.
         _ if !enabled => OFF.to_string(),
+        Ok(here) if !counts(&here.layout, trusted) => NOT_SET_UP.to_string(),
         Ok(mut here) => {
             return here.with_engine(enabled, |engine| cli::run(&args, engine, "ragon update --rollback", io));
         }
@@ -239,13 +252,17 @@ pub(crate) fn rollback(args: &[String], enabled: bool, here: anyhow::Result<Here
     1
 }
 
-/// The installation of the running `ragon` for an update; `None` where the state folder does not count.
+/// The installation of the running `ragon` for an update; `None` where its folders do not count.
 pub fn here_for_update() -> anyhow::Result<Option<Here>> {
-    Ok(Some(here()?).filter(|here| counts(&here.layout, only_administrators_write)))
+    Ok(that_counts(here()?, only_administrators_write))
 }
 
-/// Whether what the state folder holds may stop or change anything: not if a user could have written it.
-/// Says so, once in a run.
+fn that_counts(here: Here, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Option<Here> {
+    Some(here).filter(|here| counts(&here.layout, trusted))
+}
+
+/// Whether the record and the kept versions may stop, start or change anything: not if a user could have
+/// written one of them. Says so, once in a run.
 fn counts(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> bool {
     static SAID: std::sync::Once = std::sync::Once::new();
     let ignored = ragon_update_rollback::ignored(layout, trusted);
@@ -443,17 +460,26 @@ fn owner(_client: &Path) -> anyhow::Result<String> {
 mod tests {
     use super::*;
     use ragon_update_rollback::machine::{MISSING, NOT_YET};
-    use ragon_update_rollback::{FORMAT, Generation, NOT_SET_UP, Record, State, atomic_write, build};
+    use ragon_update_rollback::{FORMAT, Generation, Record, State, atomic_write, build};
 
     const N: &str = "0.9.12";
     const N1: &str = "0.9.13";
 
     /// The exit code and what was printed.
     fn asked(args: &[&str], enabled: bool, here: Here) -> (i32, String) {
+        asked_where(args, enabled, here, |_| Ok(()))
+    }
+
+    fn asked_where(
+        args: &[&str],
+        enabled: bool,
+        here: Here,
+        trusted: fn(&Path) -> ragon_update_rollback::Result<()>,
+    ) -> (i32, String) {
         let args: Vec<String> = args.iter().map(ToString::to_string).collect();
         let mut out = Vec::new();
         let mut io = cli::Io { input: &mut io::empty(), out: &mut out, terminal: false };
-        let code = rollback(&args, enabled, Ok(here), &mut io);
+        let code = rollback_where(&args, enabled, Ok(here), trusted, &mut io);
         (code, String::from_utf8(out).unwrap())
     }
 
@@ -603,6 +629,64 @@ mod tests {
         let why = program_to_start(&layout, &own, |_| Ok(())).unwrap_err();
         assert!(why.contains("cannot be read"), "{why}");
         assert!(counts(&layout, |_| Ok(())));
+    }
+
+    /// Tracker #2497: nothing is started from, or read in, a folder that a user can write, and nobody is
+    /// locked out by one: it reads as a machine that was never set up.
+    #[test]
+    fn a_folder_that_a_user_can_write_reads_as_not_set_up() {
+        type Trusted = fn(&Path) -> ragon_update_rollback::Result<()>;
+        fn refuse(path: &Path, name: &str) -> ragon_update_rollback::Result<()> {
+            if path.ends_with(name) { Err(format!("a user can write {name}")) } else { Ok(()) }
+        }
+        let users: [(&str, Trusted); 5] = [
+            ("generations", |path| refuse(path, "generations/501")),
+            ("state", |path| refuse(path, "state/501")),
+            ("record.json", |path| refuse(path, "record.json")),
+            ("place.json", |path| refuse(path, "place.json")),
+            // As the product asks: all of it belongs to the user of the test.
+            ("everything", only_administrators_write),
+        ];
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let here = || test_install(&root);
+        let layout = here().layout;
+        keep_both(&layout, State::Stable);
+        std::fs::write(layout.state.join("place.json"), "{}").unwrap();
+        let own = layout.old[0].path.join("ragon");
+        let before = files(&root);
+
+        // In folders of an administrator the kept version is started, and all three go on.
+        let kept = program_to_start(&layout, &own, |_| Ok(())).unwrap().unwrap();
+        assert!(kept.starts_with(&layout.generations), "{}", kept.display());
+        assert!(that_counts(here(), |_| Ok(())).is_some());
+
+        let mut wrong = Vec::new();
+        for (name, trusted) in users {
+            let started = program_to_start(&layout, &own, trusted);
+            if started != Ok(None) {
+                wrong.push(format!("{name}: start: {started:?}"));
+            }
+            if that_counts(here(), trusted).is_some() {
+                wrong.push(format!("{name}: update: goes by the record"));
+            }
+            let json = serde_json::json!({ "possible": false, "reason": NOT_SET_UP }).to_string();
+            for (args, line) in [
+                (&["--rollback"] as &[&str], NOT_SET_UP),
+                (&["--rollback", "--yes"], NOT_SET_UP),
+                (&["--rollback", "--check"], NOT_SET_UP),
+                (&["--rollback", "--check", "--json"], &json),
+            ] {
+                let (code, out) = asked_where(args, true, here(), trusted);
+                if (code, out.as_str()) != (1, &format!("{line}\n")) {
+                    wrong.push(format!("{name}: {args:?}: {code} {out}"));
+                }
+            }
+            let (_, out) = asked_where(&["--rollback"], false, here(), trusted);
+            assert_eq!(out, format!("{OFF}\n"), "{name}: off is off");
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert_eq!(files(&root), before, "nothing was written, not even a lock");
     }
 
     /// Tracker #1327: nobody reads what the boot job prints, so `ragon doctor` says it.
