@@ -223,7 +223,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             "update": record.installed.number(),
             "activated": record.activated,
             "untried": self.enabled && record.previous.is_some() && record.watchdog.is_none(),
-            "open": crate::open_paths(self.layout),
+            "open": crate::open_paths(self.layout, |path| self.host.trusted(path)),
         })
     }
 
@@ -263,8 +263,12 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     /// [`Engine::keep_answer`] counts first; the record tells the end of one that was cut off, because
     /// the next boot finishes it without knowing the job.
     pub(crate) fn answer(&self, job: &str) -> serde_json::Value {
-        let kept = std::fs::read(self.layout.answer())
+        let path = self.layout.answer();
+        let kept = self
+            .host
+            .trusted(&path)
             .ok()
+            .and_then(|()| std::fs::read(&path).ok())
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .filter(|kept| kept["job"] == job);
         if let Some(kept) = kept {

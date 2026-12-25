@@ -681,6 +681,9 @@ mod through_the_record {
         fn can_set_up(&self) -> Answer<()> {
             Ok(())
         }
+        fn trusted(&self, _: &Path) -> Answer<()> {
+            Ok(())
+        }
         fn prepare_rescue(&mut self, _: &Layout) -> Answer<()> {
             Ok(())
         }
