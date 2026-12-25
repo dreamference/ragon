@@ -395,7 +395,7 @@ def test_a_node_update_neither_needs_search_nor_the_forge_there(monkeypatch):
     provisioner.options = {}
     provisioner.model = "m"
     provisioner.dry_run = False
-    monkeypatch.setattr(provisioner, "_state", lambda host: {"advisor": "1", "free_gb": "500"})
+    provisioner.results = {"box": {"probe": {"advisor": "1", "free_gb": "500"}}}
     for step in ("_fetch_models", "_images", "_record_copy"):
         monkeypatch.setattr(provisioner, step, Mock(return_value=True))
     session = Mock()
