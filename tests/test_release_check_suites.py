@@ -787,6 +787,13 @@ TO_THE_PRIMARY = [
     "Admin is pressed",
     "Admin shows the primary",
 ]
+TO_THE_BROWSER = [
+    *STARTED,
+    "the account state is shown",
+    "the Admin button is there",
+    "Admin is pressed",
+    "Admin says it is opened in the browser on the node",
+]
 NO_TARGET = (
     "Error: \x1b[2mexpect(\x1b[22m\x1b[31mlocator\x1b[39m\x1b[2m).\x1b[22mtoHaveValue\x1b[2m(\x1b[22m"
     "\x1b[32mexpected\x1b[39m\x1b[2m)\x1b[22m failed\n\n"
@@ -879,6 +886,12 @@ def test_an_admin_case_fails_only_at_its_last_check_and_names_the_error(tmp_path
     whole = _report("company", TO_THE_PRIMARY, status="passed")
     assert _admin_case(tmp_path, "company", whole, 0)[0] == 0
     assert _admin_case(tmp_path, "company", whole, 1)[0] == 3
+    # a node without accounts passes by the app's sentence, not by a target node (#845)
+    browser = _report("local", TO_THE_BROWSER, status="passed")
+    assert _admin_case(tmp_path, "local", browser, 0)[0] == 0
+    assert (
+        _admin_case(tmp_path, "local", _report("local", TO_THE_PRIMARY, status="passed"), 0)[0] == 3
+    )
 
 
 def _closed_while_waiting(note: str, waited: int) -> dict:
@@ -1033,7 +1046,9 @@ def test_the_known_failure_counts_only_when_the_test_runner_ended_by_itself(
 def test_the_verdict_reads_the_steps_the_case_names() -> None:
     e2e = ROOT / "desktop" / "electron" / "e2e" / "admin-entry.e2e.ts"
     named = re.findall(r'test\.step\("([^"]+)"', e2e.read_text(encoding="utf-8"))
-    assert set(named) == {*TO_THE_PRIMARY, *TO_THE_BUTTON} and len(named) == len(set(named))
+    assert set(named) == {*TO_THE_PRIMARY, *TO_THE_BUTTON, *TO_THE_BROWSER} and len(named) == len(
+        set(named)
+    )
     reader = MACHINE.with_name("release_check_admin_verdict.py").read_text(encoding="utf-8")
     assert all(f'"{name}"' in reader for name in named)
 

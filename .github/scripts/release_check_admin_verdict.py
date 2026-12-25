@@ -24,12 +24,14 @@ BUTTON, PRESSED, PRIMARY = (
     "Admin is pressed",
     "Admin shows the primary",
 )
+# a node without accounts: the app says Admin is opened in the browser on the node, it asks no primary
+BROWSER = "Admin says it is opened in the browser on the node"
 SIGNED_IN = [*STARTED, "the person is signed in", BUTTON, PRESSED, PRIMARY]
 STEPS = {
     "restart": SIGNED_IN,
     "cli": SIGNED_IN,
     "company": SIGNED_IN,
-    "local": [*STARTED, "the account state is shown", BUTTON, PRESSED, PRIMARY],
+    "local": [*STARTED, "the account state is shown", BUTTON, PRESSED, BROWSER],
 }
 GONE = re.compile(r"\b(?:closed|crashed|disconnected)\b", re.IGNORECASE)
 SPEC, LOCAL, OK = "admin-entry.e2e.ts", "local", "passed"
