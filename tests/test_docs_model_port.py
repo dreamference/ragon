@@ -33,7 +33,5 @@ def test_the_pages_say_what_a_spark_asks_for_on_port_8000(tmp_path, monkeypatch)
     assert "by default also serves a request that brings no sign-in or key" in mac
     # "It" in the next sentence has to stay the Mac.
     assert "no per-person request count. It stays open on a network marked public." in mac
-    assert "The model server listens on every interface at port 8000, with no API key" in _page(
-        "reference/privacy.md"
-    )
+    assert "requiring model credentials is a node setting" in _page("reference/privacy.md")
     assert "`Authorization: Bearer <key>`" in _page("messengers-wechat-addon.md")
