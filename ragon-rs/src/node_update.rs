@@ -339,6 +339,20 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
     }
 }
 
+/// Stops this box's half of an Advisor pair: it runs from `current`, and Windows renames no folder
+/// with a running program in it. It is not started again, as the two halves run one engine program
+/// and setup compares it.
+#[cfg(windows)]
+fn stop_advisor() -> anyhow::Result<()> {
+    use ragon_supervisor::{advisor_stage::SERVICE, windows_service};
+
+    if windows_service::query(SERVICE).context("the Advisor's service")?.is_some_and(|found| found.state != "stopped") {
+        windows_service::stop(SERVICE, std::time::Duration::from_secs(60)).context("the Advisor's service did not stop")?;
+        eprintln!("The Advisor was stopped for the update. Update the other box too, then run `ragon-admin advisor setup` again on both.");
+    }
+    Ok(())
+}
+
 /// The real host: the node's own `ragon server ...` commands, run from `current`.
 pub struct CommandHost<'a> {
     pub install: &'a NodeInstall,
@@ -374,7 +388,12 @@ impl NodeHost for CommandHost<'_> {
     fn stop(&self) -> anyhow::Result<()> {
         let state = self.install.state_dir.display().to_string();
         let output = self.server(&["stop", "--name", &self.install.service, "--state-dir", &state])?;
-        if output.status.success() { Ok(()) } else { bail!("ragon server stop: {}", String::from_utf8_lossy(&output.stderr).trim()) }
+        if !output.status.success() {
+            bail!("ragon server stop: {}", String::from_utf8_lossy(&output.stderr).trim())
+        }
+        #[cfg(windows)]
+        stop_advisor()?;
+        Ok(())
     }
 
     fn start_healthy(&self) -> anyhow::Result<()> {

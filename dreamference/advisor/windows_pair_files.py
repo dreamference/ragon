@@ -4,16 +4,35 @@ On a native Windows node the paired login is an account of its own, and so is th
 Neither can read the profile of the person who ran the setup. What they need lies in the box's
 Advisor folder, where only administrators create anything, one folder for each reader:
 
-    pair    what the other node may ask for, readable by the paired login, which writes nowhere
+    pair    what the other node may ask for: the paired login reads it and writes nowhere, and the
+            service changes one file in it, how its stage is
+    link    the pair's key and what the service starts: the service reads it, the paired login does not
+    run     the engine's log, which the service writes and nothing reads back
+
+Who may open a folder is set before anything is written in it.
 """
 
 import json
+import time
+from pathlib import Path
 from typing import Final
 
-from dreamference.advisor.windows_service_manager import PAIR_FOLDER, WindowsServiceManager
+from dreamference.advisor.link_binding import KEY_NAME, PEERS_NAME
+from dreamference.advisor.state import AdvisorState
+from dreamference.advisor.windows_service_manager import (
+    LINK_FOLDER,
+    PAIR_FOLDER,
+    RUN_FOLDER,
+    WindowsServiceManager,
+)
 
 PAIRED_ACCOUNT: Final = "RagonJob"  # install.ps1 `$NodeJobAccount`
 OFFER_NAME: Final = "offer.json"
+STATE_NAME: Final = "state.json"
+STAGE_NAME: Final = "stage.json"
+STATE_KEPT_S: Final = 10.0  # `STATE_KEPT` in advisor_answers.rs
+STOPPED: Final = "stopped"
+SERVES: Final = {0: "up", 1: "listening"}
 NEEDS_NODE: Final = (
     f"The Advisor pair needs the native Ragon node of this box and its account {PAIRED_ACCOUNT}: "
     "install that first, and run this as an administrator."
@@ -21,7 +40,7 @@ NEEDS_NODE: Final = (
 
 
 class WindowsPairFiles:
-    """Writes what `ragon-rs/supervisor/src/advisor_answers.rs` reads."""
+    """Writes what advisor_answers.rs and advisor_stage.rs in `ragon-rs/supervisor/src` read."""
 
     def __init__(self, manager: WindowsServiceManager) -> None:
         """Args: manager: Makes the folders and sets who may read them."""
@@ -44,15 +63,49 @@ class WindowsPairFiles:
             raise OSError(f"{error} {NEEDS_NODE}") from error
         path = folder / OFFER_NAME
         if peer is None:
-            peer = self._peer_of(path.read_text("utf-8")) if path.is_file() else ""
+            peer = self._field(path, "peer")
         staging = path.with_suffix(".tmp")
         staging.write_text(json.dumps({"key": key, "peer": peer}), encoding="utf-8")
         staging.replace(path)
+        # The service may make no file here, so the one that it changes is made for it.
+        state = folder / STATE_NAME
+        state.touch()
+        self._manager.grant(state, "R,W")
+
+    def stage(self, state: AdvisorState, key: bytes, peer_key: str) -> None:
+        """Hands the service the pair's key and what it starts.
+
+        Raises:
+            OSError: A folder is not this box's own, or could not be written.
+        """
+        account = self._manager.account()
+        folder = self._manager.folder(LINK_FOLDER, f"{account}:(OI)(CI)RX")
+        self._manager.folder(RUN_FOLDER, f"{account}:(OI)(CI)M")
+        (folder / KEY_NAME).write_bytes(key)
+        (folder / PEERS_NAME).write_text(f"{peer_key}\n", encoding="utf-8")
+        started = {
+            "engine": state.program,
+            "build": state.build,
+            "manifest": state.manifest,
+            "split": state.split,
+            "node": state.peer_node,
+        }
+        (folder / STAGE_NAME).write_text(json.dumps(started), encoding="utf-8")
+
+    def health(self) -> tuple[str, str]:
+        """What the service last said of its stage and why; "" when it says nothing now."""
+        path = self._manager.machine_path() / PAIR_FOLDER / STATE_NAME
+        said, why = self._field(path, "state"), self._field(path, "why")
+        try:
+            kept = abs(time.time() - path.stat().st_mtime) < STATE_KEPT_S
+        except OSError:
+            return "", ""
+        return (said, why) if kept or said == STOPPED else ("", "")
 
     @staticmethod
-    def _peer_of(offer: str) -> str:
+    def _field(path: Path, name: str) -> str:
         try:
-            peer = json.loads(offer)["peer"]
-        except (ValueError, KeyError, TypeError):
+            value = json.loads(path.read_text("utf-8"))[name]
+        except (OSError, ValueError, KeyError, TypeError):
             return ""
-        return peer if isinstance(peer, str) else ""
+        return value if isinstance(value, str) else ""
