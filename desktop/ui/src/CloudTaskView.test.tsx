@@ -195,7 +195,7 @@ describe("the WorktreeHeader's Open menu (DESKTOP_PARITY §2.6)", () => {
   const items = () => [...menu()!.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
   const openMenu = () => click('button[aria-label="Open"]');
   /** What the header asked to open: the page sends the terminal, the file manager or the editor to the main process. */
-  let onOpen: ReturnType<typeof vi.fn>;
+  let onOpen: ReturnType<typeof vi.fn<(where: "folder" | "terminal" | "editor") => void>>;
   beforeEach(() => {
     // The Open control is the desktop app's; `ragon web` has neither it nor Hand off.
     window.ragonWindowType = "electron";
