@@ -1237,7 +1237,7 @@ describe("Shortcuts of the whole window", () => {
   });
 
   it("starts a new chat in no project for Ctrl+Alt+O (#3049)", async () => {
-    const HOME = "/home/tester";
+    const HOME = "/home/user";
     // What the window asked its main process: the home folder is its to answer.
     const asked: string[] = [];
     const requests = fakeBridge();
