@@ -208,6 +208,23 @@ def test_ctrl_c_before_the_container_ran_still_clears_loading(start, monkeypatch
     assert start["node"] == ["on_server_starting", "on_server_stopped"]
 
 
+@pytest.mark.parametrize("step", ["_ensure_node_sidecars", "_start_diffusion_sidecar"])
+def test_ctrl_c_while_a_sidecar_is_set_up_clears_loading_and_loads_no_model(
+    start, monkeypatch, step
+):
+    # Setting a sidecar up can take long (a download), and nothing has been launched yet.
+    def interrupted(cls, *_):
+        raise KeyboardInterrupt
+
+    launched = []
+    monkeypatch.setattr(DreamferenceCLIController, step, classmethod(interrupted))
+    monkeypatch.setattr(VLLMServerManager, "start_server", lambda self, **_: launched.append(1))
+    with pytest.raises(KeyboardInterrupt):  # main() says goodbye
+        DreamferenceCLIController.run_cli(NVFP4)
+    assert start["node"] == ["on_server_starting", "on_server_stopped"]
+    assert launched == []
+
+
 def test_a_google_service_that_fails_on_a_node_never_blocks_the_model(start, monkeypatch, capsys):
     started = []
     monkeypatch.setattr(GoogleService, "ensure_on_node", classmethod(lambda cls, *a, **k: False))
