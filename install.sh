@@ -1864,14 +1864,6 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         done
         python3 -m venv "$VENV_DIR" >> "$WORK/venv.log" 2>&1
     }
-    # The downloads took a while: whose folder it is comes before anything in it runs, and again under
-    # the lock below.
-    venv_still_ours() {
-        refusal="$(venv_refusal "$VENV_DIR")"
-        [ -z "$refusal" ] \
-            || fail "cannot put the node's virtualenv in $VENV_DIR: $refusal. Nothing was put there; set RAGON_VENV to a new or empty folder, and run this again."
-    }
-    venv_still_ours
     if ! venv_whole; then
         say "🐍 Creating $VENV_DIR ..."
         if ! venv_works; then
@@ -1891,13 +1883,15 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         fi
     fi
     # One install at a time in the folder, held on the folder itself until pip is done; and what it
-    # holds is looked at again.
+    # holds is looked at again, since the downloads took a while.
     mkdir -p "$VENV_DIR" 2>> "$WORK/venv.log" && { exec 6< "$VENV_DIR"; } 2>> "$WORK/venv.log" \
         || fail "cannot make or read $VENV_DIR: $(tail -n 1 "$WORK/venv.log")"
     if command -v flock > /dev/null 2>&1; then
         flock -n 6 || fail "another install is at work in $VENV_DIR. Run this again when it is done."
     fi
-    venv_still_ours
+    refusal="$(venv_refusal "$VENV_DIR")"
+    [ -z "$refusal" ] \
+        || fail "cannot put the node's virtualenv in $VENV_DIR: $refusal. Nothing was put there; set RAGON_VENV to a new or empty folder, and run this again."
     existing_admin=0
     if [ -x "$VENV_DIR/bin/ragon-admin" ]; then
         existing_admin=1
