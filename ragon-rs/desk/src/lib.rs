@@ -161,10 +161,13 @@ fn run_undo(args: &[String], codex_home: Option<&Path>) -> i32 {
 }
 
 pub(crate) fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()))
-        .map(PathBuf::from)
+    let (home, profile) = (std::env::var_os("HOME"), std::env::var_os("USERPROFILE"));
+    let order = if cfg!(windows) {
+        [profile, home]
+    } else {
+        [home, profile]
+    };
+    order.into_iter().flatten().find(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 fn docs_binary() -> Option<PathBuf> {
