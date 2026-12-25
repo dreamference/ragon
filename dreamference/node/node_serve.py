@@ -669,11 +669,11 @@ class NodeServe:
         # A probe key pairs nothing yet, so no stage is set up with it.
         removed = "" if tag.startswith(PAIRING_PROBE_PREFIX) else tag
 
-        def recorded(stage: "OwnStage") -> str:
-            key = stage.peer_key()
-            return cls.key_tag(key) if key else ""
-
         root = Path.home() / STATE_REL
+
+        def recorded(stage: "OwnStage") -> set[str]:
+            return {cls.key_tag(key) for key in stage.peer_keys(root)}
+
         held = pairing or contextlib.nullcontext()
         return LinkAuthorization.interval(root, removed, recorded, end=end, wipe=wipe, pairing=held)
 

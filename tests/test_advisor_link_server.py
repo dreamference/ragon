@@ -19,8 +19,9 @@ import pytest
 from dreamference.advisor import advisor_link_server
 from dreamference.advisor.advisor_http_server import AdvisorHttpServer
 from dreamference.advisor.advisor_link_server import AdvisorLinkServer
-from dreamference.advisor.http_constants import LINK_PORT, MODEL_ID
+from dreamference.advisor.http_constants import LINK_PORT
 from dreamference.advisor.serve_only import AdvisorServeOnly
+from dreamference.advisor.stage_layout import PAIR
 from dreamference.audit.cluster_connections import ClusterConnections
 from dreamference.node import node_pool_check
 from dreamference.node.cluster_tls import ClusterTls
@@ -119,7 +120,7 @@ def call(front, method="GET", path="/v1/models", body=None, context=None):
 
 def test_the_primary_gets_the_routes_of_the_loopback_port_and_the_other_half(front):
     status, said = call(front)
-    row = {"id": MODEL_ID, "object": "model", "state": "ready"}
+    row = {"id": PAIR.model, "object": "model", "state": "ready"}
     assert (status, said) == (200, {"data": [row], "peer": NODE})
     status, said = call(front, "POST", CHAT, QUESTION)
     assert (status, said["choices"][0]["message"]["content"]) == (200, "advice")

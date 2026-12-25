@@ -1,4 +1,4 @@
-"""Asks the other box, over the pair ssh, what its half runs or whether the pair answers."""
+"""Asks another machine of the setup, over the pair ssh, what its stage runs or whether all answer."""
 
 import subprocess
 from typing import Final
@@ -15,10 +15,10 @@ LIMIT: Final[int] = 1024
 
 
 class SshPeerStatus:
-    """The two requests between the halves.
+    """The two requests between the stages.
 
-    Half 0 asks for half 1's record and compares it with its own. Half 1 has no front, so it asks
-    half 0 for the outcome. A record is only ever local, so the questions cannot go round.
+    Stage 0 asks for the others' records and compares them with its own. The others have no front, so
+    they ask stage 0 for the outcome. A record is only ever local, so the questions cannot go round.
     """
 
     def __init__(self, pair: AdvisorPair) -> None:
@@ -26,11 +26,11 @@ class SshPeerStatus:
         self.pair = pair
 
     def ready(self, peer: str) -> bool:
-        """Whether `peer`'s front reached this box's stage and calls the pair ready."""
+        """Whether `peer`'s front calls all stages ready."""
         return self._ask(peer, STATUS_REQUEST, TIMEOUT_S).strip() == READY
 
     def record(self, peer: str, timeout: float) -> StageRecord | None:
-        """What `peer`'s half runs; None unless its own process serves and its files are whole."""
+        """What `peer`'s stage runs; None unless its own process serves and its files are whole."""
         return StageRecord.from_json(self._ask(peer, RECORD_REQUEST, timeout))
 
     def _ask(self, peer: str, request: str, timeout: float) -> bytes:
