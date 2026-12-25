@@ -30,7 +30,7 @@ Run the same line on each of the three machines, with the three names in the sam
 ragon-admin advisor setup --machines mini-1 mini-2 mini-3
 ```
 
-Start with the last machine and end with the first, because each stage connects to the one after it. Setup finds out by itself which of the three it runs on and says which machine is next. The first machine is the one that answers questions, so work there when you want advice.
+Start with the last machine and end with the first, because each stage connects to the one after it. Setup finds out by itself which of the three it runs on and says which machine is next. The first machine is the one that answers questions, so work there when you want advice. Its setup says “Advisor is set up” only when all three answer; otherwise it names the machine that does not.
 
 A machine that already has half of the [two-node advisor](advisor.md) must remove that first.
 
