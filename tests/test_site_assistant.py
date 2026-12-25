@@ -850,6 +850,10 @@ def test_a_command_the_pages_do_not_have_is_refused(site: SiteIndex, tmp_path: P
         "all of it is off.",
         "A web search and updates go out, and Gmail is read if connected. The program itself sends nothing.",
         "A web search, updates and mail go out if you use them, so no other data is sent.",
+        "A web search, updates and mail go out if you use them. You can turn all of this off with "
+        "/airgapped on.",
+        "Ragon does not send your code or prompts outside your network by default. A web search, updates "
+        "and mail do go out.",
         "Ragon has no telemetry. It does not send your repositories, prompts or chats anywhere. A web "
         "search, updates and mail do go out.",
     ],
