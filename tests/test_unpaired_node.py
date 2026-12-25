@@ -71,7 +71,8 @@ class Gate:
 
     def __init__(self, folder):
         self.engine, self.port = Engine(), _free_port()
-        command = [sys.executable, "-I", str(folder / "model_gate_service.py")]
+        # As in its container: no installed `dreamference` counts, only the folder (#3691).
+        command = [sys.executable, "-I", "-S", str(folder / "model_gate_service.py")]
         command += ["--listen", f"127.0.0.1:{self.port}", "--state", str(folder)]
         command += ["--upstream", f"127.0.0.1:{self.engine.port}"]
         self.process = subprocess.Popen(command, cwd=folder)

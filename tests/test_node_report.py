@@ -173,7 +173,8 @@ class Rig:
         self.start()
 
     def start(self):
-        command = [sys.executable, "-I", str(self.folder / "model_gate_service.py")]
+        # As in its container: no installed `dreamference`, so the files of the folder count (#3691).
+        command = [sys.executable, "-I", "-S", str(self.folder / "model_gate_service.py")]
         command += ["--listen", f"127.0.0.1:{self.port}", "--state", str(self.folder)]
         command += ["--upstream", f"127.0.0.1:{self.engine.port}"]
         command += ["--link", f"127.0.0.1:{self.link}", "--cluster-tls", str(self.node.folder)]
