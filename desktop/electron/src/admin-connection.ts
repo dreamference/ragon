@@ -4,11 +4,11 @@
 import { createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { parse } from "smol-toml";
 
 import { signIn, type Requester, type SignInMode, type SignInResult } from "../../shared/login";
 import { pinnedHttps, type AdminTarget, type AdminTransport } from "./admin-forward";
 import { isDoor } from "./primary-trust";
+import { parseToml } from "./toml";
 
 // The node's web port. The end-to-end tests name another one (RAGON_E2E_ADMIN_WEB_PORT) because 3100 may be a
 // machine's own web server; nothing else sets it.
@@ -51,10 +51,10 @@ function claims(token: unknown): Claims | null {
 }
 
 /** Read the configured gate only to check it against the app-server's issuer. */
-function configuredGate(home: string | null): string | null {
+export function configuredGate(home: string | null): string | null {
   if (!home) return null;
   try {
-    const backend = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")).chatgpt_base_url;
+    const backend = parseToml(fs.readFileSync(path.join(home, "config.toml"), "utf8")).chatgpt_base_url;
     if (typeof backend !== "string") return null;
     const url = new URL(backend);
     if (!["/backend-api", "/backend-api/"].includes(url.pathname) || url.username || url.password || url.search || url.hash) return null;
