@@ -12,7 +12,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as realGit from "../../electron/src/git";
-import * as bridge from "./bridge";
+import { inflight, installMain, sent } from "./desktopMain.testkit";
 import { ReviewPane } from "./ReviewPane";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -68,25 +68,16 @@ beforeEach(() => {
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
   window.ragonWindowType = "electron";
-  // The window's bridge answers from the main process's git code, the way `git/*` messages do (main.ts).
-  vi.spyOn(bridge.git, "available").mockReturnValue(true);
-  vi.spyOn(bridge.git, "missing").mockResolvedValue(null);
-  vi.spyOn(bridge.git, "repos").mockImplementation((cwd) => realGit.repositories(cwd));
-  vi.spyOn(bridge.git, "status").mockImplementation((r) => realGit.status(r) as ReturnType<typeof bridge.git.status>);
-  vi.spyOn(bridge.git, "diff").mockImplementation((r, scope, commit) => realGit.diff(r, scope as realGit.Scope, commit) as ReturnType<typeof bridge.git.diff>);
-  vi.spyOn(bridge.git, "log").mockResolvedValue([]);
-  vi.spyOn(bridge.git, "stage").mockImplementation((r, paths) => realGit.stage(r, paths));
-  vi.spyOn(bridge.git, "unstage").mockImplementation((r, paths) => realGit.unstage(r, paths));
-  vi.spyOn(bridge.git, "discard").mockImplementation((r, paths) => realGit.discard(r, paths));
-  vi.spyOn(bridge.git, "apply").mockImplementation((r, patch, options) => realGit.apply(r, patch, options));
-  vi.spyOn(bridge.git, "push").mockImplementation((r, force) => realGit.push(r, force));
-  vi.spyOn(bridge, "listEditors").mockResolvedValue([]);
+  // The page's own bridge (bridge.ts) sends to the main process; the stand-in for it answers from the real git code.
+  installMain(null);
 });
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
   vi.restoreAllMocks();
   Reflect.deleteProperty(window, "ragonWindowType");
+  Reflect.deleteProperty(window, "electronBridge");
+  sent.length = 0;
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -99,7 +90,7 @@ const until = async (ready: () => boolean, what: string) => {
   }
 };
 /** How many reads of the diff the pane has asked for and had answered. */
-const reads = () => (bridge.git.diff as unknown as { mock: { results: { value: Promise<unknown> }[] } }).mock.results.length;
+const reads = () => sent.filter((message) => message.type === "git/diff").length;
 const show = async (cwd: string, notice: (error: unknown) => void = noop, extra: Partial<Parameters<typeof ReviewPane>[0]> = {}) => {
   const element: ReactElement = (
     <ReviewPane cwd={cwd} threadId={null} turnDiff={null} airgapOn={false} layout="unified" setLayout={noop} editor={null} setEditor={noop} refreshKey={0}
@@ -116,9 +107,10 @@ const press = async (button: HTMLButtonElement | undefined, reloads = true) => {
   await act(async () => { button!.click(); });
   if (!reloads) return;
   await until(() => reads() > before, "the pane read the repository again");
-  const answers = (bridge.git.diff as unknown as { mock: { results: { value: Promise<unknown> }[] } }).mock.results;
-  await act(async () => { await answers[answers.length - 1].value; });
-  await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+  // The read has been asked for; its answer is drawn once the pane has had the main process's reply and a turn.
+  await until(() => inflight() === 0 && !host.textContent!.includes("Pushing…") && !host.textContent!.includes("Reading"), "the step ended and the pane drew the answer");
+  for (let turn = 0; turn < 3; turn++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+
 };
 
 describe("Undo one file, one hunk, or all unstaged changes", () => {
@@ -192,6 +184,26 @@ describe("Push and the Force box", () => {
     expect(run(remote, "log", "-1", "--format=%s", "main").trim()).toBe("second");
   });
 
+  it("Force is a lease: a push that would overwrite a commit the pane never fetched is refused even with Force ticked (#3560)", async () => {
+    const { dir, remote } = pushed();
+    const other = scratch(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-review-other-"))));
+    run(other, "clone", "-q", remote, ".");
+    fs.writeFileSync(path.join(other, "b.txt"), "someone else's work\n");
+    run(other, "commit", "-q", "-am", "theirs");
+    run(other, "push", "-q", "origin", "main");
+    const theirs = run(remote, "rev-parse", "main").trim();
+    fs.writeFileSync(path.join(dir, "b.txt"), "mine\n");
+    run(dir, "commit", "-q", "--amend", "-am", "mine, rewritten");
+    const notices: unknown[] = [];
+    await show(dir, (error) => notices.push(error));
+    const force = host.querySelector<HTMLInputElement>('label[title="git push --force-with-lease"] input')!;
+    await act(async () => { force.click(); });
+    await press(buttons("Push")[0]);
+    expect(sent.filter((message) => message.type === "git/push").map((message) => message.force)).toEqual([true]);
+    expect(notices).toHaveLength(1);
+    expect(run(remote, "rev-parse", "main").trim()).toBe(theirs);
+  });
+
   it("Push alone is refused after the history was rewritten, and with Force ticked the rewritten commit reaches the remote (#3560)", async () => {
     const { dir, remote } = pushed();
     const old = run(dir, "rev-parse", "HEAD").trim();
@@ -208,7 +220,7 @@ describe("Push and the Force box", () => {
     expect(force.checked).toBe(true);
     await press(buttons("Push")[0]);
     expect(run(remote, "rev-parse", "main").trim()).toBe(rewritten);
-    expect(bridge.git.push).toHaveBeenLastCalledWith(dir, true, null);
+    expect(sent.filter((message) => message.type === "git/push").map((message) => message.force)).toEqual([false, true]);
   });
 });
 
