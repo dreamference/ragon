@@ -89,7 +89,7 @@ def test_only_the_machine_of_stage_0_runs_the_gate(minis, files) -> None:  # noq
     assert "This is not the machine of stage 0 of an advisor on three machines." in said
 
 
-@pytest.mark.parametrize("fault", ["answer", "effort", "field", "question"])
+@pytest.mark.parametrize("fault", ["answer", "effort", "one effort", "field", "question"])
 def test_an_incomplete_reference_is_refused(minis, files, fault: str) -> None:  # noqa: F811
     rows, prompts = _rows(files["reference"]), _rows(files["prompts"])
     if fault == "answer":
@@ -98,6 +98,12 @@ def test_an_incomplete_reference_is_refused(minis, files, fault: str) -> None:  
         rows[0]["effort"], prompts[0]["id"] = "high", "q-x"
         rows[0]["prompt_id"] = "q-x"
         prompts.append({"id": "q-00", "messages": []})
+    elif fault == "one effort":  # 120 answers, all at low effort (bug #3321)
+        rows = [
+            row | {"effort": "low", "prompt_id": f"{row['prompt_id']}-{row['effort']}"}
+            for row in rows
+        ]
+        prompts = [{"id": row["prompt_id"], "messages": []} for row in rows]
     elif fault == "field":
         del rows[3]["gaps"]
     else:
