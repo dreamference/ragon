@@ -1447,6 +1447,11 @@ fn uninstall(opts: &Options) -> i32 {
             Ok(left) => {
                 left.iter().for_each(|line| println!("{line}"));
                 println!("removed service {}, its firewall rules and its Performance Monitor Users membership", opts.name);
+                // After the service is gone nothing of it runs and holds the profile (tracker #2365).
+                match crate::service_profile::remove(&opts.name) {
+                    Ok(()) => println!("removed the profile of the service account"),
+                    Err(why) => println!("{}", crate::service_profile::stays_message(&opts.name, &why)),
+                }
                 if rules.is_ok() && counters.is_ok() { 0 } else { 1 }
             }
             Err(e) => {
