@@ -25,7 +25,7 @@ def test_the_binary_is_in_the_branded_build_list_and_the_release():
     builder = (REPO / "dreamference" / "runner" / "codex_branded_builder.py").read_text(
         encoding="utf-8"
     )
-    assert '"-p", MONITOR_PACKAGE, "--bin", MONITOR_BIN_NAME' in builder
+    assert "(BUILDS_MONITOR, MONITOR_PACKAGE, MONITOR_BIN_NAME)" in builder
     assert 'MONITOR_PACKAGE: Final[str] = "ragon-node-monitor"' in builder
     release = (REPO / ".github" / "workflows" / "release-build.yml").read_text(encoding="utf-8")
     assert '"$bin/ragon-node-monitor"' in release

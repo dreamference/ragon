@@ -322,7 +322,7 @@ def test_windows_packager_requires_and_packs_ragon_name(tmp_path, monkeypatch) -
     win_target = "x86_64-pc-windows-msvc"
     folder = tmp_path / "bin"
     folder.mkdir()
-    for binary in (*CLIENT_REQUIRED, "ragon-primary-watchdog"):
+    for binary in (*CLIENT_REQUIRED, "ragon-primary-watchdog", "ragon-telemetry-export"):
         (folder / f"{binary}.exe").write_text(binary, encoding="utf-8")
     monkeypatch.setattr(package, "IS_WINDOWS", True)
     monkeypatch.setattr(package, "EXE_SUFFIX", ".exe")
