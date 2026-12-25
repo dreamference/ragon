@@ -317,6 +317,35 @@ def test_node_provision_prepare_askpass_and_power(monkeypatch, tmp_path):
     assert _go(tmp_path, "node", "power", "status", "n1") in (0, 1, 2)
 
 
+def test_node_power_cycle_flags_reach_the_cycle(monkeypatch, tmp_path):
+    """`node power-cycle NAME --off-seconds 7 --wait-minutes 1 --force` hands every flag to NodePowerCycle.cycle."""
+    from dreamference.node import node_power_cycle
+
+    seen = []
+
+    def fake_cycle(cls, node, off_seconds=20, force=False, wait_minutes=10):
+        seen.append((node, off_seconds, force, wait_minutes))
+        return 0
+
+    fake_cls = type("FakeNodePowerCycle", (), {"cycle": classmethod(fake_cycle)})
+    monkeypatch.setattr(node_power_cycle, "NodePowerCycle", fake_cls)
+    assert (
+        _go(
+            tmp_path,
+            "node",
+            "power-cycle",
+            "n1",
+            "--off-seconds",
+            "7",
+            "--wait-minutes",
+            "1",
+            "--force",
+        )
+        == 0
+    )
+    assert seen == [("n1", 7, True, 1)]
+
+
 def test_host_and_code_commands(monkeypatch, tmp_path):
     host = _patch(monkeypatch, "dreamference.vllm_server", "HostSafetySetup")
     host["HostSafetySetup"].check.return_value = True
