@@ -175,6 +175,37 @@ def test_a_fourth_mini_stays_a_plain_node(minis) -> None:
 
 
 @needs_proc
+@pytest.mark.parametrize("here", [0, 1])
+def test_a_machine_that_is_not_paired_is_refused_and_nothing_is_written(minis, here: int) -> None:
+    done = minis[here].chain("mini-a", "mini-b", "mini-z")
+    assert done.returncode == 1 and "Traceback" not in done.stdout + done.stderr
+    assert "mini-z" in done.stdout, done.stdout
+    assert minis[here].state().half is None and not (minis[here].root / "engine.pid").exists()
+
+
+@needs_proc
+@pytest.mark.parametrize("here", [0, 1, 2])
+def test_a_machine_that_is_off_is_refused_and_nothing_is_written(minis, here: int) -> None:
+    (minis[here].home / "bin" / "ssh").write_text(
+        "#!/bin/sh\necho no route to host >&2\nexit 255\n"
+    )
+    done = minis[here].chain()
+    assert done.returncode == 1 and "Traceback" not in done.stdout + done.stderr
+    assert "❌" in done.stdout
+    assert minis[here].state().half is None and not (minis[here].root / "engine.pid").exists()
+
+
+@needs_proc
+def test_a_machine_that_came_back_joins_after_its_setup_and_those_before_it(minis) -> None:
+    _set_up(minis)
+    _kill(minis[1])
+    assert minis[0].run("status").returncode == 1
+    for box in (minis[1], minis[0]):
+        assert box.chain().returncode == 0
+    assert minis[0].run("status").returncode == 0
+
+
+@needs_proc
 @pytest.mark.parametrize("gone", [0, 1, 2])
 def test_a_pairing_that_is_removed_here_with_any_machine_ends_the_setup(minis, gone: int) -> None:
     _set_up(minis)
