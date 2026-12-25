@@ -35,7 +35,9 @@ pytestmark = pytest.mark.skipif(
 
 HEADER = "ragon-install-record\t1"
 # The record's name, the client's and the node's, as the installer has it.
-RECORD = re.search(r'^MAC_RECORD="\$MAC_PREFIX/([^"]+)"', INSTALL_SH.read_text(encoding="utf-8"), re.M).group(1)
+RECORD = re.search(
+    r'^MAC_RECORD="\$MAC_PREFIX/([^"]+)"', INSTALL_SH.read_text(encoding="utf-8"), re.M
+).group(1)
 ROOT = INSTALL_SH.parent
 GROUP_RECORD = "/Groups/_ragon"
 

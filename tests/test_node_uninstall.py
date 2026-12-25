@@ -212,18 +212,22 @@ def home_tree(home):
     """Name every entry, including directories and dangling links."""
     return {path.relative_to(home) for path in home.rglob("*")}
 
+
 def test_the_install_record_and_packaging_modules_read_their_files_as_utf8():
     """The files these tests read hold non-ASCII text; Windows reads without a name as cp1252."""
     tests = Path(__file__).parent
     bare = []
-    for name in ("test_node_uninstall", "test_mac_install_record", "test_telemetry_export_packaging"):
+    for name in (
+        "test_node_uninstall",
+        "test_mac_install_record",
+        "test_telemetry_export_packaging",
+    ):
         path = tests / f"{name}.py"
         for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             is_read = isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "read_text"
             if is_read and not (call.args or any(w.arg == "encoding" for w in call.keywords)):
                 bare.append(f"{name}.py:{call.lineno}")
     assert not bare, bare
-
 
 
 @pytest.mark.parametrize("setting", [None, "false"], ids=["default", "explicitly-off"])
@@ -245,7 +249,9 @@ def test_node_uninstall_rejects_disabled_switch(node_home, setting):
     assert result.returncode == 2, result.stdout + result.stderr
     assert "--node is disabled" in result.stderr
     assert home_tree(node_home) == installed
-    assert (node_home.parent / "admin.log").read_text(encoding="utf-8").splitlines() == INSTALL_CALLS
+    assert (node_home.parent / "admin.log").read_text(
+        encoding="utf-8"
+    ).splitlines() == INSTALL_CALLS
 
 
 def test_node_uninstall_removes_node_and_keeps_user_data(node_home):
@@ -271,9 +277,9 @@ def test_node_uninstall_removes_node_and_keeps_user_data(node_home):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert home_tree(node_home) == expected_tree
-    assert (
-        node_home.parent / "admin.log"
-    ).read_text(encoding="utf-8").splitlines() == INSTALL_CALLS + UNINSTALL_CALLS
+    assert (node_home.parent / "admin.log").read_text(
+        encoding="utf-8"
+    ).splitlines() == INSTALL_CALLS + UNINSTALL_CALLS
     for relative, content in preserved.items():
         assert (node_home / relative).read_text(encoding="utf-8") == content
 
@@ -286,7 +292,9 @@ MAC_LABELS = (
 )
 INSTALLER = Path(__file__).parents[1] / "install.sh"
 # The install record's name, as the installer has it.
-RECORD = re.search(r'^MAC_RECORD="\$MAC_PREFIX/([^"]+)"', INSTALLER.read_text(encoding="utf-8"), re.M).group(1)
+RECORD = re.search(
+    r'^MAC_RECORD="\$MAC_PREFIX/([^"]+)"', INSTALLER.read_text(encoding="utf-8"), re.M
+).group(1)
 SWITCH = "[features]\nnode_uninstall = true\n"
 MAC_TOOLS = {
     # The run is root's in its sandbox, so nothing goes through sudo; what removes is written down.
