@@ -116,7 +116,6 @@ const click = async (element: Element | null | undefined, what = "the control") 
   expect(element, `${what} is on screen: ${host.textContent?.slice(0, 600)}`).toBeTruthy();
   await act(async () => { (element as HTMLElement).click(); });
 };
-const findButton = (text: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((entry) => entry.textContent?.trim() === text);
 const entries = () => fs.readdirSync(checkouts).filter((name) => fs.existsSync(path.join(checkouts, name))).sort();
 /** The finished checkouts under the worktree root: `<root>/<id>/<project name>`, with the repository's file in it. */
 const grown = () => entries().flatMap((name) => fs.readdirSync(path.join(checkouts, name)).map((inner) => path.join(checkouts, name, inner))).filter((entry) => fs.existsSync(path.join(entry, "a.txt")));

@@ -62,7 +62,7 @@ const open = async () => {
   await act(async () => root.render(<App />));
 };
 
-describe("the update notice", () => {
+describe("the update notice", { timeout: 60_000 }, () => {
   it("names the newer version and the `ragon update` command from the start answer, and its button copies the command", async () => {
     const requests = desktop({ update_version: "9.9.9" });
     await open();

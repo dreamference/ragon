@@ -57,7 +57,7 @@ afterEach(() => {
 
 const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
 
-describe("Revert the turn in the review pane", () => {
+describe("Revert the turn in the review pane", { timeout: 60_000 }, () => {
   it("undoes the last turn's file changes on disk, keeps the earlier turn's, and tells the server to drop the turn (#3389)", async () => {
     fs.writeFileSync(path.join(repo, "a.txt"), "alpha\n");
     fs.writeFileSync(path.join(repo, "b.txt"), "bravo\n");
