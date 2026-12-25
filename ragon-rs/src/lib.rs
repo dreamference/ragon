@@ -1075,27 +1075,16 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             let _ = auth::start(&host, &codex_home, false).await?;
             return Ok(with_backend_base_url(args, &host));
         }
-        // The executor registers over TLS at the primary it is paired with: it trusts the CA of the
-        // address given with `--remote`, never that of a node found some other way, and never by
-        // turning the check off (#2419, #2681). A primary that is away does not stop the start: the
-        // executor's own loop retries, with the CA pinned for that address (#2685).
+        // The executor registers over TLS at the primary it is paired with: it trusts the CA this
+        // computer pinned for the address given with `--remote`, never that of a node found some other
+        // way, never one pinned at first use, and never by turning the check off (#2419, #2681,
+        // #2761). A primary that is away does not stop the start: the executor's own loop retries,
+        // with the pin for that address (#2685).
         if std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
             && let Some(index) = subcommand.filter(|&index| user_args[index].as_str() == "exec-server" && !user_args[index + 1..].iter().any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V")))
             && let Some(remote) = option_values(&user_args[index + 1..], &["--remote"]).next()
         {
-            let remote = remote.trim();
-            if remote.is_empty() {
-                bail!("--remote needs the address of the primary, such as https://primary.example:8000");
-            }
-            if std::env::var_os(auth::CA_ENV).is_none()
-                && let Some(gate) = reqwest::Url::parse(remote).ok().filter(|url| url.scheme() == "https" && url.host_str().is_some()).map(|url| url.origin().ascii_serialization())
-            {
-                let codex_home = codex_utils_home_dir::find_codex_home()
-                    .context("could not resolve CODEX_HOME")?
-                    .as_path()
-                    .to_path_buf();
-                let _ = auth::trust_remote_ca(&gate, &codex_home).await?;
-            }
+            prepare_exec_server_remote(remote, &user_args[index + 1..])?;
         }
         return Ok(args);
     }
@@ -2731,6 +2720,57 @@ fn set_if_absent(table: &mut Table, key: &str, setting: impl Into<toml_edit::Val
     if !table.contains_key(key) {
         table.insert(key, value(setting));
     }
+}
+
+/// The launcher's part of `ragon exec-server --remote <remote>`: the address must be given; the CA
+/// is the pin of that address; and the saved sign-in, which Codex sends as a bearer credential, goes
+/// only to the primary it belongs to: one this computer is paired with over HTTPS (the entry made
+/// active), or this machine over plain HTTP. A key or SigV4 given by the caller is not the saved
+/// sign-in. A destination on the VPN is used only after the launcher proved the node under its pin,
+/// which an executor does not do, so the saved sign-in is not sent there ([`auth::NO_PIN_OVERLAY`]).
+fn prepare_exec_server_remote(remote: &str, rest: &[String]) -> anyhow::Result<()> {
+    let remote = remote.trim();
+    if remote.is_empty() {
+        bail!("--remote needs the address of the primary, such as https://primary.example:8000");
+    }
+    let url = reqwest::Url::parse(remote).ok().filter(|url| url.host_str().is_some());
+    let own_credential = rest.iter().any(|arg| matches!(arg.as_str(), "--aws-sigv4" | "--use-agent-identity-auth"))
+        || ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"].iter().any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+    let saved_sign_in = !own_credential;
+    let secure = url.as_ref().filter(|url| url.scheme() == "https").map(|url| url.origin().ascii_serialization());
+    let codex_home = || codex_utils_home_dir::find_codex_home().map(|home| home.as_path().to_path_buf()).context("could not resolve CODEX_HOME");
+    let mut paired = None;
+    if let Some(gate) = &secure {
+        let home = codex_home()?;
+        if saved_sign_in && (proxy::is_overlay_host(gate) || destination::require_direct(gate, &home).is_err_and(|error| error.to_string().contains(auth::NO_PIN_OVERLAY))) {
+            bail!("{}", auth::NO_PIN_OVERLAY);
+        }
+        paired = auth::paired_primary(gate, &home)?;
+    }
+    if saved_sign_in {
+        let loopback = url.as_ref().is_some_and(|url| {
+            url.scheme() == "http"
+                && url.host_str().is_some_and(|host| {
+                    let host = host.trim_matches(['[', ']']);
+                    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.to_canonical().is_loopback())
+                })
+        });
+        match &paired {
+            Some((id, _)) => auth::switcher::set_active(&codex_home()?, id)?,
+            None if loopback => {}
+            None => bail!("the saved sign-in is sent only to a primary this computer is paired with over HTTPS, or to this machine; pair with {remote} first, or give CODEX_API_KEY or --aws-sigv4"),
+        }
+    }
+    if std::env::var_os(auth::CA_ENV).is_none()
+        && let Some((_, ca)) = paired
+    {
+        // SAFETY: called from the launcher's start-up path before the Codex session spawns threads
+        // of its own, as `auth::start` does for the same variable.
+        unsafe {
+            std::env::set_var(auth::CA_ENV, ca);
+        }
+    }
+    Ok(())
 }
 
 /// The values given to any of `flags` on a command line: `--flag value`, `--flag=value`, and for a

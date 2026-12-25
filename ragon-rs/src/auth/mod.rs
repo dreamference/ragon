@@ -946,60 +946,23 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
     Ok(Some(path))
 }
 
-/// The CA that `exec-server --remote` trusts for the primary at `gate`, and nothing else: no node
-/// found some other way, never this machine's own CA, never the certificate check switched off.
-///
-/// A primary that answers is met ([`meet_at`]): its CA is pinned at first contact, and one that
-/// changed stops with [`pin::Replaced`], nothing written. A primary that is away, or whose model
-/// server is stopped, gives no answer: the pin remembered for that address is used when there is one,
-/// so the executor's own retry loop registers over TLS once the primary is back, and with none the
-/// start goes on without a CA. The path is also handed to Codex (`CODEX_CA_CERTIFICATE`).
+/// The primary this computer has paired with at `gate`, and the file of its pinned CA: what
+/// `exec-server --remote` trusts for that address, and nothing else. Nothing is asked of the network
+/// and nothing is pinned or written: a primary met for the first time is paired through `ragon`'s own
+/// start, never by an executor (#2761), and one that is away, or whose name has no address, still has
+/// its pin (#2685). The id is the one last trusted at the name ([`pin::trusted_at`]).
 ///
 /// # Errors
-/// The primary presents another CA than the one remembered ([`pin::Replaced`]).
-pub async fn trust_remote_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Option<PathBuf>> {
+/// The record of the name or the pin cannot be read.
+pub fn paired_primary(gate: &str, codex_home: &Path) -> anyhow::Result<Option<(String, PathBuf)>> {
     let gate = gate.trim().trim_end_matches('/');
     if !wants_pin(gate) {
         return Ok(None);
     }
-    if crate::proxy::is_overlay_host(gate) {
-        return trust_pinned_ca(gate, codex_home).await;
-    }
-    let Ok(route) = crate::destination::require_direct(gate, codex_home) else { return Ok(None) };
-    let (named, presented) = match route.apply(reqwest::Client::builder()).redirect(reqwest::redirect::Policy::none()).no_proxy().danger_accept_invalid_certs(true).timeout(Duration::from_secs(3)).build() {
-        Ok(lenient) => match fetch(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info) {
-            Some(info) => {
-                let presented = fetch(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pin::is_certificate(pem));
-                (Some(info), presented)
-            }
-            None => (None, None),
-        },
-        Err(_) => (None, None),
-    };
-    let path = match (&named, &presented) {
-        (Some(info), Some(pem)) => Some(meet_at(codex_home, gate, info, pem).await?),
-        _ => {
-            // Nothing answered: the id remembered at this name, or the one that answered without a CA.
-            let id = match &named {
-                Some(info) => Some(info.node_id.clone()),
-                None => pin::trusted_at(codex_home, &node_label(gate))?,
-            };
-            id.filter(|id| !id.trim().is_empty()).map(|id| pin::path_at(codex_home, &id, gate)).filter(|path| path.is_file())
-        }
-    };
-    let Some(path) = path else { return Ok(None) };
-    let Some(pem) = std::fs::read(&path).ok().filter(|pem| reqwest::Certificate::from_pem(pem).is_ok()) else { return Ok(None) };
-    if pin::is_of_door(&path) {
-        crate::proxy::trust_door_ca(&pem);
-    } else {
-        crate::proxy::trust_node_ca(&pem);
-    }
-    // SAFETY: called from the launcher's start-up path before the Codex session spawns threads of
-    // its own, as [`start`] does for the same variable.
-    unsafe {
-        std::env::set_var(CA_ENV, &path);
-    }
-    Ok(Some(path))
+    let Some(id) = pin::trusted_at(codex_home, &node_label(gate))?.filter(|id| !id.trim().is_empty()) else { return Ok(None) };
+    let path = pin::path_at(codex_home, &id, gate);
+    let Some(pem) = pin::read_file(&path).map_err(|why| anyhow::anyhow!("{}: {why}", path.display()))? else { return Ok(None) };
+    Ok(reqwest::Certificate::from_pem(&pem).is_ok().then_some((id, path)))
 }
 
 /// Whether `host` is a node's overlay name: the caller says so (`said`), or the host itself is one
