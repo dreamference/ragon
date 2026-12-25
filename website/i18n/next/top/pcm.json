@@ -38,5 +38,7 @@
   "top.d_proof": "Di numbers, with where each one come from.",
   "top.discussions": "Talk-talk",
   "top.d_issues": "Report bug or ask for feature.",
-  "top.d_discussions": "Ask question or share how you dey use Ragon."
+  "top.d_discussions": "Ask question or share how you dey use Ragon.",
+  "top.whitepaper": "Whitepaper (PDF)",
+  "top.d_whitepaper": "Di technology whitepaper"
 }

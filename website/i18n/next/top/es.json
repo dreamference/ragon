@@ -38,5 +38,7 @@
   "top.d_proof": "Las cifras, con su procedencia.",
   "top.discussions": "Debates",
   "top.d_issues": "Informe de un error o pida una función.",
-  "top.d_discussions": "Haga una pregunta o cuente cómo usa Ragon."
+  "top.d_discussions": "Haga una pregunta o cuente cómo usa Ragon.",
+  "top.whitepaper": "Documento técnico (PDF)",
+  "top.d_whitepaper": "Documento técnico sobre la tecnología"
 }
