@@ -225,7 +225,7 @@ One consult at a time per advisor node (starting value, set by the measurement o
 
 ### 4.5 Exclusive node
 
-An advisor node runs no other sidecar and no diffusion model (`exclusive`): every GB of page cache is the advisor's. The node's other sidecars are stopped before the load: search, image search, speech-to-text, mail, the node API's embedding and speech services, and the code forge, which an advisor node never runs and which is not counted among the cluster's copies. Updates, the watchdog and status stay. It has no desktop session either: setup asks once. This holds for the two halves of a pair, not for a single machine that serves a whole advisor model. `ragon-admin advisor remove` starts again what ran and brings the desktop back (built, tracker #2862).
+An advisor node runs no other sidecar and no diffusion model (`exclusive`): every GB of page cache is the advisor's. The node's normal model server (on any port) and its other sidecars are stopped before the load: search, image search, speech-to-text, mail, the node API's embedding and speech services, and the code forge, which an advisor node never runs and which is not counted among the cluster's copies. Nothing loads while a model server still runs. Updates, the watchdog and status stay. It has no desktop session either: setup asks once. This holds for the two halves of a pair, not for a single machine that serves a whole advisor model. `ragon-admin advisor remove` starts again what ran and brings the desktop back (built, tracker #2862 and #2951).
 
 Requirements:
 - **ADV-M1.** The advisor's resident memory plus KV stays under the Phase 0 figure, and the host's PSI stays below the watchdog's trigger over a 10-consult run; the report names both.
