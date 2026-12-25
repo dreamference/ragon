@@ -1,10 +1,10 @@
 {
-  "version": "0.9.11",
-  "engine_commit": "7014eb5d68c24d7551055a6594c162b21624be55",
-  "asset": "ragon-engine-macos-arm64-0.9.11.tar.gz",
-  "staged_release": "engine-stage-macos-0.9.11",
-  "tarball_sha256": "7aaf08cd36dfbf808cc407f68dbf4a44091ed0734126aed68b3f51899c6fc998",
-  "ragon_serve_sha256": "06aa61bf2cb32761521620586c5452827c7e291ad2872da71085fcc4971c24a1",
-  "minos": "27.2",
-  "built_on": "our own Mac (Apple M5), not a GitHub runner"
+  "version": "0.9.12-test.1",
+  "engine_commit": "b0b78b9179486286ada729bf789343b1b758e64e",
+  "asset": "ragon-engine-macos-arm64-0.9.12-test.1.tar.gz",
+  "staged_release": "engine-stage-macos-0.9.12-test.1",
+  "tarball_sha256": "7818ac08dc792a9379eca9d96be227f2d4736f0f288aa2520288ab156afa2f86",
+  "ragon_serve_sha256": "ffafeaa2370f9a648c1639e26942b5046d4be66b054950a4a801807353aaf097",
+  "minos": "26.0",
+  "built_on": "our own Mac (Apple M2 Ultra), not a GitHub runner"
 }

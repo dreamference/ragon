@@ -164,7 +164,7 @@ def test_the_pin_names_the_staged_tarball_and_where_it_was_built():
     assert set(pin) == set(stage.KEYS)
     assert pin["asset"] == f"ragon-engine-macos-arm64-{pin['version']}.tar.gz"
     assert pin["staged_release"] == f"engine-stage-macos-{pin['version']}"
-    assert pin["built_on"] == "our own Mac (Apple M5), not a GitHub runner"
+    assert pin["built_on"] == "our own Mac (Apple M2 Ultra), not a GitHub runner"
     owners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text(encoding="utf-8")
     assert "/.github/release-engine-macos.json" in owners
     assert "/scripts/mac_engine_stage.py" in owners
