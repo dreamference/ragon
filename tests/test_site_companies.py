@@ -458,6 +458,39 @@ def test_the_offer_sentence_heads_the_band_and_the_page(code: str) -> None:
         assert 'class="companies-label"' in html_text[: heading.start()]
 
 
+# The word for "four" (the digit in Japanese) as each language writes it in four business hours.
+FOUR = {
+    "ar": "أربع",
+    "bn": "চার",
+    "de": "vier",
+    "en": "four",
+    "es": "cuatro",
+    "fr": "quatre",
+    "ha": "huɗu",
+    "hi": "चार",
+    "id": "empat",
+    "ja": "4営業時間",
+    "mr": "चार",
+    "pcm": "four",
+    "pt": "quatro",
+    "ru": "четыр",
+    "sw": "nne",
+    "te": "నాలుగు",
+    "tr": "dört",
+    "ur": "چار",
+    "vi": "bốn",
+    "zh": "四个",
+}
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_the_business_card_states_four_business_hours(code: str) -> None:
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    assert FOUR[code] in strings["companies.business_text"]
+    band = html.unescape(_band(code))
+    assert html.unescape(strings["companies.business_text"]) in band
+
+
 @pytest.mark.parametrize("code", CODES)
 def test_first_reply_times_are_stated_per_plan(code: str) -> None:
     strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
