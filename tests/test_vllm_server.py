@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import requests
@@ -1728,3 +1729,158 @@ def test_model_downloader_get_hf_home_falls_back_to_the_home_cache(monkeypatch):
     # With HF_HOME and XDG_CACHE_HOME unset (the conftest home fixture clears both), the home
     # is ~/.cache/huggingface under the HOME this test was given, resolved per call.
     assert ModelDownloader.get_hf_home() == Path.home() / ".cache" / "huggingface"
+
+
+class _StandInLogs:
+    """The `docker logs -f` that follows the started model server."""
+
+    stdout = None
+    pid = 1234
+
+    def poll(self):
+        return None
+
+    def communicate(self, *args, **kwargs):
+        return "", ""
+
+    def wait(self, *args, **kwargs):
+        return 0
+
+    def kill(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _stand_in_docker(seen, cmd, kwargs):
+    """Answers `docker`: every image is present, and its probe finds vLLM and tensorizer.
+
+    Every other `docker run` is the model server's launch and is kept.
+    """
+    words = [str(word) for word in cmd]
+    out = ""
+    if words[:3] == ["docker", "image", "inspect"]:
+        seen.images.append(words[-1])
+    if words[:2] == ["docker", "run"]:
+        if any("find_spec" in word for word in words):
+            out = "vllm=0.13.0\ntensorizer=True\n"
+        else:
+            seen.launches.append(words)
+    stdout = out if kwargs.get("text") else out.encode()
+    return subprocess.CompletedProcess(cmd, 0, stdout=stdout)
+
+
+@pytest.fixture
+def server_start(monkeypatch, tmp_path):
+    """`ragon-admin server start` through run_cli, down to the `docker run` it starts.
+
+    Only Docker, the Hub and the machine are stood in for; the command line, the controller and
+    the launch builder are the real ones.
+    """
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.hardware.hardware_telemetry import HardwareTelemetry
+    from dreamference.hardware.model_downloader import ModelDownloader
+    from dreamference.node.node_advertiser import NodeAdvertiser
+    from dreamference.vllm_server import psi_watchdog
+    from dreamference.vllm_server.diffusion_server_manager import DiffusionServerManager
+
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    monkeypatch.setattr(ModelDownloader, "TENSORIZER_CACHE_HOME", tmp_path / "tensorized")
+    monkeypatch.setattr(VLLMServerManager, "_image_probe_cache", {})
+    seen = SimpleNamespace(launches=[], images=[], downloads=[])
+
+    def download(model, **kwargs):
+        seen.downloads.append((model, kwargs.get("auto_tensorize")))
+
+    monkeypatch.setattr("subprocess.run", lambda cmd, *a, **k: _stand_in_docker(seen, cmd, k))
+    monkeypatch.setattr("subprocess.Popen", lambda *a, **k: _StandInLogs())
+    monkeypatch.setattr("dreamference.hardware.download_model", download)
+    monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
+    monkeypatch.setattr(VLLMServerManager, "check_host_safety", classmethod(lambda cls: None))
+    monkeypatch.setattr(VLLMServerManager, "_evict_model_page_cache", lambda self, model: 0.0)
+    monkeypatch.setattr(VLLMServerManager, "_stop_index_scopes", lambda self: None)
+    monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: None)
+    monkeypatch.setattr(
+        "dreamference.hardware.hardware_manager.HardwareManager.detect_gb10_hardware",
+        classmethod(
+            lambda cls: HardwareTelemetry(
+                is_gb10=True,
+                gpu_name="NVIDIA GB10",
+                driver_version="0",
+                arch="aarch64",
+                total_unified_memory_gb=128.0,
+                available_memory_gb=128.0,
+                used_memory_gb=0.0,
+                vram_gb=0.0,
+            )
+        ),
+    )
+    monkeypatch.setattr(DiffusionServerManager, "remove_leftover", classmethod(lambda *a: None))
+    monkeypatch.setattr(NodeAdvertiser, "on_server_starting", lambda *a, **k: None)
+    monkeypatch.setattr(DreamferenceCLIController, "_ensure_node_sidecars", lambda *a: None)
+    monkeypatch.setattr(DreamferenceCLIController, "_after_server_ready", lambda *a, **k: None)
+    monitor = Mock(server_ready=True, fatal=False)
+    monkeypatch.setattr(
+        "dreamference.cli.dreamference_cli_controller.create_model_loading_monitor",
+        lambda *a, **k: monitor,
+    )
+
+    def start(*flags):
+        argv = ["server", "start", "--no-diffusion", "--no-gate"]
+        with contextlib.suppress(SystemExit):
+            DreamferenceCLIController.run_cli([*argv, "--model", "qwen2.5-coder-32b", *flags])
+        assert len(seen.launches) == 1, seen.launches
+        return seen.launches[0]
+
+    seen.start = start
+    return seen
+
+
+def _value_after(command: list[str], flag: str) -> str | None:
+    return command[command.index(flag) + 1] if flag in command else None
+
+
+def test_server_start_enable_auto_tool_choice_reaches_the_engine(server_start):
+    assert "--enable-auto-tool-choice" in server_start.start("--enable-auto-tool-choice")
+
+
+def test_server_start_reasoning_parser_reaches_the_engine(server_start):
+    command = server_start.start("--reasoning-parser", "deepseek_r1")
+    assert _value_after(command, "--reasoning-parser") == "deepseek_r1"
+
+
+def test_server_start_moe_backend_reaches_the_engine(server_start):
+    command = server_start.start("--moe-backend", "marlin")
+    assert _value_after(command, "--moe-backend") == "marlin"
+
+
+def test_server_start_guided_decoding_backend_reaches_the_engine(server_start):
+    command = server_start.start("--guided-decoding-backend", "guidance")
+    assert _value_after(command, "--structured-outputs-config.backend") == "guidance"
+
+
+def test_server_start_tensorize_converts_and_loads_the_tensors_file(server_start):
+    from dreamference.hardware import get_tensorized_path
+    from dreamference.hardware.model_downloader import ModelDownloader
+
+    tensors = ModelDownloader.get_tensorized_dir("qwen2.5-coder-32b") / "model.tensors"
+    tensors.parent.mkdir(parents=True, exist_ok=True)
+    tensors.write_bytes(b"weights")
+    assert get_tensorized_path("qwen2.5-coder-32b") == tensors
+
+    command = server_start.start("--tensorize")
+
+    assert server_start.downloads == [("qwen2.5-coder-32b", True)]
+    assert _value_after(command, "--load-format") == "tensorizer"
+
+
+def test_server_start_docker_image_is_the_image_that_runs(server_start):
+    image = "registry.example/team/vllm:chosen"
+    command = server_start.start("--docker-image", image)
+    assert image in command
+    assert DEFAULT_VLLM_IMAGE not in command
+    assert set(server_start.images) == {image}
