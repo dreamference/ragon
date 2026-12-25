@@ -735,7 +735,7 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0),  # ssh-keygen -R
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "", ""),
     )
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
