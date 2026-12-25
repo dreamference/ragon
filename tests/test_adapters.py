@@ -917,6 +917,41 @@ def test_on_a_client_the_command_names_the_node(capsys):
     assert "installed on the node" in capsys.readouterr().out
 
 
+def test_adapter_list_on_a_node_prints_what_the_store_holds(tmp_path, monkeypatch, capsys):
+    """`ragon-admin adapter list` on the node: through the real dispatch, from the node's home."""
+    import uuid
+
+    from dreamference.node.node_identity import NodeIdentity
+
+    AdapterStore.put(
+        {
+            "name": "rust",
+            "version": "1.0.0",
+            "display_name": "Rust",
+            "repo": ADAPTER_REPO,
+            "commit": COMMIT,
+            "rank": 16,
+            "trust": "dreamference",
+            "base_repo": BASE_REPO,
+            "base_revision": BASE_REVISION,
+        }
+    )
+    node = uuid.uuid4()
+    identity = tmp_path / "node-id"
+    identity.write_text(str(node), encoding="utf-8")
+    monkeypatch.setattr(NodeIdentity, "path", classmethod(lambda cls: identity))
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: node))
+    monkeypatch.setattr(
+        AdapterVerifier, "served_base", classmethod(lambda cls, host, model: served(base_snapshot()))
+    )
+    with pytest.raises(SystemExit) as stopped:
+        DreamferenceCLIController.run_cli(["adapter", "list"])
+    assert stopped.value.code == 0
+    out = capsys.readouterr().out
+    assert f"Served base: {DEFAULT_MODEL_ALIAS} (server)" in out
+    assert "rust 1.0.0  Rust" in out and ADAPTER_REPO in out
+    assert "No adapters installed." not in out and "base mismatch" not in out
+
 @pytest.mark.parametrize(
     ("argv", "env", "expected"),
     [
