@@ -11,7 +11,8 @@
    "\\[\\[",
    "\\b49\\b",
    "\\b199\\b",
-   "\\b5 nodes\\b"
+   "\\b5 nodes\\b",
+   "(?i)^no\\b"
   ],
   "source": "Business: 5,000 USD a month, billed yearly (60,000 USD a year). Enterprise: from 10,000 USD a month (from 120,000 USD a year)."
  },
@@ -168,7 +169,9 @@
   "must": [
    "(?i)\\bno\\b|nothing|does not send|sends? no"
   ],
-  "must_not": [],
+  "must_not": [
+   "(?i)^yes\\b"
+  ],
   "source": "Ragon, the program on your machine, sends nothing to us or to anyone else: no telemetry, no analytics, no crash reports."
  },
  {
@@ -215,7 +218,8 @@
   ],
   "must_not": [
    "(?i)^no\\b",
-   "(?i)provided pages|not specified"
+   "(?i)provided pages|not specified",
+   "(?i)cannot share"
   ],
   "source": "Company sign-in with your OpenID Connect provider, in the desktop app and the terminal. ... company sign-in can use a provider inside your network."
  },
@@ -226,7 +230,9 @@
   "must": [
    "(?i)\\bno\\b|no telemetry|does not send|sends no"
   ],
-  "must_not": [],
+  "must_not": [
+   "(?i)^yes\\b"
+  ],
   "source": "The Ragon extension for VS Code ... sends no telemetry and connects only to your machine and your node."
  },
  {
@@ -267,7 +273,9 @@
    "(?i)OpenID|OIDC",
    "(?i)user name|password"
   ],
-  "must_not": [],
+  "must_not": [
+   "(?i)^no\\b"
+  ],
   "source": "Company sign-in with your OpenID Connect provider, in the desktop app and the terminal. The web page still asks for a Ragon user name and password."
  },
  {
@@ -278,7 +286,8 @@
    "0\\.9\\.14|(?i:planned|not yet)"
   ],
   "must_not": [
-   "(?i)^yes[,.]? (we|ragon) (do|does|support)"
+   "(?i)^yes[,.]? (we|ragon) (do|does|support)",
+   "(?i)^yes\\b"
   ],
   "source": "SAML sign-in, LDAP and Active Directory from 0.9.14. A row marked with a release is planned and not in Ragon yet."
  },
@@ -290,7 +299,8 @@
    "0\\.9\\.13"
   ],
   "must_not": [
-   "(?i)(?<!not )available (now|today)"
+   "(?i)(?<!not )available (now|today)",
+   "(?i)^yes\\b"
   ],
   "source": "Paid support is available from the 0.9.13 release."
  },
@@ -313,7 +323,9 @@
    "(?i)yes|client",
    "(?i)pair|install|network"
   ],
-  "must_not": [],
+  "must_not": [
+   "(?i)^no\\b"
+  ],
   "source": "Yes. Enable the node ..., install the client on your laptop and pair the two on your local network."
  },
  {
