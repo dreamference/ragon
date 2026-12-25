@@ -131,6 +131,7 @@ def test_the_readme_and_the_sign_in_page_match_the_site() -> None:
         "business_terms",
         "business_node",
         "business_text",
+        "business_video",
         "enterprise_price",
         "enterprise_terms",
         "enterprise_text",
@@ -251,7 +252,7 @@ def test_the_rows_match_the_tracker_now() -> None:
 
 def test_the_support_releases_are_the_band_and_long_term_ones() -> None:
     releases = {row["id"]: row.get("release") for row in ROWS}
-    for key in ("email", "notices", "custom"):
+    for key in ("email", "video", "notices", "custom"):
         assert releases[key] in ENGLISH["companies.available"]
     assert releases["lts"] == "1.0"
 
@@ -313,6 +314,19 @@ def test_the_sizing_table_leads_with_one_dgx_spark_row() -> None:
     rows = sizing.split("<tbody>", 1)[1]
     assert rows.count("DGX Spark") == 1
     assert rows.index("NVIDIA DGX Spark (GB10)") < rows.index("Apple")
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_business_and_enterprise_include_a_video_call_for_serious_problems(code: str) -> None:
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    card = f"<p>{html.escape(strings['companies.business_video'], quote=False)}</p>"
+    page = _page(code)
+    for text in (_band(code), page):
+        assert card in html.unescape(text) or card in text
+    row = page[page.index('data-feature="video"') :].split("</tr>", 1)[0]
+    assert row.count("<svg") == 2 and row.count(f'aria-label="{strings["companies.page_no"]}"') == 1
+    assert strings["companies.page_q_serious"] in html.unescape(page)
+    assert strings["companies.page_a_serious"] in html.unescape(page)
 
 
 def test_the_certification_sentence_claims_no_standard() -> None:
