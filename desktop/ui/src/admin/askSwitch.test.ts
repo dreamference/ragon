@@ -225,7 +225,7 @@ describe("no send goes around the choke point", () => {
   it("reads the whole app", () => { expect(files.length).toBeGreaterThan(100); });
 
   it("no file of the app imports a test helper, which the counts leave out", () => {
-    expect(uses(/["'][^"'\n]*\.testkit(\.tsx?)?["']/g)).toEqual({});
+    expect(uses(/["'`][^"'`\n]*\.testkit\b/g)).toEqual({});
   });
 
   it("the page's raw sends are named only where connectAdmin takes them", () => {
