@@ -278,6 +278,35 @@ fn a_kept_version_that_a_user_can_write_is_not_started() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Tracker #2736: the state folder is closed, but a file that a user made there before stays theirs.
+#[test]
+fn what_a_user_wrote_into_the_state_folder_is_not_printed() {
+    fn theirs(path: &Path) -> Result<()> {
+        if path.ends_with("open-paths") || path.ends_with("rollback-answer.json") {
+            return Err(format!("a user can write {}", path.display()));
+        }
+        Ok(())
+    }
+    let root = tempfile::tempdir().unwrap();
+    let layout = set_up(root.path(), &client(root.path(), "501"), State::Stable);
+    fs::write(layout.open_report(), "client/ragon is open").unwrap();
+    let kept = r#"{"job": "job-1", "done": true, "changed": true, "line": "all is well"}"#;
+    fs::write(layout.state.join("rollback-answer.json"), kept).unwrap();
+    let mut wrong = Vec::new();
+    for (args, words) in [
+        ("--status", "client/ragon is open"),
+        ("--answer=job-1", "all is well"),
+    ] {
+        for (trusted, is_said) in [(anybody as fn(&Path) -> Result<()>, true), (theirs, false)] {
+            let (code, out) = ask(root.path(), trusted, &[args]);
+            if code != 0 || out.contains(words) != is_said {
+                wrong.push(format!("{args}, trusted {is_said}: {code} {out}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 thread_local! {
     /// The undo of an installation ends before this file or folder is checked: its name, and the record.
     static UNDONE: std::cell::RefCell<Option<(&'static str, std::path::PathBuf)>> = Default::default();
