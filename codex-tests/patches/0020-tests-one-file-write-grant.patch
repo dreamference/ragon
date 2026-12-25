@@ -1,0 +1,131 @@
+--- a/codex-rs/exec-server/tests/file_system_unix.rs
++++ b/codex-rs/exec-server/tests/file_system_unix.rs
+@@ -1186,6 +1186,36 @@ async fn file_system_sandboxed_write_preserves_existing_hard_link(
+     Ok(())
+ }
+ 
++/// Ragon (tracker #2588): an edit works in a sandbox that allows only the edited file.
++#[cfg(target_os = "linux")]
++#[test_case(FileSystemImplementation::Local ; "local")]
++#[test_case(FileSystemImplementation::Remote ; "remote")]
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn file_system_sandboxed_write_works_with_one_writable_file(
++    implementation: FileSystemImplementation,
++) -> Result<()> {
++    let context = create_file_system_context(implementation).await?;
++    let tmp = TempDir::new()?;
++    let folder = tmp.path().canonicalize()?;
++    let path = folder.join("note.txt");
++    std::fs::write(&path, "old")?;
++    let mut sandbox = workspace_write_sandbox(path.clone());
++    sandbox.cwd = PathUri::from_host_native_path(&folder)?;
++
++    context
++        .file_system
++        .write_file(
++            &PathUri::from_host_native_path(&path)?,
++            b"new".to_vec(),
++            WriteFileOptions::default(),
++            Some(&sandbox),
++        )
++        .await?;
++
++    assert_eq!(std::fs::read_to_string(&path)?, "new");
++    Ok(())
++}
++
+ #[test_case(FileSystemImplementation::Local ; "local")]
+ #[test_case(FileSystemImplementation::Remote ; "remote")]
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+--- a/codex-rs/linux-sandbox/tests/suite/nested_metadata_tests.rs
++++ b/codex-rs/linux-sandbox/tests/suite/nested_metadata_tests.rs
+@@ -202,3 +202,89 @@ fi
+         assert_eq!(std::fs::read_to_string(path).expect("read file"), expected);
+     }
+ }
++
++/// A file has no `.git` to protect, and bubblewrap cannot make a mount below one: the helper died
++/// with "Can't mkdir parents for .../note.txt/.git: Not a directory" before the command started.
++#[test_case::test_case(false, false; "file")]
++#[test_case::test_case(false, true; "file_with_its_folder_as_cwd")]
++#[test_case::test_case(true, false; "symlink_to_a_file")]
++#[tokio::test]
++async fn sandbox_starts_with_one_writable_file(symlinked: bool, in_its_folder: bool) {
++    if should_skip_bwrap_tests().await {
++        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
++        return;
++    }
++
++    let temp = tempfile::tempdir().expect("tempdir");
++    let folder = temp.path().canonicalize().expect("canonical tempdir");
++    let file = folder.join("note.txt");
++    std::fs::write(&file, "old").expect("write note");
++    std::fs::write(folder.join("other.txt"), "unchanged").expect("write other file");
++    let granted = if symlinked {
++        let alias = folder.join("alias.txt");
++        std::os::unix::fs::symlink(&file, &alias).expect("create file alias");
++        alias
++    } else {
++        file.clone()
++    };
++    let permission_profile = PermissionProfile::from_runtime_permissions(
++        &FileSystemSandboxPolicy::restricted(vec![
++            FileSystemSandboxEntry::new(
++                FileSystemPath::Special {
++                    value: FileSystemSpecialPath::Root,
++                },
++                FileSystemAccessMode::Read,
++            ),
++            FileSystemSandboxEntry::new(
++                AbsolutePathBuf::from_absolute_path(&granted)
++                    .expect("absolute file")
++                    .into(),
++                FileSystemAccessMode::Write,
++            ),
++        ]),
++        NetworkSandboxPolicy::Enabled,
++    );
++    let script = r#"
++set -eu
++printf new > "$1"
++for name in other.txt created.txt .git; do
++    if (printf changed > "$2/$name") 2>/dev/null; then
++        exit 10
++    fi
++done
++if (rm "$2/note.txt") 2>/dev/null; then
++    exit 11
++fi
++"#;
++    let cwd = if in_its_folder {
++        folder.as_path()
++    } else {
++        std::path::Path::new("/")
++    };
++    let output = run_cmd_result_with_permission_profile_for_cwd(
++        &[
++            "/bin/sh",
++            "-c",
++            script,
++            "one-file-test",
++            granted.to_str().expect("UTF-8 file"),
++            folder.to_str().expect("UTF-8 folder"),
++        ],
++        AbsolutePathBuf::from_absolute_path(cwd).expect("absolute cwd"),
++        permission_profile,
++        create_env_from_core_vars(),
++        LONG_TIMEOUT_MS,
++        /*use_legacy_landlock*/ false,
++    )
++    .await
++    .expect("one writable file should start under bubblewrap");
++
++    assert_eq!(
++        (output.exit_code, output.stdout.text, output.stderr.text),
++        (0, String::new(), String::new())
++    );
++    for (name, expected) in [("note.txt", "new"), ("other.txt", "unchanged")] {
++        let text = std::fs::read_to_string(folder.join(name)).expect("read file");
++        assert_eq!(text, expected);
++    }
++}
