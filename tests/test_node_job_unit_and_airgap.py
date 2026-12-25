@@ -402,6 +402,27 @@ Path("mount-probe.json").write_text(
     assert (rw_dir / "disposable-probe.txt").read_text(encoding="utf-8") == "rw-ok"
 
 
+def test_a_job_that_waited_while_the_node_was_set_airgapped_gets_no_network(
+    sandboxed_job_node: dict[str, Any],
+    loopback_listener: tuple[int, list[int]],
+) -> None:
+    """The level counts when the job starts, not only when it was sent (tracker #3701)."""
+    port, connections = loopback_listener
+    config_path: Path = sandboxed_job_node["config"]
+    config_path.write_text('ragon_airgapped = "off"\n', encoding="utf-8")
+    job_id = "20261225-1900-aa3"
+    request = _probe_request(sandboxed_job_node, job_id, port, airgapped="off")
+    assert NodeJob.submit(request, "/usr/local/bin/ragon-admin")["airgapped"] == "off"
+
+    config_path.write_text('ragon_airgapped = "on"\n', encoding="utf-8")
+    assert NodeJob.execute(job_id) == 0
+    finished = NodeJob.read(job_id)
+    assert finished is not None and finished["airgapped"] == "on"
+    probe = _read_committed_probe(sandboxed_job_node["repo"], job_id)
+    assert probe["connect_errno"] == errno.ECONNREFUSED
+    assert connections == []
+
+
 def test_a_malformed_node_config_fails_closed_to_airgapped_on_in_bwrap(
     sandboxed_job_node: dict[str, Any],
     loopback_listener: tuple[int, list[int]],
