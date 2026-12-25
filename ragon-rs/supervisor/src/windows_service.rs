@@ -369,6 +369,7 @@ pub fn install(name: &str, account: &str, command_line: &str, state_dir: &Path) 
             }
         }
         set_security(&service, &service_sddl(&current_user_sid()?))?;
+        crate::beside_state::close(state_dir, account).map_err(io::Error::other)?;
         crate::sidecar_run::close_state_dir(state_dir, account).map_err(io::Error::other)?;
         Ok(())
     };

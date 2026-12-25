@@ -397,7 +397,7 @@ pub fn listener_on(rows: &[(u32, u32)], port: u16) -> Option<u32> {
 pub use win::account_sid;
 
 #[cfg(windows)]
-mod win {
+pub(crate) mod win {
     use windows_sys::Win32::Foundation::{CloseHandle, FALSE, FILETIME};
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -618,17 +618,34 @@ mod win {
     /// Who owns a file or folder, its DACL's entries as [`aces_of`] gives them, which file it is and
     /// what is in it, all through one handle; of a link, the link's own.
     pub fn access(path: &std::path::Path) -> Result<super::Access, String> {
-        access_beside(path, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        access_beside(
+            path,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            true,
+        )
+    }
+
+    /// [`access`] without what is in it.
+    pub fn rights(path: &std::path::Path) -> Result<super::Access, String> {
+        access_beside(
+            path,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            false,
+        )
     }
 
     /// [`access`], refused while any handle to it may write or delete: the access list was asked
     /// when that one was opened, and is not asked again.
     pub fn access_alone(path: &std::path::Path) -> Result<super::Access, String> {
-        access_beside(path, FILE_SHARE_READ)
+        access_beside(path, FILE_SHARE_READ, true)
     }
 
     /// [`access`] beside such other handles as `share` admits.
-    fn access_beside(path: &std::path::Path, share: u32) -> Result<super::Access, String> {
+    fn access_beside(
+        path: &std::path::Path,
+        share: u32,
+        read: bool,
+    ) -> Result<super::Access, String> {
         use std::os::windows::fs::OpenOptionsExt;
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::{LocalFree, PSID};
@@ -641,7 +658,7 @@ mod win {
         const ERROR_SHARING_VIOLATION: i32 = 32;
         let told = |why: String| format!("{}: it or its access list cannot be read: {why}", path.display());
         let file = std::fs::OpenOptions::new()
-            .access_mode(READ_CONTROL | FILE_READ_DATA)
+            .access_mode(READ_CONTROL | if read { FILE_READ_DATA } else { 0 })
             .share_mode(share)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
@@ -683,7 +700,7 @@ mod win {
                 owner: owner.ok_or_else(|| told("no owner".into()))?,
                 aces: aces.map_err(told)?,
                 file: (info.dwVolumeSerialNumber.into(), u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)),
-                content: if folder { None } else { Some(super::content_of(&file).map_err(|e| told(e.to_string()))?) },
+                content: if folder || !read { None } else { Some(super::content_of(&file).map_err(|e| told(e.to_string()))?) },
             })
         }
     }
@@ -920,7 +937,7 @@ pub(crate) fn only_theirs(owner: &str, aces: &[(u8, String, u32)], trusted: &[&s
 }
 
 /// Whether something is at `path`, and is no link.
-fn is_there(path: &Path) -> Result<bool, String> {
+pub(crate) fn is_there(path: &Path) -> Result<bool, String> {
     match path.symlink_metadata() {
         Ok(data) if data.file_type().is_symlink() => Err(format!("{}: it is a link", path.display())),
         Ok(_) => Ok(true),
@@ -1136,27 +1153,33 @@ fn within<'a>(folder: &Path, seen: &'a [Seen]) -> std::collections::BTreeMap<&'a
 /// ones too, so one switched on later finds its folder ready. Run by the elevated install; returns
 /// the folders made.
 pub fn make_private_dirs(state_dir: &Path, plans: &[Plan], account: &str) -> Result<Vec<PathBuf>, String> {
+    private_dirs(state_dir, plans, account, false)
+}
+
+/// [`make_private_dirs`] before the service ever ran: what an existing folder holds is looked at too.
+pub fn make_first_private_dirs(
+    state_dir: &Path,
+    plans: &[Plan],
+    account: &str,
+) -> Result<Vec<PathBuf>, String> {
+    private_dirs(state_dir, plans, account, true)
+}
+
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn private_dirs(
+    state_dir: &Path,
+    plans: &[Plan],
+    account: &str,
+    deep: bool,
+) -> Result<Vec<PathBuf>, String> {
     let (folders, _) = here(state_dir);
     let mut made = Vec::new();
     for plan in plans {
         let dir = folders.data(&plan.id);
+        #[cfg(windows)]
+        crate::beside_state::close_folder(&dir, account, deep)?;
+        #[cfg(not(windows))]
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        if cfg!(windows) {
-            let out = std::process::Command::new("icacls")
-                .args(private_dir_args(&dir, account))
-                .output()
-                .map_err(|e| format!("icacls: {e}"))?;
-            if !out.status.success() {
-                return Err(format!("icacls {}: {}", dir.display(), String::from_utf8_lossy(&out.stdout).trim()));
-            }
-            // Read back what the folder now has (an existing folder too), not what was asked.
-            #[cfg(windows)]
-            {
-                let service = win::account_sid(account)?;
-                let (protected, aces) = win::dacl(&dir)?;
-                dacl_is_private(protected, &aces, &service).map_err(|why| format!("{}: not private: {why}", dir.display()))?;
-            }
-        }
         made.push(dir);
     }
     Ok(made)
