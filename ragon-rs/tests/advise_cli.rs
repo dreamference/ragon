@@ -321,4 +321,70 @@ mod bound_record {
         assert_eq!(handed("RAGON_ADVISOR_URL").as_deref(), Some("http://127.0.0.1:8730"));
         assert_eq!((handed("RAGON_ADVISOR_CA"), handed("RAGON_ADVISOR_PAIRED")), (None, None));
     }
+
+    /// A primary's gate that says whether its cluster has an advisor, and answers for it.
+    async fn primary(advisor: bool) -> wiremock::MockServer {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let gate = MockServer::start().await;
+        let info = if advisor { serde_json::json!({"advisor": true}) } else { serde_json::json!({}) };
+        let models = serde_json::json!({"data": [{"id": "advisor-model", "state": "ready"}]});
+        let advice = r#"{"verdict":"revise","findings":[],"next_step":"return early"}"#;
+        let answer = serde_json::json!({"choices": [{"message": {"content": advice}}]});
+        for (verb, at, body) in [
+            ("GET", "/ragon/v1/info", info),
+            ("GET", "/ragon/v1/advisor/v1/models", models),
+            ("POST", "/ragon/v1/advisor/v1/chat/completions", answer),
+        ] {
+            Mock::given(method(verb)).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_json(body)).mount(&gate).await;
+        }
+        gate
+    }
+
+    async fn paths(gate: &wiremock::MockServer) -> Vec<String> {
+        gate.received_requests().await.unwrap().iter().map(|request| request.url.path().to_string()).collect()
+    }
+
+    /// FRONTDOOR R34, tracker #1122.
+    #[test]
+    async fn a_session_asks_the_clusters_advisor_through_the_primary() {
+        let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // SAFETY: this test runs in its own process and has no worker threads that read the environment.
+        unsafe {
+            std::env::set_var("RAGON_ADVISOR_STATE_DIR", state.path());
+            std::env::set_var("CODEX_HOME", codex.path());
+        }
+        let config = codex.path().join("config.toml");
+        let start = async |gate: &wiremock::MockServer| {
+            inherit(state.path(), &setup::ALL);
+            export_setup_env_for(Some("exec"));
+            ragon_launcher::advise::meet(&gate.uri()).await;
+            register(codex.path(), false);
+            readable(&std::fs::read_to_string(&config).unwrap_or_default())
+        };
+
+        let gate = primary(true).await;
+        let on = start(&gate).await;
+        assert!(on.contains("advise --hook PostToolUse") && on.contains("advise --hook Stop"), "{on}");
+        assert!(on.contains("Advisor on the cluster is reviewing"), "{on}");
+        assert_eq!(handed(setup::DOOR), Some(gate.uri()));
+        assert_eq!(tokio::task::spawn_blocking(|| super::run_cli(&super::args(&["What changed?"]))).await.unwrap(), 0);
+        let asked = ["/ragon/v1/info", "/ragon/v1/advisor/v1/models", "/ragon/v1/advisor/v1/chat/completions"];
+        assert_eq!(paths(&gate).await, asked);
+
+        // No advisor in the cluster: a session as before, and the hooks of the earlier one go.
+        let without = primary(false).await;
+        let none = start(&without).await;
+        assert!(!none.contains("advise --hook") && handed(setup::DOOR).is_none(), "{none}");
+        assert_eq!(paths(&without).await, ["/ragon/v1/info"]);
+
+        // A box with an advisor of its own asks that one, and `off` asks nobody: the gate hears nothing.
+        let gate = primary(true).await;
+        install_loopback(state.path(), "http://127.0.0.1:8730");
+        assert!(start(&gate).await.contains("Advisor on this box is reviewing"));
+        remove(state.path());
+        unsafe { std::env::set_var("RAGON_ADVISOR_LEVEL", "off") };
+        assert!(!start(&gate).await.contains("advise --hook") && handed(setup::DOOR).is_none());
+        assert!(paths(&gate).await.is_empty());
+    }
 }

@@ -90,4 +90,10 @@ pub fn exports(setup: &Setup) -> Vec<(&'static str, String)> {
 
 /// The variables a session never inherits: the launcher removes each one before it sets [`exports`].
 /// `RAGON_ADVISOR_PAIRED` is only removed: `RAGON_ADVISOR_PAIR` says which pairing a session has.
-pub const ALL: [&str; 4] = ["RAGON_ADVISOR_URL", "RAGON_ADVISOR_CA", "RAGON_ADVISOR_PAIR", "RAGON_ADVISOR_PAIRED"];
+/// [`DOOR`] and [`DOOR_NODE`] are set for a session whose cluster has an advisor, and none is set up here.
+pub const ALL: [&str; 6] = ["RAGON_ADVISOR_URL", "RAGON_ADVISOR_CA", "RAGON_ADVISOR_PAIR", "RAGON_ADVISOR_PAIRED", DOOR, DOOR_NODE];
+
+/// The gate of the cluster's primary, for a session that asks the cluster's advisor there.
+pub const DOOR: &str = "RAGON_ADVISOR_DOOR";
+/// The id of that primary, whose pinned CA the gate has to show.
+pub const DOOR_NODE: &str = "RAGON_ADVISOR_DOOR_NODE";

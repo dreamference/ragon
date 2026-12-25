@@ -19,7 +19,7 @@ struct Route {
 }
 
 /// Judges the same host the HTTP client dials.
-pub(crate) fn is_local(host: &str) -> bool {
+pub fn is_local(host: &str) -> bool {
     let Ok(ip) = host.parse::<IpAddr>().map(|ip| ip.to_canonical()) else {
         return false;
     };
