@@ -1519,6 +1519,7 @@ def _set_the_stage(monkeypatch, host, stage):
         ("INBOX_TIMEOUT_S", 0.2),
         ("STOP_WAIT_S", 1.0),
         ("DOCKER_CLI_LIMIT_S", 2.5),
+        ("RESTART_POLICY_LIMIT_S", 0.8),
     ):
         monkeypatch.setattr(psi_watchdog, limit, seconds)
     for call in STAGES[stage][1]:
