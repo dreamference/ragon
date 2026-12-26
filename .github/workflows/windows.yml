@@ -83,7 +83,7 @@ jobs:
       - name: Red on purpose, without the mark that the entries are handed down
         shell: bash
         run: |
-          set -uo pipefail
+          set +e
           rm -f ragon-rs/Cargo.toml
           cd ragon-rs/supervisor
           cp src/state_renewal.rs ../kept.rs
