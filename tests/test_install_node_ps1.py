@@ -570,7 +570,10 @@ def test_only_the_uninstall_removes_the_primarys_watchdog() -> None:
     """Tracker #2072: it stayed behind as a service of the system account, with its program."""
     assert "$NodeSshdConfig ([bool]$RemoveData) $true\n" in INSTALL
     # The clean-up of an install that failed: the watchdog did not come with it.
-    assert "Uninstall-RagonNode $Paths $Tools $Hooks $SshdConfig $NewState $false (-not $StateTaken) | Out-Null" in INSTALL
+    assert (
+        "Uninstall-RagonNode $Paths $Tools $Hooks $SshdConfig $NewState $false (-not $StateTaken) | Out-Null"
+        in INSTALL
+    )
     body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
     body = body[: body.index("\n}\n")]
     assert body.index("Remove-NodeWatchdog") < body.index('"server", "uninstall"')
