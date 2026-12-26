@@ -185,6 +185,7 @@ fn update_with_probe(
         app_running,
         target: None,
         mac_node: None,
+        windows_node: None,
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1009,6 +1010,7 @@ mod through_the_record {
                 app_running: || false,
                 target: Some(MAC.into()),
                 mac_node: None,
+                windows_node: None,
             };
             tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(update_release_from(source))
         };
@@ -1024,6 +1026,108 @@ mod through_the_record {
         let kept = node.kept();
         update(release(true)).unwrap();
         assert_eq!(node.kept(), kept, "the second run found something due");
+    }
+
+    const WINDOWS: &str = "x86_64-pc-windows-msvc";
+
+    /// A Windows node on [`OLD`] with these files in `bin`, on a machine that keeps its previous version.
+    fn windows_node(files: &[(&str, &str)]) -> Node {
+        let mut node = Node::installed();
+        // The folder `bin` of a node is its part of a version here; on Windows that is `current`, which
+        // holds `bin` and `engine`.
+        let tree = node.at("node/bin");
+        let own = [("bin/ragon.exe", OLD), ("bin/ragon-telemetry-export.exe", OLD), ("engine/server.exe", OLD)];
+        for (file, text) in own.iter().chain(files) {
+            let path = tree.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        node.node = Some(node.at("node"));
+        node.adopt();
+        node
+    }
+
+    /// The Windows release [`OLD`], with the archive of its sidecar `voice` or without one.
+    fn windows_release(key: &SigningKey, sidecars: bool) -> Served {
+        let tag = format!("v{OLD}");
+        let mut assets: Vec<(String, Vec<u8>)> = ["ragon", CODE_MODE_HOST, EXPORT_COMMAND]
+            .map(|name| (format!("{name}-{WINDOWS}.gz"), gz(&program(&format!("ragon {OLD}")))))
+            .into();
+        assets.push((format!("{RESCUE_COMMAND}-{WINDOWS}.gz"), gz(&rescue_program())));
+        let sums = |assets: &[(String, Vec<u8>)]| -> String { assets.iter().map(|(name, body)| format!("{}  {name}\n", hex_sha256(body))).collect() };
+        let of_target = sums(&assets);
+        assets.push((format!("ragon-{WINDOWS}.sha256sums"), of_target.into_bytes()));
+        let folder = tempfile::tempdir().unwrap();
+        let input = folder.path().join("in/bin");
+        for (file, text) in [
+            ("sidecars/voice.json", r#"{"schema":1,"id":"voice","label":"Voice","program":"voice\\ragon-voice.exe"}"#),
+            ("sidecars/policy.json", "{}"),
+            ("voice/ragon-voice.exe", "the release's voice"),
+        ] {
+            let path = input.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        // The system's `tar` unpacks the engine. That of Windows reads a zip, this one only its own format.
+        std::fs::write(folder.path().join("server.exe"), "the release's engine").unwrap();
+        let engine = std::process::Command::new("tar").args(["-cf", "-", "-C"]).arg(folder.path()).arg("server.exe").output().unwrap();
+        assets.push((crate::node_update::engine_asset(&tag), engine.stdout));
+        if sidecars {
+            let archive = folder.path().join("sidecars.zip");
+            ragon_node_package::pack::pack(&ragon_node_package::pack::Inputs::new(&tag, "windows-x86_64", &input), &archive).unwrap();
+            assets.push((crate::node_update::sidecar_asset(&tag), std::fs::read(archive).unwrap()));
+        }
+        let signed = sums(&assets);
+        publish(&tag, false, key, assets, signed)
+    }
+
+    fn update_windows(node: &Node, release: &Served) -> anyhow::Result<()> {
+        let record = format!("tag=v{OLD}\nservice=ragon-node\nport=8000\nstate={}\n", node.at("node-state").display());
+        let source = ReleaseSource {
+            api: release.api.clone(),
+            install_dir: Some(node.at("share/ragon/bin")),
+            extra_keys: parse_keys_for_test(&node.key),
+            offer_prerelease: false,
+            running: Some(OLD),
+            here: Some(node.here()),
+            app_running: || false,
+            target: Some(WINDOWS.into()),
+            mac_node: None,
+            windows_node: crate::node_update::parse_record(&record, &node.at("node")),
+        };
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(update_release_from(source))
+    }
+
+    /// A sidecar that is described but whose program is gone is not a whole one (#3731).
+    #[test]
+    fn a_windows_node_in_the_copy_gets_the_sidecar_program_its_release_has() {
+        let node = windows_node(&[("bin/sidecars/voice.json", r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#)]);
+        // A release without sidecars changes nothing.
+        let before = node.files();
+        update_windows(&node, &windows_release(&node.key, false)).unwrap();
+        assert_eq!(node.files(), before);
+
+        let release = windows_release(&node.key, true);
+        update_windows(&node, &release).unwrap();
+        let again = node.at("generations").join(format!("{OLD}-2")).join("node");
+        let read = |file: &str| std::fs::read_to_string(again.join(file)).unwrap();
+        assert_eq!(read("bin/voice/ragon-voice.exe"), "the release's voice");
+        assert_eq!(read("engine/server.exe"), "the release's engine");
+        assert_eq!(read("bin/ragon.exe").into_bytes(), program(&format!("ragon {OLD}")));
+        let kept = node.kept();
+        update_windows(&node, &release).unwrap();
+        assert_eq!(node.kept(), kept, "the second run found something due");
+    }
+
+    /// What cannot be read is not taken for missing: the update ends, and the installed version stays (#3731).
+    #[test]
+    fn a_windows_node_in_the_copy_with_an_unreadable_descriptor_stops_the_update() {
+        let node = windows_node(&[("bin/sidecars/voice.json", "not json"), ("bin/voice/ragon-voice.exe", "voice")]);
+        let (before, kept) = (node.files(), node.kept());
+        let error = format!("{:#}", update_windows(&node, &windows_release(&node.key, true)).unwrap_err());
+        assert!(error.contains("voice.json is not JSON") && error.contains("nothing was installed"), "{error}");
+        assert_eq!((node.files(), node.kept()), (before, kept));
+        assert_eq!(node.starts(), OLD);
     }
 
     /// `ragon-admin` typed by a person and the desktop app both start at an old path, where the fence keeps
@@ -1537,6 +1641,7 @@ mod mac_node_exporter {
                     owner: self.node.owner.clone(),
                     ..found
                 }),
+                windows_node: None,
             };
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()

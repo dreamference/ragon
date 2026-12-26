@@ -337,8 +337,8 @@ fn node_older(node: &crate::node_update::NodeInstall, tag: &str) -> bool {
 }
 
 /// Whether `ragon update` reads release `tag`'s signed sums for the installed node, before it may
-/// return early: a node older than the release, or one on it whose tree describes no sidecars or has no
-/// telemetry exporter (the state the updater from before them leaves). Whether the release has sidecars for it is known
+/// return early: a node older than the release, or one on it whose tree describes no sidecars, lacks the
+/// program of one or has no telemetry exporter (the state the updater from before them leaves). Whether the release has sidecars for it is known
 /// only from the signed sums ([`node_still_due`]), so the asset list alone never ends the run.
 fn node_due(node: &crate::node_update::NodeInstall, tag: &str) -> bool {
     node_older(node, tag) || crate::node_update::lacks_release_sidecars(node, tag, true) || node_lacks_exporter(node, tag)
@@ -366,13 +366,14 @@ fn node_still_due(
 /// What the node in a copy of the installed version lacks of its own release: the telemetry exporter, and,
 /// for a Windows node (its programs in `bin`), the sidecars. With a copy kept (`ragon update
 /// --set-up-rollback`) the node's old folder is not the install, so this is the only node to look at.
-fn copy_lacks(node: &Path) -> (bool, bool) {
+/// Sidecars that cannot be read are an error, never missing ones.
+fn copy_lacks(node: &Path) -> anyhow::Result<(bool, bool)> {
     let bin = node.join("bin");
     if !bin.is_dir() {
-        return (!node.join(EXPORT_COMMAND).is_file(), false);
+        return Ok((!node.join(EXPORT_COMMAND).is_file(), false));
     }
-    let sidecars = crate::node_update::described_sidecars(&bin).map_or(true, |(ids, _)| ids.is_empty());
-    (!bin.join(format!("{EXPORT_COMMAND}.exe")).is_file(), sidecars)
+    let whole = crate::node_update::sidecars_whole(&bin).context("could not tell what this node lacks; nothing was installed")?;
+    Ok((!bin.join(format!("{EXPORT_COMMAND}.exe")).is_file(), !whole))
 }
 
 fn say_current(decision: &Decision, latest: &str) {
@@ -1002,9 +1003,10 @@ struct ReleaseSource {
     here: Option<crate::update_rollback::Here>,
     /// Whether the installed desktop app is running; production asks the machine ([`app_is_running`]).
     app_running: fn() -> bool,
-    /// A test's release target and Mac node; production finds both itself.
+    /// A test's release target and nodes; production finds them itself.
     target: Option<String>,
     mac_node: Option<crate::mac_node_update::MacNode>,
+    windows_node: Option<crate::node_update::NodeInstall>,
 }
 
 impl ReleaseSource {
@@ -1019,6 +1021,7 @@ impl ReleaseSource {
             app_running: app_is_running,
             target: None,
             mac_node: None,
+            windows_node: None,
         })
     }
 }
@@ -1183,7 +1186,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         .and_then(Path::parent)
         .map(|copy| copy.join("node"))
         .filter(|node| version_decision == Decision::UpToDate && node.is_dir())
-        .map_or((false, false), |node| copy_lacks(&node));
+        .map_or(Ok((false, false)), |node| copy_lacks(&node))?;
     if should_short_circuit_before_manifest(
         &version_decision,
         sibling_missing,
@@ -1381,11 +1384,13 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     // The node stages the release's own ragon.exe, whatever the client's file is called.
     // A node in the copy is part of the same version.
     let node_copy = stage.and_then(Path::parent).filter(|copy| binaries_due && copy.join("node").is_dir());
+    let windows = system_of(&target) == "windows";
+    let node_name = |name: &str| if windows && !name.ends_with(".exe") { format!("{name}.exe") } else { name.to_string() };
     let node_binaries: Vec<(String, Vec<u8>)> = if has_node(&node) || node_copy.is_some() {
         binaries
             .iter()
             .enumerate()
-            .map(|(i, (name, bytes))| (if i == 0 { installed_name("ragon") } else { name.clone() }, bytes.clone()))
+            .map(|(i, (name, bytes))| (node_name(if i == 0 { "ragon" } else { name }), bytes.clone()))
             .collect()
     } else {
         Vec::new()
@@ -1435,8 +1440,8 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         }
     };
     if let (Some(copy), Some((_, ragon))) = (node_copy, binaries.first()) {
-        if cfg!(windows) {
-            let live = crate::node_update::installed().context("the record of this node is missing; nothing was installed")?;
+        if windows {
+            let live = source.windows_node.clone().or_else(crate::node_update::installed).context("the record of this node is missing; nothing was installed")?;
             crate::node_update::put_into_copy(copy, &live, tag, &assets, &download, &all_sums, &node_binaries).await?;
         } else {
             let engine = crate::mac_node_update::fetch_engine(tag, &assets, &download, &all_sums).await?;
@@ -4582,11 +4587,16 @@ mod tests {
         let copy = tempfile::tempdir().unwrap();
         let node = copy.path().join("node");
         std::fs::create_dir_all(node.join("bin/sidecars")).unwrap();
-        assert_eq!(copy_lacks(&node), (true, true));
+        assert_eq!(copy_lacks(&node).unwrap(), (true, true));
         std::fs::write(node.join("bin").join(format!("{EXPORT_COMMAND}.exe")), "x").unwrap();
-        assert_eq!(copy_lacks(&node), (false, true));
+        assert_eq!(copy_lacks(&node).unwrap(), (false, true));
         std::fs::write(node.join("bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
-        assert_eq!(copy_lacks(&node), (false, false));
+        assert_eq!(copy_lacks(&node).unwrap(), (false, true), "described, but its program is not there");
+        std::fs::create_dir_all(node.join("bin/voice")).unwrap();
+        std::fs::write(node.join("bin/voice/ragon-voice.exe"), "x").unwrap();
+        assert_eq!(copy_lacks(&node).unwrap(), (false, false));
+        std::fs::write(node.join("bin/sidecars/voice.json"), "{").unwrap();
+        assert!(copy_lacks(&node).is_err(), "what cannot be read is not missing");
     }
 
     #[test]
@@ -4629,6 +4639,8 @@ mod tests {
         // A node with sidecars on the release is current before and after.
         std::fs::create_dir_all(root.join("current/bin/sidecars")).unwrap();
         std::fs::write(root.join("current/bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        std::fs::create_dir_all(root.join("current/bin/voice")).unwrap();
+        std::fs::write(root.join("current/bin/voice/ragon-voice.exe"), "0.9.11").unwrap();
         // #2640: but not without the telemetry exporter, which that updater did not know either, when the
         // release has one (`carries_exporter`).
         assert!(node_due(&node, "v0.9.11"));
@@ -4868,6 +4880,7 @@ mod windows_candidate {
             app_running: || false,
             target: None,
             mac_node: None,
+            windows_node: None,
         };
         let updated = tokio::runtime::Builder::new_current_thread()
             .enable_all()
