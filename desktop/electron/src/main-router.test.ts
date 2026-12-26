@@ -1321,6 +1321,23 @@ it("keeps remote sessions, server sign-in and file editing off by default", asyn
   for (const call of [request, desktop.execFile, desktop.spawn, desktop.messageBox]) expect(call).not.toHaveBeenCalled();
 });
 
+it("tells of a cut-off handoff in every window that is opened, until it is dismissed", async () => {
+  const { agent, handle, own } = fixture();
+  const lines = { "handoff-a": "The changes are in the Git stash.", "handoff-b": "The changes are in the file." };
+  for (const [name, line] of Object.entries(lines)) {
+    fs.mkdirSync(path.join(agent, name));
+    fs.writeFileSync(path.join(agent, name, "interrupted.txt"), line);
+  }
+  const told = async () => Object.fromEntries((await handle({ type: "handoff/interrupted" }, own) as { id: string; text: string }[]).map(({ id, text }) => [id, text]));
+  expect(await told()).toEqual(lines);
+  expect(await told()).toEqual(lines);
+  await handle({ type: "handoff/dismiss", id: "handoff-a" }, own);
+  expect(await told()).toEqual({ "handoff-b": lines["handoff-b"] });
+  await expect(handle({ type: "handoff/dismiss", id: "../sessions" }, own)).rejects.toThrow("not a handoff notice");
+  await handle({ type: "handoff/dismiss", id: "handoff-b" }, own);
+  expect(await told()).toEqual({});
+});
+
 it("tells a window opened during a handoff of the earlier cut-off one once that handoff ended", async () => {
   const { agent, handle, home, own } = fixture();
   switchOn(agent, "remote_sessions");
