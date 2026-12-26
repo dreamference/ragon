@@ -300,9 +300,54 @@ fn sanitize_last_audit(raw: Option<&serde_json::Value>) -> serde_json::Value {
     })
 }
 
+/// Why the telemetry export did not confirm an air gap that is set to on, as the node words it
+/// (`telemetry-export`, `admin/telemetry_export.rs`). The export passes on what the system told it too,
+/// paths included, so any other reason is not repeated.
+const UNCONFIRMED: &[&str] = &[
+    "an environment value keeps the export on",
+    "an environment value keeps the export on: DREAMFERENCE_RAGON_AIRGAPPED says off where the \
+     telemetry export runs, and it overrides this setting; remove it there, restart Ragon and set the \
+     air gap to on again",
+    "the telemetry export still reads the air gap as off",
+    "the export has not ended",
+    "no telemetry export has answered that it reads the air gap as on",
+    "no telemetry export has answered yet",
+    "the note about it cannot be read",
+    "the answer cannot be read",
+];
+const UNCONFIRMED_OTHER: &str = "the telemetry export on the node gives the reason";
+
+/// How the node begins each sentence that ends with such a reason (`admin/native_runner.rs`).
+const UNCONFIRMED_STATUS: &str = "Air-gap is set to on for this node, but not confirmed: ";
+const REFUSED_SET: [&str; 2] = [
+    "The air-gap setting is saved, but Air-gap is not confirmed as on: ",
+    "Air-gap is off for this node, but the telemetry export stays held: ",
+];
+
+/// `start` with the reason that `said` gives after it, if that is a known one (#1700).
+fn with_known_reason(start: &str, said: &str) -> String {
+    let why = said.strip_prefix(start).and_then(|why| why.strip_suffix('.'));
+    let why = why.filter(|why| UNCONFIRMED.contains(why)).unwrap_or(UNCONFIRMED_OTHER);
+    format!("{start}{why}.")
+}
+
+/// A refused change says why too. Its other refusals are the node's own fixed sentences.
+fn sanitize_refused_airgap(response: &mut serde_json::Value) {
+    let Some(summary) = response.pointer_mut("/result/summary") else {
+        return;
+    };
+    let said = summary.as_str().unwrap_or_default();
+    if let Some(start) = REFUSED_SET.iter().find(|start| said.starts_with(**start)) {
+        *summary = serde_json::Value::String(with_known_reason(start, said));
+    }
+}
+
 /// Enforces fail-closed non-secret field projection for Admin sidecar and air-gap actions.
 pub fn sanitize_admin_sidecar_response(action: &str, response: &mut serde_json::Value) {
     if response.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        if action == "airgap.set" {
+            sanitize_refused_airgap(response);
+        }
         return;
     }
     let Some(fields) = response.pointer_mut("/result/fields") else {
@@ -335,6 +380,12 @@ pub fn sanitize_admin_sidecar_response(action: &str, response: &mut serde_json::
                 .or_else(|| fields.get("writable")) // a node of an older release
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
+            // By the levels as they go to the page, which offers Off by them. A set answer has no `configured`.
+            let unconfirmed = (action == "airgap.status" && level == "off" && configured == "on").then(|| {
+                let said = fields.get("unconfirmed").and_then(serde_json::Value::as_str);
+                with_known_reason(UNCONFIRMED_STATUS, said.unwrap_or_default())
+            });
+            let summary = unconfirmed.clone().unwrap_or(format!("Air-gap is {level} for this node."));
             let last_audit = sanitize_last_audit(fields.get("lastAudit"));
             let items: Vec<serde_json::Value> = fields
                 .get("items")
@@ -350,6 +401,13 @@ pub fn sanitize_admin_sidecar_response(action: &str, response: &mut serde_json::
                 "lastAudit": last_audit,
                 "items": items,
             });
+            if let Some(sentence) = unconfirmed {
+                fields["unconfirmed"] = serde_json::Value::String(sentence);
+            }
+            // The node's own summary has the same reason in it.
+            if action == "airgap.status" {
+                response["result"]["summary"] = serde_json::Value::String(summary);
+            }
         }
         "searxng.status" | "google.status" | "images.status" | "voice.status" | "desktop.status" => {
             *fields = sanitize_sidecar_card(fields).unwrap_or_else(|| serde_json::json!({}));
@@ -463,6 +521,67 @@ mod tests {
         }
         assert_eq!(fields["items"][0]["settings"]["connectedAccounts"], 2);
         assert_eq!(fields["items"][1]["settings"]["model"], SPEECH_MODEL);
+    }
+
+    /// #1700: only sentences this server knows go to the page, and the reason is never lost.
+    #[test]
+    fn why_an_air_gap_is_not_confirmed_is_one_of_the_known_sentences() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../vectors/airgap-unconfirmed.json")).unwrap();
+        let answer = |level: &str, configured: &str, said: Option<&str>| {
+            let mut fields = serde_json::json!({ "level": level, "configured": configured, "configWritable": true });
+            if let Some(said) = said {
+                fields["unconfirmed"] = said.into();
+            }
+            let mut wire = serde_json::json!({ "ok": true, "result": {
+                "ok": true, "summary": said.unwrap_or("/home/user/private/summary"), "fields": fields,
+            } });
+            sanitize_admin_sidecar_response("airgap.status", &mut wire);
+            wire
+        };
+        for case in vectors["cases"].as_array().unwrap() {
+            let times = case["repeat"].as_u64().unwrap_or(1) as usize;
+            let said = case["reason"].as_str().map(|why| {
+                format!("Air-gap is set to on for this node, but not confirmed: {}.", why.repeat(times))
+            });
+            let wire = answer("off", "on", said.as_deref());
+            assert_eq!(wire["result"]["fields"]["unconfirmed"], case["shown"], "{}", case["name"]);
+            assert_eq!(wire["result"]["summary"], case["shown"], "{}", case["name"]);
+            assert!(!wire.to_string().contains("/home/user"), "{wire}");
+        }
+        // A refused change has the same reasons in its summary; what else it refuses for stays.
+        for start in [
+            "The air-gap setting is saved, but Air-gap is not confirmed as on: ",
+            "Air-gap is off for this node, but the telemetry export stays held: ",
+        ] {
+            for case in vectors["cases"].as_array().unwrap() {
+                let Some(why) = case["reason"].as_str() else { continue };
+                let why = why.repeat(case["repeat"].as_u64().unwrap_or(1) as usize);
+                let mut wire = serde_json::json!({ "ok": false, "result": {
+                    "ok": false, "refused": "export", "summary": format!("{start}{why}."),
+                } });
+                sanitize_admin_sidecar_response("airgap.set", &mut wire);
+                let shown = case["shown"].as_str().unwrap().split_once("confirmed: ").unwrap().1;
+                assert_eq!(wire["result"]["summary"], format!("{start}{shown}"), "{}", case["name"]);
+            }
+        }
+        let refused = serde_json::json!({ "ok": false, "result": {
+            "ok": false, "refused": "stricter_tier", "summary": "Air-gap stays on.",
+        } });
+        let mut wire = refused.clone();
+        sanitize_admin_sidecar_response("airgap.set", &mut wire);
+        assert_eq!(wire, refused);
+        // An answer without `configured` counts as set to on, and then it has its sentence too.
+        let mut wire = serde_json::json!({ "ok": true, "result": { "ok": true, "fields": { "level": "off" } } });
+        sanitize_admin_sidecar_response("airgap.status", &mut wire);
+        let fields = &wire["result"]["fields"];
+        assert_eq!((&fields["configured"], fields["unconfirmed"].is_string()), (&"on".into(), true), "{wire}");
+        for (level, configured) in [("on", "on"), ("off", "off")] {
+            let wire = answer(level, configured, Some("/home/user/private/reason"));
+            assert!(wire["result"]["fields"].get("unconfirmed").is_none(), "{wire}");
+            assert_eq!(wire["result"]["summary"], format!("Air-gap is {level} for this node."));
+            assert!(!wire.to_string().contains("/home/user"), "{wire}");
+        }
     }
 }
 
