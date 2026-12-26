@@ -4823,10 +4823,12 @@ async fn n1_catalogue_pickers_serve_the_node_choices_and_answer_empty_without_a_
 
 /// The node offers these for `model.list`, and records what reaches it.
 struct ModelRunner {
+    reads: Arc<Mutex<usize>>,
     seen: Arc<Mutex<Vec<Value>>>,
 }
 impl Runner for ModelRunner {
     fn choices(&self, node: String, list: String) -> ragon_web_server::admin::Boxed<Option<Vec<String>>> {
+        *self.reads.lock().unwrap() += 1;
         Box::pin(async move {
             (node == N1 && list == "model.list").then(|| vec!["org/big".into(), "small".into(), "org/../up".into()])
         })
@@ -4842,7 +4844,7 @@ impl Runner for ModelRunner {
 async fn a_pick_with_a_slash_is_sent_on_only_when_the_node_offers_it() {
     let env = env("pick-slash", true, &[]).await;
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let runner = Arc::new(ModelRunner { seen: seen.clone() });
+    let runner = Arc::new(ModelRunner { seen: seen.clone(), reads: Default::default() });
     env.server.admin.set_parts(|parts| parts.runner = runner);
     let named = |name: &str| json!({ "modelName": name });
 
@@ -4863,6 +4865,30 @@ async fn a_pick_with_a_slash_is_sent_on_only_when_the_node_offers_it() {
     let (status, body) = send(&env, &Spec::post("run", run_body(N2, "main-model.set", named("org/big"), 9120))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_denied_action_or_source_never_requests_choices() {
+    let env = env("pick-grants", true, &[]).await;
+    key_user(&env, "admin", json!({}));
+    let store = keyed(&env);
+    let reads = Arc::new(Mutex::new(0));
+    let runner = Arc::new(ModelRunner { seen: Default::default(), reads: reads.clone() });
+    env.server.admin.set_parts(|parts| parts.runner = runner);
+    for (index, actions) in [vec!["model.list".into()], vec!["main-model.set".into()]].iter().enumerate() {
+        store.revoke("u1", "ci", &ragon_web_server::auth::sha256_hex("tok-key")).unwrap();
+        store.mint(&env.server.policy.admin_actions, "u1", "admin", "ci",
+            &ragon_web_server::auth::sha256_hex("tok-key"), actions, "1h").unwrap();
+        let mut refusals = Vec::new();
+        for (offset, name) in ["org/big", "org/absent"].iter().enumerate() {
+            let body = run_body(N1, "main-model.set", json!({"modelName":name}), 9250 + (index * 2 + offset) as u32);
+            let (status, answer) = send(&env, &Spec::post("run", body).as_token("tok-key")).await;
+            assert_eq!(*reads.lock().unwrap(), 0);
+            assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+            refusals.push(answer);
+        }
+        assert_eq!(refusals[0], refusals[1]);
+    }
 }
 
 /// Tracker #4112: one name, `configWritable`, on both routes; a node of an older release says `writable`.

@@ -2254,6 +2254,8 @@ esac
         let inputs = json!({ "modelName": "org/there" });
         assert!(catalogue.vet_inputs("main-model.set", &inputs, &lists(member).await).is_ok());
         assert!(catalogue.vet_inputs("main-model.set", &inputs, &lists(primary).await).is_err());
+        std::fs::remove_file(&ssh).unwrap();
+        assert!(catalogue.vet_inputs("main-model.set", &inputs, &lists(member).await).is_err());
         let _ = std::fs::remove_dir_all(&home);
     }
 

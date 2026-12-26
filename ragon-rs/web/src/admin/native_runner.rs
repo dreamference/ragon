@@ -2921,6 +2921,62 @@ mod tests {
     }
 
     #[test]
+    fn a_file_in_place_of_model_inventory_refuses_both_reads() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = home.path().join(".cache/huggingface/hub");
+        std::fs::create_dir_all(hub.parent().unwrap()).unwrap();
+        std::fs::write(&hub, b"not a directory").unwrap();
+        for request in [json!({"op":"choices","list":"model.list"}), json!({"action":"model.list"})] {
+            let answer = run_one(home.path(), &request);
+            assert_eq!(answer["ok"], false, "{answer}");
+            assert!(answer["summary"].as_str().unwrap().contains(".cache/huggingface/hub"));
+        }
+    }
+
+    #[test]
+    fn setting_the_main_model_requires_and_saves_an_offered_model() {
+        let home = tempfile::tempdir().unwrap();
+        let set = |name| run_one(home.path(), &json!({"action":"main-model.set","inputs":{"modelName":name}}));
+        let policy = user_config_path(home.path());
+        for name in ["plain", "org/model"] {
+            assert_eq!(set(name)["ok"], false);
+            assert!(!policy.exists());
+        }
+        let hub = home.path().join(".cache/huggingface/hub");
+        std::fs::create_dir_all(hub.join("models--org--model")).unwrap();
+        let answer = set("org/model");
+        assert_eq!(answer["ok"], true, "{answer}");
+        let saved = std::fs::read_to_string(&policy).unwrap();
+        assert_eq!(saved.parse::<toml::Table>().unwrap()["model"].as_str(), Some("org/model"));
+        assert_eq!(set("unlisted")["ok"], false);
+        std::fs::remove_dir_all(&hub).unwrap();
+        std::fs::write(&hub, b"not a directory").unwrap();
+        assert_eq!(set("org/model")["ok"], false);
+        assert_eq!(std::fs::read_to_string(policy).unwrap(), saved);
+    }
+
+    #[test]
+    fn native_airgap_status_projects_policy_writability() {
+        let home = tempfile::tempdir().unwrap();
+        let policy = user_config_path(home.path());
+        let writable = || {
+            let result = run_one(home.path(), &json!({"action":"airgap.status"}));
+            assert_eq!(result["ok"], true, "{result}");
+            let mut answer = json!({"ok":true,"result":result});
+            crate::sidecars::sanitize_admin_sidecar_response("airgap.status", &mut answer);
+            answer["result"]["fields"]["configWritable"].as_bool().unwrap()
+        };
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        assert!(writable());
+        assert!(!policy.exists());
+        std::fs::write(&policy, b"").unwrap();
+        assert!(writable());
+        std::fs::remove_file(&policy).unwrap();
+        std::fs::create_dir(&policy).unwrap();
+        assert!(!writable());
+    }
+
+    #[test]
     fn a_file_that_admin_does_not_write_holds_the_air_gap_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("config.toml");
