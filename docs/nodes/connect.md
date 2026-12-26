@@ -241,7 +241,10 @@ directly; see [First sign-in](accounts.md#first-sign-in).
 
 Run `ragon-admin node remove <node>` on the primary. If the node does not confirm that it dropped the
 key, the pairing is kept: run the command again when the node answers. Use `--local-only` only when the
-node is gone, or was reinstalled without the key.
+node is gone, or was reinstalled without the key. If the node lost its record of the primary’s
+signing key, it cannot verify the removal. The primary reports that the node did not leave and
+keeps its pairing key. To make the node a primary of its own, run `ragon-admin node primary --self`
+on that machine.
 
 ### What goes away in 0.9.13
 
