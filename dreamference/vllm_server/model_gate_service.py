@@ -1014,7 +1014,10 @@ class ModelGateService:
             sink.write(data)
             await sink.drain()
             if tap is not None:
-                cls.feed_usage(tap, data)
+                if tap.get("carry") is not None:
+                    cls.feed_usage(tap, data)
+                if (raw_usage := tap.get("raw_usage")) is not None:
+                    raw_usage.feed(data)
 
     @classmethod
     async def pipe_response(
@@ -1044,6 +1047,12 @@ class ModelGateService:
                 note(code)
             if tap is not None:
                 tap["status"] = code
+                if (raw_usage := tap.get("raw_usage")) is not None:
+                    headers = [
+                        (name, line.partition(b":")[2].strip())
+                        for name, line in cls.head_headers(head)
+                    ]
+                    raw_usage.begin(code, headers)
             sink.write(GateCompat.head_with(cls.rewrite_head(head), extra or []))
             await sink.drain()
             break
@@ -1686,7 +1695,7 @@ class ModelGateService:
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Serves one connection: one request, decided, then refused or streamed through."""
         upstream_writer: asyncio.StreamWriter | None = None
-        tasks: list[asyncio.Task] = []
+        tasks: list[asyncio.Task[None]] = []
         tap: dict[str, Any] | None = None
         trace: Any = None  # the request's spans, while telemetry is on
         seat = contextlib.ExitStack()  # of a request that goes past the cluster's door
@@ -1722,7 +1731,7 @@ class ModelGateService:
             )
             if admitted is None or engine_head is None:
                 return
-            user, _, forward = admitted
+            user, subject, forward = admitted
             opened = await self.open_engine(seat, method, path)
             if opened is None:
                 self.note(trace, "unreachable")
@@ -1731,7 +1740,7 @@ class ModelGateService:
             upstream_reader, upstream_writer = opened
             upstream_writer.write(engine_head + (forward[1] or b""))
             await upstream_writer.drain()
-            tap = self.answer_tap(method, path, headers)
+            tap = self.direct_answer_tap(request, subject)
             if tap is not None and user not in ("", NO_USER):
                 tap["user"] = user
             tasks = [
@@ -1767,8 +1776,22 @@ class ModelGateService:
             left = bool(tasks) and not tasks[1].done()
             await self.close_connection(tasks, (upstream_writer, writer))
             seat.close()
-            self.end_tap(tap, left=left)
+            await self.finish_direct_answer(tap, tasks, left=left)
             self.note(trace, "finish")
+
+    async def finish_direct_answer(
+        self, tap: dict[str, Any] | None, tasks: list[asyncio.Task[None]], *, left: bool
+    ) -> None:
+        """Finish observing usage after both connections closed."""
+        self.end_tap(tap, left=left)
+        if (
+            tap is not None
+            and (raw_usage := tap.get("raw_usage")) is not None
+            and tasks
+            and not tasks[1].cancelled()
+            and tasks[1].exception() is None
+        ):
+            await raw_usage.finish(self.log)
 
     async def head_for_engine(
         self,
@@ -2089,6 +2112,35 @@ class ModelGateService:
     def caller_key(cls) -> str | None:
         """The reference of the API key this request came with; None without one."""
         return CALLER_KEY.get()
+
+    def direct_answer_tap(
+        self, request: tuple[str, str, list[tuple[bytes, bytes]]], subject: str | None
+    ) -> dict[str, Any] | None:
+        """Add raw usage observation to a direct request's existing usage tap."""
+        tap = self.answer_tap(*request)
+        raw_usage = self.raw_usage_tap(request, subject)
+        if raw_usage is None:
+            return tap
+        return {**(tap or {}), "raw_usage": raw_usage}
+
+    def raw_usage_tap(
+        self, request: tuple[str, str, list[tuple[bytes, bytes]]], subject: str | None
+    ) -> Any:  # noqa: ANN401 - a container module loaded only for primary generation requests
+        """Observe raw usage only when the node record identifies this gate as primary."""
+        method, path, headers = request
+        if method != POST or path not in gate_adapters.GENERATION_PATHS:
+            return None
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        node_id = node.get("node_id")
+        if (
+            not isinstance(node_id, str)
+            or not node_id
+            or node_id != node.get("primary_id")
+            or node.get("secondary") is not False
+        ):
+            return None
+        raw_usage = self.load_key_usage("model_gate_raw_usage").ModelGateRawUsage
+        return raw_usage(self.state_dir, subject, path, headers)
 
     def answer_tap(
         self,
