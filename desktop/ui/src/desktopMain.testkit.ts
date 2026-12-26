@@ -15,8 +15,23 @@ export type Sent = { type: string; [key: string]: unknown };
 export const sent: Sent[] = [];
 
 let pending = 0;
+let running = 0;
 /** How many messages the page has sent that the main process has not answered yet. */
 export const inflight = () => pending;
+/**
+ * Resolves when no answer of the real code (git, the worktree and the folder checks) is running any more. A test's clean-up
+ * waits for this before it removes the folders: such an answer runs a real git with that folder as its working directory, and
+ * Windows refuses to remove a folder a running process stands in (EPERM). A message a test holds back on purpose (`first`
+ * has not let it through) has started nothing and is not waited for. Throws when an answer runs longer than `timeoutMs`.
+ */
+export async function settled(timeoutMs = 20_000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  await new Promise((resolve) => setTimeout(resolve, 0)); // a message sent a moment ago has not reached the real code yet
+  while (running > 0) {
+    if (Date.now() > end) throw new Error(`${running} answer(s) of the main process's real code still running after ${timeoutMs} ms`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
 
 type Other = (message: Sent) => Promise<unknown> | undefined;
 
@@ -39,6 +54,14 @@ export function installMain(worktreeHome: string | null, other: Other = () => un
       sent.push(message);
       const stood = await first(message);
       if (stood !== undefined) return stood;
+      running++;
+      try {
+        return await real(message);
+      } finally {
+        running--;
+      }
+  };
+  const real = async (message: Sent): Promise<unknown> => {
       const text = (key: string) => String(message[key]);
       switch (message.type) {
         case "git/repos": return git.repositories(message.cwd);
