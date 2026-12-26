@@ -516,8 +516,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     ragon_node_locator::set_service_primary(ragon_web_server::primary_only::service_primary);
     // The environment as the terminal gave it, before anything below changes it (#885).
     daemon_env::note();
-    // The name the desktop app gave this server; the commands it runs do not see it (#4384).
-    browser_first_run::take_instance();
     // `--refine`/`--no-refine` are Ragon's (refine.rs), already turned into its variable.
     let args = refine::without_flags(args);
     // `--compat` is the launcher's too (compat.rs): already turned into its variable, checked below.

@@ -426,7 +426,7 @@ fn published() -> std::sync::MutexGuard<'static, Vec<(PathBuf, std::fs::File)>> 
 }
 
 /// Carries the name the desktop app gives to the server it starts.
-const INSTANCE_ENV: &str = "RAGON_APP_SERVER_INSTANCE";
+const INSTANCE_ENV: &str = "CODEX_RAGON_APP_SERVER_INSTANCE";
 
 /// Names this process among all servers that ever run in a home. A process id does not: the system
 /// gives it out again, and two containers that share a home can have the same one alive in both. As no
@@ -447,16 +447,20 @@ fn instance_from(given: Option<String>) -> String {
 }
 
 fn instance() -> &'static str {
-    INSTANCE.get_or_init(|| instance_from(std::env::var(INSTANCE_ENV).ok()))
+    INSTANCE.get_or_init(|| instance_from(None))
 }
 
-/// Reads the name the app gave and takes it out of the environment: a server that one of this
-/// server's commands starts is another one.
-pub(crate) fn take_instance() {
-    instance();
-    // SAFETY: on the launcher's start-up path, before the Codex session spawns threads of its own,
-    // as `auth::start` does for its variables.
-    unsafe { std::env::remove_var(INSTANCE_ENV) };
+/// Consumes the desktop's one-use identity. The pinned dotenv loader reserves the CODEX_ prefix,
+/// so home settings cannot supply this value to a later child launcher.
+///
+/// # Safety
+/// Call only at process entry, before starting any other threads.
+pub unsafe fn take_instance() {
+    if let Some(name) = std::env::var_os(INSTANCE_ENV) {
+        // SAFETY: the caller guarantees single-threaded startup.
+        unsafe { std::env::remove_var(INSTANCE_ENV) };
+        INSTANCE.get_or_init(|| instance_from(name.into_string().ok()));
+    }
 }
 
 /// Where the app-server with this process id and instance keeps its record.
