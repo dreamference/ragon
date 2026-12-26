@@ -12,7 +12,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as realGit from "../../electron/src/git";
-import { installMain, sent } from "./desktopMain.testkit";
+import { installMain, settled, sent } from "./desktopMain.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -66,8 +66,9 @@ beforeEach(async () => {
   requests = [];
   started = [];
 });
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount());
+  await settled();
   host.remove();
   delete window.electronBridge;
   delete window.ragonWindowType;
