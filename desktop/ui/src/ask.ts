@@ -85,14 +85,21 @@ export function insideFolder(path: string, folder: string): boolean {
   return root !== "" && (inner.startsWith(`${root}/`) || inner.startsWith(`${root}\\`));
 }
 
+/** Whether a path is from the root of a system where a backslash is an ordinary character of a name (Linux, macOS). */
+const fromSlash = (path: string) => path.startsWith("/");
+
+/** `insideFolder` by the rules of the system the folder is on: `/w/a\copy` is beside `/w/a`, not in it. */
+export const within = (path: string, folder: string): boolean =>
+  fromSlash(folder) ? path.startsWith(`${folder.replace(/\/+$/, "")}/`) && folder.replace(/\/+$/, "") !== "" : insideFolder(path, folder);
+
 /** Whether a path is a folder or inside it, however Windows spells the two: `C:/x`, `C:\x` and `c:\X` are one folder there. */
 export function sameOrInside(path: string, folder: string): boolean {
   const spelled = (each: string) => {
     const plain = plainPath(each);
-    return (/^([A-Za-z]:|\\\\)/.test(plain) ? plain.replace(/\//g, "\\").toLowerCase() : plain).replace(/[\\/]+$/, "");
+    return fromSlash(plain) ? plain.replace(/\/+$/, "") : (/^([A-Za-z]:|\\\\)/.test(plain) ? plain.replace(/\//g, "\\").toLowerCase() : plain).replace(/[\\/]+$/, "");
   };
   const root = spelled(folder);
-  return root !== "" && (spelled(path) === root || insideFolder(spelled(path), root));
+  return root !== "" && (spelled(path) === root || within(spelled(path), root));
 }
 
 /** Whether a path is inside an Ask scratch folder: under the host's Ask root, or of the folder's shape. */

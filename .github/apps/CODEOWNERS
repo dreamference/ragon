@@ -656,6 +656,8 @@
 /desktop/ui/src/admin/production.ts               @dreamference/desktop
 /desktop/ui/src/admin/accessSignin.test.ts        @dreamference/desktop
 /desktop/ui/src/DeskView.tsx                    @dreamference/desktop
+/desktop/ui/src/destination.ts                  @dreamference/desktop
+/desktop/ui/src/destination.test.ts             @dreamference/desktop
 /desktop/ui/src/desk.ts                         @dreamference/desktop
 /desktop/ui/src/desk.test.ts                    @dreamference/desktop
 /desktop/ui/src/desk-approvals.ts               @dreamference/desktop

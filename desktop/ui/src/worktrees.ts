@@ -6,13 +6,13 @@
 
 import type { WorktreeLink } from "./prefs";
 
-import { insideFolder } from "./ask";
+import { within } from "./ask";
 
 /** Where a path sits relative to `from`, carried over to `to`: a worktree's folder in the local checkout and back. */
 export function carry(path: string, from: string, to: string): string {
   const base = from.replace(/[\\/]+$/, "");
   if (path === base) return to;
-  return insideFolder(path, base) ? `${to.replace(/[\\/]+$/, "")}${path.slice(base.length)}` : path;
+  return within(path, base) ? `${to.replace(/[\\/]+$/, "")}${path.slice(base.length)}` : path;
 }
 
 /** A Windows path with one separator and no case, for comparing (it does not tell folders apart by case); any other path as it is (a backslash can be part of its name). */
@@ -23,7 +23,7 @@ export function repoRoot(folder: string, roots: string[]): string | null {
   const [root] = roots;
   if (!root) return null;
   const [inner, outer] = [oneSeparator(folder), oneSeparator(root)];
-  return inner === outer || insideFolder(inner, outer) ? root : null;
+  return inner === outer || within(inner, outer) ? root : null;
 }
 
 /** The folder a thread's next turn runs in: its worktree folder, or the same folder in the local checkout after a hand-off. */

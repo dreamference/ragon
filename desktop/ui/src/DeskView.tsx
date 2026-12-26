@@ -3,6 +3,7 @@
 // offered as default and created on first use, and the three-column plain workspace (Files, Preview
 // with "What Ragon made" and "What Ragon looked at", and Steps with "Show details").
 
+import type { Claim } from "./destination";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { ArtifactView } from "./ArtifactView";
@@ -58,7 +59,10 @@ export function DeskHeaderSwitch(props: { mode: FolderViewMode; onToggle: () => 
  */
 export function TaskFolderDialog(props: {
   client: RpcClient;
-  onPick: (folder: string) => void;
+  /** The folder, and for the default one the claim it was asked with. */
+  onPick: (folder: string, claim?: Claim) => void;
+  /** The default folder was asked for: it is the next chat's place from then on, though it is found or made later. */
+  onDefault?: () => Claim;
   onClose: () => void;
   notice: (error: unknown) => void;
 }) {
@@ -66,12 +70,14 @@ export function TaskFolderDialog(props: {
 
   const pick = async (useDefault: boolean) => {
     setBusy(true);
+    const claim = useDefault ? props.onDefault?.() : undefined;
     try {
       const folder = useDefault
         ? await ensureDeskFolder(props.client, await bridge.homeFolder())
         : await bridge.chooseFolder();
-      if (folder) props.onPick(folder);
+      if (folder) props.onPick(folder, ...(claim ? [claim] : []));
     } catch (error) {
+      claim?.fail(`The folder ${DEFAULT_DESK_FOLDER_LABEL} could not be made.`);
       props.notice(error);
     } finally {
       setBusy(false);

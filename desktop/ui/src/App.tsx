@@ -11,7 +11,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 
-import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskThread, sameOrInside, turnInput, viewTabs, type Attached } from "./ask";
+import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, isAskThread, turnInput, viewTabs, within, type Attached } from "./ask";
 import * as bridge from "./bridge";
 import { mayLackLocalNetwork, modelWait, needsNodeChoice, otherNodeChoices, pickable, primaryWait } from "./nodechoice";
 import { copyText } from "./clipboard";
@@ -108,6 +108,7 @@ import { chronological, moveToSection, nextAttention, pinnedFirst, readThreadPag
 import { TerminalHub, decode, terminalMessage, type TerminalSession } from "./terminal";
 import { answersFor, composerOf, type WindowsState } from "./windows";
 import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
+import { AT_START, Destination, modeAt, type NextChat } from "./destination";
 import { CloudTaskView } from "./CloudTaskView";
 import { ApprovalStrip } from "./ApprovalStrip";
 import { ChatMenu } from "./ChatMenu";
@@ -248,6 +249,8 @@ const IMAGE_TYPES = /^image\/(png|jpe?g|gif|webp)$/i;
 
 /** The notice a new thread without a folder gets; it goes once a folder is named. */
 const NAME_THE_FOLDER = "Name the project folder for the new chat.";
+
+const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [state, dispatch] = useReducer(reduce, initialState, (initial) => ({ ...initial, stops: readStops() }));
@@ -396,38 +399,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [linkAsked, setLinkAsked] = useState<{ url: string; thread: string | null; airgappedOn: boolean } | null>(null);
   /** An Ask question being continued in a project (DESKTOP §16 B33, ContinueDialog.tsx); busy while it is forked. */
   const [continuing, setContinuing] = useState<{ thread: Thread; label: string; busy: boolean } | null>(null);
-  // Where the next chat starts: a folder (`newCwd`) or a named project (`newProject`). `setNewCwd` and `setNewProject` are a
-  // choice of it: a link still being looked up no longer applies (#3874), and a permanent worktree works in itself again (#3795).
-  const [newCwd, putNewCwd] = useState("");
-  const [newProject, putNewProject] = useState<string | null>(null);
-  /** Counts those choices, so that an answer that comes late can tell that a newer one was made. */
-  const placeTurn = useRef(0);
-  /** Why nothing is sent from the new chat: a link named its folder, which is still looked up or was not found. */
-  const linkHeld = useRef<string | null>(null);
+  // Where the next new chat goes (destination.ts): every way to a place sets it when it begins, and Send reads only this.
+  const [next, showNext] = useState<NextChat>(AT_START);
+  const destination = useMemo(() => new Destination(showNext), []);
   /** The prompt the last link put into the new chat's draft. */
   const linkPrompt = useRef<string | null>(null);
-  /** Whether Local, Worktree or Cloud was picked after the place was chosen. */
-  const [modePicked, setModePicked] = useState(false);
-  const placeChosen = () => {
-    placeTurn.current += 1;
-    linkHeld.current = null;
-    setModePicked(false);
-  };
-  const setNewCwd = (folder: string) => {
-    placeChosen();
-    putNewCwd(folder);
-  };
-  const setNewProject = (id: string | null) => {
-    placeChosen();
-    putNewProject(id);
-  };
+  /** The choice that counted when Create was pressed in the project dialog: a newer one, or closing the dialog, keeps the new project from taking its place. */
+  const creatingFrom = useRef<number | null>(null);
   const [taskFolderOpen, setTaskFolderOpen] = useState(false);
   const [deskDetails, setDeskDetails] = useState<string | null>(null);
   const [deskStart, setDeskStart] = useState<{ id: string; cwd: string; entries: FsReadDirectoryEntry[] } | null>(null);
   // The folder named, the notice asking for it goes (it stayed until a restart).
   useEffect(() => {
-    if (newCwd.trim()) dispatch({ type: "dropNotice", message: NAME_THE_FOLDER });
-  }, [newCwd]);
+    if (next.folder) dispatch({ type: "dropNotice", message: NAME_THE_FOLDER });
+  }, [next.folder]);
   const [view, setView] = useState<View>(initialView);
   // One draft per thread (drafts.ts); `setDraft` writes the one in front, `setDraftFor` a named one.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -488,10 +473,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, []);
   /** Knowledge files removed in the project dialog, counted: the project's page reads its files again. */
   const [knowledgeChanges, setKnowledgeChanges] = useState(0);
-  // Where a message would go now, and where one would have gone when a permanent worktree was asked for.
-  const sendPlace = useRef("");
-  sendPlace.current = JSON.stringify([view, state.selected, newProject, newCwd]);
-  const worktreeAskedFrom = useRef<string | null>(null);
+  /** A permanent worktree is being made: one at a time, so a second click makes no second one. */
+  const makingPermanent = useRef(false);
+  /** The permanent worktrees made in this window: they are kept as such though saving the preference failed (#3795). */
+  const [madePermanent, setMadePermanent] = useState<string[]>([]);
   const [projectMenu, setProjectMenu] = useState<string | null>(null);
   /** The thread being exported (exportthread.ts) and the home folder its paths are redacted against. */
   /** The menu on a file's path (DESKTOP §16 B14). */
@@ -507,14 +492,18 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [pluginFocus, setPluginFocus] = useState<string | null>(null);
   const [exporting, setExporting] = useState<{ thread: Thread; title: string; home: string | null } | null>(null);
   const draggedHeader = useRef<string | null>(null);
+  const projectReads = useRef(0);
   const loadProjects = useCallback(async () => {
+    const read = ++projectReads.current;
     try {
       const answer = (await client.request("project/list", { limit: 200 })) as { data?: Project[] };
-      setServerProjects(answer.data ?? []);
+      if (read === projectReads.current) setServerProjects(answer.data ?? []);
     } catch {
-      setServerProjects([]);
+      // What was read before stays: without its project a new chat would lose the project's name, instructions and folder (#3874).
     }
   }, [client]);
+  /** A project just made or changed here, in the list at once: a chat may start in it before the list is read again. */
+  const keepProject = (project: Project) => setServerProjects((list) => (list.some((each) => each.id === project.id) ? list.map((each) => (each.id === project.id ? project : each)) : [...list, project]));
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findAt, setFindAt] = useState(0);
@@ -658,17 +647,23 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   const [tasks, setTasks] = useState<TaskView[]>([]);
   const [wtSettings, setWtSettings] = useState<WorktreeSettings>(worktreeSettings(null));
+  const wtSettingsRef = useRef(wtSettings);
+  wtSettingsRef.current = wtSettings;
   const [windowChoice, setNewChoice] = useState<NewThreadChoice>({ mode: "local", base: null, withChanges: true, environment: null, cloudEnvironment: null });
+  /** Whether the user picked a mode, which the one in config.toml, read late or again, does not replace; and whether that one was read. */
+  const modeKnown = useRef({ picked: false, read: false });
   /** The project a new thread or question starts in, while it is still shown. */
-  const startingProject = newProject ? shownProjects(serverProjects).find((project) => project.id === newProject) ?? null : null;
-  // A permanent worktree, made or still being made, is itself the checkout to work in: a chat started there makes no second one
-  // and does not go to the cloud, unless that was picked after the worktree was chosen. The window's own choice is kept for other folders (#3795).
-  const startFolder = (startingProject ? primaryFolder(startingProject) : null) ?? newCwd.trim();
-  const startsInPermanent = worktreeAskedFrom.current === sendPlace.current || prefs.permanentWorktrees.some((root) => sameOrInside(startFolder, root));
-  const newChoice: NewThreadChoice = startsInPermanent && !modePicked ? { ...windowChoice, mode: "local", cloudEnvironment: null } : windowChoice;
+  const startingProject = next.project ? shownProjects(serverProjects).find((project) => project.id === next.project) ?? null : null;
+  /** The folder the next chat starts in: the project's own, or the one that was chosen. */
+  const newCwd = (startingProject ? primaryFolder(startingProject) : null) ?? next.folder.trim();
+  const permanentWorktrees = useMemo(() => [...new Set([...prefs.permanentWorktrees, ...madePermanent])], [prefs.permanentWorktrees, madePermanent]);
+  // A permanent worktree is itself the checkout to work in: a chat started there makes no second one and does not go to the
+  // cloud, unless that was picked after the worktree was chosen. The window's own choice is kept for other folders (#3795).
+  const newChoice = modeAt(next, newCwd, permanentWorktrees, windowChoice);
   /** The user's own pick of where the new chat runs. */
   const pickChoice: typeof setNewChoice = (choice) => {
-    setModePicked(true);
+    modeKnown.current.picked = true;
+    destination.pick();
     setNewChoice(choice);
   };
   const [cloudEnvs, setCloudEnvs] = useState<bridge.CloudEnvironment[]>([]);
@@ -809,11 +804,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       configRead.current = null;
       const configured = readUserConfig();
       dispatch({ type: "server", status: "ready" });
+      // Its folder is where the next chat starts, unless one was chosen or named by a link meanwhile; until it is known, nothing is sent (#3874).
+      const followed = linkFollowed.current;
+      const launch = bridge.workTarget().then((target) => {
+        destination.launched({ folder: (followed ? null : target?.cwd) ?? "" });
+        return target;
+      }, (error: unknown) => {
+        destination.launched({ failed: `The folder this window was opened for could not be read: ${reason(error)}.` });
+        notice(error);
+        return null;
+      });
       const [list, permissions, level, launchTarget, stored] = await Promise.all([
         client.request("thread/list", { limit: 200 }),
         client.request("permissionProfile/list", {}),
         bridge.airgapped(null),
-        bridge.workTarget(),
+        launch,
         loadPrefs(),
       ]);
       dispatch({ type: "threads", list: list.data });
@@ -846,7 +851,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         const desktop = (config as { desktop?: Record<string, unknown> | null } | null)?.desktop;
         setWtSettings(worktreeSettings(desktop));
         // Local or Worktree for new threads: the user's choice, shared with `/worktree on|off`.
-        setNewChoice((choice) => (choice.mode === "cloud" ? choice : { ...choice, mode: defaultCheckout(desktop) }));
+        modeKnown.current.read = true;
+        if (!modeKnown.current.picked) setNewChoice((choice) => ({ ...choice, mode: defaultCheckout(desktop) }));
         setBoard({ on: boardOn(config), sqliteHome: sqliteHome(config) });
       }).catch(() => {});
       client.request("configRequirements/read", undefined).then((answer) => {
@@ -858,8 +864,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       client.request("model/list", {}).then((answer) => setModels((answer as { data?: Model[] }).data ?? [])).catch(() => setModels([]));
       // A browser has no launch target: `ragon web` answers null.
       const target = linkFollowed.current ? null : launchTarget;
-      // Not over a folder that was chosen, or named by a link, while the window was connecting.
-      if (target?.cwd && placeTurn.current === 0) putNewCwd(target.cwd);
       if (target?.page === "settings") linkRef.current(target);
       // The window opened for an automation's run (a notification, with every window closed).
       if (!POPOUT && target?.automationRun !== undefined) linkRef.current(target);
@@ -896,7 +900,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     } catch (error) {
       notice(error);
     }
-  }, [client, notice, openRepos, readUserConfig]);
+  }, [client, destination, notice, openRepos, readUserConfig]);
 
   const loadProjectsRef = useRef(loadProjects);
   loadProjectsRef.current = loadProjects;
@@ -1174,7 +1178,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (active) await client.interruptTurn(before.id, active).catch(() => {});
       await client.request("thread/unsubscribe", { threadId: before.id }).catch(() => {});
       await bridge.incognito.forget(before.id);
-      setTabs((list) => list.filter((tab) => !(tab.kind === "file" && insideFolder(tab.path, before.cwd))));
+      setTabs((list) => list.filter((tab) => !(tab.kind === "file" && within(tab.path, before.cwd))));
     })().catch((error: unknown) => notice(`The incognito question could not be deleted: ${error instanceof Error ? error.message : String(error)}`));
   }, [incognitoShown?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1439,11 +1443,25 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     };
   };
 
+  /** The new chat's mode. A first message that overtakes config.toml or the preferences waits for the mode and the permanent worktrees in them. */
+  const settledChoice = async (cwd: string): Promise<NewThreadChoice> => {
+    if (HOST !== "electron" || modeKnown.current.read || modeKnown.current.picked) return newChoice;
+    const { desktop } = ((await readUserConfig()) ?? {}) as { desktop?: Record<string, unknown> | null };
+    wtSettingsRef.current = worktreeSettings(desktop);
+    const stored = prefsRef.current === DEFAULT_PREFS ? await loadPrefs() : prefsRef.current;
+    return modeAt(next, cwd, [...stored.permanentWorktrees, ...permanentWorktrees], { ...windowChoice, mode: defaultCheckout(desktop) });
+  };
+
   // A second send while the first one's thread is still starting starts no second thread.
   const startingThread = useRef(false);
   const startThread = async (browserUse = false): Promise<Thread | null> => {
     if (startingThread.current) return null;
-    const cwd = (startingProject ? primaryFolder(startingProject) : null) ?? newCwd.trim();
+    const held = heldBecause();
+    if (held) {
+      notice(held);
+      return null;
+    }
+    const cwd = newCwd;
     if (startingProject && !primaryFolder(startingProject)) {
       notice(`The project ${startingProject.name} has no folder: add one in Edit project, or ask in Ask.`);
       return null;
@@ -1455,7 +1473,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     dispatch({ type: "dropNotice", message: NAME_THE_FOLDER });
     startingThread.current = true;
     try {
-      if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd, browserUse);
+      const choice = await settledChoice(cwd);
+      if (choice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd, choice, browserUse);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
       const reviewFields = await commandReviewFields();
       const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
@@ -1483,16 +1502,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   /** A new thread in a new managed worktree (§2.6): created, bound to the thread, its setup run, the oldest cleaned up. */
-  const startInWorktree = async (cwd: string, browserUse = false): Promise<Thread> => {
+  const startInWorktree = async (cwd: string, choice: NewThreadChoice, browserUse = false): Promise<Thread> => {
     const reviewFields = await commandReviewFields();
-    const created = await bridge.worktrees.create(cwd, newChoice.base, newChoice.withChanges && !newChoice.base, wtSettings.root);
+    const created = await bridge.worktrees.create(cwd, choice.base, choice.withChanges && !choice.base, wtSettingsRef.current.root);
     const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
     if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
     await bridge.worktrees.bind(created.root, started.thread.id).catch(notice);
     setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: cwd, location: "worktree", snapshot: null });
     dispatch({ type: "opened", thread: started.thread });
     setDrawer(false);
-    const environment = newEnvs.find((entry) => entry.file === newChoice.environment) ?? null;
+    const environment = newEnvs.find((entry) => entry.file === choice.environment) ?? null;
     if (environment?.setup.trim()) {
       updatePrefs({ bottomPanel: true });
       bridge.runTask(cwd, environment.file, "setup", created.cwd, started.thread.id).catch(notice);
@@ -1503,23 +1522,24 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** Keeps the most recent managed worktrees (Settings › Worktrees), snapshotting the ones it removes. */
   const cleanUp = async (sourceCwd: string, spare: string | null) => {
-    if (!wtSettings.autoCleanup) return;
+    const settings = wtSettingsRef.current;
+    if (!settings.autoCleanup) return;
     try {
       // Counted across repositories (DESKTOP §16 B25): every repository a thread or project of this window works in.
-      const sources = wtSettings.acrossRepos
+      const sources = settings.acrossRepos
         ? [sourceCwd, ...new Set(projects(state, askRoot, (thread) => projectFolder(thread, links)).map((group) => group.cwd).filter((folder) => folder && folder !== sourceCwd))]
         : [sourceCwd];
-      const listed = cleanupPool(await Promise.all(sources.map((source, index) => bridge.worktrees.list(source, wtSettings.root).catch((error) => {
+      const listed = cleanupPool(await Promise.all(sources.map((source, index) => bridge.worktrees.list(source, settings.root).catch((error) => {
         if (index === 0) throw error;
         return [];
       }))));
       const running = Object.values(state.threads).filter((entry) => entry.activeTurnId).map((entry) => entry.thread.id);
       const kept = protectedOwners(running, state.selected, prefsRef.current.pinnedThreads);
-      const victims = cleanupVictims(listed.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0 })), wtSettings.keep, kept, prefsRef.current.permanentWorktrees, spare);
+      const victims = cleanupVictims(listed.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0 })), settings.keep, kept, [...prefsRef.current.permanentWorktrees, ...permanentWorktrees], spare);
       for (const checkout of victims) {
         const owner = listed.find((entry) => entry.root === checkout)?.owner ?? null;
         const source = listed.find((entry) => entry.root === checkout)?.sourceRoot ?? sourceCwd;
-        const kept = await bridge.worktrees.remove(source, checkout, wtSettings.root, owner ?? `cleanup-${Date.now()}`);
+        const kept = await bridge.worktrees.remove(source, checkout, settings.root, owner ?? `cleanup-${Date.now()}`);
         if (owner && prefsRef.current.worktreeThreads[owner]) setLink(owner, { ...prefsRef.current.worktreeThreads[owner], snapshot: kept });
       }
     } catch (error) {
@@ -1581,10 +1601,19 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   /** A folder chosen as where to work: a new chat there, so nothing goes on to a chat or a project left behind (#3874). */
-  const newChatIn = (folder: string) => {
+  const newChatIn = (folder: string, checkout = false) => {
     newThread();
-    setNewProject(null);
-    setNewCwd(folder);
+    destination.choose({ folder, checkout });
+  };
+
+  /** A named project chosen as where to work or ask. One with no folder has none in Work; Ask keeps the folder that was chosen for Work. */
+  const chooseProject = (project: Project, where: View) =>
+    destination.choose({ project: project.id, folder: (where === "work" ? primaryFolder(project) : destination.known().folder) ?? "" });
+
+  /** The same, for a new chat or question there. */
+  const newChatFor = (project: Project, where: View) => {
+    chooseProject(project, where);
+    dispatch({ type: "select", threadId: null });
   };
 
   const addFiles = (files: Iterable<File>, paths: (string | null)[] = []) => {
@@ -1897,19 +1926,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     promptHistory.push(words ? `/init ${words}` : "/init");
   };
 
-  /** Whether what would be sent now is for the new chat that waits for its permanent worktree (#3795). */
-  const worktreeHolds = () => worktreeAskedFrom.current === sendPlace.current;
-  const WORKTREE_PENDING = "The new permanent worktree is still being made. Your message is kept: send it again once the worktree is there.";
-
-  /** Why nothing may be sent from what is on screen yet, or null: its folder is not known (#3795, #3874). */
-  const heldBecause = () => (worktreeHolds() ? WORKTREE_PENDING : view === "work" && !selected ? linkHeld.current : null);
+  /** Why nothing may be sent from what is on screen yet, or null: the new chat's place is not known (#3795, #3874). It is asked of
+   * the state itself and of what is on screen, so an answer that came a moment ago does not let a message go to the place before it. */
+  const heldBecause = () => (view === "work" && !selected ? destination.current.held ?? next.held : null);
 
   const send = async (text: string, mode: "default" | "steer" | "queue") => {
     const message = text.trim();
     if (sending) return;
-    const held = heldBecause();
-    if (held) return notice(held);
     const slash = parseSlash(message);
+    // `/chat` and `/project` choose another place, which is what a message that is held needs.
+    const held = slash?.command.name === "chat" || slash?.command.name === "project" ? null : heldBecause();
+    if (held) return notice(held);
     if (slash) {
       setDraft("");
       return runCommand(slash.command, slash.args);
@@ -1956,7 +1983,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     await client.request("thread/archive", { threadId });
     // Archiving deletes a managed worktree (a snapshot is kept for Restore), never a permanent one.
     const link = links[threadId];
-    if (link && bridge.git.available() && !prefs.permanentWorktrees.includes(link.checkout)) {
+    if (link && bridge.git.available() && !permanentWorktrees.includes(link.checkout)) {
       bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, threadId)
         .then((kept) => setLink(threadId, { ...link, snapshot: kept })).catch(notice);
     }
@@ -2008,15 +2035,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** A project made with no folder gets one of its own (Add folder), and the next thread starts there. */
   const addProjectFolder = async (project: Project) => {
-    const turn = placeTurn.current;
+    const claim = destination.begin(`The folder of ${project.name} is still being made. Your message is kept: send it again in a moment.`, { project: project.id });
+    dispatch({ type: "select", threadId: null });
     try {
       const folder = await giveFolder(client, project);
+      keepProject({ ...project, roots: [{ path: folder }] } as Project);
       await loadProjects();
-      if (placeTurn.current !== turn) return;
-      setNewProject(project.id);
-      setNewCwd(folder);
-      dispatch({ type: "select", threadId: null });
+      claim.resolve({ project: project.id, folder });
     } catch (error) {
+      claim.fail(`The folder of ${project.name} could not be made.`);
       notice(error instanceof bridge.ProjectFolderError ? error.message : error);
     }
   };
@@ -2071,7 +2098,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         await client.request("thread/delete", { threadId: thread.id });
         done.push(thread.id);
         const link = links[thread.id];
-        if (link && bridge.git.available() && !prefs.permanentWorktrees.includes(link.checkout)) {
+        if (link && bridge.git.available() && !permanentWorktrees.includes(link.checkout)) {
           bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, thread.id).catch(notice);
         }
         dispatch({ type: "notification", notification: { method: "thread/deleted", params: { threadId: thread.id } } as ServerNotification });
@@ -2501,14 +2528,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** A thread with no project (Ctrl+Alt+O): it works in the home folder. */
   const standaloneThread = async () => {
-    const turn = placeTurn.current;
+    showView("work");
+    newThread();
+    const claim = destination.begin("The home folder is still being looked up. Your message is kept: send it again in a moment.");
     try {
-      const home = await bridge.homeFolder();
-      if (placeTurn.current !== turn) return;
-      showView("work");
-      newChatIn(home);
+      claim.resolve({ folder: await bridge.homeFolder() });
     } catch (error) {
-      notice(error);
+      const why = `The home folder could not be found: ${reason(error)}.`;
+      if (claim.fail(why)) notice(why);
     }
   };
 
@@ -2576,8 +2603,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (target.prompt) {
         linkPrompt.current = target.prompt;
         // This prompt names no folder: it does not wait for, or move to, the one an earlier link named.
-        placeTurn.current += 1;
-        linkHeld.current = null;
+        destination.withoutLink();
       }
       return;
     }
@@ -2587,19 +2613,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       setDraftFor(draftKeyOf("work", null), (current) => (current === earlier ? "" : current));
     }
     linkPrompt.current = target.prompt ?? null;
-    const turn = (placeTurn.current += 1);
-    linkHeld.current = `The folder the link names is still being looked up: ${asked ?? wanted}. Your message is kept: send it again in a moment.`;
-    // A new chat that waited for its permanent worktree is left for the link's.
-    if (worktreeAskedFrom.current !== null) worktreeAskedFrom.current = "";
-    const startIn = (folder: string) => {
-      if (placeTurn.current !== turn) return;
-      setNewProject(null);
-      setNewCwd(folder);
-    };
+    const claim = destination.begin(`The folder the link names is still being looked up: ${asked ?? wanted}. Your message is kept: send it again in a moment.`, {}, true);
+    const startIn = (folder: string) => void claim.resolve({ folder });
     const notFound = (why: string) => {
-      if (placeTurn.current !== turn) return;
-      linkHeld.current = `${why} Choose a folder or a project for this chat first.`;
-      notice(linkHeld.current);
+      if (claim.fail(why)) notice(destination.current.held);
     };
     void (async () => {
       if (asked) {
@@ -2937,25 +2954,26 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /**
    * A permanent worktree of the project: a project of its own, never cleaned up. The click leaves the
-   * open chat or named project for a new chat on the project, and that chat moves into the worktree
-   * once the folder exists. Until then nothing is sent from it (`send`, `runCommand`), however it was
-   * reached again (New chat, the folder's header). A user who went elsewhere is left there (#3795).
+   * open chat or named project for a new chat on the project, which moves into the worktree once the
+   * folder exists; until then nothing is sent from it. If it cannot be made, the chat stays on the
+   * project. Whoever chose another place meanwhile is left there (#3795).
    */
   const permanentWorktree = async (project: string) => {
-    if (worktreeAskedFrom.current !== null) return notice("A permanent worktree is already being made.");
-    newChatIn(project);
-    // `sendPlace` as it is once that new chat is on screen.
-    worktreeAskedFrom.current = JSON.stringify(["work", null, null, project]);
+    if (makingPermanent.current) return notice("A permanent worktree is already being made.");
+    makingPermanent.current = true;
+    newThread();
+    const claim = destination.begin("The new permanent worktree is still being made. Your message is kept: send it again once the worktree is there.", { folder: project, checkout: true });
     try {
       const created = await bridge.worktrees.create(project, null, false, wtSettings.root);
-      updatePrefs({ permanentWorktrees: [...prefsRef.current.permanentWorktrees, created.root] });
-      if (!worktreeHolds()) return;
-      // Not `setNewCwd`: Worktree or Cloud picked while the folder was being made still holds.
-      putNewCwd(created.cwd);
+      claim.resolve({ folder: created.cwd, checkout: true });
+      setMadePermanent((roots) => [...roots, created.root]);
+      // With those a refused write left out, so that the next one saves them too.
+      updatePrefs({ permanentWorktrees: [...new Set([...prefsRef.current.permanentWorktrees, ...madePermanent, created.root])] });
     } catch (error) {
+      claim.resolve({ folder: project });
       notice(error);
     } finally {
-      worktreeAskedFrom.current = null;
+      makingPermanent.current = false;
     }
   };
 
@@ -3551,7 +3569,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const findNodes = () => {
     if (HOST !== "electron") return;
     bridge.nodes.list().then((list) => setOtherNodes(otherNodeChoices(list.nodes))).catch(() => setOtherNodes([]));
-    const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
     void Promise.all([
       bridge.cloud.environments().catch((error) => ({ enabled: true, environments: [], error: reason(error) })),
       bridge.cloud.tasks().catch((error) => ({ enabled: true, ...NO_CLOUD_TASKS, error: reason(error) })),
@@ -3676,13 +3693,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** A project in the sidebar: its name (a click makes it where the next thread or question starts), its menu, its threads. */
   const projectSection = (project: Project, threads: Thread[], where: "ask" | "work") => (
-    <section key={`project-${project.id}`} className={`project server-project${newProject === project.id ? " starting" : ""}`}>
-      <h2 title={[project.name, ...project.roots.map((root) => root.path)].join("\n")} {...dragHeader(`project:${project.id}`)} onClick={() => {
-        setNewProject(project.id);
-        const primary = primaryFolder(project);
-        if (where === "work" && primary) setNewCwd(primary);
-        dispatch({ type: "select", threadId: null });
-      }}>
+    <section key={`project-${project.id}`} className={`project server-project${next.project === project.id ? " starting" : ""}`}>
+      <h2 title={[project.name, ...project.roots.map((root) => root.path)].join("\n")} {...dragHeader(`project:${project.id}`)} onClick={() => newChatFor(project, where)}>
         <Icon name="folderTree" size={14} />{project.name}
         {needsFolder(project, where) ? <span className="planned-note" title="This project has no folder: Add folder, in its menu, gives it one."> no folder</span> : null}
         <span className="menu-anchor">
@@ -3690,11 +3702,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             onClick={(event) => { event.stopPropagation(); setProjectMenu(projectMenu === project.id ? null : project.id); }}><Icon name="more" size={12} /></button>
           {projectMenu === project.id ? (
             <span className="menu" role="menu" aria-label={`Project ${project.name}`} onClick={(event) => { event.stopPropagation(); setProjectMenu(null); }}>
-              <button role="menuitem" onClick={() => { setNewProject(project.id); const primary = primaryFolder(project); if (where === "work" && primary) setNewCwd(primary); dispatch({ type: "select", threadId: null }); }}>{where === "ask" ? "New question in this project" : "New chat in this project"}</button>
+              <button role="menuitem" onClick={() => newChatFor(project, where)}>{where === "ask" ? "New question in this project" : "New chat in this project"}</button>
               <button role="menuitem" onClick={() => setProjectDialog({ project })}>Edit project…</button>
               {needsFolder(project, where) ? <button role="menuitem" onClick={() => void addProjectFolder(project)}>Add folder</button> : null}
               <button role="menuitem" onClick={() => void archiveProjectChats(project)}>Archive chats</button>
-              <button role="menuitem" onClick={() => { if (newProject === project.id) putNewProject(null); void setProjectMetadata(project, { [REMOVED_KEY]: "1" }, `Remove ${project.name}`); }}>Remove from the sidebar</button>
+              <button role="menuitem" onClick={() => { if (next.project === project.id) destination.leaveProject(); void setProjectMetadata(project, { [REMOVED_KEY]: "1" }, `Remove ${project.name}`); }}>Remove from the sidebar</button>
             </span>
           ) : null}
         </span>
@@ -4020,11 +4032,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             )}
           </>
         )}
-        {view === "work" && prefs.permanentWorktrees.length > 0 && !found ? (
+        {view === "work" && permanentWorktrees.length > 0 && !found ? (
           <section className="project permanent">
             <h2>Permanent worktrees</h2>
-            {prefs.permanentWorktrees.map((checkout) => (
-              <button key={checkout} className="thread" title={checkout} onClick={() => newChatIn(checkout)}>
+            {permanentWorktrees.map((checkout) => (
+              <button key={checkout} className="thread" title={checkout} onClick={() => newChatIn(checkout, true)}>
                 <span className="thread-label"><Icon name="gitFork" size={12} /> {checkout.split(/[\\/]/).slice(-2).join("/")}</span>
               </button>
             ))}
@@ -4206,16 +4218,24 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               onSelectRepo={setSelectedRepo}
               onClose={() => setReposOpen(false)}
               onOpenRepo={async (repo) => {
-                const { opened, thread } = await openRepoForWork(repo, {
-                  servedModel,
-                  existingThreads: Object.values(stateRef.current.threads).map((entry) => entry.thread),
-                  request: (method, params) => client.request(method, (method === "thread/start" ? { ...params, ...windowToolFields() } : params) as never) as Promise<{ thread: Thread }>,
-                });
-                loader.markLoaded(thread.id);
-                setNewCwd(opened.cwd);
-                setReposOpen(false);
-                dispatch({ type: "opened", thread });
-                setGitTick((tick) => tick + 1);
+                // The repository is the place from the click on; one that opens after another place or chat was chosen is only listed.
+                const claim = destination.begin(`The repository ${repo} is still being opened. Your message is kept: send it again in a moment.`);
+                dispatch({ type: "select", threadId: null });
+                try {
+                  const { opened, thread } = await openRepoForWork(repo, {
+                    servedModel,
+                    existingThreads: Object.values(stateRef.current.threads).map((entry) => entry.thread),
+                    request: (method, params) => client.request(method, (method === "thread/start" ? { ...params, ...windowToolFields() } : params) as never) as Promise<{ thread: Thread }>,
+                  });
+                  loader.markLoaded(thread.id);
+                  const counted = claim.resolve({ folder: opened.cwd });
+                  if (counted) setReposOpen(false);
+                  dispatch(counted && selectedRef.current === null ? { type: "opened", thread } : { type: "loaded", thread });
+                  setGitTick((tick) => tick + 1);
+                } catch (error) {
+                  claim.fail(`The repository ${repo} could not be opened.`);
+                  throw error;
+                }
               }}
             />
           ) : null}
@@ -4230,7 +4250,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             startingProject ? (
               <ProjectPage key={startingProject.id} project={startingProject} title={askTitle} notice={notice} knowledgeChanges={knowledgeChanges}
                 questions={askThreads(Object.values(state.threads).map((entry) => entry.thread), askRoot).filter((thread) => thread.projectId === startingProject.id)}
-                onOpen={(id) => void openThread(id)} onEdit={() => setProjectDialog({ project: startingProject })} onLeave={() => putNewProject(null)} />
+                onOpen={(id) => void openThread(id)} onEdit={() => setProjectDialog({ project: startingProject })} onLeave={() => destination.leaveProject()} />
             ) : <div className="empty ask-empty">
               <RagonMark size={56} />
               <h1 title={desktopText(airgap?.level === "on" ? "askWithoutProjectOffline" : "askWithoutProject")}>{sharedText("admin.ask.title")}</h1>
@@ -4363,10 +4383,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             folder={view === "work" ? newCwd.trim() : ""}
             onChoose={(id) => {
               const chosen = listedProjects.find((project) => project.id === id);
-              if (!chosen) return;
-              setNewProject(id);
-              const primary = primaryFolder(chosen);
-              if (view === "work" && primary) setNewCwd(primary);
+              if (chosen) chooseProject(chosen, view);
             }}
             onNewProject={() => setProjectDialog({ project: null })}
             onNewTaskInFolder={view === "work" && bridge.git.available() ? () => setTaskFolderOpen(true) : undefined}
@@ -4483,11 +4500,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       ) : null}
       {taskFolderOpen && view === "work" && !selected ? (
         <TaskFolderDialog client={client} notice={notice} onClose={() => setTaskFolderOpen(false)}
-          onPick={(folder) => {
-            setNewProject(null);
-            setNewChoice({ ...newChoice, mode: "local", cloudEnvironment: null });
-            setNewCwd(folder);
+          onDefault={() => destination.begin("The folder for this task is still being made. Your message is kept: send it again in a moment.")}
+          onPick={(folder, claim) => {
             setTaskFolderOpen(false);
+            if (!claim) destination.choose({ folder });
+            // A place chosen while the default folder was made stays, and so does its mode (#3874).
+            else if (!claim.resolve({ folder })) return;
+            modeKnown.current.picked = true;
+            setNewChoice({ ...newChoice, mode: "local", cloudEnvironment: null });
             document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
           }} />
       ) : null}
@@ -4613,18 +4633,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} notice={notice} onClose={() => setExporting(null)} /> : null}
       {sshProjectOpen ? <SshProjectDialog onClose={() => setSshProjectOpen(false)} /> : null}
       {projectDialog ? (
-        <ProjectDialog client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
+        <ProjectDialog client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => { creatingFrom.current = null; setProjectDialog(null); }}
+          onCreate={() => { creatingFrom.current = destination.current.turn; }}
           onKnowledgeChange={() => setKnowledgeChanges((count) => count + 1)}
           onSaved={(saved) => {
-            setProjectDialog(null);
+            keepProject(saved);
             void loadProjects();
-            if (!projectDialog.project) {
-              // A new project is where the next thread (or question) starts.
-              setNewProject(saved.id);
-              const primary = primaryFolder(saved);
-              if (primary) setNewCwd(primary);
-              dispatch({ type: "select", threadId: null });
-            }
+            if (projectDialog.project) return setProjectDialog(null);
+            const from = creatingFrom.current;
+            creatingFrom.current = null;
+            // Closed while it was being made: another dialog may be open by now, and the place is as it was left.
+            if (from === null) return;
+            setProjectDialog(null);
+            // A new project is where the next thread (or question) starts, unless a place was chosen while it was being made (#3874).
+            if (from === destination.current.turn) newChatFor(saved, "work");
           }} />
       ) : null}
       {searchOpen ? (
