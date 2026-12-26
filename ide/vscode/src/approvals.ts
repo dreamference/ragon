@@ -1,9 +1,10 @@
 /** File-change approvals answered from the panel or a native diff, and the guard for unsaved edits (IDE spec §5). */
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import * as vscode from "vscode";
+import { shownChanges, type ShownChange } from "../../../desktop/shared/shown-changes";
 import { diffPathKey, type DiffDocuments, type ShownProposal } from "./diff";
 import { fillText } from "./strings";
 
@@ -24,8 +25,9 @@ const REFUSING = ["decline", "cancel"];
 
 interface Pending {
   id: RequestId;
-  /** The request as it came: an answer says which one it is for. */
+  /** The request as it came, and the host's own value for it: an answer says which one it is for. */
   params: Record<string, unknown>;
+  arrival: unknown;
   /** The change it asks about; null when the request does not say. */
   item: string | null;
   /** Every field of the request is known here and can be read. */
@@ -34,6 +36,8 @@ interface Pending {
   more: boolean;
   /** The approving answers the request takes. */
   offered: readonly string[];
+  /** What a diff shows may not be what is asked: the change came, or was told otherwise, after the request. For good. */
+  stale: boolean;
 }
 
 interface Change {
@@ -47,10 +51,10 @@ interface ChangeItem {
   turn: string;
   /** Where the changes are; null when the host cannot tell. */
   changes: Change[] | null;
-  /** Each entry of the newest list is known here and can be read. */
-  whole: boolean;
-  /** The path and the kind of each entry of the newest list, as they came. */
-  scope: unknown;
+  /** The files of the newest list; null when an entry is not known here or cannot be read. */
+  shown: ShownChange[] | null;
+  /** Tells the newest list from another one, with its texts. */
+  digest: string;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -71,26 +75,6 @@ function wholeRequest(params: Record<string, unknown>): boolean {
   const { reason = null, grantRoot = null } = params;
   return onlyFields(params, REQUEST_FIELDS) && (reason === null || typeof reason === "string") &&
     (grantRoot === null || (typeof grantRoot === "string" && grantRoot.trim() !== ""));
-}
-
-/** Whether every entry of a list of changes is known and can be read: one that is not could be anything. */
-function wholeChanges(raw: unknown): boolean {
-  return Array.isArray(raw) && raw.length > 0 && raw.every((value) => {
-    const entry = record(value);
-    const kind = record(entry?.kind);
-    if (!entry || !kind || !onlyFields(entry, ["path", "kind", "diff"])) return false;
-    if (typeof entry.path !== "string" || !entry.path.trim() || typeof entry.diff !== "string") return false;
-    if (kind.type === "add" || kind.type === "delete") return onlyFields(kind, ["type"]);
-    // `movePath` is an older server's spelling.
-    const moves = [kind.move_path, kind.movePath].filter((move) => move !== null && move !== undefined);
-    return kind.type === "update" && onlyFields(kind, ["type", "move_path", "movePath"]) &&
-      moves.every((move) => typeof move === "string" && move.trim() !== "" && move === moves[0]);
-  });
-}
-
-/** What a card says of a list of changes it showed: the path and the kind of each. */
-function scopeOf(raw: unknown): unknown {
-  return Array.isArray(raw) ? raw.map((entry) => [record(entry)?.path, record(entry)?.kind]) : null;
 }
 
 /**
@@ -166,7 +150,7 @@ export class ApprovalSession {
 
   constructor(
     private readonly placeOf: (thread: string) => string | null,
-    private readonly send: (answer: { id: RequestId; result: { decision: string }; seen: { method: string; params: unknown } }) => Promise<void>,
+    private readonly send: (answer: { id: RequestId; result: { decision: string }; seen: { method: string; params: unknown; arrival: unknown; item: { changes: ShownChange[] } | null } }) => Promise<void>,
     private readonly documents: DiffDocuments,
     private readonly changed: () => void,
   ) {}
@@ -184,10 +168,11 @@ export class ApprovalSession {
       const key = JSON.stringify(frame.id);
       const before = this.pending.get(key);
       const change = frame.method === FILE_CHANGE;
-      if (before && change && isDeepStrictEqual(before.params, params ?? {})) return;
+      // The filter gives a request that is sent again while it waits the value it had.
+      if (before && change && before.arrival === frame.arrival) return;
       // A newer request under the id, of whatever kind, ends this one.
       this.settle(key);
-      if (change) this.ask(frame.id, params ?? {});
+      if (change) this.ask(frame.id, params ?? {}, frame.arrival);
       return;
     }
     if (!params) return;
@@ -218,33 +203,47 @@ export class ApprovalSession {
     const key = itemKey(turn, id);
     const raw = patch ? params.changes : item?.changes;
     const changes = parseChanges(raw, this.placeOf(params.threadId));
+    const digest = createHash("sha256").update(JSON.stringify(raw) ?? "").digest("hex");
+    if (this.items.get(key)?.digest !== digest) this.outdate(key);
     this.items.delete(key);
-    this.items.set(key, { turn, changes, whole: wholeChanges(raw), scope: scopeOf(raw) });
+    this.items.set(key, { turn, changes, shown: shownChanges(raw, "with texts"), digest });
     if (this.items.size > MAX_ITEMS) this.items.delete(this.items.keys().next().value!);
     if (this.waiting) this.changed();
     if (done && item?.status === "completed" && changes) void this.warnLanded(key);
   }
 
   /** One file change request, kept also when it does not say what it is about: such a request takes no Accept. */
-  private ask(id: unknown, params: Record<string, unknown>): void {
+  private ask(id: unknown, params: Record<string, unknown>, arrival: unknown): void {
     if (typeof id !== "string" && typeof id !== "number") return;
     const turn = turnOf(params);
+    const item = turn && typeof params.itemId === "string" ? itemKey(turn, params.itemId) : null;
+    // The server answers the newest question about a change: an older one would get its answer.
+    if (item !== null) this.outdate(item);
     this.pending.set(JSON.stringify(id), {
       id,
       params,
-      item: turn && typeof params.itemId === "string" ? itemKey(turn, params.itemId) : null,
+      arrival,
+      item,
       whole: wholeRequest(params),
       more: Boolean(params.reason) || Boolean(params.grantRoot),
       offered: offeredBy(params.availableDecisions),
+      stale: item === null || !this.items.has(item),
     });
     this.changed();
+  }
+
+  /** What the waiting requests about this change were asked with is not what a diff of it shows now. */
+  private outdate(item: string): void {
+    for (const request of this.pending.values()) if (request.item === item) request.stale = true;
   }
 
   /** A newer message about a change that does not say whose turn it is: what is held of that change may be old. */
   private doubt(params: Record<string, unknown>): void {
     const id = typeof params.itemId === "string" ? params.itemId : record(params.item)?.id;
     for (const [key, item] of this.items) {
-      if (JSON.parse(key)[1] === id) this.items.set(key, { ...item, whole: false });
+      if (JSON.parse(key)[1] !== id) continue;
+      this.items.set(key, { ...item, shown: null });
+      this.outdate(key);
     }
     if (this.waiting) this.changed();
   }
@@ -254,16 +253,8 @@ export class ApprovalSession {
     const request = this.answered(message);
     if (!request) return;
     const decision = record((message as Record<string, unknown>).result)?.decision;
-    const blocked = this.refusal(request, decision) ?? this.otherList(request, message, decision);
+    const blocked = this.refusal(request, decision);
     if (blocked) throw new Error(blocked);
-  }
-
-  /** Why the list of files the card says it showed is not the newest one; null when it is, or the card says nothing of it. */
-  private otherList(request: Pending, message: unknown, decision: unknown): string | null {
-    const shown = record(record(record(message)?.seen)?.item)?.changes;
-    if (shown === undefined || REFUSING.includes(decision as string)) return null;
-    const newest = request.item === null ? undefined : this.items.get(request.item)?.scope;
-    return isDeepStrictEqual(scopeOf(shown), newest) ? null : this.documents.strings.approvalReplaced;
   }
 
   /** The panel's answer reached the child: the diff takes none any more. */
@@ -285,7 +276,7 @@ export class ApprovalSession {
   private notTaken(request: Pending, decision: unknown): string | null {
     const item = request.item === null ? undefined : this.items.get(request.item);
     // Files the host cannot name are files nobody checked, for unsaved edits or anything else.
-    if (!request.whole || !item?.whole || !item.changes) return this.documents.strings.approvalUnshown;
+    if (!request.whole || !item?.shown || !item.changes) return this.documents.strings.approvalUnshown;
     return request.offered.includes(decision as string) ? null : this.documents.strings.approvalNotOffered;
   }
 
@@ -307,7 +298,7 @@ export class ApprovalSession {
   /** Whether the title bar of `shown` offers Accept. Unsaved edits do not hide it: pressing it names the file to save. */
   offersAccept(shown: ShownProposal): boolean {
     const request = this.requestOf(shown);
-    return request !== null && this.notTaken(request, "accept") === null && this.showsAll(shown, request);
+    return request !== null && this.notTaken(request, "accept") === null && this.showsAll(shown, request) && !request.stale;
   }
 
   /** Sends the answer given in the title bar of `shown`; returns why it was not sent, or null. */
@@ -318,9 +309,11 @@ export class ApprovalSession {
       const blocked = this.refusal(request, decision);
       if (blocked) return blocked;
       if (!this.showsAll(shown, request)) return this.documents.strings.approvalPartial;
+      if (request.stale) return this.documents.strings.approvalReplaced;
     }
+    const changes = request.item === null ? null : this.items.get(request.item)?.shown;
     try {
-      await this.send({ id: request.id, result: { decision }, seen: { method: FILE_CHANGE, params: request.params } });
+      await this.send({ id: request.id, result: { decision }, seen: { method: FILE_CHANGE, params: request.params, arrival: request.arrival, item: changes ? { changes } : null } });
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }

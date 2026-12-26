@@ -8,7 +8,6 @@
 // The editor supplies its display language for panel messages.
 
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import {
   POLICY,
   airgapThread,
@@ -24,6 +23,7 @@ import {
 // Plain Node, no Electron: the desktop app's own reading of the Ask folders, so both hosts tell an Ask thread the same way.
 import { env } from "vscode";
 import { stringsFor } from "./strings";
+import { WaitingRequests } from "./waiting";
 import { automationsEnabledByRequirements, folderOf, isWorkFolder } from "../../../desktop/electron/src/ask";
 
 export { POLICY, airgapThread, levelMatters, namedPrompt };
@@ -143,54 +143,25 @@ export const MAX_PLACES = 4096;
 export const MAX_PENDING = 256;
 export const STATE_LIMIT = "app-server state limit exceeded";
 
-/** How many ids of one child are remembered; after that each answer has to say which request it saw. */
-const MAX_USED = 65_536;
-
-/** A request of the server that waits for an answer. */
-interface Asked {
-  method: string;
-  params: unknown;
-  /** Its id had another request before. */
-  reused: boolean;
-}
-
-function sameRequest(request: Asked, method: unknown, params: unknown): boolean {
-  return request.method === method && isDeepStrictEqual(request.params, params);
-}
-
-/** Whether an answer only refuses, which no request can be harmed by. */
-function refuses(answer: JsonObject): boolean {
-  if (!("result" in answer)) return true;
-  const decision = isObject(answer.result) ? answer.result.decision : undefined;
-  return ["decline", "cancel", "denied", "abort"].includes(decision as string);
-}
-
 /**
  * The filter of one `ragon app-server` child: the server's requests still waiting on an answer and
  * the folder of each thread the server named. A new child starts with a new filter (`reset`).
  */
 export class PolicyFilter {
-  private readonly pending = new Map<string, Asked>();
-  /** The ids that waited when a child ended; their cards may still be open. */
-  private readonly left = new Set<string>();
-  /** The ids that have had a request: a card that does not say which it saw could be an older one's. */
-  private readonly used = new Set<string>();
+  private readonly pending = new WaitingRequests();
   private readonly places = new Map<string, string>();
 
   constructor(private readonly policy: Policy = POLICY) {}
 
   /** Forgets every pending request and thread folder: the child exited or a new one started. */
   reset(): void {
-    // The next child counts its ids from the start: only the cards still open can be taken for its own.
-    this.used.clear();
-    for (const key of this.pending.keys()) this.left.add(key);
     this.pending.clear();
     this.places.clear();
   }
 
   /** The server's requests still waiting on the panel's answer, by their JSON id. */
   pendingRequests(): string[] {
-    return [...this.pending.keys()];
+    return this.pending.keys();
   }
 
   /** The folder the server named for a thread, where its air-gap level is read; null when unknown. */
@@ -198,7 +169,7 @@ export class PolicyFilter {
     return this.places.get(threadId) ?? null;
   }
 
-  /** One line the child wrote on stdout. A server request is remembered until it is answered or resolved. */
+  /** One line the child wrote on stdout. A server request is remembered until it is answered or resolved, and the panel gets it with its `arrival` (waiting.ts). */
   fromServer(line: string): FromServer | null {
     if (line.trim() === "") return null;
     let value: unknown;
@@ -219,36 +190,23 @@ export class PolicyFilter {
       return { stateLimit: true };
     }
     if (place) this.places.set(place.thread, place.cwd);
-    if (method !== undefined && hasId) this.ask(JSON.stringify(value.id), method, value.params);
-    if (method === "serverRequest/resolved" && !hasId && isObject(value.params) && "requestId" in value.params) {
-      // Answered elsewhere, or ended with its turn: it takes no answer any more.
-      this.pending.delete(JSON.stringify(value.params.requestId));
+    if (method !== undefined && hasId) {
+      return { deliver: { ...value, arrival: this.pending.arrive(JSON.stringify(value.id), method, value.params) } };
     }
+    this.pending.hear(value);
     return { deliver: value };
-  }
-
-  /** A newer request under an id ends the one before it, whatever kind it is; the same one sent again is still the same. */
-  private ask(key: string, method: string, params: unknown): void {
-    const before = this.pending.get(key);
-    if (before && sameRequest(before, method, params)) return;
-    const reused = this.used.has(key) || this.left.has(key) || this.used.size >= MAX_USED;
-    if (!reused) this.used.add(key);
-    this.pending.set(key, { method, params, reused });
   }
 
   /**
    * One protocol message from the panel, vetted by the shared policy against this child's pending requests. An
-   * answer may say in `seen` which request its card showed; that is read here and not sent on.
+   * answer says in `seen` which request its card showed, and only a refusal goes without; that is read here and not sent on.
    */
   fromPanel(message: unknown, prompts: PromptSource): FromPanel {
     try {
       let bare = message;
       if (isObject(message) && typeof message.method !== "string" && "id" in message) {
         const { seen, ...answer } = message;
-        const request = this.pending.get(JSON.stringify(message.id));
-        if (request && !refuses(answer) && !(seen === undefined ? !request.reused : isObject(seen) && sameRequest(request, seen.method, seen.params))) {
-          throw new Error(stringsFor(env.language).approvalReplaced);
-        }
+        if (!this.pending.takes(JSON.stringify(message.id), answer, seen)) throw new Error(stringsFor(env.language).approvalReplaced);
         bare = answer;
       }
       const waiting = new Set(this.pending.keys());
