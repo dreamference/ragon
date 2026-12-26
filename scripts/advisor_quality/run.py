@@ -218,6 +218,7 @@ def pack(pair: Pair, tag: str) -> int:
     """Hashes both halves; reading a half takes minutes, so both boxes read at once."""
     name = f"pack-{tag}"
     new_name(name)
+    pair.write("pack-attempt", block=name)
     with Hold(pair, name) as hold:
         both = [hold.start(i, "pack", tag) for i in (0, 1)]
         lists = [last_line(said) for said in outputs(pair, both)]
