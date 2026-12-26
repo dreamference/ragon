@@ -65,16 +65,45 @@ const keysIn = (value: Json, known: readonly string[], at: string, unshown: stri
   for (const [key, entry] of Object.entries(value)) if (!known.includes(key) && !absent(entry)) unshown.push(at + key);
 };
 
-/** A place a file permission names, in words; null for one that cannot be. */
-function place(path: unknown): string | null {
+/** A place a file permission names: what it is, as the protocol has it, and its words; null for one that cannot be put into words. */
+type Place = [key: string, words: string];
+const aPath = (path: string): Place => [JSON.stringify(["path", path]), plainLine(path)];
+
+function place(path: unknown): Place | null {
   if (!isObject(path)) return null;
-  if (path.type === "path" && typeof path.path === "string" && path.path && onlyKeys(path, ["type", "path"])) return plainLine(path.path);
-  if (path.type === "glob_pattern" && typeof path.pattern === "string" && path.pattern && onlyKeys(path, ["type", "pattern"])) return `${plainLine(path.pattern)} (pattern)`;
+  if (path.type === "path" && typeof path.path === "string" && path.path && onlyKeys(path, ["type", "path"])) return aPath(path.path);
+  if (path.type === "glob_pattern" && typeof path.pattern === "string" && path.pattern && onlyKeys(path, ["type", "pattern"])) return [JSON.stringify(["glob_pattern", path.pattern]), `${plainLine(path.pattern)} (pattern)`];
   if (path.type !== "special" || !isObject(path.value) || !onlyKeys(path, ["type", "value"])) return null;
   const { kind, subpath, ...rest } = path.value;
   if (typeof kind !== "string" || !Object.hasOwn(SPECIAL, kind) || Object.values(rest).some((value) => !absent(value))) return null;
-  if (absent(subpath)) return SPECIAL[kind];
-  return kind === "project_roots" && typeof subpath === "string" ? `${SPECIAL[kind]}, ${plainLine(subpath)}` : null;
+  const key = JSON.stringify(["special", kind, absent(subpath) ? null : subpath]);
+  if (absent(subpath)) return [key, SPECIAL[kind]];
+  return kind === "project_roots" && typeof subpath === "string" ? [key, `${SPECIAL[kind]}, ${plainLine(subpath)}`] : null;
+}
+
+/** Characters that a font draws as nothing and `plainLine` leaves. */
+const DRAWN_AS_NOTHING = /[\p{Cf}\p{Cc}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\uffa0\ufe00-\ufe0f]/gu;
+
+/** What an eye reads of a text: blanks alike, nothing for what is not drawn, one form of an accented letter. */
+const reading = (text: string): string => text.replace(DRAWN_AS_NOTHING, "").replace(/[\s\p{Z}]+/gu, " ").trim().normalize("NFC");
+
+/** The plain answers a request may list. */
+const ANSWERS = ["accept", "acceptForSession", "decline", "cancel"];
+
+/** The one field of an object that has no other; undefined when it has. */
+const lone = (value: unknown, field: string): unknown => (isObject(value) && onlyKeys(value, [field]) ? value[field] : undefined);
+
+/**
+ * Whether one answer of a request's list is read whole: a plain answer, or for a command one of its
+ * lasting rules. A list with one that is not takes Approve away: what is offered cannot be told.
+ */
+function answerRead(answer: unknown, command: boolean): boolean {
+  if (typeof answer === "string") return ANSWERS.includes(answer);
+  if (!command) return false;
+  const words = lone(lone(answer, "acceptWithExecpolicyAmendment"), "execpolicy_amendment");
+  if (Array.isArray(words)) return words.length > 0 && words.every((word) => typeof word === "string");
+  const rule = lone(lone(answer, "applyNetworkPolicyAmendment"), "network_policy_amendment");
+  return isObject(rule) && onlyKeys(rule, ["host", "action"]) && typeof rule.host === "string" && rule.host.trim() !== "" && (rule.action === "allow" || rule.action === "deny");
 }
 
 /** The lines of a permission profile (`additionalPermissions`, `permissions`). */
@@ -96,12 +125,12 @@ function permissionLines(profile: unknown, at: string, unshown: string[]): Scope
     const files = `${at}.fileSystem.`;
     keysIn(fileSystem, ["read", "write", "entries", "globScanMaxDepth"], files, unshown);
     // The same place can come in `entries` and in the older lists: it is said once.
-    const places: Record<string, string[]> = { read: [], write: [], deny: [] };
-    const add = (access: string, name: string) => { if (!places[access].includes(name)) places[access].push(name); };
+    const places: Record<string, Map<string, string>> = { read: new Map(), write: new Map(), deny: new Map() };
+    const add = (access: string, [key, words]: Place) => { places[access].set(key, words); };
     for (const access of ["read", "write"]) {
       const list = fileSystem[access];
       if (absent(list)) continue;
-      if (Array.isArray(list) && list.every((entry) => typeof entry === "string" && entry)) for (const entry of list as string[]) add(access, plainLine(entry));
+      if (Array.isArray(list) && list.every((entry) => typeof entry === "string" && entry)) for (const entry of list as string[]) add(access, aPath(entry));
       else unshown.push(files + access);
     }
     if (Array.isArray(fileSystem.entries)) {
@@ -112,7 +141,14 @@ function permissionLines(profile: unknown, at: string, unshown: string[]): Scope
         else if (!unshown.includes(`${files}entries`)) unshown.push(`${files}entries`);
       }
     } else if (!absent(fileSystem.entries)) unshown.push(`${files}entries`);
-    for (const access of ["read", "write", "deny"]) if (places[access].length) lines.push({ label: ACCESS[access], value: places[access].join("\n") });
+    // Two places that are not the same and read the same, whatever their access, cannot be told apart.
+    const read = new Map<string, string>();
+    for (const [key, words] of Object.values(places).flatMap((named) => [...named])) {
+      const glance = reading(words);
+      if ((read.get(glance) ?? key) !== key && !unshown.includes(`${at}.fileSystem`)) unshown.push(`${at}.fileSystem`);
+      read.set(glance, read.get(glance) ?? key);
+    }
+    for (const access of ["read", "write", "deny"]) if (places[access].size) lines.push({ label: ACCESS[access], value: [...places[access].values()].join("\n") });
     if (typeof fileSystem.globScanMaxDepth === "number") lines.push({ label: "Patterns reach", value: `${fileSystem.globScanMaxDepth} folders deep` });
     else if (!absent(fileSystem.globScanMaxDepth)) unshown.push(`${files}globScanMaxDepth`);
   } else if (!absent(fileSystem)) unshown.push(`${at}.fileSystem`);
@@ -395,7 +431,9 @@ export function approvalScope(method: string, params: unknown, item: AskedItem =
     return "";
   };
   const line = (label: string, value: string) => { if (value) lines.push({ label, value: plainLine(value) }); };
-  if (KNOWN[method].includes("availableDecisions") && !absent(p.availableDecisions) && !Array.isArray(p.availableDecisions)) unshown.push("availableDecisions");
+  // A list that is none, or holds one answer that is not read, says nothing of what is offered.
+  const offered = p.availableDecisions, ofCommand = method === "item/commandExecution/requestApproval";
+  if (KNOWN[method].includes("availableDecisions") && !absent(offered) && !(Array.isArray(offered) && offered.every((answer) => answerRead(answer, ofCommand)))) unshown.push("availableDecisions");
   const reason = plainText(text("reason"));
   const legacy = method === "execCommandApproval";
   let command = "";
@@ -458,10 +496,13 @@ export function changeLines(changes: unknown): string[] {
   return readable(changes.map((change) => (isObject(change) && typeof change.diff === "string" && onlyKeys(change, ["path", "kind", "diff"]) ? changeLine(change.path, change.kind) : "")));
 }
 
-/** Whether a request's own list of answers has this one. A request without a list is an older server's, which takes each. */
+/**
+ * Whether a request's own list of answers has this one, and every answer of it is read whole. A request
+ * without a list is an older server's, which takes each.
+ */
 export function permits(params: unknown, decision: string): boolean {
   const listed = isObject(params) ? params.availableDecisions : null;
-  return absent(listed) || (Array.isArray(listed) && listed.includes(decision));
+  return absent(listed) || (Array.isArray(listed) && listed.every((answer) => answerRead(answer, true)) && listed.includes(decision));
 }
 
 /**
