@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Any, Final
 
 import records
-from records import Found, Row
-from stage import ids_sha256, read, sha256
+from records import SAME, Found, Row
+from stage import read, sha256
 
 HERE: Final = Path(__file__).resolve().parent
 EACH: Final = {"low": 60, "high": 60}
@@ -26,7 +26,6 @@ PAIRS: Final = 600
 MARGIN: Final = 0.03
 LEVEL: Final = 0.05
 OVERLAP: Final = 10
-SAME: Final = ("ids", "digests", "gaps", "end", "prompt_sha256", "max_new")
 CODE: Final = {"PASS": 0, "FAIL": 1, "NOT CLEAR": 1, "OPEN": 2}
 
 
@@ -81,37 +80,34 @@ def right(name: str, text: str, end: str, gold: str) -> bool | None:
     return None
 
 
-def reference(jobs: dict[str, Row], first: Path, more: list[Path], found: Found) -> dict[str, Row]:
+def reference(found: Found, first: Path, more: list[Path], stops: list[int]) -> dict[str, Row]:
     """The Spark answers: the recorded file, and later ones that prove themselves by an overlap with it.
 
-    A later file comes from the same program with the same options and repeats ten recorded answers bit for bit.
+    Every row of every file is checked before one is dropped as a repeat. A later file comes from the same program
+    with the same options and repeats ten recorded answers bit for bit.
     """
-    known = {key(row): row for row in records.rows(first)}
-    run = next(iter(known.values()))["run"]
-    for path in more:
-        added = {key(row): row for row in records.rows(path)}
+    known: dict[str, Row] = {}
+    run = records.rows(first)[0]["run"]
+    for path in (first, *more):
+        lines = records.rows(path)
+        faults = [f for row in lines for f in records.reference_faults(row, found.jobs, run, stops)]
+        found.wrong += [f"{path.name}: {fault}" for fault in faults]
+        if faults:
+            continue
+        added = {key(row): row for row in lines}
+        if twice := sorted(k for k, n in Counter(map(key, lines)).items() if n > 1):
+            found.wrong.append(f"{path.name}: {twice[0]} is there twice")
         common = added.keys() & known.keys()
-        if len(common) < OVERLAP:
+        if path != first and len(common) < OVERLAP:
             found.wrong.append(
                 f"{path.name}: repeats {len(common)} recorded answers, {OVERLAP} wanted"
             )
         if other := sorted(k for k in common if any(added[k][f] != known[k][f] for f in SAME)):
             found.wrong.append(f"{path.name}: other answers than recorded: {other[:3]}")
-        if any(row["run"] != run for row in added.values()):
-            found.wrong.append(
-                f"{path.name}: another program or other options than the recorded answers"
-            )
-        print(f"added reference {path.name} sha256 {sha256(path)}: {len(added)} answers")
+        if path != first:
+            print(f"added reference {path.name} sha256 {sha256(path)}: {len(added)} answers")
         known = added | known
-    for name, job in jobs.items():
-        if (row := known.get(name)) and (row["prompt_sha256"], row["max_new"]) != (
-            ids_sha256(job["tokens"]),
-            job["max_new"],
-        ):
-            found.wrong.append(
-                f"{name}: the reference answered another prompt or had another limit"
-            )
-    return {name: known[name] for name in jobs if name in known}
+    return {name: known[name] for name in found.jobs if name in known}
 
 
 def effort(names: Any) -> dict[str, int]:
@@ -158,7 +154,7 @@ def gate(found: Found, facts: Row) -> str:
 def night(found: Found, facts: Row) -> str:
     """Section 2: nothing about right or wrong is printed before the last pair."""
     more = sorted((HERE / "refs/more").glob("*.jsonl"))
-    spark = reference(found.jobs, HERE / "refs/night.jsonl", more, found)
+    spark = reference(found, HERE / "refs/night.jsonl", more, facts["stop"])
     pairs = [n for n in found.jobs if n in spark and n in found.answers]
     print(
         f"pairs: {len(pairs)} of {PAIRS}; Spark reference {len(spark)}, Windows pair {len(found.answers)}"
@@ -237,18 +233,16 @@ def report(found: Found, facts: Row) -> None:
         )
 
 
-def main(argv: list[str]) -> int:
-    """Prints the verdict of one set."""
-    if argv not in (["gate"], ["night"]):
-        print(__doc__)
-        return 2
-    if name := records.broken_seal(HERE):
-        print(f"WRONG {name} is not the kit's file; nothing was judged\nFAIL")
-        return CODE["FAIL"]
-    facts, found = read(HERE / "kit.json"), records.load(HERE, argv[0])
+def judge(which: str) -> str:
+    """Prints everything about one set and returns its verdict."""
+    try:
+        facts, found = read(HERE / "kit.json"), records.load(HERE, which)
+    except records.LedgerError as error:
+        print(f"WRONG {error}")
+        return "FAIL"
     try:
         report(found, facts)
-        verdict = (gate if argv[0] == "gate" else night)(found, facts)
+        verdict = (gate if which == "gate" else night)(found, facts)
     except Exception as error:  # noqa: BLE001 - a verdict is never a crash
         found.wrong.append(f"the scorer stopped: {type(error).__name__} {error}")
         verdict = "FAIL"
@@ -257,9 +251,23 @@ def main(argv: list[str]) -> int:
     for text in found.open:
         print(f"open  {text}")
     if found.wrong:
-        verdict = "FAIL"
-    elif found.open and verdict in ("PASS", "NOT CLEAR"):
-        verdict = "OPEN"
+        return "FAIL"
+    return "OPEN" if found.open and verdict in ("PASS", "NOT CLEAR") else verdict
+
+
+def main(argv: list[str]) -> int:
+    """Prints the verdict of one set. A night passes only when the gate passes now, with the same boxes.json."""
+    if argv not in (["gate"], ["night"]):
+        print(__doc__)
+        return 2
+    if name := records.broken_seal(HERE):
+        print(f"WRONG {name} is not the kit's file; nothing was judged\nFAIL")
+        return CODE["FAIL"]
+    verdict = judge(argv[0])
+    if argv[0] == "night" and verdict == "PASS":
+        print("the gate, judged again:")
+        if (verdict := judge("gate")) != "PASS":
+            print(f"the gate does not pass with this program: {verdict}")
     print(verdict)
     return CODE[verdict]
 

@@ -7,11 +7,13 @@
     run.py loop gate|night         blocks until all is answered, the night's window ends or two in a row fail
     run.py fetch NAME              copies the records of a block or of pack-TAG again, and ends a block that was killed
     run.py unlock NAME             gives the locks of a killed run back
+    run.py mend                    sets a cut last line of the ledger aside; every other command does it too
 
 Exit code: 0 done, 1 something failed, 75 not now (a box is taken, or the window is over).
 """
 
 import json
+import math
 import os
 import re
 import shutil
@@ -20,6 +22,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
@@ -29,6 +32,7 @@ from stage import CLOSING_S, REFUSED, read, sha256
 
 HERE: Final = Path(__file__).resolve().parent
 RECORDS: Final = HERE / "records"
+UNLOCK_S: Final = 60
 SHIPPED: Final = ("stage.py", "kit.json", "boxes.json", "gate.jsonl", "night.jsonl")
 
 
@@ -49,6 +53,13 @@ class Pair:
         if name := records.broken_seal(HERE):
             raise SystemExit(f"{name} is not the kit's file; nothing was started")
         self.kit, self.boxes = read(HERE / "kit.json"), read(HERE / "boxes.json")
+        self.deadline = math.inf
+        if torn := records.mend_ledger(HERE):
+            say(f"the ledger's last line was cut and is in ledger.torn now: {torn[:80]!r}")
+
+    def within(self, limit: float) -> float:
+        """`limit`, or what the hold has left if that is less; every call and copy is bounded by it."""
+        return max(1, min(limit, self.deadline - time.monotonic()))
 
     def words(self, stage: int, *words: str) -> list[str]:
         """The ssh command for one call of stage.py."""
@@ -65,18 +76,24 @@ class Pair:
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
-                timeout=limit,
+                timeout=self.within(limit),
             )
         except subprocess.TimeoutExpired as late:
             return subprocess.CompletedProcess(late.cmd, 124, "", "no answer in time")
 
-    def copy(self, stage: int, names: list[str]) -> None:
-        """Copies files of this folder to a box."""
+    def copy(self, stage: int, names: list[str], limit: float = 600) -> bool:
+        """Copies files of this folder to a box and says whether all arrived in time."""
         box = self.boxes["boxes"][stage]
-        subprocess.run(
-            ["scp", "-q", *(str(HERE / n) for n in names), f"{box['ssh']}:{box['folder']}/"],
-            check=True,
+        return self._scp(
+            limit, *(str(HERE / n) for n in names), f"{box['ssh']}:{box['folder']}/"
         )
+
+    def _scp(self, limit: float, *words: str) -> bool:
+        argv = ["scp", "-q", "-o", "BatchMode=yes", *words]
+        try:
+            return subprocess.run(argv, check=False, timeout=self.within(limit)).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
 
     def fetch(self, name: str) -> bool:
         """Copies the records of a block again and says whether they are whole. A copy that fails replaces nothing."""
@@ -86,10 +103,7 @@ class Pair:
             shutil.rmtree(fresh, ignore_errors=True)
             fresh.mkdir()
             source = f"{box['ssh']}:{box['folder']}/records/{name}/{stage}"
-            if (
-                subprocess.run(["scp", "-q", "-r", source, f"{fresh}/"], check=False).returncode
-                == 0
-            ):
+            if self._scp(600, "-r", source, f"{fresh}/"):
                 shutil.rmtree(target / str(stage), ignore_errors=True)
                 (fresh / str(stage)).rename(target / str(stage))
         shutil.rmtree(fresh, ignore_errors=True)
@@ -125,30 +139,47 @@ class Pair:
         now = datetime.now(UTC).isoformat(timespec="seconds")
         with (RECORDS / "ledger.jsonl").open("a", encoding="utf-8") as ledger:
             ledger.write(json.dumps({"what": what, "at": now, **more}) + "\n")
+            ledger.flush()
+            os.fsync(ledger.fileno())
 
 
 class Hold:
-    """Both lane locks for one block; they go back however the block ends."""
+    """Both lane locks for one block; they go back however the block ends.
+
+    `hold_s` runs from the first lock. The last UNLOCK_S of it are for giving the locks back; everything else ends
+    before. Each box measures the same time by itself (stage.py) and gives its own lock back when its work is done.
+    """
 
     def __init__(self, pair: Pair, name: str) -> None:
         """`name` goes into the label, so that nobody else's lock is ever removed."""
         self.pair, self.label, self.held = pair, f"{pair.kit['label']}-{name}", []
+        self.late = [0.0, 0.0]
 
     def __enter__(self) -> "Hold":
         """Takes stage 1's lock, then stage 0's; without both, neither."""
+        since = time.monotonic()
+        self.pair.deadline = since + self.pair.kit["hold_s"] - UNLOCK_S
         for stage in (1, 0):
+            asked = time.monotonic()
             done = self.pair.call(stage, "lock", self.label)
+            if done.returncode != REFUSED:
+                self.held.append(stage)  # also when it did not answer: the lock may be there
             if done.returncode:
                 self.__exit__()
                 raise NotNowError(f"stage {stage}: {(done.stdout + done.stderr).strip()[-200:]}")
-            self.held.append(stage)
-        self.since = time.monotonic()
+            self.late[stage] = asked - since
         return self
+
+    def start(self, stage: int, what: str, name: str) -> subprocess.Popen:
+        """Starts `pack` or `run` on a box, which learns how much older the hold is than its own lock."""
+        words = self.pair.words(stage, what, name, f"{self.late[stage]:.1f}")
+        return subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
 
     def __exit__(self, *_: object) -> None:
         """Gives back what was taken."""
+        self.pair.deadline = math.inf
         for stage in self.held:
-            done = self.pair.call(stage, "unlock", self.label)
+            done = self.pair.call(stage, "unlock", self.label, limit=UNLOCK_S / 2)
             if done.returncode:
                 say(
                     f"stage {stage}: THE LOCK IS STILL THERE: {(done.stdout + done.stderr).strip()[-200:]}"
@@ -187,27 +218,41 @@ def pack(pair: Pair, tag: str) -> int:
     """Hashes both halves; reading a half takes minutes, so both boxes read at once."""
     name = f"pack-{tag}"
     new_name(name)
-    with Hold(pair, name):
-        limit = pair.kit["hold_s"]
-        both = [
-            subprocess.Popen(pair.words(i, "pack", tag), stdout=subprocess.PIPE, text=True)
-            for i in (0, 1)
-        ]
-        try:
-            lists = [last_line(one.communicate(timeout=limit)[0]) for one in both]
-        finally:
-            for one in both:
-                one.kill()
-        pair.write("pack", block=name, lists=lists)
-    return 0 if pair.fetch(name) else 1
+    with Hold(pair, name) as hold:
+        both = [hold.start(i, "pack", tag) for i in (0, 1)]
+        lists = [last_line(said) for said in outputs(pair, both)]
+    if None in lists:
+        say(f"{name}: a box gave no reading in the time of the hold; read again with another tag")
+        return 1
+    pair.write("pack", block=name, lists=lists)
+    if not pair.fetch(name):
+        return 1
+    readings = [read(RECORDS / name / str(i) / "pack.json") for i in (0, 1)]
+    faults = records.pack_faults({"block": name}, readings, pair.kit["pack"])
+    for fault in faults:
+        say(fault)
+    return 1 if faults else 0
+
+
+def outputs(pair: Pair, both: list[subprocess.Popen]) -> list[str]:
+    """What two calls said before the hold's time was over; one that has not ended then is killed."""
+    said = ["", ""]
+    try:
+        for i, one in enumerate(both):
+            with suppress(subprocess.TimeoutExpired):
+                said[i] = one.communicate(timeout=pair.within(math.inf))[0]
+    finally:
+        for one in both:
+            one.kill()
+    return said
 
 
 def block(pair: Pair, name: str, which: str) -> int:
     """One block; its answers count only by what records.py finds in them."""
     kit = pair.kit
     new_name(name)
-    if not any(line["what"] == "pack" for line in records.ledger(HERE)):
-        raise SystemExit("run.py pack before comes first; nothing was started")
+    if why := records.not_ready(HERE, which):
+        raise SystemExit(f"{why}; nothing was started")
     if window_left(kit, datetime.now(UTC)) < kit["hold_s"]:
         raise NotNowError("the window has no room for a whole hold")
     ask = records.left(HERE, which)
@@ -216,31 +261,21 @@ def block(pair: Pair, name: str, which: str) -> int:
         return 0
     with Hold(pair, name) as hold:
         ids = {"block": name, "run": uuid.uuid4().hex, "hold": uuid.uuid4().hex, "set": which}
-        end_s = kit["hold_s"] - (time.monotonic() - hold.since) - 3 * CLOSING_S - kit["sample_s"]
-        order = {
-            **ids,
-            "ask": ask,
-            "load_s": kit["load_s"],
-            "ask_s": end_s - kit["last_question_s"],
-            "end_s": end_s,
-        }
         path = HERE / f"{name}.order.json"
-        path.write_text(json.dumps(order), encoding="utf-8")
-        for stage in (0, 1):
-            pair.copy(stage, [path.name])
+        path.write_text(json.dumps({**ids, "ask": ask}), encoding="utf-8")
+        arrived = all([pair.copy(stage, [path.name]) for stage in (0, 1)])
         path.unlink()
+        if not arrived:
+            raise NotNowError("the order did not reach both boxes")
         pair.write("start", **ids, asked=len(ask), boxes=sha256(HERE / "boxes.json"))
         say(f"{name}: both locks are held; {len(ask)} questions are left")
         # Both halves load at the same time: stage 0 needs the other one only for its first question.
-        both = [
-            subprocess.Popen(pair.words(i, "run", name), stdout=subprocess.PIPE, text=True)
-            for i in (0, 1)
-        ]
+        both = [hold.start(i, "run", name) for i in (0, 1)]
         said = ["", ""]
         try:
-            said[0] = both[0].communicate(timeout=end_s + 2 * CLOSING_S)[0]
+            said[0] = both[0].communicate(timeout=pair.within(math.inf))[0]
             pair.call(1, "stop", name)
-            said[1] = both[1].communicate(timeout=2 * CLOSING_S)[0]
+            said[1] = both[1].communicate(timeout=pair.within(2 * CLOSING_S))[0]
         except subprocess.TimeoutExpired:
             say(f"{name}: a stage does not end")
         finally:
@@ -287,7 +322,9 @@ def main(argv: list[str]) -> int:
         match argv:
             case ["ship"]:
                 for stage in (0, 1):
-                    pair.copy(stage, list(SHIPPED))
+                    if not pair.copy(stage, list(SHIPPED)):
+                        say(f"stage {stage}: the files did not arrive")
+                        return 1
                 return 0
             case ["pack", tag]:
                 return pack(pair, tag)
@@ -298,11 +335,16 @@ def main(argv: list[str]) -> int:
             case ["fetch", name]:
                 pair.close(name)
                 return 0 if pair.fetch(name) else 1
+            case ["mend"]:
+                return 0
             case ["unlock", name]:
                 hold = Hold(pair, name)
                 hold.held = [0, 1]
                 hold.__exit__()
                 return 0
+    except records.LedgerError as why:
+        say(f"{why}; nothing was started")
+        return 1
     except NotNowError as why:
         say(f"not now: {why}")
         return REFUSED
