@@ -2424,7 +2424,10 @@ class DreamferenceCLIController:
         start_server_parser.add_argument(
             "--model",
             default=None,
-            help=f"Model name to serve (default: the configured main model; examples: {DEFAULT_MODEL}, qwen3.8-flash-next-nvfp4-mtp)",
+            help=(
+                "Model name to serve (default: the configured main model; examples: "
+                f"{DEFAULT_MODEL}, qwen3.8-flash-next-nvfp4-mtp)"
+            ),
         )
         start_server_parser.add_argument(
             "--port",
