@@ -1113,26 +1113,28 @@ struct FileState {
 impl FileState {
     /// `Ok(None)` for a file that is not there.
     fn of(path: &Path) -> std::io::Result<Option<FileState>> {
-        let read = || -> std::io::Result<FileState> {
-            let meta = std::fs::metadata(path)?;
-            let (changed, id) = changed_and_id(path, &meta)?;
-            Ok(FileState {
-                written: std::time::UNIX_EPOCH
-                    + step(
-                        meta.modified()?
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default(),
-                    ),
-                changed: step(changed),
-                len: meta.len(),
-                id,
-            })
-        };
-        match read() {
+        match Self::read(path) {
             Ok(state) => Ok(Some(state)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err),
         }
+    }
+
+    #[cfg(not(windows))]
+    fn read(path: &Path) -> std::io::Result<Self> {
+        let meta = std::fs::metadata(path)?;
+        let (changed, id) = changed_and_id(path, &meta)?;
+        Ok(FileState {
+            written: std::time::UNIX_EPOCH
+                + step(
+                    meta.modified()?
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default(),
+                ),
+            changed: step(changed),
+            len: meta.len(),
+            id,
+        })
     }
 
     /// Whether a folder above a watched one is the one it was and was not moved meanwhile. What comes
@@ -1221,7 +1223,7 @@ fn clock_of(
         std::fs::remove_file(&path).ok()?;
         // Read the file we created, even if a directory entry changes meanwhile.
         #[cfg(windows)]
-        let (changed, id) = windows_change_and_id(&file).ok()?;
+        let FileState { changed, id, .. } = windows_state(&file).ok()?;
         #[cfg(not(windows))]
         let (changed, id) = changed_and_id(&path, &file.metadata().ok()?).ok()?;
         (id?.0 == disk).then(|| step(changed))
@@ -1289,26 +1291,23 @@ fn changed_and_id(
     Ok((changed, Some((meta.dev(), meta.ino().into()))))
 }
 
-/// The standard library does not give these two on Windows yet.
+/// Read the Windows file identity and both timestamps through an open handle.
 #[cfg(windows)]
-fn changed_and_id(
-    path: &Path,
-    _: &std::fs::Metadata,
-) -> std::io::Result<(std::time::Duration, Option<(u64, u128)>)> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_READ_ATTRIBUTES: u32 = 0x80;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000; // A folder opens only with it.
-    let file = std::fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)?;
-    windows_change_and_id(&file)
+impl FileState {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        windows_state(&file)
+    }
 }
 
 #[cfg(windows)]
-fn windows_change_and_id(
-    file: &std::fs::File,
-) -> std::io::Result<(std::time::Duration, Option<(u64, u128)>)> {
+fn windows_state(file: &std::fs::File) -> std::io::Result<FileState> {
     use std::os::windows::io::AsRawHandle;
     #[repr(C)]
     #[derive(Default)]
@@ -1361,13 +1360,19 @@ fn windows_change_and_id(
             size_of::<IdInfo>() as u32,
         )
     } != 0;
-    let steps = u64::try_from(basic.changed.saturating_sub(EPOCH)).unwrap_or(0);
-    let changed = std::time::Duration::from_micros(steps / 10)
-        + std::time::Duration::from_nanos(steps % 10 * 100);
-    Ok((
-        changed,
-        known.then(|| (id.disk, u128::from_le_bytes(id.id))),
-    ))
+    // A sibling may come or go between pathname and handle queries. Compare the
+    // write and change times from the same FILE_BASIC_INFO observation.
+    let since_epoch = |ticks: i64| {
+        let steps = u64::try_from(ticks.saturating_sub(EPOCH)).unwrap_or(0);
+        step(std::time::Duration::from_secs(steps / 10_000_000)
+            + std::time::Duration::from_nanos(steps % 10_000_000 * 100))
+    };
+    Ok(FileState {
+        written: std::time::UNIX_EPOCH + since_epoch(basic.written),
+        changed: since_epoch(basic.changed),
+        len: file.metadata()?.len(),
+        id: known.then(|| (id.disk, u128::from_le_bytes(id.id))),
+    })
 }
 
 #[cfg(not(any(unix, windows)))]
