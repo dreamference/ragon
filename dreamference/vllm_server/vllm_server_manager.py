@@ -253,6 +253,10 @@ SUPPORTED_STRUCTURED_OUTPUT_BACKENDS: Final[tuple] = ("auto", "xgrammar", "guida
 LEGACY_STRUCTURED_OUTPUT_BACKENDS: Final[tuple] = ("lm-format-enforcer",)
 
 
+class DockerUnavailableError(RuntimeError):
+    """Docker is not installed or its daemon does not answer; another engine in a container fails the same way."""
+
+
 class VLLMServerManager:
     """Supervisor class managing local vLLM OpenAI API server startup, container fallback, and health monitoring."""
 
@@ -1150,7 +1154,7 @@ class VLLMServerManager:
             cmd.extend(["-e", "VLLM_DEBUG_LOG_API_SERVER_REQUEST=1"])
             cmd.extend(["--entrypoint", "vllm", docker_image, "serve", hf_model, *base_args])
         else:
-            raise RuntimeError(
+            raise DockerUnavailableError(
                 "Docker is required to run vLLM but is not available. "
                 "Please ensure Docker is installed and the daemon is running (`docker ps` must succeed)."
             )
@@ -2258,7 +2262,7 @@ class VLLMServerManager:
             NodeSettings.auth_enforce()
 
         if not self.is_docker_available():
-            raise RuntimeError(
+            raise DockerUnavailableError(
                 "Docker is required to run vLLM but is not available. "
                 "Please ensure Docker is installed and the daemon is running (`docker ps` must succeed)."
             )

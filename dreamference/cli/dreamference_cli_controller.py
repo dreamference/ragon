@@ -56,6 +56,7 @@ from dreamference.vllm_server import (
 )
 from dreamference.vllm_server.model_loading_monitor import create_model_loading_monitor
 from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+from dreamference.vllm_server.vllm_server_manager import DockerUnavailableError
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -838,6 +839,9 @@ class DreamferenceCLIController:
         Returns:
             str: The error's text, when SGLang takes over.
         """
+        if isinstance(error, DockerUnavailableError):
+            # SGLang runs in Docker too: handing over would stop and remove containers for nothing.
+            raise error
         if not fall_back:
             cls._suggest_engine_fallback(model, engine, "to start")
             raise error
