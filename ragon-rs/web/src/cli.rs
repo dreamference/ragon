@@ -114,6 +114,17 @@ pub fn advertised_web(home: &Path) -> bool {
     value.get("advertise") == Some(&Value::Bool(true)) && value.get("web") != Some(&Value::Bool(false))
 }
 
+/// A primary switch was committed while its previous pairing still needed cleanup.
+fn retirement_notice(home: &Path) -> Option<String> {
+    let path = home.join(".config/dreamference/node-advertise.json");
+    let settings: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let retiring = settings.get("retiring_primary")?;
+    let former = retiring["primary"].as_str().unwrap_or("unknown");
+    let tags = retiring["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+    let target = settings["primary"].as_str().unwrap_or("--self");
+    Some(format!("Previous primary {former} may still be let in (SSH tags: {tags}). Run `ragon-admin node primary {target}` again."))
+}
+
 /// Why `--lan` is refused on a machine that is not an advertised node, and what to do. Windows has
 /// no `ragon-admin`: there the node's service serves the LAN (from the node's web home, at boot),
 /// so a user's own `ragon web` is sent to the node install, not to a step it cannot run; the
@@ -1026,6 +1037,12 @@ pub async fn run_cli_with_runner_gate(
     }
     let state = environment.state_dir();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if matches!(words.first().copied(), Some("serve" | "start"))
+        && let Some(reason) = retirement_notice(&environment.home)
+    {
+        eprintln!("{reason}");
+        return 1;
+    }
     // On a secondary the web UI is the primary's (primary_only.rs): opening, pairing and the status
     // point there instead of at this node's own server, which only sends browsers on.
     if matches!(words.first().copied(), Some("open" | "pair" | "status"))
@@ -2214,6 +2231,21 @@ mod tests {
         assert!(unexpected_argument(&words(&["devices", "--scope", "a", "watch"])).is_none());
         assert!(unexpected_argument(&words(&["revoke", "phone"])).is_none());
         assert!(unexpected_argument(&words(&["ask", "--any", "free", "words"])).is_none(), "ask takes a free question");
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_primary_switch_refuses_web_startup() {
+        let home = scratch("retirement");
+        let dir = home.join(".config/dreamference");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("node-advertise.json"), r#"{"primary":"new","retiring_primary":{"primary":"old","tags":["abc"]}}"#).unwrap();
+        let environment = Environment { codex_home: home.join(".ragon"), home: home.clone(), ragon: home.join("ragon"), child_env: vec![] };
+        for command in ["start", "serve"] {
+            let args = [command.to_string(), "--port".to_string(), "invalid".to_string()];
+            assert_eq!(run_cli(&args, environment.clone()).await, 1);
+        }
+        let notice = retirement_notice(&home).unwrap();
+        assert!(notice.contains("old") && notice.contains("abc") && notice.contains("node primary new"));
     }
 
     #[tokio::test]
