@@ -701,6 +701,44 @@ mod tests {
     }
 
     #[test]
+    fn permission_is_asked_again_at_an_ordinary_or_recovery_start() {
+        use crate::beside::tests::{Stand, State, held, set};
+        use std::sync::atomic::AtomicUsize;
+        let root = std::env::temp_dir().join(format!("ragon-keeper-start-level-{}", std::process::id()));
+        for mode in ["ordinary", "immediate", "deferred"] {
+            let stand = Stand::default();
+            let own = "ragon-node-jobs";
+            set(&stand, Work::Jobs, State::Guarded);
+            let mut worker = held(Work::Jobs);
+            if mode != "ordinary" {
+                worker.start(&stand, &|| Ok(()), || Ok(())).unwrap();
+                stand.take();
+                stand.replace_at_control.set(true);
+            }
+            if mode == "deferred" {
+                stand.no_stop.set(true);
+                assert!(worker.stop(&stand, &|| Ok(())).is_err());
+                assert_eq!(stand.take(), [format!("stop {own}")]);
+                stand.no_stop.set(false);
+                stand.running.borrow_mut().clear();
+            }
+            let reads = std::sync::Arc::new(AtomicUsize::new(0));
+            let count = reads.clone();
+            let level: AirgapReader = std::sync::Arc::new(move || {
+                let read = count.fetch_add(1, Ordering::SeqCst);
+                mode == "immediate" || read != 0
+            });
+            let ended = AtomicBool::new(false);
+            hold_until(&stand, &mut worker, own, &Store::new(root.clone()), Some(&level),
+                &|| ended.swap(true, Ordering::SeqCst), &|| {}, &|_| {});
+            assert!(reads.load(Ordering::SeqCst) >= 2, "{mode}");
+            let expected = if mode == "immediate" { vec![format!("stop {own}")] } else { Vec::new() };
+            assert_eq!(stand.take(), expected, "{mode}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_foreign_registration_never_receives_a_service_control_at_any_level() {
         use crate::beside::tests::{Stand, State, held, set};
         let root = std::env::temp_dir().join(format!("ragon-foreign-job-level-{}", std::process::id()));
