@@ -10,13 +10,13 @@ import { expect, test } from "@playwright/test";
 
 import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
-import { needsOwnClipboard, ownDisplayArgs } from "./private-clipboard";
+import { needsOwnClipboard, type OwnClipboard } from "./private-clipboard";
 
 test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 /** The app with its preview on page one and then page two, both from a server of the test's own. */
-async function twoPages(args: string[] = []) {
+async function twoPages(own?: OwnClipboard) {
   /** How often each page was asked for: a reload is one more. */
   const served: Record<string, number> = { "/one": 0, "/two": 0 };
   const server = http.createServer((request, response) => {
@@ -27,7 +27,7 @@ async function twoPages(args: string[] = []) {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-  const { app, page, close } = await open({ args });
+  const { app, page, close } = await open(own ? { args: own.args, env: own.env } : {});
   const end = async () => {
     await close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -77,14 +77,18 @@ test("Back, Forward and Reload move the previewed page (#3429)", async () => {
 });
 
 test("Copy the address puts the preview's present address on the clipboard (#3431)", async () => {
-  needsOwnClipboard();
-  const { app, base, toolbar, end } = await twoPages(ownDisplayArgs);
+  const own = await needsOwnClipboard();
   try {
-    // The present address, not the one the tab was opened with.
-    await app.evaluate(({ clipboard }) => clipboard.writeText("not copied yet"));
-    await toolbar.getByRole("button", { name: "Copy the address" }).click();
-    await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe(`${base}two`);
+    const { app, base, toolbar, end } = await twoPages(own);
+    try {
+      // The present address, not the one the tab was opened with.
+      await app.evaluate(({ clipboard }) => clipboard.writeText("not copied yet"));
+      await toolbar.getByRole("button", { name: "Copy the address" }).click();
+      await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe(`${base}two`);
+    } finally {
+      await end();
+    }
   } finally {
-    await end();
+    await own.end();
   }
 });
