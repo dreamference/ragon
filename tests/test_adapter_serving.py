@@ -2310,6 +2310,35 @@ def test_a_start_with_adapters_keeps_a_list_it_cannot_read(
 
 @pytest.mark.usefixtures("airgap_off", "ordinary_account")
 @pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("failed_read", [1, 2], ids=["prepare", "publish"])
+def test_a_single_failed_read_keeps_the_gate_list(monkeypatch, server, engine, failed_read):
+    """The refused start keeps the previous record. A fresh start can use it again."""
+    install()
+    assert "rust" in given(server.start(engine))
+    path = gate_list()
+    before = path.read_bytes()
+    read_text = pathlib.Path.read_text
+    reads = 0
+
+    def read_once_denied(file, *args, **kwargs):
+        nonlocal reads
+        if file == path:
+            reads += 1
+            if reads == failed_read:
+                raise PermissionError(errno.EACCES, "read denied", str(file))
+        return read_text(file, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", read_once_denied)
+    command = server.start(engine)
+    assert reads >= failed_read
+    assert given(command) == {} and "--api-key" not in command
+    assert "--base-only" in server.gates[-1]
+    assert path.read_bytes() == before
+    assert "rust" in given(server.start(engine))
+
+
+@pytest.mark.usefixtures("airgap_off", "ordinary_account")
+@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("name", ["the list", "the key"])
 def test_a_link_that_leads_nowhere_is_not_an_absent_file(server, tmp_path, engine, name):
     """#4213, #4217: the drive it leads to may only be away."""
