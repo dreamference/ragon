@@ -2143,3 +2143,34 @@ fn a_boot_job_that_would_not_run_is_found() {
     linux.machine().guard_starts(false).unwrap();
     assert!(!file.exists());
 }
+
+/// Tracker #3867: what is written down about the services and the containers is root's.
+#[test]
+fn notes_that_a_user_can_write_are_not_used() {
+    fn services(path: &Path) -> Result<()> {
+        refuse(path, "services")
+    }
+    fn undone(path: &Path) -> Result<()> {
+        refuse(path, "containers.undone")
+    }
+    fn refuse(path: &Path, name: &str) -> Result<()> {
+        if path.ends_with(name) {
+            return Err(format!("a user can write {name}"));
+        }
+        Ok(())
+    }
+    let linux = before_the_last_run();
+    let machine = |trusted| Machine {
+        trusted,
+        ..linux.machine()
+    };
+    STARTED.take();
+    let why = machine(undone).start_containers().unwrap_err();
+    assert!(why.contains("containers.undone"), "{why}");
+    assert_eq!(STARTED.take(), Vec::<String>::new());
+    fs::create_dir_all(linux.layout().state.join("services")).unwrap();
+    for on in [true, false] {
+        let why = machine(services).guard_starts(on).unwrap_err();
+        assert!(why.contains("services"), "{why}");
+    }
+}
