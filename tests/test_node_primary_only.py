@@ -62,15 +62,17 @@ def certificate(folder):
         (folder / name).write_text("pem")
 
 
+def gate_state_folder(tmp_path):
+    """The folder the gate keeps its state in: the door socket lives under it, so its path must stay short."""
+    return tmp_path / "state", None
+
+
 @pytest.fixture
 def gate(tmp_path):
     """A gate over an engine that notes what reaches it, and a way to call it from anywhere."""
     SEEN.clear()
-    # The door socket lives under `state`: a short folder keeps it inside the 104 bytes macOS
-    # allows whatever TMPDIR and xdist make of tmp_path (#4145).
-    base = "/tmp" if os.name == "posix" and Path("/tmp").is_dir() else None
-    short = Path(tempfile.mkdtemp(prefix="gate-", dir=base))
-    state, folder = short / "state", tmp_path / "cluster-tls"
+    state, short = gate_state_folder(tmp_path)
+    folder = tmp_path / "cluster-tls"
     (state / "runtime").mkdir(parents=True)
     loop = asyncio.new_event_loop()
 
@@ -117,7 +119,8 @@ def gate(tmp_path):
     loop.call_soon_threadsafe(loop.stop)
     thread.join(10)
     loop.close()
-    shutil.rmtree(short, ignore_errors=True)
+    if short is not None:
+        shutil.rmtree(short, ignore_errors=True)
 
 
 def ask(path, method="GET", *headers):
@@ -1489,7 +1492,14 @@ def test_retirement_on_a_primary_names_self_on_retry(machine, added, monkeypatch
         NodeLeave.finish_retirement(pin)
 
 
-def test_the_gate_door_socket_fits_the_macos_unix_path_limit(gate):
-    # macOS holds 104 bytes in a unix socket path; the fixture must not depend on TMPDIR (#4145)
-    path = ModelGateDoor.socket_path(gate.state, 65535)
-    assert len(str(path).encode()) < 104, path
+def test_the_gate_door_socket_fits_the_macos_unix_path_limit(tmp_path):
+    # macOS holds 104 bytes in a unix socket path; the state folder must not depend on how long
+    # tmp_path is (TMPDIR, xdist, a long test name): hand it one that is far too long (#4145)
+    long_tmp = tmp_path / ("deep-" * 20)
+    state, short = gate_state_folder(long_tmp)
+    try:
+        path = ModelGateDoor.socket_path(state, 65535)
+        assert len(str(path).encode()) < 104, path
+    finally:
+        if short is not None:
+            shutil.rmtree(short, ignore_errors=True)
