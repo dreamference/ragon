@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_release_install import binaries, run_install, sign
+from test_release_install import FAKE_TOOLS, binaries, run_install, sign
 from test_release_install import release_keys as release_keys
 from test_release_install import release_server as release_server
 
@@ -125,6 +125,31 @@ def real_venv(venv):
     names = ("METADATA", "REQUESTED", "RECORD")
     lines = ["../../../bin/ragon-admin", *(f"{info.name}/{name}" for name in names)]
     (info / "RECORD").write_text("".join(f"{line},,\n" for line in lines))
+
+
+def test_the_stand_in_venv_becomes_one_of_this_python(tmp_path):
+    """Tracker #4266: the stand-in python3 lists its own package, in a folder of a fixed Python version."""
+    venv, python3 = tmp_path / "venv", tmp_path / "python3"
+    python3.write_text(f"#!/bin/sh\n{FAKE_TOOLS['python3'].strip()}\n", encoding="utf-8")
+    python3.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    subprocess.run([python3, "-m", "venv", venv], env=env, check=True)
+    subprocess.run([venv / "bin/python", "-m", "pip", "install", "x.whl"], env=env, check=True)
+    assert list(venv.glob("lib/python3.12/site-packages/dreamference-9.9.9.dist-info/METADATA"))
+
+    real_venv(venv)
+
+    show = "import importlib.metadata as m; print(*sorted(map(str, m.files('dreamference'))))"
+    listed = subprocess.run(
+        [venv / "bin/python", "-I", "-c", show], capture_output=True, text=True, check=True
+    )
+    info = "dreamference-9.9.9.dist-info"
+    names = [
+        "../../../bin/ragon-admin",
+        *(f"{info}/{n}" for n in ("METADATA", "RECORD", "REQUESTED")),
+    ]
+    assert listed.stdout.split() == names
+    assert len(list(venv.glob("lib/python*"))) == 1
 
 
 @pytest.fixture
