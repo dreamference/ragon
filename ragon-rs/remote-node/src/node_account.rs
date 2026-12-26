@@ -950,8 +950,8 @@ mod files_tests {
         let services = services::command_lines().unwrap();
         let log = services.iter().find(|(name, _)| name.eq_ignore_ascii_case("EventLog")).expect("every Windows has it");
         assert!(log.1.as_ref().unwrap().to_ascii_lowercase().contains("svchost.exe"), "{log:?}");
-        let is_node = |line: &Result<String, String>| line.as_ref().is_ok_and(|line| line.contains("server run --service"));
-        assert_eq!(InstalledNode::find().unwrap().is_some(), services.iter().any(|(_, line)| is_node(line)));
+        let a_node = services.iter().any(|(_, line)| line.as_ref().is_ok_and(|line| line.contains("server run --service")));
+        assert_eq!(InstalledNode::find().unwrap().is_some(), a_node);
     }
 
     struct Both(io::Cursor<Vec<u8>>, Vec<u8>);
