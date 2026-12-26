@@ -939,7 +939,14 @@ def test_prepare_for_ragon_serve_links_the_adapters_into_the_library(verified):
 
 
 def start() -> bool:
-    return AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon")
+    return bool(AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon"))
+
+
+def published(name="rust"):
+    """The weights under the library name the gate's list gives out now."""
+    record = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
+    library = own_folder() / record.get("library", "")
+    return library / f"lora.{name}" / "adapter_model.safetensors"
 
 
 def refused(number):
@@ -989,19 +996,21 @@ def test_an_account_without_the_symlink_privilege_gets_its_adapters(
         real = os.access  # root may write it all the same
         monkeypatch.setattr(os, "access", lambda p, m: m != os.W_OK and real(p, m))
     install("removed")
-    assert start() is True and (own_folder() / "lora.removed").is_dir()
+    assert start() is True and published("removed").is_file()
     AdapterStore.drop("removed")
     for _again in range(2):
+        (own_folder() / ".killed.part").mkdir()
         assert start() is True
-        assert [path.name for path in own_folder().iterdir()] == ["lora.rust"]
-        weights = own_folder() / "lora.rust" / source.name
+        AdapterServing.sweep_libraries()
+        weights = published()
+        assert [path.name for path in own_folder().iterdir()] == [weights.parent.parent.name]
+        assert [path.name for path in weights.parent.parent.iterdir()] == ["lora.rust"]
         assert weights.read_bytes() == source.read_bytes()
         assert weights.samefile(source) is (how == "hard links")
-        (own_folder() / "lora.rust" / "left").write_text("by a start that was killed")
     cmd = launch_line()
     assert flag(cmd, "--lora-library") == "/ragon-adapters"
     assert flag(cmd, "--lora-paths") == "rust=lora.rust"
-    mount = cmd.index(f"{own_folder()}:/ragon-adapters:ro")
+    mount = cmd.index(f"{published().parent.parent}:/ragon-adapters:ro")
     assert cmd[mount - 1] == "-v" and mount < cmd.index("--lora-library")
     # The gate still hashes the hub's file and names the adapter as before.
     listing = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
@@ -1072,7 +1081,7 @@ def test_an_adapter_that_cannot_be_placed_whole_is_not_served(
     (ModelDownloader.get_hf_cache_dir().parent / "outside").write_bytes(b"x")
     assert start() is False
     assert "not served at this start" in capsys.readouterr().out
-    assert not own_folder().exists() and AdapterServing.gate_mounts() == []
+    assert not list(own_folder().glob("*")) and AdapterServing.gate_mounts() == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the test itself needs a symbolic link")
@@ -1087,8 +1096,8 @@ def test_a_snapshots_link_is_followed_to_the_hubs_blobs_only(verified, request, 
     weights.symlink_to(blob)
     request.getfixturevalue("ordinary_account")
     assert start() is (where == "blobs")
-    placed = own_folder() / "lora.rust" / weights.name
-    assert placed.exists() is (where == "blobs") and not placed.is_symlink()
+    placed = list(own_folder().rglob(weights.name))
+    assert bool(placed) is (where == "blobs") and not any(path.is_symlink() for path in placed)
 
 
 @pytest.mark.parametrize("step", ["lock", "file", "list"])
@@ -1115,9 +1124,29 @@ def test_a_start_after_a_full_disk_serves_the_adapters_again(
         else:
             patch.setattr(AdapterServing, "_write", lambda *_a: refused(errno.ENOSPC))
         assert start() is False
-    assert not own_folder().exists() and AdapterServing.gate_mounts() == []
+    assert not list(own_folder().glob("*")) and AdapterServing.gate_mounts() == []
     assert start() is True
-    assert (own_folder() / "lora.rust" / "adapter_model.safetensors").is_file()
+    assert published().is_file()
+
+
+def test_a_start_that_dies_while_it_copies_leaves_the_published_adapters_whole(
+    verified, ordinary_account, monkeypatch
+):
+    """#2211: the list keeps naming a complete library while the next start prepares."""
+    source = AdapterInstaller.folder_of(install()) / "adapter_model.safetensors"
+    monkeypatch.setattr(os, "link", lambda *_a, **_k: refused(errno.EXDEV))
+    assert start() is True
+
+    def dies(_source, target, **_kwargs):
+        pathlib.Path(target).write_bytes(b"x" * 512)
+        assert published().read_bytes() == source.read_bytes()
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copyfile", dies)
+        with pytest.raises(KeyboardInterrupt):
+            start()
+    assert published().read_bytes() == source.read_bytes()
 
 
 @pytest.mark.parametrize("first_fails", [False, True])
@@ -1156,8 +1185,7 @@ def test_two_starts_of_one_gate_take_turns(verified, ordinary_account, monkeypat
         first.join(10)
         second.join(10)
     assert results == {"first": not first_fails, "second": True}
-    assert (AdapterServing.gate_dir() / LIST_FILE).is_file()
-    assert (own_folder() / "lora.rust" / "adapter_model.safetensors").is_file()
+    assert published().is_file()
 
 
 def test_two_gates_on_one_hub_have_a_library_each(
@@ -1168,8 +1196,8 @@ def test_two_gates_on_one_hub_have_a_library_each(
         monkeypatch.setattr(AdapterServing, "gate_dir", classmethod(lambda _cls, d=gate_dir: d))
         assert start() is True
     for gate_dir in (tmp_path / "one", tmp_path / "two"):
-        assert (gate_dir / "adapter-library/lora.rust/adapter_model.safetensors").is_file()
-        assert (gate_dir / LIST_FILE).is_file()
+        monkeypatch.setattr(AdapterServing, "gate_dir", classmethod(lambda _cls, d=gate_dir: d))
+        assert published().is_file() and published().is_relative_to(gate_dir)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="it needs the right to make symbolic links")
@@ -1181,9 +1209,10 @@ def test_where_links_work_the_hub_is_the_library_as_before(verified, monkeypatch
     assert {path.name for path in AdapterServing.gate_dir().iterdir()} == {LIST_FILE, KEY_FILE}
     # The same on Windows once the right is there; a library of an earlier start goes.
     monkeypatch.setattr(adapter_serving, "WINDOWS_OS", os.name)
-    (own_folder() / "lora.rust").mkdir(parents=True)
+    (own_folder() / "earlier" / "lora.rust").mkdir(parents=True)
     assert start() is True
-    assert (hub / "lora.rust").is_symlink() and not own_folder().exists()
+    AdapterServing.sweep_libraries(True)
+    assert (hub / "lora.rust").is_symlink() and not list(own_folder().iterdir())
     assert (AdapterServing.gate_dir() / LIST_FILE).read_bytes() == listing
     assert launch_line() == line and "/ragon-adapters" not in " ".join(line)
 
