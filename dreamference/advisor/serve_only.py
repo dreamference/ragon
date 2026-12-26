@@ -310,12 +310,7 @@ class AdvisorServeOnly:
         from dreamference.advisor.link_authorization import LinkAuthorization
 
         if NativeModelServer.here() and state is not None:
-            NativeModelServer.hold(self.root)
-            if NativeModelServer.running():
-                if NATIVE_SERVER not in state.services_off:
-                    state.services_off.append(NATIVE_SERVER)
-                state.write(self.root)
-                NativeModelServer.stop()
+            self._stop_native(state)
         if sys.platform == WINDOWS:
             return True
         running = self.running()
@@ -340,6 +335,21 @@ class AdvisorServeOnly:
         off = [*self._labels(servers), *self._off(failed)]
         self.say(f"💡 {ONLY} Off here: {', '.join(off)}. {BACK}")
         return True
+
+    def _stop_native(self, state: AdvisorState) -> None:
+        """Journal the stop under the setup lock, before the supervisor can act on it."""
+        NativeModelServer.hold(self.root)
+        if NativeModelServer.running():
+            if NATIVE_SERVER not in state.services_off:
+                state.services_off.append(NATIVE_SERVER)
+            if sys.platform == MACOS and NATIVE_SERVER not in state.stopping:
+                state.stopping.append(NATIVE_SERVER)
+            state.write(self.root)
+            NativeModelServer.stop()
+            if sys.platform == MACOS:
+                NativeModelServer.wait_stopped()
+                state.stopping.remove(NATIVE_SERVER)
+                state.write(self.root)
 
     def _off(self, running: list[str]) -> list[str]:
         """What is off here by rule, less what runs all the same. The node API's services are optional."""
@@ -401,16 +411,25 @@ class AdvisorServeOnly:
         noted.stopping.remove(name)
 
     def _settle(self, state: AdvisorState, names: list[str]) -> list[str]:
-        """Waits for the stops that docker had not confirmed; returns the services still stopping."""
+        """Wait for unconfirmed stops before releasing the native hold or restarting a service."""
         for name in [each for each in names if each in state.stopping]:
             try:
-                self._end(name, state)
+                if name == NATIVE_SERVER:
+                    NativeModelServer.wait_stopped()
+                    state.stopping.remove(name)
+                    state.write(self.root)  # persist the confirmed stop before releasing the hold
+                else:
+                    self._end(name, state)
             except ERRORS as error:
-                if name in state.stopping:
+                if name == NATIVE_SERVER:
+                    self.say(f"⚠️  Could not confirm the native model server stopped: {error}")
+                elif name in state.stopping:
                     self.say(f"⚠️  Docker has not stopped {self._labels([name])[0]} yet: {error}")
         stuck = [name for name in names if name in state.stopping]
         if any(name.startswith(MODEL_SERVER) for name in stuck):
             self._guard_what_runs()
+        if NATIVE_SERVER not in state.stopping:
+            NativeModelServer.release(self.root)
         return stuck
 
     @staticmethod
@@ -457,8 +476,8 @@ class AdvisorServeOnly:
                 state = AdvisorState.read(self.root)
                 if self.on(self.root):
                     return
-                NativeModelServer.release(self.root)
                 if not state.services_off:
+                    NativeModelServer.release(self.root)
                     return
                 if not server:
                     waiting += [

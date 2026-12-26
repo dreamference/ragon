@@ -4,6 +4,7 @@ import contextlib
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Final
 
@@ -16,6 +17,9 @@ STATUS: Final = "status"
 UNHEALTHY: Final = 3
 FIELD_SEPARATOR: Final = ": "
 RUNNING: Final = "running"
+ANSWERING: Final = "answering"
+STOP_WAIT_S: Final = 5.0
+STOP_POLL_S: Final = 0.25
 STOPPED: Final = "stopped"
 STOPPING: Final = "stop_pending"
 ACTIVE_SERVICES: Final = {
@@ -66,15 +70,18 @@ class NativeModelServer:
     @classmethod
     def _state(cls) -> str:
         """Read both the service manager and the supervisor, including a cold start."""
+        status = cls._command(STATUS)
         fields = dict(
             line.split(FIELD_SEPARATOR, 1)
-            for line in cls._command(STATUS).stdout.splitlines()
+            for line in status.stdout.splitlines()
             if FIELD_SEPARATOR in line
         )
         service = fields.get("service_state")
         supervisor = fields.get("supervisor")
         if service == STOPPING:
             return STOPPING
+        if supervisor == RUNNING and status.returncode == 0:  # healthy supervisor and /v1/models
+            return ANSWERING
         if supervisor == RUNNING or service in ACTIVE_SERVICES:
             return RUNNING
         if (
@@ -104,6 +111,19 @@ class NativeModelServer:
             raise
 
     @classmethod
+    def wait_stopped(cls) -> None:
+        """Observe the end of a requested Mac stop before allowing the daemon to start again."""
+        until = time.monotonic() + STOP_WAIT_S
+        while cls.running():
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                raise OSError(
+                    "The native model server has not stopped. Run `ragon server stop`, "
+                    "then `ragon-admin advisor remove`."
+                )
+            time.sleep(min(STOP_POLL_S, remaining))
+
+    @classmethod
     def start(cls) -> None:
         """Restart a stopped supervisor and retain the retry record if the start fails."""
         state = cls._state()
@@ -114,6 +134,10 @@ class NativeModelServer:
                 raise OSError("The native model server is still stopping; retry Advisor removal.")
         if state == STOPPED:
             cls._command(START)
+            if sys.platform == MACOS:
+                state = cls._state()
+        if sys.platform == MACOS and state != ANSWERING:
+            raise OSError("The native model server has not answered yet.")
 
     @staticmethod
     def hold(root: Path) -> None:
