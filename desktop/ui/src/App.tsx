@@ -24,7 +24,7 @@ import { Icon, RagonMark } from "./icons";
 import { changeDiff, revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
-import { deskViewField, folderViewMode, otherSpellings, serverSpelling, withFolderView } from "./desk";
+import { deskViewField, folderViewMode, otherSpellings, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader, readThread } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
@@ -1408,7 +1408,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const startingThread = useRef(false);
   const startThread = async (browserUse = false): Promise<Thread | null> => {
     if (startingThread.current) return null;
-    const cwd = serverSpelling((startingProject ? primaryFolder(startingProject) : null) ?? newCwd.trim());
+    const cwd = (startingProject ? primaryFolder(startingProject) : null) ?? newCwd.trim();
     if (startingProject && !primaryFolder(startingProject)) {
       notice(`The project ${startingProject.name} has no folder: add one in Edit project, or ask in Ask.`);
       return null;

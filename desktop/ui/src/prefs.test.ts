@@ -4,7 +4,6 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { serverSpelling } from "./desk";
 import { DEFAULT_PREFS, STORAGE_KEY, loadPrefs, sanitize, savePrefs } from "./prefs";
 import { projectFolder } from "./worktrees";
 
@@ -144,51 +143,6 @@ describe("pins, order and worktree folders saved by 0.9.11 on Windows (#2561)", 
     expect(groupOf(prefs)).toBe(spelled);
     expect(prefs.pinnedProjects).toEqual([spelled]);
     expect(prefs.projectOrder).toEqual(["project:a", `folder:${spelled}`]);
-  });
-
-  it("finds the group of a worktree chat started from a link with forward slashes (#2944)", () => {
-    expect(groupOf(sanitize({ worktreeThreads: { t: { ...link, sourceCwd: "D:/p/Documents/Ragon" } } }))).toBe(spelled);
-  });
-
-  describe("a share named with forward slashes (#2944)", () => {
-    const onSystem = (words: string, shell = "electron") => {
-      vi.stubGlobal("window", { ragonWindowType: shell });
-      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(`Mozilla/5.0 (${words}) AppleWebKit/537.36`);
-    };
-    afterEach(() => {
-      vi.restoreAllMocks();
-      vi.unstubAllGlobals();
-    });
-
-    it.each([
-      ["//server/share/app", "\\\\server\\share\\app"],
-      ["//server/share\\app", "\\\\server\\share\\app"],
-      ["//server/share", "\\\\server\\share\\"],
-    ])("finds the group, the pin and the place saved as %s on Windows", (named, share) => {
-      onSystem("Windows NT 10.0; Win64; x64");
-      const prefs = sanitize({ worktreeThreads: { t: { ...link, source: share, sourceCwd: named } }, pinnedProjects: [named], projectOrder: [`folder:${named}`] });
-      expect(groupOf(prefs)).toBe(share);
-      expect(prefs.pinnedProjects).toEqual([share]);
-      expect(prefs.projectOrder).toEqual([`folder:${share}`]);
-      // A chat that worked in the folder itself: the app server kept the slashes it was asked with.
-      expect(projectFolder({ id: "local", cwd: named }, {})).toBe(share);
-    });
-
-    // Outside the desktop app the page may be on Windows and the folders on another computer.
-    it.each([
-      ["X11; Linux x86_64", "electron"], ["Macintosh; Intel Mac OS X 10_15_7", "electron"],
-      ["Windows NT 10.0; Win64; x64", "web"], ["Windows NT 10.0; Win64; x64", "ide"],
-    ])("leaves such a path as it is where the folders may be another system's (%s, %s)", (system, shell) => {
-      onSystem(system, shell);
-      const named = "//srv/share/app";
-      const prefs = sanitize({ worktreeThreads: { t: { ...link, source: "/srv/share/app", sourceCwd: named } }, pinnedProjects: [named], projectOrder: [`folder:${named}`] });
-      expect(groupOf(prefs)).toBe(named);
-      expect(prefs.pinnedProjects).toEqual([named]);
-      expect(prefs.projectOrder).toEqual([`folder:${named}`]);
-      expect(projectFolder({ id: "local", cwd: named }, {})).toBe(named);
-      // What a new chat's folder is asked as.
-      expect(serverSpelling(named)).toBe(named);
-    });
   });
 
   it("keeps the first place when both spellings stand", () => {

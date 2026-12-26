@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // Which folder a chat of Work is in, through the whole window: the repository a turn is undone in (tracker #2804), the group
-// of a worktree chat started from a Windows link (#2944), the view saved for a folder (#2803, #2808) and a permanent
+// of a chat started from a Windows link (#4393), the view saved for a folder (#2803, #2808) and a permanent
 // worktree after a restart (#4000), and the branches and environments offered for a new chat (#4359). `git/*` and `worktree/*` are answered by the real code on real folders
 // (desktopMain.testkit.ts); the app-server is somewhere else, so it is a stand-in that records what it is asked.
 import { execFileSync } from "node:child_process";
@@ -64,7 +64,6 @@ afterEach(() => {
   delete window.ragonWindowType;
   sent.length = 0;
   vi.unstubAllGlobals();
-  vi.restoreAllMocks();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -203,47 +202,41 @@ describe("Revert the turn, in the repository the chat's folder is in (#2804)", {
   });
 });
 
-describe("a chat started from a Windows link with forward slashes (#2944)", { timeout: 60_000 }, () => {
-  /** The window on Windows with a chat in `spelled`, and the link's folder chosen for a new chat. */
-  async function fromLink(place: "local" | "worktree", spelled: string, linked: string, checkout: string): Promise<void> {
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
-    await open({
-      chats: [thread("thread-0", spelled)], desktop: { "ragon-worktree-mode": place },
-      main: (message) => {
-        if (message.type === "folder/check") return true;
-        if (message.type === "git/repos") return [spelled];
-        if (message.type === "git/enclosing") return { root: spelled, inside: "" };
-        if (message.type === "git/branches") return { current: "main", branches: ["main"] };
-        if (message.type === "worktree/create") return { root: checkout, cwd: checkout, sourceRoot: spelled, sourceCwd: spelled, headSha: "", branch: null, included: [] };
-        if (message.type === "worktree/bind" || message.type === "git/status") return null;
-        if (message.type === "worktree/list") return [];
-        return undefined;
-      },
-    });
-    await until(() => groups().includes(spelled), "the folder's group");
-    await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "link", payload: { cwd: linked, prompt: "from the link", thread: null, page: null } } })); });
-    await until(() => host.querySelector<HTMLTextAreaElement>(".composer textarea")?.value === "from the link", "the link's prompt");
-    await until(() => sent.some((message) => message.type === "git/branches"), "the link's folder is chosen");
+describe("the folder a new chat sends the app server (#4393)", { timeout: 60_000 }, () => {
+  const main: Main = (message) => {
+    if (message.type === "folder/check") return true;
+    if (message.type === "git/repos") return [];
+    if (message.type === "git/status") return null;
+    if (message.type === "worktree/list") return [];
+    return undefined;
+  };
+  /** The message typed is sent; the folders the app server was asked to start a chat in, as the requests name them. */
+  async function asked(): Promise<unknown[]> {
     await click(host.querySelector('.composer button[aria-label="Send"]'), "Send");
     await until(() => requests.some((request) => request.method === "turn/start"), "the message is sent");
+    // The requests, not `started`: that holds the folder as the stand-in server spells it.
+    return requests.filter((request) => request.method === "thread/start").map((request) => request.params.cwd);
   }
+  const typed = () => host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
 
-  it.each([
-    ["a drive", "D:\\p\\app", "D:/p/app", "D:\\w\\1a2b\\app"],
-    ["a share", "\\\\server\\share\\app", "//server/share/app", "D:\\w\\1a2b\\app"],
-    // The app server ends the top of a share with a backslash, as the top of a drive.
-    ["the top of a share", "\\\\server\\share\\", "//server/share", "D:\\w\\1a2b\\share"],
-  ])("is listed with the folder's other chats when it works in a worktree, on %s", async (_where, spelled, linked, checkout) => {
-    await fromLink("worktree", spelled, linked, checkout);
-    expect(started).toEqual([checkout]);
-    expect(groups()).toEqual([spelled]);
+  it("keeps the verbatim prefix of the sidebar's folder", async () => {
+    const cwd = "\\\\?\\C:\\work\\sample.";
+    await open({ chats: [thread("thread-0", cwd)], main });
+    await until(() => host.querySelector(".project h2[title]"), "the folder's group");
+    await click(host.querySelector(".new-thread-button"), "New chat");
+    await click(host.querySelector(".project h2[title]"), "the folder");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(typed(), "go");
+      typed().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(await asked()).toEqual([cwd]);
   });
 
-  // The app server keeps the slashes a share is named with (`//server/share\app`), so it is asked with backslashes.
-  it("is listed with the folder's other chats when it works in the folder itself, on a share", async () => {
-    await fromLink("local", "\\\\server\\share\\app", "//server/share/app", "");
-    expect(started).toEqual(["\\\\server\\share\\app"]);
-    expect(groups()).toEqual(["\\\\server\\share\\app"]);
+  it("keeps the slashes a link names it with", async () => {
+    await open({ chats: [], main });
+    await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "link", payload: { cwd: "D:/p/app", prompt: "from the link", thread: null, page: null } } })); });
+    await until(() => typed()?.value === "from the link", "the link's prompt");
+    expect(await asked()).toEqual(["D:/p/app"]);
   });
 });
 

@@ -953,12 +953,6 @@
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
   },
   {
-   "file": "desk.ts",
-   "text": "const isShare = (path: string) => /^[\\\\/]{2}[^\\\\/?.]/.test(path) && host() === \"electron\" && /Window",
-   "decision": "keep",
-   "note": "only in the desktop app are the page and the folders on one computer, so only there does the page's system say how a share is named"
-  },
-  {
    "file": "phone.ts",
    "in": "DrawerFiles",
    "text": "if (activeHost !== \"web\" || props.open === false || props.view !== \"work\" || !props.cwd) {",

@@ -7,7 +7,6 @@
 import type { WorktreeLink } from "./prefs";
 
 import { insideFolder } from "./ask";
-import { serverSpelling } from "./desk";
 
 /** Where a path sits relative to `from`, carried over to `to`: a worktree's folder in the local checkout and back. */
 export function carry(path: string, from: string, to: string): string {
@@ -24,7 +23,7 @@ export function turnCwd(link: WorktreeLink | undefined): string | null {
 
 /** The project folder a thread is listed under: a worktree thread under the folder it was started for. */
 export function projectFolder(thread: { id: string; cwd: string }, links: Record<string, WorktreeLink>): string {
-  return serverSpelling(links[thread.id]?.sourceCwd ?? thread.cwd);
+  return links[thread.id]?.sourceCwd ?? thread.cwd;
 }
 
 export interface ManagedEntry {
