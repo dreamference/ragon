@@ -1,11 +1,14 @@
 """install.sh and the folder RAGON_VENV names.
 
 The node's virtualenv goes only into a folder that is new, empty or a virtualenv install.sh made, and
-a failed `python3 -m venv` leaves everything that was there before.
+a failed `python3 -m venv` takes nothing away from it, whoever put it there.
 
 Everything runs in the test's own folder, with stand-ins for python3, sudo and mountpoint.
 """
 
+import fcntl
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -25,15 +28,19 @@ pytestmark = pytest.mark.skipif(
 )
 
 WORKING_PYTHON3 = base.FAKE_TOOLS["python3"]
-# A python3 whose `-m venv` fails as Debian's does without python3-venv: the folder is half made.
+# A python3 whose `-m venv` fails as Debian's does without python3-venv: the folder is half made,
+# and its python has no pip.
 HALF_VENV = r"""
 if [ "$1 $2" = "-m venv" ]; then
     echo "$3" >> "$HOME/python3.log"
-    case "$3" in "$TEST_ROOT"/*) ;; *) echo "outside the test's folder: $3" >&2; exit 1;; esac
+    case "$3" in "$TEST_ROOT"/*|"${TMPDIR:-/tmp}"/tmp.*) ;; *) echo "outside the test's folder: $3" >&2; exit 1;; esac
     mkdir -p "$3/bin" "$3/include" "$3/lib/python3.99/site-packages"
     echo "home = /usr/bin" > "$3/pyvenv.cfg"
     echo half > "$3/lib/python3.99/site-packages/half.py"
-    [ -e "$3/bin/python" ] || [ -L "$3/bin/python" ] || ln -s /usr/bin/python3 "$3/bin/python"
+    if [ ! -e "$3/bin/python" ] && [ ! -L "$3/bin/python" ]; then
+        printf '#!/bin/sh\necho "No module named pip" >&2\nexit 1\n' > "$3/bin/python"
+        chmod +x "$3/bin/python"
+    fi
     [ -e "$3/lib64" ] || ln -s lib "$3/lib64"
     echo "The virtual environment was not created successfully because ensurepip is not available." >&2
     exit 1
@@ -93,6 +100,7 @@ def our_venv(venv):
     (info / "RECORD").write_text("../../../bin/ragon-admin,,\n")
     (venv / "bin").mkdir()
     (venv / "bin/python").symlink_to("/nonexistent/python3.98")
+    (venv / "bin/python3").symlink_to("python")
     (venv / "bin/ragon-admin").write_text("#!/bin/sh\n")
     (venv / "bin/ragon-admin").chmod(0o755)
     (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
@@ -190,12 +198,12 @@ def test_a_mount_point_is_refused(install, tmp_path, monkeypatch, ours):
     refused(install, disk, "it is a mount point")
 
 
-# What a failed `python3 -m venv` leaves: exactly what was there before.
+# What a failed `python3 -m venv` leaves: everything that is there.
 
 
 @pytest.mark.parametrize("after_apt", [False, True])
 @pytest.mark.parametrize("kept", ["ours", "unfinished", "empty", "none"])
-def test_a_failed_venv_takes_away_only_what_it_made(install, tmp_path, kept, after_apt):
+def test_a_python3_without_venv_leaves_the_folder_as_it_was(install, tmp_path, kept, after_apt):
     venv = tmp_path / "a place/venv"
     if kept != "none":
         venv.mkdir(parents=True)
@@ -213,7 +221,8 @@ def test_a_failed_venv_takes_away_only_what_it_made(install, tmp_path, kept, aft
     assert result.returncode == 1
     after = tree(venv) if venv.exists() else None
     assert after == before
-    assert logged(install.home, "python3.log").count(str(venv)) == (2 if after_apt else 1)
+    tried = logged(install.home, "python3.log").splitlines()
+    assert len(tried) == (2 if after_apt else 1) and str(venv) not in tried
     assert "python3 could not create a virtualenv" in result.stderr
     assert logged(install.home, "rm.log") == ""
 
@@ -232,6 +241,119 @@ def test_an_install_after_a_failed_one_goes_through(install, tmp_path, monkeypat
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+# Runs in the stand-in for python3: another program puts a file into the folder at that moment.
+SOMEBODY_ELSE = 'mkdir -p "$RAGON_VENV"; echo theirs > "$RAGON_VENV/theirs.txt"\n'
+
+
+def test_a_file_that_comes_while_python3_cannot_make_a_virtualenv_stays(
+    install, tmp_path, monkeypatch
+):
+    monkeypatch.setitem(base.FAKE_TOOLS, "python3", SOMEBODY_ELSE + HALF_VENV)
+    result = install(tmp_path / "venv")
+    assert result.returncode == 1
+    assert "python3 could not create a virtualenv" in result.stderr
+    assert tree(tmp_path / "venv") == {"theirs.txt": "theirs\n"}
+
+
+def test_a_file_that_comes_while_the_virtualenv_itself_fails_stays(install, tmp_path, monkeypatch):
+    venv = tmp_path / "venv"
+    # python3 can make virtualenvs, but this one fails halfway (a full disk).
+    here = f'if [ "$3" = "$RAGON_VENV" ]; then\n{SOMEBODY_ELSE}{HALF_VENV}\nfi\n'
+    monkeypatch.setitem(base.FAKE_TOOLS, "python3", here + WORKING_PYTHON3)
+    result = install(venv)
+    assert result.returncode == 1
+    assert f"python3 could not create a virtualenv in {venv}" in result.stderr
+    assert (venv / "theirs.txt").read_text() == "theirs\n"
+    # The half-made virtualenv is known as ours, and the next run makes it whole.
+    monkeypatch.setitem(base.FAKE_TOOLS, "python3", WORKING_PYTHON3)
+    result = install(venv)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (venv / "theirs.txt").read_text() == "theirs\n"
+
+
+def test_a_folder_that_somebody_filled_during_the_downloads_is_refused(
+    install, tmp_path, monkeypatch
+):
+    monkeypatch.setitem(base.FAKE_TOOLS, "python3", SOMEBODY_ELSE + WORKING_PYTHON3)
+    result = install(tmp_path / "venv")
+    assert result.returncode == 1
+    assert "it holds other files and is not a virtualenv install.sh made" in result.stderr
+    assert tree(tmp_path / "venv") == {"theirs.txt": "theirs\n"}
+
+
+# A virtualenv of somebody else's, whose python writes down that it ran.
+THEIR_VENV = r"""
+their_venv() {
+    mkdir -p "$1/bin"
+    echo "home = /usr/bin" > "$1/pyvenv.cfg"
+    printf '#!/bin/sh\necho "$*" >> "%s/ran.log"\n' "$TEST_ROOT" > "$1/bin/python"
+    chmod +x "$1/bin/python"
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "put, why",
+    [
+        (
+            'their_venv "$RAGON_VENV"',
+            "it holds other files and is not a virtualenv install.sh made",
+        ),
+        ('their_venv "$TEST_ROOT/theirs"; ln -s theirs "$RAGON_VENV"', "it is a link"),
+        ('ln -s gone "$RAGON_VENV"', "it is a link"),
+        ('echo theirs > "$RAGON_VENV"', "it is not a folder"),
+    ],
+    ids=["virtualenv", "link to a virtualenv", "link to nothing", "file"],
+)
+def test_nothing_that_comes_there_during_the_downloads_is_run(
+    install, tmp_path, monkeypatch, put, why
+):
+    monkeypatch.setitem(base.FAKE_TOOLS, "python3", WORKING_PYTHON3)
+    # It comes with the wheel, the last download before the virtualenv.
+    monkeypatch.setitem(
+        base.FAKE_TOOLS,
+        "curl",
+        f"""{THEIR_VENV}
+if [ ! -e "$TEST_ROOT/came" ]; then
+    case "$*" in *.whl*) touch "$TEST_ROOT/came"; {put} ;; esac
+fi
+exec {shutil.which("curl")} "$@"
+""",
+    )
+    result = install(tmp_path / "venv")
+    assert (tmp_path / "came").exists(), result.stdout + result.stderr
+    assert not (tmp_path / "ran.log").exists(), "install.sh ran a python that is not its own"
+    assert result.returncode == 1
+    assert f"{tmp_path / 'venv'}: {why}" in result.stderr
+    assert "Nothing was put there" in result.stderr
+    assert logged(install.home, "python3.log") == logged(install.home, "pip.log") == ""
+    if put.startswith("their_venv"):
+        theirs = tree((tmp_path / "venv").resolve())
+        assert sorted(theirs) == ["bin", "bin/python", "pyvenv.cfg"]
+    elif put.startswith("ln"):
+        assert str((tmp_path / "venv").readlink()) == "gone"
+        assert not (tmp_path / "gone").exists()
+    else:
+        assert (tmp_path / "venv").read_text() == "theirs\n"
+
+
+def test_a_second_install_in_the_same_folder_stops_at_once(install, tmp_path, monkeypatch):
+    monkeypatch.setitem(base.FAKE_TOOLS, "python3", WORKING_PYTHON3)
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    first = os.open(venv, os.O_RDONLY)
+    try:
+        fcntl.flock(first, fcntl.LOCK_EX)
+        result = install(venv)
+        assert result.returncode == 1
+        assert f"another install is at work in {venv}" in result.stderr
+        assert tree(venv) == {}
+    finally:
+        os.close(first)
+    result = install(venv)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_an_install_killed_while_it_makes_the_virtualenv_can_run_again(
     install, tmp_path, monkeypatch
 ):
@@ -239,10 +361,11 @@ def test_an_install_killed_while_it_makes_the_virtualenv_can_run_again(
         '    echo "The virtual', '    kill -KILL "$PPID"\n    echo "The virtual'
     )
     assert killed != HALF_VENV
+    killed = f'if [ "$3" = "$RAGON_VENV" ]; then\n{killed}\nfi\n{WORKING_PYTHON3}'
     monkeypatch.setitem(base.FAKE_TOOLS, "python3", killed)
     assert install(tmp_path / "venv").returncode != 0
     assert (tmp_path / "venv/pyvenv.cfg").exists()
-    (tmp_path / "venv/bin/python").unlink()  # killed before the interpreter was in place
+    assert (tmp_path / "venv/bin/python").exists(), "killed before pip was put in"
     monkeypatch.setitem(base.FAKE_TOOLS, "python3", WORKING_PYTHON3)
     result = install(tmp_path / "venv")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -254,9 +377,8 @@ def test_our_own_broken_virtualenv_is_made_whole_again(install, tmp_path, monkey
     our_venv(venv)
     (venv / "notes.txt").write_text("mine")
     monkeypatch.setitem(base.FAKE_TOOLS, "python3", WORKING_PYTHON3)
-    # The stand-in writes bin/python through the old link: a real venv replaces it.
-    (venv / "bin/python").unlink()
     result = install(f"{venv}/")
     assert result.returncode == 0, result.stdout + result.stderr
+    assert not (venv / "bin/python").is_symlink()
     assert (venv / "notes.txt").read_text() == "mine"
     assert logged(install.home, "admin.log")
