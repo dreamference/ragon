@@ -43,6 +43,8 @@ test("Show the pet opens the pet's window, and switching it off closes that wind
 
 test("Pet size resizes the pet's window from its bottom right corner, and a new start keeps it", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-app-pet-size-"));
+  // Wayland tells a program no window's position (both read 0): on Linux the corner is measured under X11.
+  const args = process.platform === "linux" && !process.env.E2E_HEADLESS ? ["--ozone-platform=x11"] : [];
   const corner = async (app: ElectronApplication) => app.evaluate(({ BrowserWindow }) => {
     const pets = BrowserWindow.getAllWindows().filter((window) => window.webContents.getURL().endsWith("#pet"));
     if (pets.length !== 1) return null;
@@ -56,7 +58,7 @@ test("Pet size resizes the pet's window from its bottom right corner, and a new 
     return settings;
   };
   try {
-    const first = await open({ home });
+    const first = await open({ home, args });
     try {
       const settings = await petSettings(first.page);
       const size = settings.getByLabel("Pet size");
@@ -73,7 +75,7 @@ test("Pet size resizes the pet's window from its bottom right corner, and a new 
       await first.close();
     }
     // Either window may be the first one now: the main window is the one that is not the pet's.
-    const again = await open({ home, waitForThreads: false });
+    const again = await open({ home, args, waitForThreads: false });
     try {
       await expect.poll(async () => { const at = await corner(again.app); return at && [at.width, at.height]; }).toEqual([144, 144]);
       await expect.poll(() => again.app.windows().length).toBe(2);
