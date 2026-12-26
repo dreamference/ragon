@@ -46,6 +46,11 @@ const LAN: &str = "192.0.2.4:3100";
 
 /// A node whose accounts service gives every request this answer.
 async fn node(tag: &str, status: u16, head: &'static str, answer: Value) -> Node {
+    node_with(tag, status, head, answer, &[]).await
+}
+
+/// The same, with the names of the HTTPS front set for it.
+async fn node_with(tag: &str, status: u16, head: &'static str, answer: Value, fronts: &[&str]) -> Node {
     let dir = std::env::temp_dir().join(format!("inv-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -72,7 +77,7 @@ async fn node(tag: &str, status: u16, head: &'static str, answer: Value) -> Node
             let _ = stream.write_all(reply.as_bytes()).await;
         }
     });
-    let config = Config { accounts_addr, lan_names: vec!["192.0.2.4".into()], ..Config::for_test(&dir, dir.join("home"), 3100) };
+    let config = Config { accounts_addr, lan_names: vec!["192.0.2.4".into()], public_names: fronts.iter().map(|name| name.to_string()).collect(), ..Config::for_test(&dir, dir.join("home"), 3100) };
     Node { server: Server::new(config).unwrap(), asked, dir }
 }
 
@@ -226,6 +231,46 @@ async fn a_refusal_carries_its_reason_and_nobodys_name() {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), json!({ "error": { "code": "invalid_invite", "message": "This link is not valid." } }));
     }
+}
+
+/// Tracker #3912: a proxy on this machine must say that the browser's side was HTTPS. Its name among
+/// the configured ones says how it is meant to be reached, not how this request came.
+#[tokio::test]
+async fn a_request_through_a_proxy_needs_the_proxys_word_that_it_came_over_https() {
+    const FRONT: &str = "front.example";
+    let node = node_with("proxy", 200, "", json!({ "kind": "invite", "username": "bea", "user_id": "u-bea" }), &[FRONT]).await;
+    let body = json!({ "secret": "the-secret", "username": "bea", "password": "pw" }).to_string();
+    let ask = |method: &str, path: &str, host: &str, protocol: &[&[u8]]| {
+        let mut request = Request::builder().method(method).uri(path).header(header::HOST, host).header(header::CONTENT_TYPE, "application/json").header("x-forwarded-for", PEER);
+        if method == "POST" {
+            request = request.header(header::ORIGIN, format!("{}://{host}", if host == FRONT { "https" } else { "http" }));
+        }
+        for value in protocol {
+            request = request.header("x-forwarded-proto", axum::http::HeaderValue::from_bytes(value).unwrap());
+        }
+        request.body(if method == "POST" { Body::from(body.clone()) } else { Body::empty() }).unwrap()
+    };
+    let steps = [("GET", "/invite"), ("GET", "/invite.js"), ("POST", OPEN), ("POST", REDEEM)];
+    let refused: [&[&[u8]]; 6] = [&[], &[b"http"], &[b""], &[b"\xff\xfe"], &[b"https, http"], &[b"https", b"\xff"]];
+    for host in [FRONT, HOST] {
+        for protocol in refused {
+            for (method, path) in steps {
+                let (status, headers, said) = node.send_from("127.0.0.1", false, ask(method, path, host, protocol)).await;
+                assert_eq!((status, headers.get(header::LOCATION)), (StatusCode::FORBIDDEN, None), "{host} {path} {protocol:?}: {said}");
+            }
+        }
+    }
+    assert!(node.asked().is_empty(), "the accounts service got a secret that may have crossed the network in the clear");
+    for host in [FRONT, HOST] {
+        for (method, path) in steps {
+            let secure: [&[u8]; 1] = [b"https"];
+            let (status, _, said) = node.send_from("127.0.0.1", false, ask(method, path, host, &secure)).await;
+            assert_eq!(status, StatusCode::OK, "{host} {path}: {said}");
+        }
+    }
+    // An unreadable protocol alone is a proxy's too, whatever else it leaves out.
+    let bare = Request::builder().uri("/invite").header(header::HOST, HOST).header("x-forwarded-proto", axum::http::HeaderValue::from_bytes(b"\xff").unwrap());
+    assert_eq!(node.send_from("127.0.0.1", false, bare.body(Body::empty()).unwrap()).await.0, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

@@ -340,6 +340,34 @@ fn a_secondary_hands_an_invite_page_on_over_https_only() {
     }
 }
 
+/// Tracker #3912: a redirect keeps the method and the body, so a secondary sends the secret and the new
+/// password nowhere, whether it knows its primary, serves its clients or not, or gets it from a proxy.
+#[test]
+fn a_secondary_takes_no_invite_secret_and_sends_it_nowhere() {
+    let known = |url: &str| format!("{PRIMARY_ID}={url}");
+    for (tag, pages) in [("i-https", known("https://primary.local:3100")), ("i-plain", known("http://192.0.2.7:3100")), ("i-own", known("http://127.0.0.1:3100")), ("i-lost", String::new())] {
+        for closed in [false, true] {
+            let dir = scratch(&format!("{tag}-{closed}"));
+            let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+            if closed {
+                pair(&secondary.home);
+            }
+            secondary.serve(&pages);
+            for path in ["/api/auth/invite/open", "/api/auth/invite/redeem"] {
+                for more in ["", "Accept: text/html\r\n", "X-Forwarded-For: 192.0.2.9\r\nX-Forwarded-Proto: https\r\n", "X-Forwarded-For: 192.0.2.9\r\nX-Forwarded-Proto: http\r\n", "X-Forwarded-For: 192.0.2.9\r\n"] {
+                    for method in ["POST", "GET"] {
+                        let answer = request_with(secondary.port, method, path, more);
+                        assert_eq!((answer.status, answer.header("location")), (403, None), "{tag} {closed} {method} {path} {more:?}: {}", answer.body);
+                        assert!(answer.body.contains("new link"), "{tag} {closed} {path}: {}", answer.body);
+                    }
+                }
+            }
+            drop(secondary);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 #[test]
 fn a_secondary_whose_primary_cannot_be_found_says_so_in_one_plain_line() {
     let dir = scratch("lost");

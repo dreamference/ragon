@@ -216,8 +216,35 @@ pub fn node_label() -> String {
     #[cfg(windows)]
     let name = ragon_supervisor::host::host_name();
     #[cfg(not(windows))]
-    let name = std::fs::read_to_string("/etc/hostname").ok();
+    let name = Some(label_in(Path::new(HOSTNAME_FILE), &system_host_names()));
     host_label(&name.unwrap_or_default())
+}
+
+#[cfg(not(windows))]
+const HOSTNAME_FILE: &str = "/etc/hostname";
+
+/// [`node_label`] with the file of the name and the names the system gives (for the tests).
+#[cfg(not(windows))]
+fn label_in(file: &Path, _system: &[String]) -> String {
+    host_label(&std::fs::read_to_string(file).unwrap_or_default())
+}
+
+/// The labels this machine is reached by on its network, the file's before the system's.
+#[cfg(not(windows))]
+fn labels_in(file: &Path, system: &[String]) -> Vec<String> {
+    let kept = std::fs::read_to_string(file).ok().filter(|name| clean_local_host_label(name).is_some());
+    let names = kept.map_or_else(|| system.to_vec(), |name| vec![name]);
+    names.iter().filter_map(|name| clean_local_host_label(name)).collect()
+}
+
+/// The names the system gives: on a Mac the one Bonjour serves first.
+#[cfg(not(windows))]
+fn system_host_names() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    let names = macos_host_candidates();
+    #[cfg(not(target_os = "macos"))]
+    let names = posix_hostname().into_iter().collect();
+    names
 }
 
 /// This machine's addresses and names on the network: what a device on the LAN may put in `Host`.
@@ -253,21 +280,12 @@ pub fn lan_names() -> Vec<String> {
             names.push(host);
         }
     }
-    // Elsewhere: `/etc/hostname` when it holds a clean label, else the kernel's host name.
+    // Elsewhere: `/etc/hostname` and the system's own name; macOS has no such file, and serves one
+    // label over Bonjour.
     #[cfg(not(windows))]
-    for candidate in unix_host_candidates() {
-        if let Some(host) = clean_local_host_label(&candidate) {
-            names.push(format!("{host}.local"));
-            names.push(host);
-        }
-    }
-    // macOS has no /etc/hostname: its names come from the system, as the one label Bonjour serves.
-    #[cfg(target_os = "macos")]
-    for candidate in macos_host_candidates() {
-        if let Some(host) = clean_local_host_label(&candidate) {
-            names.push(format!("{host}.local"));
-            names.push(host);
-        }
+    for host in labels_in(Path::new(HOSTNAME_FILE), &system_host_names()) {
+        names.push(format!("{host}.local"));
+        names.push(host);
     }
     names.sort();
     names.dedup();
@@ -330,18 +348,7 @@ fn clean_local_host_label(raw: &str) -> Option<String> {
     Some(label.to_string())
 }
 
-/// `/etc/hostname` when it holds a clean label, else `gethostname`.
-#[cfg(not(windows))]
-fn unix_host_candidates() -> Vec<String> {
-    if let Ok(etc_host) = std::fs::read_to_string("/etc/hostname")
-        && clean_local_host_label(&etc_host).is_some()
-    {
-        return vec![etc_host];
-    }
-    posix_hostname().into_iter().collect()
-}
-
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn posix_hostname() -> Option<String> {
     let mut buf = [0u8; 256];
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast::<libc::c_char>(), buf.len()) };
@@ -2297,11 +2304,9 @@ mod tests {
             }
         }
         #[cfg(not(windows))]
-        for candidate in unix_host_candidates() {
-            if let Some(label) = clean_local_host_label(&candidate) {
-                assert!(names.contains(&label), "missing {label} in {names:?}");
-                assert!(names.contains(&format!("{label}.local")), "missing {label}.local in {names:?}");
-            }
+        for label in system_host_names().iter().filter_map(|name| clean_local_host_label(name)) {
+            assert!(names.contains(&label), "missing {label} in {names:?}");
+            assert!(names.contains(&format!("{label}.local")), "missing {label}.local in {names:?}");
         }
         #[cfg(target_os = "macos")]
         {
@@ -2310,6 +2315,41 @@ mod tests {
                 assert!(!name.ends_with(".local.local") && name != "localhost.local", "{name}");
             }
         }
+    }
+
+    /// Tracker #4025: the name for the network, whatever the state of the file it is kept in. The node's
+    /// certificate is for the system's name, so that one is always among them.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_nodes_name_is_found_with_the_hostname_file_present_absent_empty_or_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        std::fs::create_dir(dir.path().join("folder")).unwrap();
+        let unreadable = [dir.path().join("folder"), file("bytes", b"\xff\xfe\n")];
+        let nameless = [dir.path().join("absent"), file("empty", b""), file("blank", b" \n"), file("local", b"localhost\n")];
+        for path in nameless.iter().chain(&unreadable) {
+            for (system, label) in [("buildbox", "buildbox"), ("Build-Box.local", "build-box"), ("buildbox.example.org", "buildbox")] {
+                assert_eq!(labels_in(path, &[system.to_string()]), [label], "{path:?} {system}");
+                assert_eq!(label_in(path, &[system.to_string()]), label, "{path:?} {system}");
+            }
+            for system in [vec![], vec!["localhost".to_string()], vec!["localhost.localdomain".to_string()], vec!["192.0.2.9".to_string()]] {
+                assert!(labels_in(path, &system).is_empty(), "{path:?} {system:?}");
+            }
+        }
+        let present = file("present", b"buildbox\n");
+        assert_eq!(labels_in(&present, &["buildbox".to_string()]), ["buildbox"]);
+        assert_eq!(label_in(&present, &["buildbox".to_string()]), "buildbox");
+        // Renamed since the start, or a container: two names, and the certificate is for the second.
+        assert_eq!(labels_in(&present, &["other".to_string()]), ["buildbox", "other"]);
+        // A full name in the file: the network knows its first label.
+        let full = file("full", b"buildbox.example.org\n");
+        assert_eq!(labels_in(&full, &["buildbox.example.org".to_string()]), ["buildbox"]);
+        assert_eq!(label_in(&full, &["buildbox.example.org".to_string()]), "buildbox");
+        assert_eq!(label_in(&nameless[0], &[]), "ragon-node");
     }
 
     #[test]
