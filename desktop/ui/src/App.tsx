@@ -215,6 +215,8 @@ function useAppPage<T>(closed: T, say: { readonly current: (words: string) => vo
 
 /** A pop-out window's thread (`#popout=<id>`, DESKTOP_PARITY §2.1): that thread alone, no sidebar. */
 const POPOUT: string | null = typeof location !== "undefined" && location.hash.startsWith("#popout=") ? decodeURIComponent(location.hash.slice(8)) : null;
+/** The commands that work behind the account gate: they leave the app or size what it shows, and reach nothing in it. */
+const GATE_COMMANDS: ReadonlySet<string> = new Set(["quit", "fullScreen", "fontBigger", "fontSmaller", "fontReset"]);
 
 
 /** The thread a server request is about, if it names one. */
@@ -394,6 +396,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [companyEnded, setCompanyEnded] = useState<{ seq: number; success: boolean; loginId: string | null } | null>(null);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
+  /** Whether a command may run now: behind the account gate only those that leave the app or size what it shows. */
+  const commandAllowed = (id: string) => !accountGate || GATE_COMMANDS.has(id);
   /** A web address clicked in an answer, waiting for the user's yes (LinkDialog.tsx). */
   const [linkAsked, setLinkAsked] = useState<{ url: string; thread: string | null; airgappedOn: boolean } | null>(null);
   /** An Ask question being continued in a project (DESKTOP §16 B33, ContinueDialog.tsx); busy while it is forked. */
@@ -2840,7 +2844,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   windowEvents.current = {
     command: (command) => {
       // File › New thread, Open folder…, Settings… (DESKTOP §16 B20): the same as their keys.
-      commands[command]?.();
+      if (commandAllowed(command)) commands[command]?.();
     },
   };
 
@@ -3335,10 +3339,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (id === "copyWorkingDirectory" && previewInFront) continue;
       if (matches(event, action)) {
         event.preventDefault();
-        commands[id]();
+        if (commandAllowed(id)) commands[id]();
         return;
       }
     }
+    if (accountGate) return;
     // Go to line (Ctrl+L) when a file tab is in front; the terminal's Ctrl+L (clear) is the terminal's own.
     const frontTab = paneActive;
     if (matches(event, keyAction("goToLine")) && tabsShown && frontTab?.kind === "file" && !(document.activeElement as HTMLElement | null)?.closest(".terminal-host, .xterm")) {
