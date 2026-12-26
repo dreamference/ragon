@@ -909,6 +909,12 @@ class AdminLocalReads:
 
             return values
 
+        def one_of(
+            read: Callable[[], Mapping[str, Iterable[object]]], name: str
+        ) -> Callable[[], Iterable[object]]:
+            """One list of a read that answers several of them."""
+            return lambda: read().get(name, [])
+
         def labs() -> list[str]:
             return [switch.name for switch in SWITCHES]
 
@@ -938,9 +944,9 @@ class AdminLocalReads:
             "admin.keys": list,
         }
         for name in SWE_BENCH_LISTS:
-            sources[name] = lambda name=name: AdminRunner._swe_bench_lists().get(name, [])
+            sources[name] = one_of(AdminRunner._swe_bench_lists, name)
         for name in ("backup.list", "backup.destinations"):
-            sources[name] = lambda name=name: AdminBackups().lists().get(name, [])
+            sources[name] = one_of(AdminBackups().lists, name)
         for name in ACCOUNT_LISTS:
-            sources[name] = lambda name=name: AdminAccounts().lists().get(name, [])
+            sources[name] = one_of(AdminAccounts().lists, name)
         return sources
