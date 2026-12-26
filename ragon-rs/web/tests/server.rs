@@ -3311,6 +3311,50 @@ impl ragon_web_server::public::TurnSlots for FreeTurns {
     }
 }
 
+/// A phone bridge writes its question from the request and sends no `seen`; its answers still hold
+/// nothing beside a grant of permissions (#4204).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bridge_grants_no_permissions_beside_a_word_of_refusal() {
+    let scratch = scratch("bridge-refusal");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+    let (_, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, format!("{}={token}", auth::DEVICE_COOKIE).parse().unwrap());
+    let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+    let (sink, stream) = websocket.split();
+    let mut bridge = Browser { sink, stream, next: 0 };
+    assert!(bridge.call(json!({ "type": "work/start" })).await.get("error").is_none());
+    let opened = bridge.call(json!({ "type": "work/send", "message": { "id": 1, "method": "configRequirements/read", "params": {} } })).await;
+    assert!(opened.get("error").is_none(), "{opened}");
+    let (_, reply) = next_frame(&mut app_server).await;
+
+    let wanted = json!({ "network": { "enabled": true } });
+    let answer = |id: u64, result: &Value| json!({ "type": "work/send", "message": { "id": id, "result": result } });
+    // What the bridges send: a grant as asked, a refusal, and Signal's plain word, which grants nothing.
+    let sent = [json!({ "permissions": wanted, "scope": "turn" }), json!({ "permissions": {}, "scope": "turn" }), json!({ "decision": "decline" })];
+    for (id, result) in (90..).zip(&sent) {
+        let request = json!({ "id": id, "method": "item/permissions/requestApproval", "params": { "threadId": "t1", "turnId": "u1", "itemId": format!("p{id}"), "permissions": wanted } });
+        reply.send(request.clone()).unwrap();
+        assert_eq!(bridge.message().await, request);
+        let refused = bridge.call(answer(id, &json!({ "decision": "decline", "permissions": wanted }))).await;
+        assert!(refused["error"].as_str().is_some_and(|why| why.contains("this answer does not fit the request that waits")), "{refused}");
+        assert!(bridge.call(answer(id, result)).await.get("error").is_none(), "{result}");
+        assert_eq!(next_frame(&mut app_server).await.0, json!({ "id": id, "result": result }));
+    }
+    assert!(app_server.try_recv().is_err(), "nothing else reached the app-server");
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
+
 /// The page may not have heard the last messages yet; the relay has.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approval_is_passed_on_only_for_what_its_request_asks_now() {
