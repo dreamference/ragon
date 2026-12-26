@@ -1890,6 +1890,87 @@ fn on_windows_add_and_resume_say_that_nothing_runs_until_a_scheduler_ticks() {
     refused("the scheduler ended");
 }
 
+// Bug #2661: the management API and the command line give one answer about one store: a scheduler that cannot take
+// its lock, one that has it, one that ended, and one of another process.
+#[tokio::test]
+async fn on_windows_the_api_and_the_command_line_agree_whether_a_scheduler_runs() {
+    let mut h = Harness::new();
+    h.env.editor = replacing_editor(&[("status = \"PAUSED\"", "status = \"ACTIVE\"")]);
+    let store = h.store();
+    let home = h.env.codex_home.clone();
+    let lock = store.sidecars_root().join(".scheduler.lock");
+    std::fs::create_dir_all(&lock).unwrap();
+    let (prepared, api) = ragon_automations_sched::serve::prepare_on("windows", home.clone(), home.clone(), std::sync::Arc::new(|| false));
+    let mut env = h.env.clone();
+    env.machine = api.machine().to_owned();
+    let cli = |args: &[&str]| {
+        let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        ragon_automations_cli::run_with_env_on("windows", &owned, &env)
+    };
+    let ask = |method: &str, path: &str, body: Value| {
+        api.handle(method, path, &std::collections::HashMap::new(), body.to_string().as_bytes(), env.now_ms).unwrap()
+    };
+    let count = std::cell::Cell::new(0);
+    // Asks both to create one, to resume a paused one and (the command line) to activate it in the editor.
+    let both = |admitted: bool, when: &str| {
+        let n = count.replace(count.get() + 1);
+        let seed = |id: &str| {
+            let words = ["add", "--id", id, "--name", "n", "--rrule", "FREQ=DAILY", "--cwd", ".", "--prompt", "Check."].map(String::from);
+            assert_eq!(ragon_automations_cli::run_with_env_on("linux", &words, &env).exit_code, 0);
+            assert_eq!(ragon_automations_cli::run_with_env_on("linux", &["pause".to_string(), id.to_string()], &env).exit_code, 0);
+        };
+        let (of_api, of_cli, of_edit) = (format!("api-{n}"), format!("cli-{n}"), format!("edit-{n}"));
+        for id in [&of_api, &of_cli, &of_edit] {
+            seed(id);
+        }
+        let new = format!("new-{n}");
+        let added = cli(&["add", "--id", &new, "--name", "n", "--rrule", "FREQ=DAILY", "--cwd", ".", "--prompt", "Check."]);
+        let created = ask("POST", "/api/automations", serde_json::json!({ "name": format!("made {n}"), "kind": "cron", "prompt": "Check.", "rrule": "FREQ=DAILY", "status": "ACTIVE", "cwds": ["."] }));
+        let answers = [
+            ("cli add", added.exit_code == 0),
+            ("cli resume", cli(&["resume", &of_cli]).exit_code == 0),
+            ("cli edit", cli(&["edit", &of_edit]).exit_code == 0),
+            ("api create", created.status == 201),
+            ("api resume", ask("PATCH", &format!("/api/automations/{of_api}"), serde_json::json!({ "status": "ACTIVE" })).status == 200),
+            ("api list", ask("GET", "/api/automations", Value::Null).body.get("not_run_here").is_none()),
+        ];
+        for (what, took) in answers {
+            assert_eq!(took, admitted, "{when}, {what}: {} {:?}", added.stderr, created.body);
+        }
+        // Room for the next: the store limits how many are active.
+        for item in store.list().unwrap() {
+            store.remove_to_trash(&item.id, env.now_ms).unwrap();
+        }
+    };
+    let until = |runs: bool| {
+        let root = store.sidecars_root();
+        async move {
+            for _ in 0..750 {
+                if ragon_automations_sched::host::scheduler_runs(&root) == runs {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("the scheduler's lock: expected held = {runs}");
+        }
+    };
+    let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    both(false, "the lock cannot be taken");
+    std::fs::remove_dir(&lock).unwrap();
+    handle.wake();
+    until(true).await;
+    both(true, "the lock is held");
+    handle.stop();
+    until(false).await;
+    // The task that withdraws the admission may run a moment after the lock is free.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    both(false, "the scheduler ended");
+    let other = running_scheduler(&store);
+    both(true, "another process runs the automations of this store");
+    drop(other);
+}
+
 // Bug #2661: the program itself, on the system it runs on.
 #[test]
 fn the_program_saves_only_where_something_runs_automations() {

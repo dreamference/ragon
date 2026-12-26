@@ -1418,3 +1418,23 @@ fn a_second_process_waits_for_the_lock_and_a_killed_holder_leaves_none() {
     assert_eq!(while_held, Err(RecvTimeoutError::Timeout), "the lock kept nobody out");
     assert_eq!(outcome.recv_timeout(Duration::from_secs(30)), Ok(true), "the lock outlived its holder");
 }
+
+// Bug #2682: a record that is there and cannot be read or decoded is not replaced by the next write.
+#[test]
+fn a_run_record_that_cannot_be_decoded_is_not_replaced() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    fs::create_dir_all(store.automation_dir("beat")).unwrap();
+    let mut run = RunRecord::starting("run-1", "beat", 1, 1, None);
+    store.save_run(&run).unwrap();
+    let path = store.run_record_path("beat", "run-1");
+    for damaged in [&b"{\"run_id\": \"run-1\", \"person_tur"[..], b"\xff\xfe", b""] {
+        fs::write(&path, damaged).unwrap();
+        assert!(store.save_run(&run).is_err(), "{damaged:?}");
+        assert!(store.claim_turn(&mut run, "t1").is_err(), "{damaged:?}");
+        assert_eq!(fs::read(&path).unwrap(), damaged);
+    }
+    fs::remove_file(&path).unwrap();
+    store.save_run(&run).unwrap();
+    assert_eq!(store.load_run("beat", "run-1").unwrap(), run);
+}

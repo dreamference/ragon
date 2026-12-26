@@ -2239,3 +2239,300 @@ fn a_first_tick_that_cannot_read_the_records_keeps_the_stored_queue() {
     rig.tick(T0 + 4 * MIN);
     assert_eq!(rig.machine.started, ["run-first"]);
 }
+
+// Bug #2682: the rest of this file goes through the failures of the scheduler's own files. A file that is not
+// there is empty; one that cannot be read or decoded is never replaced, and nothing is concluded from it.
+
+impl Rig {
+    fn restart(&mut self) {
+        self.scheduler = Scheduler::new(self.store.clone(), Settings::new("box-a", "UTC"));
+    }
+    fn queue_file(&self) -> std::path::PathBuf {
+        self.store.sidecars_root().join("queue.json")
+    }
+    /// One tick whose error, if any, is what the test arranged.
+    fn try_tick(&mut self, at: i64) -> Result<ragon_automations_sched::TickReport, ragon_automations::AutomationError> {
+        self.scheduler.tick(&mut self.machine, &self.control, at)
+    }
+    fn skipped_before(&self, run_ids: &[&str]) {
+        for (n, run_id) in (0_i64..).zip(run_ids) {
+            let at = T0 + n * 1_000;
+            self.store.save_run(&RunRecord::skipped((*run_id).to_string(), "watch", at, at, Some("box-a".to_string()), "node busy")).unwrap();
+        }
+    }
+}
+
+/// Takes the file away and puts a folder in its place: on every system it can neither be read nor replaced.
+fn put_aside(path: &std::path::Path) -> std::path::PathBuf {
+    let aside = path.with_extension("aside");
+    if path.exists() {
+        std::fs::rename(path, &aside).unwrap();
+    }
+    std::fs::create_dir_all(path).unwrap();
+    aside
+}
+
+fn put_back(path: &std::path::Path, aside: &std::path::Path) {
+    std::fs::remove_dir(path).unwrap();
+    if aside.exists() {
+        std::fs::rename(aside, path).unwrap();
+    }
+}
+
+#[test]
+fn a_stored_queue_that_cannot_be_read_or_decoded_is_kept_and_its_requests_run_once() {
+    for case in ["not readable", "cut off", "not text", "empty"] {
+        let mut rig = rig(HOURLY);
+        create(&rig.store, "other", AutomationKind::Cron, HOURLY, T0, None);
+        rig.machine.running = 1;
+        rig.control.request_run("watch", "run-first");
+        rig.tick(T0 + MIN);
+        let queue = rig.queue_file();
+        let whole = std::fs::read(&queue).unwrap();
+        let damaged: Option<Vec<u8>> = match case {
+            "cut off" => Some(whole[..whole.len() / 2].to_vec()),
+            "not text" => Some(b"[\"\xff\xfe\"]".to_vec()),
+            "empty" => Some(Vec::new()),
+            _ => None,
+        };
+        let aside = match &damaged {
+            Some(bytes) => {
+                std::fs::write(&queue, bytes).unwrap();
+                None
+            }
+            None => Some(put_aside(&queue)),
+        };
+        rig.restart();
+        // Accepted while the queue cannot be read.
+        rig.control.request_run("other", "run-later");
+        for minute in [2, 3] {
+            let said = rig.try_tick(T0 + minute * MIN).err().map(|err| err.to_string()).unwrap_or_default();
+            assert!(said.contains("queue.json"), "{case}: the tick names the file: {said:?}");
+        }
+        match (&damaged, &aside) {
+            (Some(bytes), _) => assert_eq!(&std::fs::read(&queue).unwrap(), bytes, "{case}: the file is as it was"),
+            (None, Some(aside)) => put_back(&queue, aside),
+            (None, None) => unreachable!(),
+        }
+        std::fs::write(&queue, &whole).unwrap();
+        for minute in 4..8 {
+            rig.machine.running = 0;
+            rig.tick(T0 + minute * MIN);
+        }
+        let mut started = rig.machine.started.clone();
+        started.sort();
+        assert_eq!(started, ["run-first", "run-later"], "{case}");
+        assert_eq!(rig.store.list_runs(None, None).unwrap().len(), 2, "{case}: one record for each id");
+    }
+}
+
+#[test]
+fn an_entry_of_an_older_queue_file_whose_run_has_a_record_does_not_run_again() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.running = 1;
+    rig.control.request_run("watch", "run-first");
+    rig.tick(T0 + HOUR + 10_000);
+    let older = std::fs::read(rig.queue_file()).unwrap();
+    rig.machine.running = 0;
+    rig.tick(T0 + HOUR + 20_000);
+    rig.machine.running = 0;
+    rig.tick(T0 + HOUR + 30_000);
+    assert_eq!(rig.machine.started.len(), 2, "the request and the due run");
+    for mut record in rig.records() {
+        record.state = RunState::Done;
+        record.ended_at_ms = Some(T0 + HOUR + 40_000);
+        rig.store.save_run(&record).unwrap();
+    }
+    // The writes of the queue since then had failed, and the process ended.
+    std::fs::write(rig.queue_file(), older).unwrap();
+    rig.restart();
+    for second in [50_000, 55_000, 59_000] {
+        rig.machine.running = 0;
+        rig.tick(T0 + HOUR + second);
+    }
+    assert_eq!(rig.machine.started.len(), 2, "{:?}", rig.machine.started);
+    assert_eq!((rig.records().len(), rig.count(RunState::Done)), (2, 2), "{:?}", rig.records());
+}
+
+#[test]
+fn a_due_run_in_a_queue_that_could_not_be_written_is_not_lost_by_a_restart() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    let queue = rig.queue_file();
+    let aside = put_aside(&queue);
+    rig.machine.running = 1;
+    let _ = rig.try_tick(T0 + HOUR + 10_000);
+    put_back(&queue, &aside);
+    rig.restart();
+    rig.machine.running = 0;
+    rig.tick(T0 + HOUR + 30_000);
+    assert_eq!(rig.machine.started.len(), 1);
+    assert_eq!(rig.records()[0].scheduled_at_ms, T0 + HOUR);
+}
+
+#[test]
+fn the_notice_of_a_third_skip_that_could_not_be_written_is_written_as_it_was() {
+    for restart in [false, true] {
+        let mut rig = rig(HOURLY);
+        rig.skipped_before(&["skip-1", "skip-2"]);
+        rig.machine.running = 1;
+        rig.control.request_run("watch", "run-first");
+        rig.tick(T0 + MIN);
+        assert!(rig.control.request_run("watch", "run-third"));
+        let path = rig.store.run_record_path("watch", "run-third");
+        let aside = put_aside(&path);
+        rig.tick(T0 + 2 * MIN);
+        put_back(&path, &aside);
+        if restart {
+            rig.restart();
+        }
+        rig.tick(T0 + 3 * MIN);
+        let third = rig.store.find_run("run-third").unwrap();
+        assert_eq!((third.state, third.archived, third.ended_at_ms), (RunState::Skipped, false, Some(T0 + 2 * MIN)), "restart {restart}: {third:?}");
+        assert_eq!(third.error.as_deref(), Some("skipped 3 times in a row; the last reason: a run of this automation is already queued"), "restart {restart}");
+        rig.control.request_run("watch", "run-fourth");
+        rig.tick(T0 + 4 * MIN);
+        let notices = rig.records().iter().filter(|record| !record.archived && record.state == RunState::Skipped).count();
+        assert_eq!(notices, 1, "restart {restart}: one notice, not one for each later skip");
+    }
+}
+
+// Two requests that are skipped while nothing can be written: only the one that is the third raises the notice.
+#[test]
+fn a_skip_that_waits_to_be_written_counts_for_the_next_one() {
+    let mut rig = rig(HOURLY);
+    rig.skipped_before(&["skip-1", "skip-2"]);
+    rig.machine.running = 1;
+    rig.control.request_run("watch", "run-first");
+    rig.tick(T0 + MIN);
+    let blocked: Vec<_> = ["run-third", "run-fourth"].map(|id| rig.store.run_record_path("watch", id)).into_iter().map(|path| (put_aside(&path), path)).collect();
+    for (minute, id) in [(2, "run-third"), (3, "run-fourth")] {
+        assert!(rig.control.request_run("watch", id));
+        rig.tick(T0 + minute * MIN);
+    }
+    for (aside, path) in &blocked {
+        put_back(path, aside);
+    }
+    rig.tick(T0 + 4 * MIN);
+    assert!(!rig.store.find_run("run-third").unwrap().archived);
+    let fourth = rig.store.find_run("run-fourth").unwrap();
+    assert!(fourth.archived && fourth.error.is_none(), "{fourth:?}");
+}
+
+#[test]
+fn a_third_skip_is_judged_when_the_history_can_be_read() {
+    let mut rig = rig(HOURLY);
+    rig.skipped_before(&["skip-1", "skip-2"]);
+    rig.machine.running = 1;
+    rig.control.request_run("watch", "run-first");
+    rig.tick(T0 + MIN);
+    let path = rig.store.run_record_path("watch", "skip-2");
+    let aside = put_aside(&path);
+    rig.control.request_run("watch", "run-third");
+    rig.tick(T0 + 2 * MIN);
+    assert!(rig.store.find_run("run-third").is_err(), "nobody knows yet whether it is the third");
+    put_back(&path, &aside);
+    rig.tick(T0 + 3 * MIN);
+    let third = rig.store.find_run("run-third").unwrap();
+    assert!(!third.archived && third.error.is_some_and(|text| text.starts_with("skipped 3 times in a row")));
+}
+
+// A request that was refused for a reason of the moment ends with that reason, also when it is gone at the next tick.
+#[cfg(unix)]
+#[test]
+fn a_refused_request_whose_record_cannot_be_written_does_not_start_later() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = rig(HOURLY);
+    rig.skipped_before(&["skip-1", "skip-2"]);
+    rig.machine.benchmark = Some("swe-bench".to_string());
+    rig.control.request_run("watch", "run-third");
+    let runs = rig.store.runs_dir("watch");
+    let mode = |mode: u32| std::fs::set_permissions(&runs, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    if std::fs::write(runs.join("probe"), "x").is_ok() {
+        mode(0o700);
+        return; // root writes everywhere
+    }
+    rig.tick(T0 + MIN);
+    mode(0o700);
+    rig.machine.benchmark = None;
+    rig.tick(T0 + 2 * MIN);
+    assert!(rig.machine.started.is_empty(), "{:?}", rig.machine.started);
+    let third = rig.store.find_run("run-third").unwrap();
+    assert_eq!((third.archived, third.error.as_deref()), (false, Some("skipped 3 times in a row; the last reason: benchmark running: run now refused")));
+}
+
+#[test]
+fn an_automation_file_that_cannot_be_read_for_a_moment_loses_neither_a_request_nor_a_due_run() {
+    for sidecar in [false, true] {
+        let mut rig = rig_with(AutomationKind::Cron, HOURLY, "UTC", Some(Sidecar::default()));
+        rig.tick(T0 + 10 * MIN);
+        rig.machine.running = 1;
+        rig.tick(T0 + HOUR + 10_000);
+        rig.control.request_run("watch", "run-asked");
+        let path = if sidecar { rig.store.sidecar_toml_path("watch") } else { rig.store.automation_toml_path("watch") };
+        let aside = put_aside(&path);
+        rig.machine.running = 0;
+        let _ = rig.try_tick(T0 + 2 * HOUR + 10_000);
+        assert!(rig.machine.started.is_empty() && rig.records().is_empty(), "sidecar {sidecar}: {:?}", rig.records());
+        put_back(&path, &aside);
+        for second in [20_000, 30_000, 40_000, 50_000] {
+            rig.machine.running = 0;
+            rig.tick(T0 + 2 * HOUR + second);
+        }
+        let times: Vec<i64> = rig.records().iter().filter(|record| record.run_id != "run-asked").map(|record| record.scheduled_at_ms).collect();
+        assert_eq!(times, [T0 + HOUR, T0 + 2 * HOUR], "sidecar {sidecar}");
+        assert_eq!(rig.machine.started.iter().filter(|id| *id == "run-asked").count(), 1, "sidecar {sidecar}");
+        assert_eq!((rig.machine.started.len(), rig.count(RunState::Skipped)), (3, 0), "sidecar {sidecar}");
+    }
+}
+
+#[test]
+fn an_interrupted_run_whose_record_cannot_be_read_at_the_start_is_closed_later() {
+    let mut rig = rig(HOURLY);
+    rig.control.request_run("watch", "run-cut");
+    rig.tick(T0 + MIN);
+    let path = rig.store.run_record_path("watch", "run-cut");
+    let aside = put_aside(&path);
+    rig.restart();
+    rig.tick(T0 + 2 * MIN);
+    put_back(&path, &aside);
+    rig.tick(T0 + 3 * MIN);
+    let cut = rig.store.find_run("run-cut").unwrap();
+    assert_eq!((cut.state, cut.error.as_deref()), (RunState::Failed, Some("interrupted")));
+    assert_eq!(rig.machine.started, ["run-cut"]);
+}
+
+#[test]
+fn a_scheduler_file_that_cannot_be_read_ends_the_tick_and_loses_no_time() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    let path = rig.store.scheduler_state_path();
+    let aside = put_aside(&path);
+    rig.restart();
+    assert!(rig.try_tick(T0 + HOUR + 10_000).is_err());
+    assert!(rig.machine.started.is_empty(), "nothing is concluded from a file that cannot be read");
+    put_back(&path, &aside);
+    rig.tick(T0 + HOUR + 20_000);
+    assert_eq!(rig.records().iter().map(|record| record.scheduled_at_ms).collect::<Vec<_>>(), [T0 + HOUR]);
+}
+
+// The queue file as 0.9.12 wrote it before the fields of these repairs.
+#[test]
+fn an_older_queue_file_is_understood() {
+    let mut rig = rig(HOURLY);
+    std::fs::create_dir_all(rig.store.sidecars_root()).unwrap();
+    let ended = serde_json::to_value(RunRecord::skipped("run-ended".to_string(), "watch", T0, T0, Some("box-a".to_string()), "node busy")).unwrap();
+    let entry = |id: Option<&str>, manual: bool| serde_json::json!({ "automation_id": "watch", "scheduled_ms": T0, "first_ms": T0, "next_check_ms": T0, "wait": "Slot", "run_id": id, "manual": manual });
+    let mut waiting = entry(Some("run-ended"), true);
+    waiting["ending"] = ended;
+    let file = serde_json::json!([entry(Some("run-asked"), true), entry(None, false), waiting]);
+    std::fs::write(rig.queue_file(), file.to_string()).unwrap();
+    for minute in 1..4 {
+        rig.machine.running = 0;
+        rig.tick(T0 + minute * MIN);
+    }
+    assert_eq!((rig.machine.started.len(), rig.machine.started[0].as_str()), (2, "run-asked"));
+    assert_eq!(rig.store.find_run("run-ended").unwrap().state, RunState::Skipped);
+}

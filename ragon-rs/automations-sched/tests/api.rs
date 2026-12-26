@@ -1607,6 +1607,98 @@ fn a_person_can_mark_the_result_that_replaced_the_old_stored_failure() {
     assert_eq!((&run["error"], &run["read"], &run["pinned"]), (&json!("stalled"), &json!(true), &json!(true)), "{run}");
 }
 
+// Bug #2719: the task comes back between two reads of one request, or is handed over again. Whichever state a read
+// saw, "failed: sent" is none of them, in the list and for one run.
+#[test]
+fn a_task_that_changes_while_it_is_read_never_shows_the_old_stored_failure() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let rig = rig();
+    let task_id = "20261205-0100-osc";
+    let record = store_old_sent_record(&rig, task_id);
+    let stored = std::fs::read(&record).unwrap();
+    let task = rig.store.codex_home().join(format!("night/tasks/{task_id}.json"));
+    let texts = ["sent", "done"].map(|status| {
+        write_night_task(&rig, task_id, status);
+        std::fs::read(&task).unwrap()
+    });
+    let stop = AtomicBool::new(false);
+    let wrong = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let next = task.with_extension("next");
+            for text in texts.iter().cycle() {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::fs::write(&next, text).unwrap();
+                // Windows refuses to replace a file that is being read.
+                let _ = std::fs::rename(&next, &task);
+            }
+        });
+        let old = |run: &Value| run["error"] == "sent";
+        let wrong = (0..20_000).find_map(|_| {
+            let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+            listed.body["runs"].as_array().unwrap().iter().find(|run| old(run)).cloned().or_else(|| {
+                // The mark saves the run that was looked up; the old record is put back for the next round.
+                let one = call(&rig, "POST", &format!("/api/automations/runs/night-{task_id}/pin"), &[], json!({ "value": true }));
+                std::fs::write(&record, &stored).unwrap();
+                old(&one.body["run"]).then(|| one.body["run"].clone())
+            })
+        });
+        stop.store(true, Ordering::Relaxed);
+        wrong
+    });
+    assert!(wrong.is_none(), "{wrong:?}");
+}
+
+// Bug #2719: nothing is known about a task whose file cannot be read, so its old record is no result either.
+#[test]
+fn an_old_stored_sent_failure_is_not_shown_while_its_task_cannot_be_read() {
+    let rig = rig();
+    let task_id = "20261205-0100-osu";
+    let record = store_old_sent_record(&rig, task_id);
+    let before = std::fs::read(&record).unwrap();
+    std::fs::write(rig.store.codex_home().join(format!("night/tasks/{task_id}.json")), "{ \"status\": \"se").unwrap();
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    assert_eq!(listed.body["runs"].as_array().unwrap().len(), 0, "{:?}", listed.body);
+    let one = call(&rig, "POST", &format!("/api/automations/runs/night-{task_id}/read"), &[], json!({ "value": true }));
+    assert_eq!(one.status, 404, "{:?}", one.body);
+    assert_eq!(std::fs::read(&record).unwrap(), before);
+}
+
+// Bug #2661: a scheduler that cannot take its lock dispatches nothing, on every system; the request is refused, not lost.
+#[tokio::test]
+async fn a_run_now_is_accepted_only_while_the_scheduler_holds_its_lock() {
+    for system in ["linux", "windows"] {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().to_path_buf();
+        let lock = home.join("ragon-automations/.scheduler.lock");
+        std::fs::create_dir_all(&lock).unwrap();
+        let (prepared, api) = ragon_automations_sched::serve::prepare_on(system, home.clone(), home.clone(), Arc::new(|| false));
+        let seed = Api::open(&home, ragon_automations_sched::host::machine_name(&home), Arc::default(), Arc::new(|| {}), Arc::new(|| false));
+        assert_eq!(ask(&seed, "POST", "/api/automations", paused("was-paused")).status, 201);
+        let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
+        let run = || ask(&api, "POST", "/api/automations/was-paused/run", Value::Null).status;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(run(), 503, "{system}: the lock cannot be taken");
+        std::fs::remove_dir(&lock).unwrap();
+        handle.wake();
+        let mut left = 750;
+        while run() != 202 {
+            left -= 1;
+            assert!(left > 0, "{system}: the scheduler has its lock and still refuses");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        handle.stop();
+        let mut left = 500;
+        while ragon_automations_sched::host::scheduler_runs(&home.join("ragon-automations")) {
+            left -= 1;
+            assert!(left > 0, "{system}: the scheduler does not end");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(run(), 503, "{system}: the lock is released");
+    }
+}
+
 // Bug #2661: a scheduler that has ended is admitted no more: nothing is saved, resumed or accepted to run.
 #[tokio::test]
 async fn windows_says_nothing_runs_again_once_the_scheduler_has_ended() {
