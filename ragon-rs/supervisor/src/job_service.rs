@@ -253,6 +253,7 @@ pub use windows::{Installed, ensure, hold, program, remove};
 #[cfg(windows)]
 mod windows {
     use std::io;
+    use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
@@ -279,16 +280,15 @@ mod windows {
 
         fn process(&self, service: &str) -> io::Result<Option<u32>> {
             // Until a guarded one runs, its process is that of `ragon-rescue`.
-            let found = services::query(service)?.filter(|found| found.state != "stopped");
-            Ok(found.map(|found| if found.state == "start_pending" { 0 } else { found.pid }))
+            Ok(services::query(service)?.and_then(|found| found.process()))
         }
 
         fn start(&self, service: &str) -> io::Result<()> {
             services::start(service)
         }
 
-        fn stop(&self, service: &str) -> io::Result<()> {
-            services::stop(service, STOP)
+        fn stop(&self, service: &str, pid: NonZeroU32) -> io::Result<()> {
+            services::stop_process(service, pid, STOP)
         }
 
         fn make(&self, beside: &Beside) -> io::Result<()> {

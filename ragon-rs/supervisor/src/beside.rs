@@ -14,6 +14,7 @@
 //! registration: that one is this node's until it ends, whatever is registered by then.
 
 use std::io;
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use crate::installed_node::{Registered, registered};
@@ -40,11 +41,11 @@ pub trait Manager {
     /// # Errors
     /// It did not start.
     fn start(&self, service: &str) -> io::Result<()>;
-    /// Stops it and waits for the end.
+    /// Stops only the identified process. A different process or no service means it already ended.
     ///
     /// # Errors
     /// It still runs, or could not be asked.
-    fn stop(&self, service: &str) -> io::Result<()>;
+    fn stop(&self, service: &str, pid: NonZeroU32) -> io::Result<()>;
     /// Makes `beside`, with its rights, whole or not at all.
     ///
     /// # Errors
@@ -198,12 +199,35 @@ impl Held {
         }
     }
 
-    /// Stops the process that this supervisor saw as its own, under a registration that is not its own
-    /// any more or cannot be read. No other process is touched. Whether that one is gone now.
+    /// Record the PID only after checking the registration for the observation. A pending
+    /// status supplies no identity and cannot replace a known PID.
+    fn observe(&mut self, manager: &dyn Manager) -> io::Result<Option<u32>> {
+        self.own(manager)?;
+        let now = manager.process(&self.name())?;
+        if now != self.seen && now.is_some_and(|pid| pid != 0) {
+            self.own(manager)?;
+        }
+        if let (Some(old), Some(new)) = (self.seen, now)
+            && old != 0 && new != 0 && old != new
+        {
+            self.seen = None;
+            return Err(io::Error::new(io::ErrorKind::Interrupted, format!("{} changed process", self.name())));
+        }
+        if now != Some(0) || self.seen.is_none() {
+            self.seen = now;
+        }
+        Ok(now)
+    }
+
+    /// Keep the observation on errors so the next poll can retry. A pending start is
+    /// neither permission to stop another process nor proof that the worker is gone.
     fn stop_seen(&mut self, manager: &dyn Manager) -> io::Result<bool> {
         let Some(seen) = self.seen else { return Ok(false) };
-        if manager.process(&self.name())?.is_some_and(|now| seen == 0 || now == seen) {
-            manager.stop(&self.name())?;
+        let name = self.name();
+        if let Some(pid) = NonZeroU32::new(seen) {
+            manager.stop(&name, pid)?;
+        } else if manager.process(&name)?.is_some() {
+            return Err(waits(format!("{name} has no identified process yet")));
         }
         self.seen = None;
         Ok(true)
@@ -214,21 +238,15 @@ impl Held {
     /// # Errors
     /// `WouldBlock` and `AlreadyExists`: there is no service of this node to start, or `prepare` waits. Else it did not start.
     pub fn start(&mut self, manager: &dyn Manager, prepare: impl FnOnce() -> io::Result<()>) -> io::Result<u32> {
-        if let Err(e) = self.own(manager) {
-            self.stop_seen(manager)?;
-            return Err(e);
-        }
-        let name = self.name();
-        // One that an earlier supervisor left running was started with what that one knew.
-        if manager.process(&name)?.is_some() {
-            manager.stop(&name)?;
-        }
-        self.seen = None;
+        let observed = self.observe(manager);
+        self.stop_seen(manager)?;
+        observed?;
         prepare()?;
-        manager.start(&name)?;
-        // It runs from here on, also when the next line fails.
+        self.own(manager)?;
+        manager.start(&self.name())?;
+        // It may be running even if the first observation fails.
         self.seen = Some(0);
-        Ok(manager.process(&name)?.unwrap_or_default())
+        Ok(self.observe(manager)?.unwrap_or_default())
     }
 
     /// Whether the worker still runs; one that `must_stop` is stopped.
@@ -236,18 +254,13 @@ impl Held {
     /// # Errors
     /// It is not known, or it did not stop: it may run, so ask again.
     pub fn runs(&mut self, manager: &dyn Manager, must_stop: bool) -> io::Result<bool> {
-        match self.own(manager) {
-            Ok(()) => {}
-            Err(e) if not_ours(&e) => return self.stop_seen(manager).map(|_| false),
-            Err(_) if must_stop && self.stop_seen(manager)? => return Ok(false),
-            Err(e) => return Err(e),
+        match self.observe(manager) {
+            Ok(now) if !must_stop => Ok(now.is_some()),
+            Ok(_) => self.stop_seen(manager).map(|_| false),
+            Err(e) if not_ours(&e) => self.stop_seen(manager).map(|_| false),
+            Err(_) if must_stop && self.stop_seen(manager)? => Ok(false),
+            Err(e) => Err(e),
         }
-        self.seen = manager.process(&self.name())?;
-        if self.seen.is_some() && must_stop {
-            manager.stop(&self.name())?;
-            self.seen = None;
-        }
-        Ok(self.seen.is_some())
     }
 
     /// Ends the worker.
@@ -255,20 +268,7 @@ impl Held {
     /// # Errors
     /// It may still run.
     pub fn stop(&mut self, manager: &dyn Manager) -> io::Result<()> {
-        match self.own(manager) {
-            Ok(()) => {
-                if manager.process(&self.name())?.is_some() {
-                    manager.stop(&self.name())?;
-                }
-                self.seen = None;
-                Ok(())
-            }
-            Err(e) => {
-                let gone = self.stop_seen(manager)?;
-                // Without a service of this node nothing of it runs.
-                if gone || not_ours(&e) { Ok(()) } else { Err(e) }
-            }
-        }
+        self.runs(manager, true).map(|_| ())
     }
 }
 
@@ -335,7 +335,12 @@ pub(crate) mod tests {
             self.run(service);
             Ok(())
         }
-        fn stop(&self, service: &str) -> io::Result<()> {
+        fn stop(&self, service: &str, pid: NonZeroU32) -> io::Result<()> {
+            match self.process(service)? {
+                Some(0) => return Err(waits("process pending".into())),
+                Some(now) if now == pid.get() => {}
+                _ => return Ok(()),
+            }
             self.did("stop", service);
             if self.no_stop.get() {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "it did not stop in time"));
@@ -615,7 +620,8 @@ pub(crate) mod tests {
                 let stand = machine(Plain);
                 set(&stand, Work::Night, Guarded);
                 let mut held = held(Work::Night);
-                stand.starting.set(true);
+                // Identify the worker either at start or on the owned poll that follows.
+                stand.starting.set(looked);
                 held.start(&stand, || Ok(())).unwrap();
                 stand.starting.set(false);
                 if looked {
@@ -665,7 +671,12 @@ pub(crate) mod tests {
                     let current = stand.run(&name);
                     set(&stand, work, Foreign);
                     stand.take();
-                    let _ = end(&mut worker, &stand);
+                    let ended = end(&mut worker, &stand);
+                    if pending && what != "start" {
+                        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                    } else {
+                        assert!(!ended.unwrap());
+                    }
                     assert!(stand.take().is_empty(), "{work:?} {what} pending={pending}");
                     assert_eq!(stand.process(&name).unwrap(), Some(current));
                 }

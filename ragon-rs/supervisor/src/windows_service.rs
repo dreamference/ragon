@@ -11,6 +11,7 @@
 
 use std::ffi::OsStr;
 use std::io;
+use std::num::NonZeroU32;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
@@ -95,6 +96,17 @@ pub struct Query {
     /// `stopped`, `start_pending`, `stop_pending`, `running`, ...
     pub state: &'static str,
     pub pid: u32,
+}
+
+impl Query {
+    /// SCM supplies a reliable PID only in these four states.
+    pub(super) fn process(&self) -> Option<u32> {
+        match self.state {
+            "stopped" => None,
+            "running" | "paused" | "pause_pending" | "continue_pending" => Some(self.pid),
+            _ => Some(0),
+        }
+    }
 }
 
 fn state_name(state: u32) -> &'static str {
@@ -207,10 +219,22 @@ fn after_refusal(refusal: Option<i32>, state: &str) -> AfterRefusal {
     AfterRefusal::Fail
 }
 
-fn stop_handle(service: &Sc, timeout: Duration) -> io::Result<()> {
+fn stop_handle(service: &Sc, timeout: Duration, expected: Option<NonZeroU32>) -> io::Result<()> {
     let until = Instant::now() + timeout;
     let mut sent = false;
     while Instant::now() < until {
+        if let Some(pid) = expected {
+            let current = query_handle(service)?;
+            if current.state == "stop_pending" {
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            match current.process() {
+                Some(0) => return Err(io::Error::new(io::ErrorKind::WouldBlock, "service process is pending")),
+                Some(now) if now == pid.get() => {}
+                _ => return Ok(()),
+            }
+        }
         if !sent {
             // SAFETY: valid handle; the status buffer is ours.
             let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
@@ -237,7 +261,13 @@ fn stop_handle(service: &Sc, timeout: Duration) -> io::Result<()> {
 pub fn stop(name: &str, timeout: Duration) -> io::Result<()> {
     let service = open(name, SERVICE_STOP | SERVICE_QUERY_STATUS)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("service {name} is not installed")))?;
-    stop_handle(&service, timeout)
+    stop_handle(&service, timeout, None)
+}
+
+/// Check the expected PID on the same service handle used for every stop control.
+pub(super) fn stop_process(name: &str, pid: NonZeroU32, timeout: Duration) -> io::Result<()> {
+    let Some(service) = open(name, SERVICE_STOP | SERVICE_QUERY_STATUS)? else { return Ok(()) };
+    stop_handle(&service, timeout, Some(pid))
 }
 
 /// The SID string (`S-1-5-21-...`) of the user running this process: its token's, not `USERNAME`,
@@ -437,7 +467,7 @@ pub fn uninstall(name: &str) -> io::Result<()> {
         return Ok(());
     };
     if query_handle(&service)?.state != "stopped" {
-        stop_handle(&service, Duration::from_secs(UNINSTALL_STOP_S))?;
+        stop_handle(&service, Duration::from_secs(UNINSTALL_STOP_S), None)?;
     }
     // SAFETY: valid handle with DELETE access.
     if unsafe { DeleteService(service.0) } == 0 {
