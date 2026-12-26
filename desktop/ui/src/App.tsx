@@ -215,8 +215,8 @@ function useAppPage<T>(closed: T, say: { readonly current: (words: string) => vo
 
 /** A pop-out window's thread (`#popout=<id>`, DESKTOP_PARITY §2.1): that thread alone, no sidebar. */
 const POPOUT: string | null = typeof location !== "undefined" && location.hash.startsWith("#popout=") ? decodeURIComponent(location.hash.slice(8)) : null;
-/** The commands that work behind the account gate: they leave the app or size what it shows, and reach nothing in it. */
-const GATE_COMMANDS: ReadonlySet<string> = new Set(["quit", "fullScreen", "fontBigger", "fontSmaller", "fontReset"]);
+/** The commands that work behind the account gate: they leave the app or change its text size, and reach nothing in it. */
+const GATE_COMMANDS: ReadonlySet<string> = new Set(["quit", "fontBigger", "fontSmaller", "fontReset"]);
 
 
 /** When a reading of the account that failed is made again, in ms, before the ordinary one every 30 s. */
@@ -272,6 +272,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const accountUnread = useRef(false);
   /** Whether the account gate is shut now (account.ts `gateShut`): the one question of commands, links and requests (#4314). */
   const shutRef = useRef(() => gateShut(accountNow.current, putAwayNow.current, Boolean(POPOUT)));
+  /**
+   * Why nothing that acts for an account may leave now, or null when it may: nobody is signed in, or who is has not been
+   * read yet, could not be read, or may have changed since. Asked before the first side effect, wherever it goes.
+   */
+  const refusal = useRef(() => (shutRef.current() ? SIGN_IN_FIRST : accountUnread.current || firstAccount.current.waiting ? ACCOUNT_UNREAD : null));
   /** Whose window it is, as last read (account.ts `windowOwner`). */
   const ownerNow = useRef<string | null>(null);
   /** Settles with the first answer about the account, or its failure; null after it. */
@@ -290,8 +295,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return asked ? asked.then(() => threads.before(method, params)) : threads.before(method, params);
     };
     client.mayLeave = (method) => {
-      if (shutRef.current() && !behindTheGate(method)) throw new Error(SIGN_IN_FIRST);
-      if (accountUnread.current && !behindTheGate(method)) throw new Error(ACCOUNT_UNREAD);
+      const refused = behindTheGate(method) ? null : refusal.current();
+      if (refused) throw new Error(refused);
     };
     client.afterResponse = (method, result) => {
       threads.after(method, result);
@@ -451,7 +456,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [companyEnded, setCompanyEnded] = useState<{ seq: number; success: boolean; loginId: string | null } | null>(null);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
-  /** Whether a command may run now: behind the account gate only those that leave the app or size what it shows. */
+  /** Whether a command may run now: behind the account gate only those that leave the app or change its text size. */
   const commandAllowed = (id: string) => !accountGate || GATE_COMMANDS.has(id);
   /** A web address clicked in an answer, waiting for the user's yes (LinkDialog.tsx). */
   const [linkAsked, setLinkAsked] = useState<{ url: string; thread: string | null; airgappedOn: boolean } | null>(null);
@@ -942,7 +947,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (notification.method === "thread/queue/changed") refreshQueue(notification.params.threadId);
       if (notification.method === "project/changed") void loadProjectsRef.current();
       if (notification.method === "account/updated") {
+        // Until it is read again, who is signed in is not known.
         ownerNow.current = null;
+        accountUnread.current = true;
         void readAccountRef.current();
       }
       if (notification.method === "account/login/completed") setCompanyEnded((last) => ({ seq: (last?.seq ?? 0) + 1, success: notification.params.success === true, loginId: typeof notification.params.loginId === "string" ? notification.params.loginId : null }));
@@ -1809,6 +1816,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // A pasted image has no path of its own: the main process writes it under $CODEX_HOME first (B13).
     let images: string[];
     try {
+      const refused = refusal.current();
+      if (refused) throw new Error(refused);
       images = await Promise.all(pending.filter((item) => item.kind === "image").map(async (item) => item.path ?? (await bridge.workAttach(item.file, "image", item.name))));
     } catch (error) {
       notice(error);
@@ -1860,6 +1869,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const starting = !selected;
       const thread = selected?.thread ?? (await startAsk(incognitoNext && bridge.incognito.available()));
+      const refused = refusal.current();
+      if (refused) throw new Error(refused);
       // Attachments go into the thread's own folder, which exists once the thread does.
       const attached: Attached[] = await Promise.all(
         files.map(async (item) => ({ kind: item.kind, name: item.name, path: (await bridge.upload(thread.id, item.file, item.kind, item.name)).path })),
@@ -1926,6 +1937,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const send = async (text: string, mode: "default" | "steer" | "queue") => {
     const message = text.trim();
     if (sending) return;
+    // Before anything is run, written or cleared: the words and files stay in the composer.
+    const refused = refusal.current();
+    if (refused) return notice(refused);
     const slash = parseSlash(message);
     if (slash) {
       setDraft("");
@@ -2483,6 +2497,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       sideStarting.current = false;
     }
   };
+  /** Whether the words may go; false keeps them in the side chat's own composer. */
+  const maySendSide = () => {
+    const refused = refusal.current();
+    if (refused) notice(refused);
+    return !refused;
+  };
   const sendSide = async (text: string) => {
     const open = sideRef.current;
     if (!open) return;
@@ -2696,6 +2716,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     bridge.chatHandoff.interrupted().then((told) => told?.forEach(notice)).catch(notice);
   }, [state.server, notice]);
   const transferChat = async (direction: "send" | "receive") => {
+    const refused = refusal.current();
+    if (refused) return notice(refused);
     setHandoffBusy(true);
     try {
       if (direction === "send") {
@@ -2947,7 +2969,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const answer = (request: PendingRequest, result: unknown) => {
-    if (shutRef.current()) return notice(SIGN_IN_FIRST);
+    const refused = refusal.current();
+    if (refused) return notice(refused);
     setApprovalRequested(false);
     client.respond(request.id, result).then(() => dispatch({ type: "answered", id: request.id })).catch(notice);
   };
@@ -4381,7 +4404,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             }}
             approvalOpen={threadRequests.length > 0} onApprovalKey={(key) => void answerByKey(key)}
             onSend={(text, mode) => void send(text, mode)} onStop={stop} onEditPrevious={() => void editPrevious()}
-            onCommand={(command) => void runCommand(command)}
+            onCommand={(command) => {
+              const refused = refusal.current();
+              if (!refused) return void runCommand(command);
+              // The composer has let go of the typed command: it comes back.
+              setDraft(draft);
+              notice(refused);
+            }}
             onFiles={onFiles} onPaste={onPaste}
             searchFiles={searchFiles} skills={rootSkills}
             leading={<>
@@ -4435,7 +4464,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         ) : null}
         {side ? (
           <SideChat title={side.title} recapped={side.recap.length} messages={sideMessages(state.threads[side.id] ?? null)} running={Boolean(state.threads[side.id]?.activeTurnId)}
-            keepDisabled={side.keeping} onSend={(text) => void sendSide(text)} onKeep={() => void keepSide()} onClose={() => void closeSide()} />
+            keepDisabled={side.keeping} maySend={maySendSide} onSend={(text) => void sendSide(text)} onKeep={() => void keepSide()} onClose={() => void closeSide()} />
         ) : null}
       </main>
       {editingEnv && envProject ? (

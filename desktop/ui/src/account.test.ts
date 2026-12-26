@@ -75,17 +75,24 @@ describe("the one rule of the account gate (#4314)", () => {
     expect(["thread/start", "turn/start", "turn/steer", "thread/queue/add", "review/start", "thread/shellCommand", "command/exec", "project/create", "config/value/write", "some/newMethod"].filter(behindTheGate)).toEqual([]);
   });
 
+  it("lets no method through for its name's ending", () => {
+    expect(["account/read", "mcpServer/resource/read", "some/new/read", "some/new/list", "thread/newThing/list", "/read", "/list"].filter(behindTheGate)).toEqual([]);
+    const used = ["app/list", "collaborationMode/list", "config/read", "configRequirements/read", "hooks/list", "mcpServerStatus/list", "model/list", "permissionProfile/list",
+      "plugin/list", "plugin/read", "project/list", "project/read", "skills/list", "thread/list", "thread/queue/list", "thread/read", "thread/turns/list"];
+    expect(used.filter((method) => !behindTheGate(method))).toEqual([]);
+  });
+
   it("names the account of the window, or says that it cannot be told", async () => {
     const ann = state({ signedIn: true, user: "ann" });
     expect(windowOwner({ ...ann, reachable: false })).toBe(windowOwner(ann));
-    expect(new Set([ann, { ...ann, user: "bob" }, { ...ann, primary: "other-box" }, state(), state({ accounts: false }), state({ apiKey: true })].map(windowOwner)).size).toBe(6);
+    expect(new Set([ann, { ...ann, user: "bob" }, { ...ann, primary: "other-box" }, state({ accounts: false }), state({ setup: true }), state({ apiKey: true, apiKeyId: "0a" }), state({ apiKey: true, apiKeyId: "0b" })].map(windowOwner)).size).toBe(7);
     // A browser keeps its sign-in itself: one that is kept and cannot be confirmed is nobody's.
     const kept: { token: string | null } = { token: null };
     vi.stubGlobal("localStorage", { getItem: () => kept.token });
     const session = { accounts: true, local: false, signedIn: true, reachable: true, apiKey: false, role: "user", user: "ann" };
     const [ann1, bob1] = await Promise.all([webWindowOwner(session), webWindowOwner({ ...session, user: "bob" })]);
     expect([ann1 === null, bob1 === null, ann1 === bob1]).toEqual([false, false, false]);
-    expect([await webWindowOwner("refused"), await webWindowOwner(null)]).toEqual(["", ""]);
+    expect([await webWindowOwner("refused"), await webWindowOwner(null)]).toEqual([null, null]);
     kept.token = "session-token";
     expect(await webWindowOwner(null)).toBeNull();
     kept.token = null;
@@ -93,9 +100,12 @@ describe("the one rule of the account gate (#4314)", () => {
     expect(await webWindowOwner(null)).toBeNull();
     vi.stubGlobal("ragonDeviceSession", undefined);
     kept.token = "sk-ragon-1";
-    expect(await webWindowOwner(null)).toBe("an API key");
+    const key1 = await webWindowOwner(null);
+    kept.token = "sk-ragon-2";
+    expect([key1 === null, (await webWindowOwner(null)) === key1]).toEqual([false, false]);
     vi.unstubAllGlobals();
-    expect(windowOwner(state({ reachable: false, accounts: false }))).toBe("");
+    // Nobody signed in, a node that does not answer, a key without its mark, no node: none of them is an account.
+    expect([state(), state({ reachable: false, accounts: false }), state({ apiKey: true }), state({ accounts: false, node: null, primary: null })].map(windowOwner)).toEqual([null, null, null, null]);
     expect([null, state({ replaced: { name: "x", certificate: "0f" } }), state({ signedIn: true })].map(windowOwner)).toEqual([null, null, null]);
   });
 });

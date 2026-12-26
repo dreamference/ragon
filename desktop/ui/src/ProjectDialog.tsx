@@ -104,7 +104,7 @@ export function ProjectDialog(props: {
   };
 
   const projectId = project?.id ?? null;
-  const removeFile = (id: string, file: string) => bridge.knowledge.remove(id, file).then((left) => {
+  const removeFile = (id: string, file: string) => stillTheirs().then(() => bridge.knowledge.remove(id, file)).then((left) => {
     setKnowledge(left);
     props.onKnowledgeChange?.();
   }).catch(notice);
@@ -150,11 +150,12 @@ export function ProjectDialog(props: {
   /** Copies the rows into the project's folder; answers how many files were not written. */
   const copyIn = async (folder: string): Promise<number> => {
     let failed = 0;
-    const theirs = await stillTheirs().then(() => true, () => false);
+    let theirs = true;
     for (const entry of items.flatMap((item) => item.files)) {
       try {
-        // Asking the node for each of many files would take minutes: between them, what the window last read.
-        if (!theirs || account.last() !== writer) throw new Error(OTHER_ACCOUNT);
+        // Asked afresh for every file: what the window last read can be older than a sign-in elsewhere.
+        theirs = theirs && (await stillTheirs().then(() => true, () => false));
+        if (!theirs) throw new Error(OTHER_ACCOUNT);
         await bridge.projectFolders.write(folder, entry.path, entry.file);
       } catch {
         failed++;
