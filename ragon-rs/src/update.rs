@@ -1098,6 +1098,7 @@ pub(crate) fn installed_release(installed: &Installed, version: &str) -> anyhow:
         app_running: app_is_running,
         target: None,
         mac_node: None,
+        windows_node: None,
     };
     installed_release_from(source, crate::airgapped::resolve(None).level, installed, version)
 }

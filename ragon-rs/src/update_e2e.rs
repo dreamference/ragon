@@ -266,6 +266,7 @@ fn installed_release(
         app_running: || false,
         target: None,
         mac_node: None,
+        windows_node: None,
     };
     installed_release_from(source, level, installed, version)
 }
