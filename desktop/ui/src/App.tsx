@@ -642,9 +642,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [cloudTasks, setCloudTasks] = useState<CloudTaskList>(NO_CLOUD_TASKS);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [activeCloudTask, setActiveCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
-  const [newBranches, setNewBranches] = useState<{ current: string | null; branches: string[] } | null>(null);
+  // A new chat's branches and environments, with the folder they were read for: another folder's are never offered (tracker #4359).
+  const [branchesRead, setBranchesRead] = useState<{ folder: string; branches: { current: string | null; branches: string[] } } | null>(null);
   const [envs, setEnvs] = useState<{ project: string; found: bridge.LocalEnvironment[]; problems: string[] } | null>(null);
-  const [newEnvs, setNewEnvs] = useState<bridge.LocalEnvironment[]>([]);
+  const [envsRead, setEnvsRead] = useState<{ folder: string; found: bridge.LocalEnvironment[] } | null>(null);
   const [editingEnv, setEditingEnv] = useState(false);
   const [missingWorktree, setMissingWorktree] = useState<string | null>(null);
   // In the app a tab drawn here starts from what it showed so far, which the main process keeps (several windows, §13).
@@ -2672,25 +2673,36 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       current = false;
     };
   }, [envProject, editingEnv, state.server]);
-  const environment = envs?.found[0] ?? null;
+  const shownEnvs = envs?.project === envProject ? envs : null;
+  const environment = shownEnvs?.found[0] ?? null;
 
   // A new thread's options: its repository's branches and environments.
   const newFolder = view === "work" && !selected ? newCwd.trim() : "";
+  const newBranches = branchesRead?.folder === newFolder ? branchesRead.branches : null;
+  const newEnvs = envsRead?.folder === newFolder ? envsRead.found : [];
+  // What was chosen among them goes with the folder: the next one may have a branch or an environment file of the same name.
+  const choiceFolder = useRef("");
+  useEffect(() => {
+    if (!newFolder) return;
+    if (choiceFolder.current && choiceFolder.current !== newFolder) setNewChoice((choice) => ({ ...choice, base: null, environment: null }));
+    choiceFolder.current = newFolder;
+  }, [newFolder]);
   useEffect(() => {
     if (HOST !== "electron" || !newFolder || !bridge.git.available() || state.server !== "ready") {
-      setNewBranches(null);
-      setNewEnvs([]);
+      setBranchesRead(null);
+      setEnvsRead(null);
       return;
     }
     let current = true;
     const timer = setTimeout(() => {
+      // Each on its own: a repository that cannot be looked up says nothing about the folder's environments.
       bridge.git.enclosing(newFolder).then(async (place) => {
         if (!current) return;
         const branches = place ? await bridge.worktrees.branches(place.root) : null;
-        if (current) setNewBranches(branches);
-        const found = await bridge.localEnvironments(newFolder).catch(() => ({ found: [], problems: [] }));
-        if (current) setNewEnvs(found.found);
-      }).catch(() => current && setNewBranches(null));
+        if (current) setBranchesRead(branches && { folder: newFolder, branches });
+      }).catch(() => current && setBranchesRead(null));
+      bridge.localEnvironments(newFolder).then(({ found }) => current && setEnvsRead({ folder: newFolder, found }))
+        .catch(() => current && setEnvsRead(null));
     }, 300);
     return () => {
       current = false;
@@ -4374,7 +4386,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           />
         ) : null}
         {prefs.bottomPanel && (!plainWork || detailsOpen) && view === "work" && HOST === "electron" && bridge.git.available() ? (
-          <BottomPanel tasks={tasks} environment={environment} problems={envs?.problems ?? []} project={envProject}
+          <BottomPanel tasks={tasks} environment={environment} problems={shownEnvs?.problems ?? []} project={envProject}
             terminals={terminals.filter((entry) => entry.threadId === (selected?.thread.id ?? null) && !tabbedTerminals(tabs).has(entry.processId))} hub={hub} front={front}
             onNewTerminal={() => openTerminal()} onCloseTerminal={closeTerminal} onSendToThread={sendTerminal}
             onRun={runAction} onStop={(id) => void bridge.stopTask(id).catch(notice)}
