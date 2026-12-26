@@ -594,7 +594,7 @@ class NodePoolCheck:
         if ModelGate.state()["state"] != OPEN or NightShiftQueue.runner_holder():
             return None
         key = ""
-        with suppress(OSError):
+        with suppress(OSError, ValueError):
             key = (AdapterServing.gate_dir() / KEY_FILE).read_text(encoding="utf-8").strip()
         engine = ForwardNode(
             "primary", LOOPBACK, ModelGate.engine_port(port), None, local=True, engine_key=key

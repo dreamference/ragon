@@ -899,7 +899,6 @@ def test_the_builds_of_one_model_are_entries_of_the_matrix():
     assert NodeSelfTest.shipped(None) is None
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4325: a key file that is not text ends the self-test")
 def test_the_speed_self_test_goes_on_when_the_engine_key_file_is_not_text(tmp_path, monkeypatch):
     """bug #4325: a key file that is not UTF-8 ended the measurement with a decode error."""
     from dreamference.night_shift.night_shift_queue import NightShiftQueue
