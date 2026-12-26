@@ -1930,8 +1930,8 @@ LATER = "The Advisor for Windows comes in Ragon 0.9.13."
 
 
 @pytest.fixture(params=[None, "", "advisor_windows_pair = false", 'advisor_windows_pair = "true"'])
-def windows_release(request, env, no_box_folder, monkeypatch, tmp_path):
-    """`ragon-admin advisor` of a Windows box without the switch; gives its exit code for some words.
+def windows_release(request, env, no_box_folder, monkeypatch, tmp_path, capsys):
+    """`ragon-admin advisor` of a Windows box without the switch; gives its exit code and its output.
 
     The words go through the real parser and the settings file through the real reader.
     """
@@ -1942,28 +1942,37 @@ def windows_release(request, env, no_box_folder, monkeypatch, tmp_path):
         monkeypatch.setattr(module, "_WINDOWS", sys.platform)
     monkeypatch.setattr(SshLinkProbe, "measure", lambda *_: pytest.fail("it asked the other box"))
 
-    def command(*words: str) -> int:
+    def command(*words: str) -> tuple[int, str]:
+        capsys.readouterr()
         with pytest.raises(SystemExit) as info:
             dreamference_cli_controller.DreamferenceCLIController.run_cli(
                 ["--config", str(settings), "advisor", *words]
             )
-        return info.value.code
+        return info.value.code, "".join(capsys.readouterr())
 
     return command
 
 
-def _seen(tmp_path: Path, scm: FakeWindowsSCM) -> tuple[object, ...]:
+@pytest.fixture
+def seen(windows_box, tmp_path):
     """Every file of the profile and of the box, the service, the access lists and the changes asked for."""
-    files = {
-        str(path): path.read_bytes() if path.is_file() else None
-        for folder in {tmp_path, Path.home()}
-        for path in folder.rglob("*")
-    }
-    asked = [argv for argv in scm.commands if argv[1:2] != ["query"]]
-    access = {path: list(entries) for path, entries in scm.access.items()}
-    return files, (scm.image, scm.name, scm.running), access, asked
+    scm = windows_box
+
+    def look() -> tuple[object, ...]:
+        scm._forget_deleted()
+        files = {
+            str(path): path.read_bytes() if path.is_file() else None
+            for folder in {tmp_path, Path.home()}
+            for path in folder.rglob("*")
+        }
+        asked = [argv for argv in scm.commands if argv[1:2] != ["query"]]
+        access = {path: list(entries) for path, entries in scm.access.items()}
+        return files, (scm.image, scm.name, scm.running), access, asked
+
+    return look
 
 
+@pytest.mark.parametrize("folder", ["no machine folder", "an empty one", "one with its lock"])
 @pytest.mark.parametrize(
     ("words", "code"),
     [
@@ -1982,41 +1991,138 @@ def _seen(tmp_path: Path, scm: FakeWindowsSCM) -> tuple[object, ...]:
     ids=lambda value: " ".join(value) if isinstance(value, tuple) else "",
 )
 def test_without_the_switch_windows_has_no_advisor_and_every_command_says_when_it_comes(
-    windows_release, windows_box, tmp_path, words, code, capsys
+    windows_release, seen, no_box_folder, words, code, folder
 ):
-    """Ragon 0.9.12 has no Advisor on Windows: a command changes nothing and names 0.9.13."""
-    before = _seen(tmp_path, windows_box)
-    assert windows_release(*words) == code
-    said = "".join(capsys.readouterr())
+    """Ragon 0.9.12 has no Advisor on Windows: a command changes nothing and names 0.9.13.
+
+    The machine folder outlives every removal, so by itself it is no setup.
+    """
+    if folder != "no machine folder":
+        no_box_folder.mkdir()
+    if folder == "one with its lock":
+        (no_box_folder / link_authorization.BOX_LOCK_NAME).touch()
+    before = seen()
+    exit_code, said = windows_release(*words)
+    assert exit_code == code
     assert said.count(LATER) == 1, said
     # Nor does it send anybody to the switch, to a setup or to a removal.
     assert not re.search(r"advisor_windows_pair|\[features\]|preview off|setup|removed", said, re.I)
-    assert _seen(tmp_path, windows_box) == before
+    assert seen() == before
 
 
-def _model_kept(env, scm):
+CLEAN_UP = [("stop",), ("remove",), ("remove", "--purge")]
+
+
+@pytest.mark.parametrize("words", CLEAN_UP, ids=" ".join)
+def test_without_the_switch_a_removed_windows_setup_leaves_nothing_to_clean_up(
+    env, windows_release, seen, windows_setup, words
+):
+    """What stays is the locks and a record that names no setup."""
+    assert run(env, *windows_setup) == 0
+    assert run(env, "remove", "--purge") == 0
+    before = seen()
+    code, said = windows_release(*words)
+    assert code == (words == ("stop",))
+    assert said.count(LATER) == 1 and "removed" not in said, said
+    assert seen() == before
+
+
+@pytest.mark.parametrize("words", CLEAN_UP, ids=" ".join)
+def test_without_the_switch_a_person_who_may_not_look_into_the_machine_folder_is_told_so(
+    windows_release, seen, no_box_folder, monkeypatch, words
+):
+    """Only an administrator can see whether an offer is left there; nothing is written meanwhile."""
+    no_box_folder.mkdir()
+    before = seen()
+    is_dir = Path.is_dir
+
+    def denied(path, **how):
+        if path.parent == no_box_folder:
+            raise PermissionError(errno.EACCES, "Access is denied", str(path))
+        return is_dir(path, **how)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "is_dir", denied)
+        code, said = windows_release(*words)
+    assert code == 1
+    assert said.count(LATER) == 1 and link_authorization.NOT_ALLOWED in said, said
+    assert seen() == before
+
+
+VERBS = ("setup", "start", "stop", "restart", "status", "remove", "text-only")
+ASKED_HOW = [((), 1), (("--help",), 0), *(((verb, "--help"), 0) for verb in VERBS)]
+MISTYPED = [("begin",), ("setup", "--half", "2"), ("text-only",)]
+
+
+@pytest.mark.parametrize(
+    ("words", "code"),
+    [*ASKED_HOW, *((words, 2) for words in MISTYPED)],
+    ids=lambda value: " ".join(value) or "alone" if isinstance(value, tuple) else "",
+)
+def test_without_the_switch_the_help_on_windows_says_when_the_advisor_comes(
+    windows_release, seen, words, code
+):
+    before = seen()
+    exit_code, said = windows_release(*words)
+    assert exit_code == code
+    assert said.count(LATER) == 1, said
+    assert not re.search(r"advisor_windows_pair|\[features\]", said), said
+    assert seen() == before
+
+
+@pytest.mark.parametrize("system", ["another system", "Windows with the switch"])
+@pytest.mark.parametrize("words", [(), ("--help",), ("setup", "--help")], ids=repr)
+def test_the_help_of_the_advisor_is_otherwise_as_it_was(
+    monkeypatch, tmp_path, system, words, capsys
+):
+    settings = tmp_path / "ragon.toml"
+    settings.write_text("[features]\n", encoding="utf-8")
+    if system == "Windows with the switch":
+        settings.write_text("[features]\nadvisor_windows_pair = true\n", encoding="utf-8")
+        for module in (advisor_command, dreamference_cli_controller):
+            monkeypatch.setattr(module, "_WINDOWS", sys.platform)
+    controller = dreamference_cli_controller.DreamferenceCLIController
+    parser = controller.build_parser().command_groups["advisor"][0]
+    if words[:1] == ("setup",):
+        parser = parser._subparsers._group_actions[0].choices["setup"]
+    with pytest.raises(SystemExit):
+        controller.run_cli(["--config", str(settings), "advisor", *words])
+    said = capsys.readouterr().out
+    assert said == parser.format_help() and LATER not in said
+
+
+def _registered(env):
+    assert run(env, "setup", "--half", "0", "--peer", "stage-peer") == 0
+
+
+def _model_kept(env):
+    _registered(env)
     assert run(env, "remove") == 0
     assert model_files(env)
 
 
-def _only_the_offer(env, scm):
-    assert run(env, "remove", "--purge") == 0
+def _only_the_offer(env):
     WindowsPairFiles(env.windows_service).offer(env.keys.own_public())
-    shutil.rmtree(env.root)
 
 
-@pytest.mark.parametrize("arrange", [None, _model_kept, _only_the_offer])
-def test_without_the_switch_an_earlier_windows_setup_can_still_be_removed(
-    env, windows_box, windows_setup, arrange
+@pytest.mark.parametrize("arrange", [_registered, _model_kept, _only_the_offer])
+@pytest.mark.parametrize("words", CLEAN_UP, ids=" ".join)
+def test_without_the_switch_an_earlier_windows_setup_can_still_be_stopped_and_removed(
+    env, windows_release, windows_box, seen, arrange, words
 ):
     """Whoever tried the pair gets rid of all of it: the service, the model and the offer."""
-    assert run(env, *windows_setup) == 0
-    if arrange:
-        arrange(env, windows_box)
-    env.windows_pair_enabled = False
-    assert run(env, "remove", "--purge") == 0
-    assert windows_box.image is None and model_files(env) == []
-    assert _offer(windows_box) is None
+    arrange(env)
+    kept, before = model_files(env), seen()
+    code, said = windows_release(*words)
+    after = seen()
+    assert not windows_box.running and _offer(windows_box) is None
+    assert model_files(env) == ([] if "--purge" in words else kept)
+    if words != ("stop",):
+        assert code == 0 and "Advisor removed" in said and windows_box.image is None
+    elif arrange is _model_kept:  # a model that nothing runs has nothing to stop
+        assert code == 1 and LATER in said and after == before
+    else:
+        assert code == 0 and "stop complete" in said and after[1][:2] == before[1][:2]
 
 
 @pytest.mark.parametrize("profile", ["the same profile", "another profile"])

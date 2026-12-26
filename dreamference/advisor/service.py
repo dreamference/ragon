@@ -15,7 +15,7 @@ from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.link_authorization import (
     ACCESS_STAYS,
     LEFT_OVER,
-    LOCK_NAME,
+    NOT_ALLOWED,
     LinkAuthorization,
 )
 from dreamference.advisor.link_binding import (
@@ -755,54 +755,71 @@ class AdvisorService:
             state.write(self.env.root)
             raise
 
-    def _windows_has_none(self) -> bool:
-        """Whether this is a Windows box with the preview off and nothing of an Advisor on it.
+    def _windows_has_none(self, *, stopping: bool = False) -> bool:
+        """Whether this is a Windows box with the preview off and nothing here to stop or to remove.
 
-        Then a stop or a removal has nothing to do, and it does not take the lock, which makes files.
-        A lock file in the profile proves nothing: every start of a model server makes it.
+        Then the command does not take the lock, which makes files. The box's folder, a lock file and a
+        record that names no setup prove nothing: they outlive a removal.
+
+        Args:
+            stopping: Only a registered stage and an open offer count, for a stop ends nothing else.
 
         Raises:
-            OSError: The service manager did not answer.
+            OSError: The service manager did not answer, or only an administrator can tell.
         """
         manager = self.env.windows_service
         if not self.env.windows or self.env.windows_pair_enabled or manager is None:
             return False
-        if any(path.name != LOCK_NAME for path in self.env.root.glob("*")):
+        if manager.exists() or (not stopping and self._profile_has_parts()):
             return False
-        return not manager.machine_path().exists() and not manager.exists()
+        try:
+            return not (manager.offers() if stopping else manager.has_folders())
+        except PermissionError as error:
+            raise OSError(f"{WINDOWS_LATER} {NOT_ALLOWED}") from error
+
+    def _profile_has_parts(self) -> bool:
+        """Whether this profile keeps something of a setup that a removal ends or deletes."""
+        root = self.env.root
+        state = AdvisorState.read(root)
+        return (
+            AdvisorState.damaged(root)
+            or state.installed
+            or state.half is not None
+            or bool(state.setup_id or state.services_off)
+            or any((root / name).exists() for name in LINK_FILES)
+            or self.store.present()
+        )
 
     def windows_control(self, operation: str) -> int:
         """Run a local Windows service action, allowing stop with the preview disabled.
 
-        A start offers the half to the paired peer; a stop with the preview disabled ends the offer.
+        A start offers the half to the paired peer; a stop with the preview disabled ends the offer,
+        also one that has no stage.
         """
         manager = self.env.windows_service
         if manager is None or (operation != _STOP and not self.env.windows_pair_enabled):
             self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
             return 1
-        missing = (
-            "Set up the Windows Advisor stage first."
-            if self.env.windows_pair_enabled
-            else WINDOWS_DISABLED
-        )
         actions = {"start": manager.start, _STOP: manager.stop, "restart": manager.restart}
         try:
-            if self._windows_has_none():
+            if self._windows_has_none(stopping=True):
                 self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
                 return 1
             with LinkAuthorization.lock(self.env.root):
                 stage = OwnStage(self.env.root, manager)
+                only_offer = not self.env.windows_pair_enabled and not stage.registered
                 refusal = self._not_ours(stage) if stage.registered and not stage.ours() else ""
-                if not stage.registered or (
+                if (not stage.registered and not only_offer) or (
                     operation != _STOP and not refusal and not stage.state.installed
                 ):
-                    refusal = missing
+                    refusal = "Set up the Windows Advisor stage first."
                 if refusal:
                     self.say(f"{refusal} {WITHOUT_ADVICE}")
                     return 1
                 if operation != _STOP:
                     self._offer_to_peer(manager)
-                actions[operation]()
+                if not only_offer:
+                    actions[operation]()
                 if not self.env.windows_pair_enabled:
                     manager.withdraw()
         except OSError as error:

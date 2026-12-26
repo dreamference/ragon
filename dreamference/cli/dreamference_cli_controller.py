@@ -2227,11 +2227,14 @@ class DreamferenceCLIController:
         return accounts <= {failure["account"] for failure in failures}
 
     @classmethod
-    def build_parser(cls, advisor_chain: bool = False) -> argparse.ArgumentParser:
+    def build_parser(
+        cls, advisor_chain: bool = False, advisor_later: bool = False
+    ) -> argparse.ArgumentParser:
         """Constructs ArgumentParser with subcommands for ragon-admin operations.
 
         Args:
             advisor_chain: `advisor setup` knows `--machines` (`[features] advisor_mac_chain`).
+            advisor_later: The help and the usage errors of `advisor` say when it comes to Windows.
 
         Returns:
             argparse.ArgumentParser: Configured argument parser object.
@@ -3585,6 +3588,8 @@ class DreamferenceCLIController:
         advisor_text_parser.add_argument(
             "state", choices=("on", "off"), help="on for text-only, off to return to the desktop"
         )
+        advisor_parsers = [advisor_parser, *advisor_subparsers.choices.values()]
+        cls._say_advisor_comes_later(advisor_parsers if advisor_later else [])
 
         # Command: ragon-admin google (the service behind Gmail, Drive and Calendar in /apps)
         google_parser = subparsers.add_parser(
@@ -3958,6 +3963,15 @@ class DreamferenceCLIController:
         if sys.platform == _WINDOWS:
             for verb in ("start", "stop", "restart"):
                 advisor_subparsers.add_parser(verb)
+
+    @staticmethod
+    def _say_advisor_comes_later(parsers: list[argparse.ArgumentParser]) -> None:
+        """Adds the release sentence to the usage, which argparse prints for `--help` and an error."""
+        from dreamference.advisor.native_node import WINDOWS_LATER
+
+        for each in parsers:
+            usage = each.format_usage().removeprefix("usage: ").strip()
+            each.usage = f"{usage}\n\n{WINDOWS_LATER}"
 
     @classmethod
     def _add_public_name_parser(
@@ -5834,12 +5848,8 @@ class DreamferenceCLIController:
     @classmethod
     def _parser_for(cls, raw_argv: list[str]) -> argparse.ArgumentParser:
         """The parser of these words; `advisor` has more where the settings they name switch it on."""
-        chain = _ARG_ADVISOR in raw_argv and cls._advisor_chain(raw_argv)
-        return cls.build_parser(advisor_chain=True) if chain else cls.build_parser()
-
-    @staticmethod
-    def _advisor_chain(raw_argv: list[str]) -> bool:
-        """Whether the settings that these words name switch the advisor on three machines on."""
+        if _ARG_ADVISOR not in raw_argv:
+            return cls.build_parser()
         from dreamference.cli.advisor_command import AdvisorCommand
 
         words = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
@@ -5847,8 +5857,11 @@ class DreamferenceCLIController:
         try:
             known, _ = words.parse_known_args(raw_argv)
         except argparse.ArgumentError:
-            return False  # `--config` without a path: the real parser says so
-        return AdvisorCommand.chain_enabled(known.config)
+            return cls.build_parser()  # `--config` without a path: the real parser says so
+        return cls.build_parser(
+            advisor_chain=AdvisorCommand.chain_enabled(known.config),
+            advisor_later=AdvisorCommand.windows_later(known.config),
+        )
 
     @classmethod
     def run_cli(

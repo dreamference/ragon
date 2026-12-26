@@ -170,7 +170,7 @@ A session belongs to the pairing it started under. After this box is set up with
 
 ## Two Windows nodes (preview, for development)
 
-Ragon 0.9.12 has no Advisor on Windows; it comes in 0.9.13. `[features] advisor_windows_pair` stays off, and the user page names no switch. Without it every `ragon-admin advisor` command on a Windows box says that the Advisor for Windows comes in 0.9.13 and changes nothing. Only `stop`, `status` and `remove` still work on what an earlier setup left: a registered stage, the `RagonAdvisor` folder, or a file in this profile's Advisor folder other than `link.lock`. The rest of this section is with the switch on.
+Ragon 0.9.12 has no Advisor on Windows; it comes in 0.9.13. `[features] advisor_windows_pair` stays off, and the user page names no switch. Without it every `ragon-admin advisor` command on a Windows box says that the Advisor for Windows comes in 0.9.13 and changes nothing. Only `stop`, `status` and `remove` still work on what an earlier setup left: a registered stage, an offer or a stage folder in the `RagonAdvisor` folder, or this profile's record, keys or model of a setup. `stop` ends a registered stage and an open offer and leaves the rest. The `RagonAdvisor` folder by itself is no setup, because it outlives a removal. The rest of this section is with the switch on.
 
 The native Windows node includes `ragon-admin` and the runtime it needs. Setup also needs the node’s engine program, `ragon-advisor-packed.exe`. After installing the node, open a new PowerShell window as administrator on each computer.
 

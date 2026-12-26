@@ -69,6 +69,11 @@ class AdvisorCommand:
         return sys.platform != _WINDOWS and cls._enabled("advisor_mac_chain", config_path)
 
     @classmethod
+    def windows_later(cls, config_path: str | None = None) -> bool:
+        """Whether this is Windows without the preview, where this release has no advisor."""
+        return sys.platform == _WINDOWS and not cls._enabled("advisor_windows_pair", config_path)
+
+    @classmethod
     def default_env(cls, config_path: str | None = None) -> AdvisorEnv:
         """The environment of this build: the real engine, Hugging Face source, ssh probe and host."""
         windows = sys.platform == _WINDOWS

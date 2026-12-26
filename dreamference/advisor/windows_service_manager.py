@@ -312,6 +312,22 @@ class WindowsServiceManager:
         self.stop()
         self.start()
 
+    def offers(self) -> bool:
+        """Whether this box has files that answer its paired nodes about the Advisor.
+
+        Raises:
+            PermissionError: Only an administrator can tell.
+        """
+        return self.has_folders((PAIR_FOLDER,))
+
+    def has_folders(self, folders: tuple[str, ...] = _FOLDERS) -> bool:
+        """Whether one of the folders that `withdraw` deletes is here.
+
+        Raises:
+            PermissionError: Only an administrator can tell.
+        """
+        return any((self.machine_path() / name).is_dir() for name in folders)
+
     def lost(self) -> bool:
         """Whether a stage was set up on this box whose service somebody else deleted since."""
         return not self.exists() and (self.machine_path() / LINK_FOLDER).is_dir()
