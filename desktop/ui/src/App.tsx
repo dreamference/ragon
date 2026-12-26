@@ -4694,7 +4694,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           const plain = desk.approvals && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, selected ? fileChangePaths(selected.turns, request.params) : [], airgap?.level === "on", { undoCovered: false, offerDeny: prefs.shellApprovalDeny }) : null;
           return (
             // Mirrored read-only while another window holds the thread's composer: that window answers.
-            <div key={JSON.stringify(request.id)} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
+            <div key={`${tenure}/${JSON.stringify(request.id)}`} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
               {plain ? <DeskApprovalCard view={plain} onAnswer={(decision) => answer(request, { decision })} /> : (
                 <Approval
                   request={request}
@@ -4756,7 +4756,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           );
         })()}
         {selected ? (
-          <GoalRow key={selected.thread.id} goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
+          <GoalRow key={`${tenure}/${selected.thread.id}`} goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
             onSet={(objective) => setGoal({ objective, status: "active" })} onStatus={(status) => setGoal({ status })} onClear={clearGoal} />
         ) : null}
         {view === "work" && browserCard ? (
@@ -4942,11 +4942,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           render={(tab) => tab.kind === "terminal" ? (
             <TerminalView hub={hub} processId={tab.processId} visible={paneActive?.key === tab.key} focus={front?.id === tab.processId ? front.tick : 0} />
           ) : tab.kind === "prs" ? (
-            <PullRequestsTab root={composeRoot} thread={selected?.thread.id ?? null} notice={notice} airgapOn={airgap?.level === "on"} draftDefault={prefs.draftPullRequests}
+            <PullRequestsTab key={tenure} root={composeRoot} thread={selected?.thread.id ?? null} notice={notice} airgapOn={airgap?.level === "on"} draftDefault={prefs.draftPullRequests}
               describe={(root, title, diff) => pullRequestDescription(client, listen, root, chosenModel ?? servedModel, diff, title, prefs.pullRequestPrompt ?? undefined)}
               onCompose={(text) => setDraft((draft) => (draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text))} />
           ) : tab.kind === "preview" ? (
-            <PreviewTab id={tab.id} url={tab.url} thread={selected?.thread.id ?? null} cwd={composeRoot} devTools={prefs.previewDevTools}
+            <PreviewTab key={tenure} id={tab.id} url={tab.url} thread={selected?.thread.id ?? null} cwd={composeRoot} devTools={prefs.previewDevTools}
               visible={tabsShown && tab.key === paneActive?.key && !overlayOpen}
               layoutKey={`${prefs.layout}|${prefs.sidebarHidden}|${prefs.fontScale}|${treeShown}|${prefs.bottomPanel}|${tabs.length}`}
               onTitle={(title, url) => setTabs((list) => list.map((entry) => (entry.key === tab.key && entry.kind === "preview" ? { ...entry, title, url: url || entry.url } : entry)))}
@@ -4994,7 +4994,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             bridge.openWebLink(url, thread).catch((error: unknown) => notice(`The link was not opened: ${error instanceof Error ? error.message : String(error)}`));
           }} />
       ) : null}
-      {settingsOpen ? <SettingsDialog projectFolders={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd).filter(Boolean)} profile={account && accountFace.kind === "signedIn" ? { name: accountFace.user, line: chipText(account, accountFace) } : null} reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} connection={connection} setConnection={setConnection} prefs={prefs} onChange={updatePrefs} onClose={() => { setConnection(undefined); setSettingsOpen(false); }} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
+      {settingsOpen ? <SettingsDialog key={tenure} projectFolders={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd).filter(Boolean)} profile={account && accountFace.kind === "signedIn" ? { name: accountFace.user, line: chipText(account, accountFace) } : null} reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} connection={connection} setConnection={setConnection} prefs={prefs} onChange={updatePrefs} onClose={() => { setConnection(undefined); setSettingsOpen(false); }} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
         listArchived={listArchived} unarchive={unarchiveThread} notice={notice}
         removedProjects={serverProjects.filter(isRemoved)} restoreProject={(project) => void setProjectMetadata(project, { [REMOVED_KEY]: null }, `Restore ${project.name}`)}
         readConfig={readConfig} writeConfig={async (keyPath, value) => {
@@ -5004,7 +5004,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         }}
         memoryStatus={memoryStatus} resetMemories={resetMemories} /> : null}
       {scheduledOpen ? (
-        <ScheduledView sidebar={pageSide} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)} defaultProject={workFolder ?? null}
+        <ScheduledView key={tenure} sidebar={pageSide} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)} defaultProject={workFolder ?? null}
           seen={prefs.nightSeen} onSeen={(at) => { updatePrefs({ nightSeen: at, nightRead: [] }); setNightUnseen(0); }}
           read={prefs.nightRead} onRead={(id) => { if (!prefsRef.current.nightRead.includes(id)) updatePrefs({ nightRead: markRead(prefsRef.current.nightRead, id) }); }} onClose={() => { setScheduledOpen(false); setScheduledRun(null); }} notice={notice}
           fromThread={selected && view === "work" ? { title: workLabel(selected.thread), context: threadContext(selected) } : null}
@@ -5016,7 +5016,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           ) : /Linux/.test(navigator.userAgent) ? null : <SavedAutomationsNote />}
           openRun={scheduledRun} onQueued={(said) => { if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) }); }} />
       ) : null}
-      {syncedOpen && synced.status ? <SyncedView status={synced.status} onClose={() => setSyncedOpen(false)} onChanged={synced.refresh} notice={notice} /> : null}
+      {syncedOpen && synced.status ? <SyncedView key={tenure} status={synced.status} onClose={() => setSyncedOpen(false)} onChanged={synced.refresh} notice={notice} /> : null}
       {askFilesOpen ? (
         <AskFiles client={client} questions={Object.values(state.threads).map((entry) => entry.thread).filter((thread) => isAskThread(thread, askRoot))} titleOf={askTitle}
           onClose={() => setAskFilesOpen(false)}
@@ -5046,9 +5046,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           onAction={(action) => void pathAction(action, pathMenu.path)} />
       ) : null}
       {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} notice={notice} onClose={() => setExporting(null)} /> : null}
-      {sshProjectOpen ? <SshProjectDialog onClose={() => setSshProjectOpen(false)} /> : null}
+      {sshProjectOpen ? <SshProjectDialog key={tenure} onClose={() => setSshProjectOpen(false)} /> : null}
       {projectDialog ? (
-        <ProjectDialog client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
+        <ProjectDialog key={tenure} client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
           onKnowledgeChange={() => setKnowledgeChanges((count) => count + 1)}
           onSaved={(saved) => void projectSaved(projectDialog, saved)}
           onCreate={() => {
