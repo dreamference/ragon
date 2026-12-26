@@ -1420,6 +1420,7 @@
 /tests/test_advisor_quality_run.py              @dreamference/nodes
 /tests/test_advisor_quality_controls.py         @dreamference/nodes
 /tests/test_advisor_quality_recovery.py         @dreamference/nodes
+/tests/test_rv4_probe.py                       @dreamference/nodes
 /tests/test_advisor_quality_spark.py            @dreamference/nodes
 /tests/advisor_box.py                           @dreamference/nodes
 /tests/mac_stage_options.py                     @dreamference/nodes
