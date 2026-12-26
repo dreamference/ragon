@@ -595,12 +595,14 @@ def test_a_purge_as_a_file_gets_its_name_leaves_nothing(tmp_path, monkeypatch):
     assert not store.dir.exists()
 
 
-def test_a_purge_while_a_stored_file_is_read_leaves_nothing(tmp_path, monkeypatch):
-    """#3866: the file whose hash is being checked is open too, so Windows leaves it."""
+def test_a_purge_while_a_stored_file_is_read_ends_the_setup(tmp_path, monkeypatch):
+    """#3963: Windows leaves the open file; it is not the setup's own, so the next purge has it."""
     ModelStore(tmp_path, pinned()).fetch(FakeSource(), 0)
     store, sha256 = ModelStore(tmp_path, pinned()), ModelStore._sha256
+    read: list[Path] = []
 
     def purged(path):
+        read.append(path)
         purge_beside(monkeypatch, tmp_path, lambda other: other == path)
         return sha256(path)
 
@@ -608,7 +610,9 @@ def test_a_purge_while_a_stored_file_is_read_leaves_nothing(tmp_path, monkeypatc
     source = FakeSource()
     with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
         store.fetch(source, 0)
-    assert source.served == [] and not store.dir.exists()
+    assert source.served == []
+    assert len(read) == 1 and [p for p in store.dir.rglob("*") if p.is_file()] == read
+    assert ModelStore(tmp_path).purge() and not store.dir.exists()
 
 
 def test_a_cancelled_download_leaves_what_a_newer_setup_stored(tmp_path):
@@ -695,6 +699,192 @@ def test_a_setup_purged_beside_a_linked_model_folder_deletes_nothing_behind_it(
     assert env.engine.loaded_half is None and env.source.served == []
     assert _behind(tmp_path / "theirs") == linked_model
     assert (tmp_path / "theirs/empty").is_dir()
+
+
+def _unlink(link: Path) -> None:
+    """Takes a link to a folder away, also a junction, and nothing behind it."""
+    try:
+        link.unlink()
+    except PermissionError:
+        link.rmdir()
+
+
+def _cancelled(env, monkeypatch, change: Callable) -> list[int]:
+    """Sets up; as the first stored file is read, `change` runs, which purges. The purges' exits."""
+    sha256, removed = ModelStore._sha256, []
+
+    def changed(path):
+        if not removed:
+            change(lambda: removed.append(run(env, "remove", "--purge")))
+        return sha256(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ModelStore, "_sha256", staticmethod(changed))
+        assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert env.engine.loaded_half is None and env.source.served == []
+    assert not AdvisorState.read(env.root).installed
+    return removed
+
+
+def _other_folder(folder: Path) -> dict[str, bytes]:
+    """Somebody's own folder: a file with the name of a model file, and an empty folder."""
+    (folder / "half0").mkdir(parents=True)
+    (folder / "empty").mkdir()
+    (folder / "half0/w.bin").write_bytes(b"mine")
+    return _behind(folder)
+
+
+@pytest.mark.parametrize("first", ["the link goes", "the purge"])
+def test_a_link_taken_away_while_a_setup_reads_keeps_the_model_behind_it(
+    env, linked_model, tmp_path, monkeypatch, capsys, first
+):
+    """#3963: without the link nothing says any more that the files were not the Advisor's."""
+    link = env.root / "model"
+
+    def change(purge):
+        if first == "the purge":
+            purge()
+        _unlink(link)
+        if first == "the link goes":
+            purge()
+
+    assert _cancelled(env, monkeypatch, change) == [1 if first == "the purge" else 0]
+    assert _behind(tmp_path / "theirs") == linked_model
+    assert (tmp_path / "theirs/empty").is_dir() and not os.path.lexists(link)
+    out = capsys.readouterr().out
+    assert CHANGED in out and f"{link} is not the folder" in out
+
+
+def test_a_link_replaced_by_a_folder_while_a_setup_reads_keeps_both(
+    env, linked_model, tmp_path, monkeypatch, capsys
+):
+    """#3963: neither the model behind the former link nor the new folder is the setup's."""
+    link, mine = env.root / "model", {}
+
+    def change(purge):
+        purge()
+        _unlink(link)
+        mine.update(_other_folder(link))
+
+    assert _cancelled(env, monkeypatch, change) == [1]
+    assert _behind(tmp_path / "theirs") == linked_model and _behind(link) == mine
+    assert (tmp_path / "theirs/empty").is_dir() and (link / "empty").is_dir()
+    out = capsys.readouterr().out
+    assert CHANGED in out and f"{link} is not the folder" in out
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["link to another", "plain folder"])
+def test_a_model_folder_replaced_by_another_while_a_setup_reads_keeps_both(
+    env, linked_model, tmp_path, monkeypatch, capsys, linked
+):
+    """#3963: the very file that was read may lie in the new folder; it is still not the setup's."""
+    model, theirs, aside = env.root / "model", tmp_path / "theirs", tmp_path / "aside"
+    if not linked:
+        _unlink(model)
+        shutil.copytree(theirs, model)
+    whole = _behind(theirs)
+
+    def change(purge):
+        if linked:
+            purge()
+            _unlink(model)
+            _other_folder(aside)
+            link_or_copy(model, aside)
+            return
+        model.rename(aside)
+        purge()
+        (model / "half0").mkdir(parents=True)
+        (model / "empty").mkdir()
+        (aside / "half0/w.bin").rename(model / "half0/w.bin")
+
+    assert _cancelled(env, monkeypatch, change) == [1 if linked else 0]
+    assert _behind(theirs) == whole == linked_model
+    assert (model / "half0/w.bin").read_bytes() == (b"mine" if linked else whole["half0/w.bin"])
+    assert all((folder / "empty").is_dir() for folder in (theirs, aside, model))
+    assert linked or len(_behind(aside)) == len(whole) - 1
+    out = capsys.readouterr().out
+    assert CHANGED in out and f"{model} is not the folder" in out
+
+
+@pytest.mark.parametrize("damaged", [False, True], ids=["missing file", "damaged file"])
+@pytest.mark.parametrize("when", ["at its first byte", "after its last byte"])
+def test_a_link_taken_away_during_a_download_leaves_the_model_behind_it_as_it_was(
+    env, linked_model, tmp_path, capsys, when, damaged
+):
+    """#3963: the partial file is the setup's own and goes; no other file changes."""
+    theirs, link = tmp_path / "theirs", env.root / "model"
+    (theirs / "common/tok.json").unlink()
+    if damaged:
+        (theirs / "common/tok.json").write_bytes(b"damaged")
+    before, opened, removed = _behind(theirs), env.source.open, []
+
+    def change():
+        _unlink(link)
+        removed.append(run(env, "remove", "--purge"))
+
+    def changed(name):
+        if when == "at its first byte":
+            change()
+        yield from opened(name)
+        if when == "after its last byte":
+            change()
+
+    env.source.open = changed
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert _behind(theirs) == before and (theirs / "empty").is_dir()
+    assert removed == [0] and CHANGED in capsys.readouterr().out
+    assert env.engine.loaded_half is None and not os.path.lexists(link)
+
+
+def test_a_folder_made_anew_after_a_purge_is_left_by_the_setup_that_it_ended(env, capsys):
+    """#3963: its empty folders are not the setup's, also where the system reuses their numbers."""
+    model, manifest, removed = env.root / "model", env.source.manifest, []
+    model.mkdir(parents=True)
+
+    def changed():
+        if not removed:
+            removed.append(run(env, "remove", "--purge"))
+            (model / "empty").mkdir(parents=True)
+            (model / "half0").mkdir()
+        return manifest()
+
+    env.source.manifest = changed
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert sorted(path.name for path in model.rglob("*")) == ["empty", "half0"]
+    assert removed == [0] and CHANGED in capsys.readouterr().out
+    assert env.source.served == []
+
+
+@pytest.mark.parametrize("when", ["while a file is read", "after the fetch"])
+def test_a_model_folder_exchanged_without_a_purge_ends_the_setup(
+    env, linked_model, tmp_path, monkeypatch, capsys, when
+):
+    """#3963: the engine would start with files that nobody verified."""
+    link, sha256, fetch = env.root / "model", ModelStore._sha256, ModelStore.fetch
+    mine: dict[str, bytes] = {}
+
+    def exchange():
+        if not mine:
+            _unlink(link)
+            mine.update(_other_folder(link))
+
+    def read(path):
+        if when == "while a file is read":
+            exchange()
+        return sha256(path)
+
+    def fetched(store, *args):
+        names = fetch(store, *args)
+        exchange()
+        return names
+
+    monkeypatch.setattr(ModelStore, "_sha256", staticmethod(read))
+    monkeypatch.setattr(ModelStore, "fetch", fetched)
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert CHANGED in capsys.readouterr().out
+    assert env.engine.loaded_half is None and env.source.served == []
+    assert _behind(tmp_path / "theirs") == linked_model and _behind(link) == mine
+    assert (link / "empty").is_dir() and not list(env.root.glob(".setup-running.*"))
 
 
 @pytest.fixture
