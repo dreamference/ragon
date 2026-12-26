@@ -6,9 +6,8 @@
 //! text. A path that has no such form is refused.
 
 use std::ffi::OsStr;
-use std::fs::Metadata;
-use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
 
 use crate::lookup::check_relative;
 
@@ -55,11 +54,19 @@ impl Place {
         })
     }
 
-    /// True when this is `other` or lies in it.
+    /// True when this is `other` or lies in it. A name that is not on disk has no case of its
+    /// own where the file system ignores it.
     pub fn is_in(&self, other: &[String]) -> bool {
+        let as_disk = |name: &str| {
+            if cfg!(any(windows, target_os = "macos")) {
+                fold(name)
+            } else {
+                name.to_string()
+            }
+        };
         self.names
             .iter()
-            .any(|name| other.iter().any(|o| inside(&fold(name), &fold(o))))
+            .any(|name| other.iter().any(|o| inside(&as_disk(name), &as_disk(o))))
     }
 }
 
@@ -71,13 +78,16 @@ fn inside(path: &str, folder: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// A name that is not on disk has no case of its own where the file system ignores it.
-fn fold(name: &str) -> String {
-    if cfg!(any(windows, target_os = "macos")) {
-        name.to_lowercase()
-    } else {
-        name.to_string()
-    }
+/// `name` in the one form names are compared in: without case, in every script and for the letters
+/// with two small or capital forms (`\u{17f}` is an `s`, `\u{212a}` a `k`), and without the
+/// characters HFS+ ignores.
+pub fn fold(name: &str) -> String {
+    let ignored = |c: &char| matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}');
+    name.chars()
+        .filter(|c| !ignored(c))
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// The place `rel` names in `root`. A part that does not exist yet keeps the name it was given.
@@ -88,17 +98,81 @@ pub fn place(root: &Path, rel: &str, what: &str) -> Result<Place, String> {
         .canonicalize()
         .map_err(|e| format!("{} is not readable: {e}", root.display()))?;
     let parts = components(rel, what)?;
+    named(root, &parts, rel.ends_with(separators())).map_err(|why| format!("{what} {rel} {why}"))
+}
+
+/// The place `rel` names for a program started in `folder` (from [`Place::path`]) of `root`.
+/// Unlike in [`place`], `rel` may hold `..`, and may be absolute. `..` is read both ways, by the
+/// text and through links; refused as in `place` when either way leaves `root`.
+pub fn place_from(root: &Path, folder: &str, rel: &str, what: &str) -> Result<Place, String> {
+    let root = &root
+        .canonicalize()
+        .map_err(|e| format!("{} is not readable: {e}", root.display()))?;
     let refused = |why: String| format!("{what} {rel} {why}");
-    let mut names = vec![resolve(root, &parts).map_err(refused)?];
-    if let Some((last, above)) = parts.split_last() {
-        let folder = resolve(root, above).map_err(refused)?;
-        let last = listed(&at(root, &folder), OsStr::new(last)).unwrap_or(last.to_string());
-        names.push(join(&folder, &last));
+    let leaves = || refused("leaves the worktree".into());
+    let (mut text, inner) = if Path::new(rel).is_absolute() {
+        let is_root = |above: &&Path| above.canonicalize().is_ok_and(|real| real == *root);
+        let above = Path::new(rel).ancestors().filter(is_root).last();
+        let inner = above.and_then(|above| Path::new(rel).strip_prefix(above).ok());
+        (vec![], inner.and_then(Path::to_str).ok_or_else(leaves)?)
+    } else if rel.starts_with(separators()) {
+        return Err(leaves());
+    } else {
+        let start = folder.split('/').filter(|part| !part.is_empty());
+        (start.map(String::from).collect(), rel)
+    };
+    let mut led: Vec<String> = text.clone();
+    for part in inner
+        .split(separators())
+        .filter(|p| !p.is_empty() && *p != ".")
+    {
+        if part == ".." {
+            let real = resolve(root, &led).map_err(refused)?;
+            led = real
+                .split('/')
+                .filter(|p| !p.is_empty())
+                .map(String::from)
+                .collect();
+            if led.pop().is_none() || text.pop().is_none() {
+                return Err(leaves());
+            }
+        } else if let Some(why) = unnamed(part) {
+            return Err(refused(why));
+        } else {
+            text.push(part.to_string());
+            led.push(part.to_string());
+        }
     }
-    let given = parts.join("/");
+    let folder = rel.ends_with(separators());
+    let mut out = named(root, &led, folder).map_err(refused)?;
+    for name in named(root, &text, folder).map_err(refused)?.names {
+        if !out.names.contains(&name) {
+            out.names.push(name);
+        }
+    }
+    Ok(out)
+}
+
+/// The place the components `parts` name in `root` (canonical).
+fn named(root: &Path, parts: &[impl AsRef<str>], folder: bool) -> Result<Place, String> {
+    let mut names = vec![resolve(root, parts)?];
+    if let Some((last, above)) = parts.split_last() {
+        let above = resolve(root, above)?;
+        let (dir, last) = (at(root, &above), last.as_ref());
+        let last = match std::fs::symlink_metadata(dir.join(last)) {
+            Ok(_) => listed(&dir, OsStr::new(last)).ok_or("has no readable name")?,
+            Err(_) => last.to_string(),
+        };
+        names.push(join(&above, &last));
+    }
+    let given = parts
+        .iter()
+        .map(AsRef::as_ref)
+        .collect::<Vec<_>>()
+        .join("/");
     names.push(given.clone());
     if names.iter().any(|name| name.split('/').any(is_git)) {
-        return Err(refused("leads into `.git`, which is never changed".into()));
+        return Err("leads into `.git`, which is never changed".into());
     }
     let mut distinct: Vec<String> = Vec::new();
     for name in names {
@@ -109,38 +183,50 @@ pub fn place(root: &Path, rel: &str, what: &str) -> Result<Place, String> {
     Ok(Place {
         names: distinct,
         given,
-        folder: rel.ends_with(separators()),
+        folder,
     })
 }
 
-/// The names of the file at `path` (absolute) in `root`: where it leads and its own. Empty when
-/// it does not exist or lies elsewhere. `..` is read both ways, by the text and through links.
-pub fn existing(root: &Path, path: &Path) -> Vec<String> {
-    let Ok(root) = &root.canonicalize() else {
-        return vec![];
-    };
-    let mut by_text = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => {
-                by_text.pop();
-            }
-            part => by_text.push(part),
-        }
+/// Bytes of a file of the worktree read at most.
+const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The text of the file at `path`; `None` when there is nothing of that name. What is no file (a
+/// pipe, a device, a folder, a link that leads nowhere), is too large or is not text is an error.
+pub fn read_text(path: &Path) -> Result<Option<String>, String> {
+    if matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound) {
+        return Ok(None);
     }
-    let mut names = Vec::new();
-    for path in [path, by_text.as_path()] {
-        let Ok(real) = path.canonicalize() else {
-            continue;
-        };
-        names.extend(on_disk(root, &real));
-        if let (Some(folder), Some(name)) = (path.parent(), path.file_name())
-            && let Ok(folder) = folder.canonicalize()
-        {
-            names.extend(on_disk(root, &folder.join(name)));
-        }
+    let kind = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !kind.is_file() {
+        return Err("not a file".into());
     }
-    names
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_TEXT_BYTES + 1).read_to_string(&mut text))
+        .map_err(|e| e.to_string())?;
+    if text.len() as u64 > MAX_TEXT_BYTES {
+        return Err("too large".into());
+    }
+    Ok(Some(text))
+}
+
+/// Why the file git names `path` cannot be judged by its name: it is no file and no link, or it
+/// has a second name (a hard link), so that a change to it changes another file too.
+pub fn no_plain_file(root: &Path, path: &str) -> Option<String> {
+    let kind = std::fs::symlink_metadata(root.join(path)).ok()?;
+    if kind.is_symlink() || kind.is_dir() {
+        return None;
+    }
+    if !kind.is_file() {
+        return Some(format!("{path} is not an ordinary file"));
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&kind) > 1 {
+        return Some(format!(
+            "{path} has a second name (a hard link), so a change to it changes another file too"
+        ));
+    }
+    None
 }
 
 /// `path` (from [`Place::path`]) under `root`.
@@ -164,15 +250,16 @@ fn components<'a>(rel: &'a str, what: &str) -> Result<Vec<&'a str>, String> {
         .split(separators())
         .filter(|part| !part.is_empty() && *part != ".")
         .collect();
-    match parts
-        .iter()
-        .find(|part| cfg!(windows) && !plain_on_windows(part))
-    {
-        Some(part) => Err(format!(
-            "{what} {rel}: Windows does not keep the name {part:?}"
-        )),
+    match parts.iter().find_map(|part| unnamed(part)) {
+        Some(why) => Err(format!("{what} {rel} {why}")),
         None => Ok(parts),
     }
+}
+
+/// Why this system keeps no file by the name `part`, if so.
+fn unnamed(part: &str) -> Option<String> {
+    (cfg!(windows) && !plain_on_windows(part))
+        .then(|| format!("holds {part:?}, a name Windows does not keep"))
 }
 
 /// True for a name Windows stores as it is written: no trailing dot or space (dropped), no `:`
@@ -208,11 +295,9 @@ fn short_name(name: &str) -> bool {
         .is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// `.git` as git reads it: in any case, and without the characters HFS+ ignores.
+/// `.git` as git reads it.
 fn is_git(name: &str) -> bool {
-    let ignored = |c: &char| matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}');
-    let name: String = name.chars().filter(|c| !ignored(c)).collect();
-    name.eq_ignore_ascii_case(".git")
+    fold(name) == ".git"
 }
 
 fn join(folder: &str, name: &str) -> String {
@@ -224,7 +309,8 @@ fn join(folder: &str, name: &str) -> String {
 }
 
 /// Where `parts` lead from `root`, relative to it: links followed as far as the path exists.
-fn resolve(root: &Path, parts: &[&str]) -> Result<String, String> {
+fn resolve(root: &Path, parts: &[impl AsRef<str>]) -> Result<String, String> {
+    let parts: Vec<&str> = parts.iter().map(AsRef::as_ref).collect();
     let mut dir = root.to_path_buf();
     for (i, part) in parts.iter().enumerate() {
         let next = dir.join(part);
@@ -269,39 +355,80 @@ fn on_disk(root: &Path, real: &Path) -> Result<String, String> {
 /// The name the folder `dir` lists for its entry `name`: another case or Unicode form of it finds
 /// the same entry on some file systems.
 fn listed(dir: &Path, name: &OsStr) -> Option<String> {
-    let own = std::fs::symlink_metadata(dir.join(name)).ok()?;
+    std::fs::symlink_metadata(dir.join(name)).ok()?;
     let given = name.to_str()?;
-    let mut same: Vec<String> = Vec::new();
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
-        let Ok(found) = entry.file_name().into_string() else {
-            continue;
-        };
-        if found == given {
-            return Some(found);
-        }
-        if entry
-            .metadata()
-            .is_ok_and(|m| same_entry(&m, &own, &found, given))
-        {
-            same.push(found);
-        }
+    let entries = std::fs::read_dir(dir).ok()?.flatten();
+    let mut names = entries.filter_map(|entry| entry.file_name().into_string().ok());
+    if names.any(|name| name == given) {
+        return Some(given.to_string());
     }
+    listed_otherwise(dir, given)
+}
+
+/// [`listed`] for a name the folder does not hold as it is written.
+#[cfg(unix)]
+fn listed_otherwise(dir: &Path, given: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let own = std::fs::symlink_metadata(dir.join(given)).ok()?;
+    let mut same: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            e.metadata()
+                .is_ok_and(|m| (m.dev(), m.ino()) == (own.dev(), own.ino()))
+        })
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
     // Hard links share an entry's number; the one that differs by case alone is meant.
-    let by_case = same
-        .iter()
-        .position(|n| n.to_lowercase() == given.to_lowercase());
+    let by_case = same.iter().position(|n| fold(n) == fold(given));
     (!same.is_empty()).then(|| same.swap_remove(by_case.unwrap_or(0)))
 }
 
-#[cfg(unix)]
-fn same_entry(a: &Metadata, b: &Metadata, _: &str, _: &str) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    (a.dev(), a.ino()) == (b.dev(), b.ino())
-}
+/// [`listed`] for a name the folder does not hold as it is written: Windows itself says which entry
+/// another case or a short name finds, and follows no link for it.
+#[cfg(windows)]
+fn listed_otherwise(dir: &Path, given: &str) -> Option<String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
 
-#[cfg(not(unix))]
-fn same_entry(_: &Metadata, _: &Metadata, a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+    /// `WIN32_FIND_DATAW`.
+    #[repr(C)]
+    struct Found {
+        /// Attributes, three times, the size and two reserved numbers.
+        head: [u32; 11],
+        name: [u16; 260],
+        short: [u16; 14],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FindFirstFileW(name: *const u16, found: *mut Found) -> *mut c_void;
+        fn FindClose(find: *mut c_void) -> i32;
+    }
+    // `*` and `?` would look for a pattern.
+    if !plain_on_windows(given) {
+        return None;
+    }
+    let path: Vec<u16> = dir
+        .join(given)
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut found = Found {
+        head: [0; 11],
+        name: [0; 260],
+        short: [0; 14],
+    };
+    // SAFETY: `path` ends in a zero, `found` has the layout Windows fills, the handle is closed once.
+    unsafe {
+        let find = FindFirstFileW(path.as_ptr(), &mut found);
+        if find as isize == -1 {
+            return None;
+        }
+        FindClose(find);
+    }
+    let end = found.name.iter().position(|c| *c == 0)?;
+    String::from_utf16(&found.name[..end]).ok()
 }
 
 #[cfg(test)]
@@ -350,5 +477,9 @@ mod tests {
         assert!(!short_name("a~") && !short_name("a~b") && !short_name("a.py~1"));
         assert!(is_git(".git") && is_git(".GIT") && is_git(".g\u{200c}it"));
         assert!(!is_git(".github") && !is_git(".gitignore"));
+        assert_eq!(
+            fold("Te\u{17f}t.\u{212a}EY \u{c4}\u{3c2}"),
+            "test.key \u{e4}\u{3c3}"
+        );
     }
 }

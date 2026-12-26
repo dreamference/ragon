@@ -105,12 +105,14 @@ pub fn serve_stdio() -> i32 {
                     let _ = out.flush();
                 }
             }));
-        } else if let Some(resp) =
-            handle_line(&trimmed, allow_classes.as_deref(), &mut inline_probe, &inline_backends)
+        } else if let Some(resp) = handle_line(
+            &trimmed,
+            allow_classes.as_deref(),
+            &mut inline_probe,
+            &inline_backends,
+        ) && reply(&writer, resp).is_err()
         {
-            if reply(&writer, resp).is_err() {
-                return 1;
-            }
+            return 1;
         }
     }
     for w in workers {
