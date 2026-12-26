@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { FOLDERS, UNCLEAR_FOLDERS, WINDOWS_PATHS, type Folder } from "../test/support/path-forms";
 import { RpcClient } from "../../../desktop/ui/src/rpc";
 import { shownChanges } from "../../../desktop/shared/shown-changes";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
@@ -816,7 +817,7 @@ test("with a workspace folder open the context socket starts and is disposed wit
 });
 
 describe("native IDE diffs and undo", () => {
-  function withSurface(setting: string | null, requirements?: string) {
+  function withSurface(setting: string | null, platform?: NodeJS.Platform, requirements?: string) {
     const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-native-diff-")));
     const root = path.join(temp, "workspace");
     const home = path.join(temp, "config");
@@ -834,6 +835,7 @@ describe("native IDE diffs and undo", () => {
     let executable = "/test/first/ragon";
     activate(context, {
       ...harness.options,
+      platform,
       locale: () => registered.language,
       workspaceFolder: () => root,
       findRagon: () => ({ path: executable, via: "path" }),
@@ -889,7 +891,7 @@ describe("native IDE diffs and undo", () => {
   });
 
   test("a requirements file that cannot be read is said when the extension starts", () => {
-    const fixture = withSurface(enabled, "[features\n");
+    const fixture = withSurface(enabled, undefined, "[features\n");
     try {
       const file = path.join(fixture.temp, "config", "requirements.toml");
       expect(registered.warnings).toEqual([expect.stringContaining(`Ragon could not read ${file}`)]);
@@ -965,8 +967,8 @@ describe("native IDE diffs and undo", () => {
       return file;
     };
 
-    async function surface(check: (fixture: ReturnType<typeof withSurface>) => Promise<void>, setting: string | null = enabled) {
-      const fixture = withSurface(setting);
+    async function surface(check: (fixture: ReturnType<typeof withSurface>) => Promise<void>, setting: string | null = enabled, platform?: NodeJS.Platform) {
+      const fixture = withSurface(setting, platform);
       try {
         await check(fixture);
       } finally {
@@ -1441,6 +1443,60 @@ describe("native IDE diffs and undo", () => {
         await send(fixture, { id: 7, error });
         expect(answers(fixture.child)).toHaveLength(1);
       }, setting));
+
+      /**
+       * Asks about `file` in every place of a request that names one, both ways a change is asked about, and answers yes.
+       * `good` names its file by itself. Where the yes is refused, a no still goes out.
+       */
+      const asksAbout = async (fixture: Fixture, thread: string, file: string, good: string, taken: boolean) => {
+        const change = (from: string, to?: string) => ({ ...update(from), kind: { type: "update", ...(to === undefined ? {} : { move_path: to }) } });
+        const lists: [string, ReturnType<typeof change>, object][] = [
+          ["the file", change(file), {}], ["the file, moved away", change(file, good), {}], ["where a file goes", change(good, file), {}],
+          // An empty one is no folder at all.
+          ...(file ? [["the folder to write in", change(good), { grantRoot: file }] as [string, ReturnType<typeof change>, object]] : []),
+        ];
+        let id = 100;
+        for (const [place, { path: from, kind, diff }, extra] of lists) {
+          for (const old of [false, true]) {
+            const itemId = `item-${++id}`;
+            if (old) {
+              fixture.child.emit({ id, method: "applyPatchApproval", params: { conversationId: thread, callId: itemId, fileChanges: { [from]: { ...kind, unified_diff: diff } }, ...extra } });
+            } else {
+              fixture.emit("item/started", { threadId: thread, turnId: "turn", item: { id: itemId, type: "fileChange", status: "inProgress", changes: [{ path: from, kind, diff }] } });
+              ask(fixture, id, { threadId: thread, ...extra }, itemId);
+            }
+            const before = answers(fixture.child).length;
+            const yes = { id, result: { decision: old ? "approved" : "accept" } };
+            const outcome = await send(fixture, { ...yes, seen: card(fixture, id) }).then(() => "sent", (error: Error) => error.message);
+            const about = `${place}, ${old ? "older" : "newer"} request`;
+            // A list with an empty path is not read at all: such a request has no files to compare with either.
+            if (taken) expect(outcome, about).toBe("sent");
+            else expect([STRINGS.approvalUnshown, ...(file ? [] : [STRINGS.approvalReplaced])], about).toContain(outcome);
+            if (!taken) await send(fixture, { id, error });
+            expect(answers(fixture.child).slice(before), about).toEqual([taken ? yes : { id, error }]);
+          }
+        }
+      };
+
+      describe.each(Object.keys(FOLDERS) as Folder[])("paths on Windows, the thread's folder: %s", (folder) => {
+        test.each(WINDOWS_PATHS)("%s: %j", (_name, file, names) => surface(async (fixture) => {
+          const cwd = FOLDERS[folder];
+          if (cwd !== null) fixture.start("on-windows", "turn", cwd);
+          await asksAbout(fixture, "on-windows", file, "C:\\good.txt", names[folder] !== null);
+        }, setting, "win32"));
+      });
+
+      test.each(UNCLEAR_FOLDERS)("paths on Windows, a folder that does not say where it is: %j", (cwd) => surface(async (fixture) => {
+        fixture.start("on-windows", "turn", cwd);
+        for (const file of ["a.txt", "C:a.txt", "\\a.txt", "/a.txt"]) await asksAbout(fixture, "on-windows", file, "C:\\good.txt", false);
+      }, setting, "win32"));
+
+      test.each<[string, string | null, boolean]>([
+        ["a.txt", null, false], ["a.txt", "work", false], ["a.txt", "/work", true], ["/srv/a.txt", null, true], ["C:\\a.txt", null, false], ["C:a.txt", "/work", true],
+      ])("paths on Linux and macOS: %j from %j", (file, cwd, taken) => surface(async (fixture) => {
+        if (cwd !== null) fixture.start("elsewhere", "turn", cwd);
+        await asksAbout(fixture, "elsewhere", file, "/good.txt", taken);
+      }, setting, "linux"));
     });
 
     test("files the host cannot name are not accepted, with nothing unsaved anywhere", () => surface(async (fixture) => {
