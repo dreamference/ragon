@@ -8,7 +8,6 @@ import ai.dreamference.ragon.ide.AnswerResult
 import ai.dreamference.ragon.ide.ApprovalCoordinator
 import ai.dreamference.ragon.ide.ApprovalEvent
 import ai.dreamference.ragon.ide.ApprovalHost
-import ai.dreamference.ragon.ide.ApprovalIdentity
 import ai.dreamference.ragon.ide.ApprovalKind
 import ai.dreamference.ragon.ide.PendingApproval
 import ai.dreamference.ragon.ide.UndoResult
