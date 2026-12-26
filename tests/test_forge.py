@@ -1788,7 +1788,12 @@ def test_a_mirror_node_pulls_each_shared_repository_with_the_read_token(monkeypa
     def api(cls, method, path, token, body=None, timeout=30):
         calls.append((method, path, body))
         if method == "GET" and path == "/repos/dreamference/ragon":
-            return 200, {}
+            return 200, {
+                "full_name": "dreamference/ragon",
+                "mirror": True,
+                "original_url": "http://forge-record:3200/dreamference/ragon.git",
+                "mirror_interval": "10m0s",
+            }
         if method == "GET":
             return 404, None
         return 201, {}

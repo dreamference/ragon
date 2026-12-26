@@ -136,3 +136,126 @@ def test_forge_phone_allow_main_returns_empty_set_when_config_is_unreadable(monk
 
     monkeypatch.setattr(ForgeSettings, "config_path", classmethod(unreadable))
     assert ForgePhone.allow_main() == set()
+
+
+# -- what counts as mirrored (#4604) -----------------------------------------------------------------
+
+ADDRESS = "http://forge-record:3200/o/r.git"
+OURS = {"full_name": "o/r", "mirror": True, "original_url": ADDRESS}
+HALF_MADE = {
+    **OURS,
+    "description": "Read-only mirror of record's o/r",
+    "empty": True,
+    "size": 0,
+    "mirror_interval": "",
+    "mirror_updated": "0001-01-01T00:00:00Z",
+}
+WORKING = {
+    **HALF_MADE,
+    "empty": False,
+    "size": 24,
+    "mirror_interval": "10m0s",
+    "mirror_updated": "2026-12-26T17:36:28Z",
+}
+
+
+class Forgejo:
+    """The repository API as the pinned Forgejo answers it on a mirror node.
+
+    A migration that fails keeps the repository it began: the mirror flag, no mirror schedule,
+    empty, size 0 (seen on a real node, #4604).
+    """
+
+    def __init__(self, repos=None, failing=0, answer=422):
+        self.repos, self.failing, self.answer, self.calls = dict(repos or {}), failing, answer, []
+
+    def api(self, cls, method, path, token, body=None, timeout=30):
+        self.calls.append((method, path))
+        name = path.removeprefix("/repos/")
+        if method == "GET":
+            found = self.repos.get(name)
+            return (200, dict(found)) if isinstance(found, dict) else found or (404, {})
+        if method == "DELETE":
+            return (204, None) if self.repos.pop(name, None) else (404, {"message": "not found"})
+        if path != "/repos/migrate":
+            return 200, {}
+        made = f"{body['repo_owner']}/{body['repo_name']}"
+        started = {**HALF_MADE, "full_name": made, "original_url": body["clone_addr"]}
+        started["description"] = body["description"]
+        if self.failing:
+            self.failing -= 1
+            self.repos[made] = started
+            return self.answer, {"message": "Migration failed: Clone: exit status 128"}
+        self.repos[made] = {**started, **{key: WORKING[key] for key in ("empty", "size")}}
+        self.repos[made].update(mirror_interval="10m0s", mirror_updated=WORKING["mirror_updated"])
+        return 201, {}
+
+    def changed(self):
+        return [call for call in self.calls if call[0] != "GET" and call[1].startswith("/repos/")]
+
+
+@pytest.fixture
+def forgejo(monkeypatch):
+    """A running mirror of `rec-1`, its forge on, with the stand-in Forgejo behind it."""
+    monkeypatch.setenv("DREAMFERENCE_FORGE", "on")
+    ForgeSettings.update_state(role="mirror", record_node="rec-1", record_name="record")
+    monkeypatch.setattr(ForgeAccounts, "admin_token", classmethod(lambda cls: "a" * 40))
+    forge = Forgejo()
+    monkeypatch.setattr(ForgeContainer, "api", classmethod(forge.api))
+    return forge
+
+
+def test_a_refused_first_copy_is_not_left_and_the_next_apply_makes_the_mirror(forgejo):
+    forgejo.failing = 1
+    assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 1
+    assert "o/r" not in forgejo.repos, "the half-made copy is listed as a repository"
+    assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 0
+    assert forgejo.repos["o/r"]["mirror_interval"] == "10m0s"
+
+
+def test_a_half_made_copy_left_by_an_earlier_apply_is_made_again(forgejo, capsys):
+    forgejo.repos["o/r"] = dict(HALF_MADE)
+    assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 0
+    assert forgejo.repos["o/r"]["mirror_interval"] == "10m0s"
+    assert ("DELETE", "/repos/o/r") in forgejo.calls
+    assert "o/r: mirror created" in capsys.readouterr().out
+
+
+def test_a_mirror_of_an_empty_repository_stays_as_it_is(forgejo):
+    forgejo.repos["o/r"] = {**WORKING, "empty": True, "size": 0}
+    for _ in range(3):
+        assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 0
+    assert forgejo.changed() == []
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        {"full_name": "o/r", "mirror": False, "empty": False, "size": 24},
+        {**HALF_MADE, "original_url": "http://elsewhere:3200/o/r.git"},
+        {**HALF_MADE, "description": "somebody's own"},
+        {**HALF_MADE, "empty": False, "size": 24},
+        {**HALF_MADE, "size": 1},
+        {**HALF_MADE, "mirror_updated": "2026-12-26T17:36:28Z"},
+        {**WORKING, "original_url": "http://elsewhere:3200/o/r.git"},
+        (500, {"message": "boom"}),
+        (0, None),
+        (200, "not a repository"),
+    ],
+)
+def test_what_is_not_proven_ours_and_empty_is_named_and_left(forgejo, capsys, found):
+    forgejo.repos["o/r"] = found
+    assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 1
+    assert forgejo.changed() == [], "it was removed or migrated over"
+    assert "o/r: refused" in capsys.readouterr().out
+
+
+def test_a_migration_that_gave_no_answer_keeps_what_it_left(forgejo, capsys):
+    forgejo.failing, forgejo.answer = 1, 0
+    assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 1
+    assert (
+        forgejo.repos["o/r"]["mirror_interval"] == ""
+        and ("DELETE", "/repos/o/r") not in forgejo.calls
+    )
+    assert "o/r: not mirrored" in capsys.readouterr().out
+    assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 0, "the next apply makes it again"

@@ -66,7 +66,7 @@ class Lan:
         self.announced, self.asked, self.released, self.refused = [], [], False, []
         self.on_stop = lambda: None
         self.on_install = lambda: None
-        self.repositories, self.mirrored = [], []
+        self.repositories, self.mirrored, self.half_made = [], [], []
         self.failing_starts = self.failing_migrations = 0
         self.docker_error, self.tree = "", None
 
@@ -116,13 +116,37 @@ class Lan:
             return subprocess.CompletedProcess(argv, 0, "true\n", "")
         return subprocess.CompletedProcess(argv, 1, "", "Error: No such object: ragon-forge")
 
-    def api(self, method, path):
-        """The forge's API here, as far as a mirror plan uses it."""
+    def api(self, method, path, body=None):
+        """The forge's API here, as far as a mirror plan uses it.
+
+        As the pinned Forgejo does, a migration that fails keeps an empty repository with the
+        mirror flag and no pull schedule (#4604).
+        """
+        name = path.removeprefix("/repos/")
         if method == "GET":
-            return (200, {}) if path.removeprefix("/repos/") in self.mirrored else (404, {})
+            if name in self.mirrored or name in self.half_made:
+                return 200, {
+                    "full_name": name,
+                    "mirror": True,
+                    "original_url": f"http://forge-record:3200/{name}.git",
+                    "description": f"Read-only mirror of {MAIN}'s {name}",
+                    "empty": name in self.half_made,
+                    "size": 0 if name in self.half_made else 24,
+                    "mirror_interval": "" if name in self.half_made else "10m0s",
+                    "mirror_updated": "0001-01-01T00:00:00Z"
+                    if name in self.half_made
+                    else "2026-12-26T17:36:28Z",
+                }
+            return 404, {}
+        if method == "DELETE":
+            if name not in self.half_made:
+                return 404, {}
+            self.half_made.remove(name)
+            return 204, None
         if self.failing_migrations:
             self.failing_migrations -= 1
-            return 500, {"message": "no route to the record"}
+            self.half_made.append("owner/app")
+            return 422, {"message": "Migration failed: Clone: no route to the record"}
         self.mirrored.append("owner/app")
         return 201, {}
 
@@ -247,7 +271,11 @@ def lan(fleet, monkeypatch, tmp_path):  # noqa: F811
         stub(ForgeContainer, step, lambda cls: True)
     stub(ForgeContainer, "fetch_refusal", lambda cls: "")
     stub(ForgeContainer, "docker", lambda cls, argv, *_, **__: lan.docker(argv))
-    stub(ForgeContainer, "api", lambda cls, method, path, *_, **__: lan.api(method, path))
+    stub(
+        ForgeContainer,
+        "api",
+        lambda cls, method, path, token=None, body=None, **_: lan.api(method, path, body),
+    )
     stub(ForgeContainer, "running", lambda cls: lan.here in lan.running)
     stub(ForgeContainer, "wait_until_answering", lambda cls, s=0: lan.here in lan.running)
     stub(ForgeBind, "advertised_addresses", lambda cls: [])
@@ -592,8 +620,19 @@ def test_a_running_mirror_that_lacks_repositories_gets_the_plan_again(lan):
     lan.repositories = [{"full_name": "owner/app", "private": False}]
     lan.failing_migrations = 1
     assert provision(lan) == 1
+    assert lan.half_made == [], "the refused copy is left for `forge status` to list"
     assert provision(lan) == 0
     assert lan.mirrored == ["owner/app"]
+
+
+def test_a_half_made_copy_on_a_running_mirror_is_no_finished_forge(lan):
+    make_record(lan, MAIN)
+    assert provision(lan) == 0
+    lan.repositories = [{"full_name": "owner/app", "private": False}]
+    # What an older Ragon's refused first copy left on the machine.
+    lan.half_made = ["owner/app"]
+    assert provision(lan) == 0
+    assert lan.mirrored == ["owner/app"] and lan.half_made == []
 
 
 def test_a_running_mirror_is_not_done_while_the_record_gives_no_plan(lan, monkeypatch, capsys):
