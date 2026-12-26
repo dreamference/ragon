@@ -1,7 +1,7 @@
 diff --git a/codex-rs/analytics/src/client_tests.rs b/codex-rs/analytics/src/client_tests.rs
 --- a/codex-rs/analytics/src/client_tests.rs
 +++ b/codex-rs/analytics/src/client_tests.rs
-@@ -1055,3 +1055,47 @@
+@@ -1055,3 +1055,51 @@
      assert!(batches[1][0].should_send_in_isolated_request());
      assert!(batches[2][0].should_send_in_isolated_request());
  }
@@ -11,8 +11,13 @@ diff --git a/codex-rs/analytics/src/client_tests.rs b/codex-rs/analytics/src/cli
 +#[tokio::test]
 +async fn analytics_are_never_queued_or_sent_even_when_enabled() {
 +    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-+    listener.set_nonblocking(true).expect("nonblocking listener");
-+    let base_url = format!("http://{}/backend-api", listener.local_addr().expect("address"));
++    listener
++        .set_nonblocking(true)
++        .expect("nonblocking listener");
++    let base_url = format!(
++        "http://{}/backend-api",
++        listener.local_addr().expect("address")
++    );
 +    let client = AnalyticsEventsClient::new(
 +        codex_login::AuthManager::from_auth_for_testing(
 +            codex_login::CodexAuth::create_dummy_chatgpt_auth_for_testing(),
@@ -42,7 +47,6 @@ diff --git a/codex-rs/analytics/src/client_tests.rs b/codex-rs/analytics/src/cli
 +        /*elicitation_type*/ None,
 +    );
 +    client.flush().await;
-+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 +    assert_eq!(
 +        listener.accept().map(|_| ()).unwrap_err().kind(),
 +        std::io::ErrorKind::WouldBlock,

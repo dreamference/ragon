@@ -4802,28 +4802,72 @@ args = ["apps", "serve", "gmail"]
     fn a_clean_home_starts_with_the_vendors_plugin_features_closed() {
         let home = std::env::temp_dir().join(format!("ragon-clean-home-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        let model = ServedModel { id: "m".into(), max_model_len: 1024, owned_by: String::new() };
+        let model = ServedModel {
+            id: "m".into(),
+            max_model_len: 1024,
+            owned_by: String::new(),
+        };
         let parts = prompt::Parts::default();
-        configure_codex_home(&home, "http://gate.test:8000", &model, &[], &parts, &prompt::Prompt::default_prompt(), true)
-            .unwrap();
+        configure_codex_home(
+            &home,
+            "http://gate.test:8000",
+            &model,
+            &[],
+            &parts,
+            &prompt::Prompt::default_prompt(),
+            true,
+        )
+        .unwrap();
         let config: toml::Table =
             toml::from_str(&std::fs::read_to_string(home.join("config.toml")).unwrap()).unwrap();
         for key in plugins::VENDOR_FEATURES {
-            assert_eq!(config["features"].get(key).and_then(toml::Value::as_bool), Some(false), "{key}");
+            assert_eq!(
+                config["features"].get(key).and_then(toml::Value::as_bool),
+                Some(false),
+                "{key}"
+            );
         }
-        assert_eq!(config.get("check_for_update_on_startup").and_then(toml::Value::as_bool), Some(false));
+        assert_eq!(
+            config
+                .get("check_for_update_on_startup")
+                .and_then(toml::Value::as_bool),
+            Some(false)
+        );
         // The session itself: the vendor's channels are shut on its command line, and the plugin
         // catalogue and the featured list are asked of the gate.
-        let args = with_endpoint_args(vec![OsString::from("ragon"), OsString::from("exec"), OsString::from("hi")], "http://gate.test:8000");
-        let args: Vec<String> = args.into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert!(args.contains(&"chatgpt_base_url=\"http://gate.test:8000/backend-api/\"".to_string()), "{args:?}");
+        let args = with_endpoint_args(
+            vec![
+                OsString::from("ragon"),
+                OsString::from("exec"),
+                OsString::from("hi"),
+            ],
+            "http://gate.test:8000",
+        );
+        let args: Vec<String> = args
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.contains(&"chatgpt_base_url=\"http://gate.test:8000/backend-api/\"".to_string()),
+            "{args:?}"
+        );
         assert!(!args.iter().any(|a| a.contains("chatgpt.com")), "{args:?}");
         let started = compat_tui::with_settings(
-            vec![OsString::from("ragon"), OsString::from("exec"), OsString::from("hi")],
+            vec![
+                OsString::from("ragon"),
+                OsString::from("exec"),
+                OsString::from("hi"),
+            ],
             &plugins::vendor_settings(),
         );
-        let started: Vec<String> = started.into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert!(started.contains(&"features.plugin_sharing=false".to_string()), "{started:?}");
+        let started: Vec<String> = started
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            started.contains(&"features.plugin_sharing=false".to_string()),
+            "{started:?}"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 
