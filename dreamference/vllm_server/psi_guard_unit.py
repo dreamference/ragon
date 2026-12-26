@@ -182,6 +182,12 @@ class PsiGuardUnit:
         other = f" --port {port}" if port.isdecimal() and int(port) != DEFAULT_MODEL_PORT else ""
         return UNGUARDED.format(why=why, command=f"ragon-admin server start{other}")
 
+    @classmethod
+    def tell(cls) -> None:
+        """Prints that notice, as `ragon-admin server guard` does; nothing if there is none."""
+        if (lost := cls.notice()) is not None:
+            sys.stdout.write(f"{lost}\n")
+
     @staticmethod
     def _running_id(name: str) -> str | None:
         """The ID of the running container with that name; None without one or without an answer."""
