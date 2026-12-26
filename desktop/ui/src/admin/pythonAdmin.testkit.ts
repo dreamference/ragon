@@ -1,7 +1,7 @@
 // The Admin pages' controls against the node's real admin runner: a Python child holds a throwaway
 // home with real account stores and answers each read and change through `AdminRunner.run`, the same
 // call `ragon web` hands a page's request to. Only the web server between them is left out: its
-// password step-up is the check in `transport` below. Needs a Python that can import `dreamference`
+// password step-up is the check in `transport` below. Needs a Python that can import the dreamference package
 // (RAGON_PYTHON, the checkout's .venv, or python3/python); the tests are skipped without one,
 // unless RAGON_REQUIRE_REAL=1 (release-build.yml), where a missing one fails the run.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -25,7 +25,7 @@ from dreamference.admin.runner import AdminRunner
 
 journal = []
 AccountsStore._journal = lambda _self, line: journal.append(line)
-path = Path.home() / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
+path = Path.home() / ".local/share/dreamference/accounts/accounts.db"
 opened = lambda: AccountsStore(path, audit_sink=journal.append)
 store = opened()
 root = store.create_user("root", "${ADMIN_PASSWORD}")

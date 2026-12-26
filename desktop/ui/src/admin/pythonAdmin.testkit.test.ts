@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { findPython, pythonCandidates, runnerEnv, stopChild } from "./pythonAdmin";
+import { findPython, pythonCandidates, runnerEnv, stopChild } from "./pythonAdmin.testkit";
 
 let root = "";
 
