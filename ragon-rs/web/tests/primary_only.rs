@@ -535,11 +535,11 @@ async fn a_machine_that_node_add_paired_refuses_strangers_and_keeps_its_own_pers
         assert!(status == StatusCode::FORBIDDEN && body.contains("primary_only") && body.contains("node-7c1e0c7a"), "{method} {path}: {status} {body}");
     }
     let (status, body) = call("GET", "/", "192.0.2.9", &[("accept", PAGE)]).await;
-    assert!(status == StatusCode::SERVICE_UNAVAILABLE && body.contains("node-7c1e0c7a"), "a browser is sent to the primary: {status} {body}");
+    assert!(status == StatusCode::FORBIDDEN && body.contains("primary_only"), "the remote browser is refused: {status} {body}");
     assert_eq!(call("GET", "/api/airgapped", "127.0.0.1", &[("x-forwarded-for", "192.0.2.9")]).await.0, StatusCode::FORBIDDEN);
     let mut public = Request::builder().uri("/").header(header::ACCEPT, PAGE).body(Body::empty()).unwrap();
     public.extensions_mut().insert(ragon_web_server::public::FromPublic);
-    assert_eq!(server::router(server.clone()).oneshot(public).await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(server::router(server.clone()).oneshot(public).await.unwrap().status(), StatusCode::FORBIDDEN);
 
     // The person at the machine: the page, its calls and the tabs that are open.
     assert_eq!(call("GET", "/api/airgapped", "127.0.0.1", &[]).await.0, StatusCode::OK);
@@ -552,6 +552,9 @@ async fn a_machine_that_node_add_paired_refuses_strangers_and_keeps_its_own_pers
     assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::FORBIDDEN);
     std::fs::remove_file(cluster_certificate::directory(&home).join(NODE_FILE)).unwrap();
     assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::OK);
+    std::fs::write(cluster_certificate::directory(&home).join("paired"), "").unwrap();
+    assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call("GET", "/api/airgapped", "127.0.0.1", &[]).await.0, StatusCode::OK);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
