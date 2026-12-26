@@ -833,6 +833,7 @@
   "admin.nodes.moveText.lost": "{from} tidak menjawab selama lima menit; pemindahan masih berjalan saat ia terakhir menjawab. Buka mode Administrasi di {to} untuk melihat bagaimana hasilnya, atau di {from} jika itu masih node primer.",
   "admin.nodes.moveText.jobEnded": "Tugas pemindahan berakhir ({state}) tanpa jawaban.",
   "admin.nodes.moveText.failed": "Primari tidak menerima permintaan.",
+  "admin.nodes.moveText.copyFailed": "Gagal menyalin. Baris sudah dipilih; salin secara manual.",
   "admin.placement.placementText.admin.placement.recent": "Ke mana tugas terbaru dialokasikan",
   "admin.placement.placementText.admin.placement.accepts": "Menerima sesi",
   "admin.placement.placementText.admin.placement.reserved": "Diacuhkan untuk",

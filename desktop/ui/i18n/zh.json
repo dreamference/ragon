@@ -833,6 +833,7 @@
   "admin.nodes.moveText.lost": "{from} 已有五分钟未响应；最后一次响应时转移仍在进行中。请打开 {to} 上的管理模式查看结果，如果它仍是主节点，则在 {from} 上查看。",
   "admin.nodes.moveText.jobEnded": "转移任务已结束（{state}），未收到应答。",
   "admin.nodes.moveText.failed": "主节点未接受该请求。",
+  "admin.nodes.moveText.copyFailed": "复制失败。该行已选中；请手动复制。",
   "admin.placement.placementText.admin.placement.recent": "近期任务的分配去向",
   "admin.placement.placementText.admin.placement.accepts": "接受会话",
   "admin.placement.placementText.admin.placement.reserved": "保留给",

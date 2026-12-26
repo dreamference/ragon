@@ -833,6 +833,7 @@
   "admin.nodes.moveText.lost": "{from} پانچ منٹ سے جواب نہیں دے رہا؛ آخری جواب میں انتقال ابھی چل رہا تھا۔ دیکھنے کے لیے کہ یہ کیسے ختم ہوا {to} پر ایڈمن موڈ کھولیں، یا اگر {from} ابھی بھی پرائمری ہے تو اس پر۔",
   "admin.nodes.moveText.jobEnded": "انتقال کا جوب جواب کے بغیر ختم ہو گیا ({state})۔",
   "admin.nodes.moveText.failed": "پرائمری نے درخواست قبول نہیں کی۔",
+  "admin.nodes.moveText.copyFailed": "نقل ناکام۔ سطر منتخب ہے؛ اسے ہاتھ سے نقل کریں۔",
   "admin.placement.placementText.admin.placement.recent": "حالیہ ٹاسک کہاں گئے",
   "admin.placement.placementText.admin.placement.accepts": "سیشن قبول کرتا ہے",
   "admin.placement.placementText.admin.placement.reserved": "رزرو کے لیے",

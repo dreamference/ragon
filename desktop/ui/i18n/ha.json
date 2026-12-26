@@ -833,6 +833,7 @@
   "admin.nodes.moveText.lost": "{from} bai amsawa tsawon mintuna biyar; fadagar har yanzu yana cikin aikinta idan sai ya amsa. Buɗe Gudanarwa a {to} don gano yadda ya kare, ko a {from} idan har yanzu ne babban node.",
   "admin.nodes.moveText.jobEnded": "Aikin fadagar ya ƙare ({state}) ba tare da amsawa ba.",
   "admin.nodes.moveText.failed": "Babban node bai karɓi adduwa ba.",
+  "admin.nodes.moveText.copyFailed": "Kwafi ya gaza. An zaɓi layin; ka kwafa shi da hannu.",
   "admin.placement.placementText.admin.placement.recent": "Inda ayyukan da suka wuce suka wanzu",
   "admin.placement.placementText.admin.placement.accepts": "Yana karɓar yanayi",
   "admin.placement.placementText.admin.placement.reserved": "An riƙe wa",

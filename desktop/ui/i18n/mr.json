@@ -833,6 +833,7 @@
   "admin.nodes.moveText.lost": "{from} पाच मिनिटांपासून उत्तर देत नाही; शेवटी उत्तर देत असतानाही हलवणे सुरू होते. कसा संपला ते पाहण्यासाठी {to} वर प्रशासन मोड उघडा, किंवा तो आताही प्राथमिक नोड असल्यास {from} वर उघडा.",
   "admin.nodes.moveText.jobEnded": "हलवण्याचे काम उत्तराशिवाय संपले ({state}).",
   "admin.nodes.moveText.failed": "प्राथमिक नोडने विनंती स्वीकारली नाही.",
+  "admin.nodes.moveText.copyFailed": "कॉपी अयशस्वी. ओळ निवडलेली आहे; ती हाताने कॉपी करा.",
   "admin.placement.placementText.admin.placement.recent": "अलीकडील कामे कुठे गेली",
   "admin.placement.placementText.admin.placement.accepts": "सत्रे स्वीकारतो",
   "admin.placement.placementText.admin.placement.reserved": "कोणासाठी राखून ठेवले",

@@ -833,6 +833,7 @@
   "admin.nodes.moveText.lost": "{from} haijajibu kwa dakika tano; hamilishaji iliendelea ikipigwa ujuu mara ya mwisho. Funga Hali ya Uimamaji kwenye {to} ili kuona jinsi iliishaje, au kwenye {from} ikiwa bado ni nodi kuu.",
   "admin.nodes.moveText.jobEnded": "Kazi ya hamilishaji imemalizika ({state}) bila majibu.",
   "admin.nodes.moveText.failed": "Nodi kuu haikubali ombi hilo.",
+  "admin.nodes.moveText.copyFailed": "Imeshindwa kunakili. Mstari umechaguliwa; unakili mwenyewe.",
   "admin.placement.placementText.admin.placement.recent": "Pamoje na majukumu ya karibe",
   "admin.placement.placementText.admin.placement.accepts": "Inakubali masomo",
   "admin.placement.placementText.admin.placement.reserved": "Yaliyobaki kwa",

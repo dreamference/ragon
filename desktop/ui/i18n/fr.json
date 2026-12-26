@@ -833,6 +833,7 @@
   "admin.nodes.moveText.lost": "{from} n'a pas répondu depuis cinq minutes ; le déplacement était toujours en cours lorsqu'il a répondu pour la dernière fois. Ouvrez le mode Admin sur {to} pour voir comment il s'est terminé, ou sur {from} s'il est toujours le nœud principal.",
   "admin.nodes.moveText.jobEnded": "La tâche du déplacement s'est terminée ({state}) sans réponse.",
   "admin.nodes.moveText.failed": "Le nœud principal n'a pas accepté la demande.",
+  "admin.nodes.moveText.copyFailed": "Échec de la copie. La ligne est sélectionnée ; copiez-la manuellement.",
   "admin.placement.placementText.admin.placement.recent": "Destination des tâches récentes",
   "admin.placement.placementText.admin.placement.accepts": "Accepte les sessions",
   "admin.placement.placementText.admin.placement.reserved": "Réservé pour",

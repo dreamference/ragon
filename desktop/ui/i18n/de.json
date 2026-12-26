@@ -833,6 +833,7 @@
   "admin.nodes.moveText.lost": "{from} hat seit fünf Minuten nicht geantwortet; die Verschiebung lief noch, als der Knoten zuletzt geantwortet hatte. Öffnen Sie den Verwaltungsmodus auf {to}, um das Ergebnis zu sehen, oder auf {from}, falls er weiterhin der Primärknoten ist.",
   "admin.nodes.moveText.jobEnded": "Der Auftrag der Verschiebung ist ohne Antwort beendet ({state}).",
   "admin.nodes.moveText.failed": "Der Primärknoten hat die Anfrage nicht angenommen.",
+  "admin.nodes.moveText.copyFailed": "Kopieren fehlgeschlagen. Die Zeile ist markiert; kopieren Sie sie manuell.",
   "admin.placement.placementText.admin.placement.recent": "Wo letzte Aufgaben zugewiesen wurden",
   "admin.placement.placementText.admin.placement.accepts": "Nimmt Sitzungen an",
   "admin.placement.placementText.admin.placement.reserved": "Reserviert für",

@@ -833,6 +833,7 @@
   "admin.nodes.moveText.lost": "{from} ने पाँच मिनट से जवाब नहीं दिया; उसके अंतिम जवाब पर भी स्थानांतरण चल रहा था। देखने के लिए कि यह कैसे समाप्त हुआ, {to} पर प्रशासन मोड खोलें, या यदि {from} अभी भी प्राथमिक है, तो उसके ऊपर खोलें।",
   "admin.nodes.moveText.jobEnded": "स्थानांतरण का कार्य ({state}) बिना जवाब समाप्त हो गया।",
   "admin.nodes.moveText.failed": "प्राथमिक नोड ने अनुरोध स्वीकार नहीं किया।",
+  "admin.nodes.moveText.copyFailed": "कॉपी विफल। लाइन चुनी हुई है; इसे हाथ से कॉपी करें।",
   "admin.placement.placementText.admin.placement.recent": "हाल के कार्यों की स्थिति",
   "admin.placement.placementText.admin.placement.accepts": "सेशन स्वीकार करता है",
   "admin.placement.placementText.admin.placement.reserved": "इसके लिए आरक्षित",

@@ -833,6 +833,7 @@
   "admin.nodes.moveText.lost": "{from} পাঁচ মিনিট ধরে সাড়া দেয়নি; শেষবার সাড়া দেওয়ার সময় স্থানান্তর চলছিল। কীভাবে শেষ হয়েছে দেখতে {to}-তে অ্যাডমিন মোড খুলুন, অথবা {from} এখনও প্রাইমারি হলে সেখানে খুলুন।",
   "admin.nodes.moveText.jobEnded": "স্থানান্তরের জবটি কোনো উত্তর ছাড়াই শেষ হয়েছে ({state})।",
   "admin.nodes.moveText.failed": "প্রাইমারি অনুরোধটি গ্রহণ করেনি।",
+  "admin.nodes.moveText.copyFailed": "কপি ব্যর্থ। লাইনটি নির্বাচন করা আছে; হাতে কপি করুন।",
   "admin.placement.placementText.admin.placement.recent": "সাম্প্রতিক কাজগুলো কোথায় গেছে",
   "admin.placement.placementText.admin.placement.accepts": "সেশন গ্রহণ করে",
   "admin.placement.placementText.admin.placement.reserved": "যার জন্য সংরক্ষিত",

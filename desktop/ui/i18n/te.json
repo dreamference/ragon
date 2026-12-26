@@ -833,6 +833,7 @@
   "admin.nodes.moveText.lost": "{from} ఐదు నిమిషాలుగా సమాధానం ఇవ్వలేదు; చివరిసారి సమాధానం ఇచ్చినప్పుడు మార్పిడి ఇంకా నడుస్తూనే ఉంది. ఎలా ముగిసిందో చూడటానికి {to} పై Admin మోడ్‌ను తెరవండి, లేదా {from} ఇంకా ప్రైమరీ అయితే దానిపై తెరవండి.",
   "admin.nodes.moveText.jobEnded": "మార్పిడి జాబ్ ({state}) సమాధానం లేకుండా ముగిసింది.",
   "admin.nodes.moveText.failed": "ప్రైమరీ అభ్యర్థనను అంగీకరించలేదు.",
+  "admin.nodes.moveText.copyFailed": "కాపీ విఫలమైంది. పంక్తి ఎంచుకోబడింది; దాన్ని చేతితో కాపీ చేయండి.",
   "admin.placement.placementText.admin.placement.recent": "తాజా పనులు ఎక్కడికి వెళ్లాయి",
   "admin.placement.placementText.admin.placement.accepts": "సెషన్‌లను స్వీకరిస్తుంది",
   "admin.placement.placementText.admin.placement.reserved": "కి ప్రత్యేకం",
