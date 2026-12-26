@@ -8,3 +8,5 @@
 2871 tests/test_phone_page_browser.py::test_the_cloud_form_starts_a_task_on_the_public_front
 2989 tests/test_advisor_command.py::test_a_purge_that_cannot_delete_a_model_file_does_not_report_success
 2990 tests/test_advisor_command.py::test_a_command_waits_for_a_wipe_that_has_deregistered_the_stage
+3966 ragon-code-rs/tests/index.rs::scip_dotnet_restores_and_indexes_offline_in_a_copy
+3966 ragon-code-rs/tests/index.rs::index_exact_gives_exact_dotnet_answers
