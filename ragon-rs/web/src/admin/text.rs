@@ -5,6 +5,7 @@ pub const BUSY: &str = "admin.busy";
 pub const NEEDS_PASSWORD: &str = "admin.needsPassword";
 pub const STEP_UP_REFUSED: &str = "admin.stepUpRefused";
 pub const STEP_UP_LOCKED: &str = "admin.stepUpLocked";
+pub const STEP_UP_REQUIRED: &str = "admin.stepUpRequired";
 pub const NODE_NAME_WRONG: &str = "admin.nodeNameWrong";
 pub const NO_LINK_ADDRESS: &str = "admin.noLinkAddress";
 pub const NO_LINK_CERTIFICATE: &str = "admin.noLinkCertificate";
@@ -42,6 +43,7 @@ pub fn english(key: &str) -> &'static str {
         BUSY => "{admin} is running {action} on {node} since {since}.",
         NEEDS_PASSWORD => "Set a password for your account first.",
         STEP_UP_REFUSED => "The password was not accepted.",
+        STEP_UP_REQUIRED => "Type your password to confirm.",
         STEP_UP_LOCKED => "Too many wrong passwords: try again in ten minutes.",
         NODE_NAME_WRONG => "Type the node's name to confirm.",
         NO_LINK_ADDRESS => "No link was made. The person sets a password behind it, so it must open over HTTPS from another machine, and this node has no such address. Open Admin at the node's HTTPS address, or turn on the web page for the network, then try again.",

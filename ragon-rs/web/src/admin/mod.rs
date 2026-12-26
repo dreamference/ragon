@@ -3863,7 +3863,7 @@ async fn run(
                 return refuse(StatusCode::FORBIDDEN, text::NEEDS_PASSWORD, "no password", json!({ "needsPassword": true, "refused": "no_password" }));
             }
             let Some(token) = given else {
-                return refuse(StatusCode::PRECONDITION_REQUIRED, text::STEP_UP_REFUSED, "step-up required", json!({ "stepUp": "required", "risk": asked_risk }));
+                return refuse(StatusCode::PRECONDITION_REQUIRED, text::STEP_UP_REQUIRED, "step-up required", json!({ "stepUp": "required", "risk": asked_risk }));
             };
             let hash_source = if submission.is_some() { &canonical } else { &inputs };
             let hash = crate::auth::sha256_hex(&hash_source.to_string());
