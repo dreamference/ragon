@@ -93,10 +93,9 @@ pub trait Machine {
     fn move_aside(&self, record: &Path, taken: &Path) -> io::Result<()> {
         std::fs::rename(record, taken)
     }
-    /// Gives a file that was moved aside its name again, as a second one: a link never replaces what
-    /// another writer has put there since.
+    /// Gives a file that was moved aside its name again.
     fn put_back(&self, taken: &Path, record: &Path) -> io::Result<()> {
-        std::fs::hard_link(taken, record)
+        name_again(taken, record)
     }
     /// Whether the process listens on this port, as Windows' own table has it.
     fn listens(&self, pid: u32, port: u16) -> io::Result<bool>;
@@ -105,6 +104,12 @@ pub trait Machine {
     fn answers(&self, state: &Path, port: u16) -> Option<Answer>;
     /// The file names of the programs below a folder, in lower case.
     fn programs(&self, root: &Path) -> io::Result<BTreeSet<String>>;
+}
+
+/// A second name for a file that was moved aside: a link never replaces what another writer has put
+/// there since.
+fn name_again(taken: &Path, record: &Path) -> io::Result<()> {
+    std::fs::hard_link(taken, record)
 }
 
 /// What the server wrote when it started.

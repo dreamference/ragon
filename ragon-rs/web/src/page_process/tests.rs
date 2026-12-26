@@ -119,7 +119,7 @@ impl Machine for Fake {
         writers.next().map_or(Ok(()), |text| std::fs::write(record, text))
     }
     fn put_back(&self, taken: &Path, record: &Path) -> io::Result<()> {
-        if self.stuck.get() { Err(io::Error::other("The disk is full.")) } else { std::fs::hard_link(taken, record) }
+        if self.stuck.get() { Err(io::Error::other("The disk is full.")) } else { name_again(taken, record) }
     }
     fn listens(&self, pid: u32, port: u16) -> io::Result<bool> {
         if self.unlisted.get() { Err(io::Error::other("no table")) } else { Ok(self.listens.borrow().contains(&(pid, port))) }
