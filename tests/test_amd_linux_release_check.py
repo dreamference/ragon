@@ -643,7 +643,7 @@ def test_a_real_listener_is_found_on_any_address_and_its_process_named(box, addr
 
 
 def _one_number_twice():
-    """One port number held on two loopback addresses. Another test may hold the number on the first: then another number."""
+    """One port number held on two loopback addresses; another number where a test beside this one has it."""
     for _ in range(50):
         held = socket.create_server(("127.0.0.2", 0))
         number = held.getsockname()[1]
