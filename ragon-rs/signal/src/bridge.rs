@@ -2453,7 +2453,31 @@ mod tests {
         b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
         let event = AgentEvent::Approval { id: json!("p1"), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Permissions, command: None, cwd: None, host: None, reason: None, item: "i".to_string(), files: vec![] };
         let actions = b.on_agent(event, 0);
-        assert!(actions.contains(&Action::AnswerApproval { id: json!("p1"), result: json!({"decision": "decline"}) }));
+        assert!(actions.contains(&Action::AnswerApproval { id: json!("p1"), result: json!({ "permissions": {}, "scope": "turn" }) }));
+    }
+
+    /// The relay passes on only what the request that waits takes (#4204).
+    #[test]
+    fn a_refusal_has_the_form_of_the_request_it_answers() {
+        let nothing = json!({ "permissions": {}, "scope": "turn" });
+        for (method, more, refusal) in [
+            ("permissions", json!({ "permissions": { "network": { "enabled": true } } }), &nothing),
+            ("commandExecution", json!({ "command": "ls", "additionalPermissions": { "network": { "enabled": true } } }), &json!({ "decision": "decline" })),
+        ] {
+            let mut params = json!({ "threadId": "t1", "turnId": "u1", "itemId": "i" });
+            params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let mut read = crate::agent::Translator::default().read(&json!({ "id": 5, "method": format!("item/{method}/requestApproval"), "params": params }));
+            let Some(crate::agent::Translated::Event(event)) = read.pop() else { panic!("{method}") };
+            let refused = Action::AnswerApproval { id: json!(5), result: refusal.clone() };
+            let mut b = connected();
+            assert_eq!(b.on_agent(event.clone(), 0), [refused.clone()], "{method}: no turn runs");
+            b.on_message(msg("question", 1), 0);
+            b.on_agent(AgentEvent::ThreadReady { thread: "t1".into() }, 0);
+            b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+            let actions = b.on_agent(event.clone(), 0);
+            assert!(actions.contains(&refused) && notices(&actions).iter().any(|line| line.contains("wider permissions")), "{method}: {actions:?}");
+            assert!(!b.approval_pending());
+        }
     }
 
     fn statuses(actions: &[Action]) -> Vec<StatusLine> {

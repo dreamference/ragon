@@ -296,7 +296,7 @@ mod tests {
     fn every_approval_in_a_group_is_declined() {
         let mut turns = GroupTurns::default();
         let thread = open(&mut turns, "g1");
-        let event = AgentEvent::Approval { id: json!(7), thread, turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: Some("rm -rf x".to_string()), cwd: None, host: None, reason: None, item: "i".to_string(), files: Vec::new() };
+        let event = AgentEvent::Approval { id: json!(7), thread: thread.clone(), turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: Some("rm -rf x".to_string()), cwd: None, host: None, reason: None, item: "i".to_string(), files: Vec::new() };
         assert!(turns.owns_event(&event));
         assert_eq!(
             turns.event(&event),
@@ -305,6 +305,8 @@ mod tests {
                 Do::Respond { id: json!(7), result: json!({ "decision": "decline" }) },
             ]
         );
+        let wider = AgentEvent::Approval { id: json!(8), thread, turn: "u".into(), kind: crate::bridge::ApprovalKind::Permissions, command: None, cwd: None, host: None, reason: None, item: "i".to_string(), files: Vec::new() };
+        assert_eq!(turns.event(&wider).last(), Some(&Do::Respond { id: json!(8), result: json!({ "permissions": {}, "scope": "turn" }) }));
     }
 
     #[test]
