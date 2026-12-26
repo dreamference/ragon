@@ -52,6 +52,11 @@ PURGE_LEFT: Final = (
 REMOVE_FIRST: Final = (
     "Remove the current Advisor stage before changing its half, peer, or model directory."
 )
+MODEL_UNKNOWN: Final = (
+    "The service of the Advisor stage was deleted before this removal, and with it the path of the "
+    f"model folder: if another profile ran the setup, run {REMOVE_HINT} there too, which ends the "
+    "access of the service's account to that folder."
+)
 PEER_CHANGED: Final = "the pairing with that node changed while this setup ran; run the setup again"
 OTHER_KIND: Final = (
     "The Advisor set up on this machine has another number of machines. Remove it first: "
@@ -796,6 +801,9 @@ class AdvisorService:
         # the lock of the box none was registered, so one that is by now is another setup's.
         setup_id = None if box_held else state.setup_id
         own = RegisteredStage(setup_id, self.store.dir.resolve(), Path(state.program))
-        for folder in manager.uninstall(own):
+        lost = state.half is None and manager.lost()
+        if folder := manager.uninstall(own):
             self.say(f"⚠️  {ACCESS_STAYS.format(folder=folder)}")
+        if lost:
+            self.say(f"⚠️  {MODEL_UNKNOWN}")
         return self._forget(state, purge)

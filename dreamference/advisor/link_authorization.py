@@ -52,8 +52,8 @@ STOPPED: Final[str] = (
     " The Advisor stage on this node was stopped and its setup kept: run {how} to start it."
 )
 ACCESS_STAYS: Final[str] = (
-    "Another entry of the access list of {folder} still lets the service's account read it. This "
-    "setup did not record it as its own, so it was left as it is."
+    "The access list of {folder} still allows the service's account something, by an entry that "
+    "somebody else made or that a tool joined from setup's own two, so that entry was left as it is."
 )
 START: Final[str] = "`ragon-admin advisor start`"
 SETUP: Final[str] = "the Advisor setup"
@@ -358,7 +358,7 @@ class LinkAuthorization:
 
     @staticmethod
     def _deregister(service: WindowsServiceManager, stage: RegisteredStage) -> None:
-        for folder in service.uninstall(stage):
+        if folder := service.uninstall(stage):
             sys.stderr.write(f"⚠️  {ACCESS_STAYS.format(folder=folder)}\n")
 
     @staticmethod
