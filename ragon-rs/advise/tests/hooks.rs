@@ -1279,7 +1279,7 @@ fn only_a_session_with_a_pair_is_told_and_only_on_windows() {
         _ => None,
     };
     let setup = |installed| ragon_advise::setup::Setup {
-        installed, url: "http://127.0.0.1:8730".into(), ca_file: String::new(), pair: Some("bound".into()),
+        installed, url: "http://127.0.0.1:8730".into(), ca_file: String::new(), pair: Some("bound".into()), chain: false,
     };
     assert_eq!(ragon_advise::Env::from_vars(Some(setup(true)), &handed).says_failures, cfg!(windows));
     for none in [None, Some(setup(false))] {

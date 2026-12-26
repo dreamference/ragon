@@ -3,6 +3,7 @@
 import json
 import socket
 import sys
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
@@ -124,6 +125,7 @@ def paired(shipped, tmp_path: Path, monkeypatch) -> Path:
     """A box paired with "peer"; the network's far ends (ssh, the checkpoint) are fixtures."""
     from dreamference.advisor import hf_model_source, process_engine
     from dreamference.advisor.ssh_reply import SshReply
+    from dreamference.advisor.stage_layout import PAIR
     from dreamference.advisor.systemd_host import SystemdHost
     from dreamference.cli import advisor_command
     from dreamference.node.node_pairing import NodePairing
@@ -142,7 +144,7 @@ def paired(shipped, tmp_path: Path, monkeypatch) -> Path:
     (root / "model").mkdir(parents=True)
     _tokenizer_json(root / "model" / "tokenizer.json")
     pin = ModelStore.manifest_digest(HuggingFaceSource("r/m", fake_get).manifest())
-    monkeypatch.setattr(advisor_command, "MANIFEST_SHA256", pin)
+    monkeypatch.setattr(advisor_command, "PAIR", replace(PAIR, manifest=pin))
     monkeypatch.setattr(SystemdHost, "default_target", lambda self: "graphical.target")
     real_urlopen = hf_model_source.urllib.request.urlopen
 

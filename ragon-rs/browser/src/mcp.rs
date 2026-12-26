@@ -464,6 +464,10 @@ pub(crate) fn dispatch_with_firefox<W: Write>(
 
 /// `ragon browser …` from a shell. Returns the exit code.
 pub fn run_cli(args: &[String]) -> i32 {
+    if let Some(line) = unavailable(args, crate::can_drive_browser()) {
+        eprintln!("{line}");
+        return 1;
+    }
     match args.first().map(String::as_str) {
         Some("serve") => serve(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -492,6 +496,28 @@ pub fn run_cli(args: &[String]) -> i32 {
             eprintln!("usage: ragon browser <serve|pair|status|clear>");
             2
         }
+    }
+}
+
+/// What a command about the browser says where there is none to drive (#2960).
+fn unavailable(args: &[String], can_drive: bool) -> Option<String> {
+    let command = args.first().filter(|command| matches!(command.as_str(), "clear" | "pair" | "status"))?;
+    (!can_drive).then(|| format!("ragon browser {command}: browser use is not available on Windows yet"))
+}
+
+#[cfg(test)]
+mod unavailable_tests {
+    use super::unavailable;
+
+    #[test]
+    fn a_browser_command_says_there_is_no_browser_use_instead_of_printing_usage() {
+        for command in ["clear", "pair", "status"] {
+            let said = unavailable(&[command.to_string()], false).expect("a sentence");
+            assert!(said.contains("not available on Windows"), "{said}");
+            assert_eq!(unavailable(&[command.to_string()], true), None);
+        }
+        assert_eq!(unavailable(&["serve".to_string()], false), None);
+        assert_eq!(unavailable(&[], false), None);
     }
 }
 

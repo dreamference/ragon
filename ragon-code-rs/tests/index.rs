@@ -66,9 +66,16 @@ fn env() -> &'static Env {
         std::fs::create_dir_all(home.join(".cargo/bin")).unwrap();
         // rust-analyzer runs `$CARGO_HOME/bin/cargo`: the test's own cargo home points it at the
         // pinned toolchain's cargo, and a build script must not be able to replace it.
-        if let Some((_, _, toolchain_bin)) = plan::Tools::find().rust_analyzer {
-            std::os::unix::fs::symlink(toolchain_bin.join("cargo"), home.join(".cargo/bin/cargo"))
+        // The tests that index run on Unix; Windows has no unprivileged link to make here.
+        #[cfg(unix)]
+        {
+            if let Some((_, _, toolchain_bin)) = plan::Tools::find().rust_analyzer {
+                std::os::unix::fs::symlink(
+                    toolchain_bin.join("cargo"),
+                    home.join(".cargo/bin/cargo"),
+                )
                 .unwrap();
+            }
         }
         std::env::set_var("HOME", &home);
         std::env::set_var("CARGO_HOME", home.join(".cargo"));
@@ -384,6 +391,7 @@ fn find(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(unix)] // its hostile programs are shell scripts
 #[test]
 fn scip_python_runs_nothing_from_the_repository() {
     let _env = env();
@@ -807,6 +815,97 @@ fn scip_go_indexes_offline_and_refuses_a_toolchain_download() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(text.contains("GOTOOLCHAIN=local"), "{text}");
+}
+
+/// scip-clang from the install or, where nothing installs it (no upstream linux-arm64 build), from
+/// `RAGON_CODE_TEST_SCIP_CLANG` (a path outside the home directory, which the sandbox hides).
+#[cfg(target_os = "linux")]
+fn clang_tools() -> Option<plan::Tools> {
+    let tools = plan::Tools::find();
+    let scip_clang = tools
+        .scip_clang
+        .clone()
+        .or_else(|| std::env::var_os("RAGON_CODE_TEST_SCIP_CLANG").map(PathBuf::from))?;
+    tools.scip.as_ref()?;
+    Some(plan::Tools {
+        scip_clang: Some(scip_clang),
+        ..tools
+    })
+}
+
+// Linux only: scip-clang is run under bubblewrap, which only Linux has.
+#[test]
+#[cfg(target_os = "linux")]
+fn scip_clang_gives_exact_definitions_and_references_for_c() {
+    let _env = env();
+    let Some(tools) = clang_tools() else {
+        eprintln!("skipped: scip-clang or scip not installed");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("geom.h"), "int square_area(int side);\n").unwrap();
+    std::fs::write(
+        root.join("geom.c"),
+        "#include \"geom.h\"\n\nint square_area(int side) {\n    return side * side;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("main.c"),
+        "#include \"geom.h\"\n\nint main(void) {\n    return square_area(3);\n}\n",
+    )
+    .unwrap();
+    let entry = |file: &str| {
+        serde_json::json!({ "directory": root, "file": root.join(file),
+            "arguments": ["cc", "-c", root.join(file)] })
+    };
+    std::fs::write(
+        root.join("compile_commands.json"),
+        serde_json::json!([entry("geom.c"), entry("main.c")]).to_string(),
+    )
+    .unwrap();
+    let repo = git_repo(&root);
+    let target = plan::detect(&repo)
+        .into_iter()
+        .find(|t| t.indexer == "scip-clang")
+        .expect("detected");
+    assert!(target.on_demand);
+    let run = plan::exact_run(
+        &repo,
+        &ragon_code::config::Settings::default(),
+        &tools,
+        &target,
+        0,
+    )
+    .unwrap();
+    let output = run_sandboxed(&run.spec);
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let store = install_and_open(&repo, &run);
+    let definitions = store
+        .definitions_named(&["square_area".to_string()])
+        .unwrap();
+    assert_eq!(
+        definitions
+            .iter()
+            .map(|d| (d.path.as_str(), d.line))
+            .collect::<Vec<_>>(),
+        [("geom.c", 3)]
+    );
+    // The call in the other file is a reference of that very definition.
+    let called: Vec<(String, u32)> = store
+        .occurrences_within("main.c", (4, 4))
+        .unwrap()
+        .into_iter()
+        .filter(|o| o.symbol == definitions[0].symbol)
+        .map(|o| (o.path, o.line))
+        .collect();
+    assert_eq!(called, [("main.c".to_string(), 4)]);
 }
 
 /// A fixture project as the directory `name` of a fresh repository.

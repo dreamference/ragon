@@ -876,6 +876,12 @@ mod tests {
         assert!(matching(&["pdf", "spreadsheets"]).is_empty());
     }
 
+    /// Windows without Developer Mode or elevation refuses a symbolic link (error 1314): a test that needs
+    /// one to set its case up has nothing to try there (#2733).
+    fn can_link(folder: &Path) -> bool {
+        symlink(Path::new("nowhere"), &folder.join("probe-link")).is_ok()
+    }
+
     #[test]
     fn a_bundle_that_escapes_links_out_or_is_too_large_is_refused() {
         let root = scratch("unpack-refused");
@@ -976,6 +982,9 @@ mod tests {
         let source = root.join("local");
         std::fs::create_dir_all(source.join("x")).unwrap_or_default();
         std::fs::write(source.join("SKILL.md"), SKILL).unwrap_or_default();
+        if !can_link(&root) {
+            return;
+        }
         symlink(Path::new(".."), &source.join("x/y")).unwrap_or_default();
         symlink(Path::new("x/y/.."), &source.join("z")).unwrap_or_default();
         assert!(copy_local(&source, &root.join("d/skill")).is_err());
@@ -1080,6 +1089,9 @@ mod tests {
             files_of(&root.join("out")).into_iter().map(|(path, _)| path).collect::<Vec<_>>(),
             vec!["SKILL.md", "references/a.md"]
         );
+        if !can_link(&root) {
+            return;
+        }
         symlink(Path::new("/etc/passwd"), &source.join("leak")).unwrap_or_default();
         assert!(copy_local(&source, &root.join("out2")).is_err_and(|error| error.contains("points outside")));
     }

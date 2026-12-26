@@ -332,7 +332,7 @@ def test_a_second_setup_and_a_server_start_forget_nothing(advisor):
 
 
 def test_the_end_of_the_pairing_starts_them_again(advisor):
-    with LinkAuthorization.interval(advisor.root, "node-b", lambda stage: "node-b", end=True):
+    with LinkAuthorization.interval(advisor.root, "node-b", lambda stage: {"node-b"}, end=True):
         pass
     assert set(advisor.states().values()) == {"running"} and advisor.units.on
 
@@ -341,7 +341,7 @@ def test_the_end_of_the_pairing_starts_them_again(advisor):
 def test_the_end_of_the_pairing_brings_the_desktop_back(advisor, wipe):
     assert advisor.env.system.default_target() == "multi-user.target"
     with LinkAuthorization.interval(
-        advisor.root, "node-b", lambda stage: "node-b", end=True, wipe=wipe
+        advisor.root, "node-b", lambda stage: {"node-b"}, end=True, wipe=wipe
     ):
         pass
     assert advisor.env.system.default_target() == "graphical.target"
@@ -353,7 +353,7 @@ def test_a_desktop_that_does_not_come_back_is_said_and_stays_on_record(
 ):
     refuse = Mock(side_effect=subprocess.CalledProcessError(1, "sudo"))
     monkeypatch.setattr(SystemdHost, "set_default_target", refuse)
-    with LinkAuthorization.interval(advisor.root, "node-b", lambda stage: "node-b", end=True):
+    with LinkAuthorization.interval(advisor.root, "node-b", lambda stage: {"node-b"}, end=True):
         pass
     assert "sudo systemctl set-default graphical.target" in capsys.readouterr().err
     assert AdvisorState.read(advisor.root).previous_target == "graphical.target"
@@ -361,7 +361,7 @@ def test_a_desktop_that_does_not_come_back_is_said_and_stays_on_record(
 
 def test_a_wipe_starts_nothing(advisor):
     with LinkAuthorization.interval(
-        advisor.root, "node-b", lambda stage: "node-b", end=True, wipe=True
+        advisor.root, "node-b", lambda stage: {"node-b"}, end=True, wipe=True
     ):
         pass
     assert set(advisor.states().values()) == {"exited"} and not advisor.units.on

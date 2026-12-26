@@ -450,6 +450,19 @@ mod tests {
     }
 
     #[test]
+    fn list_takes_its_limit_from_the_command_line() {
+        let home = home();
+        let (code, text) = run(home.path(), &["list", "--limit", "2", "--json"]);
+        assert_eq!(code, 0);
+        let rows: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(rows.as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), [C, B]);
+        let (code, text) = run(home.path(), &["list", "--limit", "1"]);
+        assert_eq!(code, 0);
+        assert_eq!(text.lines().filter(|line| line.contains(" files  ")).count(), 1, "{text}");
+        assert_eq!(run(home.path(), &["list", "--limit", "many"]).0, 2);
+    }
+
+    #[test]
     fn the_list_can_be_filtered_by_where_the_thread_came_from() {
         let home = home();
         let ids = |from: &str| list(home.path(), from, 10).into_iter().map(|t| t.id).collect::<Vec<_>>();

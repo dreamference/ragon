@@ -48,6 +48,8 @@ pub trait Host {
     fn airgapped_in_thread(&self, thread: &str, cwd: &Path) -> bool;
     /// Whether scheduled desk work is enabled for `codex_home`.
     fn desk_work_enabled(&self, _codex_home: &Path) -> bool { false }
+    /// Whether `ragon browser serve` can drive a browser here (`ragon_browser::can_drive_browser`).
+    fn can_drive_browser(&self) -> bool { cfg!(any(target_os = "linux", target_os = "macos")) }
     /// The clock, in epoch milliseconds.
     fn now_ms(&self) -> i64;
 }
@@ -397,7 +399,9 @@ where
     }
 
     let airgapped = ctx.host.airgapped_on(project);
-    let unattended_browser = !airgapped && crate::env::bridge_browser_enabled(input.store.codex_home());
+    let unattended_browser = !airgapped
+        && ctx.host.can_drive_browser()
+        && crate::env::bridge_browser_enabled(input.store.codex_home());
     if unattended_browser {
         ctx.browser_report = Some(BrowserReport::default());
     }

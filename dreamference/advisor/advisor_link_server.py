@@ -36,7 +36,7 @@ class AdvisorLinkServer(ThreadingHTTPServer):
         """Bind the port.
 
         Args:
-            front: The loopback server, whose generator, readiness and lock this one shares.
+            front: The loopback server, whose generator, model, readiness and lock this one shares.
             root: The advisor's folder of the setup.
             port: The port; 0 picks a free one.
 
@@ -48,6 +48,7 @@ class AdvisorLinkServer(ThreadingHTTPServer):
         self._context = ClusterTls.node_server_context()
         super().__init__((BIND, port), AdvisorHttpHandler)
         self.generator, self.ready, self.busy = front.generator, front.ready, front.busy
+        self.model = front.model
         self._root = root
 
     @property

@@ -27,6 +27,7 @@ SOURCES = ("ragon-rs", "ragon-code-rs", "dreamference", "docs", "desktop", "ide"
 OTHER_FILE = {
     *("advisor_effort_rule", "advisor_short_context", "advisor_stream", "advisor_time_limit"),
     *(
+        "advisor_mac_chain",
         "advisor_windows_pair",
         "ask_typed_reply",
         "chat_kakao_images",

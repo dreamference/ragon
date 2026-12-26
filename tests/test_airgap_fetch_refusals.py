@@ -393,7 +393,9 @@ def test_model_download_ends_with_the_sentence(level, everything, monkeypatch):
 
     step = _refuse if level == "on" else lambda *a, **k: True
     monkeypatch.setattr(ctl, "download_model_with_drafter", step)
-    monkeypatch.setattr(ctl, "download_all_models", step)
+    # It answers for each model, not with one word.
+    every = _refuse if level == "on" else lambda *a, **k: {DEFAULT_MODEL_ALIAS: True}
+    monkeypatch.setattr(ctl, "download_all_models", every)
     args = argparse.Namespace(model=DEFAULT_MODEL_ALIAS, all=everything, tensorize=False)
     config = SimpleNamespace(model=DEFAULT_MODEL_ALIAS, draft_model=None, hf_token=None)
     with pytest.raises(SystemExit) as ended:

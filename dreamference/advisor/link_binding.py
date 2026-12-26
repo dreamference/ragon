@@ -14,7 +14,8 @@ from typing import Final
 BIND_NAME: Final[str] = "link.bind"
 KEY_NAME: Final[str] = "link.key"
 PEERS_NAME: Final[str] = "link.peers"
-LINK_FILES: Final[tuple[str, ...]] = (KEY_NAME, PEERS_NAME, BIND_NAME)
+NEXT_NAME: Final[str] = "link.next"  # a middle stage only: the key of the stage behind it
+LINK_FILES: Final[tuple[str, ...]] = (KEY_NAME, PEERS_NAME, NEXT_NAME, BIND_NAME)
 TAG: Final[bytes] = b"ragon-advisor-link-binding-v1"
 LEN_BYTES: Final[int] = 8
 

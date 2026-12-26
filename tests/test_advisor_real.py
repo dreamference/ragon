@@ -15,6 +15,7 @@ import time
 import tracemalloc
 import uuid
 import zlib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -453,19 +454,18 @@ def test_the_dispatcher_prints_the_pairing_public_key(
 def test_the_default_environment_carries_the_build_pin_and_rejects_other_manifests(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from dreamference.advisor.hf_model_source import MANIFEST_SHA256
+    from dreamference.advisor.stage_layout import PAIR
     from dreamference.cli import advisor_command
 
     monkeypatch.setenv("HOME", str(tmp_path))
     env = advisor_command.AdvisorCommand.default_env()
-    assert env.manifest_sha256 == MANIFEST_SHA256 and len(MANIFEST_SHA256) == 64
+    assert env.manifest_sha256 == PAIR.manifest and len(PAIR.manifest) == 64
     env.source = HuggingFaceSource("r/m", fake_get)  # fixture transport
     store = ModelStore(env.root, env.manifest_sha256)
     with pytest.raises(ModelHashError, match="pinned"):  # a manifest that is not the build's
         store.fetch(env.source, 1)
-    monkeypatch.setattr(
-        advisor_command, "MANIFEST_SHA256", ModelStore.manifest_digest(env.source.manifest())
-    )
+    pin = ModelStore.manifest_digest(env.source.manifest())
+    monkeypatch.setattr(advisor_command, "PAIR", replace(PAIR, manifest=pin))
     pinned_env = advisor_command.AdvisorCommand.default_env()
     pinned_env.source = env.source
     assert ModelStore(pinned_env.root, pinned_env.manifest_sha256).fetch(env.source, 1)
@@ -904,7 +904,7 @@ def test_revoking_the_link_clears_the_recorded_address(engine_stage, tmp_path: P
         ca_file="/ca.pem",
     ).write(tmp_path)
     with LinkAuthorization.interval(
-        tmp_path, "b" * 32, lambda stage: stage.state.peer_node, end=True
+        tmp_path, "b" * 32, lambda stage: stage.state.nodes(), end=True
     ):
         pass
     state = AdvisorState.read(tmp_path)
@@ -1223,7 +1223,7 @@ def test_an_answer_being_computed_is_stopped_before_the_command_returns(
     assert front and one.engine._pid_alive(stage)
     if way == "unpair":
         with LinkAuthorization.interval(
-            one.root, "", lambda stage: stage.state.peer_node, end=True, wipe=True
+            one.root, "", lambda stage: stage.state.nodes(), end=True, wipe=True
         ):
             pass
     elif way == "replace":
@@ -1605,7 +1605,7 @@ def _release() -> tuple[list[ManifestEntry], dict[str, int]]:
 
 
 def test_the_page_states_what_each_box_downloads_from_the_pinned_release(tmp_path: Path) -> None:
-    from dreamference.advisor.hf_model_source import MANIFEST_SHA256
+    from dreamference.advisor.stage_layout import PAIR
 
     entries, sizes = _release()
 
@@ -1615,7 +1615,7 @@ def test_the_page_states_what_each_box_downloads_from_the_pinned_release(tmp_pat
 
     page = (Path(__file__).parent.parent / "docs" / "dev" / "advisor.md").read_text("utf-8")
     for half in (0, 1):
-        wanted = ModelStore(tmp_path, MANIFEST_SHA256).wanted(Release(), half)
+        wanted = ModelStore(tmp_path, PAIR.manifest).wanted(Release(), half)
         size = sum(sizes[entry.name] for entry in wanted)
         assert size == 204_476_282_862  # the bytes the pinned commit lists
         assert f"about {size / 1e9:.0f} GB free on each box" in page
@@ -1654,11 +1654,11 @@ def test_a_disk_without_room_is_refused_before_anything_is_fetched(
 
 def test_the_pinned_digest_is_the_digest_of_the_recorded_release_manifest() -> None:
     """The fixture is the 44 entries the pinned commit lists (name, sha256, half, size)."""
-    from dreamference.advisor.hf_model_source import MANIFEST_SHA256
+    from dreamference.advisor.stage_layout import PAIR
 
     entries, _ = _release()
     assert len(entries) == 44
-    assert ModelStore.manifest_digest(entries) == MANIFEST_SHA256
+    assert ModelStore.manifest_digest(entries) == PAIR.manifest
 
 
 @pytest.fixture

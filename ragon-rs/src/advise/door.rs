@@ -81,7 +81,7 @@ pub(super) fn advisor(env: &Env) -> Resolved {
 
 /// What a consult here starts from; `None` when this box has an advisor of its own.
 fn wanted() -> Option<Env> {
-    let recorded = setup::state_dir().map(|dir| setup::read(&dir)).unwrap_or_default();
+    let recorded = super::recorded_setup(super::settings_now);
     let handed: std::collections::BTreeMap<_, _> = setup::exports(&recorded).into_iter().collect();
     let mut env = Env::from_vars(Some(recorded.clone()), &|name| handed.get(name).cloned());
     super::apply_config(&mut env, &super::settings_now(), |name| std::env::var(name).ok());

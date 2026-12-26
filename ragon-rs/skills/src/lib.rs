@@ -147,7 +147,8 @@ pub fn start(machine: &Machine, interactive: bool, stamp: &str) -> Started {
     if let Err(error) = materialised {
         started.lines.push(format!("Skills: ragon's own skills could not be written: {error}"));
     }
-    match links::rebuild(&machine.skills_root(), &plan.link_sets(&machine.home), stamp) {
+    let wanted = plan.link_sets(&machine.home);
+    match links::rebuild(&machine.skills_root(), &wanted, stamp) {
         Ok(rebuilt) if !rebuilt.quarantined.is_empty() => started.lines.push(format!(
             "Skills: {} found under a from-* name that ragon did not put there; moved to {}",
             things(rebuilt.quarantined.len(), "item"),
@@ -155,6 +156,13 @@ pub fn start(machine: &Machine, interactive: bool, stamp: &str) -> Started {
         )),
         Ok(_) => {}
         Err(error) => started.lines.push(format!("Skills: the links to other agents' skills could not be updated: {error}")),
+    }
+
+    if let Some(link) = links::blocked_link(&machine.skills_root(), &wanted, |link| std::fs::read_dir(link).map(drop)) {
+        started.lines.push(format!(
+            "Skills: this session may not follow the link {} (Windows error 448, untrusted mount point), so linked skills are not offered here; run ragon at the machine itself or from an elevated shell",
+            link.display()
+        ));
     }
 
     if let Err(error) = write_config_entries(&machine.codex_home.join("config.toml"), &plan) {
@@ -647,7 +655,11 @@ mod tests {
     #[test]
     fn switching_the_ragon_source_off_removes_its_links_at_the_next_start() {
         let fixture = Fixture::new("start-ragon-source-off");
-        start(&fixture.machine(), false, "t1");
+        let first = start(&fixture.machine(), false, "t1");
+        // Windows over ssh may refuse to go through any junction; `start` then says so (#2734).
+        if first.lines.iter().any(|line| line.contains("error 448")) {
+            return;
+        }
         assert!(fixture.codex_home.join("skills/from-ragon/doc/SKILL.md").is_file());
         Settings { sources_off: ["ragon".to_string()].into(), ..Settings::default() }.save(&fixture.codex_home).unwrap();
         let started = start(&fixture.machine(), false, "t2");
@@ -665,6 +677,10 @@ mod tests {
         fixture.skill(".claude/skills/deploy", "deploy", "");
         assert!(!builtin::folder(&fixture.codex_home).exists());
         let started = start(&fixture.machine(), false, "t1");
+        // Windows over ssh may refuse to go through any junction; `start` then says so (#2734).
+        if started.lines.iter().any(|line| line.contains("error 448")) {
+            return;
+        }
         assert!(started.lines.is_empty(), "{:?}", started.lines);
         for name in builtin::names() {
             assert!(fixture.codex_home.join("skills/from-ragon").join(name).join("SKILL.md").is_file(), "{name}");

@@ -20,10 +20,10 @@ CHANGED: Final[str] = (
 
 
 class ModelStore:
-    """Holds the files this box's half needs under `<root>/model`.
+    """Holds the files this box's stage needs under `<root>/model`.
 
-    Files are fetched whole. A weight file with tensors of both halves goes to both boxes, and in
-    the pinned release every weight file is one, so each box holds the whole model.
+    Files are fetched whole. A weight file with tensors of more stages goes to every box. In the pair's
+    pinned release every weight file is one, so each box holds the whole model.
     """
 
     def __init__(self, root: Path, manifest_sha256: str | None = None) -> None:
@@ -44,8 +44,10 @@ class ModelStore:
         The hashes come from the same source as the bytes, so they prove transport integrity only;
         the pinned digest is what makes the manifest, and so the bytes, the release's own.
         """
+        if self._trusted is None:  # nothing it could answer would be trusted, so it is not asked
+            raise ModelHashError("the files of this model are not pinned in this build yet")
         entries = source.manifest()
-        if self._trusted is None or self.manifest_digest(entries) != self._trusted:
+        if self.manifest_digest(entries) != self._trusted:
             raise ModelHashError("the model manifest is not the one pinned in this build")
         return entries
 
