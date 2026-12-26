@@ -3,7 +3,6 @@
 //! and the `PATH` with the stand-in `systemctl` belong to that call alone.
 #![cfg(target_os = "linux")]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -32,6 +31,18 @@ async fn cli_child() {
     std::process::exit(run_cli(&args, environment).await);
 }
 
+/// Writes a script through a shell. Had this process the file open for writing, so might a child that a test
+/// beside this one starts at that moment, and the kernel would refuse to run the script ("Text file busy").
+fn write_script(path: &Path, text: &str) {
+    let wrote = Command::new("/bin/sh")
+        .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .arg(text)
+        .status()
+        .unwrap();
+    assert!(wrote.success(), "{wrote}");
+}
+
 struct Root(PathBuf);
 
 impl Root {
@@ -50,15 +61,13 @@ impl Root {
     fn systemctl(&self, code: i32) {
         let path = self.0.join("bin/systemctl");
         let log = self.0.join("systemctl.log");
-        std::fs::write(
+        write_script(
             &path,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\nexit {code}\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     fn codex(&self) -> PathBuf {

@@ -3,11 +3,22 @@
 
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Output;
+
+/// Writes a script through a shell. Had this process the file open for writing, so might a child that a test
+/// beside this one starts at that moment, and the kernel would refuse to run the script ("Text file busy").
+fn write_script(path: &Path, text: &str) {
+    let wrote = Command::new("/bin/sh")
+        .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .arg(text)
+        .status()
+        .unwrap();
+    assert!(wrote.success(), "{wrote}");
+}
 
 struct Home(PathBuf);
 
@@ -30,8 +41,9 @@ impl Home {
     }
 
     fn script(&self, relative: &str, body: &str) -> PathBuf {
-        let path = self.write(relative, &format!("#!/bin/sh\n{body}\n"));
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = self.0.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_script(&path, &format!("#!/bin/sh\n{body}\n"));
         path
     }
 
