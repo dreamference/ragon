@@ -58,7 +58,7 @@ from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.vllm_server import psi_watchdog
 from dreamference.vllm_server.diffusion_server_manager import DiffusionServerManager
 from dreamference.vllm_server.model_gate import ModelGate
-from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+from dreamference.vllm_server.psi_guard_unit import RUNNING_SERVERS, PsiGuardUnit
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 from tests.fake_docker import FakeDocker
 
@@ -692,6 +692,19 @@ def test_the_guard_stays_when_docker_does_not_say_what_runs(box, guard):
     assert guard.watches == SERVER
 
 
+def test_the_guard_stays_when_docker_does_not_answer_in_time(box, guard, monkeypatch):
+    guard.watches, real = SERVER, subprocess.run
+
+    def run_or_hang(argv, *args, **kwargs):
+        if argv == RUNNING_SERVERS:
+            raise subprocess.TimeoutExpired(argv, 1)
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_or_hang)
+    VLLMServerManager(host="http://localhost:8000").stop_server(port=8000)
+    assert guard.watches == SERVER
+
+
 def test_a_server_that_stopped_needs_no_guard(box, guard):
     guard.watches = SERVER
     box.set_containers({SERVER: "running"})
@@ -958,6 +971,57 @@ def test_a_launch_that_waits_too_long_refuses_and_creates_nothing(box, held, mon
     assert box.states() == {SERVER: "exited"}
 
 
+def launch_during_a_setup(box, then=lambda launch: None) -> bool:
+    """Whether a launch that found the lock busy was let in, when the lock's holder set a half up.
+
+    Args:
+        box: The machine.
+        then: Gets the launch's thread after the setup, before the lock is free.
+    """
+    let_in = []
+
+    def launches() -> None:
+        with contextlib.suppress(SystemExit), AdvisorServeOnly.admission():
+            let_in.append(True)
+
+    launch = threading.Thread(target=launches)
+    with LinkAuthorization.lock(box.root):
+        launch.start()
+        launch.join(0.5)
+        assert launch.is_alive() and box.setup() == 0
+        then(launch)
+    launch.join(30)
+    assert not launch.is_alive()
+    return bool(let_in)
+
+
+def test_a_launch_that_gets_the_lock_after_a_setup_refuses(box, monkeypatch):
+    monkeypatch.setattr("dreamference.advisor.serve_only.ADMISSION_TRY_S", 30)  # one try
+    assert not launch_during_a_setup(box)
+
+
+def test_a_launch_refuses_while_the_half_still_loads(box):
+    """The load takes minutes and keeps the lock."""
+
+    def refuses(launch) -> None:
+        launch.join(10)
+        assert not launch.is_alive()
+
+    assert not launch_during_a_setup(box, refuses)
+
+
+def test_a_server_goes_off_the_record_when_its_load_ends(waiting, monkeypatch):
+    """Before that it does not answer, and to ask it then would keep it on record for good."""
+    waiting.answers = False
+
+    def loads(*_) -> None:
+        waiting.answers = waiting.loading.server_ready = True
+
+    monkeypatch.setattr(Cli, "_wait_for_model_server", loads)
+    waiting.server_start()
+    assert SERVER not in AdvisorState.read(waiting.root).services_off
+
+
 def test_a_server_that_a_setup_stopped_while_it_loaded_stays_on_record(box, monkeypatch):
     """Its start saw it answer just before the setup stopped it."""
     box.set_containers({})
@@ -1055,17 +1119,22 @@ def test_a_failed_setup_over_a_record_that_cannot_be_read_starts_again_what_it_s
     assert "cannot be read" not in capsys.readouterr().out and not AdvisorServeOnly.on()
 
 
-def test_a_diffusion_service_does_not_start_beside_a_half(advisor, monkeypatch):
-    advisor.set_containers({DIFFUSION: "exited"})
+@pytest.mark.parametrize("overtaken", [False, True])
+def test_a_diffusion_service_does_not_start_beside_a_half(box, monkeypatch, overtaken):
+    """Also when the setup ran while the image was looked for."""
+    box.set_containers({} if overtaken else {DIFFUSION: "exited"})
     manager = DiffusionServerManager(host="http://localhost:8001")
     monkeypatch.setattr(manager, "resolve_docker_image", lambda *_: "image")
     monkeypatch.setattr(manager, "require_everything_here", lambda *_: None)
-    monkeypatch.setattr(manager, "image_is_here", lambda _: True)
+    monkeypatch.setattr(manager, "image_is_here", lambda _: not overtaken or box.setup() == 0)
     command = ["docker", "run", "--name", DIFFUSION, "image"]
     monkeypatch.setattr(manager, "build_launch_command", lambda *_, **__: command)
+    if not overtaken:
+        assert box.setup() == 0
+    before = box.states()
     with pytest.raises(SystemExit):
         manager.start_server("model", "main", port=8001)
-    assert advisor.states() == {DIFFUSION: "exited"}
+    assert AdvisorState.read(box.root).installed and box.states() == before
 
 
 def test_a_failed_second_setup_loads_no_half_beside_a_model_server(box, monkeypatch, capsys):
@@ -1347,6 +1416,16 @@ def test_no_command_starts_a_service_on_an_advisor_machine(
     assert sidecar.start(*arguments) is False
     assert advisor.docker.argv()[before:] == []
     assert ONE_LINE in getattr(sidecar, "problem", "") + "".join(capsys.readouterr())
+
+
+def test_no_service_starts_beside_a_record_that_cannot_be_read(advisor, monkeypatch):
+    """It may name a half."""
+    monkeypatch.setattr(SpeechSidecar, "start", REAL_SPEECH_START)
+    (advisor.root / "state.json").write_text("{")
+    before = len(advisor.docker.argv())
+    assert SpeechSidecar.start() is False
+    assert advisor.docker.argv()[before:] == []
+    assert ONE_LINE in SpeechSidecar.problem
 
 
 def test_node_enable_starts_no_forge_and_remove_does(advisor, monkeypatch, capsys):
