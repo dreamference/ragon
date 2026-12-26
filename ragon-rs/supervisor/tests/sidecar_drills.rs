@@ -412,3 +412,43 @@ fn a_drill_whose_chosen_port_is_taken_before_start_moves_to_a_new_port_and_clean
     assert!(line(&state, "standin").contains(&format!("running, port {chosen}")));
     stop(sup, &state);
 }
+
+/// `server sidecar firewall` reads the descriptors and settings and names the rules of this service:
+/// one inbound rule for a `lan` port, two blocks for a confined sidecar, none for a loopback port.
+/// On Windows the command makes the rules (as administrator), which a test must not do.
+#[cfg(not(windows))]
+#[test]
+fn the_firewall_command_names_the_rules_of_each_sidecar() {
+    let port = free_port();
+    let lan = DESCRIPTOR.replace("\"standin\"", "\"door\"").replace("\"loopback\"", "\"lan\"");
+    let boxed = DESCRIPTOR.replace("\"standin\"", "\"boxed\"").replace("\"local\"", "\"confined\"");
+    let plain = DESCRIPTOR.replace("\"standin\"", "\"plain\"");
+    let (state, dir) = layout("firewall", port, &[("door", lan), ("boxed", boxed), ("plain", plain)]);
+    // Two sidecars cannot share a port: each gets its own.
+    let (boxed_port, plain_port) = (free_port(), free_port());
+    let settings = format!(
+        r#"{{"door": {{"ports": {{"http": {port}}}}}, "boxed": {{"ports": {{"http": {boxed_port}}}}}, "plain": {{"ports": {{"http": {plain_port}}}}}}}"#
+    );
+    std::fs::write(state.parent().unwrap().join("sidecars.json"), settings).unwrap();
+    let out = Command::new(SUPERVISOR)
+        .args(["server", "sidecar", "firewall", "--name", "nightnode", "--state-dir"])
+        .arg(&state)
+        .arg("--sidecars-dir")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines.len(), 3, "{text}");
+    for (line, start, end) in [
+        (lines[0], "would make Ragon-Node-nightnode-SC-boxed-", "blocked, all profiles"),
+        (lines[1], "would make Ragon-Node-nightnode-SC-boxed-", "blocked, all profiles"),
+        (lines[2], "would make Ragon-Node-nightnode-SC-door-http.* (TCP ", "Private and Domain only"),
+    ] {
+        assert!(line.starts_with(start) && line.contains(end), "{text}");
+    }
+    assert!(lines[2].contains(&format!("(TCP {port}, ")), "{text}");
+    assert!(text.contains("every inbound connection to") && text.contains("every outbound connection of"), "{text}");
+}
