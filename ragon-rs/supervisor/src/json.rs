@@ -13,7 +13,7 @@ pub enum Value {
     Bool(bool),
     Number(f64),
     /// A number whose value an `f64` changes (2^53 + 1, 1e400), as it was written. Only [`parse`]
-    /// makes it.
+    /// makes it. The text is for writing it back; its value and its truth are those of the `f64`.
     Precise(String),
     String(String),
     Array(Vec<Value>),
@@ -68,13 +68,13 @@ impl Value {
         matches!(self, Value::Null)
     }
 
-    /// Python's truthiness, which `node_job.py` uses for optional fields.
+    /// Python's truthiness, which `node_job.py` uses for optional fields. The one truth of a value:
+    /// a reader of a flag calls this and never matches on the kinds itself.
     pub fn truthy(&self) -> bool {
         match self {
             Value::Null => false,
             Value::Bool(b) => *b,
-            Value::Number(n) => *n != 0.0,
-            Value::Precise(_) => true, // zero is a plain number
+            Value::Number(_) | Value::Precise(_) => self.as_f64() != Some(0.0),
             Value::String(s) => !s.is_empty(),
             Value::Array(items) => !items.is_empty(),
             Value::Object(pairs) => !pairs.is_empty(),
