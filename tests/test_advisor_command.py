@@ -51,7 +51,6 @@ from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import advisor_command, dreamference_cli_controller
 from dreamference.cli.advisor_command import AdvisorCommand
 from dreamference.config.file_lock import FileLock
-from dreamference.node import emergency
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
@@ -1765,9 +1764,6 @@ def test_windows_setup_that_refuses_leaves_the_box_folder_as_it_is(
 
 # -- a Windows half and the model server of its machine -------------------------------------------------
 
-MODEL_SERVER = "dreamference-vllm-8000"
-
-
 @pytest.fixture
 def windows_box(env, windows_scm, monkeypatch):
     """The Windows box as all three modules see it, with the production opener of its folder.
@@ -1806,11 +1802,12 @@ def test_a_server_start_beside_a_windows_half_leaves_the_box_folder_as_it_is(
     assert box.exists() == there and windows_box.access == before
 
 
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
 @pytest.mark.parametrize("late", [False, True], ids=["before the lock", "after the download"])
 def test_a_windows_setup_that_is_refused_keeps_no_model_server_off(
-    env, windows_box, windows_setup, monkeypatch, late
+    env, windows_box, native_stage, late
 ):
-    """It stops no model server, so it has none to bring back, and it leaves no half on record."""
+    """Both identity checks precede any native server stop."""
     peers = iter(["node-a", "node-a", "node-b"] if late else [])
 
     def peer_id(peer):
@@ -1819,44 +1816,41 @@ def test_a_windows_setup_that_is_refused_keeps_no_model_server_off(
         return node
 
     env.peer_id = peer_id
-    assert run(env, *windows_setup) == 1
+    assert native_stage.setup() == 1
+    assert native_stage.running and native_stage.actions == []
     assert (env.source.served != []) == late and next(peers, None) is None
     assert windows_box.image is None and AdvisorState.read(env.root) == AdvisorState()
     assert _admits_a_server()
 
 
-def test_a_windows_setup_cut_off_after_the_registration_keeps_servers_off_until_a_removal(
-    env, windows_box, windows_setup
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
+def test_a_windows_setup_cut_off_after_registration_restores_the_model_server(
+    windows_box, native_stage
 ):
     windows_box.fail = "Start-Service"
-    assert run(env, *windows_setup) == 1 and windows_box.image is not None
-    assert not _admits_a_server()
-    windows_box.fail = None
-    assert run(env, "remove") == 0 and windows_box.image is None
-    assert _admits_a_server()
+    assert native_stage.setup() == 1
+    assert windows_box.image is None and _admits_a_server()
+    assert native_stage.running and native_stage.actions == ["stop", "stage", "start"]
+    assert native_stage.remove() == 0
+    assert native_stage.actions.count("start") == 1
 
 
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
 def test_a_windows_removal_starts_the_model_server_only_once_the_service_is_gone(
-    env, windows_box, windows_setup, monkeypatch
+    env, windows_box, native_stage
 ):
-    assert run(env, *windows_setup) == 0
-    state = AdvisorState.read(env.root)
-    state.services_off = [MODEL_SERVER]
-    state.write(env.root)
-    registered_at_the_start = []
-    monkeypatch.setattr(
-        emergency, "start_server", lambda port: registered_at_the_start.append(windows_box.image)
-    )
-    monkeypatch.setattr(AdvisorServeOnly, "_state", classmethod(lambda cls, name: ""))
-    monkeypatch.setattr(AdvisorServeOnly, "_advertise", staticmethod(lambda: None))
+    assert native_stage.setup() == 0
     windows_box.fail = "delete"
-    assert run(env, "remove") == 1
-    assert registered_at_the_start == [] and not _admits_a_server()
-    assert AdvisorState.read(env.root).services_off == [MODEL_SERVER]
+    assert native_stage.remove() == 1
+    assert windows_box.image is not None and not _admits_a_server()
+    assert native_stage.actions == ["stop", "stage"] and not native_stage.running
+    assert AdvisorState.read(env.root).services_off == ["native-model-server"]
     windows_box.fail = None
-    assert run(env, "remove") == 0
-    assert registered_at_the_start == [None]
-    assert AdvisorState.read(env.root).services_off == [MODEL_SERVER]  # until it answers
+    assert native_stage.remove() == 0
+    assert native_stage.running and native_stage.actions == ["stop", "stage", "start"]
+    assert not AdvisorState.read(env.root).services_off
+    assert native_stage.remove() == 0
+    assert native_stage.actions.count("start") == 1
 
 
 def test_a_windows_setup_a_server_and_a_removal_take_the_locks_in_one_order(
@@ -4983,11 +4977,12 @@ def test_no_pairing_touches_what_a_cut_off_request_left(
 class NativeStage:
     """A native supervisor and stage process boundary driven by the real command."""
 
-    def __init__(self, env, argv, platform, hold):
+    def __init__(self, env, argv, platform, hold, scm):
         self.env, self.argv, self.platform, self.hold = env, argv, platform, hold
         self.running, self.busy, self.unknown = True, False, False
         self.actions = []
         self.failure = self.stop_failure = self.start_failure = None
+        self.scm = scm
         self.original_run = subprocess.run
 
     def setup(self):
@@ -5015,6 +5010,7 @@ class NativeStage:
             self.running = self.busy
         else:
             assert operation == "start" and AdvisorState.read(self.env.root).half is None
+            assert self.scm is None or self.scm.image is None, "the stage service still exists"
             if self.start_failure:
                 return subprocess.CompletedProcess(words, 1, "", self.start_failure)
             self.running = True
@@ -5035,8 +5031,9 @@ def native_stage(env, request, monkeypatch, tmp_path, _no_real_advisor_machine_f
     from dreamference.advisor import native_model_server
 
     platform = request.param
+    scm = None
     if platform == "win32":
-        request.getfixturevalue("windows_scm")
+        scm = request.getfixturevalue("windows_scm")
         stage, method = env.windows_service, "start"
         argv = request.getfixturevalue("windows_setup")
     else:
@@ -5044,7 +5041,7 @@ def native_stage(env, request, monkeypatch, tmp_path, _no_real_advisor_machine_f
         argv = ("setup", "--half", "0", "--peer", "stage-peer", "--keep-desktop")
     node = tmp_path / "system-node"
     node.mkdir()
-    native = NativeStage(env, argv, platform, tmp_path / "advisor-half")
+    native = NativeStage(env, argv, platform, tmp_path / "advisor-half", scm)
     monkeypatch.setattr(native_model_server, "MAC_NODE", node)
     monkeypatch.setattr(native_model_server, "MAC_HOLD", native.hold)
     monkeypatch.setattr(native_model_server, "sys", SimpleNamespace(platform=platform))
