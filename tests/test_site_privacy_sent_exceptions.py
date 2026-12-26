@@ -110,3 +110,12 @@ def test_the_docs_and_readme_line_does_not_promise_nothing(name: str) -> None:
     text = (ROOT / name).read_text(encoding="utf-8")
     assert "Ragon sends nothing" not in text
     assert "Ragon sends no telemetry, analytics or crash reports" in text
+
+
+def test_the_table_of_what_reaches_the_network_has_the_commands_the_agent_runs() -> None:
+    page = (ROOT / "docs" / "reference" / "privacy.md").read_text(encoding="utf-8")
+    section = page.split("## What reaches the network, and when", 1)[1].split("\n## ", 1)[0]
+    rows = [line for line in section.splitlines() if line.startswith("| ")]
+    assert any(
+        "command" in row and "agent" in row and "#air-gapped-sessions" in row for row in rows
+    ), rows
