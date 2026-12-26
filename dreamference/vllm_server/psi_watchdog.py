@@ -43,6 +43,7 @@ Three things are load-bearing about the timing, the first two learned from the 1
 """
 
 import contextlib
+import errno
 import os
 import pathlib
 import signal
@@ -57,6 +58,7 @@ from typing import Final
 
 from dreamference.config.container_restart import ContainerRestart
 from dreamference.vllm_server.open_once_gate import OpenOnceGate
+from dreamference.vllm_server.psi_guard_unit import EXIT_NO_PSI
 from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
 PSI_MEMORY_PATH: Final[str] = "/proc/pressure/memory"
@@ -149,6 +151,17 @@ def _full_line_averages(line: str) -> tuple[float, float] | None:
     if avg10 is not None and avg60 is not None:
         return avg10, avg60
     return None
+
+
+def _kernel_lacks_psi() -> bool:
+    """True if the kernel has no PSI at all; False also when it only could not be read this time."""
+    try:
+        with pathlib.Path(PSI_MEMORY_PATH).open() as f:
+            f.readline()
+    except OSError as error:
+        # No file without CONFIG_PSI or with `psi=0`; some kernels refuse to read the one they have.
+        return error.errno in (errno.ENOENT, errno.EOPNOTSUPP)
+    return False
 
 
 def read_memory_pressure_full() -> tuple[float, float] | None:
@@ -788,8 +801,9 @@ def main(argv: list[str] | None = None) -> int:
         argv (Optional[List[str]]): The container name; defaults to `sys.argv[1:]`.
 
     Returns:
-        int: 0 when stopped, 1 when the watchdog fired, 2 on a usage error or without PSI,
-        EXIT_SAMPLER_LOST when nobody watches any more. After a kill it stays until it is stopped;
+        int: 0 when stopped, 1 when the watchdog fired, 2 on a usage error or when PSI cannot be
+        read, EXIT_NO_PSI on a kernel without PSI, EXIT_SAMPLER_LOST when nobody watches any more.
+        After a kill it stays until it is stopped;
         after one that failed it ends by itself, so that the unit starts the guard again.
     """
     args = sys.argv[1:] if argv is None else argv
@@ -819,7 +833,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not watchdog.start():
             sys.stdout.write("the kernel does not expose /proc/pressure/memory\n")
-            return 2
+            return EXIT_NO_PSI if _kernel_lacks_psi() else 2
         while not watchdog.stop_requested:
             with contextlib.suppress(Empty):
                 stop_asked.get(timeout=SAMPLER_CHECK_S)
