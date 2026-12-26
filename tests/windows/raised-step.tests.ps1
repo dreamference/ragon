@@ -68,6 +68,10 @@ $Function = @($Ast.FindAll({ param($N) $N -is [Management.Automation.Language.Fu
 if ($Text.Count -ne 1 -or $Function.Count -ne 1) { throw "install.ps1 should define the step once" }
 . ([ScriptBlock]::Create($Text[0].Extent.Text))
 . ([ScriptBlock]::Create($Function[0].Extent.Text))
+$Expand = @($Ast.FindAll({ param($N) $N -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $N.Name -eq "Expand-Checked" }, $true))
+if ($Expand.Count -ne 1) { throw "install.ps1 should define Expand-Checked once" }
+. ([ScriptBlock]::Create($Expand[0].Extent.Text))
 
 try {
     # A folder with a space and a typographic quote in its name.
@@ -77,7 +81,18 @@ try {
     $Other = Join-Path $Temp "other.exe"
     New-Program $Release "RELEASE"
     New-Program $Other "OTHER"
-    $Sum = (Get-FileHash -Algorithm SHA256 -LiteralPath $Release).Hash.ToLower()
+    # The sum as install.ps1 takes it: while it unpacks the download, and only for the checked one.
+    $Archive = Join-Path $Temp "release.gz"
+    $Bytes = [IO.File]::ReadAllBytes($Release)
+    $Gzip = New-Object IO.Compression.GZipStream([IO.File]::Create($Archive), [IO.Compression.CompressionMode]::Compress)
+    $Gzip.Write($Bytes, 0, $Bytes.Length)
+    $Gzip.Dispose()
+    $Unpacked = Join-Path $Temp "unpacked.exe"
+    Assert-True (-not (Expand-Checked $Archive ("0" * 64) $Unpacked)) "an archive with another checksum gives no sum"
+    Assert-True (-not (Test-Path -LiteralPath $Unpacked)) "and is not unpacked"
+    $Sum = Expand-Checked $Archive (Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash.ToLower() $Unpacked
+    Assert-True ($Sum -ceq (Get-FileHash -Algorithm SHA256 -LiteralPath $Release).Hash.ToLower()) "the sum is the program's"
+    Assert-True ((Get-FileHash -Algorithm SHA256 -LiteralPath $Unpacked).Hash -eq $Sum) "and so is the unpacked file's"
     # As many programs as a release has, so the call is as long as a real one.
     $Sums = @{}
     foreach ($Name in @("ragon", "codex-code-mode-host", "codex-command-runner", "codex-windows-sandbox-setup",

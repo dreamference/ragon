@@ -739,7 +739,10 @@ def test_root_uses_no_download_that_changed_after_its_check(
 
 
 def test_roots_model_download_reads_no_list_of_the_users(tmp_path, release_server, monkeypatch):
-    """#4203: the paths, addresses and sums are the ones the installer looked up."""
+    """#4203: the paths, addresses and sums are the ones the installer looked up, kept in no file."""
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    assert "mac_model_fetch <" not in text and "model.list" not in text
+    assert "printf '%s\\n' \"$MODEL_LIST\" | mac_model_fetch" in text
     result = installed_while_files_change(
         tmp_path, release_server, monkeypatch, "tmp/*/model.list", model=True
     )
@@ -754,6 +757,20 @@ def test_a_mac_node_install_finds_its_tools_in_the_systems_folders():
     # Before the first line that runs a root command: the undo of Remote Login, then the node's own.
     undo = text.index('if [ "$UNDO_REMOTE_LOGIN" = 1 ]; then')
     assert text.index("&& MAC_NODE=1\n") < pinned < undo < text.index("if sudo -n true")
+
+
+def test_a_mac_node_install_runs_no_tool_of_a_users_folder_but_gh(tmp_path, release_server):
+    """`gh` is the user's own, for a repository of their own; what root runs is never on their PATH."""
+    own = tmp_path / "userbin"
+    own.mkdir()
+    for tool in ("sudo", "tar", "awk", "install", "ssh-keygen", "shasum", "gzip", "gh"):
+        (own / tool).write_text(f'#!/bin/sh\necho {tool} >> "$HOME/userbin.log"\nexit 1\n')
+        (own / tool).chmod(0o755)
+    result = installed(
+        tmp_path, release_server, "--no-model", PATH=f"{own}:{tmp_path / 'fakebin'}:/usr/bin:/bin"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert set(logged(tmp_path, "userbin.log").split()) == {"gh"}
 
 
 def run_with_dscl(tmp_path, release_server, answers):

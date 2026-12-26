@@ -50,11 +50,15 @@ foreach ($Pair in @(
 
 
 def _powershell() -> str:
+    if os.name == "nt":
+        pytest.skip(
+            "the stand-in programs are shell scripts; tests/windows/raised-step.tests.ps1 is for Windows"
+        )
     found = shutil.which("pwsh")
     if found:
         return found
     # GitHub's Linux runners ship PowerShell; a skip there would hide this check.
-    if os.environ.get("GITHUB_ACTIONS") == "true" and os.name == "posix":
+    if os.environ.get("GITHUB_ACTIONS") == "true":
         pytest.fail("no PowerShell on the CI runner")
     pytest.skip("no PowerShell")
 

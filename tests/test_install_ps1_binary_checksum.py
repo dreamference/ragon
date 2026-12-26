@@ -45,6 +45,7 @@ $Ready = @()
 $NodeExpect = @{ Binaries = @{}; Engine = "" }
 . ([ScriptBlock]::Create($Loops[0].Extent.Text))
 Say "READY $($Ready -join ',')"
+foreach ($Name in $NodeExpect.Binaries.Keys) { Say "SUM $Name $($NodeExpect.Binaries[$Name])" }
 """
 
 
@@ -103,6 +104,10 @@ def test_matching_binaries_are_unpacked(tmp_path):
     assert "READY ragon,ragon-docs" in done.stdout
     assert (work / "ragon.exe").read_bytes() == b"program ragon"
     assert (work / "ragon-docs.exe").read_bytes() == b"program ragon-docs"
+    # The sums that the Administrator step compares its copies with: of the programs, not the archives.
+    for name in ("ragon", "ragon-docs"):
+        program = hashlib.sha256(f"program {name}".encode()).hexdigest()
+        assert f"SUM {name}.exe {program}" in done.stdout.splitlines()
 
 
 @pytest.mark.parametrize("corrupt", ["ragon", "ragon-docs"])
