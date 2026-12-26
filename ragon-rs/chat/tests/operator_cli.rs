@@ -193,6 +193,25 @@ fn install_relay_box(home: &Path) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+    #[cfg(windows)]
+    make_private(&secret);
+}
+
+/// Only this account, the system and the administrators may open the file: the scratch folder can
+/// hand down a grant to other accounts, and the loader refuses such a secret (#4004).
+#[cfg(windows)]
+fn make_private(path: &Path) {
+    let user = Command::new("whoami.exe").args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
+    assert!(user.status.success(), "could not get the fixture owner's SID");
+    let csv = String::from_utf8_lossy(&user.stdout);
+    let sid = csv.trim().rsplit_once(',').unwrap().1.trim_matches('"');
+    assert!(sid.starts_with("S-1-"), "expected a SID: {sid}");
+    let acl = Command::new("icacls.exe")
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r", &format!("*{sid}:(F)"), "*S-1-5-18:(F)", "*S-1-5-32-544:(F)", "/Q"])
+        .output()
+        .unwrap();
+    assert!(acl.status.success(), "could not make the fixture's secret private");
 }
 
 #[test]
