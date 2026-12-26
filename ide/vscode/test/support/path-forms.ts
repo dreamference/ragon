@@ -101,7 +101,8 @@ export function startingPaths(part: Part, name: string): string[] {
     case "server": return [`\\\\${name}\\team\\a.txt`, `//${name}/team/src/a.txt`, `\\\\${name}\\team`, `\\/${name}/team\\..\\a.txt`];
     case "share": return [`\\\\files\\${name}\\a.txt`, `//files/${name}/src/a.txt`, `\\\\files\\${name}`, `\\\\files\\${name}\\`, `\\\\files\\${name}\\..\\a.txt`];
     case "folder": return ["C:\\", "C:/", "\\\\files\\team\\", "//files/team/"].flatMap((root) => [`${root}${name}\\a.txt`, `${root}src/${name}/a.txt`, `${root}${name}\\..\\a.txt`]);
-    case "file": return [`C:\\${name}`, `C:/src/${name}`, `\\\\files\\team\\${name}`, `//files/team/src/${name}`];
+    // More than one separator is one, except in front of a server and of a share.
+    case "file": return [`C:\\${name}`, `C:/src/${name}`, `\\\\files\\team\\${name}`, `//files/team/src/${name}`, `C:\\\\src//${name}`, `\\\\files\\team\\\\${name}`];
   }
 }
 /** The paths that take their start from a folder on drive C, with `name` in one part. */
