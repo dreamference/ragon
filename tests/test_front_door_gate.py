@@ -1202,6 +1202,7 @@ def chatting(machines, tmp_path):
     accounts = AccountsService.server(AccountsService.build(store), port=0)
     threading.Thread(target=accounts.serve_forever, daemon=True).start()
     front.accounts = accounts.server_address[1]
+    front.others = machines[1:]
     settings = json.loads((front.folder / "node.json").read_text())
     (front.folder / "node.json").write_text(json.dumps({**settings, "claude_api": True}))
     yield machines
@@ -1591,6 +1592,165 @@ def test_admin_shows_what_each_user_used_through_the_front_door(messages, tmp_pa
     assert sum(row["tokens"] for row in shown("t-alice", "day")["fields"]["rows"]) == 39
     refused = shown("t-bob", "user")
     assert refused["refused"] == "ownership" and "t-alice" not in json.dumps(refused)
+
+
+# -- every answered request of an account is counted once, whatever the route (#2247) --------------
+
+COMPLETIONS, EMBEDDINGS = "/v1/completions", "/v1/embeddings"
+EMBEDDED = {"object": "list", "data": [], "usage": {"prompt_tokens": 3, "total_tokens": 3}}
+TURN = {"model": "m", "max_tokens": 64, "messages": [{"role": "user", "content": "hi"}]}
+TEXT = {"model": "m", "max_tokens": 64, "prompt": "hi"}
+STREAM = {"stream": True}
+ASKED = {"stream": True, "stream_options": {"include_usage": True}}
+# Route: path, body, whether the client gets the report, and the tokens that count.
+PLAIN = {
+    "chat": (CHAT, TURN, True, 13),
+    "chat stream": (CHAT, TURN | STREAM, False, 13),
+    "chat stream, asked": (CHAT, TURN | ASKED, True, 13),
+    "chat stream, chunked": (CHAT, TURN | STREAM, False, 13),
+    "completions": (COMPLETIONS, TEXT, True, 13),
+    "completions stream": (COMPLETIONS, TEXT | STREAM, False, 13),
+    "completions stream, asked": (COMPLETIONS, TEXT | ASKED, True, 13),
+    "responses": (RESPONSES, {"model": "m", "input": "hi"}, True, 10),
+    "responses stream": (RESPONSES, {"model": "m", "input": "hi"} | STREAM, True, 10),
+    "embeddings": (EMBEDDINGS, {"model": "m", "input": "hi"}, True, 3),
+}
+ROUTES = PLAIN | {
+    "messages": (MESSAGES, TURN, True, 13),
+    "messages stream": (MESSAGES, TURN | STREAM, True, 13),
+}
+
+
+class EveryRoute(ChatEngine):
+    """An engine with all the routes; it reports a stream's usage as the real one does."""
+
+    def answer(self, call, body):
+        if call.path == EMBEDDINGS:
+            call.reply(200, json.dumps(EMBEDDED).encode())
+        else:
+            kind = Engine if call.path == RESPONSES else ChatEngine
+            kind.answer(self, call, body)
+
+
+def counted_for_accounts(front):
+    """The lines with an account of both logs of the primary."""
+    lines = []
+    for name in ("routing.jsonl", "direct.jsonl"):
+        path = front.folder / "runtime" / name
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        lines += [json.loads(line) for line in text.splitlines()]
+    return [line for line in lines if line["user"] is not None]
+
+
+@pytest.fixture
+def signed_in(chatting):
+    """Starts the primary with or without nodes and with the Messages API on or off."""
+
+    def start(place, claude_api):
+        front = chatting[0]
+        for machine in chatting:
+            machine.engine.stop()
+            machine.engine = EveryRoute(machine.engine.model)
+        settings = json.loads((front.folder / "node.json").read_text())
+        service = {"embeddings": {"port": front.engine.port}}
+        settings |= {"claude_api": claude_api, "api_services": service}
+        (front.folder / "node.json").write_text(json.dumps(settings))
+        if place == "alone":
+            (front.folder / NODES_FILE).write_text('{"version": 1, "nodes": {}}', encoding="utf-8")
+        start_all(*(chatting if place == "nodes" else chatting[:1]))
+        new = {"username": "t-carol", "password": "correct horse battery", "client_id": "c"}
+        made = front.post(new, path="/ragon/v1/users")
+        token = json.loads(made.partition(b"\r\n\r\n")[2])["access_token"]
+        return front, {"token": token, "key": front.key}
+
+    return start
+
+
+@pytest.mark.parametrize(
+    ("place", "claude_api", "credential"),
+    [
+        ("alone", True, "token"),
+        ("alone", True, "key"),
+        ("alone", False, "token"),
+        ("nodes", True, "token"),
+        ("nodes", True, "key"),
+        ("nodes", False, "token"),
+    ],
+)
+def test_every_answered_request_of_an_account_is_counted_once(
+    signed_in, tmp_path, monkeypatch, place, claude_api, credential
+):
+    """#2247: one line with the engine's tokens, also where a stream reports only when asked."""
+    front, secrets = signed_in(place, claude_api)
+    headers = [f"Authorization: Bearer {secrets[credential]}"]
+    routes = ROUTES if claude_api else PLAIN
+    found = {}
+    for name, (path, body, reported, _) in routes.items():
+        before = len(counted_for_accounts(front))
+        sent, more = body, ["anthropic-version: 2023-06-01"] if path == MESSAGES else []
+        if name.endswith("chunked"):
+            data = json.dumps(body).encode()
+            sent = b"%x\r\n%b\r\n0\r\n\r\n" % (len(data), data)
+            more = ["Transfer-Encoding: chunked"]
+        answer = front.post(sent, *headers, *more, path=path)
+        assert answer.startswith(b"HTTP/1.1 200 "), (name, answer)
+        assert (b"_tokens" in answer) is reported, (name, answer)
+        if body.get("stream") and path in (CHAT, COMPLETIONS):
+            assert answer.count(b"[DONE]") == 1, (name, answer)
+        if body.get("stream") and path == RESPONSES:
+            assert answer.endswith(b"0\r\n\r\n"), "the answer keeps its own end"
+        deadline = time.monotonic() + 3
+        while len(counted_for_accounts(front)) == before and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.2)  # a second line would come as late as the first
+        lines = counted_for_accounts(front)[before:]
+        tokens = [(line["tokens_in"] or 0) + (line["tokens_out"] or 0) for line in lines]
+        found[name] = tokens
+    assert found == {name: [route[3]] for name, route in routes.items()}
+
+    # The same in what Admin shows.
+    monkeypatch.setenv("HOME", str(tmp_path / "admin"))
+    folders = {".local/share/dreamference/accounts": tmp_path, GATE_DIR_REL: front.folder}
+    for name, folder in folders.items():
+        link = Path.home() / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(folder)
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
+    alice = store.user_by_name("t-alice")["user_id"]
+    store.db.close()
+    days = sorted(line["time"][:10] for line in counted_for_accounts(front))
+    inputs = {"from": days[0], "to": days[-1], "by": "user"}
+    admin = {"id": alice, "username": "t-alice"}
+    shown = AdminRunner.run({"action": "node.user.usage", "inputs": inputs, "admin": admin})
+    used = {row["key"]: row["tokens"] for row in shown["fields"]["rows"] if row["tokens"]}
+    name = "t-carol" if credential == "token" else "t-alice"
+    assert used == {name: sum(route[3] for route in routes.values())}
+
+
+@pytest.mark.parametrize("place", ["alone", "nodes"])
+def test_an_answer_that_an_account_left_is_counted_once_too(signed_in, place):
+    """#2247: by the length of what was asked and answered until then, as for a key."""
+    front, secrets = signed_in(place, True)
+    engines = [front.engine]
+    if place == "nodes":
+        engines += [machine.engine for machine in front.others]
+    for name in ("chat stream", "responses stream", "messages stream"):
+        path, body, *_ = ROUTES[name]
+        before = len(counted_for_accounts(front))
+        for engine in engines:
+            engine.free.clear()
+        headers = [f"Authorization: Bearer {secrets['token']}", "anthropic-version: 2023-06-01"]
+        headers = headers if path == MESSAGES else headers[:1]
+        with front.send(body, *headers, path=path) as link:
+            read = b""
+            while b"data: " not in read:
+                read += link.recv(65536)
+        front.until(lambda count=before: len(counted_for_accounts(front)) > count)
+        time.sleep(0.2)
+        (line,) = counted_for_accounts(front)[before:]
+        assert line["tokens_in"] and line["tokens_out"] is not None, (name, line)
+        for engine in engines:
+            engine.free.set()
 
 
 # -- a session with thinking that moves to another node (RAGON_CLAUDE_API CL-27) ------------------
