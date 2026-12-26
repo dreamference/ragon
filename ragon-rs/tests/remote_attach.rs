@@ -435,7 +435,7 @@ fn the_import_goes_to_the_users_store_only_and_is_read_back() {
         let import = tool.calls.iter().find(|c| !c.iter().any(|a| a == "-store" || a == "find-certificate")).unwrap();
         let joined = import.join(" ");
         match host {
-            Host::Windows => assert!(joined.starts_with("certutil -user ") && joined.contains("-addstore Root"), "{joined}"),
+            Host::Windows => assert!(joined.contains("certutil.exe -user ") && joined.contains("-addstore Root"), "{joined}"),
             _ => {
                 assert!(joined.contains("login.keychain-db") && !joined.contains("System.keychain") && !import.iter().any(|a| a == "-d" || a == "sudo"), "{joined}");
             }

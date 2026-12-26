@@ -19,6 +19,7 @@ use std::fs::File;
 use std::fs::OpenOptions;
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(test)]
 use std::process::Command;
 
 use ragon_node_locator::NodeRole;
@@ -777,7 +778,7 @@ fn apply_attempt(dir: &Path, repo: &Path, cwd: &Path, id: &str, k: u32) -> Vec<S
         let mut args = vec!["apply"];
         args.extend_from_slice(extra);
         args.extend(["--whitespace=nowarn", "-"]);
-        let mut child = ragon_safegit::command(&into, &args)
+        let mut child = ragon_safegit::command(&into, &args).ok()?
             .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped())
             .spawn().ok()?;
         let mut stdin = child.stdin.take()?;

@@ -135,10 +135,8 @@ impl System for Host {
 
     fn run(&self, argv: &[String]) -> Result<(), String> {
         let (program, args) = argv.split_first().ok_or_else(|| "empty command".to_string())?;
-        let status = std::process::Command::new(program)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .status()
+        let status = ragon_safegit::programs::given(program)
+            .and_then(|mut command| command.args(args).stdin(std::process::Stdio::null()).status())
             .map_err(|err| format!("could not run {program}: {err}"))?;
         if status.success() { Ok(()) } else { Err(format!("`{}` failed ({status})", argv.join(" "))) }
     }

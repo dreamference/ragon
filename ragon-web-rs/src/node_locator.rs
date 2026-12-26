@@ -1012,7 +1012,7 @@ const NETBIRD_WAIT: Duration = Duration::from_secs(2);
 /// [`NETBIRD_WAIT`]. It asks the local daemon only: no name is resolved and nothing leaves the
 /// machine.
 pub fn netbird_status() -> Option<String> {
-    let mut command = Command::new("netbird");
+    let mut command = Command::new(find_program("netbird")?);
     command.args(["status", "--json"]);
     output_within(command, NETBIRD_WAIT)
 }
@@ -1464,13 +1464,36 @@ pub fn output_within(mut command: Command, timeout: Duration) -> Option<String> 
     status.success().then_some(output)
 }
 
-/// A program on `PATH`, or in `/usr/sbin` and `/sbin`, which not every user's `PATH` has (iw).
+/// A program on `PATH`, or in `/usr/sbin` and `/sbin`, which not every user's `PATH` has (iw). An
+/// entry of `PATH` that names no full folder is read in the working folder, often a project, and does
+/// not count: the rule of `ragon_safegit::programs`, kept here because this file compiles alone.
 fn find_program(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .chain([PathBuf::from("/usr/sbin"), PathBuf::from("/sbin")])
+    let full = std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    let found = program_files(cfg!(windows), name, full)
+        .into_iter()
+        .find(|candidate| candidate.is_file())?;
+    // The standard library starts `x.com.exe`, where there is one, for `x.com`.
+    (!cfg!(windows) || found.extension().is_some_and(|ending| ending == "exe")).then_some(found)
+}
+
+/// The files `name` may be, in their order: in the `full` folders of `PATH`, then in the usual ones,
+/// which Windows does not have: it would read `/sbin` on the drive that Ragon was started from.
+fn program_files(windows: bool, name: &str, full: Vec<PathBuf>) -> Vec<PathBuf> {
+    if windows {
+        let files = [format!("{name}.com"), format!("{name}.exe")];
+        return full
+            .iter()
+            .flat_map(|dir| files.iter().map(|file| dir.join(file)))
+            .collect();
+    }
+    let usual = [PathBuf::from("/usr/sbin"), PathBuf::from("/sbin")];
+    full.into_iter()
+        .chain(usual)
         .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
+        .collect()
 }
 
 // -- the node's role (specs/DREAMFERENCE_RAGON_BRIDGES_ON_PRIMARY.md §2.1) -------------------------
@@ -1832,6 +1855,35 @@ fn json_number_strict(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> O
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_program_is_looked_for_in_folders_that_the_system_has() {
+        let names = |windows| -> Vec<String> {
+            super::program_files(windows, "netbird", vec!["first".into(), "second".into()])
+                .iter()
+                .map(|file| file.display().to_string().replace('\\', "/"))
+                .collect()
+        };
+        assert_eq!(
+            names(false),
+            [
+                "first/netbird",
+                "second/netbird",
+                "/usr/sbin/netbird",
+                "/sbin/netbird"
+            ]
+        );
+        // A folder without its drive is read on the drive that Ragon was started from.
+        assert_eq!(
+            names(true),
+            [
+                "first/netbird.com",
+                "first/netbird.exe",
+                "second/netbird.com",
+                "second/netbird.exe"
+            ]
+        );
+    }
+
     #[test]
     fn windows_home_is_the_profile_folder_when_home_names_another_one() {
         let (shell, profile) = (

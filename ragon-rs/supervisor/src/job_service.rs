@@ -440,7 +440,7 @@ mod windows {
     }
 
     fn grant(path: &Path, entry: &str) -> io::Result<()> {
-        let out = std::process::Command::new("icacls").arg(path).args(["/grant", entry]).output()?;
+        let out = std::process::Command::new(ragon_safegit::programs::system("icacls.exe")).arg(path).args(["/grant", entry]).output()?;
         if out.status.success() {
             return Ok(());
         }

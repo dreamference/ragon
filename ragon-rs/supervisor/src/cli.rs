@@ -1595,7 +1595,6 @@ fn uninstall(opts: &Options) -> i32 {
 mod mac {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
-    use std::process::Command;
 
     use super::{Options, run_args, supervisor_running, wait_for};
     use crate::common_folder;
@@ -1614,7 +1613,7 @@ mod mac {
 
     /// A command's stdout and stderr together, or `None` when it cannot be run.
     pub fn output(program: &str, args: &[String]) -> Option<String> {
-        let out = Command::new(program).args(args).output().ok()?;
+        let out = ragon_safegit::programs::given(program).ok()?.args(args).output().ok()?;
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
         Some(text)
@@ -1622,7 +1621,7 @@ mod mac {
 
     /// A command's exit status (`None` when a signal ended it) and its stdout and stderr together.
     fn status_output(program: &str, args: &[String]) -> Option<(Option<i32>, String)> {
-        let out = Command::new(program).args(args).output().ok()?;
+        let out = ragon_safegit::programs::given(program).ok()?.args(args).output().ok()?;
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
         Some((out.status.code(), text))
@@ -1630,7 +1629,7 @@ mod mac {
 
     /// Runs a command; on failure its exit status and what it said.
     fn run_status(program: &str, args: &[String]) -> Result<(), launchd::Failed> {
-        match Command::new(program).args(args).output() {
+        match ragon_safegit::programs::given(program).and_then(|mut command| command.args(args).output()) {
             Ok(out) if out.status.success() => Ok(()),
             Ok(out) => Err(launchd::Failed {
                 status: out.status.code(),

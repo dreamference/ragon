@@ -356,7 +356,7 @@ pub(crate) fn ensure_bare_repo(store_dir: &Path) -> Result<(), UndoError> {
     write_private_file_atomic(&store_dir.join("empty.gitconfig"), b"")?;
 
     if !store_dir.join("HEAD").exists() {
-        let mut cmd = git_command(store_dir, &["init", "--bare", "--template=", "-q"]);
+        let mut cmd = git_command(store_dir, &["init", "--bare", "--template=", "-q"])?;
         cmd.arg(store_dir);
         let out = run_git_with_stdin(cmd, &[], GIT_TIMEOUT)?;
         if !out.status.success() {
@@ -379,8 +379,8 @@ pub(crate) fn ensure_bare_repo(store_dir: &Path) -> Result<(), UndoError> {
     Ok(())
 }
 
-fn git_command(store_dir: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new("git");
+fn git_command(store_dir: &Path, args: &[&str]) -> io::Result<Command> {
+    let mut cmd = ragon_safegit::programs::start("git").into_program()?;
     cmd.args(ragon_safegit::config_args(None));
     let hooks_arg = format!("core.hooksPath={}", store_dir.join("empty-hooks").display());
     cmd.args([
@@ -412,7 +412,7 @@ fn git_command(store_dir: &Path, args: &[&str]) -> Command {
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("LC_ALL", "C");
-    cmd
+    Ok(cmd)
 }
 
 fn run_git_with_stdin(cmd: Command, input: &[u8], timeout: Duration) -> Result<Output, UndoError> {
@@ -486,7 +486,7 @@ pub(super) fn run_git_checked(
     args: &[&str],
     input: &[u8],
 ) -> Result<Vec<u8>, UndoError> {
-    let out = run_git_with_stdin(git_command(store_dir, args), input, GIT_TIMEOUT)?;
+    let out = run_git_with_stdin(git_command(store_dir, args)?, input, GIT_TIMEOUT)?;
     if !out.status.success() {
         return Err(UndoError::Git(format!(
             "git {:?} failed: {}",
@@ -501,7 +501,7 @@ pub(super) fn hash_blob(
     store: &Path,
     input: impl Read + Send + 'static,
 ) -> Result<String, UndoError> {
-    let cmd = git_command(store, &["hash-object", "-w", "--no-filters", "--stdin"]);
+    let cmd = git_command(store, &["hash-object", "-w", "--no-filters", "--stdin"])?;
     let output = run_git_with_reader(cmd, input, GIT_TIMEOUT)?;
     let oid = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if !output.status.success() || !is_valid_oid(&oid) {
@@ -686,7 +686,7 @@ pub(crate) fn read_snapshot_tree(
 
 /// Stream a bounded blob into an exclusively opened private file.
 pub(super) fn stream_blob(store_dir: &Path, oid: &str, tmp_file: File, max_file_bytes: u64) -> Result<(), UndoError> {
-    let mut cmd = git_command(store_dir, &["cat-file", "blob", oid]);
+    let mut cmd = git_command(store_dir, &["cat-file", "blob", oid])?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

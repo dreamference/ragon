@@ -1205,7 +1205,7 @@ fn xml_escape(s: &str) -> String {
 fn self_exe() -> PathBuf {
     std::env::var_os("RAGON_CODE_SELF")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ragon-code")))
+        .unwrap_or_else(|| std::env::current_exe().unwrap_or_default())
 }
 
 /// Quotes a string for `sh`.

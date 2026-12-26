@@ -20,6 +20,10 @@ path = "src/lib.rs"
 name = "ragon-delegate"
 path = "src/main.rs"
 
+[[test]]
+name = "programs"
+harness = false
+
 [dependencies]
 # Host-side git with the program-running config keys turned off.
 ragon-safegit = { path = "../safegit" }

@@ -291,8 +291,7 @@ impl Machine for Windows {
 /// PowerShell of Windows itself, without a window.
 pub fn powershell(script: &str) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
-    let root = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
-    let output = std::process::Command::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+    let output = std::process::Command::new(ragon_safegit::programs::powershell())
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .stdin(std::process::Stdio::null())
         .creation_flags(0x0800_0000)

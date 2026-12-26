@@ -14,3 +14,7 @@ publish = false
 [lib]
 name = "ragon_node_locator"
 path = "src/lib.rs"
+
+[[test]]
+name = "programs"
+harness = false

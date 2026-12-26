@@ -61,7 +61,7 @@ fn mac_delete(print: &str) -> Vec<String> {
 /// The same for Windows' machine Root store: absent is fine, a refusal (not an administrator) fails.
 fn windows_delete(print: &str) -> Vec<String> {
     argv(&[
-        "powershell",
+        &ragon_safegit::programs::powershell().display().to_string(),
         "-NoProfile",
         "-Command",
         &format!("$ErrorActionPreference='Stop'; Get-ChildItem Cert:\\LocalMachine\\Root | Where-Object Thumbprint -eq '{print}' | Remove-Item"),
@@ -93,9 +93,9 @@ pub fn install_steps(os: &str, ca: &Path, id: &str, linux_tool: Option<&str>, ol
         }
         "windows" => {
             let mut steps: Vec<Vec<String>> = old_print.iter().map(|print| windows_delete(print)).collect();
-            steps.push(argv(&["certutil", "-addstore", "-f", "Root", &ca_text]));
+            steps.push(argv(&[&ragon_safegit::programs::system("certutil.exe").display().to_string(), "-addstore", "-f", "Root", &ca_text]));
             steps.push(argv(&[
-                "powershell",
+                &ragon_safegit::programs::powershell().display().to_string(),
                 "-NoProfile",
                 "-Command",
                 &format!("$ErrorActionPreference='Stop'; (Get-Item Cert:\\LocalMachine\\Root\\{new_print}).FriendlyName = '{}'", entry_name(id)),
@@ -214,7 +214,7 @@ mod tests {
         let windows = install_steps("windows", ca, ID, None, Some(&old), &new).unwrap();
         assert_eq!(windows.len(), 3);
         assert!(windows[0].last().unwrap().contains(&old_print));
-        assert_eq!(windows[1], ["certutil", "-addstore", "-f", "Root", "/h/node-ca.crt"]);
+        assert_eq!(windows[1], [ragon_safegit::programs::system("certutil.exe").display().to_string().as_str(), "-addstore", "-f", "Root", "/h/node-ca.crt"]);
         assert!(windows[2].last().unwrap().contains(&format!("{new_print}).FriendlyName = 'ragon-node-7c1e0c7a'")));
         // The same CA again, or none held: nothing to delete, still one entry afterwards.
         assert_eq!(install_steps("darwin", ca, ID, None, Some(&new), &new).unwrap().len(), 1);

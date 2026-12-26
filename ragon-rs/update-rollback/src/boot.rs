@@ -38,7 +38,7 @@ pub(crate) struct Job<'a> {
 
 pub(crate) fn tool(args: &[&str]) -> Result<String> {
     let program = if cfg!(windows) {
-        let root = std::env::var_os("SystemRoot").ok_or("%SystemRoot% is not set")?;
+        let root = std::env::var_os("SystemRoot").filter(|root| std::path::Path::new(root).is_absolute()).ok_or("%SystemRoot% is not set to a full path")?;
         Path::new(&root).join("System32/schtasks.exe")
     } else if cfg!(target_os = "linux") {
         "/usr/bin/systemctl".into()

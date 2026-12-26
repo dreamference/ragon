@@ -282,7 +282,7 @@ pub fn ocr_step() -> Step {
 
 /// Whether `tesseract` is on PATH.
 pub fn tesseract_present() -> bool {
-    std::process::Command::new("sh")
+    ragon_safegit::programs::start("sh")
         .args(["-c", "command -v tesseract"])
         .stdout(std::process::Stdio::null())
         .status()
@@ -441,9 +441,8 @@ const ACCOUNT_STATUS_UNAVAILABLE: &str = "Could not check the node's account sta
 
 /// Check the same node that `ragon pair signal` will contact before linking or registering.
 pub(crate) fn require_account(ragon: &Path) -> Result<(), &'static str> {
-    let output = std::process::Command::new(ragon)
-        .args(["login", "status", "--json"])
-        .output()
+    let output = ragon_safegit::programs::given(ragon)
+        .and_then(|mut command| command.args(["login", "status", "--json"]).output())
         .map_err(|_| ACCOUNT_STATUS_UNAVAILABLE)?;
     if !output.status.success() {
         return Err(ACCOUNT_STATUS_UNAVAILABLE);

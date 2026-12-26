@@ -253,6 +253,7 @@
 /tests/test_fork_in_thread_list_built.py @dreamference/quality
 /tests/test_ragon_queue_place_built.py   @dreamference/quality
 /tests/test_desk_limits_0911.py                       @dreamference/quality
+/tests/test_program_lookup.py                          @dreamference/quality
 /tests/test_safegit_workspace_root.py                    @dreamference/quality
 /ragon-rs/desk-env/pins/                         @dreamference/agent
 /codex                                          @dreamference/agent
@@ -1825,3 +1826,6 @@
 /ragon-rs/remote-node/tests/fixtures/extension-numbers.txt @dreamference/nodes
 /dreamference/remote/stored_float.py @dreamference/nodes @dreamference/security
 /dreamference/remote/stored_json.py @dreamference/nodes @dreamference/security
+/ragon-rs/delegate/tests/programs.rs  @dreamference/agent
+/ragon-rs/safegit/src/programs.rs  @dreamference/agent
+/ragon-rs/safegit/tests/programs.rs  @dreamference/agent

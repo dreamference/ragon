@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{bail, Context, Result};
@@ -196,7 +196,7 @@ pub fn air_gapped(parent: u32) -> bool {
 /// `ragon-fetch`: `RAGON_FETCH_BIN`, else beside this binary (both are installed in one `bin/`).
 pub fn fetch_binary() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("RAGON_FETCH_BIN").filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(path));
+        return ragon_safegit::programs::chosen(&path, std::path::Path::new(".")).ok();
     }
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let bin = if cfg!(windows) {
@@ -216,7 +216,9 @@ pub fn download(url: &str, dest: &Path, max_bytes: u64) -> std::result::Result<S
             "downloading needs ragon-fetch, which is not installed beside ragon-docs".into(),
         );
     };
-    let mut child = Command::new(&binary)
+    let failed = |e: std::io::Error| format!("cannot run {}: {e}", binary.display());
+    let mut child = ragon_safegit::programs::given(&binary)
+        .map_err(failed)?
         .args([
             "--download",
             &dest.to_string_lossy(),
@@ -228,7 +230,7 @@ pub fn download(url: &str, dest: &Path, max_bytes: u64) -> std::result::Result<S
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("cannot run {}: {e}", binary.display()))?;
+        .map_err(failed)?;
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {

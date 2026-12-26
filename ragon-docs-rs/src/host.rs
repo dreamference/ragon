@@ -103,7 +103,7 @@ fn read_u64(path: &Path) -> Option<u64> {
 }
 
 fn systemctl(args: &[&str]) -> Result<()> {
-    let status = Command::new("systemctl")
+    let status = ragon_safegit::programs::start("systemctl")
         .arg("--user")
         .args(args)
         .stdin(Stdio::null())
@@ -201,7 +201,8 @@ impl Host for SystemdHost {
 
     fn start_scope(&self, unit: &str, cap: u64, argv: &[String], log: &Path) -> Result<Child> {
         let log = File::create(log)?;
-        Command::new("systemd-run")
+        let mut command = ragon_safegit::programs::start("systemd-run").into_program()?;
+        command
             .args(["--user", "--scope", "--quiet", "--collect"])
             .arg(format!("--unit={unit}"))
             .arg(format!("--slice={SLICE}"))
@@ -220,6 +221,11 @@ impl Host for SystemdHost {
                 "--",
             ])
             .args(argv)
+            // The words of `argv` are looked up again: never in the folder this runs in.
+            .env(
+                "PATH",
+                ragon_safegit::programs::full_path_only(std::env::var_os("PATH").as_deref()),
+            )
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
@@ -353,7 +359,7 @@ impl Host for RlimitHost {
         #[cfg(not(target_os = "linux"))]
         let _ = cap;
         let log = File::create(log)?;
-        let mut command = Command::new(&argv[0]);
+        let mut command = ragon_safegit::programs::given(&argv[0])?.into_program()?;
         command
             .args(&argv[1..])
             .stdin(Stdio::null())

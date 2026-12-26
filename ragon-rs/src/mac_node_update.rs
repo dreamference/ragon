@@ -414,7 +414,7 @@ impl MacHost for CommandHost<'_> {
 /// Unpacks a `.tar.gz` into `dest` with the system `tar`, after checking its listing, and on a Mac
 /// gives the files to `owner` (`user:group`).
 pub fn extract_engine(tarball: &Path, dest: &Path, owner: &str) -> anyhow::Result<()> {
-    let listing = std::process::Command::new("tar").arg("-tzf").arg(tarball).output().context("could not run tar")?;
+    let listing = ragon_safegit::programs::start("tar").arg("-tzf").arg(tarball).output().context("could not run tar")?;
     if !listing.status.success() {
         bail!("{} is not a readable tar.gz", tarball.display());
     }
@@ -422,7 +422,7 @@ pub fn extract_engine(tarball: &Path, dest: &Path, owner: &str) -> anyhow::Resul
         bail!("{} has an entry outside its folder; nothing was installed", tarball.display());
     }
     std::fs::create_dir_all(dest)?;
-    let status = std::process::Command::new("tar").arg("-xzf").arg(tarball).arg("-C").arg(dest).status().context("could not run tar")?;
+    let status = ragon_safegit::programs::start("tar").arg("-xzf").arg(tarball).arg("-C").arg(dest).status().context("could not run tar")?;
     if !status.success() {
         bail!("could not unpack {}", tarball.display());
     }

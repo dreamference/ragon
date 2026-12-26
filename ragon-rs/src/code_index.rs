@@ -22,14 +22,13 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::process::Command;
 use std::process::Stdio;
 
 /// Where `ragon-admin codex build` installs `ragon-code`: beside `ragon`, never looked up on
 /// PATH, for the same reason `ragon` itself is not.
 pub fn binary() -> Option<PathBuf> {
     let path = match std::env::var_os("RAGON_CODE_BIN") {
-        Some(path) => PathBuf::from(path),
+        Some(path) => ragon_safegit::programs::chosen(&path, std::path::Path::new(".")).ok()?,
         // On Windows `ragon.exe` is not a link but the installed file itself (install.ps1 puts
         // its folder on PATH), so `ragon-code.exe` is its sibling.
         None if cfg!(windows) => std::env::current_exe().ok()?.with_file_name("ragon-code.exe"),
@@ -156,7 +155,7 @@ pub fn named_in(block: &str) -> Option<&'static str> {
 
 /// Whether `rg` is on `PATH`.
 pub fn rg_installed() -> bool {
-    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("rg").is_file()))
+    ragon_safegit::programs::find("rg").is_ok()
 }
 
 /// The directory a session works in: `-C`/`--cd` when given (relative to the current directory),
@@ -188,7 +187,7 @@ pub fn session_dir(user_args: &[String]) -> PathBuf {
 pub fn start_and_prompt_block(tools: bool, dir: &std::path::Path) -> String {
     let Some(binary) = binary() else { return String::new() };
     // Its own process group, so Ctrl-C in the TUI does not reach it; it exits with this process.
-    let mut command = Command::new(&binary);
+    let Ok(mut command) = ragon_safegit::programs::given(&binary) else { return String::new() };
     command
         .args(["session", "--parent-pid", &std::process::id().to_string()])
         .current_dir(dir)
@@ -206,15 +205,13 @@ pub fn start_and_prompt_block(tools: bool, dir: &std::path::Path) -> String {
         command.env("DREAMFERENCE_VLLM_HOST", bound.base_url());
     }
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    command.configure(|command| {
+        std::os::unix::process::CommandExt::process_group(command, 0);
+    });
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(crate::DETACHED_PROCESS_FLAGS);
-    }
+    command.configure(|command| {
+        std::os::windows::process::CommandExt::creation_flags(command, crate::DETACHED_PROCESS_FLAGS);
+    });
     let _ = command.spawn();
     block_from(&binary, tools, dir)
 }
@@ -225,7 +222,7 @@ pub fn prompt_block(tools: bool, dir: &std::path::Path) -> String {
 }
 
 fn block_from(binary: &std::path::Path, tools: bool, dir: &std::path::Path) -> String {
-    let mut prompt_block = Command::new(binary);
+    let Ok(mut prompt_block) = ragon_safegit::programs::given(binary) else { return String::new() };
     prompt_block.arg("prompt-block").current_dir(dir);
     if tools {
         prompt_block.arg("--tools");

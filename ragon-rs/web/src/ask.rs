@@ -449,7 +449,7 @@ pub(crate) async fn answer_search(ragon: &Path, params: &serde_json::Value, acti
     }
     let program = ragon.with_file_name(format!("ragon-search{}", std::env::consts::EXE_SUFFIX));
     let search = async {
-        let mut child = tokio::process::Command::new(program)
+        let mut child = tokio::process::Command::from(ragon_safegit::programs::given(program).ok()?.into_program().ok()?)
             .args(["--json", "-n", "3", "--", query]).stdin(Stdio::null())
             .stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn().ok()?;
         let mut bytes = Vec::new();
