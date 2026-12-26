@@ -2268,6 +2268,10 @@ mod tests {
                 remove_file(&policy).unwrap();
                 let still = opened.as_ref().is_some_and(Open::still);
                 let left = names().iter().any(|name| name.to_string_lossy().contains("ragon-clock"));
+                let scratch = work.join(".ragon-clock");
+                if scratch.exists() {
+                    assert!(std::fs::read_dir(scratch).unwrap().next().is_none(), "clock file left in workspace");
+                }
                 std::fs::remove_dir_all(&work).unwrap();
                 assert!(opened.is_some(), "an ordinary folder on a second disk");
                 assert!(both);
