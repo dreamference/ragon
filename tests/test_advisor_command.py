@@ -460,11 +460,13 @@ def test_ad1_f5_a_bad_previous_target_is_dropped_and_never_reaches_the_host(tmp_
 def test_ad1_f5_a_bad_peer_is_dropped_and_the_real_host_refuses_a_bad_target(tmp_path):
     root = tmp_path / "a"
     root.mkdir()
-    (root / "state.json").write_text(json.dumps({"installed": True, "peer": "--peer=evil;rm"}))
+    (root / "state.json").write_text(
+        json.dumps({"installed": True, "half": 1, "peer": "--peer=evil;rm"})
+    )
     assert AdvisorState.read(root).peer == ""
     with pytest.raises(ValueError):
         SystemdHost().set_default_target("--root=/tmp/x")
-    AdvisorState(installed=True, previous_target=DESKTOP, peer="spark-1").write(root)
+    AdvisorState(installed=True, half=1, previous_target=DESKTOP, peer="spark-1").write(root)
     assert AdvisorState.read(root).previous_target == DESKTOP
     # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
     if os.name == "posix":

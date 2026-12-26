@@ -359,27 +359,32 @@ class AdvisorServeOnly:
             return
         noted.stopping = list(dict.fromkeys([*noted.stopping, name]))
         noted.write(self.root)
+        self._end(name, noted)
+
+    def _end(self, name: str, noted: AdvisorState) -> None:
+        """Stops one container and takes it off the list of those still stopping.
+
+        Raises:
+            OSError: Docker refused, so nothing goes on, or it did not answer; then it stays listed.
+            subprocess.SubprocessError: The stop goes on, and the container stays listed.
+        """
         try:
             self._docker("stop", name)
-        except OSError:  # refused, so nothing goes on
+        except OSError:
+            self._state(name)  # raises when docker does not answer, which is no refusal
             noted.stopping.remove(name)
             raise
         noted.stopping.remove(name)
 
     def _settle(self, state: AdvisorState, names: list[str]) -> list[str]:
         """Waits for the stops that docker had not confirmed; returns the services still stopping."""
-        stuck = []
         for name in [each for each in names if each in state.stopping]:
             try:
-                with contextlib.suppress(
-                    OSError
-                ):  # refused: nothing goes on, and it runs or is gone
-                    self._docker("stop", name)
-            except subprocess.SubprocessError as error:
-                self.say(f"⚠️  Docker has not stopped {self._labels([name])[0]} yet: {error}")
-                stuck.append(name)
-                continue
-            state.stopping.remove(name)
+                self._end(name, state)
+            except ERRORS as error:
+                if name in state.stopping:
+                    self.say(f"⚠️  Docker has not stopped {self._labels([name])[0]} yet: {error}")
+        stuck = [name for name in names if name in state.stopping]
         if any(name.startswith(MODEL_SERVER) for name in stuck):
             self._guard_what_runs()
         return stuck
