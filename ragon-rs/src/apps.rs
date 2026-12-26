@@ -243,8 +243,8 @@ pub async fn desk_send_allowed_with_env(
             // settings, so a root flag asking for no approvals or Full Access is refused here and the
             // others are not applied to the config that is checked.
             if root_bypass
-                || root_approval == Some(ApprovalModeCliArg::Never)
-                || root_sandbox == Some(SandboxModeCliArg::DangerFullAccess)
+                || matches!(root_approval, Some(ApprovalModeCliArg::Never))
+                || matches!(root_sandbox, Some(SandboxModeCliArg::DangerFullAccess))
                 || root_profile.is_some()
                 || sub.subcommand_name().is_some()
                 || get_bool(sub, "remote_control")
