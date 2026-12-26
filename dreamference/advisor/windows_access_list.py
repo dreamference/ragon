@@ -17,9 +17,9 @@ CHANGES: Final = "0x1301bf"  # read, write, execute and delete
 READS_AND_WRITES: Final = "0x12019f"
 # `READS` in two parts, for a folder that is the user's. Windows adds up what the entries of an account
 # allow. Neither part is a right that a tool writes (read is 0x120089, execute 0x1200a0), so the two
-# are the mark that a removal goes by. They are no proof of who wrote them: equal ones that somebody
-# wrote by hand go too. Nobody loses an access by that, for they name only the service's account,
-# which goes with the service.
+# are the mark that a removal goes by. Setup writes both at once and refuses a folder that has one
+# without the other. They are no proof of who wrote them: an equal pair that somebody wrote by hand
+# goes too. It names only the service's account, which goes with the service.
 _READS_IN_TWO: Final = ("0x120081", "0x1200a8")
 # Of each kind there is one for all rights, one for one property (O) and one on a condition (X, Z).
 _DENIES: Final = ("D", "OD", "XD")
@@ -78,9 +78,19 @@ class WindowsAccessList:
         """Lets `sid` read the folder and all in it, also where another entry does so already.
 
         Raises:
-            OSError: The list could not be read or written, or the folder has none.
+            OSError: The list could not be read or written, the folder has none, or it has one of
+                the two entries without the other. Nothing was changed then.
         """
-        cls._add(folder, cls._own(sid))
+        cls._add(folder, sid, cls._own(sid))
+
+    @classmethod
+    def check_read(cls, folder: Path, sid: str) -> None:
+        """Refuses a folder that `grant_read` would refuse for a lone entry, and changes nothing.
+
+        Raises:
+            OSError: The list could not be read, or has one of the two entries without the other.
+        """
+        cls._has(folder, sid, cls._own(sid), cls._read(folder)[1])
 
     @classmethod
     def grant_file(cls, path: Path, sid: str) -> None:
@@ -89,21 +99,40 @@ class WindowsAccessList:
         Raises:
             OSError: The list could not be read or written, or the file has none.
         """
-        cls._add(path, [cls._entry(READS_AND_WRITES, sid, flags="")])
+        cls._add(path, sid, [cls._entry(READS_AND_WRITES, sid, flags="")])
 
     @classmethod
-    def _add(cls, path: Path, own: list[str]) -> None:
-        """Adds those of `own` that are not there, in one change."""
+    def _has(cls, path: Path, sid: str, own: list[str], entries: list[str]) -> bool:
+        """Whether all of `own` are among the entries.
+
+        Windows keeps one of two equal entries. So if setup added the rest of `own` to somebody
+        else's lone entry, a removal could not leave that one.
+
+        Raises:
+            OSError: Only a part of them is there.
+        """
+        there = [each for each in own if each in entries]
+        if there and there != own:
+            raise OSError(
+                f"The access list of {path} has an entry for the Advisor's service that setup did "
+                f'not leave there like this, so nothing was changed on it: `icacls "{path}"` shows '
+                f'it, and `icacls "{path}" /remove:g *{sid}` takes away all that this service is '
+                "allowed there; then run the setup again."
+            )
+        return bool(there)
+
+    @classmethod
+    def _add(cls, path: Path, sid: str, own: list[str]) -> None:
+        """Adds `own` in one change, unless they are there."""
         says, entries = cls._read(path)
         if NULL_DACL_TOKEN in says:  # open to all: a first entry would shut everyone else out
             raise OSError(f"{path} has no access list.")
-        missing = [each for each in own if each not in entries]
-        if not missing:
+        if cls._has(path, sid, own, entries):
             return
         # Windows wants its own entries before the inherited ones.
         inherited = [at for at, each in enumerate(entries) if cls._kind(each)[1]]
         at = inherited[0] if inherited else len(entries)
-        entries[at:at] = missing
+        entries[at:at] = own
         set_windows_dacl(path, says + "".join(entries))
 
     @classmethod

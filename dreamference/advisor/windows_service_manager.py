@@ -234,10 +234,24 @@ class WindowsServiceManager:
             f"Get-NetFirewallRule | Where-Object Name -EQ '{LINK_RULE}' | Remove-NetFirewallRule",
         )
 
+    def check_model_access(self, model_dir: Path) -> None:
+        """Refuses a model folder whose access list has a part of what setup grants there.
+
+        Raises:
+            OSError: It has, or the list could not be read.
+        """
+        if model_dir.is_dir():
+            self._model_access(lambda: WindowsAccessList.check_read(model_dir, self.sid()))
+
     def grant_model_access(self, model_dir: Path) -> None:
         """Lets the service's account read the model folder, beside every entry that is there."""
+        self._model_access(lambda: WindowsAccessList.grant_read(model_dir, self.sid()))
+
+    @staticmethod
+    def _model_access(step: Callable[[], None]) -> None:
+        """Says of a step that failed what it was for."""
         try:
-            WindowsAccessList.grant_read(model_dir, self.sid())
+            step()
         except OSError as error:
             raise OSError(f"Could not grant model access to {SERVICE_NAME}: {error}") from error
 
