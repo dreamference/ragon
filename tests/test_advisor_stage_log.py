@@ -50,8 +50,12 @@ def test_the_programs_own_message_is_shown_without_addresses_and_homes(
     assert _said(home, line, "mini-c.local") == (shown or line)
 
 
-def test_this_users_home_is_taken_out_wherever_it_is(home: Path) -> None:
-    said = _said(home, f"ragon-mac-stage: {home}/k, {home}, {home}-2")
+def test_this_users_home_is_taken_out_wherever_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = Path("/srv/me")  # in none of the usual places, wherever the tests run
+    monkeypatch.setattr(Path, "home", lambda: home)
+    said = _said(tmp_path, f"ragon-mac-stage: {home}/k, {home}, {home}-2")
     assert said == f"ragon-mac-stage: ~/k, ~, {home}-2"
 
 
