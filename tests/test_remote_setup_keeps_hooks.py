@@ -13,7 +13,7 @@ RUN = {
     "relay": None,
     "secret": "s",
     "ssh_to": None,
-    "existing": {"dns_name": "box.example", "hooks_name": "hooks.example"},
+    "existing": {"dns_name": "box.example", "hooks_name": "hooks.of.example"},
 }
 
 
@@ -28,7 +28,7 @@ def test_a_setup_rerun_redeploys_the_box_with_the_hooks_name(monkeypatch):
         RemoteBox, "deploy", classmethod(lambda cls, *a, **kw: seen.update(kw) or True)
     )
     assert RemoteAccess._stage_box(RUN) is True
-    assert seen.get("hooks_name") == "hooks.example"
+    assert seen.get("hooks_name") == "hooks.of.example"
 
 
 def test_a_setup_rerun_restarts_the_tunnel_with_the_hooks_forward(monkeypatch):
@@ -43,7 +43,7 @@ def test_a_setup_rerun_restarts_the_tunnel_with_the_hooks_forward(monkeypatch):
 
 
 def test_a_box_deployed_with_hooks_gets_the_rule_and_the_second_permitlisten():
-    assert "use_backend hooks" in RemoteBox.haproxy_config("box.example", "hooks.example")
+    assert "use_backend hooks" in RemoteBox.haproxy_config("box.example", "hooks.of.example")
     assert (
         RemoteAccess._hooks_name(
             {**RUN, "existing": {"dns_name": "other.example", "hooks_name": "h.x"}}
