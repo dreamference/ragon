@@ -8,10 +8,10 @@
 // reach here; the password is only ever in the request's body on the server's stdin, never in an
 // argument, a log line or an answer. No Electron here, so this tests on its own.
 
-import { execFile } from "node:child_process";
 
 import type { Requester } from "../../shared/login";
 import { command } from "./platform";
+import { execTimed } from "../../shared/server";
 
 /** What the window is drawn from. */
 export interface AccountState {
@@ -100,7 +100,7 @@ export type Run = (ragon: string, args: string[], env: NodeJS.ProcessEnv) => Pro
 export const runRagon: Run = (ragon, args, env) =>
   new Promise((resolve, reject) => {
     const started = command(ragon, args);
-    execFile(started.file, started.args, { env, timeout: TIMEOUT_MS, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
+    execTimed(started.file, started.args, { env, timeout: TIMEOUT_MS, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
       if (error) reject(new Error(String(stderr || stdout || error.message).trim()));
       else resolve(String(stdout));
     });

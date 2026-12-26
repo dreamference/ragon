@@ -4,7 +4,7 @@
 // it again after an unexpected exit. Nothing here knows Electron or an editor, and nothing here
 // decides what may be sent: the policy filter (policy.ts) does that before `write`.
 
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams, execFile, type ExecFileException, type ExecFileOptions } from "node:child_process";
 import readline from "node:readline";
 
 /** How to start the file: the desktop app wraps a `.cmd` for Windows; the default runs it as it is. */
@@ -72,6 +72,37 @@ export function taskkillTree(pid: number): boolean {
 export function endChild(child: { pid?: number; kill: (signal: NodeJS.Signals) => unknown }, shell: boolean, killTree: (pid: number) => boolean = taskkillTree): void {
   const tree = shell && process.platform === "win32" && child.pid !== undefined;
   if (!tree || !killTree(child.pid!)) child.kill("SIGKILL");
+}
+
+/**
+ * `execFile` with a time limit that ends everything under a shell too (ragon-tracker#3743). Node's own
+ * `timeout` ends only the shell, and its callback then waits for the program behind it to close its pipes.
+ * The error of a run cut short has `killed` set, as it has with Node's limit.
+ */
+export function execTimed(
+  file: string,
+  args: readonly string[],
+  options: ExecFileOptions & { timeout: number; shell: boolean },
+  callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
+  killTree?: (pid: number) => boolean,
+): void {
+  const { timeout, ...rest } = options;
+  let late = false;
+  let child: ReturnType<typeof execFile> | undefined;
+  // Set first: the callback may answer before `execFile` returns, and must find the timer to end it.
+  const timer = setTimeout(() => {
+    late = true;
+    if (!child) return;
+    endChild(child, options.shell, killTree);
+    // As Node does at its own limit: nothing that still holds a pipe delays the answer.
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  }, timeout);
+  child = execFile(file, args, rest, (error, stdout, stderr) => {
+    clearTimeout(timer);
+    if (late && error) error.killed = true;
+    callback(error, String(stdout), String(stderr));
+  });
 }
 
 export class ChildProcess {

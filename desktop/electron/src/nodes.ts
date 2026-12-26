@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { command } from "./platform";
+import { execTimed } from "../../shared/server";
 
 export interface NodeEntry {
   name: string;
@@ -47,7 +48,7 @@ const CHOICE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
 function run(ragon: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     const started = command(ragon, args);
-    execFile(started.file, started.args, { timeout: TIMEOUT_MS, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
+    execTimed(started.file, started.args, { timeout: TIMEOUT_MS, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
       if (error) reject(new Error(String(stderr || stdout || error.message).trim()));
       else resolve(String(stdout));
     });

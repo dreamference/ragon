@@ -9,7 +9,6 @@
  *
  * No editor API here: the setting, the environment and the file test arrive as arguments.
  */
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -18,7 +17,7 @@ import { askRoot, canonicalRoot, composePrompt } from "../../../desktop/electron
 import { codexHome, servedModel } from "../../../desktop/electron/src/bridge";
 import { command } from "../../../desktop/electron/src/platform";
 import type { Requester } from "../../../desktop/shared/login";
-import { ChildProcess, parseLine, type ChildEvents, type RestartPolicy } from "../../../desktop/shared/server";
+import { ChildProcess, parseLine, type ChildEvents, type RestartPolicy, execTimed } from "../../../desktop/shared/server";
 import { EditorPrompts, FAILED, PolicyFilter, airgapThread, levelMatters, promptToCompose, STATE_LIMIT } from "./policy";
 import { INSTALL_COMMANDS, stringsFor } from "./strings";
 
@@ -182,7 +181,7 @@ function runAirgapStatus(
 ): Promise<AirgapStatus | null> {
   return new Promise((resolve) => {
     const run = command(ragon, args, platform);
-    execFile(
+    execTimed(
       run.file,
       run.args,
       { timeout: 10_000, env, shell: run.shell, windowsHide: true, ...(cwd ? { cwd } : {}) },
@@ -236,7 +235,7 @@ export function writeAirgappedDefault(
   if (level !== "off" && level !== "on") return Promise.reject(new Error("the level is off or on"));
   return new Promise((resolve, reject) => {
     const run = command(ragon, ["airgapped", "default", level]);
-    execFile(run.file, run.args, { timeout: 10_000, env, shell: run.shell, windowsHide: true }, (error, stdout, stderr) => {
+    execTimed(run.file, run.args, { timeout: 10_000, env, shell: run.shell, windowsHide: true }, (error, stdout, stderr) => {
       if (error) reject(new Error(String(stderr || stdout || error.message).trim()));
       else resolve(String(stdout).trim());
     });

@@ -3,9 +3,9 @@
 // web` and this window agree by construction; this process only asks, before it vets a thread
 // opener, and passes the answer to the policy (shared/policy.ts `deskShellPath`).
 
-import { execFile } from "node:child_process";
 import path from "node:path";
 import { command } from "./platform";
+import { execTimed } from "../../shared/server";
 
 /** Runs `ragon <args>` with the app-server's environment; resolves its stdout, or null when it did not answer. */
 export type DeskRun = (ragon: string, args: string[], env: NodeJS.ProcessEnv) => Promise<string | null>;
@@ -13,7 +13,7 @@ export type DeskRun = (ragon: string, args: string[], env: NodeJS.ProcessEnv) =>
 const runRagon: DeskRun = (ragon, args, env) =>
   new Promise((resolve) => {
     const run = command(ragon, args);
-    execFile(run.file, run.args, { timeout: 10_000, shell: run.shell, windowsHide: true, env }, (error, stdout) => {
+    execTimed(run.file, run.args, { timeout: 10_000, shell: run.shell, windowsHide: true, env }, (error, stdout) => {
       resolve(error ? null : String(stdout));
     });
   });
