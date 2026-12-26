@@ -42,7 +42,7 @@
   "companies.page_group_data": "Penanganan data",
   "companies.page_group_support": "Dukungan",
   "companies.page_f_accounts": "Akun dengan nama pengguna dan kata sandi di node Anda sendiri",
-  "companies.page_f_oidc": "Masuk dengan akun perusahaan melalui penyedia OpenID Connect Anda, di aplikasi desktop dan terminal. Halaman web masih meminta nama pengguna dan kata sandi Ragon",
+  "companies.page_f_oidc": "Masuk dengan akun perusahaan melalui penyedia OpenID Connect Anda, di aplikasi desktop, terminal, dan halaman web",
   "companies.page_f_scim": "Pengguna dan grup disediakan dari direktori Anda (SCIM)",
   "companies.page_f_saml": "Masuk dengan SAML, LDAP, dan Active Directory",
   "companies.page_f_kerberos": "Masuk tanpa mengetik di jaringan perusahaan (Kerberos)",

@@ -42,7 +42,7 @@
   "companies.page_group_data": "数据",
   "companies.page_group_support": "支持",
   "companies.page_f_accounts": "在您自己的节点上使用用户名和密码的账户",
-  "companies.page_f_oidc": "在桌面应用和终端中通过您的 OpenID Connect 提供方进行企业登录。网页仍要求输入 Ragon 用户名和密码",
+  "companies.page_f_oidc": "在桌面应用、终端和网页中通过您的 OpenID Connect 提供方进行企业登录",
   "companies.page_f_scim": "从您的目录同步开通用户和组（SCIM）",
   "companies.page_f_saml": "SAML 登录、LDAP 和 Active Directory",
   "companies.page_f_kerberos": "在公司网络中无需输入即可登录（Kerberos）",

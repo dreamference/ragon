@@ -41,7 +41,8 @@ WAITING: Final[str] = (
 FOLLOWS: Final[str] = (
     "📢 This machine follows the primary {primary} and works as before. To make it a node of that "
     "cluster, run on the primary: {command}\n"
-    "   From then on its model port and its web search serve only this machine and the primary.\n"
+    "   From then on its model port serves only this machine and the primary, and its web search only "
+    "this machine.\n"
 )
 NOT_ALONE: Final[str] = (
     "📢 {primary} has the accounts on this network, so this machine opened no address of its own. "

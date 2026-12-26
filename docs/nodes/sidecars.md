@@ -6,7 +6,7 @@ A node also provides search, image search, voice input and a private Git server,
 
 A node runs these four services, called sidecars, next to the model server. A client cannot tell which platform answers: the ports on loopback, the paths and the JSON are the same everywhere.
 
-| Sidecar | Answers | Port (loopback) |
+| Sidecar | Answers | Port |
 | --- | --- | --- |
 | Web search | `ragon-search` | 8888 |
 | Image search | the `image_search` tool and the app's image search | 8768 |
@@ -28,7 +28,7 @@ DGX Spark and Linux AMD nodes already work this way, and so do the first three o
 ## What holds on every platform
 
 - A node that is one half of an [advisor](../terminal/advisor.md) pair runs none of them until the advisor is removed.
-- Every sidecar listens on loopback only. The forge's SSH and web ports follow the node's other firewall rules. On a node that accepts only its primary, a forge that is a read-only mirror listens on loopback too.
+- Every sidecar listens on loopback only, with two exceptions: the forge, and web search on an advertised DGX Spark or Linux node, which answers your local network unless the node waits for a primary or belongs to a cluster ([who reaches what](../reference/privacy.md#network-exposure)). The forge's SSH and web ports follow the node's other firewall rules. On a node that accepts only its primary, a forge that is a read-only mirror listens on loopback too.
 - Each sidecar has a memory cap. The caps are subtracted from the engine's budget at `server start`.
 - A failed sidecar does not take the node out. The feature that needs it answers "not available on this node" with the reason, and `ragon server status` lists each sidecar's state.
 - The image and speech models download on first use, after the same consent question as other downloads.

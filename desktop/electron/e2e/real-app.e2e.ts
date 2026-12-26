@@ -23,6 +23,7 @@ import path from "node:path";
 import { appVersionLine, closeDriven, launchOverCdp, stopApp, type DrivenApp } from "./debug-port";
 import { binName, homeEnv, readConfigFromRealAppServer, writeBin } from "./node-bin";
 import { startStub, userTexts, type Stub } from "./real-stub";
+import { needsOwnClipboard } from "./private-clipboard";
 
 const out = path.join(__dirname, "..", "out");
 /** The packaged executable: RAGON_GATE_APP, else the Linux build `npm run package` left. */
@@ -815,9 +816,9 @@ test.describe("desktop update notice", () => {
     node = undefined;
   });
 
-  async function launch(version: string, enabled?: boolean, executable = exe!) {
+  async function launch(version: string, enabled?: boolean, executable = exe!, args: string[] = [], env: NodeJS.ProcessEnv = {}) {
     node = await startStub("pong", "ci", version);
-    app = await launchOverCdp(executable, { DREAMFERENCE_VLLM_HOST: node.url, RAGON_HIDDEN: "1" }, 60_000, (home) => {
+    app = await launchOverCdp(executable, { DREAMFERENCE_VLLM_HOST: node.url, RAGON_HIDDEN: "1", ...env }, 60_000, (home) => {
       const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
       const config = path.join(home, ".ragon");
       fs.mkdirSync(prefs, { recursive: true });
@@ -826,7 +827,7 @@ test.describe("desktop update notice", () => {
       if (enabled !== undefined) {
         fs.writeFileSync(path.join(config, "config.toml"), `[features]\ndesktop_update_notice = ${enabled}\n`);
       }
-    });
+    }, () => args);
     await expect(app.page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 60_000 });
     return app.page;
   }
@@ -837,8 +838,20 @@ test.describe("desktop update notice", () => {
     expect(node?.versionRequests).toEqual([versionPath]);
     const action = page.getByRole("button", { name: "Copy update command" });
     await expect(action).toHaveCount(1);
-    await action.click();
-    await expect(page.getByText("Update command copied.")).toBeVisible();
+  });
+
+  test("Copy update command says it copied", async () => {
+    const own = await needsOwnClipboard();
+    try {
+      const page = await launch(available, true, exe!, own.args, own.env);
+      await page.getByRole("button", { name: "Copy update command" }).click();
+      await expect(page.getByText("Update command copied.")).toBeVisible();
+    } finally {
+      // The app goes before its X server.
+      await closeDriven(app);
+      app = null;
+      await own.end();
+    }
   });
 
   async function expectQuiet(enabled?: boolean): Promise<void> {

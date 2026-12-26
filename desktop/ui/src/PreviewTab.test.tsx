@@ -81,3 +81,91 @@ describe("a site on the internet in the preview tab", () => {
     expect(notice).not.toHaveBeenCalled();
   });
 });
+
+const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+const press = (element: HTMLElement | null | undefined) => act(async () => { element!.click(); });
+const buttonText = (text: string) => Array.from(host.querySelectorAll("button")).find((entry) => entry.textContent?.trim() === text);
+const news = (event: Record<string, unknown>) => act(async () => say({ id: "tab-1", ...event }));
+
+/** The tab as the window shows it, with what it sends the main process. */
+async function openTab(overrides: Partial<PreviewTabProps> = {}) {
+  const sent = fakeBridge();
+  const props: PreviewTabProps = {
+    id: "tab-1", url: "http://localhost:5173/one", thread: "thread-1", cwd: "/project", visible: true, layoutKey: "",
+    devTools: false, onTitle: () => {}, onAlways: () => {}, onComment: vi.fn(), onShortcut: () => {}, notice: vi.fn(), ...overrides,
+  };
+  await act(async () => root.render(<PreviewTab {...props} />));
+  /** What the tab asked of the page since it opened; where the view sits (`preview/place`) is left out. */
+  const asked = () => sent.filter((message) => !["preview/open", "preview/place"].includes(message.type));
+  return { sent, asked, props };
+}
+
+describe("the preview tab's toolbar", () => {
+  it("Back, Forward and Reload ask the main process for that step of this tab's page, once the page has somewhere to go (#3429)", async () => {
+    const { asked, props } = await openTab();
+    expect(button("Back")!.disabled).toBe(true);
+    expect(button("Forward")!.disabled).toBe(true);
+
+    await news({ kind: "state", url: "http://localhost:5173/two", title: "Two", canGoBack: true, canGoForward: false });
+    expect(button("Back")!.disabled).toBe(false);
+    expect(button("Forward")!.disabled).toBe(true);
+    await press(button("Back"));
+    expect(asked()).toEqual([{ type: "preview/go", id: "tab-1", step: "back" }]);
+
+    await news({ kind: "state", url: "http://localhost:5173/one", title: "One", canGoBack: false, canGoForward: true });
+    expect(button("Back")!.disabled).toBe(true);
+    await press(button("Forward"));
+    await press(button("Reload"));
+    expect(asked()).toEqual([
+      { type: "preview/go", id: "tab-1", step: "back" },
+      { type: "preview/go", id: "tab-1", step: "forward" },
+      { type: "preview/reload", id: "tab-1", fresh: false },
+    ]);
+    expect(props.notice).not.toHaveBeenCalled();
+  });
+
+  it("Copy the address puts the page's present address on the clipboard (#3431)", async () => {
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    await openTab();
+    await news({ kind: "state", url: "http://localhost:5173/two?q=1", title: "Two", canGoBack: true, canGoForward: false });
+    await press(button("Copy the address"));
+    expect(write.mock.calls).toEqual([["http://localhost:5173/two?q=1"]]);
+    write.mockRestore();
+  });
+
+  it("Developer tools asks the main process to open them for this tab, and shows only in Developer mode (#3431)", async () => {
+    const off = await openTab();
+    expect(button("Developer tools")).toBeNull();
+    await act(async () => root.render(<PreviewTab {...off.props} devTools={true} />));
+    await press(button("Developer tools"));
+    expect(off.asked()).toEqual([{ type: "preview/devtools", id: "tab-1" }]);
+  });
+
+  it("Drop throws the waiting comments away, so nothing of them reaches the composer (#3431)", async () => {
+    const { props } = await openTab();
+    window.electronBridge!.sendMessageFromView = (async (message: Message) =>
+      message.type === "preview/pick" ? { selector: "h1", text: "Title", url: "http://localhost:5173/one" } : null) as never;
+    await press(button("Comment on the page"));
+    const area = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "make it blue");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    // Add another keeps the comment waiting and picks again: this time the page's picker is left with nothing.
+    window.electronBridge!.sendMessageFromView = (async () => null) as never;
+    await press(buttonText("Add another"));
+    expect(host.textContent).toContain("1 comment waiting.");
+    await press(buttonText("Drop"));
+    expect(host.textContent).not.toContain("waiting");
+    expect(buttonText("Send it to the composer")).toBeUndefined();
+    expect(props.onComment).not.toHaveBeenCalled();
+  });
+
+  it("Dismiss takes the blocked notice away (#3431)", async () => {
+    await openTab();
+    await news({ kind: "blocked", reason: "That site is blocked." });
+    expect(host.querySelector(".preview-blocked")?.textContent).toBe("That site is blocked.");
+    await press(button("Dismiss"));
+    expect(host.querySelector(".preview-blocked")).toBeNull();
+  });
+});

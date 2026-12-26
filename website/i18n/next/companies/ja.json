@@ -42,7 +42,7 @@
   "companies.page_group_data": "データ",
   "companies.page_group_support": "サポート",
   "companies.page_f_accounts": "お客様自身のノード上の、ユーザー名とパスワードによるアカウント",
-  "companies.page_f_oidc": "お客様の OpenID Connect プロバイダーによる企業ログイン（デスクトップアプリとターミナル）。ウェブページでは引き続き Ragon のユーザー名とパスワードが必要です",
+  "companies.page_f_oidc": "お客様の OpenID Connect プロバイダーによる企業ログイン（デスクトップアプリ、ターミナル、ウェブページ）",
   "companies.page_f_scim": "ディレクトリからのユーザーとグループのプロビジョニング（SCIM）",
   "companies.page_f_saml": "SAML サインイン、LDAP、Active Directory",
   "companies.page_f_kerberos": "社内ネットワークでの入力不要のサインイン（Kerberos）",

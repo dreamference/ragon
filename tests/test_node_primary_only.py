@@ -299,6 +299,8 @@ def test_a_pairing_closes_the_ports_and_says_so_once(paired, machine, capsys):
     assert machine.published == LOOPBACK and machine.started == 1 and machine.advert == [1]
     notice = capsys.readouterr().err
     assert "alpha" in notice and "8888" in notice
+    # The search service is on loopback now: the primary does not reach it either.
+    assert "its web search (port 8888) accepts only this machine" in notice
     NodePrimaryOnly.apply()  # a renewal of the certificate
     assert machine.started == 1 and capsys.readouterr().err == ""
 

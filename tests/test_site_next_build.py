@@ -404,7 +404,7 @@ def _png_size(data: bytes) -> tuple[int, int]:
 def test_og_image_svg_is_drawn_with_the_headline_and_no_raster() -> None:
     svg = OG_SVG.read_text(encoding="utf-8")
     assert 'width="1200" height="630"' in svg
-    assert "Nothing leaves" in svg and "the machine." in svg
+    assert ">By default,<" in svg and ">no telemetry<" in svg and ">leaves the machine.<" in svg
     assert "<image" not in svg and "data:image" not in svg
 
 
