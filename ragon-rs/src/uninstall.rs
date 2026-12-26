@@ -239,9 +239,10 @@ pub fn firewall_command(dirs: &[PathBuf]) -> String {
 
 /// The PowerShell that removes what install.ps1's Administrator step left under Program Files: a folder for
 /// each run, with its log. One of the last hour may be another user's that still runs, so it stays. Logs that
-/// cannot be removed fail nothing: the next install.ps1 tries again.
+/// cannot be removed fail nothing: the next install.ps1 tries again. Only in a folder that is as the step
+/// makes it (`Closed` in install.ps1): one that others can change is not Ragon's, so nothing goes from it.
 pub fn raised_step_command() -> String {
-    "$Steps = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Ragon Setup'; if (Test-Path -LiteralPath $Steps) { Get-ChildItem -LiteralPath $Steps -Directory | Where-Object { $_.Name -match '^[0-9a-f]{32}$' -and $_.CreationTime -lt (Get-Date).AddHours(-1) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue; if (-not (Get-ChildItem -LiteralPath $Steps -Force)) { Remove-Item -LiteralPath $Steps -ErrorAction SilentlyContinue } }".to_string()
+    "$Steps = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Ragon Setup'; $Admins = @('S-1-5-18', 'S-1-5-32-544'); $Closed = try { $Item = Get-Item -Force -LiteralPath $Steps -ErrorAction Stop; $List = Get-Acl -LiteralPath $Steps -ErrorAction Stop; $Kind = [Security.Principal.SecurityIdentifier]; $Rules = @($List.GetAccessRules($true, $true, $Kind)); $Item.PSIsContainer -and -not ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $List.AreAccessRulesProtected -and ($Admins -contains $List.GetOwner($Kind).Value) -and ($Rules.Count -gt 0) -and (@($Rules | Where-Object { ($Admins -notcontains $_.IdentityReference.Value) -and (([string]$_.AccessControlType -ne 'Allow') -or ([int]$_.FileSystemRights -band -bnot 0x1200A9)) }).Count -eq 0) } catch { $false }; if ($Closed) { Get-ChildItem -LiteralPath $Steps -Directory | Where-Object { $_.Name -match '^[0-9a-f]{32}$' -and $_.CreationTime -lt (Get-Date).AddHours(-1) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue; if (-not (Get-ChildItem -LiteralPath $Steps -Force)) { Remove-Item -LiteralPath $Steps -ErrorAction SilentlyContinue } }".to_string()
 }
 
 /// The PowerShell with which the primary's watchdog removes its own service and this program of it, which
@@ -259,10 +260,12 @@ pub fn encoded(script: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// The PowerShell of the system folder `system`, about to run `script`.
-pub fn system_powershell(_system: &Path, script: &str) -> std::process::Command {
-    let mut shell = std::process::Command::new("powershell.exe");
-    shell.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(script)]);
+/// The PowerShell of the system folder `system`, about to run `script`, with its own modules. A name alone
+/// is looked up beside ragon.exe and in the user's `Path`, where the user can put another.
+pub fn system_powershell(system: &Path, script: &str) -> std::process::Command {
+    let home = system.join("WindowsPowerShell").join("v1.0");
+    let mut shell = std::process::Command::new(home.join("powershell.exe"));
+    shell.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(script)]).env("PSModulePath", home.join("Modules"));
     shell
 }
 
@@ -276,14 +279,16 @@ pub const DECLINED: i32 = 4;
 /// process, through the UAC prompt in a desktop session, and not at all in a session with no
 /// desktop (SSH, a service: session 0), where the prompt cannot appear (W7). The PowerShell and its modules
 /// are the system's own, by their full path: a name alone is looked up where the user can put another.
+/// The encoded command is in it once: encoded again, it has to fit Windows's longest command line.
 pub fn elevation_script(command: &str) -> String {
     let inner = format!("$env:PSModulePath = Join-Path $PSHOME 'Modules'; $ErrorActionPreference = 'Stop'; try {{ {command}; exit {ELEVATED_DONE} }} catch {{ exit {ELEVATED_FAILED} }}");
     format!(
         "$Shell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\\v1.0\\powershell.exe'\n\
          $Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())\n\
-         if ($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {{ & $Shell -NoProfile -NonInteractive -EncodedCommand {code}; exit $LASTEXITCODE }}\n\
+         $Code = '{code}'\n\
+         if ($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {{ & $Shell -NoProfile -NonInteractive -EncodedCommand $Code; exit $LASTEXITCODE }}\n\
          if (-not [Environment]::UserInteractive) {{ exit {NO_DESKTOP} }}\n\
-         try {{ $Run = Start-Process -FilePath $Shell -ArgumentList '-NoProfile -NonInteractive -EncodedCommand {code}' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $Run.ExitCode }} catch {{ exit {DECLINED} }}\n",
+         try {{ $Run = Start-Process -FilePath $Shell -ArgumentList ('-NoProfile -NonInteractive -EncodedCommand ' + $Code) -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $Run.ExitCode }} catch {{ exit {DECLINED} }}\n",
         code = encoded(&inner)
     )
 }
@@ -1376,7 +1381,7 @@ mod platform {
         let _ = std::fs::remove_file(&log);
         let script = cleanup_script(std::process::id(), bin, &remaining, parent.as_deref(), purge.as_deref(), &log);
         let spawn = |flags: u32| {
-            system_powershell(Path::new(""), &script)
+            powershell(&script)?
                 .current_dir(std::env::temp_dir())
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -1397,10 +1402,23 @@ mod platform {
         finish(&left, bin)
     }
 
+    /// [`system_powershell`] in the folder that Windows itself names, not a variable or a search path.
+    pub(super) fn powershell(script: &str) -> std::io::Result<std::process::Command> {
+        use std::os::windows::ffi::OsStringExt;
+        let mut name = [0u16; 260];
+        // SAFETY: the buffer is valid for the length that is passed.
+        let length = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(name.as_mut_ptr(), name.len() as u32) } as usize;
+        // 0 is an error; more than the buffer holds is the length that it would need.
+        if length == 0 || length >= name.len() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(system_powershell(Path::new(&std::ffi::OsString::from_wide(&name[..length])), script))
+    }
+
     /// Runs `command` with Administrator rights through [`elevation_script`].
     fn run_elevated(command: &str) -> Result<(), String> {
-        let status = system_powershell(Path::new(""), &elevation_script(command))
-            .status()
+        let status = powershell(&elevation_script(command))
+            .and_then(|mut shell| shell.status())
             .map_err(|error| format!("could not start PowerShell ({error})"))?;
         match status.code() {
             Some(ELEVATED_DONE) => Ok(()),
@@ -1709,7 +1727,16 @@ mod tests {
         assert!(script.starts_with("$Shell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\\v1.0\\powershell.exe'\n"));
         assert_eq!(script.matches("$Shell ").count(), 3, "{script}");
         let inner = format!("$env:PSModulePath = Join-Path $PSHOME 'Modules'; $ErrorActionPreference = 'Stop'; try {{ Remove-Thing; exit {ELEVATED_DONE} }} catch {{ exit {ELEVATED_FAILED} }}");
-        assert!(script.contains(&encoded(&inner)));
+        assert_eq!(script.matches(&encoded(&inner)).count(), 1, "once, for the length");
+    }
+
+    #[test]
+    fn what_the_uninstaller_runs_with_administrator_rights_fits_a_command_line() {
+        let longest = PathBuf::from(format!(r"C:\Users\{}", "x".repeat(250)));
+        let command = format!("{}; {}", firewall_command(&[longest.clone(), longest]), raised_step_command());
+        let shell = system_powershell(Path::new(r"C:\Windows\System32"), &elevation_script(&command));
+        let length: usize = shell.get_args().map(|argument| argument.len() + 1).sum();
+        assert!(length < 32_767 - 200, "{length}");
     }
 
     /// #4205: a name alone is looked up beside ragon.exe and in the user's Path.
@@ -1723,6 +1750,20 @@ mod tests {
         assert_eq!(shell.get_envs().collect::<Vec<_>>(), [(std::ffi::OsStr::new("PSModulePath"), Some(modules.as_os_str()))]);
         let arguments: Vec<_> = shell.get_args().collect();
         assert_eq!(arguments, ["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded("Remove-Thing")]);
+    }
+
+    /// The same on Windows, as the uninstaller starts it, from a process whose variables name other modules.
+    #[cfg(windows)]
+    #[test]
+    fn windows_names_the_powershell_and_its_modules() {
+        let say = "$ErrorActionPreference = 'Stop'; [Console]::Out.Write((Get-Process -Id $PID).Path + '|' + $env:PSModulePath + '|' + (Get-Command Get-NetFirewallRule).Module.Path)";
+        let run = super::platform::powershell(say).unwrap().output().unwrap();
+        let said = String::from_utf8_lossy(&run.stdout).to_lowercase();
+        let home = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\WindowsPowerShell\v1.0");
+        let home = home.to_string_lossy().to_lowercase();
+        let parts: Vec<&str> = said.split('|').collect();
+        assert_eq!(parts[..2], [format!(r"{home}\powershell.exe"), format!(r"{home}\modules")], "{said}");
+        assert!(parts[2].starts_with(&format!(r"{home}\modules\netsecurity")), "{said}");
     }
 
     #[test]
