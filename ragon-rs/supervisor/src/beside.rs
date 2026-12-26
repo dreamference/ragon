@@ -649,6 +649,54 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn the_first_stop_uses_only_an_identified_process() {
+        for work in WORKS {
+            for pending in [false, true] {
+                for (what, end) in ENDS {
+                    let stand = machine(Plain);
+                    let name = work.name("ragon-node");
+                    set(&stand, work, Guarded);
+                    let mut worker = held(work);
+                    stand.starting.set(pending);
+                    let first = worker.start(&stand, || Ok(())).unwrap();
+                    assert_eq!(first == 0, pending);
+                    stand.starting.set(false);
+                    let current = stand.run(&name);
+                    set(&stand, work, Foreign);
+                    stand.take();
+                    let _ = end(&mut worker, &stand);
+                    assert!(stand.take().is_empty(), "{work:?} {what} pending={pending}");
+                    assert_eq!(stand.process(&name).unwrap(), Some(current));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_running_process_waits_for_identification() {
+        for work in WORKS {
+            let stand = machine(Plain);
+            let name = work.name("ragon-node");
+            set(&stand, work, Guarded);
+            let mut worker = held(work);
+            stand.starting.set(true);
+            assert_eq!(worker.start(&stand, || Ok(())).unwrap(), 0);
+            stand.take();
+            assert!(worker.runs(&stand, true).is_err());
+            assert!(worker.stop(&stand).is_err());
+            assert!(worker.start(&stand, || panic!("already starting")).is_err());
+            set(&stand, work, Foreign);
+            stand.starting.set(false);
+            assert!(worker.runs(&stand, false).is_err());
+            assert!(worker.stop(&stand).is_err());
+            assert!(stand.take().is_empty());
+            set(&stand, work, Guarded);
+            assert!(!worker.runs(&stand, true).unwrap());
+            assert_eq!(stand.take(), [format!("stop {name}")]);
+        }
+    }
+
     /// "It is gone" would be taken for the end of the worker, and nobody would look again.
     #[test]
     fn a_worker_that_may_run_is_never_reported_gone() {
