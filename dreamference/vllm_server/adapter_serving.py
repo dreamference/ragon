@@ -12,9 +12,12 @@ holds, and writes the verified list the gate loads from. Adapters need the gate:
 
 import json
 import os
+import re
 import secrets
 import shutil
+from collections.abc import Sequence
 from contextlib import AbstractContextManager, suppress
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, Final
 
@@ -38,6 +41,7 @@ from dreamference.vllm_server.adapter_lists import (
     AdapterLists,
     Stamp,
 )
+from dreamference.vllm_server.adapter_start import AdapterStart
 from dreamference.vllm_server.model_gate_adapters import (
     ENGINE_FIELD,
     ENGINE_RAGON,
@@ -56,12 +60,14 @@ LIBRARY_PREFIX: Final[str] = "lora."
 WINDOWS_OS: Final[str] = "nt"
 # Where the hub cannot be the library: the gate's own (`adapter_generations.py`), in the container.
 CONTAINER_OWN_LIBRARY: Final[str] = "/ragon-adapters"
-# How long a start waits for another one's copies, for the hub's names and for the list.
+# How long a start waits for another one's copies, for the hub's names, and for the list or the key.
 LIBRARY_WAIT_S: Final[float] = 300.0
 HUB_WAIT_S: Final[float] = 30.0
 LIST_WAIT_S: Final[float] = 10.0
 # What only a launch line with adapters has, on either engine.
 ADAPTERS_FLAG: Final[str] = "--lora-paths"
+# One word, as a header and a launch line carry it.
+ENGINE_KEY: Final[re.Pattern[str]] = re.compile(r"[!-~]+")
 
 
 def say(message: str) -> None:
@@ -81,9 +87,6 @@ class AdapterServing:
     # Verification results within one process, keyed by what would change them: the launch
     # command is built more than once per start (and by the drift check), the files are hashed once.
     checked: ClassVar[dict[tuple[object, ...], str | None]] = {}
-    # What this process's last preparation for a gate serves, by the gate's list: the launch line
-    # names these, not what is installed by the time it is built.
-    prepared: ClassVar[dict[Path, list[dict[str, object]]]] = {}
 
     @classmethod
     def gate_dir(cls) -> Path:
@@ -109,21 +112,35 @@ class AdapterServing:
         return cls.gate_dir() / AdapterLists.name_for(port)
 
     @classmethod
-    def adapters_for(
-        cls, model_key: str, port: int, answer: bool | Path
-    ) -> list[dict[str, object]]:
-        """The adapters a launch line names: for a start, exactly those it prepared.
+    def for_launch(
+        cls, model_key: str, port: int, answer: bool | AdapterStart, own_library: bool = True
+    ) -> AdapterStart:
+        """What a launch line gives its engine: for a start, exactly what it prepared.
 
         Args:
             model_key: The model being launched.
             port: The model server's public port.
-            answer: `launch_answer()`'s for a start; True for a rebuild (the drift check).
+            answer: `prepare()`'s for a start; True for a rebuild (the drift check), which takes
+                what is installed and the library the gate's list names; False for no adapters.
+            own_library: Whether the engine reads a library (ragon-serve); a rebuild for one that
+                does not leaves the gate's list alone.
 
         Returns:
-            list[dict[str, object]]: Their installed entries.
+            AdapterStart: The adapters, their library and the engine's key.
+
+        Raises:
+            OSError: What the gate's list says cannot be told or must not be mounted, or the key
+                is no longer the one the start prepared with.
         """
-        found = cls.prepared.get(cls.list_path(port)) if isinstance(answer, Path) else None
-        return cls.launch_adapters(model_key) if found is None else found
+        if not isinstance(answer, AdapterStart):
+            if not answer:
+                return AdapterStart()
+            library = cls.listed_library(port) if own_library else None
+            return AdapterStart(tuple(cls.launch_adapters(model_key)), library)
+        if answer.adapters and cls._read_key() != answer.key:
+            # The gate reads the file at every request and would send the engine another key.
+            raise OSError(f"{cls.gate_dir() / KEY_FILE} changed while the adapters were prepared")
+        return answer
 
     @classmethod
     def launch_adapters(cls, model_key: str) -> list[dict[str, object]]:
@@ -141,8 +158,13 @@ class AdapterServing:
         base = AdapterVerifier.base_for(model_key)
         if base is None:
             return []
+        try:
+            installed = AdapterStore.read()
+        except ValueError as error:
+            say(f"⚠️  No adapter is served: {error}")
+            return []
         chosen = []
-        for name, entry in sorted(AdapterStore.entries().items()):
+        for name, entry in sorted(installed.items()):
             if (entry.get("base_repo"), entry.get("base_revision")) != (
                 base["repo"],
                 base["revision"],
@@ -192,12 +214,15 @@ class AdapterServing:
         return f"{ModelDownloader.CONTAINER_HF_HUB_DIR}/{entry['snapshot']}"
 
     @classmethod
-    def server_args(cls, recipe: dict[str, Any], adapters: list[dict[str, object]]) -> list[str]:
+    def server_args(
+        cls, recipe: dict[str, Any], adapters: Sequence[dict[str, object]], key: str | None = None
+    ) -> list[str]:
         """The SGLang flags that serve the adapters, from the recipe's `lora` key.
 
         Args:
             recipe: The model's launch overrides.
             adapters: `launch_adapters()`'s answer.
+            key: The key the start prepared with; None takes the machine's.
 
         Returns:
             list[str]: Nothing without adapters; otherwise LoRA on, its pool, the adapters given at
@@ -221,7 +246,7 @@ class AdapterServing:
             "--lora-paths",
             *at_start,
             "--api-key",
-            cls.engine_key(),
+            key or cls.engine_key(),
         ]
 
     @classmethod
@@ -313,37 +338,6 @@ class AdapterServing:
         return folder
 
     @classmethod
-    def library_for(cls, answer: bool | Path, port: int) -> Path | None:
-        """The library of the gate's own a launch line mounts.
-
-        Args:
-            answer: `launch_answer()`'s for a start; True for a rebuild (the drift check), which
-                takes what the gate's list says.
-            port: The model server's public port.
-
-        Returns:
-            Path | None: The folder; None where the hub is the library.
-
-        Raises:
-            OSError: What the gate's list says cannot be told, or must not be mounted.
-        """
-        if not isinstance(answer, Path):
-            return cls.listed_library(port)
-        return None if answer == ModelDownloader.get_hf_cache_dir() else answer
-
-    @classmethod
-    def launch_answer(cls, prepared: bool | Path) -> bool | Path:
-        """`prepare()`'s answer for the launch line, which then never looks at the gate's list.
-
-        Args:
-            prepared: What `prepare()` returned.
-
-        Returns:
-            bool | Path: The same, with the hub named where it is the library.
-        """
-        return ModelDownloader.get_hf_cache_dir() if prepared is True else prepared
-
-    @classmethod
     def served_by(cls, command: list[str]) -> bool:
         """Whether a launch line gives its engine adapters; the gate in front does as it says."""
         return ADAPTERS_FLAG in command
@@ -390,6 +384,7 @@ class AdapterServing:
         Args:
             keep: `prepare()`'s answer for this start; its library stays too.
         """
+        own = keep.library if isinstance(keep, AdapterStart) else None
         root = cls.gate_dir() / LIBRARY_DIR
         if AdapterGenerations.missing(root):
             return
@@ -399,7 +394,7 @@ class AdapterServing:
                 named = [
                     root / record[LIBRARY_FIELD] for record in lists if LIBRARY_FIELD in record
                 ]
-                AdapterGenerations.sweep(cls.gate_dir(), (*named, keep))
+                AdapterGenerations.sweep(cls.gate_dir(), (*named, own))
         except UnknownListError as error:
             say(f"⚠️  Adapter libraries of earlier starts stay: {error}.")
         except OSError:
@@ -412,7 +407,8 @@ class AdapterServing:
         Args:
             prepared: `prepare()`'s answer.
         """
-        AdapterGenerations.release(prepared)
+        if isinstance(prepared, AdapterStart):
+            AdapterGenerations.release(prepared.library)
 
     @classmethod
     def _links_refused(cls) -> bool:
@@ -443,7 +439,7 @@ class AdapterServing:
     @classmethod
     def _fill_own_library(
         cls, model_key: str, adapters: list[dict[str, object]], port: int
-    ) -> Path:
+    ) -> AdapterStart:
         """Makes a new library in the gate's own folder and publishes it; the hub is only read.
 
         Every start has a folder of its own, filled beside its name and renamed when whole, so a
@@ -455,7 +451,7 @@ class AdapterServing:
             port: The model server's public port.
 
         Returns:
-            Path: The library the gate's list now names.
+            AdapterStart: The adapters, the library and the gate's list, which now names it.
 
         Raises:
             OSError: They cannot be served; this library is not left.
@@ -472,13 +468,13 @@ class AdapterServing:
                 cls._copy_files(entry, unfinished / cls.library_name(entry))
             unfinished.replace(folder)
             made = folder
-            cls._publish_ragon(model_key, adapters, port, token)
+            record = cls._publish_ragon(model_key, adapters, port, token)
         except BaseException:
             if made is not None:
                 shutil.rmtree(made, ignore_errors=True)
             AdapterGenerations.release(folder)
             raise
-        return folder
+        return AdapterStart(tuple(adapters), folder, record=record)
 
     @classmethod
     def _copy_files(cls, entry: dict[str, object], folder: Path) -> None:
@@ -508,8 +504,9 @@ class AdapterServing:
         cls,
         model_key: str,
         recipe: dict[str, Any],
-        adapters: list[dict[str, object]],
+        adapters: Sequence[dict[str, object]],
         library: Path | None = None,
+        key: str | None = None,
     ) -> list[str]:
         """The ragon-serve flags that serve the adapters: the library, `--lora-paths`, the gate's key.
 
@@ -518,6 +515,7 @@ class AdapterServing:
             recipe: The model's launch overrides (`engine: ragon`).
             adapters: `launch_adapters()`'s answer.
             library: The start's library in the gate's own folder; None where the hub is it.
+            key: The key the start prepared with; None takes the machine's.
 
         Returns:
             list[str]: Nothing without adapters or without the feature; otherwise the library, the
@@ -537,12 +535,12 @@ class AdapterServing:
             "--lora-paths",
             at_start,
             "--api-key",
-            cls.engine_key(),
+            key or cls.engine_key(),
         ]
 
     @classmethod
     def with_headroom(
-        cls, recipe: dict[str, Any], adapters: list[dict[str, object]]
+        cls, recipe: dict[str, Any], adapters: Sequence[dict[str, object]]
     ) -> dict[str, Any]:
         """The recipe with the container's headroom raised by the adapters the engine may hold.
 
@@ -588,7 +586,8 @@ class AdapterServing:
     def engine_key(cls) -> str:
         """The engine's API key, made once and kept 0600 in the gate's folder.
 
-        Every launch line (and the drift check's rebuild of it) names the same one.
+        Every start on this machine, on either engine, and every gate use the same one: the first
+        start makes it under the key's lock, the others wait for that and read it.
 
         Returns:
             str: The key.
@@ -597,26 +596,47 @@ class AdapterServing:
             OSError: There may be one that cannot be read. A new one in its place would shut the
                 gates out of the engines that run with it.
         """
+        key = cls._read_key()
+        if key is not None:
+            return key
+        path = cls.gate_dir() / KEY_FILE
+        with AdapterGenerations.held(path.with_name(f"{KEY_FILE}.lock"), LIST_WAIT_S):
+            key = cls._read_key()  # Another start may have made it while this one waited.
+            if key is None:
+                key = secrets.token_hex(24)
+                cls._write_whole(path, f"{key}\n")
+        return key
+
+    @classmethod
+    def _read_key(cls) -> str | None:
+        """The engine's key as its file has it.
+
+        Returns:
+            str | None: None when there is no file yet, or an empty one, which no engine was
+            started with.
+
+        Raises:
+            OSError: The file cannot be read, or what it holds is not a key.
+        """
         path = cls.gate_dir() / KEY_FILE
         try:
-            existing = path.read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            existing = ""
+            key = path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError as error:
+            if path.is_symlink():
+                raise OSError(f"{path} leads to nothing") from error
+            return None
         except ValueError as error:
             raise OSError(f"{path} cannot be read ({error})") from error
-        if existing:
-            return existing
-        key = secrets.token_hex(24)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, FILE_MODE)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(key + "\n")
+        if not key:
+            return None
+        if ENGINE_KEY.fullmatch(key) is None:
+            raise OSError(f"{path} does not hold a key")
         return key
 
     @classmethod
     def prepare(
         cls, model_key: str, docker_image: str, gated: bool, engine: str | None = None, *, port: int
-    ) -> bool | Path:
+    ) -> AdapterStart:
         """Before the engine starts: writes the runtime patches and the gate's list.
 
         Args:
@@ -629,57 +649,57 @@ class AdapterServing:
             port: The model server's public port: whose list this start writes or withdraws.
 
         Returns:
-            bool | Path: False when adapters were to be served and could not be prepared (the
-            launch must then serve none); where the library is the gate's own, that folder, for
-            the launch line; True otherwise.
+            AdapterStart: What the launch line, the gate's list and the library's hold are made
+            from; `refused` when adapters were to be served and could not be prepared.
         """
         own = cls.list_path(port)
         before = AdapterLists.stamp(own)  # A list that is written later is another start's.
         adapters = cls.launch_adapters(model_key) if gated else []
-        cls.prepared[own] = adapters
         recipe = ModelMatrixRegistry.get_launch_overrides(model_key, engine)
-        if adapters and cls.ragon_serves(recipe):
-            # No patch of an image's Python: the engine serves adapters itself.
-            try:
+        ragon = cls.ragon_serves(recipe)
+        if not adapters or not (ragon or isinstance(recipe.get("lora"), dict)):
+            cls._withdraw_list(own, before)
+            return AdapterStart()
+        try:
+            AdapterLists.read(own)  # Not known: refused before anything is made for this start.
+            if ragon:
+                # No patch of an image's Python: the engine serves adapters itself.
                 with cls._locked(LIBRARY_WAIT_S):
-                    cls.engine_key()
-                    library = cls._place_and_publish(model_key, adapters, port)
-            except OSError as error:
-                say(f"⚠️  Adapters are not served at this start: {error}.")
-                cls._withdraw_list(own, before)
-                return False
-            say(
-                f"🧩 Adapters served behind the gate: {', '.join(str(e['name']) for e in adapters)}"
-            )
-            return library or True
-        lora = recipe.get("lora")
-        if not adapters or not isinstance(lora, dict):
+                    key = cls.engine_key()
+                    start = cls._place_and_publish(model_key, adapters, port)
+            else:
+                cls._patch_image(docker_image, recipe)
+                key = cls.engine_key()
+                base_id = ModelMatrixRegistry.resolve_hf_repo(model_key)
+                record = cls.publish(base_id, adapters, recipe["lora"], port=port)
+                start = AdapterStart(tuple(adapters), record=record)
+        except OSError as error:
+            say(f"⚠️  Adapters are not served at this start: {error}.")
             cls._withdraw_list(own, before)
-            return True
-        # One file with the recipe's own patch and the adapters' (the launch mounts it).
-        problem = SGLangRuntimePatcher.prepare(
-            docker_image, SGLangRuntimePatcher.for_launch(recipe, lora=True)
-        )
-        if problem is None:
-            try:
-                cls.engine_key()
-                cls.publish(
-                    ModelMatrixRegistry.resolve_hf_repo(model_key), adapters, lora, port=port
-                )
-            except OSError as error:
-                problem = str(error)
-        if problem:
-            say(f"⚠️  Adapters are not served at this start: {problem}.")
-            cls._withdraw_list(own, before)
-            return False
-        names = ", ".join(str(entry["name"]) for entry in adapters)
-        say(f"🧩 Adapters served behind the gate: {names}")
-        return True
+            return AdapterStart(refused=True)
+        say(f"🧩 Adapters served behind the gate: {', '.join(str(e['name']) for e in adapters)}")
+        return replace(start, key=key)
+
+    @classmethod
+    def _patch_image(cls, docker_image: str, recipe: dict[str, Any]) -> None:
+        """Writes one file with the recipe's own patch and the adapters' (the launch mounts it).
+
+        Args:
+            docker_image: The engine's image.
+            recipe: The model's launch overrides.
+
+        Raises:
+            OSError: It cannot be prepared.
+        """
+        patches = SGLangRuntimePatcher.for_launch(recipe, lora=True)
+        problem = SGLangRuntimePatcher.prepare(docker_image, patches)
+        if problem is not None:
+            raise OSError(problem)
 
     @classmethod
     def _place_and_publish(
         cls, model_key: str, adapters: list[dict[str, object]], port: int
-    ) -> Path | None:
+    ) -> AdapterStart:
         """Makes the library ragon-serve reads and writes the gate's list. Under the lock only.
 
         Args:
@@ -688,15 +708,15 @@ class AdapterServing:
             port: The model server's public port.
 
         Returns:
-            Path | None: The library in the gate's own folder, or None where the hub is it.
+            AdapterStart: The adapters, their library and the published list.
 
         Raises:
             OSError: They cannot be served; nothing was published.
         """
         if cls._links_refused() or not cls._linked_in_hub(adapters):
             return cls._fill_own_library(model_key, adapters, port)
-        cls._publish_ragon(model_key, adapters, port)
-        return None
+        record = cls._publish_ragon(model_key, adapters, port)
+        return AdapterStart(tuple(adapters), record=record)
 
     @classmethod
     def _linked_in_hub(cls, adapters: list[dict[str, object]]) -> bool:
@@ -712,11 +732,11 @@ class AdapterServing:
         adapters: list[dict[str, object]],
         port: int,
         library: str | None = None,
-    ) -> None:
-        """Writes the gate's list for ragon-serve."""
+    ) -> dict[str, Any]:
+        """Writes the gate's list for ragon-serve, and answers with it."""
         lora = ModelMatrixRegistry.get_lora_recipe(model_key) or {}
         base_id = ModelMatrixRegistry.resolve_hf_repo(model_key)
-        cls.publish(base_id, adapters, lora, ENGINE_RAGON, library, port=port)
+        return cls.publish(base_id, adapters, lora, ENGINE_RAGON, library, port=port)
 
     @classmethod
     def publish(
@@ -728,7 +748,7 @@ class AdapterServing:
         library: str | None = None,
         *,
         port: int,
-    ) -> None:
+    ) -> dict[str, Any]:
         """Writes the verified list the gate loads from.
 
         Args:
@@ -738,6 +758,12 @@ class AdapterServing:
             engine: `ragon` when ragon-serve serves them (its ids are not rewritten); None for SGLang.
             library: The folder of `adapter-library` this list's adapters are in, if not the hub.
             port: The gate's public port, which names its list.
+
+        Returns:
+            dict[str, Any]: The list.
+
+        Raises:
+            OSError: It cannot be written, or there is one that cannot be read, which stays.
         """
         record = {
             "base": base_id,
@@ -759,7 +785,42 @@ class AdapterServing:
         }
         path = cls.list_path(port)
         with cls._list_locked(path):
+            AdapterLists.read(path)
             cls._write(path, record)
+        return record
+
+    @classmethod
+    def confirm(cls, prepared: object, port: int) -> None:
+        """Has the gate's list say what this start's engine is given, once that takes the port.
+
+        Another start on the port may have written its own list, or withdrawn this one, since
+        `prepare()`; its engine is gone now. An adapter that was removed meanwhile stays off. A
+        list that cannot be read or written stays as it is, and the start says so.
+
+        Args:
+            prepared: `prepare()`'s answer.
+            port: The gate's public port.
+        """
+        if not isinstance(prepared, AdapterStart) or prepared.record is None:
+            return
+        path, own = cls.list_path(port), prepared.record
+        try:
+            with cls._list_locked(path):
+                found = AdapterLists.read(path)
+                if found is not None and cls._same_list(found, own):
+                    return
+                installed = AdapterStore.read()
+                kept = {name: item for name, item in own["adapters"].items() if name in installed}
+                cls._write(path, {**own, "adapters": kept})
+        except (OSError, ValueError) as error:
+            say(f"⚠️  The gate's adapter list may be another start's: {error}.")
+
+    @staticmethod
+    def _same_list(found: dict[str, Any], own: dict[str, Any]) -> bool:
+        """Whether a list is the one a start published, but for adapters taken off it since."""
+        return {**found, "adapters": None} == {**own, "adapters": None} and all(
+            own["adapters"].get(name) == item for name, item in found["adapters"].items()
+        )
 
     @classmethod
     def withdraw(cls, name: str) -> None:
@@ -779,11 +840,21 @@ class AdapterServing:
 
     @classmethod
     def _write(cls, path: Path, record: dict[str, Any]) -> None:
-        """Replaces a gate's list whole, 0600 from its first byte.
+        """Replaces a gate's list whole.
 
         Args:
             path: The list's file.
             record: The list.
+        """
+        cls._write_whole(path, json.dumps(record, indent=2, sort_keys=True))
+
+    @classmethod
+    def _write_whole(cls, path: Path, text: str) -> None:
+        """Puts a file of the gate in place in one step, 0600 from its first byte.
+
+        Args:
+            path: The file.
+            text: What it holds.
         """
         path.parent.mkdir(parents=True, exist_ok=True)
         staging = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
@@ -791,7 +862,7 @@ class AdapterServing:
         descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(record, handle, indent=2, sort_keys=True)
+                handle.write(text)
             staging.replace(path)
         except BaseException:
             with suppress(OSError):

@@ -66,6 +66,11 @@ def gate_list(port=8000):
     return AdapterServing.list_path(port)
 
 
+def in_the_hub(answer):
+    """A start that was not refused, and has the hub for its library if it has one."""
+    return not answer.refused and answer.library is None
+
+
 @pytest.fixture(autouse=True)
 def _docker_is_present(monkeypatch):
     """The launch line is asserted, never run: a build host without docker gives the same answer."""
@@ -435,9 +440,8 @@ def test_prepare_mounts_the_recipes_patch_together_with_the_adapters(verified, m
         classmethod(lambda cls, image, patches: given.append(patches)),
     )
     install()
-    assert (
+    assert in_the_hub(
         AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG)
-        is True
     )
     recipe = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, SGLANG)
     assert given == [SGLangRuntimePatcher.for_launch(recipe, lora=True)]
@@ -448,16 +452,14 @@ def test_prepare_writes_the_gates_list_or_removes_it(verified, monkeypatch):
     monkeypatch.setattr(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: None)
     )
-    assert (
+    assert in_the_hub(
         AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG)
-        is True
     )
     assert not gate_list().exists()
     assert AdapterServing.gate_mounts() == []
     install()
-    assert (
+    assert in_the_hub(
         AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG)
-        is True
     )
     if os.name != "nt":
         assert gate_list().stat().st_mode & 0o777 == 0o600
@@ -473,19 +475,17 @@ def test_prepare_writes_the_gates_list_or_removes_it(verified, monkeypatch):
     AdapterServing.withdraw("rust")
     assert json.loads(gate_list().read_text(encoding="utf-8"))["adapters"] == {}
     # Behind no gate the list a former start wrote is removed, and the gate mounts nothing.
-    assert (
+    assert in_the_hub(
         AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=False, port=8000, engine=SGLANG)
-        is True
     )
     assert not gate_list().exists()
     assert AdapterServing.gate_mounts() == []
     monkeypatch.setattr(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: "no file")
     )
-    assert (
-        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG)
-        is False
-    )
+    assert AdapterServing.prepare(
+        DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG
+    ).refused
     assert not gate_list().exists()
 
 
@@ -974,9 +974,8 @@ def test_prepare_for_ragon_serve_links_the_adapters_into_the_library(verified):
     entry = install()
     hub = ModelDownloader.get_hf_cache_dir()
     (hub / "lora.removed").symlink_to("models--removed")
-    assert (
+    assert in_the_hub(
         AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine="ragon")
-        is True
     )
     # Relative, so it resolves in the container's mount of the hub as it does here.
     assert (hub / "lora.rust").readlink() == pathlib.Path(entry["snapshot"])
@@ -997,7 +996,7 @@ def start(port=8000) -> bool:
     """A start that got as far as the launch and then ended."""
     answer = prepare(port)
     AdapterServing.release(answer)
-    return bool(answer)
+    return not answer.refused
 
 
 @pytest.fixture(autouse=True)
@@ -1703,7 +1702,7 @@ def test_a_start_ends_where_windows_never_grants_a_lock(
     finally:
         over.set()
         worker.join(10)
-    assert answers == [step == "base only"]
+    assert [not answer.refused for answer in answers] == [step == "base only"]
 
 
 @pytest.mark.parametrize("named", ["../../outside", "", "earlier", "absolute", "a link"])
@@ -1763,6 +1762,7 @@ def test_where_links_work_the_hub_is_the_library_as_before(verified, monkeypatch
         KEY_FILE,
         "adapter-library.lock",
         f"{gate_list().name}.lock",
+        f"{KEY_FILE}.lock",
     }
     # The same on Windows once the right is there; a library of an earlier start goes.
     monkeypatch.setattr(adapter_serving, "WINDOWS_OS", os.name)
@@ -1785,10 +1785,9 @@ def test_a_snapshot_outside_the_hub_is_not_served_by_ragon_serve(
         "launch_adapters",
         classmethod(lambda cls, key: [{"name": "far", "snapshot": "/elsewhere/far"}]),
     )
-    assert (
-        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine="ragon")
-        is False
-    )
+    assert AdapterServing.prepare(
+        DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine="ragon"
+    ).refused
     assert "far is outside the hub" in capsys.readouterr().out
     assert not gate_list().exists()
 
@@ -1805,9 +1804,8 @@ def test_prepare_for_ragon_serve_names_the_engine_and_patches_nothing(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: "never called")
     )
     install()
-    assert (
+    assert in_the_hub(
         AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine="ragon")
-        is True
     )
     listing = json.loads(gate_list().read_text(encoding="utf-8"))
     assert listing["engine"] == "ragon" and "rust" in listing["adapters"]
@@ -2107,14 +2105,12 @@ def test_a_launch_line_names_only_what_its_start_prepared(verified, monkeypatch,
     )
     monkeypatch.setattr(SGLangRuntimePatcher, "mount_args", classmethod(lambda _cls, _patches: []))
     entry = install()
-    real = AdapterServing.launch_answer
 
-    def installed_meanwhile(_cls, prepared):
+    def installed_meanwhile():
         install("cpp", commit="4" * 40)
         install(commit="3" * 40)  # and another version of the one it has
-        return real(prepared)
 
-    monkeypatch.setattr(AdapterServing, "launch_answer", classmethod(installed_meanwhile))
+    between(monkeypatch, installed_meanwhile)
     mgr, _gates = quiet_server(monkeypatch, engines)
     mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=False, engine=engine)
     (command,) = engines.values()

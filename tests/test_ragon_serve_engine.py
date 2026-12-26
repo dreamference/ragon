@@ -213,12 +213,10 @@ def test_sglang_serves_adapters_and_an_older_ragon_serve_none(monkeypatch):
         AdapterServing, "launch_adapters", classmethod(lambda cls, key: [{"name": "x"}])
     )
     monkeypatch.setattr(AdapterServing, "ragon_serves", classmethod(lambda cls, recipe: False))
-    assert (
-        AdapterServing.prepare(
-            DEFAULT_MODEL_ALIAS, QWEN38_RAGON_IMAGE, True, ENGINE_RAGON, port=8000
-        )
-        is True
+    answer = AdapterServing.prepare(
+        DEFAULT_MODEL_ALIAS, QWEN38_RAGON_IMAGE, True, ENGINE_RAGON, port=8000
     )
+    assert (answer.adapters, answer.library, answer.refused) == ((), None, False)
     assert not listing.exists()
 
 
