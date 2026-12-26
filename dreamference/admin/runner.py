@@ -1154,7 +1154,7 @@ class AdminRunner:
             section = catalogue.load_catalogue()
             if action not in section["actions"]:
                 return cls._unlisted(action, inputs, op)
-            closed = cls._closed_here(action, section, effective_platform, airgapped)
+            closed = cls._closed_here(action, section, effective_platform)
             picker_lists = cls._picker_lists(action, lists, None if closed else inputs)
             try:
                 catalogue.vet_action_inputs(action, inputs, picker_lists, section)
@@ -1561,7 +1561,7 @@ class AdminRunner:
             return cls._refused(cls._text("not_long"), refused="not_long")
         if effective["root"] != NO_ROOT and action != HOST_SETUP:
             return cls._refused(cls._text("root_unavailable"), refused="root_unavailable")
-        closed = cls._closed_here(action, section, platform, airgapped)
+        closed = cls._closed_here(action, section, platform)
         picker_lists = cls._picker_lists(action, lists, None if closed else inputs)
         try:
             catalogue.vet_action_inputs(action, inputs, picker_lists, section)
@@ -2170,16 +2170,15 @@ class AdminRunner:
         return None
 
     @classmethod
-    def _closed_here(
-        cls,
-        action: str,
-        section: Mapping[str, Any],
-        platform: str | None,
-        airgapped: bool | None,
-    ) -> bool:
+    def _closed_here(cls, action: str, section: Mapping[str, Any], platform: str | None) -> bool:
         """Whether this node greys the action out, whatever its inputs are."""
-        answer = cls._blocked(action, {}, section, platform, airgapped)
-        return answer is not None and answer.get("greyed") is True
+        by_command = cls.handler(action) is None
+        return (
+            PLANNED in section["actions"][action]
+            or cls.platform_answer(action, platform) is not None
+            or cls.source_answer(action) is not None
+            or (by_command and (action in SECRET_OUTPUT or not cls.wired(action, {})))
+        )
 
     @classmethod
     def _blocked(
