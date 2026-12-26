@@ -4,6 +4,7 @@
 //! Kept self-contained in `ragon-signal` (functional and unit-test parity with
 //! `ragon-rs/web/src/automation_tool.rs`) so `cargo test` in a standalone copy of this crate works
 //! without compiling `ragon-web-server`.
+use ragon_log::shown::{field, marked};
 use serde_json::{Map, Value, json};
 
 pub const TOOL_NAMESPACE: &str = "codex_app";
@@ -925,89 +926,69 @@ pub fn parse_call(
     }
 }
 
-fn short(text: &str, max_chars: usize) -> String {
-    let mut out: String = text.chars().take(max_chars).collect();
-    if text.chars().count() > max_chars {
-        out.push('…');
-    }
-    out
-}
-
 /// A prompt as the phone user must see it before saying YES: whole when it fits, otherwise its
-/// head and tail with the total length, so trailing instructions cannot hide behind a cut.
+/// head and tail with the total length, so trailing instructions cannot hide behind a cut. Each of
+/// its lines is marked, so that none can pass for a field or for the sentence on what is left out.
 fn prompt_for_confirmation(text: &str) -> String {
     const WHOLE: usize = 1500;
     const HEAD: usize = 1000;
     const TAIL: usize = 400;
     let total = text.chars().count();
     if total <= WHOLE {
-        return text.to_string();
+        return marked(text);
     }
     let head: String = text.chars().take(HEAD).collect();
     let tail: String = text.chars().skip(total - TAIL).collect();
-    format!("{head}\n[… {} chars omitted of {total} …]\n{tail}", total - HEAD - TAIL)
+    format!("{}\n[… {} chars omitted of {total} …]\n{}", marked(&head), total - HEAD - TAIL, marked(&tail))
+}
+
+/// Every field that a confirmed create or update sends, one line for each value: what is approved is
+/// read from the request itself, so a field that is added to it is shown too.
+/// Signal shows a notice as it is, so the fields stand in no code block.
+fn fields_for_confirmation(body: &Value, new: &str) -> String {
+    let text = |value: &Value| value.as_str().map_or_else(|| field(&value.to_string()), field);
+    let mut lines = Vec::new();
+    let mut prompt = None;
+    for (key, value) in body.as_object().into_iter().flatten() {
+        match (key.as_str(), value) {
+            // Not set. `parse_call` puts no other null into an update.
+            (_, Value::Null) => {}
+            ("prompt", value) => prompt = Some(prompt_for_confirmation(value.as_str().unwrap_or_default().trim())),
+            ("cwds", Value::Array(list)) if list.is_empty() => lines.push(format!("{new}project: none")),
+            ("cwds", Value::Array(list)) => lines.extend(list.iter().map(|folder| format!("{new}project: {}", text(folder)))),
+            // The place it runs in is in both, under two names.
+            ("sidecar", value) => lines.extend(value.get("run_in").map(|place| format!("{new}run in: {}", text(place)))),
+            // The agent chose these names, so they are quoted and called what they are.
+            ("extra", Value::Object(extra)) => {
+                lines.extend(extra.iter().filter(|(key, _)| *key != "execution_environment").map(|(key, value)| {
+                    format!("{new}other field {}: {}", field(&json!(key).to_string()), field(&value.to_string()))
+                }));
+            }
+            ("rrule", value) if new.is_empty() => lines.push(format!("schedule: {}", text(value))),
+            (key, value) if new.is_empty() => lines.push(format!("{}: {}", key.replace('_', " "), text(value))),
+            (key, value) => lines.push(format!("{new}{key}: {}", text(value))),
+        }
+    }
+    if let Some(prompt) = prompt {
+        lines.push(format!("{new}prompt:\n{prompt}"));
+    }
+    if new.is_empty() {
+        for line in &mut lines {
+            line[..1].make_ascii_uppercase();
+        }
+    }
+    lines.join("\n")
 }
 
 /// Formats the YES/NO question a phone bridge asks before any create, update or delete (§3.3, §5).
 pub fn phone_question(op: &AutomationOp) -> Option<String> {
-    match op {
-        AutomationOp::View { .. } => None,
-        AutomationOp::Create { summary, .. } => {
-            let mut lines = vec![
-                format!("Create scheduled automation \"{}\"?", short(&summary.name, 80)),
-                format!("Schedule: {}", summary.rrule),
-                format!("Status: {}", summary.status),
-            ];
-            if !summary.cwds.is_empty() {
-                lines.push(format!("Projects: {}", summary.cwds.join(", ")));
-            }
-            lines.push(format!("Prompt: {}", prompt_for_confirmation(summary.prompt.trim())));
-            if let Some(env) = summary.run_in.as_deref() {
-                lines.push(format!("Run in: {env}"));
-            }
-            lines.push(String::new());
-            lines.push("Reply YES or NO.".to_string());
-            Some(lines.join("\n"))
-        }
-        AutomationOp::Update { id, body, summary } => {
-            let mut lines = vec![format!("Update scheduled automation `{id}`?")];
-            let mut shown = 0usize;
-            if let Some(map) = body.as_object() {
-                for key in ["name", "kind", "status", "rrule", "model", "reasoning_effort", "target_thread_id", "destination"] {
-                    if let Some(text) = map.get(key).and_then(Value::as_str) {
-                        lines.push(format!("New {key}: {}", short(text, 200)));
-                        shown += 1;
-                    }
-                }
-                if let Some(cwds) = map.get("cwds").and_then(Value::as_array) {
-                    let paths: Vec<&str> = cwds.iter().filter_map(Value::as_str).collect();
-                    lines.push(format!("New projects: {}", short(&paths.join(", "), 600)));
-                    shown += 1;
-                }
-                if let Some(env) = map.get("sidecar").and_then(|s| s.get("run_in")).and_then(Value::as_str) {
-                    lines.push(format!("New run in: {env}"));
-                    shown += 1;
-                }
-                if let Some(prompt) = map.get("prompt").and_then(Value::as_str) {
-                    lines.push(format!("New prompt: {}", prompt_for_confirmation(prompt.trim())));
-                    shown += 1;
-                }
-            }
-            if let Some(extra) = body.get("extra").and_then(Value::as_object) {
-                for (key, value) in extra.iter().filter(|(k, _)| k.as_str() != "execution_environment") {
-                    lines.push(format!("New {key}: {}", short(&value.to_string(), 200)));
-                    shown += 1;
-                }
-            }
-            if shown == 0 {
-                lines.push(format!("Fields: {}", summary.changed.join(", ")));
-            }
-            lines.push(String::new());
-            lines.push("Reply YES or NO.".to_string());
-            Some(lines.join("\n"))
-        }
-        AutomationOp::Delete { id } => Some(format!("Delete scheduled automation `{id}`?\n\nReply YES or NO.")),
-    }
+    let question = match op {
+        AutomationOp::View { .. } => return None,
+        AutomationOp::Create { body, .. } => format!("Create this scheduled automation?\n{}", fields_for_confirmation(body, "")),
+        AutomationOp::Update { id, body, .. } => format!("Update scheduled automation `{id}`?\n{}", fields_for_confirmation(body, "New ")),
+        AutomationOp::Delete { id } => format!("Delete scheduled automation `{id}`?"),
+    };
+    Some(format!("{question}\n\nReply YES or NO."))
 }
 
 /// Formats the YES/NO question a phone bridge asks before any create, update or delete (§3.3, §5),
@@ -1134,7 +1115,7 @@ mod tests {
         )
         .unwrap();
         let q = phone_question(&op).unwrap();
-        assert!(q.contains("/work/one, /work/two"), "{q}");
+        assert!(q.contains("New project: /work/one\nNew project: /work/two"), "{q}");
         assert!(q.contains("New target_thread_id: thread-42"), "{q}");
         assert!(q.contains("New model: m-1"), "{q}");
         assert!(q.contains("New rrule: FREQ=DAILY;BYHOUR=9;BYMINUTE=0"), "{q}");

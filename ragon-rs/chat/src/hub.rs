@@ -15,6 +15,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use ragon_log::shown::{field, literal, marked, visible};
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -886,7 +887,7 @@ fn browser_question(params: &Value) -> Option<(String, Vec<String>, Vec<Reply>)>
     }
     options.push("Deny".to_string());
     replies.push(Reply::Decline);
-    Some((format!("Ragon's browser asks:\n{message}"), options, replies))
+    Some((format!("Ragon's browser asks:\n{}", literal(message)), options, replies))
 }
 
 struct Pending {
@@ -1090,24 +1091,27 @@ fn fits(adapter: &str, text: &str) -> bool {
     text.chars().count() <= limit
 }
 
-/// `text` as it is, with every character that cannot be seen and every mark that could open or close
-/// a code block written out.
-fn literal(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let same = rest.len() - rest.trim_start_matches(c).len();
-        let taken = if matches!(c, '`' | '~') { same } else { c.len_utf8() };
-        if matches!(c, '`' | '~') && same >= 3 {
-            (0..same).for_each(|_| out.extend(c.escape_unicode()));
-        } else if c != '\n' && c != '\t' && crate::grouplog::unseen(c) {
-            out.extend(c.escape_default());
-        } else {
-            out.push_str(&rest[..taken]);
-        }
-        rest = &rest[taken..];
-    }
-    out
+/// A name or a folder in a sentence of a card: one line, and in code marks where a messenger would
+/// take a part of it for markup of its own (`__init__.py`).
+fn named(text: &str) -> String {
+    let shown = field(text);
+    // An underscore after a letter or a digit is no markup (`my_file.py`).
+    let underscore = shown.match_indices('_').any(|(at, _)| !shown[..at].ends_with(char::is_alphanumeric));
+    if underscore || shown.contains(['*', '`', '[']) || shown.contains("~~") { format!("`{}`", shown.replace('`', "\\u{60}")) } else { shown }
+}
+
+/// `text` with the room that `options` take: messengers without buttons list them below it.
+fn with_options(text: &str, options: &[String]) -> String {
+    let listed: String = options.iter().map(|option| format!("\n{option}....")).collect();
+    format!("{text}{listed}")
+}
+
+/// The task a night takes, as the question for it shows it: marked, and above it how much is not shown.
+fn night_task(task: &str) -> String {
+    const SHOWN: usize = 400;
+    let left = task.chars().count().saturating_sub(SHOWN);
+    let note = if left > 0 { format!("⚠️ The last {left} characters of the task are not shown.\n") } else { String::new() };
+    format!("{note}```\n{}\n```", marked(&task.chars().take(SHOWN).collect::<String>()))
 }
 
 /// Why the agent asks, in its own words: one line, so that it cannot look like another part of the card.
@@ -1132,15 +1136,11 @@ fn command_card(adapter: &str, command: Option<&str>, below: &str) -> Option<Str
     let total = command.chars().count();
     let card = |shown: usize| {
         let part: String = command.chars().take(shown).collect();
-        let mut part = literal(&part);
+        let mut part = if adapter == "kakao" { marked(&part) } else { literal(&part) };
         let mut note = String::new();
         if shown < total {
             part.push('…');
             note = format!("⚠️ The last {} characters of the command are not shown.\n", total - shown);
-        }
-        if adapter == "kakao" {
-            // KakaoTalk has no code blocks: a mark on every line says what belongs to the command.
-            part = part.split('\n').map(|line| format!("│ {line}")).collect::<Vec<_>>().join("\n");
         }
         Some(format!("{HEAD}:\n{note}```\n{part}\n```{below}")).filter(|text| part.chars().count() <= COMMAND_SHOWN + 1 && fits(adapter, text))
     };
@@ -1746,7 +1746,7 @@ impl Hub {
             self.notice(chat, "Night Shift does not work in this group's folder. The owner adds the folder to `night_repos` under `[chat]` in the node's configuration.");
             return;
         }
-        let text = format!("Queue this for Night Shift tonight, in this group's folder?\n\n{}\n\nOnly the owner or a named member can answer this.", cut(task, 400));
+        let text = format!("Queue this for Night Shift tonight, in this group's folder?\n\n{}\n\nOnly the owner or a named member can answer this.", night_task(task));
         self.group_confirm(chat, folder, Local::NightAdd { task: task.to_string() }, text, "Queue it", Reply::Answer(folder.to_string()));
     }
 
@@ -1759,7 +1759,7 @@ impl Hub {
         };
         match self.agent_for(chat).web("/api/automations", None).await {
             Ok(listed) if automation_in_folder(&listed, id, folder) => {
-                let text = format!("{verb} the automation {id}?\n\nOnly the owner or a named member can answer this.");
+                let text = format!("{verb} the automation {}?\n\nOnly the owner or a named member can answer this.", named(id));
                 self.group_confirm(chat, folder, Local::AutoOp { op }, text, "Yes", Reply::Approve);
             }
             Ok(_) => self.notice(chat, format!("No automation \"{id}\" belongs to this group's folder.")),
@@ -1769,6 +1769,10 @@ impl Hub {
 
     /// The bridge's own question to a group, answered as its task's approvals are (GR-7).
     fn group_confirm(&mut self, chat: &str, folder: &str, local: Local, text: String, yes: &str, reply: Reply) {
+        if !fits(adapter_of(chat), &text) {
+            self.notice(chat, TOO_LONG_TO_APPROVE);
+            return;
+        }
         self.next_approval += 1;
         let id = ragon_web_server::auth::random_hex(8);
         let thread = self.current(chat).unwrap_or_default();
@@ -2737,12 +2741,16 @@ impl Hub {
             }
             offered += 1;
             if file.bytes > limit {
-                self.notice(chat, format!("Ragon made {} ({}), larger than the {} this messenger takes, so it stays in the thread's folder.", file.name, size(file.bytes), size(limit)));
+                self.notice(chat, format!("Ragon made {} ({}), larger than the {} this messenger takes, so it stays in the thread's folder.", named(&file.name), size(file.bytes), size(limit)));
                 continue;
             }
             self.next_approval += 1;
             let id = ragon_web_server::auth::random_hex(8);
-            let text = format!("Ragon made {} ({}). Send it here?", file.name, size(file.bytes));
+            let text = format!("Ragon made {} ({}). Send it here?", named(&file.name), size(file.bytes));
+            if !fits(adapter, &text) {
+                self.notice(chat, TOO_LONG_TO_APPROVE);
+                continue;
+            }
             self.insert_approval(
                 id.clone(),
                 Pending {
@@ -2828,21 +2836,25 @@ impl Hub {
             return;
         }
         let task = with_context(task, last_exchange(self.agent_for(chat).clone(), self.current(chat)).await.as_ref());
-        let preview = cut(&task, 400);
+        let preview = night_task(&task);
         let (text, options, replies) = if repos.len() == 1 {
-            let (path, name) = &repos[0];
+            let (path, repo) = &repos[0];
             (
-                format!("Queue this for Night Shift tonight, in {name}?\n\n{preview}"),
+                format!("Queue this for Night Shift tonight, in {}?\n\n{preview}", named(repo)),
                 vec!["Queue it".to_string(), "Cancel".to_string()],
                 vec![Reply::Answer(path.clone()), Reply::Decline],
             )
         } else {
-            let mut options: Vec<String> = repos.iter().map(|(_, name)| name.clone()).collect();
+            let mut options: Vec<String> = repos.iter().map(|(_, repo)| field(repo)).collect();
             options.push("Cancel".to_string());
             let mut replies: Vec<Reply> = repos.iter().map(|(path, _)| Reply::Answer(path.clone())).collect();
             replies.push(Reply::Decline);
             (format!("Queue this for Night Shift tonight? Choose the repository.\n\n{preview}"), options, replies)
         };
+        if !fits(adapter_of(chat), &with_options(&text, &options)) {
+            self.notice(chat, TOO_LONG_TO_APPROVE);
+            return;
+        }
         self.next_approval += 1;
         let id = ragon_web_server::auth::random_hex(8);
         let thread = self.current(chat).unwrap_or_default();
@@ -3465,7 +3477,7 @@ impl Hub {
             self.send(Outbound::Approval {
                 chat,
                 id: nonce,
-                text: format!("A Mini App on a new device asks to pair (code {code})."),
+                text: format!("A Mini App on a new device asks to pair (code {}).", named(code)),
                 options: vec!["Approve".to_string(), "Decline".to_string()],
             });
         }
@@ -3747,11 +3759,11 @@ impl Hub {
                     text.push_str(&format!("\nWhy: {}", prose(reason, 300)));
                 }
                 if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
-                    text.push_str(&format!("\nIn: {}", literal(&place(cwd)).replace('\n', "\\n")));
+                    text.push_str(&format!("\nIn: {}", named(&place(cwd))));
                 }
                 // Both whole: the end of a host's name says whose it is.
                 if let Some(host) = params.pointer("/networkApprovalContext/host").and_then(Value::as_str) {
-                    text.push_str(&format!("\nTo reach: {}", crate::grouplog::plain(host)));
+                    text.push_str(&format!("\nTo reach: {}", named(host)));
                 }
                 if !params["additionalPermissions"].is_null() {
                     text.push_str(&format!("\nWith more permissions:{}", permissions_block(&params["additionalPermissions"])));
@@ -3764,7 +3776,7 @@ impl Hub {
                     text.push_str(&format!(": {}", prose(reason, 500)));
                 }
                 if let Some(root) = params.get("grantRoot").and_then(Value::as_str) {
-                    text.push_str(&format!("\nUnder: {}", literal(&place(root)).replace('\n', "\\n")));
+                    text.push_str(&format!("\nUnder: {}", named(&place(root))));
                 }
                 (text, vec!["Approve once".to_string(), "Decline".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
@@ -3792,12 +3804,12 @@ impl Hub {
                     return;
                 }
                 let question = &questions[0];
-                let mut text = question.get("header").and_then(Value::as_str).unwrap_or_default().to_string();
+                let mut text = field(question.get("header").and_then(Value::as_str).unwrap_or_default());
                 let body = question.get("question").and_then(Value::as_str).unwrap_or_default();
                 if !text.is_empty() {
                     text.push('\n');
                 }
-                text.push_str(body);
+                text.push_str(&visible(body));
                 let labels: Vec<String> = question
                     .get("options")
                     .and_then(Value::as_array)
@@ -3813,7 +3825,7 @@ impl Hub {
                     text.push_str("\n(Reply with your answer.)");
                     (text, vec!["Decline".to_string()], vec![Reply::Decline], true)
                 } else {
-                    let mut options = labels.clone();
+                    let mut options: Vec<String> = labels.iter().map(|label| field(label)).collect();
                     options.push("Decline".to_string());
                     let mut replies: Vec<Reply> = labels.into_iter().map(Reply::Answer).collect();
                     replies.push(Reply::Decline);
@@ -3906,9 +3918,7 @@ impl Hub {
         let card = if method == "item/commandExecution/requestApproval" {
             command_card(adapter, params.get("command").and_then(Value::as_str), &text)
         } else {
-            // Messengers without buttons list the options below the text.
-            let listed: String = options.iter().map(|option| format!("\n{option}....")).collect();
-            fits(adapter, &format!("{text}{listed}")).then_some(text)
+            fits(adapter, &with_options(&text, &options)).then_some(text)
         };
         self.next_approval += 1;
         let pending = Pending {
