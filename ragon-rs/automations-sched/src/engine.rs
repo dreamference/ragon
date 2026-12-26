@@ -42,6 +42,8 @@ pub const CLOCK_STEP_TOLERANCE_MS: i64 = 5 * 60_000;
 pub const MAX_MISSED_RECORDS: usize = 100;
 const MISSED_SUMMARY: &str = "earlier times missed";
 
+/// A run now was accepted, and the scheduler ended before it could take it up or keep it.
+pub const REASON_SCHEDULER_ENDED: &str = "the scheduler ended before the run could start";
 pub const REASON_BENCHMARK: &str = "benchmark running";
 /// A "run now" is refused while a benchmark holds the machine; it does not wait and is not caught up.
 pub const REASON_BENCHMARK_MANUAL: &str = "benchmark running: run now refused";
@@ -660,20 +662,32 @@ impl Scheduler {
         Ok(report)
     }
 
-    /// The last step of a loop that ends: a request accepted after its last tick goes to the stored queue,
-    /// for the next start.
+    /// The last step of a loop that ends: a request accepted after its last tick goes to the stored queue, for the
+    /// next start. When that cannot be read or written, the request ends here with a record that says so.
     ///
     /// # Errors
-    /// The queue could not be read or written.
+    /// Neither the queue nor the record could be written.
     pub(crate) fn put_away(&mut self, machine: &dyn Machine, control: &Control, now_ms: i64) -> Result<()> {
         let requested = control.end();
         if requested.is_empty() {
             return Ok(());
         }
+        let Err(queue) = self.queue_for_next_start(machine, &requested, now_ms) else { return Ok(()) };
+        for manual in requested {
+            let mut record = RunRecord::skipped(manual.run_id, manual.automation_id, now_ms, now_ms, Some(self.settings.machine.clone()), REASON_SCHEDULER_ENDED);
+            record.report_eligible = !machine.airgapped(None);
+            record.error = Some(queue.to_string());
+            record.archived = false;
+            self.store.save_run(&record)?;
+        }
+        Ok(())
+    }
+
+    fn queue_for_next_start(&mut self, machine: &dyn Machine, requested: &[ManualRun], now_ms: i64) -> Result<()> {
         if !self.booted {
             (self.endings, self.queue) = self.stored_queue()?.into_iter().partition(|pending| pending.ending.is_some());
         }
-        for manual in requested {
+        for manual in requested.iter().cloned() {
             if self.queue.iter().any(|pending| pending.manual && pending.automation_id == manual.automation_id) {
                 let mut record = RunRecord::skipped(manual.run_id, manual.automation_id.as_str(), now_ms, now_ms, Some(self.settings.machine.clone()), REASON_QUEUED);
                 record.report_eligible = !machine.airgapped(None);
