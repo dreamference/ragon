@@ -6683,6 +6683,9 @@ class DreamferenceCLIController:
             cls._refuse_during_night_run("index")
             cls.display_header()
             target_dir = args.dir or str(pathlib.Path.cwd())
+            if not pathlib.Path(target_dir).is_dir():
+                console.print("❌ There is no such folder; nothing was indexed.")
+                sys.exit(1)
             from dreamference.context_engine import ContextEngine
 
             ctx_engine = ContextEngine(workspace_root=target_dir)
