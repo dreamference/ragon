@@ -61,10 +61,12 @@ SUMS_FIELDS: Final[int] = 2
 LINUX_MARK: Final[str] = "unknown-linux-gnu"
 # What a release lists and a Linux node's `install.sh --role node` never reads: other systems' files,
 # desktop packages, the release notes and the package's source. Each is known by its own name, never
-# by an archive format alone, so that a file a later release adds comes along.
+# by an archive format alone, so that a file a later release adds comes along. The source is
+# `dreamference-` and a version as a wheel's name spells it (0.9.12, 0.9.12rc1), and nothing more.
 NOT_FOR_A_NODE: Final[re.Pattern[str]] = re.compile(
     r"apple-darwin|pc-windows|windows|macos|^ragon-desk-|-release-notes\.json$"
-    r"|\.(dmg|exe|deb|ps1)$|^dreamference-[^-]+\.tar\.gz$"
+    r"|\.(dmg|exe|deb|ps1)$"
+    r"|^dreamference-[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?\.tar\.gz$"
 )
 
 

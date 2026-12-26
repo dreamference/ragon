@@ -1719,6 +1719,60 @@ def test_a_file_a_later_release_adds_to_its_list_is_downloaded_too():
     ]
 
 
+# Every name a release's two lists can carry (scripts/release_asset_plan.py), and what a payload of
+# the target's own may be called: whether a Linux arm64 node's bundle has it.
+@pytest.mark.parametrize(
+    ("name", "comes"),
+    [
+        *((f"{name}-aarch64-unknown-linux-gnu.gz", True) for name in ("ragon", "ragon-name")),
+        ("ragon-aarch64-unknown-linux-gnu.sha256sums", True),
+        ("install.sh", True),
+        ("fit.sh", True),
+        ("plugins-mirror.tar.zst", True),
+        ("THIRD-PARTY-LICENSE-codex-cli.txt", True),
+        ("dreamference-0.9.12-py3-none-any.whl", True),
+        ("dreamference-0.9.12rc1-py3-none-any.whl", True),
+        # The package's source, in every spelling of a version that a release can have.
+        ("dreamference-0.9.12.tar.gz", False),
+        ("dreamference-0.9.11.1.tar.gz", False),
+        ("dreamference-0.9.12a1.tar.gz", False),
+        ("dreamference-0.9.12b2.tar.gz", False),
+        ("dreamference-0.9.12rc10.tar.gz", False),
+        ("dreamference-0.9.12.post1.tar.gz", False),
+        ("dreamference-0.9.12.dev3.tar.gz", False),
+        # The same beginning and end, and not the source.
+        ("dreamference-models.tar.gz", True),
+        ("dreamference-models-0.9.12.tar.gz", True),
+        ("dreamference-models_0.9.12.tar.gz", True),
+        ("dreamference-0.9.12-models.tar.gz", True),
+        ("dreamference-0.9.12.models.tar.gz", True),
+        ("dreamference-3d.tar.gz", True),
+        ("dreamference-aarch64-unknown-linux-gnu.tar.gz", True),
+        ("dreamference.tar.gz", True),
+        ("dreamference-0.9.12.tar.zst", True),
+        # Other systems' files, desktop packages and the release notes.
+        ("ragon-x86_64-unknown-linux-gnu.gz", False),
+        ("ragon-aarch64-apple-darwin.gz", False),
+        ("ragon-x86_64-pc-windows-msvc.sha256sums", False),
+        ("ragon-engine-macos-arm64-0.9.12.tar.gz", False),
+        ("ragon-engine-0.9.12-windows-gfx1151.zip", False),
+        ("ragon-engine-windows-gfx1151.sha256sums", False),
+        ("ragon-sidecars-0.9.12-windows-x86_64.zip", False),
+        ("ragon-desk-aarch64-unknown-linux-gnu.tar.zst", False),
+        ("ragon_0.9.12_arm64.deb", False),
+        ("Ragon-0.9.12-arm64-preview.dmg", False),
+        ("Ragon-Setup-0.9.12-x64.exe", False),
+        ("install.ps1", False),
+        ("ragon-0.9.12-release-notes.json", False),
+    ],
+)
+def test_only_the_source_and_other_systems_files_are_left_out_of_a_bundle(name, comes):
+    from dreamference.node.fleet_bundle import FleetBundle
+
+    listed = f"{'ab' * 32}  {name}\n".encode()
+    assert FleetBundle._listed_for_node(listed, "aarch64-unknown-linux-gnu") == [name] * comes
+
+
 @pytest.mark.parametrize("carried", [True, False])
 @pytest.mark.parametrize(
     "added",
@@ -1726,6 +1780,7 @@ def test_a_file_a_later_release_adds_to_its_list_is_downloaded_too():
         "ragon-something-aarch64-unknown-linux-gnu.gz",
         "ragon-sidecars-1.0.0-aarch64-unknown-linux-gnu.tar.gz",
         "ragon-models-1.0.0-linux-aarch64.zip",
+        "dreamference-models.tar.gz",
     ],
 )
 @pytest.mark.parametrize("where", ["target", "release"])
