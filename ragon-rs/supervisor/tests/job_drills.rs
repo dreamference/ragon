@@ -137,6 +137,7 @@ fn exec_runner(jobs: &Path) -> Runner<ProcessSpawner> {
     let mut runner =
         Runner::new(Store::new(jobs), ProcessSpawner, job_runner::exec_prefix(PathBuf::from(SUPERVISOR)), Sandbox::None);
     runner.grace = EXEC_GRACE;
+    runner.level = Some(Box::new(|| Ok(false)));
     runner.start();
     runner
 }
@@ -271,6 +272,7 @@ fn the_time_limit_stops_the_job_then_kills_what_does_not_stop() {
     // A job process that ignores the stop file is killed whole after the grace.
     let hung = submit(&jobs, &request(&commit, &["hung"], &[("time", "1s"), ("lane", "hard")]));
     let mut runner = Runner::new(Store::new(&jobs), ProcessSpawner, vec![STANDIN.into(), "hang".into()], Sandbox::None);
+    runner.level = Some(Box::new(|| Ok(false)));
     runner.grace = Duration::from_secs(2);
     let started = Instant::now();
     drive(&mut runner, 60, "the kill", |r| r.active_ids().is_empty());
@@ -322,6 +324,7 @@ fn the_memory_cap_stops_the_job_then_kills_what_does_not_stop() {
     let hung = submit(&jobs, &request(&commit, &["hog"], &[("memory", "128M"), ("lane", "hard")]));
     let mut runner =
         Runner::new(Store::new(&jobs), ProcessSpawner, vec![STANDIN.into(), "alloc".into(), "1024".into()], Sandbox::None);
+    runner.level = Some(Box::new(|| Ok(false)));
     runner.grace = Duration::from_secs(2);
     drive(&mut runner, 120, "the kill", |r| r.active_ids().is_empty());
     let rec = record(&jobs, &hung);

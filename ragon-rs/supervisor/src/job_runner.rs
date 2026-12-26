@@ -59,6 +59,13 @@ struct Active {
     job: Box<dyn RunningJob>,
 }
 
+/// Whether the node is at `/airgapped on`, asked of what may read it. The error says why nothing answers.
+pub type NodeLevel = Box<dyn Fn() -> Result<bool, String> + Send>;
+
+/// How long a queued job waits for an answer to [`NodeLevel`] before it is refused: the service that
+/// gives it may be starting.
+const LEVEL_WAIT: Duration = Duration::from_secs(30);
+
 pub struct Runner<S: Spawner> {
     pub store: Store,
     spawner: S,
@@ -66,6 +73,13 @@ pub struct Runner<S: Spawner> {
     exec_prefix: Vec<String>,
     sandbox: Sandbox,
     pub grace: Duration,
+    /// Asked right before each start where a job cannot run without the network (Windows): at `on`
+    /// the job is refused, and without an answer none starts. `None`: `exec` reads the level itself
+    /// and cuts the network (`job_cli`), except on Windows, where no job starts then.
+    pub level: Option<NodeLevel>,
+    pub level_wait: Duration,
+    /// Since when [`Runner::level`] gives no answer.
+    unanswered: Option<Instant>,
     active: Vec<Active>,
     last_prune: Option<Instant>,
 }
@@ -74,7 +88,7 @@ const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 
 impl<S: Spawner> Runner<S> {
     pub fn new(store: Store, spawner: S, exec_prefix: Vec<String>, sandbox: Sandbox) -> Self {
-        Runner { store, spawner, exec_prefix, sandbox, grace: STOP_GRACE, active: Vec::new(), last_prune: None }
+        Runner { store, spawner, exec_prefix, sandbox, grace: STOP_GRACE, level: None, level_wait: LEVEL_WAIT, unanswered: None, active: Vec::new(), last_prune: None }
     }
 
     /// Settles the jobs a previous runner left `running`; call once before the first tick.
@@ -213,6 +227,25 @@ impl<S: Spawner> Runner<S> {
         }
     }
 
+    /// Whether a job may start now. The error is why it is refused; `Ok(false)`: not yet.
+    fn admitted(&mut self) -> Result<bool, String> {
+        let answer = match &self.level {
+            Some(level) => level(),
+            None if cfg!(windows) => Err("nobody here reads it".to_string()),
+            None => Ok(false),
+        };
+        match answer {
+            Ok(on) => {
+                self.unanswered = None;
+                if on { Err(crate::job_service::airgapped()) } else { Ok(true) }
+            }
+            Err(why) => {
+                let since = *self.unanswered.get_or_insert_with(Instant::now);
+                if since.elapsed() < self.level_wait { Ok(false) } else { Err(crate::job_service::level_unknown(&why)) }
+            }
+        }
+    }
+
     fn start_queued(&mut self) {
         let records = self.store.records();
         let busy: Vec<String> = self.active.iter().map(|a| a.lane.clone()).collect();
@@ -220,13 +253,14 @@ impl<S: Spawner> Runner<S> {
         for record in starting {
             let id = jobs::id_of(&record).to_string();
             let lane = jobs::lane_of(&record).to_string();
-            if let Err(reason) = jobs::recheck(&record) {
-                let _ = self.store.update(&id, |r| {
-                    r.set("status", Value::str("refused"));
-                    r.set("note", Value::str(reason.clone()));
-                    r.set("finished", Value::str(job_exec::now()));
-                });
-                continue;
+            // The level last, right before the claim and the start.
+            match jobs::recheck(&record).and_then(|_| self.admitted()) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(reason) => {
+                    job_exec::refuse(&self.store, &id, &reason);
+                    continue;
+                }
             }
             let mut claimed = false;
             let now = job_exec::now();
@@ -549,7 +583,65 @@ mod tests {
     fn runner(store: Store, spawner: FakeSpawner) -> Runner<FakeSpawner> {
         let mut r = Runner::new(store, spawner, vec!["ragon".into(), "server".into(), "job".into(), "exec".into()], Sandbox::None);
         r.grace = Duration::from_millis(0);
+        r.level = Some(Box::new(|| Ok(false)));
         r
+    }
+
+    /// What the node's service answers in a test: the level, or no answer.
+    type Answer = Arc<Mutex<Result<bool, String>>>;
+
+    fn asked_runner(store: &Store, spawner: &FakeSpawner) -> (Runner<FakeSpawner>, Answer) {
+        let answer: Answer = Arc::new(Mutex::new(Ok(false)));
+        let mut r = runner(Store::new(store.root.clone()), spawner.clone());
+        let given = Arc::clone(&answer);
+        r.level = Some(Box::new(move || given.lock().unwrap().clone()));
+        (r, answer)
+    }
+
+    /// Tracker #3657: the node's service may stop the job service seconds after the level changed, or
+    /// fail to. The runner that is still there starts nothing in between.
+    #[test]
+    fn a_job_that_would_start_after_the_node_was_set_airgapped_is_refused() {
+        let store = temp_store("level");
+        let spawner = FakeSpawner::default();
+        let (mut r, answer) = asked_runner(&store, &spawner);
+        let first = submit(&store, "a", "2026-12-26T01:00:00Z", "1h");
+        r.tick();
+        assert_eq!(r.active_ids(), [first], "an ordinary node starts it in the same pass");
+        // Another lane, so that nothing but the level holds it back.
+        let second = submit(&store, "b", "2026-12-26T01:00:01Z", "1h");
+        *answer.lock().unwrap() = Ok(true);
+        r.tick();
+        assert_eq!(spawner.0.lock().unwrap().len(), 1, "nothing started at on");
+        let record = store.read(&second).unwrap();
+        assert_eq!(jobs::status_of(&record), "refused");
+        assert!(record.get("note").and_then(Value::as_str).is_some_and(|note| note.contains("air-gapped")));
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    #[test]
+    fn without_an_answer_a_job_waits_and_is_refused_in_the_end() {
+        let store = temp_store("no-level");
+        let spawner = FakeSpawner::default();
+        let (mut r, answer) = asked_runner(&store, &spawner);
+        let id = submit(&store, "a", "2026-12-26T01:00:00Z", "1h");
+        *answer.lock().unwrap() = Err("nobody answers".to_string());
+        r.tick();
+        assert!(spawner.0.lock().unwrap().is_empty());
+        assert_eq!(jobs::status_of(&store.read(&id).unwrap()), "queued", "the service may be starting");
+        // It answers in time: the job starts, and an ordinary node loses none.
+        *answer.lock().unwrap() = Ok(false);
+        r.tick();
+        assert_eq!(r.active_ids(), [id]);
+        let late = submit(&store, "b", "2026-12-26T01:00:01Z", "1h");
+        *answer.lock().unwrap() = Err("nobody answers".to_string());
+        r.level_wait = Duration::ZERO;
+        r.tick();
+        assert_eq!(spawner.0.lock().unwrap().len(), 1);
+        let record = store.read(&late).unwrap();
+        assert_eq!(jobs::status_of(&record), "refused");
+        assert!(record.get("note").and_then(Value::as_str).is_some_and(|note| note.contains("nobody answers")));
+        let _ = std::fs::remove_dir_all(&store.root);
     }
 
 
@@ -561,6 +653,7 @@ mod tests {
         let store = temp_store("wake");
         let spawner = FakeSpawner::default();
         let mut runner = Runner::new(store.clone(), spawner.clone(), vec!["x".into()], Sandbox::None);
+        runner.level = Some(Box::new(|| Ok(false)));
         let stop = Arc::new(AtomicBool::new(false));
         let wake = Arc::new(crate::job_socket::Wake::default());
         let waited = std::thread::spawn({
@@ -676,6 +769,7 @@ mod tests {
         let store = temp_store("nostart");
         let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
         let mut r = Runner::new(Store::new(store.root.clone()), FailSpawner, vec!["ragon".into()], Sandbox::None);
+        r.level = Some(Box::new(|| Ok(false)));
         r.tick();
         assert!(r.active_ids().is_empty());
         let rec = store.read(&id).unwrap();

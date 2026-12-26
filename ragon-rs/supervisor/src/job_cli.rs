@@ -18,8 +18,10 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use crate::cli::AirgapReader;
 use crate::job_exec::{self, DEFAULT_PERMISSION_PROFILE, Sandbox};
 use crate::job_runner::{self, ProcessSpawner, Runner};
+use crate::job_service;
 use crate::jobs::{self, NodePolicy, Store};
 use crate::json::{self, Value};
 
@@ -125,8 +127,8 @@ fn sandbox_of(opts: &JobOptions) -> Result<Sandbox, String> {
 }
 
 /// Runs `server job <args>` and returns the exit code. `airgapped` says whether the node is at `on`;
-/// asked when a job is submitted and when it starts.
-pub fn run(args: &[String], airgapped: &dyn Fn() -> bool) -> i32 {
+/// asked when a job is submitted and when it starts. Without it no job starts here.
+pub fn run(args: &[String], airgapped: Option<AirgapReader>) -> i32 {
     let Some((verb, rest)) = args.split_first() else {
         eprintln!("{USAGE}");
         return 2;
@@ -150,7 +152,7 @@ pub fn run(args: &[String], airgapped: &dyn Fn() -> bool) -> i32 {
             &store,
             &mut std::io::stdin(),
             opts.xcode_select,
-            airgapped(),
+            airgapped.is_some_and(|on| on()),
         ),
         "list" => {
             let mut records = store.records();
@@ -176,7 +178,7 @@ pub fn run(args: &[String], airgapped: &dyn Fn() -> bool) -> i32 {
         "cancel" => done(store.cancel(&id, &job_exec::now()), &id, "has already finished"),
         "exec" => match sandbox_of(&opts) {
             Ok(sandbox) => {
-                if let Err(message) = tighten(&store, &id, airgapped) {
+                if let Err(message) = admit(&store, &id, airgapped.as_ref(), !cfg!(windows)) {
                     eprintln!("{message}");
                     return 1;
                 }
@@ -187,7 +189,7 @@ pub fn run(args: &[String], airgapped: &dyn Fn() -> bool) -> i32 {
                 2
             }
         },
-        "runner" => runner(store, &opts),
+        "runner" => runner(store, &opts, airgapped),
         "prune" => {
             for id in job_exec::prune(&store, job_exec::unix_now()) {
                 println!("{id}");
@@ -215,13 +217,33 @@ fn done(result: Result<bool, String>, id: &str, otherwise: &str) -> i32 {
     }
 }
 
-/// Puts a job that is about to start at `on` when the node is there by now. A Windows job cannot run
-/// without the network: its service is kept stopped instead (`job_service::hold`).
-fn tighten(store: &Store, id: &str, airgapped: &dyn Fn() -> bool) -> Result<(), String> {
-    if cfg!(not(windows)) && airgapped() {
-        store.update(id, |record| record.set("airgapped", Value::str("on")))?;
+/// Asked right before a job starts. A node that can cut a job's network puts it at `on` when it is
+/// there by now; one that cannot (`can_airgap` false, Windows) refuses it, unless the runner claimed
+/// the job: that one asked already ([`Runner::level`]), and this account may not read the level.
+///
+/// # Errors
+/// Why the job does not start.
+fn admit(store: &Store, id: &str, airgapped: Option<&AirgapReader>, can_airgap: bool) -> Result<(), String> {
+    let claimed = || store.read(id).is_some_and(|record| jobs::status_of(&record) == "running");
+    if !can_airgap && claimed() {
+        return Ok(());
     }
-    Ok(())
+    let why = match airgapped.map(|on| on()) {
+        Some(false) => return Ok(()),
+        Some(true) if can_airgap => {
+            return store.update(id, |record| record.set("airgapped", Value::str("on"))).map(|_| ());
+        }
+        Some(true) => job_service::airgapped(),
+        None => job_service::level_unknown("nobody here reads it"),
+    };
+    store.update(id, |record| {
+        if !jobs::is_final(jobs::status_of(record)) {
+            record.set("status", Value::str("refused"));
+            record.set("note", Value::str(why.as_str()));
+            record.set("finished", Value::str(job_exec::now()));
+        }
+    })?;
+    Err(why)
 }
 
 fn submit(
@@ -295,7 +317,19 @@ fn logs(store: &Store, id: &str, offset: u64, follow: bool) -> i32 {
     }
 }
 
-fn runner(store: Store, opts: &JobOptions) -> i32 {
+/// What a runner on Windows asks before each start: the job service the node's service, one run by
+/// hand its own reader. Elsewhere `exec` asks ([`admit`]).
+fn level_of(service: Option<String>, airgapped: Option<AirgapReader>) -> Option<job_runner::NodeLevel> {
+    #[cfg(windows)]
+    if let Some(own) = service {
+        return Some(Box::new(move || job_service::node_level(&own)));
+    }
+    let _ = service;
+    let on = airgapped.filter(|_| cfg!(windows))?;
+    Some(Box::new(move || Ok(on())))
+}
+
+fn runner(store: Store, opts: &JobOptions, airgapped: Option<AirgapReader>) -> i32 {
     let sandbox = match sandbox_of(opts) {
         Ok(sandbox) => sandbox,
         Err(message) => {
@@ -315,6 +349,7 @@ fn runner(store: Store, opts: &JobOptions) -> i32 {
         }
     };
     let mut runner = Runner::new(store.clone(), ProcessSpawner, job_runner::exec_prefix(exe), sandbox);
+    runner.level = level_of(opts.service.clone(), airgapped);
     if opts.once {
         runner.start();
         loop {
@@ -518,8 +553,8 @@ fn serve_git(store: &Store, service: &str, path: &str) -> Option<i32> {
 }
 
 /// The sender's account may not read the level of a Windows node (its web home is closed to it), so the
-/// record has the level that was asked for; the node's service refuses the job when the node is at `on`
-/// (job_service.rs `hold`).
+/// record has the level that was asked for; the job service asks the node's service for the level before
+/// it starts the job, and refuses it at `on` (`job_service::node_level`).
 fn serve_submit(store: &Store, encoded: &str) -> i32 {
     let request = base64_url_decode(encoded)
         .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "the request is not UTF-8".to_string()))
@@ -639,12 +674,12 @@ mod tests {
         assert_eq!(
             run(
                 &args(&["status", "--jobs-dir", "/nonexistent-ragon-jobs"]),
-                &|| false
+                None
             ),
             2
         );
-        assert_eq!(run(&args(&["bogus"]), &|| false), 2);
-        assert_eq!(run(&[], &|| false), 2);
+        assert_eq!(run(&args(&["bogus"]), None), 2);
+        assert_eq!(run(&[], None), 2);
     }
 
     #[test]
@@ -748,8 +783,8 @@ mod tests {
         }
     }
 
-    /// Tracker #3701: the level counts when the job starts, not only when it was sent. Windows keeps
-    /// the whole job service stopped instead (`job_service::hold`).
+    /// Tracker #3701: the level counts when the job starts, not only when it was sent. Windows refuses
+    /// it then ([`admit`]).
     #[cfg(unix)]
     #[test]
     fn a_job_that_waited_while_the_node_was_set_airgapped_starts_without_the_network() {
@@ -765,7 +800,7 @@ mod tests {
             assert_eq!(submit(&store, &mut request.as_bytes(), None, false), 0);
             let args = ["exec", id, "--jobs-dir", &root.display().to_string()].map(String::from);
             // There is no such repository: the job ends right after its start, with its level written.
-            run(&args, &|| on);
+            run(&args, Some(std::sync::Arc::new(move || on)));
             let record = store.read(id).unwrap();
             assert_ne!(
                 jobs::status_of(&record),
@@ -778,5 +813,34 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&root);
         }
+    }
+
+    /// Tracker #3657: `server job exec` where a job cannot run without the network.
+    #[test]
+    fn a_job_started_directly_needs_a_plain_off() {
+        let root = std::env::temp_dir().join(format!("ragon-job-admit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::new(root.clone());
+        let id = "20261226-0100-001";
+        std::fs::create_dir_all(store.job_dir(id).unwrap()).unwrap();
+        let at = |on: bool| -> Option<AirgapReader> { Some(std::sync::Arc::new(move || on)) };
+        for (from, reader, starts) in [
+            ("queued", at(false), true),
+            ("queued", at(true), false),
+            ("queued", None, false),
+            // The runner claimed it after its own question; this account's reader says `on` always.
+            ("running", at(true), true),
+        ] {
+            let record = Value::Object(vec![("id".into(), Value::str(id)), ("status".into(), Value::str(from))]);
+            store.write(&record).unwrap();
+            let admitted = admit(&store, id, reader.as_ref(), false);
+            assert_eq!(admitted.is_ok(), starts, "{from}: {admitted:?}");
+            let now = store.read(id).unwrap();
+            assert_eq!(jobs::status_of(&now), if starts { from } else { "refused" });
+        }
+        // Where the network can be cut, no reader means no start either.
+        store.write(&Value::Object(vec![("id".into(), Value::str(id)), ("status".into(), Value::str("queued"))])).unwrap();
+        assert!(admit(&store, id, None, true).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

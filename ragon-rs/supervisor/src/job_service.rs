@@ -13,6 +13,9 @@
 //! - Without it no job runs: a queued one is refused and says what makes the service
 //!   ([`refuse_queued`]). The node's service never runs a job under its own account, and neither does
 //!   a supervisor started without the service manager ([`refuse_all`]).
+//! - A job here has the network. The job service asks the node's service for the air-gap level right
+//!   before each start, on a pipe of its own ([`pipe`]): at `on` the job is refused, and without an
+//!   answer none starts (`job_runner::Runner::level`). Its own account may not read the level.
 //! - A service of that name that another program made is not started, stopped or removed ([`is_ours`]).
 
 use std::path::{Path, PathBuf};
@@ -122,21 +125,9 @@ pub fn missing(service: &str) -> String {
 
 /// Refuses every queued job with `note`. Returns how many.
 pub fn refuse_queued(store: &Store, note: &str) -> usize {
-    let mut refused = 0;
-    for record in store.records() {
-        if jobs::status_of(&record) != "queued" {
-            continue;
-        }
-        let _ = store.update(jobs::id_of(&record), |r| {
-            if jobs::status_of(r) == "queued" {
-                r.set("status", Value::str("refused"));
-                r.set("note", Value::str(note));
-                r.set("finished", Value::str(job_exec::now()));
-                refused += 1;
-            }
-        });
-    }
-    refused
+    let queued = |record: &&Value| jobs::status_of(record) == "queued";
+    let refuse = |record: &&Value| job_exec::refuse(store, jobs::id_of(record), note);
+    store.records().iter().filter(queued).filter(refuse).count()
 }
 
 /// How often [`hold`] looks whether the service runs, and [`refuse_all`] for a queued job.
@@ -203,9 +194,41 @@ pub fn airgapped() -> String {
     "this node runs no jobs: it is air-gapped, and it cannot cut a job's network yet".to_string()
 }
 
+/// Why a job is refused when nobody said which level the node is at.
+pub fn level_unknown(why: &str) -> String {
+    format!("this node ran no job: its service did not say whether it is air-gapped ({why})")
+}
+
+/// The pipe on which the node service `service` says its air-gap level, and nothing else: a job runs
+/// as the account that asks here, so this is not the pipe of the pairing.
+pub fn pipe(service: &str) -> String {
+    format!(r"\\.\pipe\ragon-{service}-level")
+}
+
+/// What the node's service answers on [`pipe`]; the level is read for each answer.
+pub fn level_answer(airgapped: Option<&AirgapReader>) -> &'static str {
+    match airgapped.map(|on| on()) {
+        Some(true) => "on\n",
+        Some(false) => "off\n",
+        None => "unknown\n",
+    }
+}
+
+/// Whether the node is at `on`, from its service's answer.
+///
+/// # Errors
+/// The answer is neither of the two levels.
+pub fn read_level_answer(answer: &str) -> Result<bool, String> {
+    match answer {
+        "on\n" => Ok(true),
+        "off\n" => Ok(false),
+        _ => Err("it does not know the level".to_string()),
+    }
+}
+
 /// Stops the job service, and what runs in it, and refuses every queued job. The account that takes a
 /// job may not read the level that Admin set, so a job is queued before the node's service, which may,
-/// sees it (tracker #3657).
+/// sees it (tracker #3657). What is queued after this look is refused when it would start.
 fn refuse_airgapped(control: &dyn Control, own: &str, store: &Store) -> String {
     let stopped = match control.state() {
         Ok(Some(state)) if state != "stopped" => control.stop(),
@@ -267,7 +290,7 @@ pub enum Removal {
 }
 
 #[cfg(windows)]
-pub use windows::{ensure, hold, program, remove};
+pub use windows::{ensure, hold, node_level, program, remove};
 
 #[cfg(windows)]
 mod windows {
@@ -277,12 +300,13 @@ mod windows {
     use std::time::Duration;
 
     use super::{
-        Control, Removal, command_line, foreign, hold_with, is_ours, name, node_of,
-        split_command_line,
+        Control, Removal, command_line, foreign, hold_with, is_ours, level_answer, name, node_of,
+        pipe, read_level_answer, split_command_line,
     };
     use crate::cli::AirgapReader;
     use crate::jobs::Store;
     use crate::model_inbox::service_sid;
+    use crate::named_pipe::{self, Listener, access_list};
     use crate::windows_service as services;
 
     /// How long a stop may take: the runner kills what runs and records it.
@@ -396,7 +420,44 @@ mod windows {
         }
     }
 
-    /// [`hold_with`] on the installed job service of `service`.
+    /// How long one question for the level may take; the runner asks again a second later.
+    const ANSWER: Duration = Duration::from_secs(1);
+
+    /// The level of the node whose job service is `own`, asked of the process that the service manager
+    /// runs as the node's service.
+    ///
+    /// # Errors
+    /// There is no answer, and why.
+    pub fn node_level(own: &str) -> Result<bool, String> {
+        let service = own.strip_suffix("-jobs").ok_or_else(|| format!("{own} is no job service"))?;
+        let asked = || {
+            let process = services::query(service)?.map(|found| found.pid).filter(|pid| *pid != 0);
+            named_pipe::call(&pipe(service), process.ok_or(io::ErrorKind::NotConnected)?, "level\n", ANSWER)
+        };
+        read_level_answer(&asked().map_err(|e| e.to_string())?)
+    }
+
+    /// Answers [`node_level`] in a thread of its own, for as long as the process runs.
+    fn tell_level(service: &str, airgapped: Option<&AirgapReader>) -> io::Result<()> {
+        let list = access_list(&[service_sid(&name(service))]).map_err(io::Error::other)?;
+        let listener = Listener::open(&pipe(service), &list)?;
+        let airgapped = airgapped.cloned();
+        let answer = move || {
+            loop {
+                let told = listener.serve_next(ANSWER, |caller| {
+                    // The caller's one line comes first; what it says makes no difference.
+                    io::Read::read(caller, &mut [0; 64])?;
+                    io::Write::write_all(caller, level_answer(airgapped.as_ref()).as_bytes())
+                });
+                if told.is_err() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        };
+        std::thread::Builder::new().name("node-level".into()).spawn(answer).map(|_| ())
+    }
+
+    /// [`hold_with`] on the installed job service of `service`, which is told the level when it asks.
     pub fn hold(
         service: &str,
         jobs_dir: &Path,
@@ -409,6 +470,9 @@ mod windows {
             own: name(service),
             program: program(service),
         };
+        if let Err(e) = tell_level(service, airgapped) {
+            log(&super::level_unknown(&e.to_string()));
+        }
         hold_with(
             &control,
             service,
@@ -586,5 +650,20 @@ mod tests {
             assert_eq!(note.contains("air-gapped"), on, "{note}");
             let _ = std::fs::remove_dir_all(&root);
         }
+    }
+
+    /// Tracker #3657: the job service starts a job only on a plain "off" of the node's service.
+    #[test]
+    fn only_a_plain_off_lets_a_job_start() {
+        let at = |on: bool| -> AirgapReader { std::sync::Arc::new(move || on) };
+        assert_eq!(read_level_answer(level_answer(Some(&at(true)))), Ok(true));
+        assert_eq!(read_level_answer(level_answer(Some(&at(false)))), Ok(false));
+        assert!(read_level_answer(level_answer(None)).is_err(), "these hooks do not read it");
+        for cut in ["", "o", "of", "off", "OFF\n", "off\noff\n", "1 off\n"] {
+            assert!(read_level_answer(cut).is_err(), "{cut:?}");
+        }
+        // A job runs as the account that asks: the pairing's pipe stays closed to it.
+        assert_ne!(pipe("ragon-node"), crate::named_pipe::name("ragon-node"));
+        assert_ne!(pipe("ragon-node"), crate::named_pipe::name("ragon-node-jobs"));
     }
 }

@@ -214,7 +214,7 @@ pub trait NodeHooks {
         None
     }
     /// What [`NodeHooks::airgapped`] asks, for the job queue's own thread: true at `on`. `None`: these
-    /// hooks do not read the level.
+    /// hooks do not read the level, and no job starts.
     fn airgap_reader(&self) -> Option<AirgapReader> {
         None
     }
@@ -284,7 +284,7 @@ pub fn run_with_owned(args: &[String], mut hooks: Box<dyn NodeHooks + Send>) -> 
 /// --service` runs without them: use [`run_with_owned`] for hooks the service should have).
 pub fn run_with(args: &[String], hooks: &mut dyn NodeHooks) -> i32 {
     if args.first().map(String::as_str) == Some("job") {
-        return crate::job_cli::run(&args[1..], &|| hooks.airgapped() == Some(true));
+        return crate::job_cli::run(&args[1..], hooks.airgap_reader());
     }
     if args.first().map(String::as_str) == Some(crate::public_service::COMMAND) {
         return crate::public_service::run_cli(&args[1..]);
