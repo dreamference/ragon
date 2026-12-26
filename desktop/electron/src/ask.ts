@@ -8,9 +8,9 @@
 // thread is recognised later: a thread with one is resumed and forked in its folder, whatever the
 // page asks for, and attachments for it land there. No Electron here, so this tests on its own.
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { command } from "./platform";
-import { endChild } from "../../shared/server";
+import { execTimed } from "../../shared/server";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -409,27 +409,13 @@ export function composePrompt(ragon: string, name: string, cwd: string, env: Nod
   privateDir(cwd);
   return new Promise((resolve, reject) => {
     const run = command(ragon, ["prompt", "show", name, "--composed"]);
-    const child = spawn(run.file, run.args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], shell: run.shell, windowsHide: true });
-    let stdout = "";
-    let stderr = "";
-    const timer = setTimeout(() => {
-      endChild(child, run.shell, killTree);
-      reject(new Error(`composing the ${name} prompt took too long`));
-    }, timeoutMs);
-    // Decoded as a stream: a character split between two reads stays whole.
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => (stdout += chunk));
-    child.stderr.on("data", (chunk: string) => (stderr += chunk));
-    child.once("error", (error) => {
-      clearTimeout(timer);
-      reject(new Error(`could not run ${ragon}: ${error.message}`));
-    });
-    child.once("close", (code) => {
-      clearTimeout(timer);
-      if (code !== 0 || stdout.trim() === "") reject(new Error(`the ${name} prompt could not be composed: ${stderr.trim()}`));
+    const options = { cwd, env, timeout: timeoutMs, shell: run.shell, windowsHide: true, stdin: "ignore", maxBuffer: Infinity } as const;
+    execTimed(run.file, run.args, options, (error, stdout, stderr) => {
+      if (error?.killed) reject(new Error(`composing the ${name} prompt took too long`));
+      else if (typeof error?.code === "string") reject(new Error(`could not run ${ragon}: ${error.message}`));
+      else if (error || stdout.trim() === "") reject(new Error(`the ${name} prompt could not be composed: ${stderr.trim()}`));
       else resolve(stdout);
-    });
+    }, killTree);
   });
 }
 

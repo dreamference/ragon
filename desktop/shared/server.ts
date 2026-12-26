@@ -4,8 +4,10 @@
 // it again after an unexpected exit. Nothing here knows Electron or an editor, and nothing here
 // decides what may be sent: the policy filter (policy.ts) does that before `write`.
 
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams, execFile, type ExecFileException, type ExecFileOptions } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams, type ExecFileException } from "node:child_process";
 import readline from "node:readline";
+
+import { descendants, endGroup, endGroupLeft, endWindows, listWindows, type Ended, type Listed } from "./tree";
 
 /** How to start the file: the desktop app wraps a `.cmd` for Windows; the default runs it as it is. */
 export type Launcher = (file: string, args: string[]) => { file: string; args: string[]; shell: boolean };
@@ -74,36 +76,101 @@ export function endChild(child: { pid?: number; kill: (signal: NodeJS.Signals) =
   if (!tree || !killTree(child.pid!)) child.kill("SIGKILL");
 }
 
+export interface TimedOptions {
+  timeout: number;
+  shell: boolean;
+  windowsHide?: boolean;
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  /** Characters kept of each output (`execFile`'s own default); more ends the run with an error. */
+  maxBuffer?: number;
+  /** "ignore" gives the program an empty input. */
+  stdin?: "pipe" | "ignore";
+}
+
+/** How long after a launcher's end its output may stay open before Windows is asked what it left. */
+const LEFT_MS = 250;
+
 /**
- * `execFile` with a time limit that ends everything under a shell too (ragon-tracker#3743). Node's own
- * `timeout` ends only the shell, and its callback then waits for the program behind it to close its pipes.
- * A run past the limit always answers with an error that has `killed` set, also where the shell had
- * already ended with 0 and something it started still held its output.
+ * `execFile` with a time limit that ends everything the program started too (ragon-tracker#3743), also
+ * where the program itself, or the shell before it, has already ended and something behind it still
+ * holds its output. Node's own `timeout` ends only the first process, and waits for the others.
+ * The answer comes once they are gone. A run past the limit always answers with an error that has
+ * `killed` set; a run that ends in time leaves what it started alone. On Linux and macOS a program that moved
+ * to a process group of its own is not reached.
  */
 export function execTimed(
   file: string,
   args: readonly string[],
-  options: ExecFileOptions & { timeout: number; shell: boolean },
+  options: TimedOptions,
   callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
   killTree?: (pid: number) => boolean,
 ): void {
-  const { timeout, ...rest } = options;
-  let late = false;
-  let child: ReturnType<typeof execFile> | undefined;
-  // Set first: the callback may answer before `execFile` returns, and must find the timer to end it.
-  const timer = setTimeout(() => {
-    late = true;
-    if (!child) return;
-    // A shell that has ended leaves only its process id, which may be another program's by now.
-    if (child.exitCode === null && child.signalCode === null) endChild(child, options.shell, killTree);
-    // As Node does at its own limit: nothing that still holds a pipe delays the answer.
-    child.stdout?.destroy();
-    child.stderr?.destroy();
-  }, timeout);
-  child = execFile(file, args, rest, (error, stdout, stderr) => {
+  const { timeout, maxBuffer = 1 << 20, stdin = "pipe", shell, windowsHide, cwd, env } = options;
+  const from = Date.now();
+  // A group of its own, to end as one. Windows has none, and would open a console instead.
+  const child = spawn(file, args, { shell, windowsHide, cwd, env, stdio: [stdin, "pipe", "pipe"], detached: process.platform !== "win32" });
+  const out = { stdout: "", stderr: "" };
+  let endedAt: number | null = null;
+  let left: Promise<Listed[]> | null = null;
+  let ending = false;
+  let answered = false;
+
+  const answer = (error: ExecFileException | null) => {
+    if (answered) return;
+    answered = true;
     clearTimeout(timer);
-    const failed = late ? Object.assign(error ?? new Error(`no answer within ${timeout} ms`), { killed: true }) : error;
-    callback(failed, String(stdout), String(stderr));
+    callback(error, out.stdout, out.stderr);
+  };
+  const launcher = (): Ended => ({ pid: child.pid!, from: from * 1000, to: (endedAt! + 1) * 1000 });
+  const endAll = async () => {
+    if (child.pid === undefined) return;
+    const windows = process.platform === "win32";
+    if (endedAt === null) {
+      if (windows) endChild(child, true, killTree);
+      else if (!endGroup(child.pid)) child.kill("SIGKILL");
+    } else if (windows) {
+      // Its process id may be another program's by now: only what it started is ended.
+      const known = (await left) ?? [];
+      await endWindows(descendants(await listWindows(), launcher(), known));
+    } else {
+      await endGroupLeft(child.pid, endedAt);
+    }
+  };
+  const giveUp = (error: ExecFileException) => {
+    if (ending || answered) return;
+    ending = true;
+    // As Node does at its own limit: nothing that still holds a pipe delays the answer.
+    child.stdout!.destroy();
+    child.stderr!.destroy();
+    void endAll().catch(() => undefined).then(() => answer(error));
+  };
+  const timer = setTimeout(() => giveUp(Object.assign(new Error(`no answer within ${timeout} ms`), { killed: true })), timeout);
+
+  for (const name of ["stdout", "stderr"] as const) {
+    child[name]!.setEncoding("utf8").on("data", (chunk: string) => {
+      out[name] += chunk;
+      if (out[name].length <= maxBuffer) return;
+      out[name] = out[name].slice(0, maxBuffer);
+      giveUp(Object.assign(new RangeError(`${name} maxBuffer length exceeded`), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }));
+    });
+  }
+  child.once("exit", () => {
+    endedAt = Date.now();
+    if (process.platform !== "win32") return;
+    // Asked while what it started still runs: a later program is found through one that may end before the limit.
+    setTimeout(() => {
+      if (!ending && !answered) left = listWindows().then((list) => descendants(list, launcher()));
+    }, LEFT_MS).unref();
+  });
+  child.once("error", (error) => {
+    if (!ending) answer(error);
+  });
+  child.once("close", (code, signal) => {
+    if (ending) return;
+    if (code === 0 && signal === null) return answer(null);
+    const command = [file, ...args].join(" ");
+    answer(Object.assign(new Error(`Command failed: ${command}\n${out.stderr}`), { cmd: command, code: code ?? undefined, signal: signal ?? undefined, killed: false }));
   });
 }
 

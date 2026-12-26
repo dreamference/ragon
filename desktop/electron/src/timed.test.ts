@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { execTimed } from "../../shared/server";
+import { descendants, groupLeft, parseListed } from "../../shared/tree";
 import { setDefault } from "./airgapped";
 import { command } from "./platform";
 import { nodeScript } from "./test-ragon";
@@ -113,6 +114,71 @@ describe("a time limit on a call through a shell", () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+});
+
+describe("what an ended launcher left", () => {
+  const second = 1_000_000;
+  // The launcher had the id 100 from second 10 to second 20.
+  const launcher = { pid: 100, from: 10 * second, to: 20 * second };
+  const one = (pid: number, parent: number, start: number) => ({ pid, parent, start: start * second });
+  const ids = (...args: Parameters<typeof descendants>) => descendants(...args).map(({ pid }) => pid);
+
+  it("is found through the parent's id, and through each child's", () => {
+    expect(ids([one(203, 202, 40), one(202, 201, 30), one(201, 100, 11), one(300, 4, 12)], launcher)).toEqual([201, 202, 203]);
+  });
+
+  it("is not what a later or an earlier program with the same id started", () => {
+    expect(ids([one(100, 4, 25), one(201, 100, 26), one(202, 100, 5)], launcher)).toEqual([]);
+    // The id was given away at once: the later program's own start is the bound.
+    expect(ids([one(100, 4, 20.005), one(201, 100, 20.01), one(202, 100, 19)], launcher)).toEqual([202]);
+    // A child whose own id was an older program's, which had started 301.
+    expect(ids([one(201, 100, 15), one(301, 201, 12)], launcher)).toEqual([201]);
+  });
+
+  it("is still known when the program between has ended, but not by its number alone", () => {
+    const known = [one(201, 100, 11), one(202, 201, 12)];
+    expect(ids([one(202, 201, 12), one(203, 202, 30)], launcher, known)).toEqual([202, 203]);
+    expect(ids([one(201, 4, 50), one(202, 4, 50)], launcher, known)).toEqual([]);
+  });
+
+  it("reads the list Windows prints", () => {
+    expect(parseListed("4 0 1798254000000000\r\nnoise\r\n201 100 1798254000123456\r\n")).toEqual([
+      { pid: 4, parent: 0, start: 1798254000000000 }, { pid: 201, parent: 100, start: 1798254000123456 },
+    ]);
+  });
+
+  it("is a group only while a member is as old as the launcher and none has its id", () => {
+    const ended = Date.parse("Sat Dec 26 03:00:10 2026");
+    const old = "  201   100 Sat Dec 26 03:00:09 2026\n";
+    expect(groupLeft(old + "  202   100 Sat Dec 26 03:05:00 2026\n", 100, ended)).toBe(true);
+    expect(groupLeft("  201   999 Sat Dec 26 03:00:09 2026\n", 100, ended)).toBe(false);
+    expect(groupLeft("  202   100 Sat Dec 26 03:05:00 2026\n", 100, ended)).toBe(false);
+    expect(groupLeft(old + "  100   100 Sat Dec 26 03:04:00 2026\n", 100, ended)).toBe(false);
+    expect(groupLeft("", 100, ended)).toBe(false);
+  });
+});
+
+describe("the answer of a call with a time limit", () => {
+  const answer = (script: string, options: { maxBuffer?: number; file?: string } = {}) =>
+    new Promise<{ error: (Error & { code?: unknown; killed?: boolean }) | null; stdout: string; stderr: string }>((resolve) =>
+      execTimed(options.file ?? process.execPath, ["-e", script], { timeout: 10_000, shell: false, maxBuffer: options.maxBuffer }, (error, stdout, stderr) => resolve({ error, stdout, stderr })));
+
+  it("has the exit status and both outputs of a run that failed", async () => {
+    const { error, stdout, stderr } = await answer("process.stdout.write('é'); process.stderr.write('why'); process.exitCode = 3");
+    expect(error).toMatchObject({ code: 3, killed: false });
+    expect(error!.message).toMatch(/^Command failed: .*\nwhy$/s);
+    expect([stdout, stderr]).toEqual(["é", "why"]);
+  });
+
+  it("names a program that is not there", async () => {
+    expect((await answer("", { file: path.join(ROOT, "no-such-program") })).error).toMatchObject({ code: "ENOENT" });
+  });
+
+  it("is an error when there is more output than asked for", async () => {
+    const { error, stdout } = await answer("process.stdout.write('x'.repeat(5000)); setInterval(() => {}, 1000)", { maxBuffer: 100 });
+    expect(error).toMatchObject({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" });
+    expect(stdout).toHaveLength(100);
   });
 });
 
