@@ -565,6 +565,8 @@
 /ragon-rs/src/web.rs                             @dreamference/web
 /ragon-rs/src/images.rs                          @dreamference/web
 
+/desktop/ui/src/admin/pages/power/powerClick.test.tsx      @dreamference/desktop
+/desktop/ui/src/admin/pages/backups/backupsClick.test.tsx  @dreamference/desktop
 /desktop/ui/src/admin/AdminPassword.test.tsx      @dreamference/desktop
 /desktop/ui/src/admin/pages/jobs/jobsEscape.test.tsx  @dreamference/desktop
 /desktop/ui/src/titletips.ts                     @dreamference/desktop
@@ -1712,3 +1714,4 @@
 /desktop/ui/src/desktopMain.testkit.ts           @dreamference/desktop
 /desktop/ui/src/appRevertTurn.test.tsx           @dreamference/desktop
 /desktop/ui/src/appWorktrees.test.tsx            @dreamference/desktop
+/tests/test_windows_acl_local_admin_alias.py        @dreamference/nodes @dreamference/security
