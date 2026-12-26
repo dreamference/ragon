@@ -14,6 +14,13 @@ pub struct Entry {
     pub mask: u32,
 }
 
+/// An access list: whether it is cut off from the folder above, and its entries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct List {
+    pub protected: bool,
+    pub entries: Vec<Entry>,
+}
+
 /// The files in a folder take the entry over.
 pub const FILES: u8 = 1;
 /// The folders in it do.
@@ -27,6 +34,8 @@ pub const INHERITED: u8 = 16;
 
 const ALL: u32 = 0x001F_01FF;
 const MODIFY: u32 = 0x0013_01BF;
+/// The rights with which somebody changes a file or folder.
+pub const CHANGES_IT: u32 = CHANGES;
 /// Stands for whoever makes something in the folder, and for their group.
 const WHOEVER_MAKES_IT: [&str; 2] = ["S-1-3-0", "S-1-3-1"];
 
@@ -68,18 +77,27 @@ fn is_the_nodes(sid: &str, service: &str) -> bool {
     [SID_SYSTEM, SID_ADMINISTRATORS, service].contains(&sid)
 }
 
+/// Whether all `entries` are of the two types that these rules read.
+///
+/// # Errors
+/// One is not.
+pub fn readable(entries: &[Entry]) -> Result<(), String> {
+    match entries.iter().find(|entry| entry.kind > 1) {
+        Some(entry) => Err(format!(
+            "it has an entry of type {}, which this check does not read",
+            entry.kind
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The entries of a folder once it is closed: everybody but the node's own accounts keeps their entry
 /// without the rights to change something, and what is denied stays denied.
 ///
 /// # Errors
 /// An entry of another type, which may admit somebody that these rules do not see.
 pub fn closed(entries: &[Entry], service: &str) -> Result<Vec<Entry>, String> {
-    if let Some(entry) = entries.iter().find(|entry| entry.kind > 1) {
-        return Err(format!(
-            "it has an entry of type {}, which this check does not read",
-            entry.kind
-        ));
-    }
+    readable(entries)?;
     let own = |entry: &Entry| Entry {
         flags: entry.flags & !INHERITED,
         ..entry.clone()
@@ -97,6 +115,24 @@ pub fn closed(entries: &[Entry], service: &str) -> Result<Vec<Entry>, String> {
             .filter(|e| e.mask != 0),
     );
     Ok(after)
+}
+
+/// The entries of something kept in a private folder, without those by which `goes` lets another account
+/// in. What is denied stays denied, and the node's own accounts gain nothing.
+///
+/// # Errors
+/// An entry of another type, which may admit somebody that these rules do not see.
+pub fn private(
+    entries: &[Entry],
+    service: &str,
+    goes: impl Fn(&Entry) -> bool,
+) -> Result<Vec<Entry>, String> {
+    readable(entries)?;
+    Ok(entries
+        .iter()
+        .filter(|e| e.kind == 1 || is_the_nodes(&e.sid, service) || !goes(e))
+        .cloned()
+        .collect())
 }
 
 /// What a file or folder made in one with these entries takes over from it.
@@ -372,6 +408,26 @@ mod tests {
         assert_eq!(allowed(&after, SOMEBODY), [MODIFY; 3]);
         assert_eq!(allowed(&after, USERS), [READ; 3]);
         assert_eq!(below(&above, &after, SERVICE, true), after);
+    }
+
+    #[test]
+    fn what_is_kept_in_a_private_folder_loses_only_the_entries_that_let_others_in() {
+        for before in lists() {
+            let after = private(&before, SERVICE, |_| true).unwrap();
+            nobody_gained(&before, &after);
+            let left = |e: &Entry| e.kind == 1 || is_the_nodes(&e.sid, SERVICE);
+            assert!(after.iter().all(left), "{after:?}");
+            assert_eq!(after.len(), before.iter().filter(|e| left(e)).count());
+        }
+        // What may not go stays, for the look afterwards to refuse; a tight list stays tight.
+        let writes = [entry(0, 0, SID_SYSTEM, ALL), entry(0, 0, USERS, MODIFY)];
+        assert_eq!(private(&writes, SERVICE, |_| false).unwrap(), writes);
+        assert_eq!(
+            private(&writes, SERVICE, |_| true).unwrap(),
+            writes[..1],
+            "the service is not let in where it was not"
+        );
+        assert!(private(&[entry(9, 0, USERS, READ)], SERVICE, |_| true).is_err());
     }
 
     #[test]

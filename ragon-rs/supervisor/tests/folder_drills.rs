@@ -594,6 +594,81 @@ fn an_install_over_kept_data_lets_nobody_read_or_change_more_than_before() {
 
 #[test]
 #[ignore = "makes services and accounts: for a machine that is thrown away"]
+fn what_the_private_folders_kept_is_shut_to_other_readers_by_an_install_and_an_update() {
+    let node = Node::new("inner");
+    let user = Person::new("reads", false);
+    let service = node.service();
+    node.ok(&["install"]);
+    let homes = [node.root().join("web"), node.root().join("standin")];
+    // Each opens by its full path, although nobody else may look into the folder it lies in.
+    let open = |home: &Path| -> Vec<PathBuf> {
+        let (cut_off, own, folder) = (home.join("cut-off"), home.join("own"), home.join("folder"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let inside = folder.join("inside");
+        for file in [&cut_off, &own, &inside] {
+            std::fs::write(file, "kept").unwrap();
+        }
+        set_list(
+            &cut_off,
+            &format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;{})", user.sid),
+        );
+        icacls(&own, &["/grant", &format!("*{}:R", user.sid)]);
+        set_list(
+            &folder,
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)",
+        );
+        icacls(&inside, &["/grant", &format!("*{USERS}:R")]);
+        vec![cut_off, own, folder, inside]
+    };
+    let shut = |when: &str, places: &[PathBuf]| {
+        for place in places {
+            let listed = node.show(when, place);
+            assert!(
+                !user.reads(place) && !user.changes(place),
+                "{}",
+                place.display()
+            );
+            for (who, _, allowed) in &listed.entries {
+                assert!(
+                    !allowed || [SYSTEM, ADMINISTRATORS, &service].contains(&who.as_str()),
+                    "{when}: {} lets {who} in",
+                    place.display()
+                );
+            }
+        }
+    };
+    // An update: the service is stopped, and only the sidecars' folders are prepared.
+    let places = open(&homes[1]);
+    assert!(places.iter().all(|place| user.reads(place)), "open before");
+    let text = node.ok(&["sidecar", "prepare"]);
+    assert!(text.contains("other accounts were let in here"), "{text}");
+    shut("kept, after an update", &places);
+    let text = node.ok(&["sidecar", "prepare"]);
+    assert!(!text.contains("other accounts were let in here"), "{text}");
+    node.ok(&["uninstall"]);
+
+    // An install over both.
+    let places = homes.each_ref().map(|home| open(home)).concat();
+    assert!(places.iter().all(|place| user.reads(place)), "open before");
+    // One that is tight already stays as it is: the service is not let in either.
+    let tight = homes[0].join("tight");
+    std::fs::write(&tight, "kept").unwrap();
+    set_list(&tight, "D:P(A;;FA;;;SY)");
+    let before = Listed::of(&tight).entries;
+    node.ok(&["install"]);
+    shut("kept, after an install", &places);
+    assert_eq!(Listed::of(&tight).entries, before);
+    for place in places.iter().filter(|place| place.is_file()) {
+        assert_eq!(std::fs::read_to_string(place).unwrap(), "kept");
+    }
+    node.ok(&["start"]);
+    node.ok(&["status"]);
+    node.ok(&["stop"]);
+    node.ok(&["uninstall"]);
+}
+
+#[test]
+#[ignore = "makes services and accounts: for a machine that is thrown away"]
 fn another_administrator_updates_the_node_and_any_other_owner_is_refused() {
     const PREPARE: [&str; 2] = ["sidecar", "prepare"];
     let node = Node::new("other");

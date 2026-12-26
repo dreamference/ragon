@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::kept_rights::{CHANGES_IT, Entry, List, below, closed, plain, private, readable, sddl};
 use crate::sidecar_run::{
     Access, SID_ADMINISTRATORS, SID_SYSTEM, is_there, nobody_else_writes, only_theirs,
 };
@@ -44,6 +45,19 @@ pub struct Trust<'a> {
     pub sids: &'a [&'a str],
     /// Whether an account that is none of them is an administrator of this computer. Asked only then.
     pub administrator: &'a dyn Fn(&str) -> Result<bool, String>,
+    /// Who alone may read what is in the folder once it is closed; empty where others may read.
+    pub readers: &'a [&'a str],
+}
+
+/// How far the closing of a private folder goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reach {
+    /// The folder itself: the service may be at work in it.
+    Itself,
+    /// Also who else may read what is in it: the service is stopped.
+    Readers,
+    /// All in it, its owners too: the service never ran.
+    All,
 }
 
 /// What a look found in another administrator's or the installer's name: the place and the owner.
@@ -112,6 +126,14 @@ fn look(
             trusted.push(&owner);
         }
         nobody_else_writes(&aces, &trusted).map_err(refused)?;
+        let reads = |(kind, sid, mask): &&(u8, String, u32)| {
+            *kind == 0 && *mask != 0 && !trust.readers.contains(&sid.as_str())
+        };
+        if let (true, false, Some((_, sid, _))) =
+            (closed, trust.readers.is_empty(), aces.iter().find(reads))
+        {
+            return Err(refused(format!("another account ({sid}) may read it")));
+        }
         if ![SID_SYSTEM, SID_ADMINISTRATORS].contains(&owner.as_str()) {
             theirs.push((place.clone(), owner));
         }
@@ -165,10 +187,125 @@ pub fn close_root(
     })
 }
 
+fn same(a: &Path, b: &Path) -> bool {
+    a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+}
+
+fn sorted(entries: &[Entry]) -> Vec<Entry> {
+    let mut entries = entries.to_vec();
+    entries.sort();
+    entries
+}
+
+fn told(place: &Path, why: impl std::fmt::Display) -> String {
+    format!("{}: {why}", place.display())
+}
+
+/// What is directly in `folder`, and whether each is a folder. Links are passed over.
+fn within(folder: &Path) -> Result<Vec<(PathBuf, bool)>, String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).map_err(|e| told(folder, e))? {
+        let place = entry.map_err(|e| told(folder, e))?.path();
+        match place.symlink_metadata() {
+            Ok(data) if data.file_type().is_symlink() => {}
+            Ok(data) => found.push((place, data.is_dir())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(told(&place, e)),
+        }
+    }
+    Ok(found)
+}
+
+/// Closes the node's own folder `root`, whose entries were `before`, and what takes its access list
+/// from there. Each list is set by itself: setting one the usual way has Windows hand the entries
+/// down, also to what was shut to an account without being cut off. Links are passed over, and so is
+/// `apart`, which is looked at and closed by itself. Tells whose the rest is. `listed` reads a place's
+/// owner and list, `set` sets the list; what cannot be read is not set.
+pub fn close_tree(
+    root: &Path,
+    before: &[Entry],
+    service: &str,
+    apart: &[PathBuf],
+    listed: impl Fn(&Path) -> Result<(String, List), String>,
+    set: impl Fn(&Path, &str) -> Result<(), String>,
+) -> Result<Theirs, String> {
+    let mut owners = Vec::new();
+    let now = listed(root)?.1;
+    let after = closed(before, service).map_err(|why| told(root, why))?;
+    if !now.protected || sorted(&now.entries) != sorted(&after) {
+        set(root, &sddl(true, &after))?;
+    }
+    let mut next = vec![(root.to_path_buf(), after)];
+    while let Some((folder, above)) = next.pop() {
+        for (place, is_folder) in within(&folder)? {
+            if apart.iter().any(|one| same(one, &place)) {
+                continue;
+            }
+            let (owner, list) = listed(&place)?;
+            owners.push((place.clone(), owner));
+            if list.protected {
+                continue;
+            }
+            readable(&list.entries).map_err(|why| told(&place, why))?;
+            let after = below(&above, &list.entries, service, is_folder);
+            if sorted(&list.entries) != sorted(&after) {
+                set(&place, &sddl(false, &after))?;
+            }
+            if is_folder {
+                next.push((place, after));
+            }
+        }
+    }
+    Ok(owners)
+}
+
+/// Takes from all that is in the private `folder` the entries that let another account in, and reads
+/// back what is left. Closing the folder does not reach them: a file that is cut off from it, or has an
+/// entry of its own, keeps its list, and opens by its full path. With `all` every such entry goes. Else
+/// one stays by which an account changes it that is neither in `trusted` nor its owner in `theirs`, for
+/// the look afterwards to refuse. Links are passed over. Tells what was changed.
+pub fn shut_out(
+    folder: &Path,
+    all: bool,
+    service: &str,
+    trusted: &[&str],
+    theirs: &Theirs,
+    listed: impl Fn(&Path) -> Result<(String, List), String>,
+    set: impl Fn(&Path, &str) -> Result<(), String>,
+) -> Result<Vec<PathBuf>, String> {
+    let (mut changed, mut next) = (Vec::new(), vec![folder.to_path_buf()]);
+    while let Some(folder) = next.pop() {
+        for (place, is_folder) in within(&folder)? {
+            let its_owners = |sid: &str| theirs.iter().any(|(p, o)| *p == place && o == sid);
+            let goes = |entry: &Entry| {
+                all || plain(entry.mask) & CHANGES_IT == 0
+                    || trusted.contains(&entry.sid.as_str())
+                    || its_owners(&entry.sid)
+            };
+            let list = listed(&place)?.1;
+            let left = private(&list.entries, service, goes).map_err(|why| told(&place, why))?;
+            if left != list.entries {
+                set(&place, &sddl(list.protected, &left))?;
+                if sorted(&listed(&place)?.1.entries) != sorted(&left) {
+                    return Err(told(&place, "its access list is not the one just set"));
+                }
+                changed.push(place.clone());
+            }
+            if is_folder {
+                next.push(place);
+            }
+        }
+    }
+    Ok(changed)
+}
+
 #[cfg(windows)]
 mod on_windows {
-    use super::{Theirs, Trust, close_between, close_root, look, places, strangers};
-    use crate::kept_rights::{Entry, below, closed, judged, passed_on, sddl};
+    use super::{
+        List, Reach, Theirs, Trust, close_between, close_root, close_tree, look, places, same,
+        shut_out, strangers,
+    };
+    use crate::kept_rights::{judged, passed_on};
     use crate::sidecar::SETTINGS_FILE;
     use crate::sidecar_run::{
         Access, SID_ADMINISTRATORS, SID_SYSTEM, dacl_is_private, no_link_in, private_dir_args, win,
@@ -193,6 +330,10 @@ mod on_windows {
             folder.display(),
             String::from_utf8_lossy(&out.stdout).trim()
         ))
+    }
+
+    fn listed(place: &Path) -> Result<(String, List), String> {
+        win::listed(place).map(|(access, list)| (access.owner, list))
     }
 
     /// The accounts of this node: the service's and the one that installs or updates it.
@@ -247,71 +388,6 @@ mod on_windows {
             .map_err(|e| format!("{}: {e}", folder.display()))
     }
 
-    /// Closes the node's own folder `root`, whose entries were `before`, and what takes its access list
-    /// from there. Each list is set by itself: setting one the usual way has Windows hand the entries
-    /// down, also to what was shut to an account without being cut off. Links are passed over, and so is
-    /// `apart`, which is looked at and closed by itself. Tells whose the rest is.
-    fn close_tree(
-        root: &Path,
-        before: &[Entry],
-        service: &str,
-        apart: &[PathBuf],
-    ) -> Result<Theirs, String> {
-        let mut owners = Vec::new();
-        let told = |place: &Path, why: String| format!("{}: {why}", place.display());
-        let sorted = |entries: &[Entry]| {
-            let mut entries = entries.to_vec();
-            entries.sort();
-            entries
-        };
-        let now = win::listed(root)?.1;
-        let after = closed(before, service).map_err(|why| told(root, why))?;
-        if !now.protected || sorted(&now.entries) != sorted(&after) {
-            win::set_list(root, &sddl(true, &after))?;
-        }
-        let mut next = vec![(root.to_path_buf(), after)];
-        while let Some((folder, above)) = next.pop() {
-            for entry in std::fs::read_dir(&folder).map_err(|e| told(&folder, e.to_string()))? {
-                let place = entry.map_err(|e| told(&folder, e.to_string()))?.path();
-                if apart.iter().any(|one| same(one, &place)) {
-                    continue;
-                }
-                let data = match place.symlink_metadata() {
-                    Ok(data) => data,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => return Err(told(&place, e.to_string())),
-                };
-                if data.file_type().is_symlink() {
-                    continue;
-                }
-                let (Access { owner, .. }, list) = win::listed(&place)?;
-                owners.push((place.clone(), owner));
-                if list.protected {
-                    continue;
-                }
-                if let Some(entry) = list.entries.iter().find(|entry| entry.kind > 1) {
-                    let why = format!(
-                        "it has an entry of type {}, which this check does not read",
-                        entry.kind
-                    );
-                    return Err(told(&place, why));
-                }
-                let after = below(&above, &list.entries, service, data.is_dir());
-                if sorted(&list.entries) != sorted(&after) {
-                    win::set_list(&place, &sddl(false, &after))?;
-                }
-                if data.is_dir() {
-                    next.push((place, after));
-                }
-            }
-        }
-        Ok(owners)
-    }
-
-    fn same(a: &Path, b: &Path) -> bool {
-        a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
-    }
-
     /// Closes the folder that `state_dir` lies in, and what the service reads there whatever sidecars are
     /// installed. Run before the state folder itself is closed. `sidecars` are the sidecars' own folders,
     /// which are left as they are: the install looks at each before it closes it.
@@ -326,6 +402,7 @@ mod on_windows {
         let trust = Trust {
             sids: &trusted,
             administrator: &win::is_administrator,
+            readers: &[],
         };
         win::enable_backup();
         no_link_in(&state_dir)?;
@@ -349,6 +426,7 @@ mod on_windows {
         let above = Trust {
             sids: &above,
             administrator: &win::is_administrator,
+            readers: &[],
         };
         let on_it = |place: &Path| -> Result<Access, String> {
             let (access, list) = win::listed(place)?;
@@ -360,7 +438,14 @@ mod on_windows {
         close_root(root, ours, &above, on_it, |theirs| {
             let mut apart = vec![state_dir.clone(), web.clone(), settings.clone()];
             apart.extend_from_slice(sidecars);
-            let kept = close_tree(root, &before, &accounts.service, &apart)?;
+            let kept = close_tree(
+                root,
+                &before,
+                &accounts.service,
+                &apart,
+                listed,
+                win::set_list,
+            )?;
             strangers(&kept, &trust)
                 .iter()
                 .for_each(|line| println!("{line}"));
@@ -370,22 +455,23 @@ mod on_windows {
         of_the_settings()?;
         // It never takes over who may read the folder it lies in.
         make(&state_dir)?;
-        close_folder(&web, account, true)
+        close_folder(&web, account, Reach::All)
     }
 
     /// Makes one folder private to the service, SYSTEM and the Administrators, who own it from then on, and
-    /// reads back what it has. With `deep` all that is in it is looked at too: before the service ever ran.
-    pub fn close_folder(folder: &Path, account: &str, deep: bool) -> Result<(), String> {
+    /// reads back what it has. `reach` tells how much of what is in it is looked at and closed too.
+    pub fn close_folder(folder: &Path, account: &str, reach: Reach) -> Result<(), String> {
         let accounts = Accounts::of(account)?;
         let (service, installer) = (&accounts.service, &accounts.installer);
         win::enable_backup();
         no_link_in(folder)?;
         close_between(
             folder,
-            deep,
+            reach == Reach::All,
             &Trust {
                 sids: &accounts.trusted(),
                 administrator: &win::is_administrator,
+                readers: &[SID_SYSTEM, SID_ADMINISTRATORS, service],
             },
             win::rights,
             |theirs| {
@@ -396,7 +482,30 @@ mod on_windows {
                 if made && ![SID_SYSTEM, service].contains(&installer.as_str()) {
                     icacls(folder, &["/remove:g", &format!("*{installer}")])?;
                 }
-                icacls(folder, &["/setowner", &format!("*{SID_ADMINISTRATORS}")])
+                icacls(folder, &["/setowner", &format!("*{SID_ADMINISTRATORS}")])?;
+                if reach == Reach::Itself {
+                    return Ok(());
+                }
+                let all = reach == Reach::Readers;
+                let trusted = accounts.trusted();
+                let shut = shut_out(
+                    folder,
+                    all,
+                    service,
+                    &trusted,
+                    theirs,
+                    listed,
+                    win::set_list,
+                )?;
+                if let Some(first) = shut.first() {
+                    println!(
+                        "{}: other accounts were let in here, as in {} more below {}; now only the service, SYSTEM and the Administrators are",
+                        first.display(),
+                        shut.len() - 1,
+                        folder.display()
+                    );
+                }
+                Ok(())
             },
         )?;
         let (protected, aces) = win::dacl(folder)?;
@@ -418,6 +527,7 @@ mod tests {
     const TRUSTED: Trust = Trust {
         sids: &[SID_SYSTEM, SID_ADMINISTRATORS, SERVICE],
         administrator: &|_| Ok(false),
+        readers: &[],
     };
     const MODIFY: u32 = 0x0013_01BF;
     const READ: u32 = 0x0012_00A9;
@@ -500,6 +610,7 @@ mod tests {
         let trust = Trust {
             sids: TRUSTED.sids,
             administrator: &administrator,
+            readers: &[],
         };
         // Whose `config.toml` is, and who else may change it.
         let run = |owner: &str, other: &str| {
@@ -554,6 +665,7 @@ mod tests {
         let trust = Trust {
             sids: TRUSTED.sids,
             administrator: &administrator,
+            readers: &[],
         };
         let known = [
             place("a", SID_SYSTEM),
@@ -610,6 +722,173 @@ mod tests {
         // What cannot be read is refused, not passed over.
         let unread = |_: &Path| Err("its access list cannot be read".to_string());
         assert!(close_between(&dir, true, &TRUSTED, unread, |_| Ok(())).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Access lists by place, as Windows would keep them.
+    struct Lists(std::cell::RefCell<std::collections::HashMap<PathBuf, List>>);
+
+    impl Lists {
+        fn read(&self, place: &Path) -> Result<(String, List), String> {
+            let none = format!("{}: its access list cannot be read", place.display());
+            let list = self.0.borrow().get(place).cloned().ok_or(none)?;
+            Ok((SID_SYSTEM.into(), list))
+        }
+
+        /// Takes the entries that `sddl` spells: it names each account and mask once.
+        fn set(&self, place: &Path, sddl: &str) -> Result<(), String> {
+            let mut lists = self.0.borrow_mut();
+            let list = lists.get_mut(place).unwrap();
+            list.entries
+                .retain(|e| sddl.contains(&format!("{:#x};;;{})", e.mask, e.sid)));
+            Ok(())
+        }
+
+        fn rights(&self, place: &Path) -> Result<Access, String> {
+            let (owner, list) = self.read(place)?;
+            let aces: Vec<_> = list.entries.iter().map(|e| (&*e.sid, e.mask)).collect();
+            access(&owner, &aces)
+        }
+    }
+
+    fn entry(flags: u8, sid: &str, mask: u32) -> Entry {
+        Entry {
+            kind: 0,
+            flags,
+            sid: sid.into(),
+            mask,
+        }
+    }
+
+    #[test]
+    fn what_is_kept_in_a_private_folder_is_closed_to_other_readers_too() {
+        const READERS: Trust = Trust {
+            readers: TRUSTED.sids,
+            ..TRUSTED
+        };
+        let dir = folder("kept");
+        let web = dir.join("web");
+        let (config, below) = (
+            web.join(".config"),
+            web.join(".config").join("dreamference"),
+        );
+        let (file, tight) = (below.join("config.toml"), below.join("tight"));
+        std::fs::write(&tight, "").unwrap();
+        let own = |sid: &str| entry(3, sid, 0x001F_01FF);
+        let list = |protected: bool, entries: &[Entry]| List {
+            protected,
+            entries: entries.to_vec(),
+        };
+        // A folder with an entry of its own, a file cut off from it, and one that is tight already.
+        let start = |mask: u32| {
+            Lists(std::cell::RefCell::new(
+                [
+                    (web.clone(), list(true, &[own(SERVICE)])),
+                    (
+                        config.clone(),
+                        list(false, &[own(SERVICE), entry(3, USERS, READ)]),
+                    ),
+                    (below.clone(), list(false, &[own(SERVICE)])),
+                    (
+                        file.clone(),
+                        list(true, &[own(SID_SYSTEM), entry(0, SOMEBODY, mask)]),
+                    ),
+                    (tight.clone(), list(true, &[own(SID_SYSTEM)])),
+                ]
+                .into(),
+            ))
+        };
+        let run = |lists: &Lists, all: bool, theirs: &Theirs| {
+            let changed = std::cell::RefCell::new(Vec::new());
+            let done = close_between(
+                &web,
+                true,
+                &READERS,
+                |p| lists.rights(p),
+                |_| {
+                    *changed.borrow_mut() = shut_out(
+                        &web,
+                        all,
+                        SERVICE,
+                        TRUSTED.sids,
+                        theirs,
+                        |p| lists.read(p),
+                        |p, text| lists.set(p, text),
+                    )?;
+                    Ok(())
+                },
+            );
+            (done, changed.into_inner())
+        };
+        let lists = start(READ);
+        let kept = lists.read(&tight).unwrap();
+        assert_eq!(
+            run(&lists, false, &Vec::new()),
+            (Ok(()), vec![config.clone(), file.clone()])
+        );
+        assert_eq!(lists.read(&tight).unwrap(), kept, "nobody is let in anew");
+        assert_eq!(lists.read(&file).unwrap().1, list(true, &[own(SID_SYSTEM)]));
+        assert_eq!(run(&lists, false, &Vec::new()), (Ok(()), Vec::new()));
+        // Left open, by a closing that does not reach it, it is refused.
+        let lists = start(READ);
+        let done = close_between(&web, true, &READERS, |p| lists.rights(p), |_| Ok(()));
+        let why = done.unwrap_err();
+        assert!(why.contains(USERS) && why.contains("may read it"), "{why}");
+        // Whoever could change it: refused before a first install, shut out by an update.
+        let shut = |lists: &Lists, all: bool, theirs: &Theirs| {
+            shut_out(
+                &web,
+                all,
+                SERVICE,
+                TRUSTED.sids,
+                theirs,
+                |p| lists.read(p),
+                |p, text| lists.set(p, text),
+            )
+            .unwrap()
+            .contains(&file)
+        };
+        assert!(!shut(&start(MODIFY), false, &Vec::new()));
+        assert!(shut(&start(MODIFY), true, &Vec::new()));
+        assert!(shut(
+            &start(MODIFY),
+            false,
+            &vec![(file.clone(), SOMEBODY.into())]
+        ));
+        assert!(run(&start(MODIFY), false, &Vec::new()).0.is_err());
+        // A list that Windows did not take is no success.
+        let lists = start(READ);
+        let nothing = |_: &Path, _: &str| Ok(());
+        let read = |p: &Path| lists.read(p);
+        let done = shut_out(&web, true, SERVICE, &[], &Vec::new(), read, nothing);
+        assert!(done.unwrap_err().contains("not the one just set"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_place_whose_access_list_cannot_be_read_is_not_given_another() {
+        let dir = folder("unread");
+        let web = dir.join("web");
+        let open = List {
+            protected: false,
+            entries: vec![entry(19, USERS, MODIFY)],
+        };
+        for unread in [&dir, &web] {
+            let set = std::cell::RefCell::new(Vec::new());
+            let read = |place: &Path| {
+                if place == unread {
+                    return Err("whether it inherits its access list cannot be read".to_string());
+                }
+                Ok((SID_SYSTEM.to_string(), open.clone()))
+            };
+            let write = |place: &Path, _: &str| {
+                set.borrow_mut().push(place.to_path_buf());
+                Ok(())
+            };
+            let done = close_tree(&dir, &open.entries, SERVICE, &[], read, write);
+            assert!(done.unwrap_err().contains("cannot be read"));
+            assert!(!set.borrow().iter().any(|place| place.starts_with(unread)));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -695,7 +974,7 @@ mod tests {
                 .contains("it is a link")
         );
         assert!(
-            close_folder(&web, &me, false)
+            close_folder(&web, &me, Reach::Itself)
                 .unwrap_err()
                 .contains("it is a link")
         );

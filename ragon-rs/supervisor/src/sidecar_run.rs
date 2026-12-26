@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::beside_state::Reach;
 use crate::core::Probe;
 use crate::fleet::{Fleet, Made, PortCheck, PortOwner};
 use crate::probe::HttpProbe;
@@ -528,12 +529,27 @@ pub(crate) mod win {
         }
     }
 
+    /// Whether the DACL of `sd` is cut off from the folder above. Not known is an error: "no" would have
+    /// the caller take entries of the place's own for inherited ones.
+    ///
+    /// # Safety
+    /// `sd` points to a security descriptor, or to as many bytes as one has.
+    pub(super) unsafe fn is_cut_off(sd: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR) -> Result<bool, String> {
+        use windows_sys::Win32::Security::{GetSecurityDescriptorControl, SE_DACL_PROTECTED};
+        let (mut control, mut revision) = (0u16, 0u32);
+        // SAFETY: the caller's descriptor and two out-parameters.
+        if unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut revision) } == 0 {
+            return Err(format!("whether it inherits its access list cannot be read: {}", std::io::Error::last_os_error()));
+        }
+        Ok(control & SE_DACL_PROTECTED != 0)
+    }
+
     /// A folder's DACL: whether it is protected from inheritance, and each entry's
     /// `(ace_type, SID string)`.
     pub fn dacl(path: &std::path::Path) -> Result<(bool, Vec<(u8, String)>), String> {
         use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
-        use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED};
+        use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
         let name = wide(&path.display().to_string());
         let mut acl: *mut ACL = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
@@ -553,12 +569,11 @@ pub(crate) mod win {
             if code != 0 {
                 return Err(format!("{}: {}", path.display(), std::io::Error::from_raw_os_error(code as i32)));
             }
-            let mut control: u16 = 0;
-            let mut revision: u32 = 0;
-            let protected = GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0 && control & SE_DACL_PROTECTED != 0;
+            let protected = is_cut_off(sd);
             let aces = aces_of(acl);
             LocalFree(sd.cast());
-            aces.map(|aces| (protected, aces.into_iter().map(|e| (e.kind, e.sid)).collect()))
+            protected
+                .and_then(|protected| Ok((protected, aces?.into_iter().map(|e| (e.kind, e.sid)).collect())))
                 .map_err(|why| format!("{}: {why}", path.display()))
         }
     }
@@ -656,11 +671,7 @@ pub(crate) mod win {
         access_beside(path, FILE_SHARE_READ, true).map(|(access, _)| access)
     }
 
-    /// An access list: whether it is cut off from the folder above, and its entries.
-    pub struct List {
-        pub protected: bool,
-        pub entries: Vec<crate::kept_rights::Entry>,
-    }
+    use crate::kept_rights::List;
 
     /// [`access`] beside such other handles as `share` admits.
     fn access_beside(
@@ -673,7 +684,7 @@ pub(crate) mod win {
         use windows_sys::Win32::Foundation::{LocalFree, PSID};
         use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
         use windows_sys::Win32::Security::{
-            ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+            ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
         };
         use windows_sys::Win32::Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_DATA,
@@ -717,10 +728,10 @@ pub(crate) mod win {
                 return Err(told(std::io::Error::from_raw_os_error(code as i32).to_string()));
             }
             let owner = if sid.is_null() { None } else { sid_string(sid) };
-            let (mut control, mut revision) = (0u16, 0u32);
-            let protected = GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0 && control & SE_DACL_PROTECTED != 0;
+            let protected = is_cut_off(sd);
             let entries = aces_of(acl);
             LocalFree(sd.cast());
+            let protected = protected.map_err(told)?;
             let entries = entries.map_err(told)?;
             let folder = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
             let access = super::Access {
@@ -1256,7 +1267,17 @@ fn within<'a>(folder: &Path, seen: &'a [Seen]) -> std::collections::BTreeMap<&'a
 /// ones too, so one switched on later finds its folder ready. Run by the elevated install; returns
 /// the folders made.
 pub fn make_private_dirs(state_dir: &Path, plans: &[Plan], account: &str) -> Result<Vec<PathBuf>, String> {
-    private_dirs(state_dir, plans, account, false)
+    private_dirs(state_dir, plans, account, Reach::Itself)
+}
+
+/// [`make_private_dirs`] while the service `name` is stopped, as an update has it: who else could read
+/// what a folder holds is shut out too. Beside a running service only the folder itself is closed, as
+/// the service could put another file in the place of one that was just looked at.
+#[cfg(windows)]
+fn make_updated_private_dirs(name: &str, state_dir: &Path, plans: &[Plan], account: &str) -> Result<Vec<PathBuf>, String> {
+    let service = crate::windows_service::query(name).map_err(|e| e.to_string())?;
+    let stopped = service.is_some_and(|service| service.state == "stopped");
+    private_dirs(state_dir, plans, account, if stopped { Reach::Readers } else { Reach::Itself })
 }
 
 /// [`make_private_dirs`] before the service ever ran: what an existing folder holds is looked at too.
@@ -1265,7 +1286,7 @@ pub fn make_first_private_dirs(
     plans: &[Plan],
     account: &str,
 ) -> Result<Vec<PathBuf>, String> {
-    private_dirs(state_dir, plans, account, true)
+    private_dirs(state_dir, plans, account, Reach::All)
 }
 
 /// Each sidecar's own folder, whether it is there or not.
@@ -1280,14 +1301,14 @@ fn private_dirs(
     state_dir: &Path,
     plans: &[Plan],
     account: &str,
-    deep: bool,
+    reach: Reach,
 ) -> Result<Vec<PathBuf>, String> {
     let (folders, _) = here(state_dir);
     let mut made = Vec::new();
     for plan in plans {
         let dir = folders.data(&plan.id);
         #[cfg(windows)]
-        crate::beside_state::close_folder(&dir, account, deep)?;
+        crate::beside_state::close_folder(&dir, account, reach)?;
         #[cfg(not(windows))]
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         made.push(dir);
@@ -1671,7 +1692,7 @@ fn prepare_cli(name: &str, state_dir: &Path, dir: Option<&Path>) -> i32 {
         state_dir,
         plans(state_dir, &dir),
         |n| crate::windows_service::account(n).map_err(|e| e.to_string()),
-        make_private_dirs,
+        |state_dir, plans, account| make_updated_private_dirs(name, state_dir, plans, account),
         |name, rules| crate::firewall::apply_doors(name).and_then(|()| crate::firewall::apply_sidecars(name, rules)),
     );
     // The Linux and Mac nodes keep their own folders and firewall: the folders are made, the rules
@@ -2590,6 +2611,23 @@ mod tests {
         assert_eq!(request_cli(&args("a-SC-b"), PathBuf::new()), 2);
         assert_eq!(request_cli(&["prepare".into(), "--name".into()], PathBuf::new()), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows does not answer for a descriptor of a revision it does not know: that is no "it inherits".
+    #[cfg(windows)]
+    #[test]
+    fn whether_a_list_is_cut_off_is_known_or_an_error() {
+        use windows_sys::Win32::Security::{SE_DACL_PROTECTED, SECURITY_DESCRIPTOR};
+        // SAFETY: a zeroed descriptor is one of revision 0, without owner, group or lists.
+        let mut sd: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+        let mut asked = |revision, control| {
+            (sd.Revision, sd.Control) = (revision, control);
+            // SAFETY: a whole descriptor that outlives the call.
+            unsafe { win::is_cut_off((&mut sd as *mut SECURITY_DESCRIPTOR).cast()) }
+        };
+        assert!(asked(0, SE_DACL_PROTECTED).unwrap_err().contains("cannot be read"));
+        assert_eq!(asked(1, SE_DACL_PROTECTED), Ok(true));
+        assert_eq!(asked(1, 0), Ok(false));
     }
 
     /// Elevated (a box proof): the real folder step and rules for the current user as the account;
