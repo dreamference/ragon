@@ -145,12 +145,24 @@ esac"""
     answer = "\n".join(
         ("Docs egress audit: pass", "Processes started: systemd-run (1), bwrap (1), ragon-docs (1)")
     )
+    program = f'''{record}
+[ "$1" = --help ] && echo usage && exit
+test -e "{loaded}/{{0}}"'''
+    # What the kernel says confines a running program: the image's profile (`_image`), ours once it
+    # is loaded, or none. An empty answer is a label that cannot be read.
+    kernel = f'''case "$1" in
+    /proc/*/attr/apparmor/current) read -r n <"${{1%/attr/*}}/comm" ;;
+    *) exec /usr/bin/cat "$@" ;;
+esac
+if [ -e "{tmp_path}/image-$n" ]; then exec /usr/bin/cat "{tmp_path}/image-$n"; fi
+if [ -e "{loaded}/$n" ]; then echo "ragon-$n (unconfined)"; else echo unconfined; fi'''
     # What the runner says of its rule; None is a runner that cannot be read.
     read = "exit 255" if rule is None else f'[ "$*" = "-n {RULE}" ] && echo {rule}'
     stubs = {
         programs / "sysctl": f"{record}\n{read}",
-        programs / "bwrap": f'{record}\ntest -e "{loaded}/bwrap"',
-        programs / "unshare": f'{record}\ntest -e "{loaded}/unshare"',
+        programs / "bwrap": program.format("bwrap"),
+        programs / "unshare": program.format("unshare"),
+        programs / "cat": kernel,
         programs / "sudo": f"""{record}
 case "$1" in
     tee) cat >"{apparmor}/$(basename "$2")" ;;
@@ -191,6 +203,14 @@ bwrap traced""",
         check=False,
     )
     return done, log.read_text(encoding="utf-8")
+
+
+def _image(tmp_path: Path, program: str, label: str, *, starts: bool) -> None:
+    """The image's own profile confines the program, as the kernel tells it."""
+    (tmp_path / f"image-{program}").write_text(label, encoding="utf-8")
+    if starts:
+        (tmp_path / "loaded").mkdir(exist_ok=True)
+        (tmp_path / "loaded" / program).touch()
 
 
 @linux_only
@@ -279,13 +299,12 @@ def test_a_program_the_image_has_a_profile_for_gets_no_second_one(
 ) -> None:
     workflow, job, name, _, does = case
     # AppArmor attaches neither of two profiles for one path (Ubuntu 26.04 brings one for bwrap).
-    apparmor, loaded = tmp_path / "apparmor.d", tmp_path / "loaded"
-    for folder in (apparmor, loaded):
-        folder.mkdir()
+    apparmor = tmp_path / "apparmor.d"
+    apparmor.mkdir()
+    _image(tmp_path, "bwrap", "bwrap (enforce)\n", starts=True)
     (apparmor / "bwrap-userns-restrict").write_text(
         "profile bwrap /usr/bin/bwrap flags=(attach_disconnected) {\n}\n", encoding="utf-8"
     )
-    (loaded / "bwrap").touch()
     # The real folder has subfolders too.
     (apparmor / "abstractions").mkdir()
     done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
@@ -294,18 +313,44 @@ def test_a_program_the_image_has_a_profile_for_gets_no_second_one(
     assert does is None or does in log
 
 
+# Profiles that name a program and do not attach to it when a step starts it.
+NOT_ATTACHED = {
+    # Ubuntu 26.04's sbuild profiles have this one.
+    "rule": "profile sbuild /usr/bin/sbuild {{\n  /usr/bin/{0} ix,\n}}\n",
+    "rule over two lines": "profile sbuild /usr/bin/sbuild {{\n  /usr/bin/{0}\n    ix,\n}}\n",
+    "rule with a comment": "profile sbuild /usr/bin/sbuild {{\n  /usr/bin/{0} # {{\n    ix,\n}}\n",
+    "child profile": "profile sbuild /usr/bin/sbuild {{\n  profile child /usr/bin/{0} {{\n  }}\n}}\n",
+    "hat": "profile sbuild /usr/bin/sbuild {{\n  ^/usr/bin/{0} {{\n  }}\n}}\n",
+}
+# Headers of a profile that does.
+ATTACHED = {
+    "named": "profile {0} /usr/bin/{0} flags=(attach_disconnected,mediate_deleted) {{",
+    "xattrs": "profile {0} /usr/bin/{0} xattrs=(user.a=b) flags=(complain) {{",
+    "path only": "/usr/bin/{0} (complain) {{ # the image's own",
+    "no space": "/usr/bin/{0}{{",
+    "brace on the next line": "profile {0} /usr/bin/{0} flags=(unconfined) # the image's own\n{{",
+    "no name": "profile /usr/bin/{0} flags=(unconfined) {{",
+    "quoted path": 'profile {0} "/usr/bin/{0}" flags=(unconfined) {{',
+    "alternatives": "profile tools /usr/bin/{{bwrap,unshare}} {{",
+    "glob": "profile tools /usr/bin/*{0}* {{",
+    "variable": "@{{TOOL}}=/usr/bin/{0}\nprofile tools @{{TOOL}} {{",
+    "quoted name": 'profile "the tools" /usr/bin/{0} {{',
+    "path on the next line": "profile tools\n  /usr/bin/{0} {{",
+}
+
+
 @linux_only
+@pytest.mark.parametrize("form", NOT_ATTACHED)
 @pytest.mark.parametrize("case", SHARED)
-def test_a_rule_that_names_the_program_is_not_its_profile(tmp_path: Path, case: tuple) -> None:
+def test_a_profile_that_only_names_the_program_is_not_its_own(
+    tmp_path: Path, case: tuple, form: str
+) -> None:
     workflow, job, name, programs, does = case
-    # Ubuntu 26.04 lets its sbuild profiles start unshare; none of them attaches to unshare itself.
     profiles = tmp_path / "apparmor.d"
     profiles.mkdir()
-    (profiles / "sbuild").write_text(
-        "profile sbuild /usr/bin/sbuild flags=(attach_disconnected mediate_deleted) {\n"
-        "  /usr/bin/unshare ix,\n  /usr/bin/bwrap ix, # {\n  userns,\n}\n",
-        encoding="utf-8",
-    )
+    for program in programs:
+        text = NOT_ATTACHED[form].format(program)
+        (profiles / f"sbuild-{program}").write_text(text, encoding="utf-8")
     done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
     assert done.returncode == 0, log + done.stdout + done.stderr
     loaded = [line.split("/")[-1] for line in log.splitlines() if "apparmor_parser" in line]
@@ -314,47 +359,28 @@ def test_a_rule_that_names_the_program_is_not_its_profile(tmp_path: Path, case: 
 
 
 @linux_only
-@pytest.mark.parametrize(
-    "header",
-    [
-        "profile {0} /usr/bin/{0} flags=(attach_disconnected,mediate_deleted) {{",
-        "profile {0} /usr/bin/{0} xattrs=(user.a=b) flags=(attach_disconnected mediate_deleted) {{",
-        "/usr/bin/{0} (complain) {{ # the image's own",
-        "/usr/bin/{0}{{",
-        "profile /usr/bin/{0} flags=(unconfined) {{",
-        'profile {0} "/usr/bin/{0}" flags=(unconfined) {{',
-        '"/usr/bin/{0}" {{',
-        "profile {0} /usr/bin/{0}\n{{",
-        "profile {0} /usr/bin/{0} flags=(unconfined) # the image's own\n{{",
-    ],
-)
-def test_every_form_of_an_image_profile_header_counts(tmp_path: Path, header: str) -> None:
+@pytest.mark.parametrize("starts", [True, False], ids=["starts", "refused"])
+@pytest.mark.parametrize("form", ATTACHED)
+def test_a_profile_of_the_image_stays_the_only_one(tmp_path: Path, form: str, starts: bool) -> None:
     workflow, job, name, programs, _ = SHARED[0]
-    apparmor, loaded = tmp_path / "apparmor.d", tmp_path / "loaded"
-    for folder in (apparmor, loaded):
-        folder.mkdir()
+    profiles = tmp_path / "apparmor.d"
+    profiles.mkdir()
     for program in programs:
-        (apparmor / f"image-{program}").write_text(
-            header.format(program) + "\n  userns,\n}\n", encoding="utf-8"
-        )
-        (loaded / program).touch()
+        text = ATTACHED[form].format(program) + "\n  userns,\n}\n"
+        (profiles / f"image-{program}").write_text(text, encoding="utf-8")
+        _image(tmp_path, program, "tools (enforce)\n", starts=starts)
     done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
-    assert done.returncode == 0, log + done.stdout + done.stderr
     assert "sudo tee" not in log
     assert "apparmor_parser" not in log
+    assert (done.returncode == 0) == starts, log + done.stdout + done.stderr
+    assert starts or "tools (enforce)" in done.stderr
 
 
 @linux_only
-@pytest.mark.parametrize("with_match", [False, True])
 @pytest.mark.parametrize("case", SHARED)
-def test_incomplete_profile_scan_ends_step(tmp_path: Path, case: tuple, with_match: bool) -> None:
+def test_a_label_that_cannot_be_read_ends_the_step(tmp_path: Path, case: tuple) -> None:
     workflow, job, name, _, does = case
-    profiles = tmp_path / "apparmor.d"
-    profiles.mkdir()
-    # A dangling link gives real grep a read error even when the tests run as root.
-    (profiles / "unreadable").symlink_to(profiles / "missing")
-    if with_match:
-        (profiles / "image-profile").write_text("/usr/bin/bwrap {\n}\n", encoding="utf-8")
+    _image(tmp_path, "bwrap", "", starts=True)
     done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
     assert done.returncode != 0, log
     assert "sudo tee" not in log
@@ -362,6 +388,16 @@ def test_incomplete_profile_scan_ends_step(tmp_path: Path, case: tuple, with_mat
     assert "bwrap --ro-bind" not in log
     assert does is None or does not in log
     assert "::error::" in done.stdout + done.stderr
+
+
+@linux_only
+def test_a_loaded_profile_that_does_not_confine_the_program_ends_the_step(tmp_path: Path) -> None:
+    workflow, job, name, *_ = SHARED[0]
+    _image(tmp_path, "bwrap", "unconfined\n", starts=False)
+    done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
+    assert done.returncode != 0, log
+    assert "runs as unconfined, not under ragon-bwrap" in done.stderr
+    assert "sysctl" not in log
 
 
 def test_no_step_turns_the_rule_off_for_the_whole_runner() -> None:
