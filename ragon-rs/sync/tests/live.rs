@@ -23,6 +23,7 @@ use ragon_web_server::policy::Policy;
 use ragon_web_server::server;
 use ragon_web_server::server::Config;
 use ragon_web_server::server::Server;
+use ragon_web_server::sync_live::ANSWER_THERE;
 use ragon_web_server::sync_store;
 use ragon_web_server::sync_store::Caller;
 use ragon_web_server::sync_store::Upload;
@@ -228,11 +229,15 @@ async fn a_phone_follows_a_turn_on_the_laptop_answers_its_approval_steers_and_st
     }
     assert_eq!((seen["running"].as_bool(), seen["turn"].as_str(), seen["online"].as_bool()), (Some(true), Some("turn-1"), Some(true)));
     assert_eq!(seen["pending"][0]["id"], 41);
+    assert_eq!(seen["whole"], json!([41]), "the agent says that it sent all of the request");
+    // A page that does not say it showed the request gets no approval through, as release 0.9.11.1's.
+    let (status, refused) = command(&base, &phone, json!({ "kind": "approve", "thread": T, "request": 41, "decision": "accept" })).await;
+    assert_eq!((status, refused["error"].as_str()), (400, Some(ANSWER_THERE)));
     assert!(seen["events"].as_array().unwrap().iter().any(|e| e["message"]["params"]["delta"] == "Cleaning up"));
     let hidden: Value = reqwest::Client::new().get(format!("{base}/api/sync/live/{HIDDEN}")).header("Cookie", &phone).send().await.unwrap().json().await.unwrap_or(Value::Null);
     assert!(hidden.get("events").is_none(), "a thread kept on its device is followed by nobody: {hidden}");
     // The phone approves: the laptop's server gets the answer, through the policy.
-    let (status, sent) = command(&base, &phone, json!({ "kind": "approve", "thread": T, "request": 41, "decision": "accept" })).await;
+    let (status, sent) = command(&base, &phone, json!({ "kind": "approve", "thread": T, "request": 41, "decision": "accept", "shown": true })).await;
     assert_eq!(status, 200, "{sent}");
     let answer = heard(&mut heard_rx, |v| v.get("id") == Some(&json!(41)) && v.get("result").is_some()).await;
     assert_eq!(answer["result"]["decision"], "accept");
@@ -329,7 +334,7 @@ async fn the_host_refuses_what_concerns_a_thread_kept_on_this_device_and_answers
     }
     assert_eq!(carry(json!({ "kind": "approve", "thread": T, "request": 51, "decision": "accept" })).await, kept);
     assert_eq!(carry(json!({ "kind": "approve", "thread": T, "request": 52, "decision": "accept" })).await, kept);
-    assert_eq!(carry(json!({ "kind": "approve", "thread": HIDDEN, "request": 53, "decision": "accept" })).await, Ok(Some(T.to_string())));
+    assert_eq!(carry(json!({ "kind": "approve", "thread": HIDDEN, "request": 53, "decision": "accept", "shown": true })).await, Ok(Some(T.to_string())));
     // An answer is sent without waiting for one back: everything heard up to it is in order.
     let mut answered = Vec::new();
     while answered.last() != Some(&json!(53)) {
@@ -435,13 +440,48 @@ async fn an_approval_is_accept_or_decline_of_a_command_or_a_file_change_and_answ
     assert_eq!(carry(json!({ "kind": "approve", "request": 61, "decision": "accept" })).await, Err("this question is answered on the device itself".to_string()));
     assert_eq!(carry(json!({ "kind": "approve", "request": 60, "decision": "decline" })).await, Ok(Some(T.to_string())));
     // A second answer before the server says the request is resolved is refused, not sent.
-    assert!(carry(json!({ "kind": "approve", "request": 60, "decision": "accept" })).await.unwrap_err().contains("no server request 60"));
+    assert!(carry(json!({ "kind": "approve", "request": 60, "decision": "accept", "shown": true })).await.unwrap_err().contains("no server request 60"));
     let answer = heard(&mut heard_rx, |v| v.get("result").is_some()).await;
     assert_eq!(answer, json!({ "id": 60, "result": { "decision": "decline" } }));
     // A message after it: once its turn is answered, the server has heard everything sent before.
     assert_eq!(carry(json!({ "kind": "send", "thread": T, "text": "go on" })).await, Ok(Some(T.to_string())));
     let after: Vec<Value> = heard_so_far(&mut heard_rx);
     assert!(after.iter().all(|v| v.get("result").is_none()), "answered once: {after:?}");
+}
+
+#[tokio::test]
+async fn an_approval_needs_a_page_that_showed_the_request_and_a_request_that_lists_it() {
+    let scratch = scratch("shown");
+    let socket = scratch.0.join("s.sock");
+    let (mut heard_rx, say) = fake_app_server(&socket).await;
+    let (events, mut asked) = mpsc::unbounded_channel();
+    let connection = Connection::open(&socket, events).await.unwrap();
+    connection.attach_loaded(&Settings::default()).await;
+    let (policy, home) = (Policy::embedded(), scratch.0.join("home"));
+    let ask = |id: u64, list: Value| json!({ "id": id, "method": "item/commandExecution/requestApproval", "params": { "threadId": T, "command": "make", "availableDecisions": list } });
+    for request in [ask(41, Value::Null), ask(42, json!(["decline", "cancel"])), ask(43, json!(["accept", "cancel"]))] {
+        say.send(request).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), asked.recv()).await.expect("asked in time").unwrap();
+    }
+    let carry = |command: Value| {
+        let (connection, policy, home) = (connection.clone(), &policy, &home);
+        async move { connection.carry_out(policy, home, &command).await }
+    };
+    // What a hub of release 0.9.11.1 passes on does not say that the request was shown.
+    let remote: Value = serde_json::from_str(include_str!("../../web/vectors/remote-approval.json")).unwrap();
+    let older = |name: &str| remote["recorded"][name]["commands"][0].clone();
+    let there = Err(ANSWER_THERE.to_string());
+    assert_eq!(carry(older("hub_accept")).await, there);
+    assert_eq!(carry(json!({ "kind": "approve", "request": 41, "decision": "accept", "shown": "yes" })).await, there);
+    assert_eq!(carry(json!({ "kind": "approve", "request": 42, "decision": "accept", "shown": true })).await, there);
+    let done = Ok(Some(T.to_string()));
+    assert_eq!(carry(json!({ "kind": "approve", "request": 43, "decision": "accept", "shown": true })).await, done);
+    assert_eq!(carry(older("hub_decline")).await, done);
+    let mut answers = Vec::new();
+    while answers.len() < 2 {
+        answers.push(heard(&mut heard_rx, |v| v.get("result").is_some()).await);
+    }
+    assert_eq!(answers, [json!({ "id": 43, "result": { "decision": "accept" } }), json!({ "id": 41, "result": { "decision": "decline" } })]);
 }
 
 #[cfg(unix)]
@@ -964,7 +1004,7 @@ mod real_app_server {
         let (code, sent) = command(
             &base,
             &phone,
-            json!({ "kind": "approve", "thread": tid, "request": req_1, "decision": "accept" }),
+            json!({ "kind": "approve", "thread": tid, "request": req_1, "decision": "accept", "shown": true }),
         )
         .await;
         assert_eq!(code, 200, "{sent}");
@@ -1023,7 +1063,7 @@ mod real_app_server {
         let (code, approved) = command(
             &base,
             &phone,
-            json!({ "kind": "approve", "thread": tid, "request": req_2, "decision": "accept" }),
+            json!({ "kind": "approve", "thread": tid, "request": req_2, "decision": "accept", "shown": true }),
         )
         .await;
         assert_eq!(code, 200, "{approved}");
