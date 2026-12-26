@@ -253,7 +253,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--peer, --link-key and --link-peers go together")
     try:
         return run(args)
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        RuntimeError,
+        subprocess.CalledProcessError,
+    ) as error:
         print(error)
         return 2
 
