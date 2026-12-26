@@ -213,12 +213,12 @@ class AdvisorServeOnly:
         Raises:
             RuntimeError: A model server still runs, or nobody can tell.
         """
-        if NativeModelServer.here():
-            if NativeModelServer.running():
-                raise RuntimeError(
-                    "The native model server still runs; stop it with `ragon server stop`."
-                )
-            return
+        if NativeModelServer.here() and NativeModelServer.running():
+            raise RuntimeError(
+                "The native model server still runs; stop it with `ragon server stop`."
+            )
+        if NativeModelServer.windows():
+            return True
         try:
             left = self._model_servers()
         except ERRORS as error:
@@ -297,15 +297,14 @@ class AdvisorServeOnly:
         """
         from dreamference.advisor.link_authorization import LinkAuthorization
 
-        if NativeModelServer.here():
-            if state is None:
-                return True
+        if NativeModelServer.here() and state is not None:
             NativeModelServer.hold(self.root)
             if NativeModelServer.running():
                 if NATIVE_SERVER not in state.services_off:
                     state.services_off.append(NATIVE_SERVER)
                 state.write(self.root)
                 NativeModelServer.stop()
+        if NativeModelServer.windows():
             return True
         running = self.running()
         if FORGE in running and self.holds_record():
@@ -461,7 +460,7 @@ class AdvisorServeOnly:
                 left = [*stuck, *self._start_all(names, started, waiting)]
                 state.services_off = [*left, *waiting]
                 state.write(self.root)
-            if not NativeModelServer.here():
+            if not NativeModelServer.windows():
                 self._advertise()
         except (RuntimeError, *ERRORS) as error:
             self.say(f"⚠️  The services that were off were not all started again: {error}")
