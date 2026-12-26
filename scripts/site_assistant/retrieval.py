@@ -185,10 +185,6 @@ STOP: Final[frozenset[str]] = frozenset(
 )
 
 
-# Whole answers, whether or not a page has the word.
-REPLIES: Final[frozenset[str]] = frozenset({"yes", "no", "not"})
-
-
 @dataclass(frozen=True)
 class Passage:
     """One piece of a public page, word for word, with the pieces in other languages by language code."""
@@ -302,7 +298,7 @@ class Section:
             other_style: How its language writes figures.
         """
         return self.digits() == other.digits() and figures.agree(
-            self.blocks, style, other.blocks, other_style
+            [self.title, *self.blocks], style, [other.title, *other.blocks], other_style
         )
 
 
@@ -515,19 +511,6 @@ class SiteIndex:
             for word in WORD.findall(text.lower())
             if word not in STOP
         ]
-
-    def in_their_words(self, text: str) -> bool:
-        """Return True when most words of a text are words of the English pages; a text of figures alone is."""
-        # A single letter is a word in too many languages to tell anything.
-        said = [w for w in WORD.findall(text.lower()) if len(w) > 1 and not w.isdigit()]
-        known = [
-            word
-            for word in said
-            if word in STOP
-            or word in REPLIES
-            or any(one in self._frequency for one in self.words(word))
-        ]
-        return not said or 2 * len(known) > len(said)
 
     @classmethod
     def from_repository(cls, root: Path) -> SiteIndex:

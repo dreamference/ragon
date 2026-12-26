@@ -1,13 +1,17 @@
-"""The prices and other figures of a page and of its translation, compared as values (docs/dev/site-assistant.md)."""
+"""The prices and other figures of a page and of its translation, compared as values (docs/dev/site-assistant.md).
+
+A price is read by one written grammar: the figure, its currency and its period, in the words the pages have for
+them in each language. Whatever that grammar does not read is no price, and the English text is shown.
+"""
 
 from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
-from typing import Final
+from functools import cache
+from typing import Final, NamedTuple
 
 ENGLISH_MARK: Final[str] = ","
 # What stands between thousands in any language, and what is always a decimal sign. A full stop and a comma are one
@@ -27,44 +31,233 @@ CURRENCIES: Final[dict[str, str]] = {
     "\u00a3": "GBP",
 }
 CURRENCY: Final[str] = "|".join(re.escape(sign) for sign in CURRENCIES)
-AMOUNT: Final[re.Pattern[str]] = re.compile(
-    rf"(?<![\d{MARKS}])(?P<first>{NUMBER})[{SPACES}]?(?P<after>{CURRENCY})|"
-    rf"(?P<before>{CURRENCY})[{SPACES}]?(?P<last>{NUMBER})(?!\w)"
+MONEY: Final[str] = (
+    rf"(?P<money>(?P<first>{NUMBER})[{SPACES}]?(?P<after>{CURRENCY})|"
+    rf"(?P<before>{CURRENCY})[{SPACES}]?(?P<last>{NUMBER}))"
 )
-FIGURE: Final[re.Pattern[str]] = re.compile(rf"\d+(?:[{MARKS}]\d+)*")
-SPACED_FIGURE: Final[re.Pattern[str]] = re.compile(NUMBER)
-# A price and its period stand in one sentence, or in one pair of brackets.
+# The words around a price inside a sentence start where a word does.
+NO_WORD: Final[str] = r"(?<!\w)"
+# Where a sentence with a price ends.
+END: Final[str] = r"(?=$|\.(?:\s|$)|[\u3002\u0964\u06d4])"
+# A plan is named in the sentence of its price, or in the pair of brackets.
 SENTENCE: Final[re.Pattern[str]] = re.compile(
     "[()\uff08\uff09\u3002\u0964\u06d4\u061f\uff1f?!;\uff1b\n]|\\.(?=\\s|$)"
 )
-# The words for "month" and "year" in a price, by language. Without its line here, a language has no prices to show.
-PERIODS: Final[dict[str, tuple[str, str]]] = {
-    "ar": (r"شهر", r"سنة|سنو|عام\b"),
-    "bn": (r"মাস", r"বছর|বার্ষিক"),
-    "de": (r"\b(?:monat|mtl)", r"\bjahr|\bjährlich"),
-    "en": (r"\bmonth", r"\byear|\bannual"),
-    "es": (r"\bmes\b|\bmensual", r"\baños?\b|\banual"),
-    "fr": (r"\bmois\b|\bmensuel", r"\ban\b|\bann[ée]|\bannuel"),
-    "ha": (r"\bwata\b", r"\bshekara"),
-    "hi": (r"माह|महीन|मासिक", r"वर्ष|साल|वार्षिक"),
-    "id": (r"\bbulan", r"\btahun"),
-    "ja": (r"月", r"年"),
-    "mr": (r"दरमहा|महिन|मासिक", r"वर्ष|वार्षिक"),
-    "pcm": (r"\bmonth", r"\byear"),
-    "pt": (r"\bm[êe]s\b|\bmensal", r"\banos?\b|\banual"),
-    "ru": (r"\bмесяц|\bежемесячн", r"\bгод|\bежегодн"),
-    "sw": (r"\bmwezi\b", r"\bmwaka\b"),
-    "te": (r"నెల", r"ఏడాది|ఏటా|సంవత్సర"),
-    "tr": (r"\bay(?:lık|da|ı)?\b", r"\byıl"),
-    "ur": (r"ماہانہ|ماہ\b|مہین", r"سال"),
-    "vi": (r"\btháng\b", r"\bnăm\b"),
-    "zh": (r"月", r"年"),
+
+
+@dataclass(frozen=True)
+class Phrases:
+    """All the ways the pages write a price in one language. ``#`` is the price in each.
+
+    Args:
+        month: The price of a month.
+        year: The price of a year.
+        least: A price from which the plan's price starts, around one of the two.
+        whole: The sentences that start with these words. A paragraph of the price alone is always read.
+        inside: The words around a price inside a longer sentence, up to its end.
+    """
+
+    month: str
+    year: str
+    least: str
+    whole: tuple[str, ...]
+    inside: tuple[str, ...]
+
+
+# Without its line here, a language has no prices to show: the English text is shown.
+PRICES: Final[dict[str, Phrases]] = {
+    "ar": Phrases(
+        "# في الشهر",
+        "# في السنة",
+        "ابتداءً من #",
+        ("بالفوترة السنوية (#)",),
+        ("مع الدعم، مقابل #", "لمدة سنة واحدة، بسعر #"),
+    ),
+    "bn": Phrases(
+        "মাসে #",
+        "বছরে #",
+        "# থেকে",
+        ("বছরে বিল (#)",),
+        ("সাপোর্টসহ, #", "বছরে বিল করা হয়, # হারে"),
+    ),
+    "de": Phrases(
+        "# im Monat",
+        "# im Jahr",
+        "ab #",
+        ("Jährlich abgerechnet (#)",),
+        ("mit Support, für #", "für eine Laufzeit von einem Jahr abgerechnet, zu #"),
+    ),
+    "en": Phrases(
+        "# a month",
+        "# a year",
+        "from #",
+        ("Billed yearly (#)",),
+        ("with support, for #", "for a term of one year, at #"),
+    ),
+    "es": Phrases(
+        "# al mes",
+        "# al año",
+        "desde #",
+        ("Facturación anual (#)",),
+        ("con soporte, por #", "por un periodo de un año, a #"),
+    ),
+    "fr": Phrases(
+        "# par mois",
+        "# par an",
+        "à partir de #",
+        ("Facturé à l'année (#)",),
+        ("avec support, pour #", "pour une durée d'un an, à #"),
+    ),
+    "ha": Phrases(
+        "# a wata",
+        "# a shekara",
+        "daga #",
+        ("Ana biya duk shekara (#)",),
+        ("tare da taimako, a kan #", "na wa'adin shekara ɗaya, a kan #"),
+    ),
+    "hi": Phrases(
+        "# प्रति माह",
+        "# प्रति वर्ष",
+        "# से",
+        ("बिल सालाना (#)",),
+        ("सपोर्ट के साथ, # में", "सालाना बनता है, # की दर से"),
+    ),
+    "id": Phrases(
+        "# per bulan",
+        "# per tahun",
+        "mulai #",
+        ("Ditagih per tahun (#)",),
+        ("dengan dukungan, seharga #", "untuk jangka satu tahun, seharga #"),
+    ),
+    "ja": Phrases(
+        "月額 #",
+        "年額 #",
+        "# から",
+        ("年払い\uff08#\uff09",),
+        ("サポート付きで#", "は1年間の契約期間に対する年払いで、# です"),
+    ),
+    "mr": Phrases(
+        "दरमहा #",
+        "वार्षिक #",
+        "# पासून",
+        ("वार्षिक बिल (#)",),
+        ("समर्थनासह, # मध्ये", "मुदतीसाठी # दराने आकारले जाते"),
+    ),
+    "pcm": Phrases(
+        "# for each month",
+        "# for each year",
+        "from #",
+        ("Dem go charge am for year (#)", "na #", "e dey start #"),
+        ("with support, na #", "for year for term of one year, at #"),
+    ),
+    "pt": Phrases(
+        "# por mês",
+        "# por ano",
+        "a partir de #",
+        ("Cobrado por ano (#)",),
+        ("com suporte, por #", "por um período de um ano, a #"),
+    ),
+    "ru": Phrases(
+        "# в месяц",
+        "# в год",
+        "от #",
+        ("Оплата за год (#)",),
+        ("с поддержкой, за #", "на срок в один год по цене #"),
+    ),
+    "sw": Phrases(
+        "# kwa mwezi",
+        "# kwa mwaka",
+        "kuanzia #",
+        ("Inatozwa kwa mwaka (#)",),
+        ("pamoja na msaada, kwa #", "kwa kipindi cha mwaka mmoja, kwa #"),
+    ),
+    "te": Phrases(
+        "నెలకు #",
+        "ఏడాదికి #",
+        "# నుంచి",
+        ("ఏటా బిల్లు (#)",),
+        ("సపోర్ట్\u200cతో సహా, #", "ఏటా బిల్ అవుతుంది: #"),
+    ),
+    "tr": Phrases(
+        "aylık #",
+        "yıllık #",
+        "#'den başlayan",
+        ("Yıllık faturalandırılır (#)",),
+        ("destekle birlikte, #", "dönem için yıllık olarak, # üzerinden faturalandırılır"),
+    ),
+    "ur": Phrases(
+        "ماہانہ #",
+        "فی سال #",
+        "# سے",
+        ("سالانہ بل (#)",),
+        ("سپورٹ کے ساتھ، # میں", "سالانہ بنتا ہے، # کے حساب سے"),
+    ),
+    "vi": Phrases(
+        "# một tháng",
+        "# một năm",
+        "từ #",
+        ("Thanh toán theo năm (#)",),
+        ("kèm hỗ trợ, với giá #", "cho thời hạn một năm, với giá #"),
+    ),
+    "zh": Phrases(
+        "每月 #",
+        "每年 #",
+        "# 起",
+        ("按年计费\uff08#\uff09",),
+        ("AI 和支持服务\uff0c#", "价格为#"),
+    ),
 }
+
+# The units of the pages' measurements, by every way a language writes them.
+UNITS: Final[dict[str, str]] = {
+    **{f"{size}B": f"{size}B" for size in ("K", "M", "G", "T", "P", "Ki", "Mi", "Gi", "Ti", "Pi")},
+    **dict.fromkeys(("GB", "Go", "\u0413\u0411"), "GB"),
+    "tok/s": "tok/s",
+    "ms": "ms",
+    **dict.fromkeys(("s", "sn", "\u0441", "ثانية", "সেকেন্ড", "سیکنڈ"), "s"),
+}
+# Russian writes seconds and "with" the same: a figure before it may have either.
+UNSURE: Final[str] = "\u0441"
+# A unit ends where its word ends; a Chinese or an Indic word goes on without a space.
+UNIT: Final[re.Pattern[str]] = re.compile(
+    rf"[{SPACES}-]?({'|'.join(sorted(map(re.escape, UNITS), key=len, reverse=True))})"
+    r"(?![a-zA-Z0-9\u00c0-\u024f\u0400-\u04ff\u0620-\u06d3\u1e00-\u1eff])"
+)
+# A size before its figure, as Swahili has it: "GB 128". One that follows a figure is that figure's.
+SIZE_FIRST: Final[re.Pattern[str]] = re.compile(
+    rf"(?:^|(?<=[(])|(?<=[^\W\d][{SPACES}]))([KMGTP]i?B)[{SPACES}]$"
+)
+FIGURE: Final[str] = rf"\d+(?:[{MARKS}]\d+)*"
+# A figure with the Latin letters of a name or a unit that stand on it: M5, 32K, Q4.
+READINGS: Final[tuple[re.Pattern[str], ...]] = tuple(
+    re.compile(rf"(?P<name>[A-Za-z]*)(?P<figure>{figure})(?P<letters>[A-Za-z]*)")
+    for figure in (FIGURE, NUMBER)
+)
+# What may stand on a figure and says nothing of its value: brackets, quotation marks and the ends of clauses.
+AROUND: Final[frozenset[str]] = frozenset(
+    '()[]\uff08\uff09\u300c\u300d\u201c\u201d\u201e\u00ab\u00bb":;|\u00b7\uff1a\uff1b\uff0c\u3001\u3002\u060c\u061b\u0964\u06d4'
+)
+# Between two figures: from the one to the other.
+RANGE: Final[frozenset[str]] = frozenset("\u2013\u301c")
+# The ends of a clause or a sentence, when no digit follows.
+STOPS: Final[frozenset[str]] = frozenset(".,?!")
+# What joins a word to the figure after it (AGPL-3.0, fit.ps1), and a figure to the word after it (32K-Lesen, 32K'da).
+JOINS_BEFORE: Final[frozenset[str]] = frozenset("-.")
+JOINS_AFTER: Final[frozenset[str]] = frozenset("-'\u2019")
+# The Unicode categories of letters and the signs on them, and of currency signs.
+LETTERS: Final[frozenset[str]] = frozenset("LM")
+CURRENCY_SIGN: Final[str] = "Sc"
+# A dash or a stroke that stands alone before a figure, in a sentence or between two figures.
+APART: Final[frozenset[str]] = frozenset({"\u2014", "/"})
+
+
+# The languages that may group the digits above a thousand in pairs.
+PAIRED: Final[frozenset[str]] = frozenset({"bn", "hi", "mr", "te", "ur"})
 
 
 @dataclass(frozen=True)
 class Style:
-    """How one language writes figures: the mark between thousands, its period words and the plans' names."""
+    """How one language writes figures: the mark between thousands, and the names of the plans."""
 
     code: str
     mark: str
@@ -75,48 +268,111 @@ class Style:
 class Amount:
     """One price: the plan it is for (its place in ``Style.plans``), its value, currency and period.
 
-    A price that cannot be read keeps its writing as its value, which no other text has.
+    ``least`` is true for a price from which the plan's price starts.
     """
 
     plan: int | None
-    value: Decimal | str
+    value: Decimal
     currency: str
     period: str
+    least: bool
 
 
-def value(written: str, mark: str) -> Decimal | None:
+class Figure(NamedTuple):
+    """One figure that is no price: what it can mean, and everything that stands on it."""
+
+    values: frozenset[Decimal | str]
+    before: str
+    name: str
+    letters: str
+    units: frozenset[str]
+    after: str
+
+    def means(self, other: Figure) -> bool:
+        """Return True when a translated figure can be read as this one, with all that stands on it."""
+        return (
+            self.values <= other.values
+            and self.units <= other.units
+            and (self.before, self.name, self.letters, self.after)
+            == (other.before, other.name, other.letters, other.after)
+        )
+
+
+def value(written: str, mark: str, paired: bool = False) -> Decimal | None:
     """Return the value of a number, or None for one that is not written the way the language writes it.
 
     Args:
-        written: The number, in the digits of any script.
+        written: The number, in the digits of any one script.
         mark: What the language puts between thousands.
+        paired: Whether it may also write 1,20,000.
     """
+    digits = [c for c in written if c.isdigit()]
+    if len({ord(c) - unicodedata.digit(c) for c in digits}) != 1:
+        return None
     said = "".join(str(unicodedata.digit(c)) if c.isdigit() else c for c in written)
     thousands = {c for c in said if c == mark or c in ALWAYS_THOUSANDS}
     said = "".join(c if c.isdigit() else "," if c in thousands else "." for c in said)
     whole, *rest = said.split(".")
     groups = whole.split(",")
     # Thousands in groups of three, or as in India the last three and pairs before them.
-    pairs = len(groups[0]) <= 2 and all(len(group) == 2 for group in groups[1:-1])
+    pairs = paired and len(groups[0]) <= 2 and all(len(group) == 2 for group in groups[1:-1])
     threes = len(groups[0]) <= 3 and all(len(group) == 3 for group in groups[1:-1])
-    grouped = len(groups[-1]) == 3 and (threes or pairs) and not whole.startswith("0")
+    grouped = len(groups[-1]) == 3 and (threes or pairs)
     if len(rest) > 1 or "," in "".join(rest) or len(thousands) > 1:
         return None
-    if len(groups) > 1 and not grouped:
+    if (len(groups) > 1 and not grouped) or (whole.startswith("0") and whole != "0"):
         return None
     return Decimal(".".join(["".join(groups), *rest]))
 
 
-def period(sentence: str, start: int, end: int, code: str) -> str:
-    """Return the period named nearest to the price at ``start`` to ``end``; nothing when none or two are."""
-    near: dict[str, int] = {}
-    for name, words in zip(("month", "year"), PERIODS.get(code, ()), strict=False):
-        for found in re.finditer(words, sentence, re.IGNORECASE):
-            away = max(start - found.end(), found.start() - end)
-            near[name] = min(away, near.get(name, away))
-    least = min(near.values(), default=0)
-    named = [name for name, away in near.items() if away == least]
-    return named[0] if len(named) == 1 else ""
+@cache
+def grammar(code: str) -> tuple[tuple[str, bool, re.Pattern[str]], ...]:
+    """Return the patterns of a language's prices, each with its period and whether it is a lowest price."""
+    said = PRICES.get(code)
+    if said is None:
+        return ()
+
+    def pattern(phrase: str, whole: bool) -> str:
+        first, last = phrase.split("#")
+        # A sentence starts with a capital letter where the language has them.
+        starts = {first, first[:1].upper() + first[1:]} if whole else {first}
+        opening = "|".join(re.escape(one) for one in sorted(starts))
+        return f"{'^' if whole else NO_WORD}(?:{opening}){MONEY}{re.escape(last)}"
+
+    found = []
+    for name, period in (("month", said.month), ("year", said.year)):
+        for least in (False, True):
+            price = said.least.replace("#", period) if least else period
+            found.append((name, least, re.compile(f"{pattern(price, True)}$")))
+            for phrases, whole in ((said.whole, True), (said.inside, False)):
+                found.extend(
+                    (name, least, re.compile(pattern(one.replace("#", price), whole) + END))
+                    for one in phrases
+                )
+    return tuple(found)
+
+
+def read(block: str, style: Style) -> tuple[list[Amount], str]:
+    """Return the prices of one block in their order, without a plan's name above them, and the rest of its text."""
+    found: list[tuple[tuple[int, int], Amount]] = []
+    for period, least, pattern in grammar(style.code):
+        for one in pattern.finditer(block):
+            worth = value(one["first"] or one["last"], style.mark, style.code in PAIRED)
+            if worth is None:
+                continue
+            ends = [0, *(end for cut in SENTENCE.finditer(block) for end in cut.span()), len(block)]
+            start = max(end for end in ends if end <= one.start("money"))
+            stop = min(end for end in ends if end >= one.end("money"))
+            named = [n for n, name in enumerate(style.plans) if name in block[start:stop]]
+            currency = CURRENCIES[one["after"] or one["before"]]
+            plan = named[0] if len(named) == 1 else None
+            found.append((one.span("money"), Amount(plan, worth, currency, period, least)))
+    found.sort(key=lambda each: each[0])
+    rest, at = "", 0
+    for (start, stop), _ in found:
+        rest += block[at:start] + "\n"
+        at = max(at, stop)
+    return [amount for _, amount in found], rest + block[at:]
 
 
 def amounts(blocks: list[str], style: Style) -> list[list[Amount]]:
@@ -126,51 +382,94 @@ def amounts(blocks: list[str], style: Style) -> list[list[Amount]]:
     for block in blocks:
         if block in style.plans:
             under = style.plans.index(block)
-        found.append([])
-        for sentence in SENTENCE.split(block):
-            for one in AMOUNT.finditer(sentence):
-                named = [n for n, name in enumerate(style.plans) if name in sentence]
-                written = one["first"] or one["last"]
-                read = value(written, style.mark)
-                found[-1].append(
-                    Amount(
-                        plan=named[0] if len(named) == 1 else under,
-                        value=f"{style.code}: {written}" if read is None else read,
-                        currency=CURRENCIES[one["after"] or one["before"]],
-                        period=period(sentence, *one.span(), style.code),
-                    )
-                )
+        prices, _ = read(block, style)
+        found.append([replace(one, plan=under) if one.plan is None else one for one in prices])
     return found
 
 
-def readings(block: str, mark: str) -> Iterator[list[set[Decimal | str]]]:
-    """Yield what the figures of a block that are no prices can mean, with and without a space between thousands."""
-    rest = AMOUNT.sub(" ", block)
-    for pattern in (FIGURE, SPACED_FIGURE):
-        # The pages keep the English full stop of a measurement in every language.
-        yield [
-            {read for m in (mark, ENGLISH_MARK) if (read := value(written, m)) is not None}
-            or {written}
-            for written in pattern.findall(rest)
-        ]
+def in_word(c: str) -> bool:
+    """Return True for a letter of any script, and for the signs that are written on letters."""
+    return bool(c) and unicodedata.category(c)[0] in LETTERS
 
 
-def same_figures(block: str, other: str, mark: str) -> bool:
-    """Return True when a translated block states the figures of the English one, in any order.
+def alone(word: str) -> str:
+    """Return a sign that stands beside a figure with a space between them; nothing for a word or a clause's end."""
+    plain = not word or word in APART or any(c in AROUND | STOPS for c in (word[0], word[-1]))
+    return "" if plain or any(c.isalnum() or in_word(c) for c in word) else word
+
+
+def before(text: str) -> str:
+    """Return what stands on a figure, or alone before it, and may change it; nothing for what may not."""
+    last, second = text[-1:], text[-2:-1]
+    if last.isspace():
+        return alone(text.split()[-1] if text.strip() else "")
+    if not last or last in AROUND or in_word(last):
+        return ""
+    joined = (last in JOINS_BEFORE and in_word(second)) or (last in RANGE and second.isdigit())
+    return "" if joined else last
+
+
+def after(text: str) -> str:
+    """Return what stands behind a figure or its unit and may change it; nothing for what may not."""
+    first, second = text[:1], text[1:2]
+    if first.isspace():
+        return alone(text.split()[0] if text.strip() else "")
+    if not first or first in AROUND or in_word(first):
+        return ""
+    joined = (
+        (first in JOINS_AFTER and in_word(second))
+        or (first in STOPS and not second.isdigit())
+        or (first in RANGE and second.isdigit())
+        # German: "1.6- bis 2.0-mal".
+        or text.startswith("- bis ")
+    )
+    return "" if joined else first
+
+
+def figures(text: str, style: Style, pattern: re.Pattern[str]) -> list[Figure]:
+    """Return the figures of a text that are no prices, each with its sign, its unit and what else stands on it."""
+    # The pages keep the English full stop of a measurement in every language.
+    marks = (style.mark, ENGLISH_MARK)
+    found = []
+    for one in pattern.finditer(text):
+        name, written, letters = one["name"], one["figure"], one["letters"]
+        worths = [value(written, mark, style.code in PAIRED) for mark in marks]
+        values = {worth for worth in worths if worth is not None} or {written}
+        unit = UNIT.match(text, one.end("figure"))
+        start, end = one.start(), unit.end() if unit else one.end()
+        letters = "" if unit else letters
+        if not unit and not name and (unit := SIZE_FIRST.search(text[:start])):
+            start = unit.start()
+        found.append(
+            Figure(
+                values=frozenset(values),
+                before=before(text[:start]),
+                name=name,
+                letters=letters,
+                units=frozenset(
+                    {UNITS[unit[1]], *([""] if unit[1] == UNSURE else [])} if unit else {""}
+                ),
+                after=after(text[end:]),
+            )
+        )
+    return found
+
+
+def same_figures(text: str, style: Style, other: str, other_style: Style) -> bool:
+    """Return True when a translated text states the figures of the English one, in any order.
 
     Args:
-        block: The English block.
+        text: The English text, without its prices.
+        style: How English writes figures.
         other: The translated one.
-        mark: What its language puts between thousands.
+        other_style: How its language writes figures.
     """
-    english = [
-        read if (read := value(written, ENGLISH_MARK)) is not None else written
-        for written in FIGURE.findall(AMOUNT.sub(" ", block))
-    ]
-    for figures in readings(other, mark):
-        left = list(figures)
+    english = figures(text, style, READINGS[0])
+    # A space between two groups of digits may stand between thousands, or between two figures.
+    for pattern in READINGS:
+        left = figures(other, other_style, pattern)
         for figure in english:
-            match = next((one for one in left if figure in one), None)
+            match = next((one for one in left if figure.means(one)), None)
             if match is None:
                 break
             left.remove(match)
@@ -180,8 +479,17 @@ def same_figures(block: str, other: str, mark: str) -> bool:
     return False
 
 
+def priced(text: str) -> bool:
+    """Return True when a currency stands in a text."""
+    return any(sign in text for sign in CURRENCIES) or any(
+        unicodedata.category(c) == CURRENCY_SIGN for c in text
+    )
+
+
 def agree(english: list[str], style: Style, other: list[str], other_style: Style) -> bool:
     """Return True when a translation states the prices and figures of the English text, block by block.
+
+    A currency that is left when the prices are read belongs to one that could not be read whole.
 
     Args:
         english: The English blocks.
@@ -189,9 +497,12 @@ def agree(english: list[str], style: Style, other: list[str], other_style: Style
         other: The translated blocks, as many.
         other_style: How their language writes figures.
     """
-    prices = amounts(english, style)
-    if any(prices) and other_style.code not in PERIODS:
+    if amounts(english, style) != amounts(other, other_style):
         return False
-    return prices == amounts(other, other_style) and all(
-        same_figures(one, two, other_style.mark) for one, two in zip(english, other, strict=True)
-    )
+    for one, two in zip(english, other, strict=True):
+        rest, other_rest = read(one, style)[1], read(two, other_style)[1]
+        if priced(rest) or priced(other_rest):
+            return False
+        if not same_figures(rest, style, other_rest, other_style):
+            return False
+    return True
