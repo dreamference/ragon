@@ -1014,8 +1014,28 @@ fn an_interrupted_update_checks_the_destination_before_stopping() {
         is_held,
     );
     // The update saved the absence of the new service file.
-    fs::remove_dir(&folder).unwrap();
-    fs::write(&folder, "occupied").unwrap();
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&folder).unwrap();
+        fs::write(&folder, "occupied").unwrap();
+    }
+    #[cfg(windows)]
+    {
+        // Windows can report a child below a plain file as missing. A junction
+        // pointing back to itself gives a lookup error distinct from absence.
+        let made = Command::new("cmd.exe")
+            .current_dir(&machine.root)
+            .args(["/d", "/c", "mklink", "/J", "lookup", "units"])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        fs::remove_dir(&folder).unwrap();
+        fs::rename(machine.root.join("lookup"), &folder).unwrap();
+    }
+    assert_ne!(
+        fs::symlink_metadata(&service).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
     machine.running = Some(N1.into());
     machine.log.clear();
     let bridge = machine.root.join("bridge.json");
