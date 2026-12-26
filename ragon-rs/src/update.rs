@@ -915,6 +915,11 @@ pub(crate) fn recorded_app(install_dir: &Path) -> anyhow::Result<Option<PathBuf>
 /// where it says. A record whose app is gone (removed by the user) is deleted, so the app is not
 /// brought back.
 pub(crate) fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
+    installed_app_with(install_dir, None)
+}
+
+/// [`installed_app`] with root's user id when the update has root's rights.
+fn installed_app_with(install_dir: &Path, _root: Option<u32>) -> Option<(PathBuf, AppRecord)> {
     if !(cfg!(target_os = "macos") || cfg!(windows) || cfg!(target_os = "linux")) {
         return None;
     }
@@ -2987,6 +2992,56 @@ mod tests {
     }
 
     use super::*;
+
+    /// Tracker #4169: with root's rights the record of the user's folder is a hint, never an order. The
+    /// second argument is who counts as root.
+    #[cfg(unix)]
+    #[test]
+    fn root_takes_the_apps_place_only_from_a_record_that_root_alone_can_change() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().canonicalize().unwrap();
+        let mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(&folder, 0o755);
+        let bin = folder.join("bin");
+        let app = folder.join("Ragon.app");
+        let file = folder.join(APP_RECORD);
+        let record = |path: &Path| {
+            std::fs::write(&file, format_app_record(&AppRecord { path: path.into(), version: "v0.9.10".into() })).unwrap();
+            mode(&file, 0o644);
+        };
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+        let me = std::fs::metadata(&folder).unwrap().uid();
+        let somebody_else = me + 1;
+        let place = |admin| installed_app_with(&bin, admin).map(|(_, record)| record.path);
+
+        record(&app);
+        assert_eq!(place(None), Some(app.clone()), "the user's own update takes it");
+        assert_eq!(place(Some(me)), Some(app.clone()), "a record that only root can change counts");
+        assert_eq!(place(Some(somebody_else)), None, "the record is somebody else's");
+        mode(&file, 0o666);
+        assert_eq!(place(Some(me)), None, "everybody can write the record");
+        mode(&file, 0o644);
+        mode(&folder, 0o777);
+        assert_eq!(place(Some(me)), None, "everybody can put another record there");
+        mode(&folder, 0o755);
+
+        // A record that does not count is not removed either, and a link is not followed.
+        record(&folder.join("gone"));
+        assert_eq!(place(Some(somebody_else)), None);
+        assert!(file.exists(), "the record is the user's to remove");
+        let other = folder.join("other");
+        std::fs::rename(&file, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &file).unwrap();
+        assert_eq!(place(Some(me)), None);
+        assert!(file.is_symlink() && other.exists());
+        std::fs::remove_file(&file).unwrap();
+        record(&folder.join("gone"));
+        assert_eq!(place(None), None);
+        assert!(!file.exists(), "the user's own update forgets an app that is gone");
+    }
+
 
     #[test]
     fn homebrew_owns_updates_only_when_its_marker_is_present() {
