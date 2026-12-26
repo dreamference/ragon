@@ -1182,7 +1182,8 @@ describe("native IDE diffs and undo", () => {
       }
       expect([...new Set(asked)].sort()).toEqual([...servers].sort());
       asked.length = 0;
-      editor.save();
+      // Reverted, not saved: this machine has no such file to write.
+      editor.document.isDirty = false;
       request(8);
       await reply(fixture, "accept", 8);
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: taken ? "accept" : "decline" } }, { id: 8, result: { decision: "accept" } }]);
