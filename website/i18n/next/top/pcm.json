@@ -18,7 +18,7 @@
   "top.benchmarks": "Speed tests",
   "top.community": "Pipul dem",
   "top.d_terminal": "Ask for change inside your repository and check di diff.",
-  "top.d_web": "Ask and Work inside browser, for dis machine only.",
+  "top.d_web": "Ask and Work inside browser: for dis machine only, or, for node wey you don enable, from your network too with your Ragon account.",
   "top.d_phone": "Ask question and get status line from di machine.",
   "top.d_node": "Run di model for DGX Spark, AMD Ryzen AI Max (Linux abi Windows 11) abi Apple silicon Mac.",
   "top.d_linux": "Connect from any Linux PC, abi run Linux AMD Ryzen AI Max node.",
@@ -38,5 +38,7 @@
   "top.d_proof": "Di numbers, with where each one come from.",
   "top.discussions": "Talk-talk",
   "top.d_issues": "Report bug or ask for feature.",
-  "top.d_discussions": "Ask question or share how you dey use Ragon."
+  "top.d_discussions": "Ask question or share how you dey use Ragon.",
+  "top.whitepaper": "Whitepaper (PDF)",
+  "top.d_whitepaper": "Di technology whitepaper"
 }

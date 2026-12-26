@@ -27,8 +27,8 @@ FIT_TABLE='
 ],
 "rows": [
 {"family": "nvidia-gb10", "memory_gb": 128, "os": "linux", "tier": "full", "read_tps": {"value": 2190, "kind": "M"}, "conversations": {"value": 10, "kind": "M"}, "compare": {"date": "2026-11-30"}},
-{"family": "apple-m5", "memory_gb": 128, "os": "macos", "tier": "full", "read_tps": {"value": 934, "kind": "M"}, "write_tps": {"value": 80.6, "kind": "M"}, "first_token_2k_s": {"value": 2.42, "kind": "M"}, "conversations": {"value": 14, "kind": "E"}, "compare": {"date": "2026-11-30"}},
-{"family": "apple-m5", "memory_gb": 64, "os": "macos", "tier": "entry", "read_tps": {"value": 434, "kind": "M"}, "write_tps": {"value": 45.6, "kind": "M"}, "conversations": {"value": 4, "kind": "E"}, "compare": {"date": "2026-11"}},
+{"family": "apple-m5", "memory_gb": 128, "os": "macos", "tier": "full", "read_tps": {"value": 934, "kind": "M"}, "write_tps": {"value": 80.6, "kind": "M"}, "first_token_2k_s": {"value": 2.42, "kind": "M"}, "conversations": {"value": 4, "kind": "E"}, "compare": {"date": "2026-11-30"}},
+{"family": "apple-m5", "memory_gb": 64, "os": "macos", "tier": "entry", "read_tps": {"value": 434, "kind": "M"}, "write_tps": {"value": 45.6, "kind": "M"}, "conversations": {"value": 2, "kind": "E"}, "compare": {"date": "2026-11"}},
 {"family": "amd-gfx1151", "memory_gb": 128, "os": "linux", "tier": "full", "read_tps": {"value": 460, "kind": "M"}, "write_tps": {"value": 38.1, "kind": "M"}, "first_token_2k_s": {"value": 3.93, "kind": "M"}, "conversations": {"value": 3, "kind": "E"}},
 {"family": "amd-gfx1151", "memory_gb": 64, "os": "linux", "tier": "entry"}
 ]}

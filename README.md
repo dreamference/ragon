@@ -33,7 +33,7 @@ Runs on DGX Spark, Linux and Windows 11 on AMD Ryzen AI Max, and Apple silicon M
 <img src="images/readme/plate-acemagic.svg" alt="ACEMAGIC" width="128" height="72">
 <img src="images/readme/plate-bosgame.svg" alt="BOSGAME" width="128" height="72">
 
-**Documentation:** [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/)
+**Documentation:** [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/) · [Read the whitepaper (PDF)](https://dreamference.ai/papers/ragon.pdf)
 
 </div>
 
@@ -54,8 +54,8 @@ These commands only check your machine; they install nothing. To install, use th
 | Chip and memory | Tier | Fit check: reading | Fit check: writing | Conversations at once | Source date |
 |---|---|---|---|---|---|
 | **NVIDIA DGX Spark**<br>128 GB · Linux | Full node | 2190 tok/s measured | 68.2 tok/s measured | 10 measured | 2026-11-21, 2026-11-30 |
-| **Apple M5**<br>128 GB · macOS 27.2+<br><sub>With Q4 projections on by default, short-answer writing reaches 103.1 tok/s (measured 6 December 2026). No image input yet.</sub> | Full node | 934 tok/s measured | 80.6 tok/s measured | 14 estimated | 2026-11-30 |
-| **Apple M5**<br>64 GB · macOS 27.2+ | Entry node | 434 tok/s measured | 45.6 tok/s measured | 4 estimated | 2026-11-23 |
+| **Apple M5**<br>128 GB · macOS 27.2+<br><sub>With Q4 projections on by default, short-answer writing reaches 103.1 tok/s (measured 6 December 2026). No image input yet.</sub> | Full node | 934 tok/s measured | 80.6 tok/s measured | 4 estimated | 2026-11-30 |
+| **Apple M5**<br>64 GB · macOS 27.2+ | Entry node | 434 tok/s measured | 45.6 tok/s measured | 2 estimated | 2026-11-23 |
 | **AMD Ryzen AI Max+ 395**<br>128 GB · Windows<br><sub>Reads and writes 1.6 to 2.0 times as fast as a general local runner on the same machine; warm load is 5.63 s and 32K idle memory is 24.74 GiB (measured 6 December 2026).</sub> | Full node | 508 tok/s measured | 38 tok/s measured | not measured yet | 2026-11-30 |
 | **AMD Ryzen AI Max+ 395**<br>128 GB · Linux | Full node | 450 tok/s measured | 38.1 tok/s measured | 3 estimated | 2026-12-04 |
 | **AMD Ryzen AI Max+ 395**<br>64 GB · Windows | Entry node | 508 tok/s estimated | 38 tok/s estimated | 2 estimated | 2026-11-30 |
@@ -281,7 +281,7 @@ On DGX Spark: DGX OS 7 or Ubuntu 24.04, Docker with the NVIDIA Container Toolkit
 <details>
 <summary><b>Does anything ever go out to the internet?</b></summary>
 
-Only what you or the helper ask for: a web search through a search service that runs on your own machine, and the downloads on first use. With `/airgapped on`, all of it is off.
+Only what you or the helper ask for: a web search through a search service that runs on your own machine, and the downloads on first use. With `/airgapped on`, the agent's sandboxed commands have no network, and web search and page fetch are off. It does not turn off everything: [see what the air gap does not cover](https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions).
 
 </details>
 
@@ -361,14 +361,16 @@ Ragon stays free and open source. Companies that want someone to answer can buy 
 | Plan | Price | What you get |
 |---|---|---|
 | Community | Free | Questions and bug reports go to the [public issue tracker](https://github.com/dreamference/ragon/issues). No reply time is promised. |
-| Business | 5,000 USD a month. Billed yearly (60,000 USD a year). Up to 40 nodes. Introductory price. A node is a machine that serves the model. Users and client computers are unlimited. | Support in business hours, with a reply within one working day. Security notices, and long-term support from the 1.0 release. A video call for serious problems. Available from the 0.9.13 release. |
-| Enterprise | From 10,000 USD a month. Billed yearly (from 120,000 USD a year). Larger clusters and your own terms, agreed in writing. | Faster replies, a named engineer, and help with roll-out and company sign-in, as agreed. Available from the 0.9.13 release. |
+| Business | 5,000 USD a month. Billed yearly (60,000 USD a year). Up to 40 nodes. Introductory price. A node is a machine that serves the model. Users and client computers are unlimited. | Support in business hours, with a first reply within four business hours. Long-term support from the 1.0 release. Signed support agreement, security notices, and 15 months of fixes per long-term release line. A video call for serious problems. Business hours are Monday to Friday, 09:00 to 17:00 UTC. Available from the 0.9.13 release. |
+| Enterprise | From 10,000 USD a month. Billed yearly (from 120,000 USD a year). Larger clusters and your own terms, agreed in writing. | One business hour for serious problems. A named engineer. A first reply within one business hour when nobody can use the node, and within four business hours for other requests. Available from the 0.9.13 release. |
 
 The email address is on the [product site](https://ragon.dreamference.ai/#companies).
 
 Plans, the feature table with what is planned for which release, reply times, deployment and sizing are on the [For companies page](https://ragon.dreamference.ai/en/companies/).
 
 The company papers: [support terms](https://dreamference.ai/legal/support-terms/), [data processing](https://dreamference.ai/legal/data-processing/), [licences](https://dreamference.ai/legal/licences/) and [lifecycle](https://dreamference.ai/legal/lifecycle/).
+
+[Read the technology whitepaper](https://dreamference.ai/papers/ragon.pdf) (PDF).
 
 ## Your code stays on your desk, and you can check that it does
 

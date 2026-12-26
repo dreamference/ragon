@@ -18,7 +18,7 @@
   "top.benchmarks": "Karşılaştırmalı testler",
   "top.community": "Topluluk",
   "top.d_terminal": "Deponuzda bir değişiklik isteyin ve diff'i inceleyin.",
-  "top.d_web": "Tarayıcıda Ask ve Work, yalnızca bu makinede.",
+  "top.d_web": "Tarayıcıda Ask ve Work: yalnızca bu makinede veya etkinleştirdiğiniz bir düğümde Ragon hesabınızla ağınızdan da.",
   "top.d_phone": "Bir soru sorun ve makineden bir durum satırı alın.",
   "top.d_node": "Modeli DGX Spark, AMD Ryzen AI Max (Linux veya Windows 11) veya Apple silicon Mac üzerinde çalıştırın.",
   "top.d_linux": "Herhangi bir Linux bilgisayardan bağlanın veya Linux AMD Ryzen AI Max düğümü çalıştırın.",
@@ -38,5 +38,7 @@
   "top.d_proof": "Sayılar ve her birinin kaynağı.",
   "top.discussions": "Tartışmalar",
   "top.d_issues": "Bir hatayı bildirin veya özellik isteyin.",
-  "top.d_discussions": "Bir soru sorun veya Ragon'u nasıl kullandığınızı paylaşın."
+  "top.d_discussions": "Bir soru sorun veya Ragon'u nasıl kullandığınızı paylaşın.",
+  "top.whitepaper": "Teknik inceleme (PDF)",
+  "top.d_whitepaper": "Teknoloji teknik incelemesi"
 }

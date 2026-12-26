@@ -6,6 +6,7 @@ mode on a temporary copy. Reads files only; no machine, no network.
 
 import importlib.util
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -211,3 +212,60 @@ def test_a_missing_row_source_and_an_unhashable_family_are_caught(copy_root: Pat
     errors = _edit(copy_root, change)
     assert any("source" in e and "none.md" in e for e in errors)
     assert any("unknown family" in e for e in errors)
+
+
+def test_the_mac_conversation_counts_are_what_the_node_starts_with():
+    """The front page's fit table and the companies page state one figure (#3706)."""
+    from dreamference.hardware.metal_recipes import METAL_PLANNED_CONVERSATIONS
+
+    root = Path(__file__).resolve().parents[1]
+    table = json.loads((root / "release" / "fit-table.json").read_text(encoding="utf-8"))
+    stated = {
+        row["memory_gb"]: row["conversations"]["value"]
+        for row in table["rows"]
+        if row["os"] == "macos" and "conversations" in row
+    }
+    assert stated == METAL_PLANNED_CONVERSATIONS
+    words = {2: "two", 4: "four"}
+    companies = json.loads(
+        (root / "website" / "i18n" / "next" / "companies" / "en.json").read_text(encoding="utf-8")
+    )
+    for memory_gb, key in ((64, "companies.page_m5pro"), (128, "companies.page_m5max")):
+        said = f"{words[METAL_PLANNED_CONVERSATIONS[memory_gb]]} conversations at once"
+        assert said in companies[key].lower()
+    pages = [root / "website" / "index.html", *sorted(root.glob("website/*/index.html"))]
+    pages = [page for page in pages if '<table class="fit-table"' in page.read_text("utf-8")]
+    assert len(pages) > len(("root", "en"))
+    for page in pages:
+        front = page.read_text(encoding="utf-8")
+        assert _front_page_mac_counts(front) == METAL_PLANNED_CONVERSATIONS, page
+
+
+def _front_page_mac_counts(front: str) -> dict[int, int]:
+    """Memory size to conversation count, of the Mac rows of a front page's fit table."""
+    counts = {}
+    body = front.split('<table class="fit-table"', 1)[1].split("</table>", 1)[0]
+    for chip_row in body.split("<tr>"):
+        memory = re.search(r'<span class="fit-meta">(\d+)[^<]*macOS', chip_row)
+        cells = chip_row.split("<td")[1:]
+        # The cells after the chip's: tier, reading, writing, conversations, source date.
+        value = re.search(r'<span class="fit-val">(\d+)</span>', cells[3]) if memory else None
+        if value:
+            counts[int(memory[1])] = int(value[1])
+    return counts
+
+
+def test_the_table_inside_fit_sh_states_the_mac_conversation_counts():
+    """fit.sh answers from its own copy of the table when it cannot fetch one (#3706)."""
+    from dreamference.hardware.metal_recipes import METAL_PLANNED_CONVERSATIONS
+
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "scripts" / "fit" / "fit.sh").read_text(encoding="utf-8")
+    block = script.split("# --- fit-table begin ---", 1)[1].split("# --- fit-table end ---", 1)[0]
+    table = json.loads(block[block.index("{") : block.rindex("}") + 1])
+    stated = {
+        row["memory_gb"]: row["conversations"]["value"]
+        for row in table["rows"]
+        if row["os"] == "macos" and "conversations" in row
+    }
+    assert stated == METAL_PLANNED_CONVERSATIONS

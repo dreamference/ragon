@@ -18,7 +18,7 @@
   "top.benchmarks": "Tolok ukur",
   "top.community": "Komunitas",
   "top.d_terminal": "Minta perubahan di repositori Anda dan tinjau diff-nya.",
-  "top.d_web": "Ask and Work di browser, hanya di mesin ini.",
+  "top.d_web": "Ask and Work di browser: hanya di mesin ini atau, di node yang Anda aktifkan, juga dari jaringan Anda dengan akun Ragon Anda.",
   "top.d_phone": "Ajukan pertanyaan dan dapatkan baris status dari mesin.",
   "top.d_node": "Jalankan model di DGX Spark, AMD Ryzen AI Max (Linux atau Windows 11), atau Mac Apple silicon.",
   "top.d_linux": "Terhubung dari PC Linux mana pun, atau jalankan node Linux AMD Ryzen AI Max.",
@@ -38,5 +38,7 @@
   "top.d_proof": "Angka-angkanya, beserta asal setiap angka.",
   "top.discussions": "Diskusi",
   "top.d_issues": "Laporkan bug atau minta fitur.",
-  "top.d_discussions": "Ajukan pertanyaan atau bagikan cara Anda memakai Ragon."
+  "top.d_discussions": "Ajukan pertanyaan atau bagikan cara Anda memakai Ragon.",
+  "top.whitepaper": "Buku putih (PDF)",
+  "top.d_whitepaper": "Buku putih teknologi"
 }

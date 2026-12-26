@@ -6,5 +6,6 @@
   "hero.demo_pill": "Demostración en vivo",
   "hero.requirements": "Comprueba si tu equipo puede ejecutar Ragon",
   "hero.intro": "Ragon ejecuta IA en tu propio equipo, sin cuenta en la nube.",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.whitepaper": "Leer el documento técnico"
 }

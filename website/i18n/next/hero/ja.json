@@ -6,5 +6,6 @@
   "hero.demo_pill": "ライブデモ",
   "hero.requirements": "お使いのマシンで Ragon を実行できるか確認する",
   "hero.intro": "Ragon は、クラウドアカウントなしで、あなた自身のマシン上で AI を動かします。",
-  "hero.github": "GitHub"
+  "hero.github": "GitHub",
+  "hero.whitepaper": "ホワイトペーパーを読む"
 }

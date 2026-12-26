@@ -28,7 +28,7 @@ No cloud account. Your own nodes do ask you to sign in: one node, the primary, k
 
 ### Does anything ever reach the internet?
 
-Only what you or the agent asks for, such as a web search. [Privacy & security](../reference/privacy.md#what-reaches-the-network-and-when) lists every case, and `/airgapped on` turns all of it off.
+Only what you or the agent asks for, such as a web search. [Privacy & security](../reference/privacy.md#what-reaches-the-network-and-when) lists every case. With `/airgapped on`, the agent's sandboxed commands have no network, and web search and page fetch are off. It does not turn off everything: [see what the air gap does not cover](../reference/privacy.md#air-gapped-sessions).
 
 ### Does `/airgapped on` work on a Mac?
 

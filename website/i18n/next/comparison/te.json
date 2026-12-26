@@ -3,7 +3,7 @@
   "comparison.row.licence": "లైసెన్స్ రకం",
   "comparison.row.where": "ఎక్కడ నడుస్తుంది",
   "comparison.row.phone_home": "ఇంటికి కాల్ చేసే కనెక్షన్లు",
-  "comparison.ragon.licence": "LICENSE ప్రకారం",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "మీ యంత్రంపై",
   "comparison.ragon.phone_home": "0, audit egress ద్వారా ధృవీకరించబడింది",
   "comparison.ollama.licence": "MIT",
