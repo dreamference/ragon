@@ -885,6 +885,7 @@ def launch_for_real(monkeypatch, at_the_gate=lambda: None) -> None:
     manager.process.wait(timeout=30)
 
 
+@pytest.mark.usefixtures("airgap_off")
 def test_a_setup_waits_until_a_server_start_has_its_container_and_stops_it(box, monkeypatch):
     """In between neither the half nor the container is there for the other one to see (#3887)."""
     box.set_containers({SERVER: "exited"})
@@ -902,6 +903,7 @@ def test_a_setup_waits_until_a_server_start_has_its_container_and_stops_it(box, 
     assert SERVER in AdvisorState.read(box.root).services_off
 
 
+@pytest.mark.usefixtures("airgap_off")
 def test_a_launch_on_a_machine_with_a_half_removes_and_creates_nothing(advisor, monkeypatch):
     advisor.set_containers({SERVER: "exited"})
     with pytest.raises(SystemExit):
@@ -927,6 +929,7 @@ def held(box):
     holder.join(timeout=30)
 
 
+@pytest.mark.usefixtures("airgap_off")
 def test_a_launch_waits_for_the_remove_that_asked_for_it(box, held, monkeypatch):
     """`advisor remove` starts the server while it still holds the lock."""
     box.set_containers({})
@@ -935,6 +938,7 @@ def test_a_launch_waits_for_the_remove_that_asked_for_it(box, held, monkeypatch)
     assert box.states() == {SERVER: "running"}
 
 
+@pytest.mark.usefixtures("airgap_off")
 def test_a_launch_that_waits_too_long_refuses_and_creates_nothing(box, held, monkeypatch):
     box.set_containers({SERVER: "exited"})
     monkeypatch.setattr("dreamference.advisor.serve_only.ADMISSION_WAIT_S", 0.3)

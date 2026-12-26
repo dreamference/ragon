@@ -352,17 +352,24 @@ class AdvisorService:
         else:
             self._text_only(state, on=True)
         state.write(root)  # the engine reads the peer from here
-        others = AdvisorServeOnly(root, self.say)
-        others.turn_off(state)  # the model needs their memory
-        others.refuse_beside_a_server()
-        self.say(
-            f"Starting {self.env.layout.called(half)}; loading the model can take some minutes."
-        )
-        engine.load(self.store.dir, half)
+        AdvisorServeOnly(root, self.say).turn_off(state)  # the model needs their memory
+        self._load(half)
         state.url, state.ca_file = engine.endpoint()
         LinkBinding.write(root, state.peer, state.url, state.ca_file)
         state.installed = True
         state.write(root)
+
+    def _load(self, half: int) -> None:
+        """Loads this machine's part of the model, unless a model server holds the memory.
+
+        Raises:
+            RuntimeError: A model server still runs, or nobody can tell.
+        """
+        AdvisorServeOnly(self.env.root, self.say).refuse_beside_a_server()
+        self.say(
+            f"Starting {self.env.layout.called(half)}; loading the model can take some minutes."
+        )
+        self.env.engine.load(self.store.dir, half)
 
     def _undo(self, before: SetupSnapshot, error: BaseException, off: list[str]) -> None:
         """Puts this box back as it was before a setup that failed, an earlier engine included.
@@ -383,10 +390,7 @@ class AdvisorService:
         ]
         half = before.state.half
         if before.state.installed and half is not None:
-            steps += [
-                AdvisorServeOnly(self.env.root, self.say).refuse_beside_a_server,
-                lambda: self.env.engine.load(self.store.dir, half),
-            ]
+            steps.append(lambda: self._load(half))
         clean = True
         for step in steps:
             try:
