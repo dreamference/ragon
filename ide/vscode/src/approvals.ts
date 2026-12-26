@@ -176,7 +176,6 @@ export class ApprovalSession {
       for (const key of ended) this.items.delete(key);
       return;
     }
-    if (!this.documents) return;
     const item = record(params.item);
     const patch = frame.method === "item/fileChange/patchUpdated";
     const done = frame.method === "item/completed";
@@ -192,7 +191,7 @@ export class ApprovalSession {
     this.items.set(key, { turn, changes, shown: shownChanges(raw, "with texts"), digest });
     if (this.items.size > MAX_ITEMS) this.items.delete(this.items.keys().next().value!);
     if (this.waiting) this.changed?.();
-    if (done && item?.status === "completed" && changes) void this.warnLanded(key, this.documents);
+    if (done && item?.status === "completed" && changes && this.documents) void this.warnLanded(key, this.documents);
   }
 
   /** One file change request, kept also when it does not say what it is about: such a request takes no Accept. */
@@ -250,20 +249,24 @@ export class ApprovalSession {
    * diff's title bar before it offers Accept, and again when an answer is sent. Refusing is always possible;
    * a decision not known here is guarded.
    */
-  private refusal(request: Pending, decision: unknown): string | null {
+  private refusal(request: Pending, decision: unknown, running = true): string | null {
     if (REFUSING.includes(decision as string)) return null;
-    // Without native diffs no file of a change is tracked: then only whether the change is in progress is known.
+    // A change that is over takes nothing but a refusal, whatever else is wrong with the answer (#4227).
+    if (this.asked.seen(request.id)?.state === "over") return stringsFor(this.locale()).approvalOver;
+    // Unsaved edits are known only with native diffs; what the request is and takes is known with them or without.
     const documents = this.documents;
-    const shape = documents ? this.dirtyBlock(request.item, documents) ?? this.notTaken(request, decision, documents) : null;
-    return shape ?? this.notRunning(request);
+    const shape = (documents ? this.dirtyBlock(request.item, documents) : null) ?? this.notTaken(request, decision);
+    // Whether the change is in progress is asked last: whatever else is wrong with the answer is named first.
+    return shape ?? (running ? this.notRunning(request) : null);
   }
 
   /** Why the request does not take this approving answer, whatever is open in the editor; null when it does. */
-  private notTaken(request: Pending, decision: unknown, documents: DiffDocuments): string | null {
+  private notTaken(request: Pending, decision: unknown): string | null {
     const item = request.item === null ? undefined : this.items.get(request.item);
+    const strings = this.documents?.strings ?? stringsFor(this.locale());
     // Files the host cannot name are files nobody checked, for unsaved edits or anything else.
-    if (!request.whole || !item?.shown || !item.changes) return documents.strings.approvalUnshown;
-    return request.offered.includes(decision as string) ? null : documents.strings.approvalNotOffered;
+    if (!request.whole || !item?.shown || !item.changes) return strings.approvalUnshown;
+    return request.offered.includes(decision as string) ? null : strings.approvalNotOffered;
   }
 
   /** The one request the given diff can answer. */
@@ -285,7 +288,7 @@ export class ApprovalSession {
   /** Whether the title bar of `shown` offers Accept. Unsaved edits do not hide it: pressing it names the file to save. */
   offersAccept(shown: ShownProposal): boolean {
     const request = this.requestOf(shown);
-    return this.documents !== null && request !== null && this.notTaken(request, "accept", this.documents) === null &&
+    return this.documents !== null && request !== null && this.notTaken(request, "accept") === null &&
       this.notRunning(request) === null && this.showsAll(shown, request) && !request.stale;
   }
 
@@ -295,7 +298,8 @@ export class ApprovalSession {
     const request = this.requestOf(shown);
     if (!documents || !request) return stringsFor(this.locale()).approvalGone;
     if (decision === "accept") {
-      const blocked = this.refusal(request, decision);
+      // Whether the change is in progress is asked by `sendChecked`, after what this diff shows of it.
+      const blocked = this.refusal(request, decision, false);
       if (blocked) return blocked;
       if (!this.showsAll(shown, request)) return documents.strings.approvalPartial;
       if (request.stale) return documents.strings.approvalReplaced;
@@ -358,9 +362,12 @@ export class ApprovalSession {
   /** Why the change of this request takes no approval now (#4227): it is over, or nobody said that it is in progress. */
   private notRunning(request: Pending): string | null {
     const seen = this.asked.seen(request.id);
-    if (seen?.state === "over") return stringsFor(this.locale()).approvalOver;
-    // Also one that nobody told, or whose files cannot be read.
-    return this.asked.passes(request.id, seen) ? null : stringsFor(this.locale()).approvalNotRunning;
+    const strings = stringsFor(this.locale());
+    if (seen?.state === "over") return strings.approvalOver;
+    if (this.asked.passes(request.id, seen)) return null;
+    // A newer request or message about the change took this one's place: that is the reason named. Otherwise also one
+    // that nobody told, or whose files cannot be read.
+    return request.stale ? strings.approvalReplaced : strings.approvalNotRunning;
   }
 
   private dirtyBlock(item: string | null, documents: DiffDocuments): string | null {

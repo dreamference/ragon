@@ -1163,19 +1163,21 @@ describe("native IDE diffs and undo", () => {
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
     }));
 
-    test("the change ends while the title bar's question is open: nothing is accepted", () => surface(async (fixture) => {
+    // The title bar asks no question of its own any more (#4011): a request with more than its diff shows is answered in the
+    // panel, and once its change has ended neither place accepts it.
+    test("the change of a request the title bar cannot answer ends: nothing is accepted", () => surface(async (fixture) => {
       local(fixture, "file.txt");
       fixture.start();
       fixture.item([update("file.txt")], false);
       ask(fixture, 7, { grantRoot: "/granted" });
       await run(OPEN_DIFF_COMMAND);
-      registered.confirm = true;
-      registered.beforeConfirm = async () => {
-        registered.beforeConfirm = undefined;
-        started(fixture, { status: "declined" });
-      };
       await run(ACCEPT_DIFF_COMMAND);
-      expect(registered.warnings).toEqual([STRINGS.approvalWhole, STRINGS.approvalOver]);
+      expect(registered.warnings).toEqual([STRINGS.approvalPartial]);
+      started(fixture, { status: "declined" });
+      registered.warnings.length = 0;
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(registered.warnings).toEqual([STRINGS.approvalOver]);
+      await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalOver);
       expect(answers(fixture.child)).toEqual([]);
     }));
 
@@ -1570,7 +1572,7 @@ describe("native IDE diffs and undo", () => {
         fixture.start("t1", "u1");
         const params = { ...entry.params, threadId: "t1", turnId: "u1", itemId: "i1" };
         const about = { threadId: "t1", turnId: "u1" };
-        if (entry.changes) fixture.emit("item/started", { ...about, item: { type: "fileChange", id: "i1", changes: filled(entry.changes) } });
+        if (entry.changes) fixture.emit("item/started", { ...about, item: { type: "fileChange", id: "i1", status: "inProgress", changes: filled(entry.changes) } });
         if (entry.ran) fixture.emit("item/started", { ...about, item: { type: "commandExecution", id: "i1", command: entry.ran } });
         fixture.child.emit({ id: 7, method: entry.method, params });
         const seen = { ...card(fixture), ...(entry.ran && !entry.params.command ? { item: { command: entry.ran } } : {}) };
@@ -1880,6 +1882,11 @@ describe("native IDE diffs and undo", () => {
     }
     const patched = (fixture: ReturnType<typeof withSurface>, changes: unknown, itemId = "patch") =>
       fixture.emit("item/fileChange/patchUpdated", { threadId: "thread", turnId: "turn", itemId, changes });
+    /** The change begins as the server says it does, and its list is updated: only a change in progress takes an approval (#4227). */
+    const begun = (fixture: ReturnType<typeof withSurface>, changes: unknown, itemId = "patch") => {
+      fixture.emit("item/started", { threadId: "thread", turnId: "turn", item: { id: itemId, type: "fileChange", status: "inProgress", changes } });
+      patched(fixture, changes, itemId);
+    };
 
     describe("the cases every approval card is held to", () => {
       type Case = { name: string; method: string; params: Record<string, unknown>; changes?: unknown[]; approve: boolean; shown: { unshown: string[] } };
@@ -1906,7 +1913,7 @@ describe("native IDE diffs and undo", () => {
 
       test.each(cases.map((entry) => [entry.name, entry] as const))("panel: %s", (_name, entry) => surface(async (fixture) => {
         setUp(fixture);
-        if (entry.changes) patched(fixture, filled(entry.changes), "i1");
+        if (entry.changes) begun(fixture, filled(entry.changes), "i1");
         ask(fixture, 7, here(entry.params), "i1");
         const refused = reason(entry);
         if (refused) {
@@ -1923,7 +1930,7 @@ describe("native IDE diffs and undo", () => {
       describe.each([["title bar", false], ["diff", true]] as const)("%s", (_place, byAddress) => {
         test.each(cases.map((entry) => [entry.name, entry] as const))("%s", (_name, entry) => surface(async (fixture) => {
           setUp(fixture);
-          patched(fixture, [update("open.txt")], "i1");
+          begun(fixture, [update("open.txt")], "i1");
           ask(fixture, 1, {}, "i1");
           await run(OPEN_DIFF_COMMAND);
           expect(offered()).toEqual([[registered.tabs[0].input.modified!.toString()], true]);
@@ -1996,7 +2003,7 @@ describe("native IDE diffs and undo", () => {
       ["a move", [{ ...update("file.txt"), kind: { type: "update", move_path: "new.txt" } }], {}],
       ["a move in the older spelling", [{ ...update("file.txt"), kind: { type: "update", movePath: "new.txt" } }], {}],
       ["a new file with nothing in it", [{ path: "new.txt", kind: { type: "add" }, diff: "" }], {}],
-    ])("a diff that does not show the whole request has no Accept, and the panel has: %s", (_name, changes, extra) =>
+    ])("a diff that does not show the whole request has no Accept, and the panel has: %s", (name, changes, extra) =>
       surface(async (fixture) => {
         local(fixture, "file.txt");
         local(fixture, "other.txt");
@@ -2012,8 +2019,13 @@ describe("native IDE diffs and undo", () => {
           expect(registered.warnings).toEqual([STRINGS.approvalPartial]);
         }
         expect(answers(fixture.child)).toEqual([]);
-        await reply(fixture, "accept");
-        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+        // Whether the change is in progress is read from a list in the spelling the server uses now (#4227): a move in
+        // the older one is not read there, so the panel only declines it.
+        const older = name === "a move in the older spelling";
+        if (older) await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalNotRunning);
+        const decision = older ? "decline" : "accept";
+        await reply(fixture, decision);
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision } }]);
       }));
 
     /** Opens the diff of one file, the last one offered. */
@@ -2111,12 +2123,14 @@ describe("native IDE diffs and undo", () => {
       await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalUnshown);
       patched(fixture, [update("file.txt")]);
       await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalReplaced);
+      // What was known of the change is not known any more: it takes an approval once it is told in progress again (#4227).
+      fixture.item([update("file.txt")], false);
       ask(fixture, 7, { startedAtMs: 2 });
       await reply(fixture, "accept");
       expect(answers(fixture.child)).toHaveLength(1);
     }));
 
-    test("a move with two different targets is not accepted, one named twice is", () => surface(async (fixture) => {
+    test("a move with two different targets is not accepted, and one named in both spellings is not read as in progress", () => surface(async (fixture) => {
       local(fixture, "file.txt");
       fixture.start();
       const move = (move_path: string, movePath: string) => [{ ...update("file.txt"), kind: { type: "update", move_path, movePath } }];
@@ -2125,8 +2139,11 @@ describe("native IDE diffs and undo", () => {
       await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalUnshown);
       fixture.item(move("a.txt", "a.txt"), false);
       ask(fixture, 7, { startedAtMs: 2 });
-      await reply(fixture, "accept");
-      expect(answers(fixture.child)).toHaveLength(1);
+      // The editor names the file the same either way, but whether the change is in progress is read from a list in one
+      // spelling only (#4227).
+      await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalNotRunning);
+      await reply(fixture, "decline");
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
     }));
 
     test("a restarted child's request with the same id is not answered by the old diff", () => surface(async (fixture) => {
