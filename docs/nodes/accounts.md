@@ -422,8 +422,9 @@ once: an invite lasts as long as the admin chose, a reset one hour, and a reset 
 
 The person sets a password behind the link, so it is an HTTPS address: the one Admin is open on, or the
 node's own address on its network (turned on with `ragon web start --lan` and served with the node's
-certificate). It opens on that network, not over the internet page. Without such an address Admin makes
-no link and says so. Over plain HTTP, `/invite` answers another machine with one sentence and no form;
+certificate). It opens on that network, not over the internet page. Without such an address (a
+Mac node has no certificate, for example) Admin makes no link and says why. A proxy of your own in front of
+the node must send `X-Forwarded-Proto: https`; without it the page is refused there. Over plain HTTP, `/invite` answers another machine with one sentence and no form;
 on the node itself it works. A link from before 0.9.12 still opens over HTTPS; elsewhere, make a new one.
 
 Each node has one account of its own for the unattended jobs (Night Shift, the benchmark harness,
