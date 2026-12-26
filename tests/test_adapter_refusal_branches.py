@@ -2,7 +2,9 @@
 
 import io
 import json
+import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -70,6 +72,34 @@ def test_an_installed_file_that_is_not_an_installed_set_is_not_changed():
     with pytest.raises(ValueError, match="so it was not changed"):
         AdapterStore.drop("a")
     assert path.read_text(encoding="utf-8") == "[]"
+
+
+def test_an_installed_set_that_fails_at_a_second_look_is_not_rewritten_as_empty(monkeypatch):
+    """What a change writes back is what it read, at one look."""
+    AdapterStore.put({"name": "a", "repo": "o/r"})
+    path, real, looks = AdapterStore.path(), Path.read_text, []
+
+    def text(this, *args, **kwargs):
+        if this == path:
+            looks.append(this)
+            if len(looks) > 1:
+                raise PermissionError(13, "Permission denied")
+        return real(this, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", text)
+        AdapterStore.put({"name": "b", "repo": "o/s"})
+    assert sorted(AdapterStore.entries()) == ["a", "b"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="it needs the right to make symbolic links")
+def test_an_installed_set_behind_a_link_that_leads_nowhere_is_not_replaced(tmp_path):
+    path = AdapterStore.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(tmp_path / "away")
+    with pytest.raises(ValueError, match="so it was not changed"):
+        AdapterStore.put({"name": "a", "repo": "o/r"})
+    assert path.is_symlink()
 
 
 def test_a_repo_install_on_a_full_disk_is_refused(monkeypatch):
