@@ -510,6 +510,31 @@ mod registered {
         }
     }
 
+    fn probe(tag: &str, pin: &str) {
+        eprintln!("=== {tag}\nread: {:?}", std::fs::read(pin).map(|b| b.len()).map_err(|e| e.to_string()));
+        for (program, args) in [("icacls", vec![pin]), ("fsutil", vec!["file", "queryfileid", pin]), ("cmd", vec!["/c", "type", pin])] {
+            let out = Command::new(program).args(&args).output().unwrap();
+            eprintln!("{program}: {} {}{}", out.status, String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr).trim());
+        }
+    }
+
+    fn drop_right(right: &str) {
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+        use windows_sys::Win32::Security::{AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES};
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        let name: Vec<u16> = right.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let mut token = std::mem::zeroed();
+            assert_ne!(OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token), 0);
+            let mut luid = std::mem::zeroed();
+            assert_ne!(LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut luid), 0);
+            let off = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: 0 }] };
+            AdjustTokenPrivileges(token, 0, &off, 0, std::ptr::null_mut(), std::ptr::null_mut());
+            eprintln!("dropped {right}: {}", GetLastError());
+            CloseHandle(token);
+        }
+    }
+
     /// Tracker #1520. The pin in the state folder says which primary the node follows. Below
     /// ProgramData, where these drills are, every user may add files to a new folder.
     #[test]
@@ -547,11 +572,25 @@ mod registered {
         });
         let service = format!("NT SERVICE\\{}", setup.name);
         icacls(&[&pin, "/setowner", &service]);
+        let who = Command::new("whoami").arg("/all").output().unwrap();
+        eprintln!("{}", String::from_utf8_lossy(&who.stdout));
+        probe("written", &pin);
         icacls(&[&pin, "/inheritance:r", "/grant:r", &format!("{service}:F")]);
+        probe("closed", &pin);
         setup.ok("uninstall", false);
+        probe("uninstalled", &pin);
         setup.ok("install", true);
+        probe("installed", &pin);
         let of_the_state = icacls(&[&state]);
-        held.iter().for_each(admit_everyone);
+        eprintln!("state: {of_the_state}");
+        admit_everyone(&held[0]);
+        probe("admitted by the pin's handle", &pin);
+        admit_everyone(&held[1]);
+        probe("admitted by the folder's handle", &pin);
+        for right in ["SeDebugPrivilege", "SeRestorePrivilege", "SeBackupPrivilege", "SeTakeOwnershipPrivilege", "SeSecurityPrivilege"] {
+            drop_right(right);
+            probe(&format!("without {right}"), &pin);
+        }
         let read = std::fs::read(&pin).map_err(|e| e.kind());
         assert_eq!(read, Err(std::io::ErrorKind::PermissionDenied), "the service's pin still admits the service alone");
         assert_eq!(icacls(&[&state]), of_the_state, "the state folder keeps its access list");
