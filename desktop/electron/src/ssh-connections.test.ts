@@ -152,9 +152,18 @@ describe("sshConfigDump", () => {
     fs.mkdirSync(path.join(home, ".ssh"));
     fs.writeFileSync(path.join(home, ".ssh", "config"), "Host Slow\n    HostName slow.example.invalid\n");
     const prefs = { read: () => ({ sshConnections: {} }), write: () => undefined } as unknown as Prefs;
-    const before = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("ragon-ssh-"));
-    const listed = await new SshConnections(home, prefs).list();
-    expect(listed).toEqual([{ alias: "Slow", enabled: false, endpoint: null }]);
-    expect(fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("ragon-ssh-"))).toEqual(before);
+    // A temporary folder of this run's own: another run on the machine makes and removes
+    // ragon-ssh- folders in the shared one at any time (#4275).
+    const shared = os.tmpdir();
+    const own = fs.mkdtempSync(path.join(shared, "ssh-own-tmp-"));
+    folders.push(own);
+    for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, own);
+    const made = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("ragon-ssh-"));
+    const listing = new SshConnections(home, prefs).list();
+    await vi.waitFor(() => expect(made()).toHaveLength(1));
+    // Such a run's folder, appearing while this one lists.
+    folders.push(fs.mkdtempSync(path.join(shared, "ragon-ssh-")));
+    expect(await listing).toEqual([{ alias: "Slow", enabled: false, endpoint: null }]);
+    expect(made()).toEqual([]);
   }, 15_000);
 });
