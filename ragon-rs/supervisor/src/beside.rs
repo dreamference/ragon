@@ -294,6 +294,7 @@ pub(crate) mod tests {
         pub unreadable: Flag<bool>,
         pub no_guard: Flag<bool>,
         pub no_stop: Flag<bool>,
+        pub replace_on_stop: Flag<bool>,
         /// Services that are still starting: their process is not known.
         pub starting: Flag<bool>,
         last: Flag<u32>,
@@ -336,6 +337,9 @@ pub(crate) mod tests {
             Ok(())
         }
         fn stop(&self, service: &str, pid: NonZeroU32) -> io::Result<()> {
+            if self.replace_on_stop.replace(false) {
+                self.run(service);
+            }
             match self.process(service)? {
                 Some(0) => return Err(waits("process pending".into())),
                 Some(now) if now == pid.get() => {}
@@ -682,6 +686,18 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_start_prepares_only_an_idle_service() {
+        let stand = machine(Plain);
+        set(&stand, Work::Night, Guarded);
+        let mut worker = held(Work::Night);
+        worker.start(&stand, || Ok(())).unwrap();
+        stand.take();
+        stand.replace_on_stop.set(true);
+        assert!(worker.start(&stand, || panic!("service is occupied")).is_err());
+        assert!(stand.take().is_empty());
     }
 
     #[test]
