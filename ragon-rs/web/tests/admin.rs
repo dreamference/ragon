@@ -4889,6 +4889,14 @@ async fn a_denied_action_or_source_never_requests_choices() {
         }
         assert_eq!(refusals[0], refusals[1]);
     }
+    let hash = ragon_web_server::auth::sha256_hex("tok-key");
+    store.revoke("u1", "ci", &hash).unwrap();
+    store.mint(&env.server.policy.admin_actions, "u1", "admin", "ci", &hash,
+        &["model.list".into(), "main-model.set".into()], "1h").unwrap();
+    let body = run_body(N1, "main-model.set", json!({"modelName":"org/big"}), 9254);
+    let (status, answer) = send(&env, &Spec::post("run", body).as_token("tok-key")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(*reads.lock().unwrap(), 1);
 }
 
 /// Tracker #4112: one name, `configWritable`, on both routes; a node of an older release says `writable`.
