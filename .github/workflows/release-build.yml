@@ -919,9 +919,37 @@ jobs:
         run: ~/.cargo/bin/cargo test --release --locked
       # Symbol, text and graph queries through the router, the index and submodules (tracker #134).
       # Windows runs only the library's tests.
+      # Tracker #4083: the index tests run the pinned graph and exact indexers, in bubblewrap, in
+      # scopes of a systemd user manager. On Linux all of it is installed here, and
+      # RAGON_REQUIRE_INDEXERS turns a tool that is still missing into a failure, never a skip.
+      - name: Install the code indexers and their sandbox
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
+          # Ubuntu 24.04 blocks unprivileged user namespaces unless an AppArmor profile grants userns.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          ~/.cargo/bin/rustup toolchain install 1.95.0 --profile minimal --component rust-analyzer
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
+          echo "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          sudo unzip -q -o "$RUNNER_TEMP/gradle.zip" -d /opt
+          arch=X64
+          if [ "$(uname -m)" = aarch64 ]; then arch=ARM64; fi
+          JAVA_HOME="$(printenv "JAVA_HOME_17_$arch")"
+          export JAVA_HOME
+          PATH="/opt/gradle-8.10.2/bin:$PATH" ragon-admin code setup
       - name: Test the code index router
         working-directory: ragon-code-rs
-        run: ~/.cargo/bin/cargo test --release --locked
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo loginctl enable-linger "$(id -un)"
+            sudo systemctl start "user@$(id -u).service"
+            export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+            export RAGON_REQUIRE_INDEXERS=1
+          fi
+          ~/.cargo/bin/cargo test --release --locked
       # Use the pinned, checksum-verified PDFium from Build ragon. That build can succeed
       # even if the runtime download fails, so verify the install stamp before testing. The
       # model-backed retrieval cases use the release build's pinned model.
