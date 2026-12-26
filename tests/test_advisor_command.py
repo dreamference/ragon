@@ -1180,7 +1180,7 @@ def test_windows_acl_failure_blocks_setup_and_allows_retry(env, windows_scm, win
     windows_scm.fail = "model"
     assert run(env, "remove", "--purge") == 1
     assert "revoke model access" in capsys.readouterr().out
-    assert windows_scm.image is not None
+    assert windows_scm.image is None and windows_scm.grants, "the service goes first"
     assert model_files(env)
     windows_scm.fail = None
     assert run(env, "remove", "--purge") == 0
@@ -1475,12 +1475,86 @@ def test_windows_removal_that_was_cut_off_takes_nothing_more_when_repeated(
     with monkeypatch.context() as patch:
         patch.setattr(owner, name, cut)
         assert run(env, "remove") == 1
-    took = [*windows_scm.OWN] if step == "stop" or (step == "access" and not done) else []
-    assert windows_scm.access[model] == [*took, windows_scm.READS]
+    taken = step in ("port", "folders") or (step == "access" and done)
+    held = [] if taken else [*windows_scm.OWN]  # the service goes first, then its access
+    assert windows_scm.access[model] == [*held, windows_scm.READS]
+    registered = step == "stop" or (step == "delete" and not done)
+    assert (windows_scm.image is not None) == registered
     for _ in range(2):
         assert run(env, "remove") == 0
         assert windows_scm.access[model] == [windows_scm.READS]
     assert windows_scm.image is None and _pair_folders() == []
+
+
+@pytest.mark.parametrize("there", [[], [PLAIN_EXECUTE], [FakeWindowsSCM.OWN[1]]])
+@pytest.mark.parametrize("why", ["refused", "held open"])
+def test_windows_service_that_could_not_be_deleted_keeps_its_access_and_can_start(
+    env, windows_scm, windows_setup, there, why, capsys
+):
+    """It is still registered, so it must be able to read its model when it is started again."""
+    model = (env.root / "model").resolve()
+    model.mkdir(parents=True)
+    windows_scm.access[str(model)] = list(there)
+    assert run(env, *windows_setup) == 0
+    held = list(windows_scm.access[str(model)])
+    windows_scm.fail = "delete" if why == "refused" else None
+    windows_scm.keep_registration = why == "held open"
+    capsys.readouterr()
+    assert run(env, "remove") == 1
+    said = capsys.readouterr().out
+    assert "access to the model folder was left as it was" in said and "Retry removal" in said
+    assert windows_scm.access[str(model)] == held and AdvisorState.read(env.root).installed
+    windows_scm.fail, windows_scm.keep_registration = None, False
+    if why == "refused":  # Windows starts none whose deletion waits for a program to let go of it
+        assert run(env, "start") == 0 and windows_scm.running
+    else:
+        windows_scm.image = None  # the program let go of it
+    assert run(env, "remove") == 0
+    assert windows_scm.image is None and _pair_folders() == []
+    assert windows_scm.access[str(model)] == [each for each in there if each == PLAIN_EXECUTE]
+
+
+def test_windows_removal_from_another_profile_that_was_cut_off_is_ended_by_the_setups_own(
+    env, windows_scm, windows_setup, tmp_path, capsys
+):
+    """With the service goes the only name of the folder that another profile has."""
+    own, model = env.root, (env.root / "model").resolve()
+    assert run(env, *windows_setup) == 0
+    env.root, windows_scm.fail = tmp_path / "another profile", "set model"
+    assert run(env, "remove") == 1
+    assert str(model) in capsys.readouterr().out, "it names the folder that it could not change"
+    assert windows_scm.image is None and windows_scm.grants
+    windows_scm.fail = None
+    assert run(env, "remove") == 0
+    assert ELSEWHERE in capsys.readouterr().out and windows_scm.grants
+    env.root = own
+    assert run(env, "remove") == 0 and not windows_scm.grants
+
+
+@pytest.mark.parametrize("there", [[PLAIN_READ], [*FakeWindowsSCM.OWN]], ids=["another", "both"])
+def test_windows_setup_whose_undo_cannot_delete_the_service_leaves_the_access(
+    env, windows_scm, windows_setup, monkeypatch, there, capsys
+):
+    model = (env.root / "model").resolve()
+    model.mkdir(parents=True)
+    windows_scm.access[str(model)] = list(there)
+    register = WindowsServiceManager.install
+
+    def refused(manager, *args):
+        register(manager, *args)
+        raise OSError("refused")
+
+    windows_scm.fail = "delete"
+    with monkeypatch.context() as patch:
+        patch.setattr(WindowsServiceManager, "install", refused)
+        assert run(env, *windows_setup) == 1
+    said = capsys.readouterr().out
+    assert "could not be undone" in said and "ragon-admin advisor remove" in said
+    assert "access to the model folder was left as it was" in said
+    assert windows_scm.image is not None and windows_scm.access[str(model)] == there
+    windows_scm.fail = None
+    assert run(env, "remove") == 0 and windows_scm.image is None
+    assert windows_scm.access[str(model)] == [each for each in there if each == PLAIN_READ]
 
 
 @pytest.mark.parametrize("service", [True, False], ids=["registered", "gone"])
