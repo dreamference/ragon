@@ -2623,7 +2623,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
         await act(async () => type(composer(), "for the other folder"));
         await failed(start);
         const before = startedWith().length;
-        const checkoutsAsked = () => sent.filter((message) => (message as { type?: string }).type === "worktree/create" && (message as { dir?: string }).dir === repo).length;
+        const checkoutsAsked = () => sent.filter((message) => (message as { type?: string }).type === "worktree/create" && (message as { sourceCwd?: string }).sourceCwd === repo).length;
         const made = checkoutsAsked();
         await changedElsewhere((project) => ({ ...project, metadata: { "ragon.removed": "1" } }));
         await putBack(words);
