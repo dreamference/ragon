@@ -804,6 +804,64 @@ mod registered {
         assert!(said.contains("made"), "{said}");
         assert_eq!((jobs::status_of(&record), record.get("branch").and_then(Value::as_str).is_some()), ("done", true), "{}", record.to_json());
 
+        // Tracker #3657: the level Admin sets counts for the very next job, before the node's service
+        // looks again, though the job service may not read it.
+        let policy = path(r"web\.config\dreamference\config.toml");
+        std::fs::create_dir_all(Path::new(&policy).parent().unwrap()).unwrap();
+        for (level, status) in [("on", "refused"), ("off", "done")] {
+            std::fs::write(&policy, format!("ragon_airgapped = \"{level}\"\n")).unwrap();
+            let (record, _) = job(&["whoami"]);
+            assert_eq!(jobs::status_of(&record), status, "at {level}: {}", record.to_json());
+        }
+        // The process of a job asks the node's service itself. Its keeper does not know this second
+        // folder, so what is refused here is refused by that question, also for a record that
+        // already says `running`.
+        let own = path("own");
+        std::fs::create_dir_all(Path::new(&own).join("repos")).unwrap();
+        ok("git", &["clone", "-q", "--bare", &work, &path(r"own\repos\demo.git")]);
+        let by_hand = Store::new(&own);
+        let service = job_service::name(&setup.name);
+        let cases = [("on", "queued", "refused"), ("on", "running", "refused"), ("off", "queued", "done"), ("off", "running", "done")];
+        for (n, (level, from, status)) in cases.into_iter().enumerate() {
+            std::fs::write(&policy, format!("ragon_airgapped = \"{level}\"\n")).unwrap();
+            let id = format!("20261226-0600-{n:03x}");
+            let request = Value::Object(vec![
+                ("id".into(), Value::str(id.as_str())),
+                ("repo".into(), Value::str("demo")),
+                ("commit".into(), Value::str(commit.as_str())),
+                ("command".into(), Value::Array(vec![Value::str("whoami")])),
+                ("memory".into(), Value::str("1G")),
+            ]);
+            by_hand.submit(&request, &Default::default(), &ragon_supervisor::job_exec::now()).unwrap();
+            by_hand.update(&id, |record| record.set("status", Value::str(from))).unwrap();
+            let from_now = std::time::Instant::now();
+            let out = tool(&setup.supervisor().display().to_string(), &["server", "job", "exec", "--jobs-dir", &own, "--service", &service, &id]);
+            println!("{from} at {level}: {:?}", from_now.elapsed());
+            let record = by_hand.read(&id).unwrap();
+            assert_eq!(jobs::status_of(&record), status, "{from} at {level}: {out:?} {}", record.to_json());
+            let note = record.get("note").and_then(Value::as_str).unwrap_or_default();
+            assert_eq!(note == job_service::not_started(), level == "on", "{note}");
+        }
+        // The keeper starts the job service again, and a job that runs ends when the level changes.
+        let (record, _) = job(&["whoami"]);
+        assert_eq!(jobs::status_of(&record), "done", "{}", record.to_json());
+        let set_on = policy.clone();
+        let running = jobs_dir.clone();
+        let switch = std::thread::spawn(move || {
+            let begun = || {
+                let folders = std::fs::read_dir(&running).unwrap().flatten();
+                folders.filter_map(|folder| std::fs::read_to_string(folder.path().join(jobs::OUTPUT_LOG)).ok()).any(|said| said.contains("child "))
+            };
+            wait_until(60, "the long job", begun);
+            std::fs::write(&set_on, "ragon_airgapped = \"on\"\n").unwrap();
+        });
+        let from_now = std::time::Instant::now();
+        let (record, _) = job(&[&standin, "spawn", "300000"]);
+        println!("a running job ended {:?} after it was sent", from_now.elapsed());
+        switch.join().unwrap();
+        assert_eq!(jobs::status_of(&record), "failed", "{}", record.to_json());
+        std::fs::write(&policy, "ragon_airgapped = \"off\"\n").unwrap();
+
         // A node from before the job service, started by the service manager: no job runs.
         let job_service = job_service::name(&setup.name);
         setup.ok("stop", false);
@@ -2013,4 +2071,61 @@ fn a_model_copy_goes_in_place_and_the_engine_serves_again() {
     stop.store(true, Ordering::SeqCst);
     assert_eq!(runner.join().unwrap(), 0);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn server_start_refuses_a_half_even_before_it_finishes_loading() {
+    let dir = std::env::temp_dir().join(format!("ragon-advisor-start-{}", std::process::id()));
+    let advisor = dir.join(".local/share/dreamference/advisor");
+    std::fs::create_dir_all(&advisor).unwrap();
+    for half in [0, 1, 2] {
+        std::fs::write(advisor.join("state.json"), format!(r#"{{"installed":false,"half":{half}}}"#)).unwrap();
+        let reply = Command::new(SUPERVISOR)
+            .args(["server", "start", "--name", "unused-advisor-test", "--state-dir"])
+            .arg(dir.join("node")).env("HOME", &dir).env("USERPROFILE", &dir).output().unwrap();
+        assert_eq!(reply.status.code(), Some(1), "{}", String::from_utf8_lossy(&reply.stderr));
+        assert!(String::from_utf8_lossy(&reply.stderr).contains("ragon-admin advisor remove"));
+        assert!(!dir.join("node").exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn direct_server_commands_preserve_the_advisor_recovery_record() {
+    let dir = state_dir("advisor-recovery");
+    let advisor = dir.join(".local/share/dreamference/advisor");
+    std::fs::create_dir_all(&advisor).unwrap();
+    let record = advisor.join("state.json");
+    let port = free_port();
+    let invoke = |operation| {
+        let mut command = server_command(&dir, port, &[operation, "--wait", "10"]);
+        command.env("HOME", &dir).env("USERPROFILE", &dir);
+        if operation == "start" {
+            command.args(engine_args(port, &[]));
+        }
+        command.output().unwrap()
+    };
+    for (half, pending) in [("null", false), ("0", true), ("0", false)] {
+        let stopping = if pending { r#"["native-model-server"]"# } else { "[]" };
+        let text = format!(r#"{{"half":{half},"services_off":["native-model-server"],"stopping":{stopping}}}"#);
+        std::fs::write(&record, &text).unwrap();
+        let reply = invoke("start");
+        if half == "null" {
+            assert!(reply.status.success(), "{}", String::from_utf8_lossy(&reply.stderr));
+            let again = invoke("start");
+            assert!(again.status.success());
+            assert!(String::from_utf8_lossy(&again.stdout).contains("already running"));
+        } else {
+            assert_eq!(reply.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&reply.stderr).contains("advisor remove"));
+        }
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), text);
+        for _ in 0..2 {
+            let stop = invoke("stop");
+            assert!(stop.status.success(), "{}", String::from_utf8_lossy(&stop.stderr));
+            assert!(String::from_utf8_lossy(&stop.stdout).contains("supervisor: stopped"));
+            assert_eq!(std::fs::read_to_string(&record).unwrap(), text);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

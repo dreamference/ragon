@@ -41,6 +41,11 @@ try {
     run(path.join(path.dirname(editor), "bin", "code"), [...profile, "--install-extension", archive], env);
   } else {
     env.RAGON_IE8_TUI = mode;
+    require("esbuild").buildSync({
+      entryPoints: [path.join(developmentPath, "src", "approvals.ts")],
+      outfile: path.join(home, "approvals.cjs"), bundle: true, platform: "node", external: ["vscode"],
+      nodePaths: [path.join(developmentPath, "node_modules")],
+    });
   }
   run(editor, [
     // The unpacked editor has no setuid sandbox helper or AppArmor profile, and Ubuntu 24.04 (the

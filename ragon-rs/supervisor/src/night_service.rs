@@ -155,6 +155,7 @@ impl<M: Manager> NightService<M> {
                 if std::fs::read(queue.join(HANDED))? != wanted.contents().as_bytes() || gap.load(Ordering::SeqCst) != wanted.airgapped {
                     return Err(io::Error::other("the air-gap state changed"));
                 }
+                if wanted.airgapped { return Err(waits(AIRGAPPED.to_string())); }
                 Ok(())
             };
             check().map_err(|e| io::Error::new(e.kind(), format!("Night Shift hand-over could not be verified: {e}")))
@@ -308,7 +309,7 @@ mod tests {
 
     /// Tracker #4391: the newer worker comes back, but it may run no task.
     #[test]
-    fn a_newer_worker_that_the_air_gap_starts_again_reads_that_the_gap_is_on() {
+    fn a_newer_worker_is_not_restarted_while_the_air_gap_is_on() {
         let ends: [fn(&mut NightService<Stand>) -> io::Error; 3] =
             [|night| night.start().unwrap_err(), |night| night.try_wait().unwrap_err(), |night| night.kill().unwrap_err()];
         for end in ends {
@@ -319,7 +320,8 @@ mod tests {
             airgapped.store(true, Ordering::SeqCst);
             night.manager.replace_at_control.set(true);
             let said = end(&mut night).to_string();
-            assert!(said.ends_with("which was started again"), "{said}");
+            assert!(said.contains("did not start again") && said.contains(AIRGAPPED), "{said}");
+            assert!(night.manager.running.borrow().is_empty());
             assert!(Handed::read(&queue).unwrap().airgapped);
             // The next look stops it as well.
             assert_eq!(night.try_wait().unwrap(), Some(-1));
@@ -374,7 +376,7 @@ mod tests {
             night.manager.take();
             set(&night.manager, Work::Night, state);
             assert_eq!(night.try_wait().unwrap(), Some(-1), "{state:?}");
-            assert_eq!(night.manager.take(), ["stop ragon-node-night"], "{state:?}: its own worker does not go on unseen");
+            assert_eq!(night.manager.take(), ["end process ragon-node-night"], "{state:?}: its own worker does not go on unseen");
             let refused = night.start().unwrap_err();
             assert_eq!((refused.kind(), refused.to_string()), (io::ErrorKind::WouldBlock, why));
         }

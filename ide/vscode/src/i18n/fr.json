@@ -44,6 +44,8 @@
   "approvalUnshown": "Cette carte ne peut pas montrer toute la demande, elle ne peut donc pas être acceptée ici.",
   "approvalPartial": "Ce diff ne montre pas toute la demande, elle ne peut donc pas être acceptée ici. Répondez dans le panneau Ragon.",
   "approvalReplaced": "Une demande plus récente a remplacé celle-ci, la réponse n'a donc pas été envoyée. Répondez à la demande affichée maintenant ou refusez-la.",
+  "approvalOver": "L'agent indique que cette modification est déjà terminée ; elle ne peut donc qu'être refusée.",
+  "approvalNotRunning": "L'agent n'a pas indiqué que cette modification est en cours ; elle ne peut donc qu'être refusée.",
   "approvalAccept": "Accepter",
   "approvalDecline": "Refuser",
   "dirtyLanded": "Ragon a modifié {files} sur le disque. Vos modifications non enregistrées sont toujours dans l'éditeur ; les enregistrer remplacera cette modification.",

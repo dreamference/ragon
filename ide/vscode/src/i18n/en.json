@@ -44,6 +44,8 @@
   "approvalUnshown": "This card cannot show the whole request, so it cannot be accepted here.",
   "approvalPartial": "This diff does not show the whole request, so it cannot be accepted here. Answer in the Ragon panel.",
   "approvalReplaced": "A newer request has replaced this one, so the answer was not sent. Answer the request shown now, or decline it.",
+  "approvalOver": "The agent says that this change is already over, so it can only be declined.",
+  "approvalNotRunning": "The agent did not say that this change is in progress, so it can only be declined.",
   "approvalAccept": "Accept",
   "approvalDecline": "Decline",
   "dirtyLanded": "Ragon changed {files} on disk. Your unsaved edits are still in the editor; saving them replaces that change.",

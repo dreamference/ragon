@@ -814,6 +814,7 @@ dependencies = [
 name = "ragon-supervisor"
 version = "0.1.0"
 dependencies = [
+ "ragon-airgapped",
  "ragon-log",
  "sha1",
  "sha2",

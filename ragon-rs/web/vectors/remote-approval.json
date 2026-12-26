@@ -1,0 +1,408 @@
+{
+ "about": "Whether an answer from another device may be given to a waiting request: `cases` for ragon-rs/web/src/sync_live.rs (`may_answer`, asked by the hub and the agent) and desktop/ui/src/approval-scope.ts (`mayAnswerFrom`, asked by the desktop app's host). `recorded` holds messages in the form release 0.9.11.1 sends them, taken from its own code with the ids of thread, host and device replaced: that release does not say whether a request came whole or was shown whole. `seen`: whether what that device showed of a request (`seen`) is still `current` for the device that answers, after the messages in `steps` (`Asked` of ragon-rs/web/src/approvals.rs and of approval-scope.ts).",
+ "cases": [
+  {
+   "name": "a whole request, shown whole",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make"
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": true
+  },
+  {
+   "name": "a request that lists accept",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "accept",
+     "cancel"
+    ]
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": true
+  },
+  {
+   "name": "a request whose list is null",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": null
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": true
+  },
+  {
+   "name": "a host that does not say it sent all",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make"
+   },
+   "decision": "accept",
+   "whole": false,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a page that does not say it showed all",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make"
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": false,
+   "allowed": false
+  },
+  {
+   "name": "neither side says so",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make"
+   },
+   "decision": "accept",
+   "whole": false,
+   "shown": false,
+   "allowed": false
+  },
+  {
+   "name": "a request whose list has no accept",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "decline",
+     "cancel"
+    ]
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a request whose list has only a wider answer",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "acceptForSession"
+    ]
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a request whose list is empty",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": []
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a list that is no list",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": "accept"
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a list that is an object",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": {
+     "accept": true
+    }
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a refusal needs nothing",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "accept"
+    ]
+   },
+   "decision": "decline",
+   "whole": false,
+   "shown": false,
+   "allowed": true
+  },
+  {
+   "name": "a wider answer",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "acceptForSession"
+    ]
+   },
+   "decision": "acceptForSession",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "no answer",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make"
+   },
+   "decision": "",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  }
+ ],
+ "recorded": {
+  "page_accept": {
+   "kind": "approve",
+   "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+   "request": 41,
+   "decision": "accept"
+  },
+  "page_decline": {
+   "kind": "approve",
+   "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+   "request": 41,
+   "decision": "decline"
+  },
+  "desktop_post": {
+   "host": "app-1",
+   "kind": "desktop",
+   "holding": [
+    "01501d9e-35a4-7942-99ae-c3151dc137cc"
+   ],
+   "models": [
+    "m-1"
+   ],
+   "projects": [
+    "/home/user/app"
+   ],
+   "events": [
+    {
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+     "message": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+       "turn": {
+        "id": "turn-1"
+       }
+      }
+     }
+    },
+    {
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+     "message": {
+      "method": "item/agentMessage/delta",
+      "params": {
+       "delta": "Cleaning up",
+       "itemId": "m1",
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+      }
+     }
+    },
+    {
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+     "message": {
+      "id": 41,
+      "method": "item/commandExecution/requestApproval",
+      "params": {
+       "command": "rm -rf build",
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+      }
+     }
+    }
+   ],
+   "acks": []
+  },
+  "agent_post": {
+   "acks": [],
+   "events": [
+    {
+     "message": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+       "turn": {
+        "id": "turn-1"
+       }
+      }
+     },
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+    },
+    {
+     "message": {
+      "method": "item/agentMessage/delta",
+      "params": {
+       "delta": "Cleaning up",
+       "itemId": "m1",
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+      }
+     },
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+    },
+    {
+     "message": {
+      "id": 41,
+      "method": "item/commandExecution/requestApproval",
+      "params": {
+       "command": "rm -rf build",
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+      }
+     },
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+    }
+   ],
+   "holding": [
+    "01501d9e-35a4-7942-99ae-c3151dc137cc"
+   ],
+   "host": "agent-1",
+   "kind": "agent",
+   "models": [],
+   "projects": [
+    "/home/user/app"
+   ]
+  },
+  "hub_answer": {
+   "events": [
+    {
+     "message": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+       "turn": {
+        "id": "turn-1"
+       }
+      }
+     },
+     "seq": 1
+    },
+    {
+     "message": {
+      "method": "item/agentMessage/delta",
+      "params": {
+       "delta": "Cleaning up",
+       "itemId": "m1",
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+      }
+     },
+     "seq": 2
+    },
+    {
+     "message": {
+      "id": 41,
+      "method": "item/commandExecution/requestApproval",
+      "params": {
+       "command": "rm -rf build",
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+      }
+     },
+     "seq": 3
+    }
+   ],
+   "last_seen": 1798244716,
+   "models": [],
+   "next": 4,
+   "online": true,
+   "owner": "lap",
+   "owner_name": "laptop",
+   "pending": [
+    {
+     "id": 41,
+     "method": "item/commandExecution/requestApproval",
+     "params": {
+      "command": "rm -rf build",
+      "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+     }
+    }
+   ],
+   "queued": [],
+   "reset": false,
+   "running": true,
+   "turn": "turn-1"
+  },
+  "hub_accept": {
+   "commands": [
+    {
+     "at": 1798244716,
+     "by": "signal-phone",
+     "decision": "accept",
+     "device": "lap",
+     "id": 1,
+     "kind": "approve",
+     "request": 41,
+     "state": "delivered",
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+    }
+   ]
+  },
+  "hub_decline": {
+   "commands": [
+    {
+     "at": 1798244716,
+     "by": "signal-phone",
+     "decision": "decline",
+     "device": "lap",
+     "id": 1,
+     "kind": "approve",
+     "request": 41,
+     "state": "delivered",
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+    }
+   ]
+  }
+ },
+ "seen": [
+  {"name": "the change as it stands", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": true},
+  {"name": "the change with another text, which no card shows", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}}}, {"method": "item/fileChange/patchUpdated", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "two"}]}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": true},
+  {"name": "the list from before a new one", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}}}, {"method": "item/fileChange/patchUpdated", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}, {"path": "b.ts", "kind": {"type": "delete"}, "diff": ""}]}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": false},
+  {"name": "the newest list", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}}}, {"method": "item/fileChange/patchUpdated", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}, {"path": "b.ts", "kind": {"type": "delete"}, "diff": ""}]}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}, {"path": "b.ts", "kind": {"type": "delete"}}]}}, "current": true},
+  {"name": "the list from before one that is no list", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}}}, {"method": "item/fileChange/patchUpdated", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "changes": null}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": false},
+  {"name": "the list from before a cut one", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}}}, {"method": "item/fileChange/patchUpdated", "params": {"threadId": "t1", "itemId": "f1", "truncated": 300000}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": false},
+  {"name": "the list from before a cut one that names no item", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}}}, {"method": "item/fileChange/patchUpdated", "params": {"threadId": "t1", "truncated": 300000}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": false},
+  {"name": "the list from before the item's end", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}}}, {"method": "item/completed", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "b.ts", "kind": {"type": "delete"}, "diff": ""}], "status": "inProgress"}}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": false},
+  {"name": "the list from before the turn's start told it", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}}}, {"method": "turn/started", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "inProgress", "error": null, "items": [{"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}, {"path": "b.ts", "kind": {"type": "delete"}, "diff": ""}], "status": "inProgress"}]}}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": false},
+  {"name": "a list, where a snapshot says the same", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}}}, {"snapshot": [{"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}]}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": true},
+  {"name": "a list, where a snapshot says otherwise", "steps": [{"method": "item/fileChange/patchUpdated", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}, {"path": "b.ts", "kind": {"type": "delete"}, "diff": ""}]}}, {"snapshot": [{"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}]}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}, {"path": "b.ts", "kind": {"type": "delete"}}]}}, "current": false},
+  {"name": "a list of an item that is not known", "steps": [], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": false},
+  {"name": "no list, of an item that is not known", "steps": [], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": null}, "current": false},
+  {"name": "a move that was not shown", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "update", "move_path": "c.ts"}, "diff": ""}], "status": "inProgress"}}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "update", "move_path": null}}]}}, "current": false},
+  {"name": "a request with another folder", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1, "grantRoot": "/srv"}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": false},
+  {"name": "a request that says its command", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "commandExecution", "id": "c1", "command": "ls", "status": "inProgress"}}}], "request": {"method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1, "command": "make"}}, "seen": {"method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1, "command": "make"}, "item": null}, "current": true},
+  {"name": "another command than the request's", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "commandExecution", "id": "c1", "command": "ls", "status": "inProgress"}}}], "request": {"method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1, "command": "make"}}, "seen": {"method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1, "command": "ls"}, "item": null}, "current": false},
+  {"name": "the command of the item", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "commandExecution", "id": "c1", "command": "ls", "status": "inProgress"}}}], "request": {"method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1}}, "seen": {"method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1}, "item": {"command": "ls"}}, "current": true},
+  {"name": "the command from before a new one", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "commandExecution", "id": "c1", "command": "ls", "status": "inProgress"}}}, {"method": "item/completed", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "commandExecution", "id": "c1", "command": "rm -rf old", "status": "inProgress"}}}], "request": {"method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1}}, "seen": {"method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1}, "item": {"command": "ls"}}, "current": false},
+  {"name": "the command from before one that cannot be read", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "commandExecution", "id": "c1", "command": "ls", "status": "inProgress"}}}, {"method": "item/completed", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "commandExecution", "id": "c1", "command": null, "status": "inProgress"}}}], "request": {"method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1}}, "seen": {"method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1}, "item": {"command": "ls"}}, "current": false},
+  {"name": "a request about a host alone, its item not known", "steps": [], "request": {"method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1, "networkApprovalContext": {"host": "files.example", "protocol": "https"}}}, "seen": {"method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "c1", "startedAtMs": 1, "networkApprovalContext": {"host": "files.example", "protocol": "https"}}, "item": null}, "current": true},
+  {"name": "the same parameters and item, of another kind of request", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": false},
+  {"name": "a list whose text is missing", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u1", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}}], "status": "inProgress"}}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": false},
+  {"name": "a list of another turn", "steps": [{"method": "item/started", "params": {"threadId": "t1", "turnId": "u0", "item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.ts", "kind": {"type": "add"}, "diff": "one"}], "status": "inProgress"}}}], "request": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}}, "seen": {"method": "item/fileChange/requestApproval", "params": {"threadId": "t1", "turnId": "u1", "itemId": "f1", "startedAtMs": 1}, "item": {"changes": [{"path": "a.ts", "kind": {"type": "add"}}]}}, "current": false}
+ ]
+}

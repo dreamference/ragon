@@ -22,6 +22,7 @@ Nothing here confirms an action with outside effects: pop-ups are closed with Es
 desktop window) is run.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -428,10 +429,13 @@ class Session:
 
     def close(self) -> None:
         if self.child.isalive():
-            self.child.sendcontrol("c")
-            self.pump(0.5)
-            self.child.sendcontrol("c")
-            self.pump(1.0)
+            # macOS: a child that has just exited still reports alive and its terminal refuses the
+            # write (EIO); there is nothing left to interrupt.
+            with contextlib.suppress(OSError):
+                self.child.sendcontrol("c")
+                self.pump(0.5)
+                self.child.sendcontrol("c")
+                self.pump(1.0)
         self.child.terminate(force=True)
 
 

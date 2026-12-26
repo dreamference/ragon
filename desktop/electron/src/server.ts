@@ -13,18 +13,20 @@
 // `rg`); never the Codex app's analytics flag.
 
 import { command, withPathFirst } from "./platform";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
-import { MessagePrompts, askRoot, browserSwitchableIn, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
+import { MessagePrompts, askRoot, browserStatusIn, browserSwitchableIn, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type ServerInstance, type Upload } from "./ask";
 import { deskShellPath, openerFolder } from "./desk-path";
 import { ApprovalPolicies } from "./approval-policies";
 import { BusyTracker, HeartbeatTurns, approvalReviewConfig, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
 import { Producer, TurnTraces, endpoint, telemetryDir, telemetryOn } from "./telemetry";
+import { Asked } from "../../ui/src/approval-scope";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
-import type { ForView, Started } from "./api";
+import type { BrowserStatus, ForView, Started } from "./api";
 import type { RemoteHostAction } from "../../shared/remote-sessions";
 import { remoteHostRequest, remoteSessionsEnabled, remoteSessionsRequest } from "./remote-sessions";
 import { parseToml } from "./toml";
@@ -60,18 +62,30 @@ export function updateNoticeEnabled(home: string | null): boolean {
   }
 }
 
+/** Whether a thread's config, as sent, switches browser use on for it (`browserThreadConfig`, policy.json). */
+const turnsBrowserOn = (config: unknown): boolean =>
+  typeof config === "object" && config !== null
+  && Object.entries(POLICY.browserThreadConfig).every(([key, value]) => (config as Record<string, unknown>)[key] === value);
+
 export class AppServer {
   private updateVersion: string | null = null;
   private child: ChildProcess | null = null;
+  /** The name given to the server that runs now, new at every start: its record in the home carries it (ask.ts). */
+  private instanceName = "";
   private generation = 0;
   private approvalReviewAdvertised = false;
   private approvalReviewHandshake: Promise<void> | null = null;
   /** What each thread's approval policy was before "Approve for me"; kept with the switch off too, for a thread left in the mode. */
   private approvalPolicies: ApprovalPolicies | null = null;
   private readonly pending = new Set<string>();
+  /** What each approval waiting asks for: what an answer is held to as it is written. */
+  private readonly asked = new Asked();
   private heartbeatTurns = new HeartbeatTurns();
   /** Thread openers whose new thread works in an Ask folder, by request id: answered, the folder is named after the thread. */
   private readonly openers = new Map<string, string>();
+  /** Thread openers sent with browser use switched on, by request id, and the chats they became (`browserStatus`). */
+  private readonly browserOpeners = new Set<string>();
+  private readonly browserChats = new Set<string>();
   /** The folder each thread works in, as the server named it (`threadPlace`): a thread's air-gap level is read there too. */
   private readonly places = new Map<string, string>();
   /** The working folder the server named for this thread. */
@@ -92,6 +106,8 @@ export class AppServer {
   private producer: Producer | null = null;
   /** Whether a window has finished the protocol's handshake (`initialized` sent) with this server. */
   private initialized = false;
+  /** Whether that handshake asked for `experimentalApi`; null before it. Only the first `initialize` counts for a server. */
+  private experimental: boolean | null = null;
   /** How the last server process ended (its status, -1 for a signal); null while none has. The audit's session reads it. */
   lastExit: number | null = null;
 
@@ -135,8 +151,9 @@ export class AppServer {
       flags.push("-c", "features.guardian_approval=false", "-c", "allow_login_shell=false");
     }
     this.heartbeatTurns = new HeartbeatTurns();
+    this.instanceName = randomBytes(16).toString("hex");
     const child = new ChildProcess(
-      { file: ragon, args: [...flags, "app-server"], env },
+      { file: ragon, args: [...flags, "app-server"], env: { ...env, CODEX_RAGON_APP_SERVER_INSTANCE: this.instanceName } },
       {
         line: (line) => {
           if (this.generation === generation) this.incoming(line);
@@ -166,8 +183,11 @@ export class AppServer {
     this.hostFollowing = null;
     this.pending.clear();
     this.openers.clear();
+    this.browserOpeners.clear();
+    this.browserChats.clear();
     this.places.clear();
     this.initialized = false;
+    this.experimental = null;
     this.lastExit = null;
     this.busy = new BusyTracker();
     this.startTraces(home);
@@ -304,6 +324,13 @@ export class AppServer {
   private incoming(line: string): void {
     if (line.trim() === "") return;
     const [kind, value] = classify(line);
+    // Before anything is withheld: what a request ends is over, whoever answers the newer one.
+    for (const { id, thread } of kind.kind === "notProtocol" ? [] : this.asked.take(value)) {
+      this.pending.delete(JSON.stringify(id));
+      const over = { method: "serverRequest/resolved", params: { threadId: thread, requestId: id } };
+      this.observer?.(over, "notification");
+      this.events.deliver({ channel: "work://message", payload: over });
+    }
     if (kind.kind === "response") {
       const key = JSON.stringify((value as { id?: unknown }).id);
       const resolve = this.own.get(key);
@@ -353,6 +380,7 @@ export class AppServer {
         const folder = this.openers.get(key);
         this.openers.delete(key);
         const thread = (value as { result?: { thread?: { id?: unknown } } }).result?.thread?.id;
+        if (this.browserOpeners.delete(key) && typeof thread === "string") this.browserChats.add(thread);
         const home = codexHome();
         if (folder && home && typeof thread === "string") {
           try {
@@ -381,8 +409,12 @@ export class AppServer {
     this.approvalReviewAdvertised = false;
     this.approvalReviewHandshake = null;
     this.initialized = false;
+    this.experimental = null;
     this.pending.clear();
+    this.asked.clear();
     this.openers.clear();
+    this.browserOpeners.clear();
+    this.browserChats.clear();
     this.own.clear();
     this.places.clear();
     this.busy = new BusyTracker();
@@ -429,8 +461,13 @@ export class AppServer {
     const opener = openerFolder(message, POLICY.threadOpeners);
     const desk = opener ? await deskShellPath(launch.ragon, opener.cwd, opener.view, launch.env) : null;
     const deskPaths = new Map<string, string>(opener && desk ? [[opener.cwd, desk]] : []);
-    const prompts = new MessagePrompts(root, prompt, on, deskPaths, home ? browserSwitchableIn(home, this.child.pid) : false);
+    const prompts = new MessagePrompts(root, prompt, on, deskPaths, home ? browserSwitchableIn(home, this.instance()) : false);
+    // From here to the write nothing else runs: an approval is held to what its card showed (`seen`),
+    // by the last message the server wrote. A refused one leaves the request waiting.
+    const refused = this.asked.refusal(message);
+    if (refused) throw new Error(refused);
     const vetted = vetOutgoing(message, this.pending, prompts);
+    delete vetted.seen;
     const child = this.child;
     if (!child || !child.running) throw new Error("the agent's server is not running");
     const method = typeof vetted.method === "string" ? vetted.method : null;
@@ -460,6 +497,8 @@ export class AppServer {
     if (method && POLICY.threadOpeners.has(method) && "id" in vetted && typeof cwd === "string" && isFolder(root, cwd)) {
       this.openers.set(JSON.stringify(vetted.id), cwd);
     }
+    // What was really sent, not what the page asked: only such a chat may be called one with the browser.
+    if ("id" in vetted && turnsBrowserOn(params?.config)) this.browserOpeners.add(JSON.stringify(vetted.id));
     // A trace the page named is never taken: this process gives the turn its own (OBSERVABILITY O2).
     delete vetted.trace;
     this.traces?.begin(vetted, waitedMs);
@@ -467,7 +506,20 @@ export class AppServer {
       this.traces?.unsent(vetted.id);
       throw new Error("the agent's server is not running");
     }
+    if (method === "initialize") this.experimental ??= (params?.capabilities as { experimentalApi?: unknown } | null | undefined)?.experimentalApi === true;
     if (method === "initialized" && !("id" in vetted)) this.initialized = true;
+  }
+
+  /** The server that runs now, as its records name it. */
+  private instance(): ServerInstance | null {
+    const pid = this.child?.pid;
+    return pid === undefined ? null : { pid, instance: this.instanceName };
+  }
+
+  /** Browser use as this server has it: its own record, and the chats it was switched on for. */
+  browserStatus(): BrowserStatus {
+    const home = codexHome();
+    return { ...browserStatusIn(home ?? "", home ? this.instance() : null), chats: [...this.browserChats] };
   }
 
   /** Writes an attachment into an Ask thread's folder; answers where it landed. */
@@ -502,5 +554,10 @@ export class AppServer {
   /** Running and past the handshake a window makes: requests of this process's own (the sync host's) may go now. */
   get ready(): boolean {
     return this.child !== null && this.initialized;
+  }
+
+  /** Whether this server sends its requests whole: it leaves `additionalPermissions` out for a client that did not ask for `experimentalApi`. */
+  get whole(): boolean {
+    return this.experimental === true;
   }
 }

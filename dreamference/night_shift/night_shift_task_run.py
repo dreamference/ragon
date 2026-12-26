@@ -38,7 +38,7 @@ from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.dreamference_config import RAGON_AIRGAPPED_LEVELS, DreamferenceConfig
 from dreamference.config.proxy_bypass import ProxyBypass
 from dreamference.git_bash import GitBash
-from dreamference.night_shift.night_shift_host import NIGHT_RUN_ENV
+from dreamference.night_shift.night_shift_host import NIGHT_RUN_ENV, TASKKILL
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.night_shift.night_shift_settings import NightShiftSettings
 from dreamference.night_shift.refine_prompt import NIGHT_WRITES, RefinePrompt
@@ -1025,7 +1025,7 @@ class NightShiftTaskRun:
         if killpg is None:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                    [TASKKILL, "/F", "/T", "/PID", str(process.pid)],
                     capture_output=True,
                     timeout=KILL_GRACE_S,
                     check=False,

@@ -269,6 +269,10 @@ pub struct Outcome {
 /// Runs every runnable task (of `options.repo`, or of every repository) under `runner.lock`, and
 /// writes the morning report.
 pub fn run(dir: &Path, options: &Options) -> Outcome {
+    run_with_level(dir, options, &|| Ok(false))
+}
+
+pub(crate) fn run_with_level(dir: &Path, options: &Options, level: &dyn Fn() -> Result<bool, String>) -> Outcome {
     if options.remote.is_some() {
         ANY_OWNER.store(true, Ordering::Relaxed);
     }
@@ -287,6 +291,17 @@ pub fn run(dir: &Path, options: &Options) -> Outcome {
     let mut ended = Vec::new();
     for task in tasks {
         let id = night::text(&task, "id");
+        match level() {
+            Ok(false) => {}
+            Ok(true) => {
+                lines.push(ragon_supervisor::night_service::AIRGAPPED.to_string());
+                break;
+            }
+            Err(why) => {
+                lines.push(ragon_supervisor::job_service::level_unknown(&why));
+                break;
+            }
+        }
         let record = run_task(dir, &task, options);
         lines.push(format!("{id}: {}", night::text(&record, "status")));
         ended.push(record);

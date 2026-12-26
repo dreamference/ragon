@@ -17737,6 +17737,23 @@
    "action": "node.sso.approve-link"
   },
   {
+   "path": "node sso lift-suspension",
+   "help": "Lift the suspension after the provider refused a person",
+   "options": [
+    {
+     "name": "name",
+     "dest": "name",
+     "help": "The account name"
+    },
+    {
+     "name": "--admin",
+     "dest": "admin",
+     "help": "Your admin account: second step"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node sso recheck",
    "help": "The periodic re-check of linked people",
    "options": [],

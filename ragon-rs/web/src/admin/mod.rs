@@ -28,6 +28,7 @@ mod job_process;
 pub mod jobs;
 pub mod key_actions;
 pub mod keys;
+mod job_runner;
 mod lock;
 pub mod messages;
 pub mod openapi;
@@ -964,6 +965,12 @@ fn project_v1_operation(
         let summary = raw.get("summary").and_then(Value::as_str).unwrap_or("");
         let summary = ask_actions::screen(summary).unwrap_or_default();
         json!({ "summary": summary, "changed": changed })
+    } else if mapped_state == "cancelled"
+        && let Some(raw) = record.get("result")
+        && let Some(summary) = raw.get("summary").and_then(Value::as_str).and_then(|said| ask_actions::screen(said).ok())
+    {
+        // What the cancel did not stop. Unless the job said otherwise, it may have changed something.
+        json!({ "summary": summary, "changed": raw.pointer("/fields/changed").and_then(Value::as_bool).unwrap_or(true) })
     } else {
         Value::Null
     };
@@ -4203,6 +4210,10 @@ async fn run(
             // "Not now" and "no answer yet" are not the request's answer: the retry must reach the
             // node, whose own receipt says whether it ran.
             let unanswered = !ok && matches!(result.get("refused").and_then(Value::as_str), Some("conflict" | "busy" | "busy_now"));
+            // Before anybody gets it: the answer, its replay and Ask's ticket.
+            let mut wire = json!({ "ok": ok, "result": result });
+            crate::sidecars::sanitize_admin_sidecar_response(&action, &mut wire);
+            let result = wire["result"].take();
             let summary_text = result.get("summary").and_then(Value::as_str).unwrap_or_default().to_string();
             if let Some((id, _)) = &ask {
                 let ticket_outcome = if ok {
@@ -4224,9 +4235,6 @@ async fn run(
             let mut first = json!({ "ok": ok, "result": result, "risk": risk });
             if ok && action == "dashboard.summary" {
                 project_developer_capability(&mut first);
-            }
-            if ok {
-                crate::sidecars::sanitize_admin_sidecar_response(&action, &mut first);
             }
             if remember {
                 if unanswered {
@@ -4458,6 +4466,16 @@ mod tests {
         assert!(other["result"].get("move").is_none());
         let partial = move_result(json!({"ok": true, "summary": "x", "primary": "n2"}));
         assert!(partial.get("move").is_none());
+    }
+
+    #[test]
+    fn a_cancelled_operation_says_what_the_cancel_did_not_stop() {
+        let shown = |result: Value| {
+            let record = json!({"id": "j", "node": "n1", "action": "diag.bundle", "state": "cancelled", "started": "2026-01-01T00:00:00Z", "result": result});
+            project_v1_operation("j", "n1", "diag.bundle", 0, Some(&record)).ok().expect("projects")["result"].clone()
+        };
+        assert_eq!(shown(json!({"summary": "Nothing was stopped."})), json!({"summary": "Nothing was stopped.", "changed": true}));
+        assert_eq!(shown(Value::Null), Value::Null);
     }
 
     #[test]

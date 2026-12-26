@@ -32,9 +32,14 @@ PAIRED_ACCOUNT: Final = "RagonJob"  # install.ps1 `$NodeJobAccount`
 OFFER_NAME: Final = "offer.json"
 STATE_NAME: Final = "state.json"
 STAGE_NAME: Final = "stage.json"
-STATE_KEPT_S: Final = 10.0  # `STATE_KEPT` in advisor_answers.rs
+STATE_KEPT_MS: Final = 10_000  # `STATE_KEPT` in advisor_answers.rs
+READ_AGAIN_S: Final = 0.05  # as `fresh` there
+STARTING: Final = "starting"  # as the engine says it, and as long as it has said nothing
 STOPPED: Final = "stopped"
-SERVES: Final = {0: "up", 1: "listening"}
+UNKNOWN: Final = "unknown"
+# Half 0 answers once it is connected. Half 1 serves once it listens; from then on it says only whether
+# half 0 is connected (`record` in advisor_answers.rs).
+SERVES: Final = {0: ("up",), 1: ("listening", "up", "down")}
 NEEDS_NODE: Final = (
     f"The Advisor pair needs the native Ragon node of this box and its account {PAIRED_ACCOUNT}: "
     "install that first, and run this as an administrator."
@@ -65,7 +70,7 @@ class WindowsPairFiles:
             raise OSError(f"{error} {NEEDS_NODE}") from error
         path = folder / OFFER_NAME
         if peer is None:
-            peer = self._field(path, "peer")
+            peer = self._text(self._read(path) or {}, "peer")
         staging = path.with_suffix(".tmp")
         staging.write_text(json.dumps({"key": key, "peer": peer}), encoding="utf-8")
         staging.replace(path)
@@ -119,20 +124,55 @@ class WindowsPairFiles:
             STAGE_NAME: json.dumps(started).encode(),
         }
 
-    def health(self) -> tuple[str, str]:
-        """What the service last said of its stage and why; "" when it says nothing now."""
+    def health(self, state: AdvisorState, start: str) -> tuple[str, str]:
+        """What the running service last said of its stage, and why.
+
+        The file outlives the service and the setup that wrote it, so only what names this start of the
+        service and the half that is installed here counts, and only while the service renews it. A
+        service that runs is never called stopped for want of that.
+
+        Args:
+            state: This box's setup.
+            start: Which start of the service runs, from `running_start`.
+        """
         path = self._manager.machine_path() / PAIR_FOLDER / STATE_NAME
-        said, why = self._field(path, "state"), self._field(path, "why")
-        try:
-            kept = abs(time.time() - path.stat().st_mtime) < STATE_KEPT_S
-        except OSError:
-            return "", ""
-        return (said, why) if kept or said == STOPPED else ("", "")
+        said = self._read(path)
+        if said is None:
+            # The service writes over the file, so one reading may meet it half written.
+            time.sleep(READ_AGAIN_S)
+            said = self._read(path)
+        if said is None:
+            return UNKNOWN, "what it says of itself could not be read"
+        if said.get("start") != start:
+            return STARTING, ""
+        own = {
+            "half": state.half or 0,
+            "build": state.build,
+            "manifest": state.manifest,
+            "split": state.split,
+        }
+        # `true` equals 1 in Python, so the types are compared too.
+        if any(
+            type(said.get(name)) is not type(value) or said[name] != value
+            for name, value in own.items()
+        ):
+            return UNKNOWN, "it runs another half, program, model or split than setup recorded"
+        # Read after the file: the service may write between the two, and time only goes on.
+        at, now = said.get("at"), self._manager.since_boot()
+        if type(at) is not int or not 0 <= now - at <= STATE_KEPT_MS:
+            return UNKNOWN, f"it has said nothing for {STATE_KEPT_MS // 1000} seconds"
+        return self._text(said, "state"), self._text(said, "why")
 
     @staticmethod
-    def _field(path: Path, name: str) -> str:
+    def _read(path: Path) -> dict[str, object] | None:
+        """The object in the file, empty as long as nobody wrote one; None when it cannot be read."""
         try:
-            value = json.loads(path.read_text("utf-8"))[name]
-        except (OSError, ValueError, KeyError, TypeError):
-            return ""
+            value = json.loads(path.read_text("utf-8") or "{}")
+        except (OSError, ValueError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    @staticmethod
+    def _text(said: dict[str, object], name: str) -> str:
+        value = said.get(name)
         return value if isinstance(value, str) else ""

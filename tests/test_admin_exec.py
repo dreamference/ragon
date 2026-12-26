@@ -1336,6 +1336,108 @@ def test_local_job_cancel_holds_lock_while_stopping_then_releases(monkeypatch):
     assert settled["ok"] is True and settled["record"]["state"] == "cancelled"
 
 
+CANCEL_ADMIN = {"id": "u1", "username": "ana"}
+
+
+def _job_to_cancel(monkeypatch, unit="active", stop=(0, "inactive"), action="server.stop"):
+    """A started job whose unit is in the state `unit`; `stop`: the code of a stop, and the state after it.
+
+    Returns the job's id and the unit's states; the state None is a manager that gives no answer.
+    """
+    import subprocess as sp
+
+    from dreamference.admin.jobs import AdminJobs
+
+    node, states, _ = _fake_job_units(monkeypatch, Path.home())
+    job = _exec_json(
+        {"op": "job.start", "node": node, "action": action, "inputs": {}, "admin": CANCEL_ADMIN}
+    )["job"]
+    name = AdminJobs.unit_name(job)
+    states[name] = unit
+    asked = AdminJobs.systemctl
+
+    def manager(_cls, arguments):
+        if arguments[0] == "stop":
+            states[name] = stop[1]
+            return sp.CompletedProcess(arguments, stop[0], "", "")
+        if arguments[0] == "is-active" and states[name] is None:
+            return sp.CompletedProcess(arguments, 1, "", "Failed to connect to bus")
+        return asked(arguments)
+
+    monkeypatch.setattr(AdminJobs, "systemctl", classmethod(manager))
+    return job, states
+
+
+def _cancel_and_read(job):
+    answer = _exec_json({"op": "job.cancel", "job": job, "admin": CANCEL_ADMIN})
+    return answer, _exec_json({"op": "job.status", "job": job})["record"]
+
+
+@pytest.mark.parametrize("unit", ["inactive", "failed"])
+def test_a_cancel_of_a_job_whose_unit_is_gone_says_that_nothing_was_stopped(monkeypatch, unit):
+    job, _ = _job_to_cancel(monkeypatch, unit, (5, unit))
+    answer, record = _cancel_and_read(job)
+    assert answer["ok"] is True and answer["record"]["state"] == "cancelled"
+    assert record["state"] == "cancelled"
+    said = "The job was cancelled. Its program no longer ran, so nothing was stopped."
+    assert answer["record"]["result"]["summary"] == record["result"]["summary"] == said
+
+
+@pytest.mark.parametrize("after", ["active", None])
+def test_a_failed_stop_checks_the_unit_again_after_an_inactive_read(monkeypatch, after):
+    job, _ = _job_to_cancel(monkeypatch, "inactive", (1, after))
+    answer, record = _cancel_and_read(job)
+    assert answer["ok"] is False and answer["refused"] == "cancel", answer
+    assert ("still runs" if after == "active" else "could not be read") in answer["summary"]
+    assert record["state"] == "running"
+
+
+def test_a_cancel_that_stops_the_unit_has_nothing_to_add(monkeypatch):
+    job, _ = _job_to_cancel(monkeypatch)
+    answer, record = _cancel_and_read(job)
+    assert answer["ok"] is True and record["state"] == "cancelled"
+    assert record.get("result") is None
+
+
+def test_a_cancel_that_cannot_stop_the_unit_is_refused_and_can_be_repeated(monkeypatch):
+    job, states = _job_to_cancel(monkeypatch, stop=(1, "active"))
+    answer, record = _cancel_and_read(job)
+    assert answer["ok"] is False and answer["refused"] == "cancel", answer
+    assert "still runs" in answer["summary"] and "exit code 1" in answer["summary"]
+    assert record["state"] == "running"
+    # Asked again: the same, not "already ended".
+    again, _ = _cancel_and_read(job)
+    assert again["summary"] == answer["summary"]
+    # Its program ends by itself: the page still says that the cancel did not stop it.
+    states[next(iter(states))] = "inactive"
+    ended = _exec_json({"op": "job.status", "job": job})["record"]
+    assert ended["state"] == "cancelled"
+    assert "could not be stopped" in ended["result"]["summary"]
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_cancel_without_an_answer_of_the_manager_says_that_it_is_not_known(monkeypatch, code):
+    job, _ = _job_to_cancel(monkeypatch, None, (code, None))
+    answer, record = _cancel_and_read(job)
+    assert answer["ok"] is False and answer["refused"] == "cancel", answer
+    assert "could not be read" in answer["summary"]
+    assert record["state"] == "running"
+
+
+def test_a_cancel_that_cannot_run_the_manager_still_answers(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    job, _ = _job_to_cancel(monkeypatch)
+
+    def missing(_cls, arguments):
+        raise FileNotFoundError("systemctl")
+
+    monkeypatch.setattr(AdminJobs, "systemctl", classmethod(missing))
+    answer, record = _cancel_and_read(job)
+    assert answer["ok"] is False and "could not be read" in answer["summary"], answer
+    assert record["state"] == "running"
+
+
 def test_raising_result_handler_discards_raw_output_and_failure(monkeypatch):
     import os
 
@@ -3243,6 +3345,33 @@ def test_t17_a1f3_airgap_switch_persists_and_blocks_every_net_action(tmp_path, m
     google_start = AdminRunner.run({"action": "google.start", "inputs": {}}, platform="linux")
     assert google_start["ok"] is True
     assert called == ["google"]
+
+
+def test_the_admin_air_gap_reads_a_link_to_nothing_as_on_and_no_file_as_off(tmp_path, monkeypatch):
+    """A policy path that leads nowhere is not checked, so it is an air gap; no file is none."""
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    folder = tmp_path / "dreamference"
+    user_path = folder / "config.toml"
+    monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: user_path))
+    assert AdminRunner._read_configured_airgap() == ("off", True)
+    folder.mkdir()
+    assert AdminRunner._read_configured_airgap() == ("off", True)
+    user_path.write_text('ragon_airgapped = "off"\n', encoding="utf-8")
+    assert AdminRunner._read_configured_airgap() == ("off", True)
+    user_path.unlink()
+
+    for target in (tmp_path / "gone.toml", user_path):
+        user_path.symlink_to(target)
+        assert AdminRunner._read_configured_airgap() == ("on", False), target
+        user_path.unlink()
+
+    folder.rmdir()
+    folder.symlink_to(tmp_path / "gone")
+    assert AdminRunner._read_configured_airgap() == ("on", False)
+    folder.unlink()
+    folder.write_text("not a folder", encoding="utf-8")
+    assert AdminRunner._read_configured_airgap() == ("on", False)
 
 
 def test_a1f3_airgap_stricter_tiers_and_unwritable_targets_refuse_and_rollback(

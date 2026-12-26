@@ -1,5 +1,6 @@
 """Makes a Windows box's packed half on the box, one file of the published checkpoint at a time."""
 
+import importlib
 import re
 import shutil
 from bisect import bisect_right
@@ -17,6 +18,10 @@ from dreamference.advisor.windows_pair_pins import WindowsPairPins
 
 CHECKPOINT: Final = "checkpoint"
 CHUNK: Final = 1 << 20
+CANNOT_PACK: Final = (
+    "no packed half is published, and this computer cannot make its own: PyTorch does not load "
+    "({error}). Repair the Ragon installation, then run the setup again"
+)
 _PACKED: Final = re.compile(r"stage-([01])-(\d{5})\.safetensors")
 
 
@@ -57,6 +62,17 @@ class WindowsPairSource(MakingSource):
     def manifest(self) -> list[ManifestEntry]:
         """The files of both packed halves and what goes with them; asks nobody."""
         return self._pins.entries()
+
+    def check(self, missing: list[ManifestEntry]) -> None:
+        """Loads what packing needs: without it, a checkpoint file of up to 9 GB is for nothing."""
+        made = {PackedAdvisorSource.index_name(half) for half in (0, 1)}
+        if not any(_PACKED.fullmatch(entry.name) or entry.name in made for entry in missing):
+            return
+        try:
+            for module in ("torch", "safetensors.torch"):
+                importlib.import_module(module)
+        except (ImportError, OSError) as error:  # OSError: Windows could not load one of its DLLs
+            raise RuntimeError(CANNOT_PACK.format(error=error)) from error
 
     def scratch(self, missing: list[ManifestEntry]) -> int:
         """The bytes that making `missing` needs beside them: one checkpoint file.

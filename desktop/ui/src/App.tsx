@@ -110,10 +110,12 @@ import { answersFor, composerOf, type WindowsState } from "./windows";
 import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
 import { CloudTaskView } from "./CloudTaskView";
 import { ApprovalStrip } from "./ApprovalStrip";
+import { approvalScope, Asked, askedItem, isApproval, mayAnswer, same, type ApprovalAnswer, type AskedItem, type Seen } from "./approval-scope";
 import { ChatMenu } from "./ChatMenu";
 import { chatMenuEntries } from "./chatMenuItems";
 import { blocks, isResult, stepsLabel, workBlocks, workedFor, type Block } from "./steps";
 import { PositionRail } from "./PositionRail";
+import { ScopeLines, ScopeUnshown } from "./ScopeLines";
 import { deskFeatures, fileChangePaths, plainApproval } from "./desk-approvals";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";
 import { OutputView } from "./OutputView";
@@ -138,7 +140,7 @@ import {
 import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMenu";
 import { QuestionCard } from "./QuestionCard";
 import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
-import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
+import { firstRunToShow, parseFirstRun, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountConfirmed, windowOwner, accountView, behindTheGate, chipText, dismissible, gateShut, isGate, nodeName, SIGN_IN_FIRST, ACCOUNT_UNREAD, OTHER_ACCOUNT, type AccountState, type AdminState } from "./account";
@@ -256,6 +258,9 @@ const NAME_THE_FOLDER = "Name the project folder for the new chat.";
 
 export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [state, dispatch] = useReducer(reduce, initialState, (initial) => ({ ...initial, stops: readStops() }));
+  // The approvals waiting, up to the last message that came, drawn or not; its version draws the cards again.
+  const [asked] = useState(() => new Asked());
+  const [, drawAsked] = useState(0);
   useEffect(() => keepStops(state.stops), [state.stops]);
   const client = useMemo(() => new RpcClient(bridge.bridgeTransport), []);
   const [servedModel, setServedModel] = useState<string | null>(null);
@@ -941,6 +946,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const connected = useRef(false);
   useEffect(() => {
     client.onAdvisorProgress = (progress) => dispatch({ type: "advisorProgress", progress });
+    client.onMessage = (message) => {
+      const before = asked.version;
+      // One that a newer request took the place of has no card any more, whatever the newer one is.
+      for (const { id } of asked.take(message)) dispatch({ type: "answered", id: id as PendingRequest["id"] });
+      if (asked.version !== before) drawAsked(asked.version);
+    };
     client.onNotification = (notification) => {
       // A terminal's output goes to its tab, not to the store.
       if (hub.deliver(notification)) return;
@@ -979,8 +990,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       })();
       // An MCP server's question and an automation_update create card show in their thread; only the vendor's identity check is declined unseen.
       if ((ASKED.has(request.method) && (request.method !== "mcpServer/elicitation/request" || shownElicitation(request.params))) || asksCreate) dispatch({ type: "serverRequest", request });
-      // Every window hears the request; one answers it (windows.ts `answersFor`): the composer's, or the most recent.
-      else if (answersFor(windowsRef.current, requestThread(request))) answerUnasked(request).catch(notice);
+      else {
+        // A question from before under this id does not wait any more.
+        dispatch({ type: "answered", id: request.id });
+        // Every window hears the request; one answers it (windows.ts `answersFor`): the composer's, or the most recent.
+        if (answersFor(windowsRef.current, requestThread(request))) answerUnasked(request).catch(notice);
+      }
     };
     let stop: (() => void) | undefined;
     bridge.listenBridge({
@@ -1006,6 +1021,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       protocolError: (line) => dispatch({ type: "protocolError", line }),
       exit: (code) => {
         setUpdateVersion(null);
+        asked.clear();
         client.fail(`${SERVER_EXITED}${code === null ? "" : ` with code ${code}`}`);
         loader.reset();
         dispatch({ type: "server", status: "exited" });
@@ -1293,24 +1309,23 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [browserNote, setBrowserNote] = useState<BrowserFirstRun | null>(null);
   const [browserComposer, setBrowserComposer] = useState<boolean | null>(null);
   const [browserChats, setBrowserChats] = useState<ReadonlySet<string>>(new Set());
+  // The app's own word, asked again after each chat that names the browser: what it says is what it really sends.
+  const browserAsked = useRef(0);
+  const readBrowserStatus = useCallback(async () => {
+    const asked = ++browserAsked.current;
+    const status = await bridge.browserStatus().catch(() => null);
+    if (asked !== browserAsked.current) return;
+    setBrowserComposer(status?.switchable ?? null);
+    setBrowserNote(parseFirstRun(status?.firstRun));
+    setBrowserChats(new Set(status?.chats));
+  }, []);
   useEffect(() => {
+    browserAsked.current++;
     setBrowserNote(null);
     setBrowserComposer(null);
     setBrowserChats(new Set());
-    if (HOST !== "electron" || state.server !== "ready" || !askRoot) return;
-    let current = true;
-    const codexHome = askRoot.replace(/[\\/]+ask[\\/]*$/, "");
-    const read = (path: string) => client.request("fs/readFile", { path })
-      .then((answer) => decodeFirstRun(answer.dataBase64), () => null);
-    void Promise.all([read(switchablePath(codexHome)), read(firstRunPath(codexHome))]).then(([status, note]) => {
-      if (!current) return;
-      setBrowserComposer(parseBrowserComposer(status));
-      setBrowserNote(parseFirstRun(note));
-    });
-    return () => {
-      current = false;
-    };
-  }, [state.server, askRoot, client]);
+    if (HOST === "electron" && state.server === "ready") void readBrowserStatus();
+  }, [state.server, readBrowserStatus]);
   const browserCard = browserComposer !== null && browserNote ? firstRunToShow(browserNote, prefs.browserFirstRunSeen) : null;
   const browserSwitchable = browserComposer === true && airgap?.level === "off";
   // The folder the composer's `@` and `$` look in: the shown thread's, or the new thread's.
@@ -1501,7 +1516,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
       const reviewFields = await commandReviewFields();
       const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews, await sameNames(cwd)), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
-      if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
+      if (browserUse) await readBrowserStatus();
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
       return started.thread;
@@ -1535,7 +1550,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const reviewFields = await commandReviewFields();
     const created = await bridge.worktrees.create(cwd, newChoice.base, newChoice.withChanges && !newChoice.base, wtSettings.root);
     const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
-    if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
+    if (browserUse) await readBrowserStatus();
     await bridge.worktrees.bind(created.root, started.thread.id).catch(notice);
     setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: cwd, location: "worktree", snapshot: null });
     dispatch({ type: "opened", thread: started.thread });
@@ -3016,11 +3031,26 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const answer = (request: PendingRequest, result: unknown) => {
     const refused = refusal.current();
     if (refused) return notice(refused);
+    // What this render's card shows goes with the answer: the app's own process, or `ragon web`, holds an approval to it.
+    const seen = seenOf(request);
+    // Its turn is over: nothing waits for this answer, and the card goes.
+    if (isApproval(request.method) && !asked.seen(request.id)) return dispatch({ type: "answered", id: request.id });
+    if (isApproval(request.method) && (!mayAnswer(request.method, request.params, askedItem(seen), result as ApprovalAnswer) || asked.refusal({ id: request.id, result, seen }))) return;
     setApprovalRequested(false);
-    client.respond(request.id, result).then(() => dispatch({ type: "answered", id: request.id })).catch(notice);
+    client.respond(request.id, result, seen).then(() => dispatch({ type: "answered", id: request.id })).catch(notice);
   };
 
   const threadRequests = state.requests.filter((request) => request.threadId === null || request.threadId === selected?.thread.id);
+
+  // What this render's cards show: news that came since is in `asked` alone.
+  const drawn = new Map(state.requests.map((request) => {
+    const seen = asked.seen(request.id);
+    return [request, seen?.method === request.method && same(seen.params, request.params) ? seen : null] as const;
+  }));
+  const seenOf = (request: PendingRequest): Seen | null => drawn.get(request) ?? null;
+
+  /** The item a request is about: its command or its files. */
+  const askedOf = (request: PendingRequest): AskedItem => askedItem(seenOf(request));
 
   /** Enter or Esc on the first open approval of the shown thread. */
   const answerByKey = (key: "approve" | "decline") => {
@@ -3028,6 +3058,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!request || !composerHere) return false;
     const result = keyAnswer(request.method, key, request.params as Record<string, unknown>);
     if (!result) return false;
+    // The key gives only an answer the card's buttons could.
+    if (!mayAnswer(request.method, request.params, askedOf(request), result)) return false;
     answer(request, result);
     return true;
   };
@@ -4318,13 +4350,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           // The plain view words Codex's own command and file approvals; every other request keeps the developer card.
           const phoneRepo = HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null);
           // A phone checkout keeps the developer card: it offers only once-only answers there.
-          const plain = desk.approvals && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, selected ? fileChangePaths(selected.turns, request.params) : [], airgap?.level === "on", { undoCovered: false, offerDeny: prefs.shellApprovalDeny }) : null;
+          // So does a request the shared list cannot show whole: that card says so and offers no Allow.
+          const item = askedOf(request);
+          const plain = desk.approvals && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, fileChangePaths(seenOf(request)), airgap?.level === "on", { item, undoCovered: false, offerDeny: prefs.shellApprovalDeny }) : null;
           return (
             // Mirrored read-only while another window holds the thread's composer: that window answers.
             <div key={JSON.stringify(request.id)} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
               {plain ? <DeskApprovalCard view={plain} onAnswer={(decision) => answer(request, { decision })} /> : (
                 <Approval
                   request={request}
+                  item={item}
                   airgappedOn={airgap?.level === "on"}
                   defaultCwd={state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null}
                   userConfig={userConfig}
@@ -5249,6 +5284,7 @@ function Diff({ text: diff }: { text: string }) {
 
 function Approval(props: {
   request: PendingRequest;
+  item: AskedItem;
   airgappedOn: boolean;
   defaultCwd?: string | null;
   userConfig?: Record<string, unknown> | null;
@@ -5261,6 +5297,9 @@ function Approval(props: {
 }) {
   const { request, onAnswer } = props;
   const params = request.params as Record<string, unknown>;
+  const scope = approvalScope(request.method, params, props.item);
+  const may = (answer: ApprovalAnswer) => mayAnswer(request.method, params, props.item, answer);
+  const unshown = <ScopeUnshown unshown={scope.unshown} state={props.item.state} where="Decline it here; a newer Ragon may show it." />;
   switch (request.method) {
     case "item/tool/call":
       return (
@@ -5275,15 +5314,22 @@ function Approval(props: {
       );
     case "item/commandExecution/requestApproval":
     case "item/fileChange/requestApproval": {
-      const network = params.networkApprovalContext as { host?: string } | null | undefined;
+      const file = request.method === "item/fileChange/requestApproval";
+      const files = props.item.files ?? [];
+      const permitted = params.additionalPermissions as { network?: { enabled?: boolean } | null } | null | undefined;
+      const network = Boolean(params.networkApprovalContext) || permitted?.network?.enabled === true;
       const baseChoices = request.method === "item/commandExecution/requestApproval" ? commandChoices(params, props.airgappedOn, props.offerDeny) : FILE_CHOICES;
-      const shownChoices = props.phoneRepo ? phoneChoices(baseChoices) : baseChoices;
+      const offered = props.phoneRepo ? phoneChoices(baseChoices) : baseChoices;
+      const allowed = offered.filter((choice) => may({ decision: choice.decision }));
+      const shownChoices = allowed.length ? allowed : FILE_CHOICES.filter((choice) => choice.decision === "decline");
       return (
         <div className="approval">
-          <strong>{request.method === "item/fileChange/requestApproval" ? "Apply these changes?" : "Run this command?"}</strong>
-          {typeof params.command === "string" ? <pre>{params.command}</pre> : null}
-          {typeof params.reason === "string" ? <p>{params.reason}</p> : null}
-          {network?.host ? <p className="warn">It asks for the network ({network.host}).{props.airgappedOn ? " Airgapped is on: approving lets it reach the network." : ""}</p> : null}
+          <strong>{file ? "Apply these changes?" : "Run this command?"}</strong>
+          {scope.command ? <pre>{scope.command}</pre> : null}
+          {scope.reason ? <p>{scope.reason}</p> : null}
+          <ScopeLines lines={file && files.length ? [{ label: "Files", value: files.join("\n") }, ...scope.lines] : scope.lines} />
+          {network && props.airgappedOn ? <p className="warn">Airgapped is on: approving lets it reach the network.</p> : null}
+          {unshown}
           <div className="buttons">
             {shownChoices.map((choice) => (
               <button key={choice.label} className={choice.primary ? "primary" : undefined} title={choice.title} onClick={() => onAnswer({ decision: choice.decision })}>{choice.label}</button>
@@ -5296,10 +5342,11 @@ function Approval(props: {
       return (
         <div className="approval">
           <strong>Grant more permissions?</strong>
-          <pre>{JSON.stringify(params.permissions, null, 2)}</pre>
-          {typeof params.reason === "string" ? <p>{params.reason}</p> : null}
+          {scope.reason ? <p>{scope.reason}</p> : null}
+          <ScopeLines lines={scope.lines} />
+          {unshown}
           <div className="buttons">
-            <button className="primary" onClick={() => onAnswer({ permissions: grant(params.permissions), scope: "turn" })}>Grant for this turn</button>
+            {may({ permissions: grant(params.permissions) }) ? <button className="primary" onClick={() => onAnswer({ permissions: grant(params.permissions), scope: "turn" })}>Grant for this turn</button> : null}
             <button onClick={() => onAnswer({ permissions: {}, scope: "turn" })}>Deny</button>
           </div>
         </div>
@@ -5309,10 +5356,13 @@ function Approval(props: {
       return (
         <div className="approval">
           <strong>{request.method === "execCommandApproval" ? "Run this command?" : "Apply these changes?"}</strong>
-          {Array.isArray(params.command) ? <pre>{(params.command as string[]).join(" ")}</pre> : null}
+          {scope.command ? <pre>{scope.command}</pre> : null}
+          {scope.reason ? <p>{scope.reason}</p> : null}
+          <ScopeLines lines={scope.lines} />
+          {unshown}
           <div className="buttons">
-            <button className="primary" onClick={() => onAnswer({ decision: "approved" })}>Allow once</button>
-            {!props.phoneRepo ? <button onClick={() => onAnswer({ decision: "approved_for_session" })}>Allow for this session</button> : null}
+            {may({ decision: "approved" }) ? <button className="primary" onClick={() => onAnswer({ decision: "approved" })}>Allow once</button> : null}
+            {may({ decision: "approved_for_session" }) && !props.phoneRepo ? <button onClick={() => onAnswer({ decision: "approved_for_session" })}>Allow for this session</button> : null}
             <button onClick={() => onAnswer({ decision: "abort" })}>Stop the turn</button>
           </div>
         </div>

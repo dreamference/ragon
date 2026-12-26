@@ -5,9 +5,10 @@ import fs from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
 import { shownChanges, type ShownChange } from "../../../desktop/shared/shown-changes";
+import { Asked, refuses } from "../../../desktop/ui/src/approval-scope";
 import { FILE_CHANGE, fileNamed, offeredFileAnswers, REFUSING, wholeFileRequest } from "./answers";
-import { diffPathKey, type DiffDocuments, type DiffSystem, type ShownProposal } from "./diff";
-import { fillText } from "./strings";
+import { diffPathKey, diffSystem, type DiffDocuments, type DiffSystem, type ShownProposal } from "./diff";
+import { fillText, stringsFor } from "./strings";
 
 export const ACCEPT_DIFF_COMMAND = "ragon.acceptDiff";
 export const DECLINE_DIFF_COMMAND = "ragon.declineDiff";
@@ -121,14 +122,18 @@ function parseChanges(raw: unknown, cwd: string | null, windows: boolean): Chang
 export class ApprovalSession {
   private readonly pending = new Map<string, Pending>();
   private readonly items = new Map<string, ChangeItem>();
+  /** Whether the change of each request is in progress, by the rule the cards of the panel follow. */
+  private readonly asked = new Asked();
 
   constructor(
     private readonly placeOf: (thread: string) => string | null,
-    private readonly send: (answer: { id: RequestId; result: { decision: string }; seen: { method: string; params: unknown; arrival: unknown; item: { changes: ShownChange[] } | null } }) => Promise<void>,
-    private readonly documents: DiffDocuments,
-    private readonly changed: () => void,
+    private readonly send: (message: unknown) => Promise<void>,
+    /** Null when native diffs are off: then no file of a change is tracked, and an Accept still needs its change in progress. */
+    private readonly documents: DiffDocuments | null,
+    private readonly locale: () => string,
+    private readonly changed?: () => void,
     /** The system of the child's paths and of the files they name. */
-    private readonly on: DiffSystem,
+    private readonly on: DiffSystem = diffSystem(process.platform),
   ) {}
 
   get waiting(): boolean {
@@ -138,6 +143,7 @@ export class ApprovalSession {
   /** One vetted frame of the child, recorded before the panel gets it. */
   receive(payload: unknown): void {
     const frame = record(payload);
+    this.asked.take(frame);
     const params = record(frame?.params);
     if (!frame) return;
     if (typeof frame.method === "string" && "id" in frame) {
@@ -184,8 +190,8 @@ export class ApprovalSession {
     this.items.delete(key);
     this.items.set(key, { turn, changes, shown: shownChanges(raw, "with texts"), digest });
     if (this.items.size > MAX_ITEMS) this.items.delete(this.items.keys().next().value!);
-    if (this.waiting) this.changed();
-    if (done && item?.status === "completed" && changes) void this.warnLanded(key);
+    if (this.waiting) this.changed?.();
+    if (done && item?.status === "completed" && changes && this.documents) void this.warnLanded(key, this.documents);
   }
 
   /** One file change request, kept also when it does not say what it is about: such a request takes no Accept. */
@@ -205,7 +211,7 @@ export class ApprovalSession {
       offered: offeredFileAnswers(params.availableDecisions),
       stale: item === null || !this.items.has(item),
     });
-    this.changed();
+    this.changed?.();
   }
 
   /** What the waiting requests about this change were asked with is not what a diff of it shows now. */
@@ -221,21 +227,21 @@ export class ApprovalSession {
       this.items.set(key, { ...item, shown: null });
       this.outdate(key);
     }
-    if (this.waiting) this.changed();
+    if (this.waiting) this.changed?.();
   }
 
-  /** Refuses the panel's Accept while a file it changes has unsaved edits, or when the request does not take it or is not understood whole. */
-  checkPanel(message: unknown): void {
+  /**
+   * Every answer, from the panel or the title bar of a diff, passes the one check of `refusal` immediately before it is
+   * written to the child, with native diffs on or off; the diff takes none once the child has it. An answer to any other
+   * request passes `closed`, the same check of whether its item is in progress.
+   */
+  async sendChecked(message: unknown): Promise<void> {
     const request = this.answered(message);
-    if (!request) return;
-    const decision = record((message as Record<string, unknown>).result)?.decision;
-    const blocked = this.refusal(request, decision);
+    const result = record((message as Record<string, unknown> | null)?.result);
+    const blocked = request ? this.refusal(request, result?.decision) : this.closed(message, result);
     if (blocked) throw new Error(blocked);
-  }
-
-  /** The panel's answer reached the child: the diff takes none any more. */
-  sentPanel(message: unknown): void {
-    if (this.answered(message)) this.settle(JSON.stringify((message as Record<string, unknown>).id));
+    await this.send(message);
+    if (request && this.answered(message) === request) this.settle(JSON.stringify(request.id));
   }
 
   /**
@@ -243,17 +249,24 @@ export class ApprovalSession {
    * diff's title bar before it offers Accept, and again when an answer is sent. Refusing is always possible;
    * a decision not known here is guarded.
    */
-  private refusal(request: Pending, decision: unknown): string | null {
+  private refusal(request: Pending, decision: unknown, running = true): string | null {
     if (REFUSING.includes(decision as string)) return null;
-    return this.dirtyBlock(request.item) ?? this.notTaken(request, decision);
+    // A change that is over takes nothing but a refusal, whatever else is wrong with the answer (#4227).
+    if (this.asked.seen(request.id)?.state === "over") return stringsFor(this.locale()).approvalOver;
+    // Unsaved edits are known only with native diffs; what the request is and takes is known with them or without.
+    const documents = this.documents;
+    const shape = (documents ? this.dirtyBlock(request.item, documents) : null) ?? this.notTaken(request, decision);
+    // Whether the change is in progress is asked last: whatever else is wrong with the answer is named first.
+    return shape ?? (running ? this.notRunning(request) : null);
   }
 
   /** Why the request does not take this approving answer, whatever is open in the editor; null when it does. */
   private notTaken(request: Pending, decision: unknown): string | null {
     const item = request.item === null ? undefined : this.items.get(request.item);
+    const strings = this.documents?.strings ?? stringsFor(this.locale());
     // Files the host cannot name are files nobody checked, for unsaved edits or anything else.
-    if (!request.whole || !item?.shown || !item.changes) return this.documents.strings.approvalUnshown;
-    return request.offered.includes(decision as string) ? null : this.documents.strings.approvalNotOffered;
+    if (!request.whole || !item?.shown || !item.changes) return strings.approvalUnshown;
+    return request.offered.includes(decision as string) ? null : strings.approvalNotOffered;
   }
 
   /** The one request the given diff can answer. */
@@ -275,35 +288,38 @@ export class ApprovalSession {
   /** Whether the title bar of `shown` offers Accept. Unsaved edits do not hide it: pressing it names the file to save. */
   offersAccept(shown: ShownProposal): boolean {
     const request = this.requestOf(shown);
-    return request !== null && this.notTaken(request, "accept") === null && this.showsAll(shown, request) && !request.stale;
+    return this.documents !== null && request !== null && this.notTaken(request, "accept") === null &&
+      this.notRunning(request) === null && this.showsAll(shown, request) && !request.stale;
   }
 
   /** Sends the answer given in the title bar of `shown`; returns why it was not sent, or null. */
   async answerShown(shown: ShownProposal, decision: "accept" | "decline"): Promise<string | null> {
+    const documents = this.documents;
     const request = this.requestOf(shown);
-    if (!request) return this.documents.strings.approvalGone;
+    if (!documents || !request) return stringsFor(this.locale()).approvalGone;
     if (decision === "accept") {
-      const blocked = this.refusal(request, decision);
+      // Whether the change is in progress is asked by `sendChecked`, after what this diff shows of it.
+      const blocked = this.refusal(request, decision, false);
       if (blocked) return blocked;
-      if (!this.showsAll(shown, request)) return this.documents.strings.approvalPartial;
-      if (request.stale) return this.documents.strings.approvalReplaced;
+      if (!this.showsAll(shown, request)) return documents.strings.approvalPartial;
+      if (request.stale) return documents.strings.approvalReplaced;
     }
     const changes = request.item === null ? null : this.items.get(request.item)?.shown;
     try {
-      await this.send({ id: request.id, result: { decision }, seen: { method: FILE_CHANGE, params: request.params, arrival: request.arrival, item: changes ? { changes } : null } });
+      await this.sendChecked({ id: request.id, result: { decision }, seen: { method: FILE_CHANGE, params: request.params, arrival: request.arrival, item: changes ? { changes } : null } });
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
-    this.settle(JSON.stringify(request.id));
     return null;
   }
 
   /** The child is gone: its requests take no answer, and the next child may use their ids again. */
   reset(): void {
     this.items.clear();
+    this.asked.clear();
     if (!this.pending.size) return;
     this.pending.clear();
-    this.changed();
+    this.changed?.();
   }
 
   private answered(message: unknown): Pending | undefined {
@@ -318,9 +334,9 @@ export class ApprovalSession {
     this.pending.delete(key);
     if (request.item !== null) {
       const [turn, item] = JSON.parse(request.item) as [string, string];
-      this.documents.close(this, turn, item);
+      this.documents?.close(this, turn, item);
     }
-    this.changed();
+    this.changed?.();
   }
 
   /**
@@ -343,20 +359,45 @@ export class ApprovalSession {
     };
   }
 
-  private dirtyBlock(item: string | null): string | null {
+  /**
+   * Why an answer to a request that is no file change may not go now (#4227): it approves something although the item
+   * the request is about is over, not said to be in progress, or of another kind than the request asks about. The rule
+   * is the cards' own (`Asked`), which keeps that an item is over also once it is forgotten. A refusal always goes.
+   */
+  private closed(message: unknown, result: Record<string, unknown> | null): string | null {
+    const frame = record(message);
+    if (!frame || typeof frame.method === "string" || !("id" in frame) || !("result" in frame)) return null;
+    const seen = this.asked.seen(frame.id);
+    if (!seen?.state || (result && refuses(seen.method, result))) return null;
+    const strings = stringsFor(this.locale());
+    return seen.state === "over" ? strings.approvalOver : strings.approvalNotRunning;
+  }
+
+  /** Why the change of this request takes no approval now (#4227): it is over, or nobody said that it is in progress. */
+  private notRunning(request: Pending): string | null {
+    const seen = this.asked.seen(request.id);
+    const strings = stringsFor(this.locale());
+    if (seen?.state === "over") return strings.approvalOver;
+    if (this.asked.passes(request.id, seen)) return null;
+    // A newer request or message about the change took this one's place: that is the reason named. Otherwise also one
+    // that nobody told, or whose files cannot be read.
+    return request.stale ? strings.approvalReplaced : strings.approvalNotRunning;
+  }
+
+  private dirtyBlock(item: string | null, documents: DiffDocuments): string | null {
     const { own, unknown } = this.dirtyIn(item);
     const [first] = [...own, ...unknown];
-    return first ? fillText(this.documents.strings.approvalDirty, { file: vscode.workspace.asRelativePath(first) }) : null;
+    return first ? fillText(documents.strings.approvalDirty, { file: vscode.workspace.asRelativePath(first) }) : null;
   }
 
   /** A change landed on a file with unsaved edits: the editor keeps them, and the user hears of it. */
-  private async warnLanded(item: string): Promise<void> {
+  private async warnLanded(item: string, documents: DiffDocuments): Promise<void> {
     const dirty = this.dirtyIn(item).own;
     if (!dirty.length) return;
     const names = dirty.map((uri) => vscode.workspace.asRelativePath(uri));
     const choice = await vscode.window.showWarningMessage(
-      fillText(this.documents.strings.dirtyLanded, { files: names.join(", ") }), this.documents.strings.dirtyCompare);
-    if (choice !== this.documents.strings.dirtyCompare) return;
+      fillText(documents.strings.dirtyLanded, { files: names.join(", ") }), documents.strings.dirtyCompare);
+    if (choice !== documents.strings.dirtyCompare) return;
     for (const uri of dirty) {
       let text = "";
       try {
@@ -366,11 +407,11 @@ export class ApprovalSession {
       } catch (error) {
         // A file the change deleted compares with nothing; one that cannot be read is not shown as empty.
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          await vscode.window.showWarningMessage(this.documents.strings.nativeDiffUnavailable);
+          await vscode.window.showWarningMessage(documents.strings.nativeDiffUnavailable);
           continue;
         }
       }
-      await this.documents.compare(uri, text, fillText(this.documents.strings.dirtyCompareTitle, { file: path.basename(uri.fsPath) }));
+      await documents.compare(uri, text, fillText(documents.strings.dirtyCompareTitle, { file: path.basename(uri.fsPath) }));
     }
   }
 }

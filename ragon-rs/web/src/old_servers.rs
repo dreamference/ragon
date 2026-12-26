@@ -14,7 +14,9 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::cli::{LAUNCHD_LABEL, running_port, server_pid};
+use crate::cli::LAUNCHD_LABEL;
+#[cfg(any(windows, test))]
+use crate::cli::{running_port, server_pid};
 use crate::primary_only::PRIMARY_ONLY_CODE;
 use crate::server::DEFAULT_PORT;
 
@@ -211,7 +213,13 @@ fn restarted(servers: &[WebServer], restart: impl Fn(u32) -> bool) -> Vec<String
 pub fn open_here(state: &Path, within: Duration) -> Vec<String> {
     let state = state.to_owned();
     // The folder may lie on a network share, so reading it can hang as `ps` can.
-    let look = move || if cfg!(windows) { Some(own(&state).into_iter().collect()) } else { running() };
+    #[cfg(windows)]
+    let look = move || Some(own(&state, &crate::page_process::windows::Windows).into_iter().collect());
+    #[cfg(not(windows))]
+    let look = move || {
+        drop(state);
+        running()
+    };
     not_closed(look, alive, Instant::now() + LOOK.min(within))
 }
 
@@ -223,8 +231,13 @@ fn not_closed(look: impl FnOnce() -> Option<Vec<WebServer>> + Send + 'static, al
     )
 }
 
-/// The server that this account's state folder tells of.
-fn own(state: &Path) -> Option<WebServer> {
+/// The server that this account's state folder tells of; None when the page's rule proves that it has
+/// ended, also when Windows gave its number to another process.
+#[cfg(any(windows, test))]
+fn own(state: &Path, machine: &dyn crate::page_process::Machine) -> Option<WebServer> {
+    if let Ok(crate::page_process::Found::Stale(_)) = crate::page_process::find(state, machine) {
+        return None;
+    }
     let (pid, port) = (server_pid(state)?, running_port(state));
     Some(WebServer { uid: 0, account: "this account".into(), pid, agent: false, began: SystemTime::UNIX_EPOCH, program: PathBuf::new(), port })
 }
@@ -440,6 +453,7 @@ mod tests {
 #[cfg(test)]
 mod everywhere {
     use super::*;
+    use crate::page_process::tests::{Fake, ME, NODE};
 
     /// A state folder with what a server on `port` wrote there.
     fn state(pid: u32, port: u16) -> tempfile::TempDir {
@@ -449,8 +463,45 @@ mod everywhere {
     }
 
     fn lines_of(state: &Path, alive: Alive) -> Vec<String> {
+        lines_on(state, || {
+            let machine = Fake::default();
+            machine.add(4711, 1, NODE, ME, 500);
+            machine
+        }, alive)
+    }
+
+    /// The lines on the machine that `machine` makes in the thread that looks.
+    fn lines_on(state: &Path, machine: fn() -> Fake, alive: Alive) -> Vec<String> {
         let state = state.to_owned();
-        not_closed(move || Some(own(&state).into_iter().collect()), alive, Instant::now() + Duration::from_secs(1))
+        not_closed(move || Some(own(&state, &machine()).into_iter().collect()), alive, Instant::now() + Duration::from_secs(1))
+    }
+
+    /// The record names process 10, which started at 500.
+    #[test]
+    fn a_pairing_does_not_name_a_process_that_has_the_number_of_a_server_that_ended() {
+        let state = crate::page_process::tests::state(10, Some(500));
+        let on = |machine| lines_on(state.path(), machine, |_| true);
+        let ours = on(|| {
+            let machine = Fake::default();
+            machine.add(10, 1, NODE, ME, 500);
+            machine
+        });
+        assert!(ours.len() == 1 && ours[0].contains("process 10"), "{ours:?}");
+        // The same program, started later: another server, which has a record of its own.
+        let others = on(|| {
+            let machine = Fake::default();
+            machine.add(10, 1, NODE, ME, 900);
+            machine
+        });
+        assert_eq!(others, Vec::<String>::new());
+        // One that nobody can look at may be the server.
+        let unread = on(|| {
+            let machine = Fake::default();
+            machine.add(10, 1, NODE, ME, 500);
+            machine.change(10, |program| program.closed = true);
+            machine
+        });
+        assert_eq!(unread.len(), 1, "{unread:?}");
     }
 
     /// It writes the port it was asked for, and with 0 that is not the one it listens on.

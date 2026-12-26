@@ -468,8 +468,20 @@ pub fn compose(text: &str, uploads: &[Uploaded]) -> Composed {
 pub enum ApprovalKind {
     Command,
     FileChange,
+    /// A command that brings permissions of its own: never granted from a phone.
+    WiderCommand,
     /// Wider permissions: never granted from a phone.
     Permissions,
+}
+
+impl ApprovalKind {
+    /// The answer that refuses such a request: the server reads it by the method of the request.
+    pub fn refusal(self) -> Value {
+        match self {
+            Self::Permissions => json!({ "permissions": {}, "scope": "turn" }),
+            Self::Command | Self::FileChange | Self::WiderCommand => json!({ "decision": "decline" }),
+        }
+    }
 }
 
 /// What the driver should do.
@@ -1587,17 +1599,17 @@ impl Bridge {
                     Phase::Running { thread: running, turn: Some(active), stopping: false, .. }
                         if !thread.is_empty() && !turn.is_empty() && running == &thread && active == &turn
                 ) {
-                    actions.push(Action::AnswerApproval { id, result: json!({ "decision": "decline" }) });
+                    actions.push(Action::AnswerApproval { id, result: kind.refusal() });
                     return actions;
                 }
-                if kind == ApprovalKind::Permissions || self.airgapped() {
-                    actions.push(Action::AnswerApproval { id, result: json!({ "decision": "decline" }) });
+                if matches!(kind, ApprovalKind::Permissions | ApprovalKind::WiderCommand) || self.airgapped() {
+                    actions.push(Action::AnswerApproval { id, result: kind.refusal() });
                     if !self.airgapped() {
                         actions.push(Action::Notice("Ragon asked for wider permissions; that is answered at a keyboard, not from a phone, so I declined.".to_string()));
                     }
                 } else if kind == ApprovalKind::FileChange && files.is_empty() {
                     // Nobody approves what they were not shown.
-                    actions.push(Action::AnswerApproval { id, result: json!({ "decision": "decline" }) });
+                    actions.push(Action::AnswerApproval { id, result: kind.refusal() });
                     actions.push(Action::Notice("Ragon wants to change files, but it did not say which files, so it was declined. Answer such a request in the app.".to_string()));
                 } else {
                     let what = match (kind, command) {
@@ -1626,7 +1638,7 @@ impl Bridge {
                     let approval = Approval { files_of, ..Approval::new(id, text, now) };
                     // Nobody approves what they were not shown.
                     if approval.too_long() {
-                        actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": "decline" }) });
+                        actions.push(Action::AnswerApproval { id: approval.id, result: kind.refusal() });
                         actions.push(Action::Notice(TOO_LONG_TO_APPROVE.to_string()));
                         return actions;
                     }
@@ -2453,7 +2465,31 @@ mod tests {
         b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
         let event = AgentEvent::Approval { id: json!("p1"), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Permissions, command: None, cwd: None, host: None, reason: None, item: "i".to_string(), files: vec![] };
         let actions = b.on_agent(event, 0);
-        assert!(actions.contains(&Action::AnswerApproval { id: json!("p1"), result: json!({"decision": "decline"}) }));
+        assert!(actions.contains(&Action::AnswerApproval { id: json!("p1"), result: json!({ "permissions": {}, "scope": "turn" }) }));
+    }
+
+    /// The relay passes on only what the request that waits takes (#4204).
+    #[test]
+    fn a_refusal_has_the_form_of_the_request_it_answers() {
+        let nothing = json!({ "permissions": {}, "scope": "turn" });
+        for (method, more, refusal) in [
+            ("permissions", json!({ "permissions": { "network": { "enabled": true } } }), &nothing),
+            ("commandExecution", json!({ "command": "ls", "additionalPermissions": { "network": { "enabled": true } } }), &json!({ "decision": "decline" })),
+        ] {
+            let mut params = json!({ "threadId": "t1", "turnId": "u1", "itemId": "i" });
+            params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let mut read = crate::agent::Translator::default().read(&json!({ "id": 5, "method": format!("item/{method}/requestApproval"), "params": params }));
+            let Some(crate::agent::Translated::Event(event)) = read.pop() else { panic!("{method}") };
+            let refused = Action::AnswerApproval { id: json!(5), result: refusal.clone() };
+            let mut b = connected();
+            assert_eq!(b.on_agent(event.clone(), 0), vec![refused.clone()], "{method}: no turn runs");
+            b.on_message(msg("question", 1), 0);
+            b.on_agent(AgentEvent::ThreadReady { thread: "t1".into() }, 0);
+            b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+            let actions = b.on_agent(event.clone(), 0);
+            assert!(actions.contains(&refused) && notices(&actions).iter().any(|line| line.contains("wider permissions")), "{method}: {actions:?}");
+            assert!(!b.approval_pending());
+        }
     }
 
     fn statuses(actions: &[Action]) -> Vec<StatusLine> {

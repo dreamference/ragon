@@ -669,7 +669,12 @@ class NodeJob:
         repo = cls.repo_path(record["repo"])
         log = directory / "output.log"
         started = time.time()
-        record.update(status="running", started=cls.now())
+        record.update(
+            status="running",
+            started=cls.now(),
+            # The node's level may have changed since the job was sent.
+            airgapped=cls.stricter(str(record.get("airgapped") or "on"), cls.node_airgap_level()),
+        )
         cls.write(record)
         code = 1
         try:

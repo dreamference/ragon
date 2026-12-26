@@ -590,7 +590,7 @@ fn remote(places: &Places, host: &str) -> night_run::Remote {
 ///
 /// None on an air-gapped node: a plain command of a task, its test for one, would reach the network
 /// (the unelevated sandbox cannot cut it), as with the jobs such a node refuses.
-pub fn run_once(places: &Places, ragon: &Path, node: &Handed) -> Vec<String> {
+fn run_once(places: &Places, ragon: &Path, node: &Handed, level: &dyn Fn() -> Result<bool, String>) -> Vec<String> {
     if node.airgapped {
         return vec![ragon_supervisor::night_service::AIRGAPPED.to_string()];
     }
@@ -601,7 +601,7 @@ pub fn run_once(places: &Places, ragon: &Path, node: &Handed) -> Vec<String> {
     if options.judge.is_none() {
         return vec![format!("the model server at {host} does not answer; the tasks wait for it")];
     }
-    night_run::run(&places.queue, &options).lines
+    night_run::run_with_level(&places.queue, &options, level).lines
 }
 
 // Only the installer creates this directory in the service-owned queue. Older installations
@@ -686,14 +686,15 @@ pub fn run_cli(args: &[String]) -> i32 {
     };
     // By hand it runs as the user who typed it, at that user's level.
     let airgapped = crate::airgapped::resolve(None).level == ragon_airgapped::Level::On;
-    work(&places, &Handed { host, airgapped }, once, &AtomicBool::new(false), &|line| eprintln!("night node: {line}"))
+    work(&places, &Handed { host, airgapped }, std::sync::Arc::new(|| Ok(crate::airgapped::resolve(None).level == ragon_airgapped::Level::On)), once, &AtomicBool::new(false), &|line| eprintln!("night node: {line}"))
 }
 
 /// The worker under the service manager: with what the node's service handed over, and a log in the
 /// queue, as nobody reads a service's output.
 #[cfg(windows)]
 fn run_service(name: &str, places: Places) -> i32 {
-    let body = Box::new(move |stop: std::sync::Arc<AtomicBool>| serve_queue(places, &stop));
+    let own = name.to_string();
+    let body = Box::new(move |stop: std::sync::Arc<AtomicBool>| serve_queue(places, &own, &stop));
     // Before any thread or child: the end of the service ends the task that runs, whole.
     ragon_supervisor::windows_job::end_all_with_this_process()
         .and_then(|()| ragon_supervisor::windows_service::run_as_service(name, body))
@@ -711,15 +712,16 @@ fn run_service(name: &str, _places: Places) -> i32 {
 
 /// [`work`] with what the node's service left in the queue's folder: its config, the model server
 /// and the air-gap level. Without them no task runs.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn serve_queue(mut places: Places, stop: &AtomicBool) -> i32 {
+#[cfg(windows)]
+fn serve_queue(mut places: Places, name: &str, stop: &AtomicBool) -> i32 {
     let log = std::cell::RefCell::new(ragon_supervisor::sidecar_log::Log::new(&places.queue.join("logs"), "node"));
     let say = |line: &str| {
         let _ = log.borrow_mut().line(line.as_bytes());
     };
     places.config = places.queue.join(ragon_supervisor::night_service::CONFIG);
+    let own = name.to_string();
     match Handed::read(&places.queue) {
-        Ok(node) => work(&places, &node, false, stop, &say),
+        Ok(node) => work(&places, &node, std::sync::Arc::new(move || ragon_supervisor::job_service::node_level(&own)), false, stop, &say),
         Err(error) => {
             say(&format!("{error}; no task runs"));
             1
@@ -728,7 +730,7 @@ fn serve_queue(mut places: Places, stop: &AtomicBool) -> i32 {
 }
 
 /// Works the queue until `stop` is set, or with `once` until one run ended.
-fn work(places: &Places, node: &Handed, once: bool, stop: &AtomicBool, say: &dyn Fn(&str)) -> i32 {
+fn work(places: &Places, node: &Handed, level: std::sync::Arc<dyn Fn() -> Result<bool, String> + Send + Sync>, once: bool, stop: &AtomicBool, say: &dyn Fn(&str)) -> i32 {
     let Ok(ragon) = std::env::current_exe() else {
         say("could not find this program's path");
         return 1;
@@ -786,7 +788,8 @@ fn work(places: &Places, node: &Handed, once: bool, stop: &AtomicBool, say: &dyn
                 closed = close_or_say(!closed);
                 if closed {
                     let (places, ragon, node) = (places.clone(), ragon.clone(), node.clone());
-                    running = Some(std::thread::spawn(move || run_once(&places, &ragon, &node)));
+                    let level = level.clone();
+                    running = Some(std::thread::spawn(move || run_once(&places, &ragon, &node, &*level)));
                 } else if once {
                     return 1;
                 } else {

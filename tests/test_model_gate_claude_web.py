@@ -18,6 +18,7 @@ import tempfile
 import time
 import tracemalloc
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1096,7 +1097,8 @@ ENDS = {
 
 
 def stopped(monkeypatch, method):
-    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: None)
+    done = SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: done)
     monkeypatch.setattr(model_gate.ModelGate, "remove", classmethod(lambda cls, port: None))
     getattr(VLLMServerManager(), method)(8000)
     return False, True

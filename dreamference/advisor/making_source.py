@@ -18,6 +18,14 @@ class MakingSource(ABC):
         """The file's bytes in chunks."""
 
     @abstractmethod
+    def check(self, missing: list[ManifestEntry]) -> None:
+        """Asked before anything is downloaded.
+
+        Raises:
+            RuntimeError: This box cannot make `missing`.
+        """
+
+    @abstractmethod
     def scratch(self, missing: list[ManifestEntry]) -> int:
         """The bytes of disk that making `missing` takes beside the files themselves."""
 

@@ -44,6 +44,8 @@
   "approvalUnshown": "Bu kart isteğin tamamını gösteremiyor, bu yüzden burada kabul edilemez.",
   "approvalPartial": "Bu diff isteğin tamamını göstermiyor, bu yüzden burada kabul edilemez. Ragon panelinde yanıt verin.",
   "approvalReplaced": "Daha yeni bir istek bunun yerini aldı, bu yüzden yanıt gönderilmedi. Şimdi gösterilen isteği yanıtlayın veya reddedin.",
+  "approvalOver": "Aracı bu değişikliğin zaten bittiğini bildiriyor, bu yüzden yalnızca reddedilebilir.",
+  "approvalNotRunning": "Aracı bu değişikliğin sürdüğünü bildirmedi, bu yüzden yalnızca reddedilebilir.",
   "approvalAccept": "Kabul et",
   "approvalDecline": "Reddet",
   "dirtyLanded": "Ragon diskte {files} üzerinde değişiklik yaptı. Kaydedilmemiş düzenlemeleriniz hâlâ düzenleyicide; onları kaydederseniz bu değişikliğin yerini alırlar.",

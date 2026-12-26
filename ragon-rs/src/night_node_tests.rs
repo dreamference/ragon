@@ -287,6 +287,24 @@ echo '{"type":"turn.completed"}'
 
 #[cfg(unix)]
 #[test]
+fn the_second_night_task_waits_when_the_node_switches_on() {
+    let (root, places, base) = node("level-between-tasks");
+    let second = "20261214-0901-def";
+    for id in [ID, second] {
+        assert_eq!(ask(&places, "night-submit", &encoded(&request(id, &base, id))).0, 0);
+    }
+    import(&places);
+    let mut options = night_run::Options::new(fake_ragon(root.path()));
+    options.best_of = 1;
+    options.remote = Some(remote(&places, "localhost"));
+    let first_has_run = || Ok(root.path().join("calls").exists());
+    let outcome = night_run::run_with_level(&places.queue, &options, &first_has_run);
+    assert_eq!(ask(&places, "night-status", ID).1["status"], "done", "{:?}", outcome.lines);
+    assert_eq!(ask(&places, "night-status", second).1["status"], "queued", "{:?}", outcome.lines);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_remote_run_works_the_task_in_the_sandboxes_folder_and_leaves_the_branch_the_sender_fetches() {
     let (_root, places, base) = node("run");
     let mut sent = request(ID, &base, "Add a line to hello.txt");
@@ -354,12 +372,12 @@ fn an_air_gapped_node_starts_no_task_and_works_it_once_the_gap_is_off() {
     let calls = || std::fs::read_to_string(root.join("calls")).unwrap_or_default();
     let status = || night::text(&ask(&places, "night-status", ID).1, "status");
 
-    let said = run_once(&places, &fake, &Handed { host: host.clone(), airgapped: true });
+    let said = run_once(&places, &fake, &Handed { host: host.clone(), airgapped: true }, &|| Ok(true));
     assert_eq!(calls(), "", "a task's program ran on an air-gapped node");
     assert_eq!(status(), "queued", "{said:?}");
     assert!(said.concat().contains("air-gapped"), "{said:?}");
 
-    run_once(&places, &fake, &Handed { host, airgapped: false });
+    run_once(&places, &fake, &Handed { host, airgapped: false }, &|| Ok(false));
     assert!(calls().contains("exec -c"), "{}", calls());
 }
 

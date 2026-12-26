@@ -58,6 +58,36 @@ fn last_error(what: &str) -> io::Error {
     io::Error::new(e.kind(), format!("{what}: {e}"))
 }
 
+/// Read creation time and, for a bound stop, terminate through that same process handle.
+pub(super) fn worker_process(pid: u32, expected: Option<u64>) -> io::Result<u64> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+    };
+    let rights = PROCESS_QUERY_LIMITED_INFORMATION | if expected.is_some() { PROCESS_TERMINATE } else { 0 };
+    let raw = unsafe { OpenProcess(rights, 0, pid) };
+    if raw.is_null() {
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) && let Some(time) = expected {
+            return Ok(time); // This PID has already exited.
+        }
+        return Err(e);
+    }
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut times = [FILETIME::default(); 4];
+    let [born, exit, kernel, user] = &mut times;
+    if unsafe { GetProcessTimes(handle.as_raw_handle(), born, exit, kernel, user) } == 0 {
+        return Err(last_error("worker creation time unknown; process left alone"));
+    }
+    let time = (u64::from(born.dwHighDateTime) << 32) | u64::from(born.dwLowDateTime);
+    if let Some(expected) = expected {
+        if expected != time { return Err(io::Error::other("worker creation time changed; process left alone")); }
+        if unsafe { TerminateProcess(handle.as_raw_handle(), 0) } == 0 { return Err(last_error("stop observed worker")); }
+    }
+    Ok(time)
+}
+
 /// A service-manager handle, closed on drop.
 pub struct Sc(SC_HANDLE);
 

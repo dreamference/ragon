@@ -667,4 +667,4 @@ class NodeAdminHop:
             )
         except ValueError as error:
             return {"ok": False, "refused": "cancel", "summary": str(error)}
-        return {"ok": True, "record": AdminJobs.present(record)}
+        return AdminJobs.cancel_answer(record)

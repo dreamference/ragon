@@ -11,9 +11,11 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
 import { Icon } from "./icons";
 import { renderMarkdown } from "./markdown";
+import { same } from "./approval-scope";
+import { ScopeLines, ScopeUnshown } from "./ScopeLines";
 import {
   SETTLE_WITHIN, ago, approvalOf, approveAsk, awaitCommand, banner, byDevice, canControl, elsewhere, emptyLive, folderName, foldLive, hub, liveShown,
-  probeSync, queuedLabel, sendAsk, settleLive, startAsk, startDevices, stopAsk,
+  probeSync, queuedLabel, seenIn, sendAsk, settleLive, startAsk, startDevices, stopAsk,
   type LiveAnswer, type LiveView, type SyncCommand, type SyncDevice, type SyncStatus, type SyncedItem, type SyncedThread, type WaitingRequest,
 } from "./sync";
 
@@ -83,20 +85,24 @@ function Item({ item, streaming }: { item: SyncedItem; streaming?: boolean }) {
 }
 
 /** One approval waiting on the device: what it asks, and Approve or Decline with `control`. */
-function Approval(props: { request: WaitingRequest; view: LiveView; owner: string; control: boolean; answering: boolean; answer: (request: WaitingRequest, decision: "accept" | "decline") => void }) {
-  const asked = approvalOf(props.request, props.view);
+function Approval(props: { request: WaitingRequest; view: LiveView; complete: boolean; owner: string; control: boolean; answering: boolean; answer: (request: WaitingRequest, decision: "accept" | "decline") => void }) {
+  const asked = approvalOf(props.request, props.view, props.complete);
   if (!asked) return <div className="approval"><p>{props.owner} is asking something only it can answer. Answer this on {props.owner}.</p></div>;
   return (
     <div className="approval">
       <strong>{asked.kind === "command" ? "Run this command?" : "Change these files?"}</strong>
       {asked.kind === "command"
-        ? <pre>{asked.command || "(the command is on the device)"}</pre>
-        : asked.files.length ? <ul className="synced-files">{asked.files.map((file) => <li key={file}>{file}</li>)}</ul> : <p>The files are listed on {props.owner}.</p>}
-      {asked.kind === "command" && asked.cwd ? <p>In {asked.cwd}</p> : null}
+        ? asked.command ? <pre>{asked.command}</pre> : null
+        : <ul className="synced-files">{asked.files.map((file) => <li key={file}>{file}</li>)}</ul>}
+      <ScopeLines lines={asked.lines} />
       {asked.reason ? <p>{asked.reason}</p> : null}
+      <ScopeUnshown unshown={asked.unshown} state={asked.state} where={`Answer this on ${props.owner}.`} />
+      {asked.accept || asked.state || asked.unshown.length ? null : (
+        <p className="warn">{props.complete ? "This request cannot be approved from here." : `${props.owner} may not have sent all of this request.`} Answer this on {props.owner}.</p>
+      )}
       {props.control ? (
         <div className="buttons">
-          <button className="primary" disabled={props.answering} onClick={() => props.answer(props.request, "accept")}>Approve</button>
+          {asked.accept ? <button className="primary" disabled={props.answering} onClick={() => props.answer(props.request, "accept")}>Approve</button> : null}
           <button disabled={props.answering} onClick={() => props.answer(props.request, "decline")}>Decline</button>
         </div>
       ) : <p>Waiting for an answer on {props.owner}.</p>}
@@ -113,6 +119,12 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
   const { thread, items, control, reread } = props;
   const [view, setView] = useState<LiveView>(() => emptyLive(items));
   const [live, setLive] = useState<LiveAnswer | null>(null);
+  // The newest of both, drawn or not: an approval is checked against them as it is sent.
+  const newest = useRef({ view, live });
+  const show = useCallback((change: (now: LiveView) => LiveView) => {
+    newest.current.view = change(newest.current.view);
+    setView(newest.current.view);
+  }, []);
   const [text, setText] = useState("");
   const [model, setModel] = useState("");
   const [sending, setSending] = useState(false);
@@ -127,7 +139,7 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
   const closed = useRef(new AbortController());
 
   // The rollout takes over each finished turn once the transcript has its end.
-  useEffect(() => setView((now) => settleLive(now, items)), [items]);
+  useEffect(() => show((now) => settleLive(now, items)), [items, show]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -142,10 +154,10 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
           const answer = await api.live(thread.thread, after, first ? 0 : 25, controller.signal);
           if (controller.signal.aborted) return;
           if (first || answer.reset) {
-            setView(foldLive(emptyLive(itemsNow.current), answer.events, Date.now(), true));
+            show(() => foldLive(emptyLive(itemsNow.current), answer.events, Date.now(), true));
             if (answer.reset) rereadNow.current();
           } else if (answer.events.length) {
-            setView((now) => foldLive(now, answer.events));
+            show((now) => foldLive(now, answer.events));
           }
           if (answer.events.some((event) => event.message.method === "turn/completed")) {
             // The agent uploads the rollout within a second; read it then, and once more before
@@ -153,6 +165,7 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
             rereadNow.current();
             timers.push(setTimeout(() => rereadNow.current(), 1500), setTimeout(() => rereadNow.current(), SETTLE_WITHIN + 500));
           }
+          newest.current.live = answer;
           setLive(answer);
           after = answer.next;
           first = false;
@@ -163,7 +176,7 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
       }
     })();
     return () => { controller.abort(); timers.forEach(clearTimeout); };
-  }, [thread.thread]);
+  }, [thread.thread, show]);
 
   const owner = live?.owner_name || thread.owner_name || thread.owner;
   const track = (command: SyncCommand, what: string) => {
@@ -191,10 +204,18 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
     if (await ask(api.command(sendAsk(thread.thread, words, model)), `“${words.length > 60 ? `${words.slice(0, 60)}…` : words}”`)) setText("");
     setSending(false);
   };
+  /** Whether the device is known to have sent all of a request: an older one does not say so. */
+  const complete = (request: WaitingRequest) => live?.whole?.includes(request.id) === true;
   const answer = (request: WaitingRequest, decision: "accept" | "decline") => {
+    // `view` and `request` are what the pressed button was drawn with.
+    const seen = seenIn(request, view);
+    if (decision === "accept") {
+      const now = newest.current.live?.pending.find((entry) => same(entry.id, request.id) && entry.method === request.method);
+      if (!seen || !approvalOf(request, view, complete(request))?.accept || !now || !same(seenIn(now, newest.current.view), seen)) return;
+    }
     const key = JSON.stringify(request.id);
     setAnswering((now) => [...now, key]);
-    void ask(api.command(approveAsk(thread.thread, request, decision)), decision === "accept" ? "Approve" : "Decline")
+    void ask(api.command(approveAsk(thread.thread, request, decision, seen)), decision === "accept" ? "Approve" : "Decline")
       .then((sent) => { if (!sent) setAnswering((now) => now.filter((id) => id !== key)); });
   };
   // An approval the device resolved is no longer being answered.
@@ -215,7 +236,7 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
       {shown.live.map((item) => <Item key={item.id} item={item} streaming={item.streaming} />)}
       {view.error ? <p className="synced-error">{view.error}</p> : null}
       {view.stopped ? <p className="planned-note" role="status">{view.stopped}</p> : null}
-      {(live?.pending ?? []).map((request) => <Approval key={String(request.id)} request={request} view={view} owner={owner} control={control} answering={answering.includes(JSON.stringify(request.id))} answer={answer} />)}
+      {(live?.pending ?? []).map((request) => <Approval key={String(request.id)} request={request} view={view} complete={complete(request)} owner={owner} control={control} answering={answering.includes(JSON.stringify(request.id))} answer={answer} />)}
       {queued.length ? (
         <ul className="synced-queued" aria-label="Messages queued">
           {queued.map((command) => <li key={command.id}><span className="text">{command.text}</span><span className="planned-note">{queuedLabel(command)}</span></li>)}

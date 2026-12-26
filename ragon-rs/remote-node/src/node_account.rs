@@ -497,9 +497,11 @@ impl ServiceNode {
     #[cfg(windows)]
     fn send(&self, line: &str) -> io::Result<String> {
         use ragon_supervisor::{named_pipe, windows_service};
-        let process = match self.process {
-            Some(process) => process,
-            None => windows_service::query(&self.name)?.map(|service| service.pid).filter(|pid| *pid != 0).ok_or(io::ErrorKind::NotConnected)?,
+        // Asked before the line is sent and again after the answer.
+        let (named, service) = (self.process, self.name.clone());
+        let process = move || match named {
+            Some(process) => Ok(process),
+            None => Ok(windows_service::query(&service)?.map(|found| found.pid).filter(|pid| *pid != 0).ok_or(io::ErrorKind::NotConnected)?),
         };
         match named_pipe::call(&named_pipe::name(&self.name), process, line, ANSWER) {
             // Windows lets a stranger write nothing at all.

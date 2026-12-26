@@ -215,6 +215,11 @@ pub trait NodeHooks {
     fn airgapped(&self) -> Option<bool> {
         None
     }
+    /// What [`NodeHooks::airgapped`] asks, for the job queue's own thread: true at `on`. `None`: these
+    /// hooks do not read the level, and no job starts.
+    fn airgap_reader(&self) -> Option<AirgapReader> {
+        None
+    }
     /// The node-record entries of the running sidecars (`(key, port)`: `web`, `search`, `forge`,
     /// `forge-ssh`; [`crate::sidecar_run::record_ports`]), on each change; [`NodeHooks::on_state`]
     /// is called right after, so the record follows at once.
@@ -251,6 +256,9 @@ pub const PORTS_RECHECK: Duration = Duration::from_secs(5);
 /// How often the sidecars' air-gap state is asked again.
 pub const AIRGAP_RECHECK: Duration = Duration::from_secs(30);
 
+/// Reads the node's air-gap level anew at each call: true at `on`.
+pub type AirgapReader = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// No sidecars, nothing on a state change.
 pub struct NoHooks;
 
@@ -278,7 +286,7 @@ pub fn run_with_owned(args: &[String], mut hooks: Box<dyn NodeHooks + Send>) -> 
 /// --service` runs without them: use [`run_with_owned`] for hooks the service should have).
 pub fn run_with(args: &[String], hooks: &mut dyn NodeHooks) -> i32 {
     if args.first().map(String::as_str) == Some("job") {
-        return crate::job_cli::run(&args[1..]);
+        return crate::job_cli::run(&args[1..], hooks.airgap_reader());
     }
     if args.first().map(String::as_str) == Some(crate::public_service::COMMAND) {
         return crate::public_service::run_cli(&args[1..]);
@@ -448,6 +456,9 @@ pub fn supervise(opts: &Options, stop: &AtomicBool) -> i32 {
 
 /// [`supervise`] with the processes and the state hook of [`NodeHooks`].
 pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks) -> i32 {
+    if advisor_refuses_start() {
+        return 1;
+    }
     let _panic_log = log_panics_to(opts.state_dir.join(SUPERVISOR_LOG));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     append_log(&opts.state_dir.join(SUPERVISOR_LOG), &start_line(std::process::id(), now, host_boot_unix(now)));
@@ -470,8 +481,9 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
     }
     // The job runner stops with the supervisor: the service's stop control or the stop file.
     let runner_stop = AtomicBool::new(false);
+    let airgap = hooks.airgap_reader();
     std::thread::scope(|scope| {
-        let runner = spawn_jobs(scope, opts, jobs_dir, &runner_stop);
+        let runner = spawn_jobs(scope, opts, jobs_dir, airgap, &runner_stop);
         // Set on every way out, a panic too: the scope joins the runner before it lets a panic go
         // on, and a runner never told to stop kept a dead loop's process alive (W16, 12-18).
         let threads_stop = StopOnDrop([&runner_stop, &*adopter_stop]);
@@ -495,6 +507,7 @@ fn spawn_jobs<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     opts: &'scope Options,
     jobs_dir: PathBuf,
+    airgap: Option<AirgapReader>,
     stop: &'scope AtomicBool,
 ) -> Option<std::thread::ScopedJoinHandle<'scope, ()>> {
     #[cfg(windows)]
@@ -502,7 +515,7 @@ fn spawn_jobs<'scope>(
         Some(scope.spawn(move || {
             let log = |line: &str| append_log(&opts.state_dir.join(SUPERVISOR_LOG), line);
             if opts.service {
-                crate::job_service::hold(&opts.name, &jobs_dir, stop, &log);
+                crate::job_service::hold(&opts.name, &jobs_dir, airgap.as_ref(), stop, &log);
             } else {
                 crate::job_service::refuse_all(&jobs_dir, &crate::job_service::no_service(Work::Jobs, &opts.name), stop, &log);
             }
@@ -510,7 +523,7 @@ fn spawn_jobs<'scope>(
     }
     #[cfg(not(windows))]
     {
-        let _ = opts;
+        let _ = (opts, airgap);
         crate::job_cli::spawn_runner_thread(scope, jobs_dir, stop)
     }
 }
@@ -1193,7 +1206,61 @@ fn start_service(name: &str, doors: impl FnOnce(&str) -> Result<(), String>, sta
     start(name)
 }
 
+/// The daemon must see the hold even if a setup was interrupted. Never follow
+/// the profile link from a process running as the service account.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn mac_advisor_half(marker: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(marker) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// A service start after an update can run as another account. Check the box-wide
+/// registration as well as an in-progress setup in the calling profile.
+fn advisor_half() -> Result<bool, String> {
+    #[cfg(windows)]
+    if crate::windows_service::query(crate::advisor_stage::SERVICE)
+        .map_err(|error| error.to_string())?.is_some()
+    {
+        return Ok(true);
+    }
+    #[cfg(target_os = "macos")]
+    if mac_advisor_half(Path::new("/Library/Application Support/Ragon/advisor-half")).map_err(|error| error.to_string())? {
+        return Ok(true);
+    }
+    let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) else {
+        return Ok(false);
+    };
+    let path = PathBuf::from(home).join(".local/share/dreamference/advisor/state.json");
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let state = crate::json::parse(&text)?;
+            match state.get("half") {
+                None | Some(crate::json::Value::Null) => Ok(false),
+                Some(half) if half.as_u64().is_some() => Ok(true),
+                _ => Err("invalid half in the Advisor setup".into()),
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn advisor_refuses_start() -> bool {
+    match advisor_half() {
+        Ok(false) => return false,
+        Ok(true) => eprintln!("This machine holds an Advisor half; run `ragon-admin advisor remove` before starting the model server."),
+        Err(error) => eprintln!("Cannot check this machine's Advisor setup: {error}; the model server stays stopped."),
+    }
+    true
+}
+
 fn start(opts: &Options) -> i32 {
+    if advisor_refuses_start() {
+        return 1;
+    }
     if service_installed(opts) {
         // A node from before one of the services beside it gets it here: an update ends with this
         // start, elevated and from the new program. The model is served without them too; no job or
@@ -1939,6 +2006,17 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_daemon_keeps_the_hold_until_the_setup_releases_it() {
+        let marker = std::env::temp_dir().join(format!("ragon-advisor-hold-{}", std::process::id()));
+        assert!(!mac_advisor_half(&marker).unwrap());
+        std::os::unix::fs::symlink("a-profile-the-daemon-cannot-read", &marker).unwrap();
+        assert!(mac_advisor_half(&marker).unwrap());
+        std::fs::remove_file(&marker).unwrap();
+        assert!(!mac_advisor_half(&marker).unwrap());
     }
 
     /// #1432: what every updater runs from the new tree, whatever sidecars that tree describes.

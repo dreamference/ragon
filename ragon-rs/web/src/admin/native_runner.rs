@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::policy::{AdminCatalogue, AdminLists, POLICY_JSON, Policy};
+use super::job_runner::{self, Ending, Files};
 use super::{job_process, telemetry_export};
 
 const MAX_REQUEST_BYTES: usize = 1_048_576;
@@ -215,7 +216,7 @@ pub(super) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<(
     std::fs::rename(&tmp, path)
 }
 
-fn atomic_write_json(path: &Path, value: &Value) -> std::io::Result<()> {
+pub(super) fn atomic_write_json(path: &Path, value: &Value) -> std::io::Result<()> {
     let mut text = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
     text.push(b'\n');
     atomic_write_bytes(path, &text)
@@ -266,31 +267,19 @@ fn old_config_paths(home: &Path) -> Vec<PathBuf> {
     ragon_airgapped::with_old_home(&user_config_path(home)).split_off(1)
 }
 
+/// Whether this process's environment holds the node at `on`, read as every other part reads it: in
+/// any capitals, and a value that is not a level counts as `on`.
+fn environment_sets_airgap() -> bool {
+    let value = std::env::var_os(ragon_airgapped::ENV_VAR);
+    let value = value.as_deref().map(std::ffi::OsStr::to_string_lossy);
+    ragon_airgapped::resolve_read(None, value.as_deref(), &[]).level == ragon_airgapped::Level::On
+}
+
+/// The strictest of Admin's own file and the environment: an `off` in one does not lift an `on` in the other.
 fn node_airgap_level(home: &Path) -> String {
-    if sets_airgap(&old_config_paths(home)).is_some() {
-        return "on".to_string();
-    }
-    let cfg = user_config_path(home);
-    if let Ok(text) = std::fs::read_to_string(&cfg)
-        && let Ok(parsed) = text.parse::<toml::Table>()
-        && let Some(val) = parsed.get("ragon_airgapped").and_then(toml::Value::as_str)
-        && matches!(val, "on" | "off")
-    {
-        if std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
-            .ok()
-            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"))
-        {
-            return "on".to_string();
-        }
-        return val.to_string();
-    }
-    if std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
-        .ok()
-        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"))
-    {
-        return "on".to_string();
-    }
-    "off".to_string()
+    let files = ragon_airgapped::with_old_home(&user_config_path(home));
+    let on = sets_airgap(&files).is_some() || environment_sets_airgap();
+    if on { "on" } else { "off" }.to_string()
 }
 
 fn is_developer_action(action: &str) -> bool {
@@ -309,6 +298,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     let home = resolve_home_env();
     let mut read_worker = false;
     let mut job_id: Option<String> = None;
+    let mut work_id: Option<String> = None;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -323,6 +313,14 @@ pub fn run_cli(args: &[String]) -> i32 {
                 job_id = Some(val.clone());
                 idx += 2;
             }
+            // What `--job` starts and holds (job_runner.rs).
+            "--work" => {
+                let Some(val) = args.get(idx + 1) else {
+                    return 2;
+                };
+                work_id = Some(val.clone());
+                idx += 2;
+            }
             _ if let Some(val) = args[idx].strip_prefix("--job=") => {
                 job_id = Some(val.to_string());
                 idx += 1;
@@ -330,7 +328,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             _ => return 2,
         }
     }
-    if read_worker && job_id.is_some() {
+    if usize::from(read_worker) + usize::from(job_id.is_some()) + usize::from(work_id.is_some()) > 1 {
         return 1;
     }
     if read_worker {
@@ -341,6 +339,15 @@ pub fn run_cli(args: &[String]) -> i32 {
         return run_read_worker_io(&home, &mut reader, &mut writer);
     }
     if let Some(id) = job_id {
+        return run_job(&home, &id);
+    }
+    if let Some(id) = work_id {
+        if !valid_hex_len(&id, 16)
+            || !read_json_file(&jobs_dir(&home).join(format!("{id}.json"))).is_some_and(|record| is_open(&record))
+        {
+            return 1;
+        }
+        let Ok(_lives) = job_runner::begin(&Files::new(jobs_dir(&home), &id)) else { return 1 };
         return execute_job(&home, &id);
     }
     let mut buf = Vec::new();
@@ -1357,22 +1364,20 @@ fn air_gap_status(home: &Path, not_confirmed: impl Fn(&Path) -> Option<String>) 
     let configured = node_airgap_level(home);
     let open = if configured == "on" { not_confirmed(home) } else { None };
     let level = if open.is_some() { "off".to_string() } else { configured.clone() };
-    let env_held = std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
-        .ok()
-        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"));
+    let env_held = environment_sets_airgap();
     let items: Vec<Value> = [
         "searxng", "google", "images", "voice", "codex", "code", "docs", "desktop",
     ]
     .into_iter()
     .map(|id| sidecar_card(home, id))
     .collect();
-    ok_answer(
-        if let Some(why) = open {
-            format!("Air-gap is set to on for this node, but not confirmed: {why}.")
-        } else if level == "on" {
-            "Air-gap is on for this node.".to_string()
-        } else {
-            "Air-gap is off for this node.".to_string()
+    let unconfirmed =
+        open.map(|why| format!("Air-gap is set to on for this node, but not confirmed: {why}."));
+    let mut answer = ok_answer(
+        match &unconfirmed {
+            Some(sentence) => sentence.clone(),
+            None if level == "on" => "Air-gap is on for this node.".to_string(),
+            None => "Air-gap is off for this node.".to_string(),
         },
         json!({
             "node": read_node_id(home),
@@ -1384,7 +1389,11 @@ fn air_gap_status(home: &Path, not_confirmed: impl Fn(&Path) -> Option<String>) 
             "lastAudit": null,
             "items": items,
         }),
-    )
+    );
+    if let Some(sentence) = unconfirmed {
+        answer["fields"]["unconfirmed"] = Value::String(sentence);
+    }
+    answer
 }
 
 /// Admin does not answer "off" while a file that it does not write keeps the air gap on.
@@ -1413,11 +1422,7 @@ fn set_air_gap(
     else {
         return refused("`level` is not one of the choices.", "inputs");
     };
-    if wanted == "off"
-        && std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
-            .ok()
-            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"))
-    {
+    if wanted == "off" && environment_sets_airgap() {
         return refused(
             "Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped.",
             "stricter_tier",
@@ -2765,6 +2770,49 @@ fn spawn_detached_job(home: &Path, job_id: &str) {
     let _ = execute_job(home, job_id);
 }
 
+fn is_open(record: &Value) -> bool {
+    matches!(record.get("state").and_then(Value::as_str), Some("queued" | "running"))
+}
+
+/// The job's program: this one again, held by the runner.
+#[cfg(not(test))]
+fn work_command(home: &Path, job_id: &str) -> std::io::Result<Command> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.args(["admin-exec", "--work", job_id]).current_dir(home);
+    Ok(command)
+}
+
+#[cfg(test)]
+fn work_command(home: &Path, _job_id: &str) -> std::io::Result<Command> {
+    Ok(cancel_tests::work(home))
+}
+
+/// `--job`: runs the job's program where a cancel can end it with all that it started, and writes down
+/// the end of one that left no result.
+fn run_job(home: &Path, job_id: &str) -> i32 {
+    if !valid_hex_len(job_id, 16) {
+        return 1;
+    }
+    let rec_path = jobs_dir(home).join(format!("{job_id}.json"));
+    let open = || read_json_file(&rec_path).is_some_and(|record| is_open(&record));
+    let ran = work_command(home, job_id).and_then(|command| job_runner::run(&Files::new(jobs_dir(home), job_id), open, command));
+    let (code, why) = match &ran {
+        Ok(ran) => match ran.code {
+            Some(code) => (code, format!("The job's program ended without a result (exit code {code}).")),
+            None => return 0,
+        },
+        Err(err) => (1, format!("The job's program could not be run: {err}.")),
+    };
+    if let Some(mut record) = read_json_file(&rec_path).filter(is_open) {
+        record["state"] = json!("failed");
+        record["ended"] = json!(now_iso_utc());
+        record["result"] = json!({ "ok": false, "summary": why });
+        let _ = atomic_write_json(&rec_path, &record);
+        let _ = upsert_index_entry(home, &record);
+    }
+    code
+}
+
 pub fn execute_job(home: &Path, job_id: &str) -> i32 {
     if !valid_hex_len(job_id, 16) {
         return 1;
@@ -2874,22 +2922,71 @@ fn job_cancel_with(home: &Path, request: &Value, end: impl FnOnce(&job_process::
     else {
         return refused(BAD_REQUEST_MSG, "request");
     };
+    cancel_job(home, id, || job_runner::end(Files::new(jobs_dir(home), id)), end, atomic_write_json)
+}
+
+/// Ends the job with `end` and marks it with `write`. It is shown as cancelled only when that is written
+/// down; an answer that something failed also says what was stopped by then. A job that no runner holds
+/// is ended through `held` only while the process its `.pid` file names is held (job_process.rs).
+fn cancel_job(
+    home: &Path,
+    id: &str,
+    end: impl FnOnce() -> Result<Ending, String>,
+    held: impl FnOnce(&job_process::Held) -> Result<(), &'static str>,
+    write: impl FnOnce(&Path, &Value) -> std::io::Result<()>,
+) -> Value {
     let rec_path = jobs_dir(home).join(format!("{id}.json"));
     let Some(mut rec) = read_json_file(&rec_path) else {
         return refused(NO_JOB_MSG, "no_job");
     };
-    if matches!(
-        rec.get("state").and_then(Value::as_str),
-        Some("queued" | "running")
-    ) {
-        let process = std::fs::read_to_string(jobs_dir(home).join(format!("{id}.pid"))).ok();
-        if let Err(why) = job_process::stop(process.as_deref(), end) {
-            return refused(why, "not_stopped");
+    let mut did = "The job has ended.".to_string();
+    if is_open(&rec) {
+        let mut ending = match end() {
+            Ok(ending) => ending,
+            Err(why) => return refused(&why, "cancel"),
+        };
+        // No runner has begun (one that is just starting, or one of a version before): nothing is
+        // stopped or called cancelled unless the recorded process is held first.
+        if ending.outcome == job_runner::Outcome::Unproven {
+            let process = std::fs::read_to_string(jobs_dir(home).join(format!("{id}.pid"))).ok();
+            let mut stopped = false;
+            let ended = job_process::stop(process.as_deref(), |one| {
+                stopped = true;
+                held(one)
+            });
+            if let Err(why) = ended {
+                return refused(why, "not_stopped");
+            }
+            ending.outcome = if stopped { job_runner::Outcome::Ended } else { job_runner::Outcome::Gone };
         }
-        rec["state"] = json!("cancelled");
-        rec["ended"] = json!(now_iso_utc());
-        let _ = atomic_write_json(&rec_path, &rec);
-        let _ = upsert_index_entry(home, &rec);
+        did = ending.outcome.did();
+        // It may have finished just before.
+        let Some(latest) = read_json_file(&rec_path) else {
+            return refused(&format!("{did} The record of the job could not be read again, so the job is not marked as cancelled."), "cancel");
+        };
+        rec = latest;
+        if is_open(&rec) {
+            rec["state"] = json!("cancelled");
+            rec["ended"] = json!(now_iso_utc());
+            rec["result"] = match ending.outcome {
+                job_runner::Outcome::Ended => Value::Null,
+                _ => json!({ "summary": format!("The job was cancelled. {did}") }),
+            };
+            let marked = write(&rec_path, &rec).and_then(|()| match read_json_file(&rec_path) {
+                Some(now) if now["state"] == "cancelled" => Ok(()),
+                _ => Err(std::io::Error::other("it does not read back")),
+            });
+            if let Err(err) = marked {
+                return refused(&format!("{did} The job could not be marked as cancelled ({err}), so it is still shown as running. Cancel it again."), "cancel");
+            }
+        }
+        ending.marked();
+    }
+    let listed = load_index(home).into_iter().find(|row| row["id"].as_str() == Some(id));
+    if listed.is_none_or(|row| row["state"] != rec["state"])
+        && let Err(err) = upsert_index_entry(home, &rec)
+    {
+        return refused(&format!("{did} The job has ended, but the list of jobs could not be updated ({err}). Cancel it again."), "cancel");
     }
     json!({ "ok": true, "local": true, "record": scrub_job_record(rec) })
 }
@@ -2982,6 +3079,9 @@ fn job_bundle_op(home: &Path, request: &Value) -> Value {
         "sha256": meta["sha256"],
     })
 }
+
+#[cfg(test)]
+mod cancel_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3191,6 +3291,92 @@ mod tests {
         }
     }
 
+    /// The level at the gate of the actions that need the network, in a process whose environment has the
+    /// value: the shared reader's, or stricter where Admin's own file says `on`.
+    #[test]
+    fn the_action_gate_reads_the_environment_as_the_shared_reader_does() {
+        const CASE: &str = "RAGON_ADMIN_GATE_CASE";
+        const NAME: &str = "the_action_gate_reads_the_environment_as_the_shared_reader_does";
+        let blocked = |answer: &Value| answer.to_string().contains(AIRGAPPED_MSG);
+        if let Some(home) = std::env::var_os(CASE).map(PathBuf::from) {
+            let on = ragon_airgapped::resolve(&[]).level == ragon_airgapped::Level::On;
+            let cat = embedded_catalogue();
+            let none = json!({});
+            // Nothing runs, whatever the gate says: this build has no handler for these.
+            let mut actions = cat.actions().iter().filter(|(id, entry)| {
+                let shown = entry.get("planned").is_none() && !is_developer_action(id) && !id.starts_with("cert.");
+                shown
+                    && !has_native_handler(id)
+                    && cat.effective(id, &none).network
+                    && cat.vet_inputs(id, &none, &default_lists(&home)).is_ok()
+            });
+            let (id, _) = actions.next().expect("an action that needs the network");
+            assert_eq!(blocked(&run_one(&home, &json!({ "action": id }))), on, "{id}");
+            assert_eq!(node_airgap_level(&home), if on { "on" } else { "off" });
+            let status = run_one(&home, &json!({ "action": "airgap.status" }));
+            assert_eq!(status["fields"]["overrideTier"] == "env", on, "{status}");
+            let lifted = run_one(&home, &json!({ "action": "airgap.set", "inputs": { "level": "off" } }));
+            assert_eq!(lifted["ok"] == false && lifted.to_string().contains("stricter_tier"), on, "{lifted}");
+            println!("gate asked: {}", if on { "on" } else { "off" });
+            return;
+        }
+        let path = module_path!().split_once("::").map_or(NAME.to_string(), |(_, path)| format!("{path}::{NAME}"));
+        for (value, level) in [
+            (None, "off"),
+            (Some(""), "off"),
+            (Some("off"), "off"),
+            (Some(" OFF "), "off"),
+            (Some("on"), "on"),
+            (Some("ON"), "on"),
+            (Some("True"), "on"),
+            (Some("1"), "on"),
+            (Some("yes"), "on"),
+            (Some("no"), "on"),
+            (Some("0"), "on"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args([path.as_str(), "--exact", "--nocapture", "--test-threads=1"]);
+            child.current_dir(home.path()).env("HOME", home.path()).env("USERPROFILE", home.path());
+            child.env("CODEX_HOME", home.path().join(".ragon")).env(CASE, home.path());
+            child.env_remove("DREAMFERENCE_CONFIG_PATH").env_remove(ragon_airgapped::ENV_VAR);
+            child.envs(value.map(|value| (ragon_airgapped::ENV_VAR, value)));
+            let out = child.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            let asked = said.contains(&format!("gate asked: {level}\n"));
+            assert!(out.status.success() && asked, "{value:?}: {said}{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+
+    /// Admin shows the level and offers what needs the network by it.
+    #[test]
+    fn a_policy_file_that_cannot_be_read_is_an_air_gap_and_a_missing_one_is_not() {
+        let home = tempfile::tempdir().unwrap();
+        let policy = user_config_path(home.path());
+        assert_eq!(node_airgap_level(home.path()), "off", "no file");
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        for (text, level) in [
+            ("ragon_airgapped = \"off\"\n", "off"),
+            ("model = \"x\"\n", "off"),
+            ("ragon_airgapped = \"on\"\n", "on"),
+            ("ragon_airgapped = true\n", "on"),
+            ("ragon_airgapped = \"ofF?\"\n", "on"),
+            ("ragon_airgapped = \n", "on"),
+        ] {
+            std::fs::write(&policy, text).unwrap();
+            assert_eq!(node_airgap_level(home.path()), level, "{text}");
+        }
+        std::fs::remove_file(&policy).unwrap();
+        std::fs::create_dir(&policy).unwrap();
+        assert_eq!(node_airgap_level(home.path()), "on", "a folder");
+        std::fs::remove_dir(&policy).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.path().join("gone.toml"), &policy).unwrap();
+            assert_eq!(node_airgap_level(home.path()), "on", "a link to nothing");
+        }
+    }
+
     #[test]
     fn the_air_gap_is_confirmed_only_after_the_telemetry_export_ended() {
         let home = tempfile::tempdir().unwrap();
@@ -3280,7 +3466,40 @@ mod tests {
             status["summary"],
             "Air-gap is set to on for this node, but not confirmed: an environment value keeps the export on."
         );
+        // What the sidecars page gets of it: why, and a button that can be pressed (#1700).
+        let mut wire = json!({ "ok": true, "result": air_gap_status(home.path(), |_| why()) });
+        crate::sidecars::sanitize_admin_sidecar_response("airgap.status", &mut wire);
+        let fields = &wire["result"]["fields"];
+        assert_eq!(fields["configWritable"], true, "{wire}");
+        assert_eq!(fields["unconfirmed"], wire["result"]["summary"], "{wire}");
+        // A policy that cannot be replaced: the reason stays, and the button does not offer it (#4112).
+        let policy = user_config_path(home.path());
+        #[cfg(unix)]
+        let kept = home.path().join("kept.toml");
+        #[cfg(unix)]
+        {
+            std::fs::rename(&policy, &kept).unwrap();
+            std::os::unix::fs::symlink(&kept, &policy).unwrap();
+        }
+        #[cfg(windows)]
+        let mode = policy.metadata().unwrap().permissions();
+        #[cfg(windows)]
+        {
+            let mut readonly = mode.clone();
+            readonly.set_readonly(true);
+            std::fs::set_permissions(&policy, readonly).unwrap();
+        }
+        let mut wire = json!({ "ok": true, "result": air_gap_status(home.path(), |_| why()) });
+        #[cfg(unix)]
+        std::fs::rename(&kept, &policy).unwrap();
+        #[cfg(windows)]
+        std::fs::set_permissions(&policy, mode).unwrap();
+        crate::sidecars::sanitize_admin_sidecar_response("airgap.status", &mut wire);
+        let fields = &wire["result"]["fields"];
+        assert_eq!(fields["configWritable"], false, "{wire}");
+        assert_eq!(fields["unconfirmed"], wire["result"]["summary"], "{wire}");
         let status = air_gap_status(home.path(), |_| None);
+        assert!(status["fields"].get("unconfirmed").is_none(), "{status}");
         assert_eq!((&status["fields"]["level"], &status["summary"]), (&json!("on"), &json!("Air-gap is on for this node.")));
         assert_eq!(set_air_gap(home.path(), &json!({ "level": "off" }), |_| Ok(()), |_| Ok(()))["ok"], true);
         assert_eq!(air_gap_status(home.path(), |_| why())["summary"], "Air-gap is off for this node.");

@@ -563,6 +563,9 @@ async fn the_page_lists_attaches_and_answers_an_approval_through_the_relay() {
     assert_eq!(resumed["method"], "thread/resume");
     // The host asks for an approval; the page gets it and answers it.
     reply.send(json!({ "id": "ap-1", "method": "item/commandExecution/requestApproval", "params": { "command": "rm -rf build" } })).unwrap();
+    // So does a newer list of a change, whole: the page shows what the newest one says.
+    let replaced = json!({ "method": "item/fileChange/patchUpdated", "params": { "threadId": "t1", "turnId": "u1", "itemId": "i1", "changes": [{ "path": "a.ts", "kind": { "type": "delete" }, "diff": "" }] } });
+    reply.send(replaced.clone()).unwrap();
     loop {
         let frame = tokio::time::timeout(Duration::from_secs(10), stream.next()).await.unwrap().unwrap().unwrap();
         let value: Value = serde_json::from_str(frame.into_text().unwrap().as_str()).unwrap();
@@ -571,12 +574,16 @@ async fn the_page_lists_attaches_and_answers_an_approval_through_the_relay() {
             break;
         }
     }
-    let (n, frame) = frame_call(json!({ "type": "work/send", "message": { "id": "ap-1", "result": { "decision": "accept" } } }));
+    let frame = tokio::time::timeout(Duration::from_secs(10), stream.next()).await.unwrap().unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(frame.into_text().unwrap().as_str()).unwrap()["event"]["payload"], replaced);
+    let (n, frame) = frame_call(json!({ "type": "work/send", "message": { "id": "ap-1", "result": { "decision": "accept" },
+        "seen": { "method": "item/commandExecution/requestApproval", "params": { "command": "rm -rf build" }, "item": null } } }));
     sink.send(frame).await.unwrap();
     assert!(answer(&mut stream, n).await.get("error").is_none());
     let (decided, _) = next(&mut app).await;
     assert_eq!(decided["id"], "ap-1");
     assert_eq!(decided["result"]["decision"], "accept");
+    assert!(decided.get("seen").is_none(), "what the card showed is for this node alone");
     let _ = stop.send(());
     let _ = serving.await;
 }
@@ -775,7 +782,8 @@ fn the_page_drives_attach_approval_and_a_task_on_each_route() {
         }));
         assert_eq!(seen["sockets"], 1, "{route}");
         assert_eq!(seen["resumed"], "thread-1", "{route}");
-        assert_eq!(seen["approval"], json!({ "id": "approval-1", "result": { "decision": "accept" } }), "{route}");
+        assert_eq!(seen["approval"], json!({ "id": "approval-1", "result": { "decision": "accept" },
+            "seen": { "method": "item/commandExecution/requestApproval", "params": { "threadId": "thread-1", "command": "pwd" }, "item": null } }), "{route}");
         assert_eq!(seen["posted"], json!({ "method": "POST", "body": { "environment_id": "env-1", "branch": "main", "prompt": "p" } }), "{route}");
         assert_eq!(seen["taskout"], "Started: task-1", "{route}");
     }
