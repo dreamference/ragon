@@ -107,7 +107,7 @@
   function changeLines(changes) {
     // One entry that is not understood, in its path or any part of its operation, and the list says nothing.
     const lines = (Array.isArray(changes) ? changes : []).map((c) => {
-      if (!isObject(c) || !onlyKeys(c, ["path", "kind", "diff"]) || typeof c.path !== "string" || !c.path.trim()) return "";
+      if (!isObject(c) || !onlyKeys(c, ["path", "kind", "diff"]) || typeof c.diff !== "string" || typeof c.path !== "string" || !c.path.trim()) return "";
       const kind = c.kind;
       if (!isObject(kind) || typeof kind.type !== "string" || !Object.hasOwn(CHANGE, kind.type)) return "";
       if (!onlyKeys(kind, kind.type === "update" ? ["type", "move_path"] : ["type"])) return "";
@@ -138,7 +138,7 @@
         keysIn(network, ["host", "protocol"], "networkApprovalContext.", unshown);
         if (typeof network.host === "string" && network.host.trim()) {
           const known = PROTOCOL.includes(network.protocol);
-          if (!known && !absent(network.protocol)) unshown.push("networkApprovalContext.protocol");
+          if (!known) unshown.push("networkApprovalContext.protocol");
           line("Network host", network.host + (known ? " (" + network.protocol + ")" : ""));
         } else unshown.push("networkApprovalContext.host");
       } else if (!absent(network)) unshown.push("networkApprovalContext");
@@ -158,15 +158,74 @@
     const listed = isObject(params) ? params.availableDecisions : null;
     return decision === "accept" && !approvalScope(method, params, item).unshown.length && (absent(listed) || listed.includes("accept"));
   }
-  // The items the approvals are about: a request names its item and leaves the files out.
-  const items = new Map();
+  // Whether two values of a message are the same one, whatever the order of their fields.
+  function same(one, other) {
+    if (Array.isArray(one)) return Array.isArray(other) && one.length === other.length && one.every((v, i) => same(v, other[i]));
+    if (!isObject(one)) return Object.is(one, other);
+    const keys = Object.keys(one);
+    return isObject(other) && Object.keys(other).length === keys.length && keys.every((k) => Object.hasOwn(other, k) && same(one[k], other[k]));
+  }
+  // What the newest message of each item says of it, for the approvals that name the item: its command,
+  // or its changes. UNREAD is an item whose newest message was cut or could not be read; then only
+  // declining stays possible. The same rule as the app's (noteItems and noteSnapshot there).
+  const items = new Map(), UNREAD = {};
+  const keyOf = (t, id) => JSON.stringify([t, id]);
+  const waitingFor = (t) => [...(approvals.get(t) || new Map()).values()].filter((entry) => !entry.elsewhere).map((entry) => entry.message.params?.itemId);
+  // An item as a card takes it.
+  function askedOf(t, id) {
+    const { command, changes } = items.get(keyOf(t, id)) || UNREAD;
+    return { files: changeLines(changes), ...(command === undefined ? {} : { command }) };
+  }
+  // An item's evidence; null for one of a kind no request asks about.
+  function said(item) {
+    if (item.type === "commandExecution") return typeof item.command === "string" ? { command: item.command } : UNREAD;
+    if (item.type === "fileChange") return Array.isArray(item.changes) ? { changes: item.changes.map((c) => isObject(c) && typeof c.diff === "string" ? { ...c, diff: "" } : c) } : UNREAD;
+    return typeof item.type === "string" ? null : UNREAD;
+  }
+  function know(t, id, evidence) {
+    const key = keyOf(t, id);
+    items.delete(key); items.set(key, evidence);
+    // An item that a waiting approval names is kept.
+    const kept = new Set([...approvals.keys()].flatMap((on) => waitingFor(on).map((of) => keyOf(on, of))));
+    for (const old of items.keys()) {
+      if (items.size <= MAX_ITEMS) break;
+      if (old !== key && !kept.has(old)) items.delete(old);
+    }
+  }
+  function forget(t) {
+    for (const key of [...items.keys()]) if (same(JSON.parse(key)[0], t)) items.set(key, UNREAD);
+  }
+  const idOf = (v) => typeof v === "string" ? v : "";
   function noteItem(t, item) {
-    if (!isObject(item) || typeof item.id !== "string" || !["commandExecution", "fileChange"].includes(item.type)) return;
-    const key = JSON.stringify([t, item.id]);
-    items.delete(key);
-    items.set(key, item.type === "fileChange" ? { files: changeLines(item.changes) } : { files: [], command: typeof item.command === "string" ? item.command : "" });
-    if (items.size > MAX_ITEMS) items.delete(items.keys().next().value);
-    if (t === thread && [...(approvals.get(t) || new Map()).values()].some((entry) => entry.message.params?.itemId === item.id)) renderApprovals();
+    if (!isObject(item) || !idOf(item.id)) return forget(t);
+    const evidence = said(item) || (items.has(keyOf(t, item.id)) ? UNREAD : null);
+    if (evidence) know(t, item.id, evidence);
+  }
+  // Draws the approvals again when `change` changed what is known of an item they name.
+  function noting(t, change) {
+    const now = () => waitingFor(t).map((id) => askedOf(t, id)), before = now();
+    change();
+    if (t === thread && !same(before, now())) renderApprovals();
+  }
+  function noteItems(t, method, p) {
+    if (["item/started", "item/completed", "item/fileChange/patchUpdated"].includes(method)) {
+      const id = idOf(isObject(p.item) ? p.item.id : null) || idOf(p.itemId);
+      if (!absent(p.truncated)) id ? know(t, id, UNREAD) : forget(t);
+      else noteItem(t, method === "item/fileChange/patchUpdated" ? { type: "fileChange", id: p.itemId, changes: p.changes } : p.item);
+    } else if (method === "turn/started" || method === "turn/completed") {
+      const list = isObject(p.turn) ? p.turn.items : null;
+      if (!absent(p.truncated) || (!absent(list) && !Array.isArray(list))) forget(t);
+      else for (const item of list || []) noteItem(t, item);
+    }
+  }
+  // The items a session is opened with: taken before what is known, or after. One told otherwise is not known.
+  function noteSnapshot(t, turns) {
+    for (const turn of Array.isArray(turns) ? turns : []) for (const item of Array.isArray(turn?.items) ? turn.items : []) {
+      if (!isObject(item) || !idOf(item.id)) return forget(t);
+      const key = keyOf(t, item.id), now = said(item);
+      if (!items.has(key)) { if (now) know(t, item.id, now); }
+      else if (!now || !same(items.get(key), now)) know(t, item.id, UNREAD);
+    }
   }
   // One frame of the relay's tab protocol: {call, message} out, {answer, result|error} back.
   function call(message) {
@@ -295,6 +354,7 @@
     }
   }
   function onMessage(m) {
+    if (m.id === undefined && isObject(m.params)) noting(threadOf(m), () => noteItems(threadOf(m), m.method, m.params));
     if (m.id !== undefined && !m.method && pending.has(m.id)) {
       const w = pending.get(m.id); pending.delete(m.id);
       m.error ? w.reject(new Error(m.error.message || "refused")) : w.resolve(m.result);
@@ -312,7 +372,9 @@
         approvals.set(t, new Map());
       }
       const cards = approvals.get(t);
-      if (cards.has(m.id)) return;
+      // Sent again as it was: the card stands. With anything else under its id it is another request.
+      const known = cards.get(m.id);
+      if (known && (elsewhere ? known.elsewhere : same(known.message, m))) return;
       if (typeof m.id !== "string" && !Number.isSafeInteger(m.id)) return;
       if (String(m.id).length > 256 || (!elsewhere && JSON.stringify(m).length > 8192)) return stopOnOverflow();
       let count = 0;
@@ -326,8 +388,6 @@
       else say($("route"), (elsewhere ? "A question" : "An approval") + " is waiting in another session.");
     } else if (m.method === "turn/completed" && m.params) {
       if (m.params.turn?.status !== "interrupted") notify("turn", threadOf(m));
-    } else if ((m.method === "item/started" || m.method === "item/completed") && m.params) {
-      noteItem(threadOf(m), m.params.item);
     } else if (m.method === "item/agentMessage/delta" && m.params) {
       const t = threadOf(m);
       if (!t || typeof t !== "string" || t.length > 256) return;
@@ -406,9 +466,9 @@
       return;
     }
     const p = message.params || {}, file = message.method === "item/fileChange/requestApproval";
-    const asked = () => items.get(JSON.stringify([t, p.itemId])) || { files: [] };
-    const may = (decision) => mayAnswer(message.method, p, asked(), decision);
-    const item = asked(), scope = approvalScope(message.method, p, item);
+    // What the card is drawn with is what its buttons answer for.
+    const item = askedOf(t, p.itemId), scope = approvalScope(message.method, p, item);
+    const may = (decision) => mayAnswer(message.method, p, item, decision);
     what.className = "ask";
     say(what, scope.command || (file ? "Change these files?" : isObject(p.networkApprovalContext) ? "Reach this host?" : "Run a command?"));
     const lines = [...(file && item.files.length ? [["Files", item.files.join("\n")]] : []), ...(scope.reason ? [["Why", scope.reason]] : []), ...scope.lines];
@@ -430,6 +490,7 @@
     say(note, entry.note);
     const answer = async (decision) => {
       if (thread !== t || approvals.get(t)?.get(message.id) !== entry || entry.sending || !may(decision)) return;
+      if (decision !== "decline" && !same(askedOf(t, p.itemId), item)) return;
       entry.sending = true; entry.note = "Sending...";
       renderApprovals();
       try {
@@ -466,7 +527,7 @@
   async function attach(id, name) {
     await ready();
     const resumed = await send("thread/resume", { threadId: id });
-    for (const turn of Array.isArray(resumed?.thread?.turns) ? resumed.thread.turns : []) for (const item of Array.isArray(turn?.items) ? turn.items : []) noteItem(id, item);
+    noting(id, () => noteSnapshot(id, resumed?.thread?.turns));
     thread = id; $("open").hidden = false; say($("title"), name);
     say($("log"), logs.get(id) || ""); renderApprovals();
   }
