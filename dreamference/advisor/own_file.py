@@ -7,25 +7,29 @@ from typing import BinaryIO
 class OwnFile:
     """The file's private name, and its drive and number as its open descriptor had them.
 
-    A system may give the number of a deleted file to the next one. Where an open file can be
-    deleted (every system but Windows, whose ids count each use) a second descriptor stays open
-    until `close`, so that the number is this file's as long as anybody asks for it.
+    A second descriptor stays open until `close`. A system may give the number of a deleted file to
+    the next one, but not while the file is open. On Windows the descriptor also keeps everybody else
+    from renaming, replacing or deleting the file, and it is what the file is renamed and deleted by
+    (`windows_entry`).
     """
 
-    def __init__(self, name: str, fd: int, *, hold: bool) -> None:
+    def __init__(self, name: str, fd: int) -> None:
         """Takes over `fd`, the descriptor that created the file."""
         self.name = name
         status = os.fstat(fd)
         self.numbers = status.st_dev, status.st_ino
-        self._fd = fd
-        self._held = os.dup(fd) if hold else None
+        self._fd: int | None = fd
+        self.held: int | None = os.dup(fd)
 
     def writer(self) -> BinaryIO:
         """The file, open for writing; the caller closes it. It can be asked for once."""
-        return os.fdopen(self._fd, "wb")
+        assert self._fd is not None
+        fd, self._fd = self._fd, None
+        return os.fdopen(fd, "wb")
 
     def close(self) -> None:
         """Lets go of the file."""
-        if self._held is not None:
-            os.close(self._held)
-            self._held = None
+        for fd in (self._fd, self.held):
+            if fd is not None:
+                os.close(fd)
+        self._fd = self.held = None
