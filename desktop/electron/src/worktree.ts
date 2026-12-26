@@ -177,7 +177,7 @@ export async function create(options: CreateOptions): Promise<Created> {
       if (changes) await applySnapshot(root, changes);
     }
     included = await copyInto(sourceRoot, root, await includedIgnoredFiles(sourceRoot));
-    if (options.permanent) await fsp.writeFile(await permanentFile(root), JSON.stringify({ version: 1 }));
+    if (options.permanent) await userFs.writeText(await permanentFile(root), JSON.stringify({ version: 1 }));
   } catch (error) {
     await removeChecked(sourceRoot, root, null).catch(() => {});
     throw new GitError(`cannot populate managed worktree: ${(error as Error).message}`);
@@ -192,13 +192,12 @@ export async function create(options: CreateOptions): Promise<Created> {
 
 const permanentFile = async (checkout: string) => path.resolve(checkout, (await git(checkout, ["rev-parse", "--git-path", PERMANENT_FILE])).replace(/\r?\n$/, ""));
 
-/** Whether a checkout was made to stay. One whose mark cannot be looked for is taken for permanent: it is not removed on a guess. */
-async function isPermanent(checkout: string): Promise<boolean> {
+/** Whether a checkout was made to stay; "unknown" when its mark cannot be looked up, and then it is not removed on a guess (tracker #4357). */
+async function isPermanent(checkout: string): Promise<boolean | "unknown"> {
   try {
-    await fsp.lstat(await permanentFile(checkout));
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+    return await userFs.present(await permanentFile(checkout));
+  } catch {
+    return "unknown";
   }
 }
 
@@ -240,7 +239,7 @@ export interface Listed extends ManagedWorktree {
   owner: string | null;
   /** When the checkout last changed, for the cleanup's "keep the most recent". */
   modified: number;
-  /** Made to stay ("New permanent worktree"): never removed. */
+  /** Made to stay ("New permanent worktree"), or not known not to be: never removed. */
   permanent: boolean;
 }
 
@@ -276,7 +275,7 @@ export async function list(sourceCwd: string, worktreeRoot: string): Promise<Lis
     found.push({
       root: checkout, cwd: checkout, sourceRoot, sourceCwd: sourceRoot, headSha: head, branch,
       owner: await owner(checkout).catch(() => null), modified: (await userFs.statOrNull(checkout))?.mtimeMs ?? 0,
-      permanent: await isPermanent(checkout),
+      permanent: (await isPermanent(checkout)) !== false,
     });
   }
   return found.sort((a, b) => a.root.localeCompare(b.root));
@@ -299,7 +298,9 @@ export async function checkManaged(sourceCwd: string, checkout: unknown, worktre
  */
 export async function remove(sourceCwd: string, checkout: string, worktreeRoot: string, name: string | null): Promise<string | null> {
   const sourceRoot = await checkManaged(sourceCwd, checkout, worktreeRoot);
-  if (await isPermanent(checkout)) throw new GitError(`${checkout} is a permanent worktree: it is not removed`);
+  const permanent = await isPermanent(checkout);
+  if (permanent === "unknown") throw new GitError(`cannot tell whether ${checkout} is a permanent worktree: it is not removed`);
+  if (permanent) throw new GitError(`${checkout} is a permanent worktree: it is not removed`);
   return removeChecked(sourceRoot, checkout, name);
 }
 

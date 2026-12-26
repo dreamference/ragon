@@ -19,6 +19,7 @@ export interface UserFsCalls {
   readFile(place: string): Promise<string>;
   copyFile(from: string, to: string): Promise<void>;
   mkdir(place: string): Promise<void>;
+  writeFile(place: string, text: string): Promise<void>;
 }
 
 const REAL: UserFsCalls = {
@@ -32,6 +33,7 @@ const REAL: UserFsCalls = {
   mkdir: async (place) => {
     await fsp.mkdir(place, { recursive: true });
   },
+  writeFile: (place, text) => fsp.writeFile(place, text),
 };
 
 let calls: UserFsCalls = REAL;
@@ -98,6 +100,16 @@ export async function lstatOrNull(place: string): Promise<Stats | null> {
   }
 }
 
+/** Whether there is an entry, "unknown" when the file system does not say (no answer in time, no access, an error). */
+export async function present(place: string): Promise<boolean | "unknown"> {
+  try {
+    await bounded("lstat", place, () => calls.lstat(place));
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : "unknown";
+  }
+}
+
 export async function exists(place: string): Promise<boolean> {
   return (await statOrNull(place)) !== null;
 }
@@ -120,6 +132,10 @@ export function copyFile(from: string, to: string): Promise<void> {
 
 export function mkdir(place: string): Promise<void> {
   return bounded("mkdir", place, () => calls.mkdir(place));
+}
+
+export function writeText(place: string, text: string): Promise<void> {
+  return bounded("write", place, () => calls.writeFile(place, text));
 }
 
 /** A path as the file system has it: links followed, short names expanded (`platform.ts`'s `realPath`, off the main thread). */
