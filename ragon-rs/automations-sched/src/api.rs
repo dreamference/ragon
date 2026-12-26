@@ -132,6 +132,38 @@ pub fn owner_collection(owner: &str) -> Result<String, String> {
 /// What a scheduler that was never admitted means for the reader (docs/night-shift/scheduled-tasks.md).
 pub const NOT_RUN_HERE: &str = "Nothing on this PC runs scheduled automations now. They run only in the elevated Windows sandbox, which install.ps1 sets up.";
 
+/// One look at a Night Shift task's file.
+enum NightTask {
+    /// The task and when its file was written.
+    Read(Value, Option<i64>),
+    Absent,
+    /// It is there and could not be read or decoded: nothing is known about the task.
+    Unreadable,
+}
+
+fn read_night_task(path: &Path) -> NightTask {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if matches!(err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return NightTask::Absent,
+        Err(_) => return NightTask::Unreadable,
+    };
+    // Of the file that is open, not of one that took its name since.
+    let mtime_ms = file
+        .metadata()
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_millis()).ok());
+    let mut raw = String::new();
+    if std::io::Read::read_to_string(&mut file, &mut raw).is_err() {
+        return NightTask::Unreadable;
+    }
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(task) if task.is_object() => NightTask::Read(task, mtime_ms),
+        _ => NightTask::Unreadable,
+    }
+}
+
 pub struct Api {
     store: AutomationStore,
     machine: String,
@@ -720,9 +752,19 @@ impl Api {
         }
         let Some(task_id) = record.night_task_id.clone() else { return true };
         let handed_over = record.state == RunState::Failed && record.error.as_deref() == Some("sent");
-        let Some(fresh) = self.night_run_of_task(&task_id, handed_over) else {
-            return !(handed_over && self.night_task_at_work(&task_id));
+        // One look at the task says both whether the record is a result and what the result is now.
+        let fresh = match self.look_at_night_task(&task_id, handed_over) {
+            NightTask::Read(task, mtime_ms) => {
+                if handed_over && at_work(task.get("status").and_then(Value::as_str).unwrap_or("")) {
+                    return false;
+                }
+                self.night_run_from(&task_id, &task, mtime_ms)
+            }
+            // Nobody knows whether it is still on its way.
+            NightTask::Unreadable => return !handed_over,
+            NightTask::Absent => None,
         };
+        let Some(fresh) = fresh else { return true };
         if fresh.run_id != record.run_id {
             return true;
         }
@@ -743,12 +785,6 @@ impl Api {
         true
     }
 
-    /// Whether the task waits, runs here, or is with a paired node ("sent") and not back yet.
-    fn night_task_at_work(&self, task_id: &str) -> bool {
-        self.read_night_task_json(task_id, false)
-            .is_some_and(|(task, _)| at_work(task.get("status").and_then(Value::as_str).unwrap_or("")))
-    }
-
     fn save_run_with_night(&self, record: &RunRecord) -> Result<(), AutomationError> {
         if record.automation_id == "night-shift" {
             let sidecar_dir = self.store.codex_home().join("ragon-automations/night-shift");
@@ -765,27 +801,27 @@ impl Api {
     }
 
     fn read_night_task_json(&self, task_id: &str, include_archive: bool) -> Option<(Value, Option<i64>)> {
+        match self.look_at_night_task(task_id, include_archive) {
+            NightTask::Read(task, mtime_ms) => Some((task, mtime_ms)),
+            NightTask::Absent | NightTask::Unreadable => None,
+        }
+    }
+
+    /// Reads the task's file once.
+    fn look_at_night_task(&self, task_id: &str, include_archive: bool) -> NightTask {
         if validate_automation_id(task_id).is_err() {
-            return None;
+            return NightTask::Absent;
         }
         let night = self.store.codex_home().join("night");
-        let primary = night.join("tasks").join(format!("{task_id}.json"));
-        let path = if primary.is_file() {
-            primary
-        } else if include_archive {
-            let archived = night.join("archive/tasks").join(format!("{task_id}.json"));
-            if archived.is_file() { archived } else { return None }
-        } else {
-            return None;
-        };
-        let mtime_ms = std::fs::metadata(&path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|d| i64::try_from(d.as_millis()).ok());
-        let raw = std::fs::read_to_string(&path).ok()?;
-        let parsed = serde_json::from_str::<Value>(&raw).ok()?;
-        parsed.is_object().then_some((parsed, mtime_ms))
+        let name = format!("{task_id}.json");
+        let folders = [Some("tasks"), include_archive.then_some("archive/tasks")];
+        for folder in folders.into_iter().flatten() {
+            let found = read_night_task(&night.join(folder).join(&name));
+            if !matches!(found, NightTask::Absent) {
+                return found;
+            }
+        }
+        NightTask::Absent
     }
 
     fn enrich_run_json(&self, record: &RunRecord) -> Value {
@@ -838,6 +874,11 @@ impl Api {
     /// The run of a task that has ended; with `include_archive` also of one that was cleared away.
     fn night_run_of_task(&self, task_id: &str, include_archive: bool) -> Option<RunRecord> {
         let (parsed, mtime_ms) = self.read_night_task_json(task_id, include_archive)?;
+        self.night_run_from(task_id, &parsed, mtime_ms)
+    }
+
+    /// The run of a task as `parsed` has it; `None` while the task is at work.
+    fn night_run_from(&self, task_id: &str, parsed: &Value, mtime_ms: Option<i64>) -> Option<RunRecord> {
         let raw_id = parsed.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(task_id);
         if raw_id != task_id || validate_automation_id(task_id).is_err() {
             return None;
