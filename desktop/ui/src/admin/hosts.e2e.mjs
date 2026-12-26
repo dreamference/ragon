@@ -478,7 +478,7 @@ for (const host of ["web", "electron"]) {
       await page.getByText("member-holder", { exact: true }).waitFor();
       await page.getByText("256 of 1,024 pages free", { exact: true }).waitFor();
       await page.getByText("Server ran out of memory", { exact: true }).waitFor();
-      assert.equal(await page.getByRole("button", { name: "Stop server", exact: true }).isEnabled(), false);
+      assert.equal(await page.getByRole("button", { name: "Stop server", exact: true }).isEnabled(), true);
       // The web server refuses `server.start` (tracker #1164): the page shows what to type on the node instead.
       for (const label of ["Start server", "Restart server"]) {
         assert.equal(await page.getByRole("button", { name: label, exact: true }).count(), 0);

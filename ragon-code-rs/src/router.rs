@@ -1879,6 +1879,12 @@ impl Context {
                 build("ragon-code index")
             )),
         }
+        if indexing {
+            lines.extend(crate::file_limit::too_many_files(
+                &self.repo,
+                &self.settings,
+            ));
+        }
         if !self.changed.is_empty() || !self.deleted.is_empty() {
             let listed: Vec<String> = self
                 .changed

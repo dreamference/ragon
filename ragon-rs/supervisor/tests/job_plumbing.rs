@@ -251,3 +251,179 @@ fn new_job_flags_report_their_own_errors() {
     assert!(code == 2 && err.contains("unknown sandbox \"chroot\" (none, unelevated or seatbelt)"), "{code} {err}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `server job logs <id> --offset <n>` prints the job's output from byte `n`, and no more.
+#[test]
+fn logs_with_an_offset_prints_the_output_from_that_byte() {
+    let dir = temp("logs-offset");
+    jobs_with_record(&dir);
+    let output = b"first line\nsecond line\nthird line\n";
+    std::fs::write(Store::new(&dir).job_dir(JOB).unwrap().join(jobs::OUTPUT_LOG), output).unwrap();
+    let logs = |offset: usize| {
+        let offset = offset.to_string();
+        job(&["logs", JOB, "--offset", &offset, "--jobs-dir", dir.to_str().unwrap()], &[], &[])
+    };
+    for offset in [11, 0, output.len()] {
+        let (code, out, err) = logs(offset);
+        assert_eq!((code, out.as_bytes()), (0, &output[offset..]), "--offset {offset}: {err}");
+    }
+}
+
+/// Leaves a command nothing of its caller's Git: no `GIT_*` variable, no user or system configuration.
+fn without_callers_git(cmd: &mut Command, home: &std::path::Path) {
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.env("HOME", home)
+        .env("XDG_CONFIG_HOME", home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+}
+
+/// The prune test below, run by a caller whose Git variables name another repository or a broken
+/// configuration, still passes and writes nothing there.
+#[test]
+fn server_job_prune_test_keeps_to_its_own_repository() {
+    let root = temp("prune-caller");
+    let control = root.join("control.git");
+    let mut init = Command::new("git");
+    init.args(["init", "--bare", "--quiet"]).arg(&control);
+    without_callers_git(&mut init, &root);
+    assert!(init.status().unwrap().success());
+    let broken = root.join("broken.gitconfig");
+    std::fs::write(&broken, "[broken\n").unwrap();
+
+    for (name, value) in [
+        ("GIT_COMMON_DIR", control.clone()),
+        ("GIT_OBJECT_DIRECTORY", control.join("objects")),
+        ("GIT_CONFIG_GLOBAL", broken),
+    ] {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "server_job_prune_removes_only_the_jobs_past_their_keep",
+            ])
+            .env(name, value)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "with {name}:\n{text}"
+        );
+        // `objects` holds only the empty `info` and `pack` that `init` made.
+        let written: Vec<_> = std::fs::read_dir(control.join("objects"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|n| n != "info" && n != "pack")
+            .collect();
+        assert!(
+            written.is_empty(),
+            "with {name}, written to the caller's repository: {written:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `server job prune` removes what is past its keep (the record folder and the job's refs in its
+/// repository), prints those ids, and leaves every other job alone, however old.
+#[test]
+fn server_job_prune_removes_only_the_jobs_past_their_keep() {
+    let root = temp("prune-verb");
+    let repo = root.join("repos").join("app.git");
+    let git = |args: &[&str]| {
+        let mut cmd = Command::new("git");
+        without_callers_git(&mut cmd, &root);
+        let out = cmd
+            .arg("--git-dir")
+            .arg(&repo)
+            .args(args)
+            .envs([
+                ("GIT_AUTHOR_NAME", "a"),
+                ("GIT_AUTHOR_EMAIL", "a@example.invalid"),
+            ])
+            .envs([
+                ("GIT_COMMITTER_NAME", "a"),
+                ("GIT_COMMITTER_EMAIL", "a@example.invalid"),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&["init", "--bare", "--quiet"]);
+    let tree = git(&["mktree"]);
+    let commit = git(&["commit-tree", &tree, "-m", "base"]);
+
+    let old = "2015-01-01T00:00:00Z";
+    let new = ragon_supervisor::job_exec::now();
+    type Job<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+    let jobs: [Job; 6] = [
+        ("20150101-0000-001", "done", &[("finished", old)]),
+        (
+            "20150101-0000-002",
+            "failed",
+            &[("finished", new.as_str()), ("fetched", old)],
+        ),
+        ("20150101-0000-003", "done", &[("finished", new.as_str())]),
+        (
+            "20150101-0000-004",
+            "done",
+            &[("finished", old), ("fetched", new.as_str())],
+        ),
+        ("20150101-0000-005", "running", &[("submitted", old)]),
+        ("20150101-0000-006", "queued", &[("submitted", old)]),
+    ];
+    for (id, status, times) in jobs {
+        let mut fields = vec![
+            ("id".to_string(), Value::str(id)),
+            ("status".to_string(), Value::str(status)),
+            ("repo".to_string(), Value::str("app")),
+        ];
+        fields.extend(
+            times
+                .iter()
+                .map(|(key, at)| (key.to_string(), Value::str(*at))),
+        );
+        Store::new(&root).write(&Value::Object(fields)).unwrap();
+        git(&["update-ref", &format!("refs/jobs/{id}"), &commit]);
+        git(&["update-ref", &format!("refs/heads/job/{id}"), &commit]);
+    }
+
+    let dir = root.display().to_string();
+    let mut prune = Command::new(SUPERVISOR);
+    prune.args(["server", "job", "prune", "--jobs-dir", &dir]);
+    without_callers_git(&mut prune, &root);
+    let pruned = prune.output().unwrap();
+    let (out, err) = (
+        String::from_utf8_lossy(&pruned.stdout),
+        String::from_utf8_lossy(&pruned.stderr),
+    );
+    assert_eq!(pruned.status.code(), Some(0), "{err}");
+    let mut removed: Vec<&str> = out.lines().collect();
+    removed.sort_unstable();
+    assert_eq!(removed, ["20150101-0000-001", "20150101-0000-002"], "{err}");
+    let refs = git(&["for-each-ref", "--format=%(refname)"]);
+    for (id, _, _) in jobs {
+        let kept = !removed.contains(&id);
+        assert_eq!(root.join(id).is_dir(), kept, "folder of {id}");
+        assert_eq!(
+            refs.contains(&format!("refs/jobs/{id}")),
+            kept,
+            "job ref of {id}:\n{refs}"
+        );
+        assert_eq!(
+            refs.contains(&format!("refs/heads/job/{id}")),
+            kept,
+            "job branch of {id}:\n{refs}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

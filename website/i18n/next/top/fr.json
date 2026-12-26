@@ -1,5 +1,5 @@
 {
-  "top.tagline": "Rien ne quitte la machine.",
+  "top.tagline": "Par défaut, aucune télémétrie ne quitte la machine.",
   "top.nav_label": "Haut de page",
   "top.features": "Fonctionnalités",
   "top.menu_features": "Fonctionnalités",
@@ -18,7 +18,7 @@
   "top.benchmarks": "Mesures",
   "top.community": "Communauté",
   "top.d_terminal": "Demandez une modification dans votre dépôt et relisez le diff.",
-  "top.d_web": "Ask and Work dans un navigateur, sur cette machine uniquement.",
+  "top.d_web": "Ask and Work dans un navigateur : sur cette machine uniquement ou, sur un nœud qui le partage, aussi depuis votre réseau avec le compte Ragon que sert cette interface web.",
   "top.d_phone": "Posez une question et recevez une ligne d'état de la machine.",
   "top.d_node": "Faites tourner le modèle sur DGX Spark, AMD Ryzen AI Max (Linux ou Windows 11) ou Mac Apple silicon.",
   "top.d_linux": "Connectez-vous depuis tout PC Linux, ou hébergez un nœud Linux AMD Ryzen AI Max.",

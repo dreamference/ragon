@@ -287,10 +287,10 @@ pub fn doctor_line() -> Option<String> {
 }
 
 fn open_line(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Option<String> {
-    if !counts(layout, trusted) || trusted(&layout.open_report()).is_err() {
+    if !counts(layout, trusted) {
         return None;
     }
-    let why = ragon_update_rollback::open_paths(layout)?;
+    let why = ragon_update_rollback::open_paths(layout, trusted)?;
     Some(format!(
         "Update rollback, at the last start of this machine: {why}. The services still start the installed version."
     ))
@@ -383,8 +383,8 @@ pub(crate) fn installation_of(
     admin: Option<PathBuf>,
     trusted: fn(&Path) -> ragon_update_rollback::Result<()>,
 ) -> anyhow::Result<Option<Here>> {
-    if exe.starts_with(&folders.generations) {
-        return match Place::of_generation(&folders, exe, trusted).map_err(anyhow::Error::msg)? {
+    if let Some(kept) = below_generations(exe, &folders.generations) {
+        return match Place::of_generation(&folders, &kept, trusted).map_err(anyhow::Error::msg)? {
             KeptBy::Installation(place) => Ok(Some(Here::new(folders, place))),
             KeptBy::Nobody => anyhow::bail!("{} belongs to no installation", exe.display()),
             KeptBy::Ignored(why) => {
@@ -407,6 +407,25 @@ pub(crate) fn installation_of(
         user: Some(owner(client)?),
     };
     Ok(Some(Here::new(folders, Place::new(installed, config))))
+}
+
+/// The path of `exe` below `generations`, written as that folder is; `None` for a program outside it. The
+/// real path of a running program can be another: `\\?\C:\...` on Windows, or one without a link elsewhere.
+fn below_generations(exe: &Path, generations: &Path) -> Option<PathBuf> {
+    let below = |folder: &Path| Some(generations.join(exe.strip_prefix(folder).ok()?));
+    below(generations).or_else(|| below(&generations.canonicalize().ok()?))
+}
+
+/// An update that does not go through the record changes the folder of the program that runs it. That may not
+/// be a kept version's: a rollback goes back to it, and the installed `ragon` would stay as it is.
+pub(crate) fn refuse_kept_version(exe: &Path, generations: &Path) -> anyhow::Result<()> {
+    if below_generations(exe, generations).is_none() {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "{} is a kept version, and its update record does not count or is gone, so it cannot be updated; run `ragon update` with the installed ragon; nothing was changed",
+        exe.display()
+    )
 }
 
 /// The Python environment that a `ragon-admin` belongs to, through its links.
@@ -763,6 +782,49 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Tracker #2699: the system gives the real path of a running program, `\\?\C:\...` on Windows and one without
+    /// links elsewhere. The folder of the kept versions is written another way there.
+    #[test]
+    fn a_kept_version_is_known_by_its_real_path() {
+        let folder = tempfile::tempdir().unwrap();
+        let real = folder.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let written = crate::uninstall::strip_verbatim(&real);
+        #[cfg(unix)]
+        let written = {
+            std::fs::create_dir(real.join("real")).unwrap();
+            std::os::unix::fs::symlink(real.join("real"), real.join("link")).unwrap();
+            real.join("link")
+        };
+        let Here {
+            folders, mut place, ..
+        } = test_install(&written);
+        // As the set-up writes it down: the user who runs this.
+        place.installed.user = Some(owner(&real).unwrap());
+        let layout = Layout {
+            reserve_bytes: 0,
+            ..place.layout(&folders)
+        };
+        keep_both(&layout, State::Stable);
+        std::fs::write(
+            layout.state.join("place.json"),
+            serde_json::to_string(&place).unwrap(),
+        )
+        .unwrap();
+        let exe = layout
+            .generation(N1)
+            .join("client/ragon")
+            .canonicalize()
+            .unwrap();
+        assert!(!exe.starts_with(&folders.generations), "{}", exe.display());
+        let here = installation_of(&exe, folders, None, None, |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        // It would start itself without end.
+        assert_eq!(program_to_start(&here.layout, &exe, |_| Ok(())), Ok(None));
+        assert_eq!(here.place, place);
     }
 
     #[test]

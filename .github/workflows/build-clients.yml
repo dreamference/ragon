@@ -294,7 +294,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # Ubuntu 24.04 refuses bwrap a user namespace without a profile: bwrap alone gets it, and the
+          # rule stays on for the rest of the runner (tracker #4269).
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          # The profile and bwrap also work with the rule off: read it, and go on only if it is on.
+          rule="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" && [ "$rule" = 1 ] ||
+            { echo "::error::kernel.apparmor_restrict_unprivileged_userns is not 1 on this runner, or cannot be read"; exit 1; }
           export PATH="$HOME/.cargo/bin:$PATH"
           export RAGON_SANDBOX_TEST="$RAGON_BIN/ragon"
           test -x "$RAGON_SANDBOX_TEST"
@@ -374,6 +381,33 @@ jobs:
           cd "$work/supervisor"
           export RAGON_LAUNCHAGENT_TEST_LAUNCHER="$RAGON_BIN/ragon"
           cargo test --release --test drills user_launchagent_starts_and_removes_the_stand_in -- --exact --ignored --nocapture
+      # `server job` through the made ragon (the launcher's Mac dispatch) and `server stop` of an
+      # installed LaunchDaemon (#3284, #3258). Each drill is named, and must report one pass: cargo
+      # also passes when a name matches nothing or the test is left ignored. In /private/tmp, which
+      # the drill's system daemon can reach.
+      - name: Mac node job commands and service stop
+        if: ${{ !cancelled() && runner.os == 'macOS' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 20
+        run: |
+          set -uo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          test -x "$RAGON_BIN/ragon"
+          work="/private/tmp/ragon-mac-drills-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          rm -rf "$work" && mkdir -p "$work"
+          cp -R ragon-rs/supervisor ragon-rs/node-package ragon-rs/log ragon-rs/vectors "$work/"
+          cd "$work/supervisor"
+          export CARGO_TARGET_DIR="$work/target"
+          export RAGON_JOB_TEST_LAUNCHER="$RAGON_BIN/ragon" RAGON_RELEASE_GATE=1
+          run_drill() {
+            cargo test --release --test drills "$@" 2>&1 | tee "$work/drill.log" || return 1
+            grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$work/drill.log" \
+              || { echo "::error::$1 did not run and pass"; return 1; }
+          }
+          code=0
+          run_drill server_job_submits_runs_reads_and_cancels_on_a_mac -- --exact || code=1
+          run_drill server_stop_unloads_an_installed_launchd_service -- --exact --ignored || code=1
+          rm -rf "$work"
+          exit "$code"
       # The launcher's serve-job glue (src/node_job_macos.rs), in the export, V8 and target
       # directory the build used, so the tests reuse its crates.
       - name: Launcher node job tests

@@ -110,6 +110,7 @@
   "admin.shell.en.startOtherPortEffect": "Khởi động máy chủ mô hình trên {node} ở cổng {port} thay cho cổng đang bận. Các máy khách dùng cổng cũ phải được trỏ sang cổng mới.",
   "admin.shell.en.startRetryNoGate": "Cổng mô hình sẽ bị tắt.",
   "admin.shell.en.serverControlsUnavailable": "Các công việc vòng đời máy chủ không khả dụng trên nút này.",
+  "admin.shell.en.primaryUnknown": "Nút này không cho biết nút nào là nút chính, nên các thao tác cho toàn bộ cụm không được cung cấp.",
   "admin.shell.en.serverUnsafe": "Kiểm tra an toàn của máy chủ vật lý đã từ chối nạp mô hình.",
   "admin.shell.en.port": "Cổng máy chủ",
   "admin.shell.en.name": "Tài khoản",
@@ -132,6 +133,7 @@
   "admin.shell.en.tagSet": "Thêm nhãn",
   "admin.shell.en.tagRemove": "Xóa nhãn",
   "admin.shell.en.fleetRun": "Chạy trên cả cụm",
+  "admin.shell.en.fleetSelected": "các nút đã chọn",
   "admin.shell.en.cleanStorage": "Dọn dẹp bộ nhớ lưu trữ",
   "admin.shell.en.backupNow": "Sao lưu ngay",
   "admin.shell.en.updateRun": "Cập nhật nút",
@@ -1777,9 +1779,12 @@
   "admin.night.night.window": "Khoảng giờ (HH:MM-HH:MM)",
   "admin.night.night.windowBad": "Hãy dùng dạng 22:00-06:00.",
   "admin.night.night.setHours": "Đặt khung giờ",
+  "admin.night.night.hoursSet": "Đã đặt khung giờ.",
   "admin.night.night.enabled": "Ca đêm đang bật.",
   "admin.night.night.disabled": "Ca đêm đang tắt.",
   "admin.night.night.pause": "Tạm dừng",
+  "admin.night.night.paused": "Ca đêm đang tạm dừng.",
+  "admin.night.night.resumed": "Ca đêm đã tiếp tục.",
   "admin.night.night.pausedUntil": "Tạm dừng đến {when}.",
   "admin.night.night.duration": "Tạm dừng trong",
   "admin.night.night.reports": "Báo cáo",
@@ -2117,5 +2122,6 @@
   "admin.messageLog.messageLogText.older": "Tin nhắn cũ hơn",
   "admin.messageLog.messageLogText.newer": "Tin nhắn mới hơn",
   "admin.messageLog.messageLogText.loading": "Đang đọc nhật ký tin nhắn…",
-  "admin.messageLog.messageLogText.failed": "Không đọc được nhật ký tin nhắn."
+  "admin.messageLog.messageLogText.failed": "Không đọc được nhật ký tin nhắn.",
+  "admin.shell.en.browserOnlyAdmin": "Admin của nút này được mở trong trình duyệt trên chính nút đó."
 }

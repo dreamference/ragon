@@ -47,5 +47,6 @@
   "approvalGrant": "Pia linaruhusu kuandika kwenye {folder} kwa muda uliobaki wa kikao.",
   "dirtyLanded": "Ragon imebadilisha {files} kwenye diski. Marekebisho yako ambayo hayajahifadhiwa bado yako kwenye kihariri; ukiyahifadhi, yatachukua nafasi ya badiliko hilo.",
   "dirtyCompare": "Linganisha",
-  "dirtyCompareTitle": "{file} (kwenye diski ↔ marekebisho yako ambayo hayajahifadhiwa)"
+  "dirtyCompareTitle": "{file} (kwenye diski ↔ marekebisho yako ambayo hayajahifadhiwa)",
+  "requirementsUnread": "Ragon haikuweza kusoma {file}, kwa hivyo inachoweza kuzuia kimezimwa: {why}"
 }

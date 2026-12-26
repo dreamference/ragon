@@ -36,6 +36,7 @@ import {
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
+import { requirementsNotice } from "./ask";
 import { codexHome, findAdminTool, findRagon, oldHomeNotice, remoteSessionsEnabled } from "./bridge";
 import { desktopFileEdit, FileEdits } from "./file-edit";
 import { officePreview } from "./office";
@@ -46,7 +47,7 @@ import * as handoff from "./handoff";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
 import { runRagon } from "./account";
-import { automationsRequest, closeLocalWebSession, localWebSession, scheduledViewEnabled } from "./automations";
+import { automationsRequest, closeLocalWebSession, localWebSession, machineRequirements, scheduledViewEnabled } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { McpSignin, MCP_SIGNIN_BLOCKED } from "./mcp-signin";
@@ -768,6 +769,8 @@ export async function main(options: MainOptions): Promise<void> {
   if (earlier) {
     void dialog.showMessageBox({ type: "info", message: earlier.message, detail: earlier.detail, buttons: ["OK"] }).then(earlier.told);
   }
+  const unread = options.audit === null ? requirementsNotice(codexHome() ?? "") : null;
+  if (unread) void dialog.showMessageBox({ type: "warning", ...unread, buttons: ["OK"] });
   // The pet, when Settings › Pets has it on (never in the egress audit's session).
   if (options.audit === null) syncPet();
   // Earlier questions (recall.ts): the skill and the copies' folder as Settings › Memories says.
@@ -1138,7 +1141,7 @@ export function createMessageHandler({
       case "automations/request": {
         const home = codexHome();
         if (!home) throw new Error("there is no CODEX_HOME");
-        return automationsRequest(home, app.getPath("home"), message.method, message.path, message.body, renewSignIn);
+        return automationsRequest(home, app.getPath("home"), message.method, message.path, message.body, renewSignIn, process.platform, machineRequirements(() => findRagon(resourcesPath())));
       }
       case "notify/test":
         notify([own], { title: "Ragon", body: "Notifications reach you like this.", always: true }, () => own.show());

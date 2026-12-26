@@ -47,5 +47,6 @@
   "approvalGrant": "Elle autorise aussi l'écriture dans {folder} pour le reste de la session.",
   "dirtyLanded": "Ragon a modifié {files} sur le disque. Vos modifications non enregistrées sont toujours dans l'éditeur ; les enregistrer remplacera cette modification.",
   "dirtyCompare": "Comparer",
-  "dirtyCompareTitle": "{file} (sur le disque ↔ vos modifications non enregistrées)"
+  "dirtyCompareTitle": "{file} (sur le disque ↔ vos modifications non enregistrées)",
+  "requirementsUnread": "Ragon n'a pas pu lire {file} : ce qu'il peut restreindre est donc désactivé : {why}"
 }

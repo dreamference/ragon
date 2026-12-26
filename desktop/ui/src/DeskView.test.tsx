@@ -8,6 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DeskWorkspace, DeskWorkspaceContent, TaskFolderDialog } from "./DeskView";
+import type { DeskUndoRecord } from "./bridge";
 import type { DeskSnapshot } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
@@ -38,7 +39,7 @@ const serverFor = (listing: (path: unknown) => FsReadDirectoryEntry[], texts: Re
   "fs/readFile": ({ path }) => ({ dataBase64: btoa(texts[String(path).split("/").pop() ?? ""] ?? "") }),
 });
 
-type Sent = { type: string; path?: string };
+type Sent = { type: string; path?: string; dir?: string; target?: string };
 
 /** The app's main process behind `window.electronBridge` (desktop/electron/src/preload.ts), a recording stand-in: what the page sent it. */
 function mainProcess(): Sent[] {
@@ -226,5 +227,64 @@ describe("the New task in a folder dialog", () => {
     expect(dialog()).toBeNull();
     expect(onPick).not.toHaveBeenCalled();
     expect(server.sent).toEqual([]);
+  });
+});
+
+describe("the plain Work view's Undo buttons", () => {
+  /**
+   * The workspace with its Undo buttons on the app's own bridge (`bridge.deskUndo`). The main process is a
+   * stand-in with a list of snapshots: it notes what was asked, and holds an undo until `finish` is called.
+   */
+  async function mountUndo(records: DeskUndoRecord[]) {
+    const asked: Sent[] = [];
+    let kept = records;
+    let finish: (after: DeskUndoRecord[]) => void = () => {};
+    window.ragonWindowType = "electron";
+    window.electronBridge = {
+      sendMessageFromView: async (message: Sent) => {
+        if (message.type === "desk/undo-list") return kept;
+        if (message.type !== "desk/undo") return null;
+        asked.push(message);
+        await new Promise<void>((done) => { finish = (after) => { kept = after; done(); }; });
+        return { restored: 1, savedPresent: null };
+      },
+    } as unknown as typeof window.electronBridge;
+    const server = serverFor(() => [file("report.txt")]);
+    await show(<DeskWorkspace root={root} turns={[]} turnDiff={null} client={server.client} listen={server.listen} editor={null}
+      detailsOpen={false} onToggleDetails={() => {}} onMention={() => {}} notice={() => {}} undoAvailable={true} />);
+    return { asked, finish: (after: DeskUndoRecord[]) => act(async () => finish(after)) };
+  }
+  const change = () => host.querySelector<HTMLButtonElement>(".desk-undo-change");
+  const task = () => host.querySelector<HTMLButtonElement>(".desk-undo-task");
+  const back = () => host.querySelector<HTMLButtonElement>(".desk-undo-back");
+  const record = (id: number, more: Partial<DeskUndoRecord> = {}): DeskUndoRecord => ({ id, created_at: id, task_id: "t", kind: "before_change", ...more });
+
+  it("Bring it back asks the app to bring the undone change back to this folder, and says so (#3483)", async () => {
+    const undone = [record(1, { task_start: true }), record(2, { kind: "before_undo", stepped_to: 1 })];
+    const app = await mountUndo(undone);
+    await vi.waitFor(() => expect(back()).not.toBeNull());
+    await click(back());
+    expect(app.asked).toEqual([{ type: "desk/undo", dir: root, target: "back" }]);
+    await app.finish([record(1, { task_start: true })]);
+    expect(host.querySelector(".desk-undo-said")?.textContent).toBe("The change is back.");
+    // Nothing left to bring back: the button goes.
+    expect(back()).toBeNull();
+  });
+
+  it("are off while an undo runs and when there is nothing for them to do (#3486)", async () => {
+    // No snapshot marks the start of the task: there is a last change to undo, no whole task.
+    const app = await mountUndo([record(1)]);
+    await vi.waitFor(() => expect(change()).not.toBeNull());
+    expect(change()!.disabled).toBe(false);
+    expect(task()!.disabled).toBe(true);
+
+    await click(change());
+    expect([change()!.disabled, task()!.disabled]).toEqual([true, true]);
+    await click(change());
+    expect(app.asked).toEqual([{ type: "desk/undo", dir: root, target: "change" }]);
+
+    // The undo was the last thing there was: the folder has no snapshot now, only the answer is shown.
+    await app.finish([]);
+    expect([change()!.disabled, task()!.disabled]).toEqual([true, true]);
   });
 });

@@ -11,7 +11,7 @@ A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthrop
 
 [Ragon product page →](https://ragon.dreamference.ai/) · The source is on [GitHub](https://github.com/dreamference/ragon).
 
-Your own AI coding agent. On your desk. Nothing leaves. Ragon turns a supported machine into a private AI that codes, searches and answers for you, with no cloud account, no API bill and no telemetry.
+Your own AI coding agent. On your desk. Ragon turns a supported machine into a private AI that codes, searches and answers for you, with no cloud account, no API bill and no telemetry by default.
 
 ## Main paths { .visually-hidden }
 
@@ -69,7 +69,7 @@ Your own AI coding agent. On your desk. Nothing leaves. Ragon turns a supported 
 
 </div>
 
-Ragon serves a strong open model on your own node — an NVIDIA DGX Spark, AMD Ryzen AI Max machines on Ubuntu 24.04 LTS (64 GB+), Apple silicon Macs (M5 Max and M5 Pro, 64 GB+) and Windows 11 on AMD Ryzen AI Max — and puts its agent in front of it: in a terminal, in a browser, in a desktop window, in VS Code and on your phone.
+Ragon serves a strong open model on your own node — an NVIDIA DGX Spark, AMD Ryzen AI Max machines on Ubuntu 24.04 LTS (64 GB+), Apple silicon Macs (M3 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5) and Windows 11 on AMD Ryzen AI Max — and puts its agent in front of it: in a terminal, in a browser, in a desktop window, in VS Code and on your phone.
 
 ## Choose where to start
 
@@ -91,7 +91,7 @@ New to Ragon? The [Quick start](get-started/quickstart.md) picks a path with you
   `/airgapped on` takes the network away from every command the agent runs. See
   [Privacy & security](reference/privacy.md) for exactly what can leave the machine, and when.
 - **Fast, with no rate limits.** The default model, Qwen3.8-27B with speculative decoding, runs with up to a
-  262K-token context (196,608 per session in the default setup). Run several agents at once: there is no quota and no bill. See [Models](models/overview.md); measured results are on the [Benchmarks](reference/benchmarks.md) page.
+  262K-token context (196,608 per session in the default setup). Run several agents at once: there is no quota, no fee per token and no bill. See [Models](models/overview.md); measured results are on the [Benchmarks](reference/benchmarks.md) page.
 - **Easy and host-safe.** One installer, no tuning, and the model load is guarded so it cannot freeze the
   machine: on unified-memory machines the GPU and the system share memory, so Ragon checks the host
   before loading and watches memory pressure while it loads. See [Architecture](reference/architecture.md).

@@ -63,9 +63,15 @@ export function restartDelay(policy: RestartPolicy, attempt: number): number {
  * no process groups to signal. Waited for, so the tree is gone when `stop` returns, also as the app
  * quits. taskkill is named by its full path: Node looks in the working folder before PATH.
  */
-function taskkillTree(pid: number): boolean {
+export function taskkillTree(pid: number): boolean {
   const taskkill = `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\taskkill.exe`;
   return spawnSync(taskkill, ["/pid", String(pid), "/t", "/f"], { stdio: "ignore", windowsHide: true, timeout: 5000 }).status === 0;
+}
+
+/** Ends `child`; where it was started through a shell on Windows, with everything under that shell. */
+export function endChild(child: { pid?: number; kill: (signal: NodeJS.Signals) => unknown }, shell: boolean, killTree: (pid: number) => boolean = taskkillTree): void {
+  const tree = shell && process.platform === "win32" && child.pid !== undefined;
+  if (!tree || !killTree(child.pid!)) child.kill("SIGKILL");
 }
 
 export class ChildProcess {
@@ -179,8 +185,7 @@ export class ChildProcess {
     if (!child) return;
     try {
       // A `.cmd` runs under cmd.exe: the tree is ended while the shell still holds it together.
-      const tree = this.shell && process.platform === "win32" && child.pid !== undefined;
-      if (!tree || !(this.options.killTree ?? taskkillTree)(child.pid!)) child.kill("SIGKILL");
+      endChild(child, this.shell, this.options.killTree);
     } catch {
       // Already gone.
     }

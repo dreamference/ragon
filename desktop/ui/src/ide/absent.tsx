@@ -12,11 +12,27 @@ export const fetch = (): Promise<never> => Promise.reject(refuse("This"));
 
 // ./admin/transport, ./admin/production, ./admin/ask/connect, ./admin/AdminShell
 export const canAdmin = (_session: unknown): boolean => false;
+export const adminOnlyInBrowser = (_host: string, _session: unknown): boolean => false;
 export const webSession = (): Promise<null> => Promise.resolve(null);
 export const mockPrimary = (): null => null;
 export const webAdminMessage = (): Promise<never> => Promise.reject(refuse("Admin"));
 export const connectAdmin = (): Promise<never> => Promise.reject(refuse("Admin"));
 export const connectAsk = (): undefined => undefined;
+// The rest of ./admin/transport, which only the Admin pages read: absent.test.ts holds this list to that module's
+// exports, so that a name App.tsx takes from it next is here before the panel is packed.
+export const isAskActing = (_message: unknown): boolean => false;
+export const isAskReview = (_answer: unknown): boolean => false;
+export const needsStepUp = (_answer: unknown): boolean => false;
+export const typedNodeName = (_action: string, _inputs: unknown): boolean => false;
+export const accountToken = (): Promise<null> => Promise.resolve(null);
+export const primaryNow = (_transport: unknown): string => "";
+export const madeForPrimary = <T,>(transport: T): T => transport;
+export const previewActions = (): never[] => [];
+export const inputRisk = (): never => { throw refuse("Admin"); };
+export class AskAdvisorError extends Error {}
+export class AskModeUnknownError extends Error {}
+export class AdminAnswerError extends Error {}
+export class InsecureOriginError extends Error {}
 export const AdminShell = (): ReactNode => null;
 export const AdminConnecting = (): ReactNode => null;
 export const ModeSwitch = (): ReactNode => null;

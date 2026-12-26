@@ -958,6 +958,8 @@ class ModelGate:
         from dreamference.node.node_settings import UNPAIRED, NodeSettings
         from dreamference.node.unpaired_node import UnpairedNode
 
+        # On a machine without a role too, whose person keeps what a secondary has at its primary.
+        only = NodePrimaryOnly.primary()
         unpaired = UnpairedNode.line()
         node_id = NodeIdentity.read()
         name = socket.gethostname().split(".", 1)[0]
@@ -980,7 +982,11 @@ class ModelGate:
             "secondary": NodeSettings.pinned_primary() is not None,
             **({UNPAIRED: unpaired} if unpaired else {}),
             # What a refused client reads; a browse of the network, so only where it is needed.
-            **({"follows_name": NodeSettings.primary_name()} if NodePrimaryOnly.on() else {}),
+            **(
+                {"only_primary": only, "follows_name": NodeSettings.primary_name()}
+                if only is not None
+                else {}
+            ),
             **(
                 {"claude_api": True, "api_services": NodeSettings.api_services()}
                 if NodeSettings.claude_api()

@@ -135,7 +135,7 @@ it("confirm with the password sends the two versions of the dialog once and open
   await confirmWithPassword();
   expect(stepUp).toHaveBeenCalledOnce();
   expect(sent().map(([request]) => request)).toEqual([
-    { action: "update.rollback", node: "n", inputs: { nodes: ["n"], installed: "0.9.13-b", previous: "0.9.12-a" } }]);
+    { primary: "n", action: "update.rollback", node: "n", inputs: { nodes: ["n"], installed: "0.9.13-b", previous: "0.9.12-a" } }]);
   expect(openJob).toHaveBeenCalledExactlyOnceWith("j1");
   expect(button()?.disabled).toBe(true);
 });
