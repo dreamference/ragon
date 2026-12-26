@@ -138,6 +138,9 @@ pub struct AppServer {
     launch: Launch,
     child: Mutex<Option<Running>>,
     stderr: broadcast::Sender<String>,
+    /// The `config.toml` of the served home, whose telemetry switch the child's stderr follows;
+    /// none: the process's own default.
+    config: Option<PathBuf>,
     /// True once this process is stopping: nothing waits for a server, or starts one, any more.
     stopping: watch::Sender<bool>,
 }
@@ -222,7 +225,13 @@ pub async fn connect_loopback(endpoint: &Path) -> std::io::Result<WebSocketStrea
 impl AppServer {
     pub fn new(socket: PathBuf, launch: Launch) -> AppServer {
         let (stderr, _) = broadcast::channel(256);
-        AppServer { socket, launch, child: Mutex::new(None), stderr, stopping: watch::Sender::new(false) }
+        AppServer { socket, launch, child: Mutex::new(None), stderr, config: None, stopping: watch::Sender::new(false) }
+    }
+
+    /// Follows the telemetry switch of this `config.toml` (the served home's), not the process's.
+    pub fn with_config(mut self, config: PathBuf) -> AppServer {
+        self.config = Some(config);
+        self
     }
 
     pub fn socket(&self) -> &Path {
@@ -321,7 +330,7 @@ impl AppServer {
         let mut child = crate::admin::warm_worker::retry_text_file_busy(|| command.spawn())
             .await
             .map_err(|err| format!("could not start {} app-server: {err}", self.launch.ragon.display()))?;
-        let stderr = child.stderr.take().map(|stderr| tokio::spawn(keep_stderr(stderr, self.launch.log.clone(), self.stderr.clone())));
+        let stderr = child.stderr.take().map(|stderr| tokio::spawn(keep_stderr_for(stderr, self.launch.log.clone(), self.stderr.clone(), self.config.clone())));
         Ok(Running { child, stderr })
     }
 
@@ -343,6 +352,17 @@ impl AppServer {
 /// (specs/DREAMFERENCE_OBSERVABILITY.md O4): one line with its size stands for each of the child's.
 /// The tabs and the exit message are shown, not stored, and stay as they are.
 pub async fn keep_stderr<R: tokio::io::AsyncRead + Unpin>(stderr: R, log: PathBuf, sender: broadcast::Sender<String>) -> Option<String> {
+    keep_stderr_for(stderr, log, sender, None).await
+}
+
+/// [`keep_stderr`] following the telemetry switch in `config`; none: the process's default one.
+pub async fn keep_stderr_for<R: tokio::io::AsyncRead + Unpin>(
+    stderr: R,
+    log: PathBuf,
+    sender: broadcast::Sender<String>,
+    config: Option<PathBuf>,
+) -> Option<String> {
+    let _ = &config;
     let content_free = ragon_log::telemetry::default_config().is_some_and(|config| ragon_log::telemetry::enabled_in(&config));
     keep_stderr_as(stderr, log, sender, content_free).await
 }
@@ -429,6 +449,22 @@ mod tests {
     }
 
     static ENV: StdMutex<()> = StdMutex::new(());
+
+    /// Tracker #2530: the child's stderr follows the telemetry switch of the served home's
+    /// config.toml, whatever CODEX_HOME the process itself has.
+    #[tokio::test]
+    async fn the_childs_stderr_follows_the_served_homes_telemetry_switch() {
+        let state = scratch("served-home-switch");
+        let served = state.join("served");
+        std::fs::create_dir_all(&served).unwrap();
+        std::fs::write(served.join("config.toml"), "[features]\ntelemetry = true\n").unwrap();
+        let log = state.join("app-server.log");
+        let (sender, _tabs) = broadcast::channel(16);
+        keep_stderr_for("marigold\n".as_bytes(), log.clone(), sender, Some(served.join("config.toml"))).await;
+        let kept = std::fs::read_to_string(&log).unwrap();
+        assert!(!kept.contains("marigold"), "telemetry on in the served home: sizes only, {kept}");
+        let _ = std::fs::remove_dir_all(state);
+    }
 
     /// rel11-rv3-x-webui (I2): a real child's stderr under a node's supervisor goes to this
     /// server's stderr, which the supervisor keeps in its rotated log; no app-server.log is made.

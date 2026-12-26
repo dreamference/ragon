@@ -411,10 +411,17 @@ fn server_file(state: &Path) -> PathBuf {
 
 /// Removes `server.json` at exit, when this process (`pid`) wrote it.
 fn remove_server_file_if_ours(state: &Path, pid: u32) {
+    remove_server_file_if_ours_after_read(state, pid, || {});
+}
+
+/// [`remove_server_file_if_ours`], with `between` run after the file is read and before it goes
+/// (a test's stand-in for a server that starts then).
+fn remove_server_file_if_ours_after_read(state: &Path, pid: u32, between: impl FnOnce()) {
     let writer = std::fs::read_to_string(server_file(state))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|value| value.get("pid")?.as_u64());
+    between();
     if writer == Some(u64::from(pid)) {
         let _ = std::fs::remove_file(server_file(state));
     }
@@ -2136,6 +2143,18 @@ mod tests {
         );
         remove_server_file_if_ours(&state, 4242);
         assert!(!server_file(&state).exists());
+    }
+
+    /// Tracker #4315: a server that starts between the read and the removal keeps its record.
+    #[test]
+    fn a_server_that_starts_during_the_removal_keeps_its_server_file() {
+        let state = scratch("server-file-race");
+        std::fs::write(server_file(&state), r#"{"pid": 4141, "port": 8788}"#).unwrap();
+        remove_server_file_if_ours_after_read(&state, 4141, || {
+            std::fs::write(server_file(&state), r#"{"pid": 4242, "port": 8799}"#).unwrap();
+        });
+        assert_eq!(server_pid(&state), Some(4242), "the new server's record is still there");
+        assert_eq!(running_port(&state), 8799);
     }
 
     #[test]
