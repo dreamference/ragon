@@ -47,4 +47,12 @@ describe("questions", () => {
     // Skip: nothing for any question.
     expect(answerOf(questions, {})).toEqual({ answers: { scope: { answers: [] }, token: { answers: [] }, name: { answers: [] } } });
   });
+
+  it("report a choice list with an unreadable row as a whole, never as a shorter list (bug #4324)", () => {
+    const [question] = readQuestions({ questions: [{ id: "f", question: "Format?", options: [{ label: "A", description: "" }, "B", null] }] });
+    expect(question.optionsUnreadable).toBe(true);
+    expect(question.options).toBeNull();
+    const [fine] = readQuestions(params);
+    expect(fine.optionsUnreadable).toBe(false);
+  });
 });
