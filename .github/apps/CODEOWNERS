@@ -771,6 +771,7 @@
 /dreamference/advisor/packed_advisor_source.py    @dreamference/nodes
 /dreamference/cli/advisor_windows_weights.py      @dreamference/nodes
 /dreamference/advisor/windows_access_list.py     @dreamference/nodes
+/dreamference/advisor/windows_model_access.py    @dreamference/nodes
 /dreamference/advisor/windows_service_manager.py @dreamference/nodes
 /dreamference/advisor/link_authorization.py       @dreamference/nodes
 /dreamference/advisor/ssh_reply.py                @dreamference/nodes
