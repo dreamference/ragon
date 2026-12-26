@@ -202,6 +202,27 @@ class DiffToolbarTest {
         assertEquals(Json.stringify(listOf(answer("decline") + ("id" to 8L))), Json.stringify(sent()))
     }
 
+    @Test fun acceptGoesOffInAWindowWhoseFileIsAnotherOneNow() = inTheIde {
+        for (folder in listOf("one", "two")) File(project.basePath!!, "$folder/a.txt").apply { parentFile.mkdirs() }.writeText("a\nb\n")
+        fun worksIn(folder: String) = mapOf("method" to "thread/started", "params" to
+            mapOf("thread" to mapOf("id" to "t1", "cwd" to "${project.basePath}/$folder")))
+        fun moves(from: String, to: String) = mapOf("method" to "item/started", "params" to ids + ("item" to mapOf("type" to "fileChange", "id" to "i1",
+            "status" to "inProgress", "changes" to listOf(change(from) + ("kind" to mapOf("type" to "update", "move_path" to to))))))
+        for ((name, list) in listOf("the file" to changes("a.txt"), "only the new name" to moves("${project.basePath}/one/a.txt", "b.txt"))) {
+            server(worksIn("one"), list, asks())
+            val old = open().single()
+            assertTrue(enabled(action(old, "accept")), name)
+            server(worksIn("two"))
+            assertFalse(enabled(action(old, "accept")), name)
+            for (key in listOf("accept", "decline")) press(action(old, key))
+        }
+        val now = action(open().single(), "accept")
+        assertTrue(enabled(now))
+        press(now)
+        waitFor("the answer") { sent().isNotEmpty() }
+        assertEquals(Json.stringify(listOf(answer("accept"))), Json.stringify(sent()))
+    }
+
     @Test fun aWindowOfAnAppliedChangeHasNoButtons() = inTheIde {
         File(project.basePath!!, "a.txt").writeText("a\nB\n")
         val started = changes("a.txt")
