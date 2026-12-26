@@ -159,8 +159,6 @@ class PsiGuardUnit:
 
         The guard acts only on the container whose ID the server start wrote down, and a start by an
         older version wrote none (tracker #4260). Docker's answer about the name is only compared.
-        The start that repairs it removes whatever container has the name, and nothing here can tell
-        whose that is, so the line has the operator look first (tracker #4389).
 
         Returns:
             str | None: One line explaining how to check the container identity; None if there is nothing to tell.
@@ -175,7 +173,7 @@ class PsiGuardUnit:
         if recorded is None:
             why = NO_RECORD.format(name=name)
         elif cls._running_id(name) not in (None, recorded):
-            why = NOT_RECORDED.format(name=name, recorded=recorded)
+            why = NOT_RECORDED.format(name=name)
         else:
             return None
         return UNGUARDED.format(why=why) + CHECK_CONTAINER_ID

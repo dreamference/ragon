@@ -85,7 +85,6 @@ CONTEXT_SINK: Final[ContextVar[Callable[[int | None], None] | None]] = ContextVa
 # Longest process line a refused start prints: ten full command lines can push the refusal itself
 # out of the 16 KiB the Admin page reads its cause from.
 PROCESS_LINE_MAX: Final[int] = 200
-NO_PSI: Final[str] = "⚠️  Kernel does not expose /proc/pressure/memory; load is unguarded."
 DEFAULT_GPU_MEMORY_UTILIZATION: Final[float] = 0.50
 # Memory held back from the vLLM container so the host keeps a responsive desktop and enough
 # page cache to stream weights. On unified memory every byte vLLM pins is a byte the compositor,
@@ -2804,11 +2803,9 @@ class VLLMServerManager:
                 )
 
             self.watchdog = MemoryPressureWatchdog(container_name, on_trip=_report)
-            if not recorded:
-                self._go_unguarded(container_name)
-            elif not self.watchdog.start():
+            if not self.watchdog.start():
                 self.watchdog = None
-                _say(NO_PSI)
+                _say("⚠️  Kernel does not expose /proc/pressure/memory; load is unguarded.")
             elif PsiGuardUnit.start(container_name):
                 # The unit outlives this process and guards the resident server; the thread
                 # was only the guard until it was up.
