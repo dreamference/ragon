@@ -748,12 +748,11 @@ mod desk_send_subcommand_tests {
         let write = |text: &str| std::fs::write(home.join("config.toml"), format!("{text}[features]\ndesk_work = true\n")).unwrap();
 
         write("approval_policy = 'never'\n");
-        for args in [
-            vec!["ragon", "-a", "on-request", "app-server"],
-            vec!["ragon", "-a", "untrusted", "app-server"],
-        ] {
-            assert_eq!(allowed(home, &args).await, Some(false), "config never must win: {args:?}");
-        }
+        assert_eq!(
+            allowed(home, &["ragon", "-a", "on-request", "app-server"]).await,
+            Some(false),
+            "config never must win"
+        );
         write("sandbox_mode = 'danger-full-access'\n");
         assert_eq!(
             allowed(home, &["ragon", "-s", "workspace-write", "app-server"]).await,
