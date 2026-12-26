@@ -64,6 +64,64 @@ fn page(uri: &Uri, actor: &str, path: &str, mut rows: Vec<Value>, now: u64) -> O
     page_rows(size, page.page_token.as_ref(), actor, path, rows, now)
 }
 
+/// Where one page of a list that another service holds and pages itself begins.
+pub(super) struct Cursor {
+    pub size: usize,
+    /// How many rows came before this page when the last one was read.
+    pub offset: usize,
+    /// The mark of the last row of that page (`None`: this is the first page).
+    last: Option<String>,
+    expires: u64,
+    bound: Value,
+}
+
+impl Cursor {
+    /// The page a request asks for; `None` for a query or a token that is not this list's.
+    pub fn of(uri: &Uri, actor: &str, now: u64) -> Option<Cursor> {
+        let Query(page) = Query::<Page>::try_from_uri(uri).ok()?;
+        let size = match page.page_size.as_deref() {
+            None => 50,
+            Some(text) => crate::ascii_uint::<usize>(text).filter(|size| (1..=200).contains(size))?,
+        };
+        let mut cursor = Cursor { size, offset: 0, last: None, expires: now.saturating_add(600), bound: json!([actor, uri.path(), size]) };
+        if let Some(token) = page.page_token {
+            let parts: Vec<&str> = token.split('.').collect();
+            let [offset, last, expiry, mac] = parts[..] else { return None };
+            let expiry: u64 = crate::ascii_uint(expiry)?;
+            cursor.offset = crate::ascii_uint(offset)?;
+            if expiry <= now || !crate::auth::same_secret(mac, &cursor.sign(cursor.offset, last, expiry)) {
+                return None;
+            }
+            cursor.last = Some(last.to_string());
+        }
+        Some(cursor)
+    }
+
+    /// Whether this is the page after another one.
+    pub fn continues(&self) -> bool {
+        self.last.is_some()
+    }
+
+    /// Whether the row with this id ended the page before this one.
+    pub fn follows(&self, id: &str) -> bool {
+        self.last.as_deref() == Some(Self::mark(id).as_str())
+    }
+
+    /// The token of the page after the row `id`, which is the `offset`th.
+    pub fn next(&self, offset: usize, id: &str) -> String {
+        let last = Self::mark(id);
+        format!("{offset}.{last}.{}.{}", self.expires, self.sign(offset, &last, self.expires))
+    }
+
+    fn mark(id: &str) -> String {
+        rest::intent_digest("row", &json!(id))
+    }
+
+    fn sign(&self, offset: usize, last: &str, expiry: u64) -> String {
+        rest::intent_digest("cursor", &json!([self.bound, offset, last, expiry]))
+    }
+}
+
 /// One page of `rows`, in the order given, with a cursor bound to the caller, the path and the rows.
 pub(super) fn page_rows(
     page_size: Option<usize>,
