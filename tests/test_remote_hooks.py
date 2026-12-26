@@ -29,10 +29,13 @@ from dreamference.remote import (
 )
 from dreamference.remote.remote_box import VERIFIED
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+from dreamference.remote.remote_control_plane import RemoteControlPlane
+from dreamference.remote.remote_node_peer import RemoteNodePeer
 from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
 from dreamference.remote.remote_settings import HOOKS_ACCOUNT_ID
 
 BOX = "remote.example.org"
+OTHER_BOX = "remote2.example.org"
 HOOKS = "hooks.example.org"
 RELAY = "relay.example.org"
 PUBKEY = "ssh-ed25519 AAAAtunnelkey ragon-remote-tunnel"
@@ -619,6 +622,21 @@ NAMES = {
     "name-a-list": [HOOKS],
     "name-an-empty-list": [],
 }
+# A provider record as `on` writes it down before it deletes it, and what `off` cannot put back.
+SAVED = {"type": "A", "name": HOOKS, "content": "192.0.2.99", "ttl": 1, "proxied": True}
+SAVED_CAA = {"type": "CAA", "name": HOOKS, "data": {"flags": 0, "tag": "issue", "value": ";"}}
+NESTED = {
+    "without-its-type": {k: v for k, v in SAVED.items() if k != "type"},
+    "type-null": {**SAVED, "type": None},
+    "type-a-list": {**SAVED, "type": ["A"]},
+    "type-never-displaced": {**SAVED, "type": "TXT"},
+    "without-its-name": {k: v for k, v in SAVED.items() if k != "name"},
+    "of-another-name": {**SAVED, "name": "other.example.org"},
+    "without-its-content": {k: v for k, v in SAVED.items() if k != "content"},
+    "content-a-number": {**SAVED, "content": 7},
+    "data-a-string": {**SAVED_CAA, "data": "odd"},
+    "empty": {},
+}
 # What each cleanup record says: closed (or never opened), open, or nothing that can be trusted.
 CLEANUPS = {
     "no-cleanup": (ABSENT, "closed"),
@@ -642,6 +660,18 @@ CLEANUPS = {
     "without-the-removed": ({"name": HOOKS, "marker": "m"}, "malformed"),
     "removed-a-list": ({**CLEANUP, "removed": []}, "malformed"),
     "a-removed-record-a-string": ({**CLEANUP, "removed": {"r1": "odd"}}, "malformed"),
+    "never-opened-with-saved": (
+        {**CLEANUP, "removed": {"r1": SAVED, "r2": SAVED_CAA}},
+        "closed",
+    ),
+    "active-with-saved": ({**CLEANUP, "removed": {"r1": SAVED}, "active": True}, "open"),
+    **{
+        f"a-removed-record-{shape}": (
+            {**CLEANUP, "removed": {"r1": SAVED, "r2": record}, "active": False},
+            "malformed",
+        )
+        for shape, record in NESTED.items()
+    },
     "state-null": ({**CLEANUP, "active": None}, "malformed"),
     "state-zero": ({**CLEANUP, "active": 0}, "malformed"),
     "state-a-string": ({**CLEANUP, "active": "yes"}, "malformed"),
@@ -771,6 +801,7 @@ NAMED = [
     "without-the-removed",
     "removed-a-list",
     "a-removed-record-a-string",
+    *(f"a-removed-record-{shape}" for shape in NESTED),
 ]
 
 
@@ -821,6 +852,283 @@ def test_off_does_not_call_a_malformed_name_closed(world, capsys, name):
     RemoteSettings.write(_shape(NAMES[name], {**CLEANUP, "active": False}))
     assert RemoteHooks.off() == 0 and world.unit_hooks[-1] is False
     assert RemoteHooks.confirmed_closed()
+
+
+@pytest.mark.parametrize("cleanup", ["an-empty-list", "null", "an-empty-object", "a-string"])
+def test_off_closes_the_exposure_of_a_name_whose_cleanup_record_gives_nothing(
+    world, capsys, cleanup
+):
+    """#4144: the name is known, so the box is closed; what `on` displaced is not, so that is said."""
+    assert RemoteHooks.on() == 0
+    world.records = [r for r in world.records if r["name"] != HOOKS]
+    RemoteSettings.write(_shape(HOOKS, CLEANUPS[cleanup][0]))
+    world.unit_hooks.clear()
+    assert RemoteHooks.off() == 1 and "malformed" in capsys.readouterr().out
+    assert world.unit_hooks == [False] and _listener() is False
+    assert "use_backend hooks" not in world.uploads[-1]["haproxy.cfg"].decode()
+    assert not RemoteHooks.confirmed_closed()
+
+
+# -- a remote.json that is there and cannot be used (trackers #3904, #3974, #4144) --------------------
+
+UNUSABLE = {
+    "no-json": "{",
+    "not-utf-8": b"\xff\xfe{}",
+    "a-list": "[]",
+    "null": "null",
+    "without-the-box": json.dumps({"hooks_name": HOOKS}),
+    "box-a-list": json.dumps({"dns_name": [BOX]}),
+    "a-folder": None,
+}
+# Every command that reads the record, and what it answers without one.
+RECORD_COMMANDS = {
+    "hooks on": (RemoteHooks.on, 1),
+    "hooks off": (RemoteHooks.off, 0),
+    "hooks status": (RemoteHooks.status, 0),
+    "certificate issue": (RemoteAccess.certificate_issue, 3),
+    "certificate renew": (RemoteAccess.certificate_renew, 0),
+    "certificate relay": (RemoteAccess.certificate_relay, 3),
+    "certificate relay-off": (RemoteAccess.certificate_relay_off, 0),
+    "certificate off": (RemoteAccess.certificate_off, 3),
+    "setup": (lambda: RemoteAccess.setup(BOX, yes=True), 0),
+    "setup --box-only": (lambda: RemoteAccess.setup(BOX, yes=True, box_only=True), 0),
+    "setup of another box": (lambda: RemoteAccess.setup(OTHER_BOX, yes=True), 0),
+    "remove": (lambda: RemoteAccess.remove(yes=True), 0),
+    "status": (RemoteAccess.status, 3),
+    "peers": (RemoteAccess.peers, 3),
+    "revoke": (lambda: RemoteAccess.revoke("laptop"), 3),
+    "code": (RemoteAccess.code, 3),
+    "code --bundle-file": (lambda: RemoteAccess.bundle_file("~/bundle.json"), 3),
+}
+
+
+def _spoil(shape):
+    """Puts an unusable remote.json in place, and answers how to tell that it was left alone."""
+    file = RemoteSettings.path("remote.json")
+    if UNUSABLE[shape] is None:
+        file.unlink(missing_ok=True)
+        file.mkdir()
+        return file.is_dir
+    content = UNUSABLE[shape]
+    content = content if isinstance(content, bytes) else content.encode()
+    file.write_bytes(content)
+    return lambda: file.read_bytes() == content
+
+
+@pytest.fixture
+def removals(setup_world, monkeypatch):
+    """`setup_world` with what `remote remove` takes away written down instead."""
+    done = []
+
+    def patch(owner, name, answer):
+        monkeypatch.setattr(
+            owner, name, classmethod(lambda cls, *a, **k: done.append(name) or answer)
+        )
+
+    patch(RemoteBox, "remove", True)
+    patch(RemoteTunnel, "remove", None)
+    patch(RemoteControlPlane, "stop", True)
+    patch(RemoteControlPlane, "remove_proxy", None)
+    patch(RemoteNodePeer, "leave", True)
+    return done
+
+
+@pytest.mark.parametrize("shape", UNUSABLE)
+@pytest.mark.parametrize("command", RECORD_COMMANDS)
+def test_a_record_that_cannot_be_read_is_said_and_nothing_is_changed(
+    setup_world, removals, capsys, command, shape
+):
+    """Unreadable, broken and incomplete are not "not set up", "not on" or a first setup."""
+    untouched = _spoil(shape)
+    listed = list(setup_world.records)
+    assert RECORD_COMMANDS[command][0]() == 1
+    out = capsys.readouterr().out
+    assert "❌ remote.json cannot be read" in out and "✅" not in out
+    assert untouched() and setup_world.events == [] and setup_world.boxes == {}
+    assert removals == [] and setup_world.records == listed
+
+
+@pytest.mark.parametrize("command", RECORD_COMMANDS)
+def test_without_a_record_every_command_says_what_it_always_said(
+    setup_world, removals, capsys, command
+):
+    """The control beside it: a file that is not there is remote access that is not set up."""
+    RemoteSettings.path("remote.json").unlink()
+    run, code = RECORD_COMMANDS[command]
+    assert run() == code
+    assert "cannot be read" not in capsys.readouterr().out
+
+
+def test_a_disk_error_is_not_an_absent_record(world, monkeypatch, capsys):
+    """#3904: `hooks off` under the lock, with the name still open and the file whole."""
+    assert RemoteHooks.on() == 0
+    file, read = RemoteSettings.path("remote.json"), Path.read_text
+    before = file.read_bytes()
+
+    def read_text(self, *args, **kwargs):
+        if self == file:
+            raise OSError(5, "Input/output error")
+        return read(self, *args, **kwargs)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(Path, "read_text", read_text)
+        for command in (RemoteHooks.off, RemoteHooks.status, RemoteAccess.certificate_renew):
+            capsys.readouterr()
+            assert command() == 1
+            assert "remote.json cannot be read" in capsys.readouterr().out
+    assert file.read_bytes() == before
+    assert RemoteHooks.off() == 0 and "hooks_name" not in _record()
+
+
+@pytest.mark.parametrize("shape", UNUSABLE)
+def test_a_purge_goes_on_without_the_record_and_says_what_it_left(
+    setup_world, removals, capsys, shape
+):
+    """#3974: the last way out stays open, but the box and the hooks name are not called removed."""
+    _spoil(shape)
+    assert RemoteAccess.remove(purge=True, yes=True) == 1
+    out = capsys.readouterr().out
+    assert "remote.json cannot be read" in out and "✅" not in out
+    assert "the box" in out and "hooks" in out and "own peer" in out
+    assert "remove" in removals and "stop" in removals
+    assert not RemoteSettings.folder().exists()
+
+
+# -- a hooks cleanup record that is there and cannot be used (tracker #4144) --------------------------
+
+
+@pytest.mark.parametrize("name", ["no-name", "name", "name-a-list"])
+@pytest.mark.parametrize("cleanup", CLEANUPS)
+def test_setup_never_takes_a_malformed_cleanup_record_for_none(setup_world, capsys, name, cleanup):
+    """#4144: on the same box; the record keeps what it holds, and the box is not deployed again."""
+    RemoteSettings.write(_shape(NAMES[name], CLEANUPS[cleanup][0]))
+    before, said = _record(), CLEANUPS[cleanup][1]
+    whole = name != "name-a-list" and said != "malformed" and (name == "name" or said == "closed")
+    for box_only in (True, False):
+        assert RemoteAccess.setup(BOX, yes=True, box_only=box_only) == (0 if whole else 1)
+        out = capsys.readouterr().out
+        if whole:
+            assert all(_record().get(key) == before.get(key) for key in before)
+        else:
+            assert "remote hooks off" in out and _record() == before and setup_world.boxes == {}
+
+
+@pytest.mark.parametrize("cleanup", CLEANUPS)
+def test_a_switch_to_another_box_never_drops_a_malformed_cleanup_record(
+    setup_world, capsys, cleanup
+):
+    """#4144: it was read as absent, and the new record was written without it."""
+    RemoteSettings.write(_shape(ABSENT, CLEANUPS[cleanup][0]))
+    whole = CLEANUPS[cleanup][1] != "malformed" or cleanup.startswith("state-")
+    assert RemoteAccess.setup(OTHER_BOX, yes=True) == (0 if whole else 1)
+    assert (OTHER_BOX in setup_world.boxes) is whole
+    assert ("hooks_cleanup" in _record()) is not whole
+    assert ("malformed" in capsys.readouterr().out) is not whole
+
+
+@pytest.mark.parametrize("cleanup", CLEANUPS)
+def test_remove_says_a_malformed_cleanup_record(setup_world, removals, capsys, cleanup):
+    """#4144: the box and the tunnel go all the same, but nothing calls that a whole removal."""
+    RemoteSettings.write(_shape(ABSENT, CLEANUPS[cleanup][0]))
+    whole = CLEANUPS[cleanup][1] != "malformed" or cleanup.startswith("state-")
+    assert RemoteAccess.remove(yes=True) == (0 if whole else 1)
+    out = capsys.readouterr().out
+    assert ("malformed" in out) is not whole and ("✅ The box" in out) is whole
+    assert removals == ["remove", "remove"], "the box, then the tunnel"
+
+
+@pytest.mark.parametrize("staging", [False, True])
+@pytest.mark.parametrize("name", ["no-name", "name", "name-a-list"])
+@pytest.mark.parametrize("cleanup", CLEANUPS)
+def test_on_opens_nothing_over_a_malformed_cleanup_record(world, capsys, name, cleanup, staging):
+    """#4144: a list or a string ended in a traceback, null was written over."""
+    RemoteSettings.write(_shape(NAMES[name], CLEANUPS[cleanup][0]))
+    before, said = _record(), CLEANUPS[cleanup][1]
+    whole = {
+        "no-name": said == "closed",
+        "name": said in ("closed", "open") and cleanup != "no-cleanup",
+    }.get(name, False)
+    assert RemoteHooks.on(staging=staging) == (0 if whole else 1)
+    out = capsys.readouterr().out
+    if not whole:
+        assert "remote hooks off" in out and _record() == before and world.events == []
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("cleanup", CLEANUPS)
+def test_status_says_off_only_when_nothing_is_malformed_or_open(world, capsys, name, cleanup):
+    """#3974, #4144: the owner asks here whether the name is open."""
+    RemoteSettings.write(_shape(NAMES[name], CLEANUPS[cleanup][0]))
+    off = name == "no-name" and CLEANUPS[cleanup][1] == "closed"
+    assert RemoteHooks.status() == (0 if off else 1)
+    out = capsys.readouterr().out
+    assert ("hooks: off" in out) is off
+    if name not in ("no-name", "name") or CLEANUPS[cleanup][1] == "malformed":
+        assert "malformed" in out and "remote hooks off" in out
+
+
+@pytest.mark.parametrize("switch", ["{", "null", "{}", '{"enabled": "yes"}', None])
+def test_a_listener_switch_that_cannot_be_read_does_not_reopen_the_name(
+    setup_world, capsys, switch
+):
+    """#3974: `stays_closed` took it for the open switch of an earlier version."""
+    assert RemoteHooks.on() == 0
+    file = RemoteSettings.path("hooks.json")
+    file.unlink()
+    file.mkdir() if switch is None else file.write_text(switch, encoding="utf-8")
+    sent = len(setup_world.uploads)
+    for command in (RemoteHooks.status, lambda: RemoteAccess.setup(BOX, yes=True)):
+        capsys.readouterr()
+        assert command() == 1 and "hooks.json cannot be read" in capsys.readouterr().out
+    assert len(setup_world.uploads) == sent, "nothing went to the box"
+
+
+def test_a_failed_rerun_closes_the_name_when_the_record_cannot_be_read_any_more(world, capsys):
+    """The closing path does what it can and does not claim that the name stays closed."""
+    assert RemoteHooks.on() == 0
+    world.fail.add("tunnel")
+    _spoil("no-json")
+    RemoteHooks.rollback_reopen({"dns_name": BOX, "ssh": "the-box"}, HOOKS)
+    out = capsys.readouterr().out
+    assert "use_backend hooks" not in world.uploads[-1]["haproxy.cfg"].decode()
+    assert _listener() is False
+    assert "remote.json" in out and "closed again" not in out
+
+
+# -- what Cloudflare did not say ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("reply", [(500, {}), (0, {}), (200, {}), (200, {"result": "odd"})])
+def test_a_zone_that_could_not_be_read_is_not_a_zone_that_is_not_there(dropped, monkeypatch, reply):
+    """`off` looked in the parent's zone then, found no records there and called the name closed."""
+    answer = RemotePublicCertificate._cloudflare
+
+    def cloudflare(cls, method, path, body=None):
+        if path == f"/zones?name={HOOKS}":
+            return reply
+        if "/dns_records" in path:
+            return 200, {"result": []}
+        return answer(method, path, body)
+
+    monkeypatch.setattr(RemotePublicCertificate, "_cloudflare", classmethod(cloudflare))
+    assert RemoteHooks.off() == 1 and _record()["hooks_name"] == HOOKS
+
+
+@pytest.mark.parametrize("lost", ["type", "content"])
+def test_on_never_deletes_a_record_that_off_could_not_put_back(world, lost):
+    """What `on` writes down is what every later read of the cleanup record asks for."""
+    world.add(DISPLACED)
+    answer = RemotePublicCertificate._cloudflare
+
+    def cloudflare(cls, method, path, body=None):
+        status, body = answer(method, path, body)
+        if method == "GET" and isinstance(body.get("result"), list):
+            body = {"result": [{k: v for k, v in r.items() if k != lost} for r in body["result"]]}
+        return status, body
+
+    world.monkeypatch.setattr(RemotePublicCertificate, "_cloudflare", classmethod(cloudflare))
+    assert RemoteHooks.on() == 1
+    assert DISPLACED in _hooks_records(world)
 
 
 # -- the command --------------------------------------------------------------------------------------
@@ -1144,7 +1452,6 @@ def test_stage_tunnel_closes_the_box_again_when_hooks_tunnel_start_fails(world, 
 
 # -- a whole `remote setup` while a hooks name is on -------------------------------------------------
 
-OTHER_BOX = "remote2.example.org"
 DISPLACED = {"type": "A", "name": HOOKS, "content": "192.0.2.99", "proxied": True, "comment": "old"}
 
 
