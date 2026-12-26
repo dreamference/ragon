@@ -24,6 +24,7 @@ from typing import ClassVar
 
 import pytest
 
+from dreamference.git_bash import GitBash
 from dreamference.night_shift import (
     NightShiftHost,
     NightShiftIndex,
@@ -66,15 +67,11 @@ FAKE_RAGON = textwrap.dedent("""\
         command = args[args.index("--") + 1:]
         # What runs here is inside the sandbox: a planted hook tells by this whether it escaped.
         os.environ["FAKE_RAGON_SANDBOXED"] = "1"
+        if command[0] == "bash":
+            command = [{bash!r}, *command[1:]]
         if os.name == "nt":
             import shutil, subprocess
             exe = shutil.which(command[0]) or command[0]
-            if command[0] == "bash" and not shutil.which("bash"):
-                git_exe = shutil.which("git")
-                if git_exe:
-                    cand = os.path.join(os.path.dirname(os.path.dirname(git_exe)), "bin", "bash.exe")
-                    if os.path.isfile(cand):
-                        exe = cand
             sys.exit(subprocess.call([exe, *command[1:]]))
         os.execvp(command[0], command)
     if delay := os.environ.get("FAKE_RAGON_STARTUP_DELAY"):
@@ -169,6 +166,11 @@ def write_ragon_standin(directory: Path, body: str) -> Path:
     return ragon
 
 
+def stand_in_text() -> str:
+    """The stand-in `ragon` as a script; the bash it starts is the one the product starts."""
+    return FAKE_RAGON.format(python=sys.executable, nudge=NUDGE, bash=GitBash.executable())
+
+
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     """A repository with one commit, a queue directory and the fake `ragon`."""
@@ -184,7 +186,7 @@ def setup(tmp_path, monkeypatch):
     (repo / "README.md").write_text("readme\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "init")
-    ragon = write_ragon_standin(tmp_path, FAKE_RAGON.format(python=sys.executable, nudge=NUDGE))
+    ragon = write_ragon_standin(tmp_path, stand_in_text())
     calls = tmp_path / "calls.jsonl"
     monkeypatch.setenv("FAKE_RAGON_CALLS", str(calls))
     night = tmp_path / "night"
@@ -1244,23 +1246,48 @@ def test_the_task_tests_run_in_git_bash_not_the_wsl_launcher_in_system32(tmp_pat
     git_exe = tmp_path / "Git" / "cmd" / "git.exe"
     git_exe.write_text("")
     found = {"bash": "C:\\Windows\\System32\\bash.exe", "git": str(git_exe)}
-    monkeypatch.setattr(
-        "dreamference.night_shift.night_shift_task_run.shutil.which", lambda name: found.get(name)
-    )
-    assert NightShiftTaskRun._bash_executable() == str(git_bash)
+    monkeypatch.setattr("dreamference.git_bash.shutil.which", lambda name: found.get(name))
+    assert GitBash.executable() == str(git_bash)
     del found["git"]
     found["bash"] = "C:\\Windows\\System32\\bash.exe"  # nothing else: the launcher is all there is
-    assert NightShiftTaskRun._bash_executable() == "bash"
+    assert GitBash.executable() == "bash"
+
+
+def test_the_stand_in_sandbox_takes_gits_bash_not_the_wsl_launcher(tmp_path, monkeypatch):
+    """#3884: with only the `cmd` folder of Git on PATH the stand-in ran the WSL `bash.exe`."""
+    git_bash = tmp_path / "Git" / "usr" / "bin" / "bash.exe"
+    git_bash.parent.mkdir(parents=True)
+    git_bash.write_text("")
+    git_exe = tmp_path / "Git" / "cmd" / "git.exe"
+    git_exe.parent.mkdir()
+    git_exe.write_text("")
+    found = {"bash": "C:\\Windows\\System32\\bash.exe", "git": str(git_exe)}
+    started = []
+
+    def start(program, argv):
+        started.append(argv[0])
+        raise SystemExit(0)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("shutil.which", lambda name, *a, **k: found.get(name))
+        script = tmp_path / "ragon.py"
+        script.write_text(stand_in_text(), encoding="utf-8")
+        patch.setattr("os.execvp", start)
+        patch.setattr("subprocess.call", lambda argv: start(argv[0], argv))
+        patch.setattr("sys.argv", ["ragon", "sandbox", "--", "bash", "-c", "true"])
+        patch.setenv("FAKE_RAGON_CALLS", str(tmp_path / "calls"))
+        patch.setenv("FAKE_RAGON_SANDBOXED", "")
+        with pytest.raises(SystemExit):
+            runpy.run_path(str(script), run_name="__main__")
+    assert started == [str(git_bash)]
 
 
 def test_on_windows_the_bash_on_path_is_named_by_its_full_path(tmp_path, monkeypatch):
     """#2783: a bare `bash` makes CreateProcess run System32's, whatever PATH lists first."""
     found = str(tmp_path / "Git" / "bin" / "bash.exe")
-    monkeypatch.setattr(
-        "dreamference.night_shift.night_shift_task_run.shutil.which", lambda _: found
-    )
-    monkeypatch.setattr("dreamference.night_shift.night_shift_task_run.WINDOWS_OS", os.name)
-    assert NightShiftTaskRun._bash_executable() == found
+    monkeypatch.setattr("dreamference.git_bash.shutil.which", lambda _: found)
+    monkeypatch.setattr("dreamference.git_bash.WINDOWS_OS", os.name)
+    assert GitBash.executable() == found
 
 
 @pytest.mark.parametrize("folder", ["System32", "Sysnative", "SysWOW64", "WindowsApps"])
@@ -1274,8 +1301,8 @@ def test_no_wsl_launcher_is_taken_for_bash(tmp_path, monkeypatch, folder, beside
     git_exe.parent.mkdir()
     git_exe.write_text("")
     found = {"bash": f"C:\\Users\\x\\{folder}\\bash.exe", "git": str(git_exe)}
-    monkeypatch.setattr("dreamference.night_shift.night_shift_task_run.shutil.which", found.get)
-    assert NightShiftTaskRun._bash_executable() == str(git_bash)
+    monkeypatch.setattr("dreamference.git_bash.shutil.which", found.get)
+    assert GitBash.executable() == str(git_bash)
 
 
 def test_unsandboxed_tests_are_an_explicit_choice_and_refused_at_airgapped_on(setup, monkeypatch):

@@ -6,6 +6,8 @@ import subprocess
 
 import pytest
 
+from dreamference import git_bash
+from dreamference.git_bash import GitBash
 from dreamference.hardware import model_disk_check
 from dreamference.night_shift import NightShiftTaskRun, night_shift_task_run
 from dreamference.night_shift.night_shift_migrate import NightShiftMigrate
@@ -17,9 +19,9 @@ def _run() -> NightShiftTaskRun:
 
 def test_bash_is_plain_bash_when_it_is_on_path(monkeypatch):
     # Not Windows, whichever system runs this: there the full path is returned (#2783).
-    monkeypatch.setattr(night_shift_task_run, "WINDOWS_OS", "not this system")
-    monkeypatch.setattr(night_shift_task_run.shutil, "which", lambda name: "/usr/bin/bash")
-    assert NightShiftTaskRun._bash_executable() == "bash"
+    monkeypatch.setattr(git_bash, "WINDOWS_OS", "not this system")
+    monkeypatch.setattr(git_bash.shutil, "which", lambda name: "/usr/bin/bash")
+    assert GitBash.executable() == "bash"
 
 
 def test_bash_is_found_beside_git_for_windows(monkeypatch, tmp_path):
@@ -29,22 +31,18 @@ def test_bash_is_found_beside_git_for_windows(monkeypatch, tmp_path):
     git = tmp_path / "Git" / "cmd" / "git.exe"
     git.parent.mkdir()
     git.write_text("")
-    monkeypatch.setattr(
-        night_shift_task_run.shutil, "which", lambda name: str(git) if name == "git" else None
-    )
-    assert NightShiftTaskRun._bash_executable() == str(bash.resolve())
+    monkeypatch.setattr(git_bash.shutil, "which", lambda name: str(git) if name == "git" else None)
+    assert GitBash.executable() == str(bash.resolve())
 
 
 def test_bash_falls_back_to_the_bare_name_when_git_has_no_bash(monkeypatch, tmp_path):
     git = tmp_path / "Git" / "cmd" / "git.exe"
     git.parent.mkdir(parents=True)
     git.write_text("")
-    monkeypatch.setattr(
-        night_shift_task_run.shutil, "which", lambda name: str(git) if name == "git" else None
-    )
-    assert NightShiftTaskRun._bash_executable() == "bash"
-    monkeypatch.setattr(night_shift_task_run.shutil, "which", lambda name: None)
-    assert NightShiftTaskRun._bash_executable() == "bash"
+    monkeypatch.setattr(git_bash.shutil, "which", lambda name: str(git) if name == "git" else None)
+    assert GitBash.executable() == "bash"
+    monkeypatch.setattr(git_bash.shutil, "which", lambda name: None)
+    assert GitBash.executable() == "bash"
 
 
 def test_terminate_without_killpg_uses_taskkill_then_kills(monkeypatch):
