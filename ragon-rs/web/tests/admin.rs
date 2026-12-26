@@ -4886,6 +4886,11 @@ async fn a_denied_action_or_source_never_requests_choices() {
             assert_eq!(*reads.lock().unwrap(), 0);
             assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
             refusals.push(answer);
+            let request = rest_post(N1, "main-model:set", json!({"modelName":name}), 9260 + (index * 2 + offset) as u32);
+            let (status, answer) = send(&env, &request.as_token("tok-key")).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+            assert_eq!(*reads.lock().unwrap(), 0);
+            assert_eq!(json_of(&answer)["error"]["code"], "scope_refused", "{answer}");
         }
         assert_eq!(refusals[0], refusals[1]);
     }
@@ -4897,6 +4902,10 @@ async fn a_denied_action_or_source_never_requests_choices() {
     let (status, answer) = send(&env, &Spec::post("run", body).as_token("tok-key")).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(*reads.lock().unwrap(), 1);
+    let request = rest_post(N1, "main-model:set", json!({"modelName":"org/big"}), 9264);
+    let (status, answer) = send(&env, &request.as_token("tok-key")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(*reads.lock().unwrap(), 2);
 }
 
 /// Tracker #4112: one name, `configWritable`, on both routes; a node of an older release says `writable`.
