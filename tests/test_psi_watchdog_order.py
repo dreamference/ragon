@@ -521,7 +521,9 @@ def test_a_stop_after_the_kill_began_takes_nothing_back(host):
     host.release.set()
     host.guard.stop()
 
-    assert host.guard.killed and host.record() == ONCE
+    assert host.record() == ONCE
+    host.guard._thread.join(timeout=10)  # `killed` comes after the restart policy.
+    assert host.guard.killed
 
 
 def _statements_before_the_kill():
@@ -765,7 +767,9 @@ def test_an_error_in_the_foreground_guard_lets_a_trip_finish(monkeypatch, host, 
     thread.join(timeout=10)
 
     assert [type(code) for code in codes] == [MemoryError]
-    assert host.guard.killed and host.record() == ONCE
+    assert host.record() == ONCE
+    host.guard._thread.join(timeout=10)  # `killed` comes after the restart policy.
+    assert host.guard.killed
 
 
 # Stop without a trip
