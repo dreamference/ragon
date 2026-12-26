@@ -940,17 +940,24 @@ pub struct Renderer {
     airgapped: AirGap,
     /// Chats that got the line about the air gap since it came on.
     gap_told: HashSet<String>,
+    unshown: crate::hub::Unshown,
 }
 
 impl Renderer {
     pub fn new(dir: PathBuf, shared: SharedRef, replier: Replier, timing: &Timing) -> Renderer {
-        Renderer { accounts: false, dir, shared, replier, language: None, draft_every: timing.draft_every, end_grace: timing.end_grace, turns: HashMap::new(), requests: HashMap::new(), airgapped: Arc::new(|| false), gap_told: HashSet::new() }
+        Renderer { accounts: false, dir, shared, replier, language: None, draft_every: timing.draft_every, end_grace: timing.end_grace, turns: HashMap::new(), requests: HashMap::new(), airgapped: Arc::new(|| false), gap_told: HashSet::new(), unshown: crate::hub::Unshown::default() }
     }
 
     /// Reads the user's air gap level: with it on, no part of a conversation is sent.
     #[must_use]
     pub fn with_airgapped(mut self, airgapped: AirGap) -> Renderer {
         self.airgapped = airgapped;
+        self
+    }
+
+    #[must_use]
+    pub fn with_hub(mut self, hub: &mpsc::UnboundedSender<Inbound>) -> Renderer {
+        self.unshown = crate::hub::Unshown::to(hub);
         self
     }
 
@@ -1082,21 +1089,17 @@ impl Renderer {
             // The hub offers node pairing only to NODE_PAIR_KINDS.
             Outbound::NodePairApproval { .. } => {}
             Outbound::Approval { id, text, options, .. } => {
-                if self.request(&chat, ReplyTo::Turn).is_none() { return; }
-                let Some(code) = self.new_code(&chat) else { return };
+                if self.request(&chat, ReplyTo::Turn).is_none() { return self.unshown.tell(&chat, &id); }
+                let Some(code) = self.new_code(&chat) else { return self.unshown.tell(&chat, &id) };
                 lock(&self.shared).approvals.entry(chat.clone()).or_default().push(Open { nonce: id.clone(), code: code.clone(), options: options.len() });
                 let lang = self.lang(&text);
-                let body = if options.len() == 2 {
-                    render(&Line::Approval { request: &text, code: &code }, lang)
-                } else {
-                    let listing: Vec<String> = options.iter().enumerate().map(|(i, option)| format!("{}. {option}", i + 1)).collect();
-                    render(&Line::PickNumber { request: &format!("{text}\n{}", listing.join("\n")), code: &code }, lang)
-                };
+                let body = crate::wechat_ilink::approval_body(&text, &options, &code, lang);
                 // A request the chat did not see whole cannot be answered from it.
-                if !self.send(&chat, &body, ReplyTo::Turn, &withheld).await
-                    && let Some(list) = lock(&self.shared).approvals.get_mut(&chat)
-                {
-                    list.retain(|open| open.nonce != id);
+                if !self.send(&chat, &body, ReplyTo::Turn, &withheld).await {
+                    if let Some(list) = lock(&self.shared).approvals.get_mut(&chat) {
+                        list.retain(|open| open.nonce != id);
+                    }
+                    self.unshown.tell(&chat, &id);
                 }
             }
             Outbound::ApprovalClosed { id, outcome, .. } => {
@@ -1204,7 +1207,7 @@ pub fn start_with(
     let (events_tx, events_rx) = mpsc::channel(QUEUE_LIMIT);
     let replier = Replier::new(frames_tx, &timing);
     let shared: SharedRef = Arc::default();
-    let mut renderer = Renderer::new(dir.clone(), shared.clone(), replier.clone(), &timing).with_language(language).with_airgapped(airgapped.clone());
+    let mut renderer = Renderer::new(dir.clone(), shared.clone(), replier.clone(), &timing).with_language(language).with_airgapped(airgapped.clone()).with_hub(&hub);
     renderer.accounts = accounts;
     tokio::spawn(renderer.run(outbound));
     let mut handler = Handler::new(dir.clone(), hub, shared, replier, accounts).with_refusal_every(timing.refusal_every);

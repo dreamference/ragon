@@ -2217,3 +2217,21 @@ async fn bug_3729_two_repositories_of_one_name_are_two_choices() {
         assert_eq!(options, ["site (/a/site)", "site (/b/site)", "Cancel"], "{messenger}");
     }
 }
+
+#[tokio::test]
+async fn bug_3729_a_request_that_the_messenger_did_not_show_is_declined() {
+    for (messenger, _) in MESSENGERS {
+        let (mut rig, _, card) = asked(messenger, json!({ "command": "ls", "cwd": "/w" })).await;
+        let (id, _) = card.unwrap();
+        // Another chat has nothing to say about it.
+        rig.hub.on_inbound(Inbound::NotShown { chat: format!("{messenger}:8"), approval: id.clone() }).await;
+        assert!(rig.answered().await.is_empty(), "{messenger}");
+        rig.hub.on_inbound(Inbound::NotShown { chat: format!("{messenger}:7"), approval: id.clone() }).await;
+        assert_eq!(rig.answered().await, vec![(json!(4), json!("decline"))], "{messenger}");
+        let notices = rig.notices();
+        assert!(notices.iter().any(|text| text.contains("could not be shown here, so it was declined")), "{messenger}: {notices:?}");
+        rig.hub.on_inbound(Inbound::NotShown { chat: format!("{messenger}:7"), approval: id.clone() }).await;
+        rig.hub.on_inbound(Inbound::Answer { chat: format!("{messenger}:7"), approval: id, choice: 0 }).await;
+        assert_eq!(rig.answered().await.len(), 1, "{messenger}: answered once");
+    }
+}
