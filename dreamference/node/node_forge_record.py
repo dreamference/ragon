@@ -174,8 +174,9 @@ class NodeForgeRecord:
             host: The machine.
         """
         from dreamference.forge.forge_service import ForgeService
+        from dreamference.forge.forge_settings import ForgeSettings
 
-        unsettled = ForgeService.unsettled_record()
+        unsettled = ForgeService.unsettled_record(ForgeSettings.state())
         if unsettled:
             _say(
                 f"⚠️  {host}: its forge waits, since the forge of record this machine mirrors "

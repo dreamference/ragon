@@ -312,33 +312,44 @@ class ForgeService:
             return None
         return str(plan.get("record_name") or "")
 
-    @classmethod
-    def unsettled_record(cls) -> str:
-        """Name the record this mirror keeps, when nothing but an announcement ever named it.
+    @staticmethod
+    def unsettled_record(state: dict[str, Any]) -> str:
+        """Return the inherited record ID if this mirror still needs confirmation.
 
-        Releases up to 0.9.11.1 kept the first announced record. Such a mirror goes on, but its
-        record is passed on to no other machine until it answers for itself over the pairing, gives
-        a mirror plan, or a person names it.
+        Args:
+            state: The role snapshot being considered.
 
         Returns:
-            str: The record's node id, or "" when it is settled or this node is no mirror.
+            str: The record ID, or an empty string when no confirmation is needed.
+        """
+        node = str(state.get("record_node") or "")
+        if state.get("role") == ROLE_MIRROR and state.get(SETTLED_RECORD) != node:
+            return node
+        return ""
+
+    @classmethod
+    def _confirmed_state(cls) -> dict[str, Any] | None:
+        """Read the role snapshot that can be used to provision another node.
+
+        Returns:
+            dict[str, Any] | None: The snapshot, or None if its record could not be confirmed.
         """
         from dreamference.node.node_pairing import NodePairing
 
-        state = ForgeSettings.state()
-        node = str(state.get("record_node") or "")
-        if state.get("role") != ROLE_MIRROR or not node or state.get(SETTLED_RECORD) == node:
-            return ""
-        # Asked outside the lock: a node that is slow to answer keeps nobody else waiting.
+        state = ForgeSettings.decided_state()
+        node = cls.unsettled_record(state)
+        if not node:
+            return state
+        # The paired node can take time to answer. Recheck the decision under the lock afterwards.
         paired = NodePairing.find(node)
         if paired is None or cls._record_name(paired) is None:
-            return node
+            return None
         with ForgeSettings.state_lock():
-            now = ForgeSettings.state()
+            now = ForgeSettings.kept_state()
             if now.get("role") != ROLE_MIRROR or now.get("record_node") != node:
-                return node
+                return None
             ForgeSettings.update_state(**{SETTLED_RECORD: node})
-        return ""
+            return now
 
     @classmethod
     def record_arguments(cls) -> list[str]:
@@ -347,16 +358,20 @@ class ForgeService:
         Returns:
             list[str]: `--record NODE [--record-name NAME]` for that machine's `forge on`; NODE is
             `unknown` when this node has no role itself and no paired node answers for the record, or
-            when it is a mirror whose record is not settled (`unsettled_record`).
+            when its local role cannot be read or its mirror record cannot be confirmed.
         """
         from dreamference.node.node_identity import NodeIdentity
 
-        role, state = ForgeSettings.role(), ForgeSettings.state()
+        try:
+            state = cls._confirmed_state()
+        except OSError:
+            state = None
+        if state is None:
+            return ["--record", RECORD_UNKNOWN]
+        role = state.get("role")
         node = name = None
         if role == ROLE_RECORD:
             node, name = NodeIdentity.read(), cls.host_name()
-        elif role == ROLE_MIRROR and cls.unsettled_record():
-            node, name = None, None
         elif role == ROLE_MIRROR:
             node, name = state.get("record_node"), state.get("record_name")
         elif found := cls.asked_record()[1]:
