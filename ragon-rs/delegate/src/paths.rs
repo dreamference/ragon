@@ -299,35 +299,36 @@ pub fn second_name(_path: &Path, kind: &std::fs::Metadata) -> std::io::Result<bo
 /// True when the file at `path` has another name (a hard link).
 #[cfg(windows)]
 pub fn second_name(path: &Path, _kind: &std::fs::Metadata) -> std::io::Result<bool> {
-    use std::ffi::c_void;
     use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-
-    /// `BY_HANDLE_FILE_INFORMATION`.
-    #[repr(C)]
-    #[derive(Default)]
-    struct Found {
-        /// Attributes, three times, the volume and the size.
-        head: [u32; 10],
-        links: u32,
-        index: [u32; 2],
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetFileInformationByHandle(file: *mut c_void, found: *mut Found) -> i32;
-    }
     const READ_ATTRIBUTES: u32 = 0x80;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let file = File::options()
         .access_mode(READ_ATTRIBUTES)
         .custom_flags(OPEN_REPARSE_POINT)
         .open(path)?;
-    let mut found = Found::default();
-    // SAFETY: the handle is open and `found` has the layout Windows fills.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut found) } == 0 {
+    has_second_name(&file)
+}
+
+/// [`second_name`] of a file that is open.
+#[cfg(unix)]
+pub fn has_second_name(file: &File) -> std::io::Result<bool> {
+    second_name(Path::new(""), &file.metadata()?)
+}
+
+/// [`second_name`] of a file that is open.
+#[cfg(windows)]
+pub fn has_second_name(file: &File) -> std::io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    // SAFETY: a plain structure the system fills.
+    let mut found: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as isize, &mut found) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(found.links != 1)
+    Ok(found.nNumberOfLinks != 1)
 }
 
 /// `path` (from [`Place::path`]) under `root`.

@@ -262,15 +262,62 @@ pub fn repo_root(path: &str) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-/// The main checkout a linked worktree belongs to (its `.git` file names
-/// `<main>/.git/worktrees/<name>`).
-pub fn main_checkout(worktree: &Path) -> Option<PathBuf> {
-    let text = git_file(worktree).ok()?;
-    let mut p = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
-    for _ in 0..3 {
-        p.pop();
+/// Where git keeps a linked worktree, as its files say and as the disk has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitFolders {
+    /// The worktree's own folder, `worktrees/<name>` of the next. Canonical, as that is.
+    pub own: PathBuf,
+    /// The repository.
+    pub common: PathBuf,
+}
+
+impl GitFolders {
+    /// Those of the linked worktree `worktree` (canonical). An error when they do not name each
+    /// other: a task writes in the repository only where it is known which one it is.
+    pub fn of(worktree: &Path) -> Result<Self, String> {
+        let said = |why: String| {
+            format!(
+                "the repository of {} is unknown: {why} (`git worktree repair` may help)",
+                worktree.display()
+            )
+        };
+        let text = git_file(worktree)?;
+        let real = |base: &Path, to: &str| {
+            let path = base.join(to.trim());
+            path.canonicalize()
+                .map_err(|e| said(format!("{}: {e}", path.display())))
+        };
+        let read = |path: PathBuf| match read_own(&path) {
+            Ok(Some(text)) => Ok(text),
+            Ok(None) => Err(said(format!("{} is not there", path.display()))),
+            Err(e) => Err(said(format!("{}: {e}", path.display()))),
+        };
+        let own = real(worktree, text.trim_start_matches("gitdir:"))?;
+        let common = real(&own, &read(own.join("commondir"))?)?;
+        let back = own.join(read(own.join("gitdir"))?.trim());
+        if back.file_name() != Some(".git".as_ref())
+            || back.parent().and_then(|dir| dir.canonicalize().ok()).as_deref() != Some(worktree)
+        {
+            return Err(said(format!("{} names another worktree", own.display())));
+        }
+        if own.parent() != Some(&common.join("worktrees")) || !common.join("objects").is_dir() {
+            return Err(said(format!("{} is no worktree of it", own.display())));
+        }
+        Ok(Self { own, common })
     }
-    Some(p)
+
+    /// The main checkout, if the repository has one.
+    pub fn main(&self) -> Option<&Path> {
+        self.common
+            .parent()
+            .filter(|_| self.common.file_name() == Some(".git".as_ref()))
+    }
+}
+
+/// The main checkout a linked worktree belongs to.
+pub fn main_checkout(worktree: &Path) -> Option<PathBuf> {
+    let folders = GitFolders::of(&worktree.canonicalize().ok()?).ok()?;
+    folders.main().map(Path::to_path_buf)
 }
 
 /// The tool `name` for a worktree: the main checkout's `.venv/bin`, else the absolute path on
@@ -726,35 +773,87 @@ pub(crate) mod tests {
     #[test]
     fn a_run_ends_with_what_left_its_session() {
         let dir = std::env::temp_dir().join(format!("ragon-exec-late-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
         // A process of its own session, with none of the run's pipes, that writes a second later.
-        let leaves: &[&str] = if cfg!(windows) {
-            &[
-                "cmd",
-                "/d",
-                "/c",
-                "start /b cmd /d /c \"ping -n 3 127.0.0.1 >nul & echo x >late\" >nul 2>&1 & exit 0",
-            ]
-        } else {
-            &["perl", "-MPOSIX", "-e", crate::exec::tests::LEAVES]
-        };
+        let behind = r#"start /b cmd /d /c "echo x >started & ping -n 4 127.0.0.1 >nul & echo x >late" >nul 2>&1"#;
+        // Once the command ends by itself, once its time is over.
         for (exit, waits) in [(Some(0), "0"), (None, "30")] {
-            let mut argv = leaves.to_vec();
-            if cfg!(unix) {
-                argv.push(waits);
-            }
-            let mut spec = RunSpec::new(&argv, &dir, if waits == "0" { 20 } else { 1 });
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let then = if exit.is_some() { "ping -n 2" } else { "ping -n 31" };
+            let windows = format!("{behind} & {then} 127.0.0.1 >nul & exit 0");
+            let leaves: &[&str] = if cfg!(windows) {
+                &["cmd", "/d", "/c", &windows]
+            } else {
+                &["perl", "-MPOSIX", "-e", LEAVES, waits]
+            };
+            // Over before it writes.
+            let limit = if cfg!(windows) { 2 } else { 1 };
+            let mut spec = RunSpec::new(leaves, &dir, if exit.is_some() { 20 } else { limit });
             spec.disposable = true;
             let out = SystemRunner.run(&spec).unwrap();
-            if cfg!(unix) {
-                assert_eq!(out.exit, exit, "{}", out.output);
-                assert!(dir.join("started").exists());
-            }
+            assert_eq!((out.exit, out.timed_out), (exit, exit.is_none()), "{}", out.output);
+            assert!(dir.join("started").exists(), "it ran");
             std::thread::sleep(Duration::from_millis(3000));
             assert!(!dir.join("late").exists(), "it wrote after the run");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `run_test` alone runs in the worktree itself: no folder tells what belongs to the run.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_ends_with_what_left_its_folder_too_or_has_no_result() {
+        // As `LEAVES`, but it goes elsewhere. `twice`: by a process that has ended itself.
+        const LEAVES_AWAY: &str = r#"
+            my ($twice, $wait, $dir) = @ARGV;
+            my ($r, $w) = POSIX::pipe();
+            my $one = fork;
+            if (!$one) {
+                POSIX::setsid();
+                if ($twice) { exit 0 if fork; }
+                chdir "/";
+                for (0..63) { POSIX::close($_) if $_ != $w }
+                open(my $s, ">", "$dir/started"); close $s;
+                POSIX::write($w, "x", 1); POSIX::close($w);
+                select(undef, undef, undef, 1.5);
+                open(my $f, ">", "$dir/late"); print $f "x"; close $f;
+                POSIX::_exit(0);
+            }
+            waitpid($one, 0) if $twice;
+            POSIX::close($w); my $b; POSIX::read($r, $b, 1);
+            sleep $wait;
+            exit 0;
+        "#;
+        let run = |twice: &'static str, waits: &'static str| {
+            let tag = format!("ragon-exec-away-{twice}{waits}-{}", std::process::id());
+            let dir = std::env::temp_dir().join(tag);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let to = dir.display().to_string();
+            let argv = ["perl", "-MPOSIX", "-e", LEAVES_AWAY, twice, waits, &to];
+            let limit = if waits == "0" { 20 } else { 1 };
+            let out = SystemRunner.run(&RunSpec::new(&argv, &dir, limit));
+            assert!(dir.join("started").exists(), "it ran");
+            // A writer that ended before the run was over is part of it.
+            let before = dir.join("late").exists();
+            std::thread::sleep(Duration::from_millis(3000));
+            let late = dir.join("late").exists() && !before;
+            let _ = std::fs::remove_dir_all(&dir);
+            (twice, waits, out.map(|out| out.exit), late)
+        };
+        let cases = [("", "0"), ("", "30"), ("1", "0"), ("1", "30")];
+        let runs: Vec<_> = std::thread::scope(|s| {
+            let runs = cases.map(|(twice, waits)| s.spawn(move || run(twice, waits)));
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+        for (twice, waits, exit, late) in runs {
+            let what = format!("{twice:?} {waits}: {exit:?}");
+            // macOS forgets who started a process when the one between them has ended unseen.
+            let lost = cfg!(target_os = "macos") && twice == "1" && exit.is_err();
+            assert!(lost || !late, "it wrote after a run with a result: {what}");
+            let own = (waits == "0").then_some(0);
+            assert!(lost || exit == Ok(own), "{what}");
+        }
     }
 
     /// Leaves a daemon that writes `late` a second later, then waits as long as it is told.

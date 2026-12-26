@@ -5,17 +5,22 @@
 //! the tracked files as they are on disk, and no file git ignores. After a run the copy is walked
 //! ([`Copy::changes`]): what changed is found by content, whatever git's status, ignore rules or
 //! index flags would say, and read once. Those bytes are what the checks judge, in the next copy,
-//! and what [`take_over`] writes, so that nothing a leftover process does later counts.
+//! and what [`crate::takeover`] writes, so that nothing a leftover process does later counts.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{File, Metadata};
+use std::fs::{File, Permissions};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-use crate::exec::{Runner, Tracked, git, git_alone, git_file, ignored_paths, is_build_artifact};
-use crate::paths::{as_kept, at, is_git, join, no_plain_file, open, read_own, second_name};
+use crate::exec::{
+    GitFolders, Runner, Tracked, git, git_alone, git_file, ignored_paths, is_build_artifact,
+};
+use crate::folder::{Folder, Kind};
+use crate::paths::{as_kept, at, is_git, join, read_own, second_name};
+use crate::state::Work;
+use crate::takeover::TakeOver;
 
 /// Bytes of changed files taken over at most.
 const MAX_CHANGED_BYTES: usize = 128 * 1024 * 1024;
@@ -46,8 +51,8 @@ pub struct Change {
     pub code: char,
     /// A new file that git ignores.
     pub ignored: bool,
-    was: Option<What>,
-    now: Option<Now>,
+    pub(crate) was: Option<What>,
+    pub(crate) now: Option<Now>,
 }
 
 /// What a run left in its copy.
@@ -61,7 +66,7 @@ pub struct Changes {
 
 /// The sums of one task.
 #[derive(Default)]
-struct Sums([RandomState; 2]);
+pub struct Sums([RandomState; 2]);
 
 impl Sums {
     /// Reads `from` to its end into `to` and sums it.
@@ -82,61 +87,81 @@ impl Sums {
         }
     }
 
-    /// What stands at `path`; `None` when nothing does.
-    fn what(&self, path: &Path) -> Result<Option<What>, String> {
-        let kind = match std::fs::symlink_metadata(path) {
-            Ok(kind) => kind,
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                return Ok(None);
+    /// What a file or link that `now` tells of is.
+    pub fn of(&self, now: &Now) -> What {
+        match now {
+            Now::Link(to, _) => What::Link(to.clone()),
+            Now::File { bytes, program } => {
+                let mut sums = self.0.each_ref().map(BuildHasher::build_hasher);
+                for sum in &mut sums {
+                    sum.write(bytes);
+                }
+                What::File {
+                    sum: sums.map(|sum| sum.finish()),
+                    program: *program,
+                }
             }
-            Err(e) => return Err(e.to_string()),
-        };
-        if kind.is_symlink() {
-            let to = std::fs::read_link(path).map_err(|e| e.to_string())?;
-            return Ok(Some(What::Link(to)));
         }
-        let (file, kind) = open_file(path)?;
-        let sum = self
-            .pass(file, std::io::sink())
-            .map_err(|e| e.to_string())?;
-        let program = is_program(&kind);
-        Ok(Some(What::File { sum, program }))
+    }
+
+    /// What the entry `name` of `folder` is; `None` when it is not there.
+    pub fn what(&self, folder: &Folder, name: &str) -> Result<Option<What>, String> {
+        let said = |e: std::io::Error| e.to_string();
+        match folder.kind(name).map_err(said)? {
+            None => Ok(None),
+            Some(Kind::Link) => Ok(Some(What::Link(folder.read_link(name).map_err(said)?))),
+            Some(Kind::File) => {
+                let (file, rights) = file_of(folder, name)?;
+                let sum = self.pass(file, std::io::sink()).map_err(said)?;
+                let program = is_program(&rights);
+                Ok(Some(What::File { sum, program }))
+            }
+            Some(_) => Err("not an ordinary file".into()),
+        }
+    }
+
+    /// [`Sums::what`] for a path below `root`.
+    fn what_at(&self, root: &Folder, path: &str) -> Result<Option<What>, String> {
+        match root.above(path).map_err(|e| e.to_string())? {
+            Some((folder, name)) => self.what(&folder, name),
+            None => Ok(None),
+        }
     }
 }
 
-/// The ordinary file at `path`, opened without following a link.
-fn open_file(path: &Path) -> Result<(File, Metadata), String> {
-    let file = open(path, false).map_err(|e| e.to_string())?;
+/// The ordinary file `name` of `folder`, opened, and its rights.
+fn file_of(folder: &Folder, name: &str) -> Result<(File, Permissions), String> {
+    let file = folder.file(name).map_err(|e| e.to_string())?;
     let kind = file.metadata().map_err(|e| e.to_string())?;
     if kind.is_file() {
-        Ok((file, kind))
+        Ok((file, kind.permissions()))
     } else {
         Err("not an ordinary file".into())
     }
 }
 
 #[cfg(unix)]
-fn is_program(kind: &Metadata) -> bool {
-    std::os::unix::fs::PermissionsExt::mode(&kind.permissions()) & 0o111 != 0
+fn is_program(rights: &Permissions) -> bool {
+    std::os::unix::fs::PermissionsExt::mode(rights) & 0o111 != 0
 }
 
 #[cfg(not(unix))]
-fn is_program(_kind: &Metadata) -> bool {
+fn is_program(_rights: &Permissions) -> bool {
     false
 }
 
-/// Gives the file at `path` the right to run, for those who may read it, or takes it.
+/// `rights` with the right to run the file, for those who may read it, or without.
 #[cfg(unix)]
-fn set_program(path: &Path, program: bool) -> std::io::Result<()> {
+pub fn rights(rights: Permissions, program: bool) -> Permissions {
     use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(path)?.permissions().mode();
+    let mode = rights.mode();
     let run = if program { (mode & 0o444) >> 2 } else { 0 };
-    std::fs::set_permissions(path, PermissionsExt::from_mode(mode & !0o111 | run))
+    PermissionsExt::from_mode(mode & !0o111 | run)
 }
 
 #[cfg(not(unix))]
-fn set_program(_path: &Path, _program: bool) -> std::io::Result<()> {
-    Ok(())
+pub fn rights(rights: Permissions, _program: bool) -> Permissions {
+    rights
 }
 
 fn make_link(to: &Path, link: &Path, _folder: bool) -> std::io::Result<()> {
@@ -163,76 +188,13 @@ fn plain(path: &Path) -> String {
     }
 }
 
-/// The folder of one task's copies. It goes, with them, at the end.
-pub struct Work(PathBuf);
-
-impl Work {
-    /// `state/work/<id>`. What an ended server left there (no `state/running/<id>.pid`) goes.
-    pub fn new(state: &Path, id: &str) -> Result<Self, String> {
-        let all = state.join("work");
-        for old in std::fs::read_dir(&all).into_iter().flatten().flatten() {
-            let name = old.file_name().to_string_lossy().into_owned();
-            if name != id && !state.join("running").join(format!("{name}.pid")).exists() {
-                discard(&old.path());
-            }
-        }
-        let dir = all.join(id);
-        let made = std::fs::create_dir_all(&dir).and_then(|()| dir.canonicalize());
-        made.map(Self)
-            .map_err(|e| format!("the folder for the copies: {e}"))
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Work {
-    fn drop(&mut self) {
-        discard(&self.0);
-    }
-}
-
-/// Removes copies and git's record of them (`<name>.git-folder` beside a copy, written before
-/// anything ran in it).
-fn discard(work: &Path) {
-    for entry in std::fs::read_dir(work).into_iter().flatten().flatten() {
-        if entry.path().extension().is_some_and(|e| e == "git-folder")
-            && let Ok(Some(text)) = read_own(&entry.path())
-        {
-            let record = PathBuf::from(text);
-            if record
-                .parent()
-                .and_then(Path::file_name)
-                .is_some_and(|f| f == "worktrees")
-            {
-                let _ = std::fs::remove_dir_all(record);
-            }
-        }
-    }
-    if std::fs::remove_dir_all(work).is_err() {
-        // A folder the run left without rights.
-        #[cfg(unix)]
-        open_up(work);
-        let _ = std::fs::remove_dir_all(work);
-    }
-}
-
-#[cfg(unix)]
-fn open_up(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700));
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            open_up(&entry.path());
-        }
-    }
-}
-
 /// The worktree the copies are made of.
 pub struct Source<'a> {
     runner: &'a dyn Runner,
     worktree: &'a Path,
+    /// The worktree, held open from before the first copy to the taking over.
+    root: Folder,
+    git: &'a GitFolders,
     commit: &'a str,
     tracked: &'a [Tracked],
     /// Installed packages (`node_modules`) to copy as well: no test of npm runs without them.
@@ -245,6 +207,7 @@ pub struct Source<'a> {
 pub struct Copy<'a> {
     source: &'a Source<'a>,
     pub path: PathBuf,
+    root: Folder,
     /// Its tracked files before anything ran in it, by [`as_kept`].
     base: BTreeMap<String, (String, What)>,
     git_file: String,
@@ -254,19 +217,23 @@ impl<'a> Source<'a> {
     pub fn new(
         runner: &'a dyn Runner,
         worktree: &'a Path,
+        git: &'a GitFolders,
         commit: &'a str,
         tracked: &'a [Tracked],
         work: &'a Work,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, String> {
+        let root = Folder::open(worktree).map_err(|e| format!("the worktree: {e}"))?;
+        Ok(Self {
             runner,
             worktree,
+            root,
+            git,
             commit,
             tracked,
             packages: vec![],
             work,
             sums: Sums::default(),
-        }
+        })
     }
 
     /// Copies the ignored `node_modules` folders too.
@@ -284,22 +251,23 @@ impl<'a> Source<'a> {
 
     /// A new copy of the worktree with the changes `also` made to it.
     pub fn copy(&'a self, name: &str, also: &[Change]) -> Result<Copy<'a>, String> {
-        let folder = self.worktree.file_name().unwrap_or("worktree".as_ref());
-        let path = self.work.path().join(name).join(folder);
-        std::fs::create_dir_all(self.work.path().join(name)).map_err(|e| e.to_string())?;
+        let called = self.worktree.file_name().and_then(|name| name.to_str());
+        let path = self.work.place(name, called.unwrap_or("worktree"))?;
         let add = ["worktree", "add", "--detach", "--no-checkout", "--"];
         let to = plain(&path);
         let args: Vec<&str> = add.into_iter().chain([to.as_str(), self.commit]).collect();
         git(self.runner, self.worktree, &args)?;
-        let git_file = git_file(&path)?;
-        let record = git_file.trim_start_matches("gitdir:").trim();
-        let note = self.work.path().join(format!("{name}.git-folder"));
-        std::fs::write(note, record).map_err(|e| e.to_string())?;
+        let record = self.work.record(&path)?;
+        let made = GitFolders::of(&path)?;
+        if record.as_ref() != Some(&made.own) || made.common != self.git.common {
+            return Err("git made the copy in another repository".into());
+        }
         let mut copy = Copy {
             source: self,
+            root: Folder::open(&path).map_err(|e| e.to_string())?,
+            git_file: git_file(&path)?,
             path,
             base: BTreeMap::new(),
-            git_file,
         };
         copy.fill()?;
         git(self.runner, &copy.path, &["read-tree", "HEAD"])?;
@@ -317,117 +285,64 @@ impl<'a> Source<'a> {
         }
         write(&copy.path, also)?;
         for change in also {
-            let what = self.sums.what(&at(&copy.path, &change.path))?;
             copy.base.remove(&as_kept(&change.path));
-            if let Some(what) = what {
-                let entry = (change.path.clone(), what);
+            if let Some(now) = &change.now {
+                let entry = (change.path.clone(), self.sums.of(now));
                 copy.base.insert(as_kept(&change.path), entry);
             }
         }
         Ok(copy)
     }
 
-    /// True when `path` stands in the worktree as the copies were made from it.
-    fn unchanged(&self, change: &Change) -> Result<bool, String> {
-        Ok(self.sums.what(&at(self.worktree, &change.path))? == change.was)
-    }
-
     /// Writes `changes` into the worktree: each only where nothing changed since the copies were
-    /// made, never through a link, never into a file that stands there. All or none.
-    pub fn take_over(&self, changes: &[Change]) -> Result<TakenOver, String> {
-        let mut before = Vec::new();
-        for change in changes {
-            let path = &change.path;
-            if let Some(link) = link_above(self.worktree, path) {
-                return Err(format!("{path}: {link} is a link in the worktree"));
-            }
-            if let Some(why) = no_plain_file(self.worktree, path) {
-                return Err(why);
-            }
-            if !self.unchanged(change).map_err(|e| format!("{path}: {e}"))? {
-                return Err(format!("{path} changed in the worktree meanwhile"));
-            }
-            before.push(Change {
-                path: path.clone(),
-                code: change.code,
-                ignored: false,
-                was: None,
-                now: now(&at(self.worktree, path)).map_err(|e| format!("{path}: {e}"))?,
-            });
-        }
-        let taken = TakenOver {
-            worktree: self.worktree.to_path_buf(),
-            before,
-        };
-        match write(self.worktree, changes) {
-            Ok(()) => Ok(taken),
-            Err(e) => Err(match taken.undo() {
-                Ok(()) => e,
-                Err(also) => format!("{e}; and it could not be put back: {also}"),
-            }),
-        }
+    /// made, all or none ([`TakeOver`]).
+    pub fn take_over(&self, changes: &[Change]) -> Result<TakeOver<'_>, String> {
+        TakeOver::of(&self.sums, self.worktree, &self.root, changes)
     }
 }
 
-/// What [`Source::take_over`] replaced.
-#[derive(Debug)]
-pub struct TakenOver {
-    worktree: PathBuf,
-    before: Vec<Change>,
-}
-
-impl TakenOver {
-    pub fn undo(&self) -> Result<(), String> {
-        write(&self.worktree, &self.before)
-    }
-}
-
-/// The first folder above `path` that is a link.
-fn link_above(root: &Path, path: &str) -> Option<String> {
-    let mut above = path;
-    let mut found = None;
-    while let Some((folder, _)) = above.rsplit_once('/') {
-        if std::fs::symlink_metadata(at(root, folder)).is_ok_and(|kind| kind.is_symlink()) {
-            found = Some(folder.to_string());
-        }
-        above = folder;
-    }
-    found
-}
-
-/// What stands at `path`, with its bytes.
-fn now(path: &Path) -> Result<Option<Now>, String> {
-    let kind = match std::fs::symlink_metadata(path) {
-        Ok(kind) => kind,
-        Err(_) => return Ok(None),
+/// What stands at `path` below `root` (the folder at `base`), with its bytes.
+fn now(root: &Folder, base: &Path, path: &str) -> Result<Option<Now>, String> {
+    let said = |e: std::io::Error| e.to_string();
+    let Some((folder, name)) = root.above(path).map_err(said)? else {
+        return Ok(None);
     };
-    if kind.is_symlink() {
-        let to = std::fs::read_link(path).map_err(|e| e.to_string())?;
-        let folder = std::fs::metadata(path).is_ok_and(|kind| kind.is_dir());
-        return Ok(Some(Now::Link(to, folder)));
+    match folder.kind(name).map_err(said)? {
+        None => Ok(None),
+        Some(Kind::Link) => {
+            let to = folder.read_link(name).map_err(said)?;
+            let folder = std::fs::metadata(at(base, path)).is_ok_and(|kind| kind.is_dir());
+            Ok(Some(Now::Link(to, folder)))
+        }
+        Some(_) => {
+            let (mut file, rights) = file_of(&folder, name)?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).map_err(said)?;
+            let program = is_program(&rights);
+            Ok(Some(Now::File { bytes, program }))
+        }
     }
-    let (mut file, kind) = open_file(path)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    let program = is_program(&kind);
-    Ok(Some(Now::File { bytes, program }))
 }
 
-/// Puts what `changes` leave into `root`: what goes first, then files, then links, so that none is
-/// written through another.
+/// Puts what `changes` leave into the copy `root`, in which nothing runs yet: what goes first, then
+/// files, then links, so that none is written through another.
 fn write(root: &Path, changes: &[Change]) -> Result<(), String> {
     let said = |path: &str, e: std::io::Error| format!("{path}: {e}");
+    let mut had = BTreeMap::new();
     for change in changes {
-        let full = at(root, &change.path);
-        let there = std::fs::symlink_metadata(&full);
-        let keeps = matches!(&change.now, Some(Now::File { .. }))
-            && there.as_ref().is_ok_and(Metadata::is_file);
-        if keeps || there.is_err() {
-            continue;
-        }
-        remove_link(&full).map_err(|e| said(&change.path, e))?;
+        let path = change.path.as_str();
+        let full = at(root, path);
+        match std::fs::symlink_metadata(&full) {
+            Ok(kind) if kind.is_file() => had.insert(path, kind.permissions()),
+            Ok(_) => None,
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                continue;
+            }
+            Err(e) => return Err(said(path, e)),
+        };
+        remove_link(&full).map_err(|e| said(path, e))?;
         // As git does: a folder goes with its last file.
-        let mut above = change.path.as_str();
+        let mut above = path;
         while let Some((folder, _)) = above.rsplit_once('/') {
             if std::fs::remove_dir(at(root, folder)).is_err() {
                 break;
@@ -435,46 +350,26 @@ fn write(root: &Path, changes: &[Change]) -> Result<(), String> {
             above = folder;
         }
     }
-    for change in changes {
-        if let Some(Now::File { bytes, program }) = &change.now {
-            write_file(root, &change.path, bytes, *program).map_err(|e| said(&change.path, e))?;
-        }
-    }
-    for change in changes {
-        if let Some(Now::Link(to, folder)) = &change.now {
-            let full = at(root, &change.path);
-            full.parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| make_link(to, &full, *folder))
-                .map_err(|e| said(&change.path, e))?;
-        }
+    let (files, links): (Vec<_>, Vec<_>) = changes
+        .iter()
+        .filter_map(|c| c.now.as_ref().map(|now| (c.path.as_str(), now)))
+        .partition(|(_, now)| matches!(now, Now::File { .. }));
+    for (path, now) in files.into_iter().chain(links) {
+        let full = at(root, path);
+        let folder = full.parent().map_or(Ok(()), std::fs::create_dir_all);
+        let put = folder.and_then(|()| match now {
+            Now::Link(to, folder) => make_link(to, &full, *folder),
+            Now::File { bytes, program } => {
+                let mut file = File::create_new(&full)?;
+                file.write_all(bytes)?;
+                let own = file.metadata()?.permissions();
+                let old = had.get(path).cloned();
+                file.set_permissions(rights(old.unwrap_or(own), *program))
+            }
+        });
+        put.map_err(|e| said(path, e))?;
     }
     Ok(())
-}
-
-/// Writes a file beside its place and moves it there, so that what stands there is replaced and
-/// never written into.
-fn write_file(root: &Path, path: &str, bytes: &[u8], program: bool) -> std::io::Result<()> {
-    let full = at(root, path);
-    let folder = full.parent().unwrap_or(root);
-    std::fs::create_dir_all(folder)?;
-    let beside = folder.join(format!(".ragon-task-{}.tmp", std::process::id()));
-    let _ = std::fs::remove_file(&beside);
-    let moved = File::options()
-        .write(true)
-        .create_new(true)
-        .open(&beside)
-        .and_then(|mut file| file.write_all(bytes))
-        .and_then(|()| match std::fs::symlink_metadata(&full) {
-            Ok(kind) => std::fs::set_permissions(&beside, kind.permissions()),
-            Err(_) => Ok(()),
-        })
-        .and_then(|()| set_program(&beside, program))
-        .and_then(|()| std::fs::rename(&beside, &full));
-    if moved.is_err() {
-        let _ = std::fs::remove_file(&beside);
-    }
-    moved
 }
 
 /// Copies the folder `from` with all it holds; a link stays a link.
@@ -504,40 +399,49 @@ fn text_of(name: OsString) -> Result<String, String> {
 impl Copy<'_> {
     /// Copies the tracked files. The folder of a submodule stays empty.
     fn fill(&mut self) -> Result<(), String> {
-        let (from, sums) = (self.source.worktree, &self.source.sums);
+        let sums = &self.source.sums;
         for tracked in self.source.tracked {
             let path = &tracked.path;
-            let (from, to) = (at(from, path), at(&self.path, path));
-            let said = |e: std::io::Error| format!("{path} cannot be copied: {e}");
+            let to = at(&self.path, path);
+            let failed = |e: &dyn std::fmt::Display| format!("{path} cannot be copied: {e}");
+            let said = |e: std::io::Error| failed(&e);
             if tracked.is_submodule() {
                 std::fs::create_dir_all(&to).map_err(said)?;
                 continue;
             }
-            // Not checked out, or a name that is no text: not in the copy.
-            let Ok(kind) = std::fs::symlink_metadata(&from) else {
+            // Only what is not there is left out: not checked out.
+            let place = self.source.root.above(path).map_err(said)?;
+            let kind = match &place {
+                Some((folder, name)) => folder.kind(name).map_err(said)?,
+                None => None,
+            };
+            let (Some((folder, name)), Some(kind)) = (place, kind) else {
+                if path.contains(char::REPLACEMENT_CHARACTER) {
+                    return Err(failed(&"its name is no text"));
+                }
                 continue;
             };
             to.parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
                 .map_err(said)?;
-            let what = if kind.is_symlink() {
-                let target = std::fs::read_link(&from).map_err(said)?;
-                let folder = std::fs::metadata(&from).is_ok_and(|kind| kind.is_dir());
+            let what = if kind == Kind::Link {
+                let target = folder.read_link(name).map_err(said)?;
+                let from = at(self.source.worktree, path);
+                let folder = std::fs::metadata(from).is_ok_and(|kind| kind.is_dir());
                 make_link(&target, &to, folder).map_err(said)?;
                 What::Link(target)
             } else {
-                let (file, kind) =
-                    open_file(&from).map_err(|e| format!("{path} cannot be copied: {e}"))?;
+                let (file, rights) = file_of(&folder, name).map_err(|e| failed(&e))?;
                 let new = File::create_new(&to).map_err(said)?;
-                let sum = sums.pass(file, new).map_err(said)?;
-                std::fs::set_permissions(&to, kind.permissions()).map_err(said)?;
-                let program = is_program(&kind);
+                let sum = sums.pass(file, &new).map_err(said)?;
+                let program = is_program(&rights);
+                new.set_permissions(rights).map_err(said)?;
                 What::File { sum, program }
             };
             self.base.insert(as_kept(path), (path.clone(), what));
         }
         for path in &self.source.packages {
-            copy_folder(&at(from, path), &at(&self.path, path))
+            copy_folder(&at(self.source.worktree, path), &at(&self.path, path))
                 .map_err(|e| format!("{path} cannot be copied: {e}"))?;
         }
         Ok(())
@@ -652,7 +556,8 @@ impl Copy<'_> {
         if !kind.is_symlink() && !kind.is_file() {
             return Err(format!("{path} is not an ordinary file"));
         }
-        let is = self.source.sums.what(&full).map_err(|e| said(&e))?;
+        let sums = &self.source.sums;
+        let is = sums.what_at(&self.root, path).map_err(|e| said(&e))?;
         let (name, was) = before.map_or((path.to_string(), None), |(n, w)| (n, Some(w)));
         if is == was {
             return Ok(Seen::Nothing);
@@ -676,12 +581,16 @@ impl Copy<'_> {
             (None, _) if self.source.tracked.iter().any(is_tracked) => 'M',
             (None, _) => '?',
         };
+        let now = now(&self.root, &self.path, path).map_err(|e| said(&e))?;
+        if now.as_ref().map(|now| sums.of(now)) != is {
+            return Err(format!("{path} changed while it was read"));
+        }
         Ok(Seen::Change(Change {
             path: name,
             code,
             ignored: ignored && code == '?',
             was,
-            now: now(&full).map_err(|e| said(&e))?,
+            now,
         }))
     }
 
@@ -692,7 +601,7 @@ impl Copy<'_> {
 
     /// True when `change` still stands in the copy as it was put there.
     pub fn holds(&self, change: &Change) -> bool {
-        let is = self.source.sums.what(&at(&self.path, &change.path));
+        let is = self.source.sums.what_at(&self.root, &change.path);
         let put = self.base.get(&as_kept(&change.path));
         is.is_ok_and(|is| is.as_ref() == put.map(|(_, what)| what))
     }
@@ -707,8 +616,12 @@ impl Copy<'_> {
         *changes = kept;
         let mut back = Vec::new();
         for change in &unseen {
+            let now = now(&self.source.root, self.source.worktree, &change.path)?;
+            if now.as_ref().map(|now| self.source.sums.of(now)) != change.was {
+                return Err(format!("{} changed in the worktree meanwhile", change.path));
+            }
             back.push(Change {
-                now: now(&at(self.source.worktree, &change.path))?,
+                now,
                 ..change.clone()
             });
             if let Some(was) = &change.was {

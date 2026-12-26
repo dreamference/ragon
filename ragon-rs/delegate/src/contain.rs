@@ -6,8 +6,12 @@
 //! - Linux: a small supervisor stands between this process and the command. It adopts whatever
 //!   loses its parent (`PR_SET_CHILD_SUBREAPER`), so when it has no child any more, nothing is left.
 //! - Windows: the command starts inside a Job Object, before its first instruction.
-//! - macOS: the process group, and for a disposable folder every process standing in it. One that
-//!   left both is not seen: a caller must not rest on it.
+//! - macOS: the kernel numbers processes in the order they start, never uses a number again, and
+//!   keeps with each the number of the one that started it, also when that one has ended
+//!   (`p_puniqueid`, "set on fork/spawn, doesn't change if reparented"). [`family`] looks at every
+//!   process there is: the run is over when each one younger than the command is shown to come from
+//!   another. One whose origin is lost is an error.
+//! - Other systems give no such proof: nothing is started there.
 //!
 //! What a service of the system starts when asked (systemd, a container engine) is no child of the
 //! command and is not ended.
@@ -28,11 +32,19 @@ pub struct Contained {
     quiet: std::io::PipeReader,
     #[cfg(windows)]
     job: job::Job,
+    #[cfg(target_os = "macos")]
+    family: family::Family,
 }
 
 impl Contained {
     pub fn child(&mut self) -> &mut Child {
         &mut self.child
+    }
+
+    /// Remembers who started whom while the command runs, where the system forgets it.
+    fn watch(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.family.look();
     }
 
     /// Polls until `f` says so; `false` when [`ENDS`] is over first.
@@ -236,14 +248,23 @@ mod supervisor {
     }
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(target_os = "macos")]
 impl Contained {
     pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
-        Ok(Self {
-            child: cmd.spawn()?,
-        })
+        let mut child = cmd.spawn()?;
+        match family::Family::of(child.id() as i32) {
+            Ok(family) => Ok(Self { child, family }),
+            Err(e) => {
+                // SAFETY: the group is the one this command was started in.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.wait();
+                Err(e)
+            }
+        }
     }
 
     pub fn end(&mut self, disposable: Option<&Path>) -> Result<(), String> {
@@ -253,11 +274,12 @@ impl Contained {
         ended
     }
 
-    /// After the command's end: nothing is left of its process group, nor, in a `disposable`
-    /// folder, of the processes that stand there; or an error.
+    /// After the command's end: its process group is empty, and every process that runs is shown to
+    /// come from another; or an error. A process of unknown origin that stands in a `disposable`
+    /// folder is ended too.
     pub fn settle(&mut self, disposable: Option<&Path>) -> Result<(), String> {
         let group = -(self.child.id() as i32);
-        let child = &mut self.child;
+        let (child, family) = (&mut self.child, &mut self.family);
         let gone = Self::within(|| {
             // SAFETY: the group is the one this command was started in.
             let sent = unsafe { libc::kill(group, libc::SIGKILL) };
@@ -266,61 +288,181 @@ impl Contained {
             // a signal is then another one than for an empty group.
             !matches!(child.try_wait(), Ok(None)) && none
         });
-        let left = |dir: &Path| {
-            let there = standing_in(dir);
-            for pid in &there {
-                // SAFETY: a signal to one process.
-                unsafe {
-                    libc::kill(*pid, libc::SIGKILL);
-                }
-            }
-            there.is_empty()
-        };
         // The system names a folder by its real path.
         let dir = disposable.map(|dir| dir.canonicalize().unwrap_or(dir.to_path_buf()));
-        if gone && dir.is_none_or(|dir| Self::within(|| left(&dir))) {
-            Ok(())
-        } else {
-            Err(LEFT.into())
+        let mut why = LEFT.to_string();
+        let proven = Self::within(|| {
+            let Some(young) = family.look() else {
+                return false;
+            };
+            for process in &young {
+                if process.ours || dir.as_ref().is_some_and(|dir| process.stands_in(dir)) {
+                    process.kill();
+                } else {
+                    why = format!(
+                        "whether it started process {}, which still runs, cannot be known",
+                        process.pid
+                    );
+                }
+            }
+            young.is_empty()
+        });
+        if gone && proven { Ok(()) } else { Err(why) }
+    }
+}
+
+/// The processes a command started, on macOS.
+#[cfg(target_os = "macos")]
+mod family {
+    use std::collections::HashMap;
+    use std::io;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    /// `struct proc_uniqidentifierinfo`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Unique {
+        program: [u8; 16],
+        id: u64,
+        parent: u64,
+        versions: [i32; 2],
+        reserved: [u64; 2],
+    }
+
+    /// A process that runs and does not come from another than the command, as far as is known.
+    pub struct Process {
+        pub pid: i32,
+        id: u64,
+        /// Shown to be the command or to come from it.
+        pub ours: bool,
+    }
+
+    pub struct Family {
+        /// The number of the command.
+        own: u64,
+        /// Who started whom, of the processes seen that are younger than the command.
+        parents: HashMap<u64, u64>,
+    }
+
+    /// The number of the process `pid` and of the one that started it. One that has ended and was
+    /// not waited for has them too.
+    fn unique(pid: i32) -> Option<Unique> {
+        const PROC_PIDUNIQIDENTIFIERINFO: i32 = 17;
+        const ENDED_TOO: u64 = 1;
+        let mut found = Unique::default();
+        let size = size_of::<Unique>() as i32;
+        let to = (&raw mut found).cast();
+        // SAFETY: a plain structure the system fills; its size is passed.
+        let got =
+            unsafe { libc::proc_pidinfo(pid, PROC_PIDUNIQIDENTIFIERINFO, ENDED_TOO, to, size) };
+        (got == size && found.id != 0).then_some(found)
+    }
+
+    /// Every process there is at one moment.
+    fn all() -> Option<Vec<i32>> {
+        let mut pids = vec![0i32; 4096];
+        loop {
+            let bytes = i32::try_from(pids.len() * size_of::<i32>()).ok()?;
+            // SAFETY: the buffer is as long as said.
+            let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+            let n = usize::try_from(n).ok().filter(|n| *n > 0)?;
+            if n < pids.len() {
+                pids.truncate(n);
+                return Some(pids);
+            }
+            pids.resize(pids.len() * 2, 0);
+        }
+    }
+
+    impl Family {
+        /// Of the command `pid`, a child of this process that was not waited for yet.
+        pub fn of(pid: i32) -> io::Result<Self> {
+            let own = unique(pid)
+                .ok_or_else(|| io::Error::other("the system does not say who starts whom"))?;
+            Ok(Self {
+                own: own.id,
+                parents: HashMap::new(),
+            })
+        }
+
+        /// The processes that may come from the command. `None` when one ended before it was looked
+        /// at: what it had started may be missing from the list.
+        pub fn look(&mut self) -> Option<Vec<Process>> {
+            let mut young = Vec::new();
+            let mut whole = true;
+            for pid in all()?.into_iter().filter(|pid| *pid > 0) {
+                match unique(pid) {
+                    Some(found) if found.id >= self.own => {
+                        self.parents.insert(found.id, found.parent);
+                        young.push((pid, found.id));
+                    }
+                    Some(_) => {}
+                    None => whole = false,
+                }
+            }
+            let of_unknown = |(pid, id): (i32, u64)| {
+                let mut at = id;
+                while at > self.own {
+                    match self.parents.get(&at) {
+                        Some(parent) => at = *parent,
+                        None => break,
+                    }
+                }
+                // Started before the command, or by one that was.
+                (at >= self.own).then_some(Process {
+                    pid,
+                    id,
+                    ours: at == self.own,
+                })
+            };
+            let found = young.into_iter().filter_map(of_unknown).collect();
+            whole.then_some(found)
+        }
+    }
+
+    impl Process {
+        pub fn kill(&self) {
+            // Its pid may be another's by now.
+            if unique(self.pid).is_some_and(|now| now.id == self.id) {
+                // SAFETY: a signal to one process.
+                unsafe {
+                    libc::kill(self.pid, libc::SIGKILL);
+                }
+            }
+        }
+
+        /// True when its current folder is `dir` or lies in it.
+        pub fn stands_in(&self, dir: &Path) -> bool {
+            // SAFETY: a plain structure the system fills; its size is passed.
+            let mut at: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+            let size = size_of::<libc::proc_vnodepathinfo>() as i32;
+            let kind = libc::PROC_PIDVNODEPATHINFO;
+            // SAFETY: as above.
+            let got = unsafe { libc::proc_pidinfo(self.pid, kind, 0, (&raw mut at).cast(), size) };
+            let path = at.pvi_cdir.vip_path.as_flattened().iter();
+            let path: Vec<u8> = path.take_while(|c| **c != 0).map(|c| *c as u8).collect();
+            got == size && Path::new(std::ffi::OsStr::from_bytes(&path)).starts_with(dir)
         }
     }
 }
 
-/// The processes whose current folder is `dir` or lies in it.
-#[cfg(target_os = "macos")]
-fn standing_in(dir: &Path) -> Vec<i32> {
-    use std::os::unix::ffi::OsStrExt;
-    let mut pids = vec![0i32; 16 * 1024];
-    let bytes = (pids.len() * size_of::<i32>()) as i32;
-    // SAFETY: the buffer is as long as said.
-    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-    pids.truncate(n.max(0) as usize);
-    pids.retain(|pid| {
-        // SAFETY: a plain structure the system fills; its size is passed.
-        let mut at: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
-        let size = size_of::<libc::proc_vnodepathinfo>() as i32;
-        let kind = libc::PROC_PIDVNODEPATHINFO;
-        // SAFETY: as above.
-        let got = unsafe { libc::proc_pidinfo(*pid, kind, 0, (&raw mut at).cast(), size) };
-        if got != size || *pid == std::process::id() as i32 {
-            return false;
-        }
-        let path: Vec<u8> = at
-            .pvi_cdir
-            .vip_path
-            .as_flattened()
-            .iter()
-            .map(|c| *c as u8)
-            .collect();
-        let end = path.iter().position(|b| *b == 0).unwrap_or(path.len());
-        Path::new(std::ffi::OsStr::from_bytes(&path[..end])).starts_with(dir)
-    });
-    pids
-}
-
 #[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
-fn standing_in(_dir: &Path) -> Vec<i32> {
-    vec![]
+impl Contained {
+    pub fn spawn(_cmd: &mut Command) -> io::Result<Self> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this system does not show that all a command started has ended",
+        ))
+    }
+
+    pub fn end(&mut self, _disposable: Option<&Path>) -> Result<(), String> {
+        Err(LEFT.into())
+    }
+
+    pub fn settle(&mut self, _disposable: Option<&Path>) -> Result<(), String> {
+        Err(LEFT.into())
+    }
 }
 
 #[cfg(windows)]
@@ -463,7 +605,12 @@ pub fn finish(
     deadline: Instant,
     disposable: Option<&Path>,
 ) -> Result<Option<ExitStatus>, String> {
+    let mut next = Instant::now();
     loop {
+        if Instant::now() >= next {
+            contained.watch();
+            next = Instant::now() + Duration::from_millis(100);
+        }
         match contained.child().try_wait() {
             Ok(Some(status)) => return contained.settle(disposable).map(|()| Some(status)),
             Ok(None) if Instant::now() >= deadline => {

@@ -1,0 +1,435 @@
+//! The one way back into the worktree.
+//!
+//! The changes of a task go in together or not at all. Every folder on the way is looked up once,
+//! from the worktree's root and past no link, and held open ([`Folder`]): each entry is made, moved
+//! and removed in the folder that was checked, wherever its path leads by then. Nothing is written
+//! over. What stands at a place is first moved into a folder of this task's own (`.ragon-task-…` in
+//! the worktree) and looked at there, and a new file is moved to its place only when that is empty.
+//! Until [`TakeOver::keep`] everything can go back, and does when the value is dropped.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher, RandomState};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::copy::{Change, Now, Sums, What, rights};
+use crate::folder::{Folder, Kind};
+use crate::paths::has_second_name;
+
+/// Something done in the worktree, to be undone in reverse.
+#[derive(Debug)]
+enum Step {
+    /// What stood at `path` is `kept` in the task's folder.
+    Aside { path: String, kept: String },
+    /// A folder that went with its last file.
+    Pruned {
+        path: String,
+        rights: std::fs::Permissions,
+    },
+    /// A folder made for a new file.
+    Made { path: String },
+    /// A new file or link.
+    Put { path: String, what: What },
+}
+
+pub struct TakeOver<'a> {
+    sums: &'a Sums,
+    root: PathBuf,
+    /// The folders in use, by their path; the root is the empty one.
+    held: BTreeMap<String, Folder>,
+    /// The task's folder, its name, and what this task has put there.
+    aside: Option<Folder>,
+    name: String,
+    own: BTreeSet<String>,
+    steps: Vec<Step>,
+    numbers: usize,
+}
+
+fn above(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+fn said(path: &str) -> impl Fn(std::io::Error) -> String {
+    move |e| format!("{path}: {e}")
+}
+
+fn moved_on(path: &str) -> String {
+    format!("{path} changed in the worktree meanwhile")
+}
+
+impl<'a> TakeOver<'a> {
+    /// Puts `changes` into the worktree `path`, held open as `root` since the copies were made of it.
+    pub fn of(
+        sums: &'a Sums,
+        path: &Path,
+        root: &Folder,
+        changes: &[Change],
+    ) -> Result<Self, String> {
+        // Nothing is touched before every place was looked at.
+        for change in changes {
+            check(sums, root, change)?;
+        }
+        #[cfg(test)]
+        seam::reach("checked");
+        let name = format!(
+            ".ragon-task-{}-{:016x}",
+            std::process::id(),
+            RandomState::new().hash_one(0)
+        );
+        let root = root.again().map_err(said("the worktree"))?;
+        let aside = root.make_folder(&name, true).map_err(said(&name))?;
+        let mut taking = Self {
+            sums,
+            root: path.to_path_buf(),
+            held: [(String::new(), root)].into(),
+            aside: Some(aside),
+            name,
+            own: BTreeSet::new(),
+            steps: vec![],
+            numbers: 0,
+        };
+        let put = taking.put_all(changes).and_then(|()| {
+            #[cfg(test)]
+            seam::reach("put");
+            taking.stands()
+        });
+        match put {
+            Ok(()) => Ok(taking),
+            Err(e) => Err(match taking.undo() {
+                Ok(()) => e,
+                Err(also) => format!("{e}; and not all could be put back: {also}"),
+            }),
+        }
+    }
+
+    /// The changes stay; what stood there before goes.
+    pub fn keep(mut self) -> Result<(), String> {
+        for step in std::mem::take(&mut self.steps) {
+            if let Step::Aside { kept, .. } = step {
+                self.own.insert(kept);
+            }
+        }
+        self.close()
+    }
+
+    /// Everything goes back. What another program has written at a place meanwhile stays there, and
+    /// the error says where the content of before is.
+    pub fn undo(mut self) -> Result<(), String> {
+        self.back()
+    }
+
+    fn back(&mut self) -> Result<(), String> {
+        #[cfg(test)]
+        if !self.steps.is_empty() {
+            seam::reach("undo");
+        }
+        let mut left = Vec::new();
+        while let Some(step) = self.steps.pop() {
+            if let Err(why) = self.back_one(&step) {
+                left.push(match &step {
+                    Step::Aside { path, kept } => {
+                        format!("{why}; what {path} was is in {}/{kept}", self.name)
+                    }
+                    _ => why,
+                });
+            }
+        }
+        if left.is_empty() {
+            return self.close();
+        }
+        let _ = self.close();
+        Err(left.join("; "))
+    }
+
+    fn back_one(&mut self, step: &Step) -> Result<(), String> {
+        match step {
+            Step::Put { path, what } => {
+                let to = self.number();
+                self.aside_from(path, &to)?;
+                let is = self.sums.what(self.aside()?, &to);
+                if is.as_ref().is_ok_and(|is| is.as_ref() == Some(what)) {
+                    self.own.insert(to);
+                    return Ok(());
+                }
+                // Not what was put there.
+                self.back_to(&to, path)?;
+                Err(moved_on(path))
+            }
+            Step::Aside { path, kept } => self.back_to(kept, path),
+            Step::Made { path } => {
+                self.held.remove(path);
+                let (folder, name) = above(path);
+                // With something of another program in it, it stays.
+                let gone = self.folder(folder)?.remove_folder(name);
+                gone.map(|_| ()).map_err(said(path))
+            }
+            Step::Pruned { path, rights } => {
+                let (folder, name) = above(path);
+                let folder = self.folder(folder)?;
+                let again = match folder.make_folder(name, false) {
+                    Ok(again) => again.allow(rights.clone()).map(|()| again),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => folder.folder(name),
+                    Err(e) => Err(e),
+                };
+                self.held.insert(path.clone(), again.map_err(said(path))?);
+                Ok(())
+            }
+        }
+    }
+
+    /// Removes the task's folder and what the task put there. What is not its own stays.
+    fn close(&mut self) -> Result<(), String> {
+        let Some(aside) = self.aside.take() else {
+            return Ok(());
+        };
+        for name in std::mem::take(&mut self.own) {
+            aside.remove(&name).map_err(said(&self.name))?;
+        }
+        // Windows removes no folder that is held open.
+        drop(aside);
+        match self.held[""].remove_folder(&self.name) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!("{} holds files that are not the task's", self.name)),
+            Err(e) => Err(said(&self.name)(e)),
+        }
+    }
+
+    fn number(&mut self) -> String {
+        self.numbers += 1;
+        self.numbers.to_string()
+    }
+
+    fn aside(&self) -> Result<&Folder, String> {
+        self.aside.as_ref().ok_or("it is over".into())
+    }
+
+    /// The folder `path`, looked up once.
+    fn folder(&mut self, path: &str) -> Result<&Folder, String> {
+        if !self.held.contains_key(path) {
+            let (over, name) = above(path);
+            let folder = self.folder(over)?.folder(name).map_err(said(path))?;
+            self.held.insert(path.to_string(), folder);
+        }
+        Ok(&self.held[path])
+    }
+
+    /// Moves what stands at `path` into the task's folder as `to`.
+    fn aside_from(&mut self, path: &str, to: &str) -> Result<(), String> {
+        let (folder, name) = above(path);
+        self.folder(folder)?;
+        let from = &self.held[folder];
+        from.rename(name, self.aside()?, to).map_err(said(path))
+    }
+
+    /// Moves `name` of the task's folder to `path`, where nothing stands.
+    fn back_to(&mut self, name: &str, path: &str) -> Result<(), String> {
+        let (folder, to) = above(path);
+        self.folder(folder)?;
+        let into = &self.held[folder];
+        self.aside()?.rename(name, into, to).map_err(said(path))
+    }
+
+    fn put_all(&mut self, changes: &[Change]) -> Result<(), String> {
+        let mut kept = BTreeMap::new();
+        for change in changes.iter().filter(|c| c.was.is_some()) {
+            let path = &change.path;
+            let to = self.number();
+            self.aside_from(path, &to)?;
+            self.steps.push(Step::Aside {
+                path: path.clone(),
+                kept: to.clone(),
+            });
+            // Looked at where nobody else writes it: it may have changed since the check.
+            if self.sums.what(self.aside()?, &to)? != change.was {
+                return Err(moved_on(path));
+            }
+            kept.insert(path.as_str(), to);
+        }
+        for change in changes.iter().filter(|c| c.now.is_none()) {
+            self.prune(&change.path, changes)?;
+        }
+        // Files before links, so that none is written through another.
+        let (files, links): (Vec<_>, Vec<_>) = changes
+            .iter()
+            .filter_map(|c| c.now.as_ref().map(|now| (c, now)))
+            .partition(|(_, now)| matches!(now, Now::File { .. }));
+        for (change, now) in files.into_iter().chain(links) {
+            let path = &change.path;
+            let folder = above(path).0;
+            self.make(folder)?;
+            let what = self.sums.of(now);
+            match now {
+                Now::File { bytes, program } => {
+                    let new = self.number();
+                    let old = kept.get(path.as_str());
+                    self.write(&new, bytes, *program, old).map_err(said(path))?;
+                    self.back_to(&new, path)?;
+                    self.own.remove(&new);
+                }
+                Now::Link(to, _) => {
+                    let made = self.folder(folder)?.make_link(above(path).1, to);
+                    made.map_err(said(path))?;
+                }
+            }
+            self.steps.push(Step::Put {
+                path: path.clone(),
+                what,
+            });
+        }
+        Ok(())
+    }
+
+    /// Writes the new file `name` in the task's folder, with the rights of `old` if there was one.
+    fn write(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        program: bool,
+        old: Option<&String>,
+    ) -> std::io::Result<()> {
+        let aside = self.aside().map_err(std::io::Error::other)?;
+        let old = match old {
+            Some(old) if aside.kind(old)? == Some(Kind::File) => {
+                Some(aside.file(old)?.metadata()?.permissions())
+            }
+            _ => None,
+        };
+        let mut file = aside.make_file(name)?;
+        self.own.insert(name.to_string());
+        file.write_all(bytes)?;
+        let own = file.metadata()?.permissions();
+        file.set_permissions(rights(old.unwrap_or(own), program))
+    }
+
+    /// Makes the folder `path` and those above it, as far as they are not there.
+    fn make(&mut self, path: &str) -> Result<(), String> {
+        if path.is_empty() || self.held.contains_key(path) {
+            return Ok(());
+        }
+        let (over, name) = above(path);
+        self.make(over)?;
+        let folder = &self.held[over];
+        if folder.kind(name).map_err(said(path))?.is_some() {
+            return self.folder(path).map(|_| ());
+        }
+        let made = folder.make_folder(name, false).map_err(said(path))?;
+        self.held.insert(path.to_string(), made);
+        self.steps.push(Step::Made {
+            path: path.to_string(),
+        });
+        Ok(())
+    }
+
+    /// As git does: a folder goes with its last file. One that a change goes into stays.
+    fn prune(&mut self, path: &str, changes: &[Change]) -> Result<(), String> {
+        let mut at = above(path).0;
+        while !at.is_empty() {
+            let below = |c: &Change| {
+                c.now.is_some() && c.path.strip_prefix(at).is_some_and(|r| r.starts_with('/'))
+            };
+            let gone = |step: &Step| matches!(step, Step::Pruned { path, .. } if path == at);
+            if changes.iter().any(below) || self.steps.iter().any(gone) {
+                break;
+            }
+            let meta = self.folder(at)?.meta().map_err(said(at))?;
+            self.held.remove(at);
+            let (over, name) = above(at);
+            let gone = self.folder(over)?.remove_folder(name).map_err(said(at))?;
+            if !gone {
+                break;
+            }
+            self.steps.push(Step::Pruned {
+                path: at.to_string(),
+                rights: meta.permissions(),
+            });
+            at = over;
+        }
+        Ok(())
+    }
+
+    /// An error unless every folder in use is still the one its path leads to.
+    fn stands(&self) -> Result<(), String> {
+        let root = Folder::open(&self.root).map_err(said("the worktree"))?;
+        for (path, held) in &self.held {
+            let there = if path.is_empty() {
+                root.again().map(Some)
+            } else {
+                match root.above(path) {
+                    Ok(Some((folder, name))) => folder.folder(name).map(Some),
+                    Ok(None) => Ok(None),
+                    Err(e) => Err(e),
+                }
+            };
+            let there = there.and_then(|there| there.map(|there| there.id()).transpose());
+            let same = there.map_err(said(path))? == Some(held.id().map_err(said(path))?);
+            if !same {
+                let path = if path.is_empty() {
+                    "the worktree"
+                } else {
+                    path
+                };
+                return Err(format!("{path} was moved meanwhile"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TakeOver<'_> {
+    fn drop(&mut self) {
+        if self.aside.is_some() {
+            let _ = self.back();
+        }
+    }
+}
+
+/// An error unless the place of `change` is as it was when the copies were made.
+fn check(sums: &Sums, root: &Folder, change: &Change) -> Result<(), String> {
+    let path = &change.path;
+    let place = root.above(path).map_err(said(path))?;
+    let is = match &place {
+        Some((folder, name)) => sums
+            .what(folder, name)
+            .map_err(|e| format!("{path}: {e}"))?,
+        None => None,
+    };
+    if is != change.was {
+        return Err(moved_on(path));
+    }
+    if let (Some((folder, name)), Some(What::File { .. })) = (&place, &is)
+        && folder
+            .file(name)
+            .and_then(|file| has_second_name(&file))
+            .map_err(said(path))?
+    {
+        return Err(format!("{path} has a second name (a hard link)"));
+    }
+    Ok(())
+}
+
+/// Lets a test act between two steps of a taking over.
+#[cfg(test)]
+pub mod seam {
+    use std::cell::RefCell;
+
+    type Act = Box<dyn FnMut(&str)>;
+    thread_local! {
+        static ACT: RefCell<Option<Act>> = const { RefCell::new(None) };
+    }
+
+    pub fn set(act: impl FnMut(&str) + 'static) {
+        ACT.set(Some(Box::new(act)));
+    }
+
+    pub fn clear() {
+        ACT.set(None);
+    }
+
+    pub fn reach(point: &str) {
+        // Taken out while it runs: what it does may come by here again.
+        if let Some(mut act) = ACT.take() {
+            act(point);
+            ACT.set(Some(act));
+        }
+    }
+}
