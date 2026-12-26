@@ -35,6 +35,7 @@ from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAu
 from dreamference.advisor.link_binding import LINK_FILES, PEERS_NAME
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.own_stage import OwnStage
+from dreamference.advisor.serve_only import AdvisorServeOnly
 from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.ssh_link_keys import SshLinkKeys
@@ -959,6 +960,301 @@ def test_a_purge_ends_a_setup_that_reads_a_read_only_model(
     assert run(env, "setup", "--half", "0", "--peer", "p") == 1
     assert removed == [1] and CHANGED in capsys.readouterr().out
     assert env.engine.loaded_half is None and len(model_files(env)) == 2
+
+
+# ---- the last step of a clean-up, and of a start (#3963, #4052) ------------------------------
+
+
+def _exchange_at_the_last_step(monkeypatch, path: Path, moved: Path, *, again=False) -> list[str]:
+    """As a clean-up first acts on the entry `path`, somebody has just put another one there.
+
+    With `again`, somebody takes the name once more before the clean-up can put that entry back. On
+    Windows the entry is open by then, and the exchange has to be refused.
+    """
+    done: list[str] = []
+    rename = os.rename
+
+    def another(text: bytes) -> None:
+        path.write_bytes(text) if moved.is_file() else path.mkdir()
+
+    def hooked(real):
+        def call(entry, *args, **options):
+            mine = isinstance(entry, str | Path) and Path(entry).name == path.name
+            if mine and not done:
+                done.append("exchanged")
+                rename(path, moved)
+                another(b"mine")
+            real(entry, *args, **options)
+            if mine and again and done == ["exchanged"]:
+                done.append("again")
+                another(b"mine too")
+
+        return call
+
+    if sys.platform != "win32":
+        for name in ("rename", "unlink", "rmdir"):
+            monkeypatch.setattr(os, name, hooked(getattr(os, name)))
+        return done
+    from dreamference.advisor import windows_entry
+
+    dispose = windows_entry._dispose
+
+    def disposed(entry, fd):
+        if entry == path:
+            with pytest.raises(PermissionError):
+                rename(path, moved)
+            done.append("refused")
+        dispose(entry, fd)
+
+    monkeypatch.setattr(windows_entry, "_dispose", disposed)
+    return done
+
+
+def _purged_as_named(env, monkeypatch, then: Callable[[], object]) -> list[int]:
+    """Purges once the first download has its name, too late to see that file; then calls `then`."""
+    go_on, removed = ModelStore._go_on, []
+
+    def purged(store):
+        if store.dir.is_dir() and env.source.served and not removed:
+            stored = store.dir / "half0/w.bin"
+            if stored.is_file() and stored.read_bytes() == env.source.blobs["half0/w.bin"]:
+                with monkeypatch.context() as patch:
+                    patch.setattr(shutil, "rmtree", lambda *a, **k: None)
+                    removed.append(run(env, "remove", "--purge"))
+                then()
+        go_on(store)
+
+    monkeypatch.setattr(ModelStore, "_go_on", purged)
+    return removed
+
+
+@pytest.mark.parametrize("entry", ["model/half0/w.bin", "model/half0", "model"])
+def test_an_entry_exchanged_at_its_deletion_is_kept(env, tmp_path, monkeypatch, capsys, entry):
+    """#3963: the check came first and the deletion went by the name, so it took what was there."""
+    path, moved, done = env.root / entry, tmp_path / "moved", []
+
+    def then():
+        done.append(_exchange_at_the_last_step(monkeypatch, path, moved))
+
+    removed = _purged_as_named(env, monkeypatch, then)
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert removed == [1] and CHANGED in capsys.readouterr().out
+    assert env.engine.loaded_half is None
+    if sys.platform == "win32":
+        assert done == [["refused"]] and not (env.root / "model").exists()
+        return
+    assert done == [["exchanged"]] and moved.exists()
+    if path.suffix:
+        assert path.read_bytes() == b"mine" and list(path.parent.iterdir()) == [path]
+    else:
+        assert path.is_dir() and not list(path.iterdir())
+    assert not list(env.root.rglob(".setup-*"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="nobody can exchange an entry that is open")
+@pytest.mark.parametrize("entry", ["model/half0/w.bin", "model/half0"])
+def test_an_exchanged_entry_whose_name_is_taken_again_is_kept_and_named(
+    env, tmp_path, monkeypatch, capsys, entry
+):
+    """#3963: putting it back may not replace anything either; the setup says where it is."""
+    path, moved = env.root / entry, tmp_path / "moved"
+    _purged_as_named(
+        env,
+        monkeypatch,
+        lambda: _exchange_at_the_last_step(monkeypatch, path, moved, again=True),
+    )
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    [kept] = (env.root / "model").rglob(".setup-*/.*.old")
+    out = capsys.readouterr().out
+    assert f"{path} was exchanged" in out and f"now at {kept}" in out
+    if path.suffix:
+        assert (kept.read_bytes(), path.read_bytes()) == (b"mine", b"mine too")
+    else:
+        assert kept.is_dir() and path.is_dir()
+
+
+def test_nobody_else_can_exchange_the_file_that_is_being_downloaded(env):
+    """#3963: until it is whole it lies in a folder that only the setup's account can open."""
+    opened, parts = env.source.open, []
+
+    def looked(name):
+        for part in env.root.rglob("*.part"):
+            parts.append(part)
+            if os.name == "posix":
+                assert part.parent.stat().st_mode & 0o777 == 0o700
+                assert not list((env.root / "model").glob("*/*.part"))
+        yield from opened(name)
+
+    env.source.open = looked
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    assert len(parts) == 2 and len(model_files(env)) == 2
+    assert not list(env.root.rglob(".setup-*"))
+
+
+def test_a_file_stored_by_others_during_the_download_is_not_replaced(env, capsys):
+    """#3963: the setup never saw it, so it may not take its place."""
+    opened, path = env.source.open, env.root / "model/half0/w.bin"
+
+    def stored(name):
+        yield from opened(name)
+        if name == "half0/w.bin":
+            path.write_bytes(b"mine")
+
+    env.source.open = stored
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert CHANGED in capsys.readouterr().out and env.engine.loaded_half is None
+    assert _behind(env.root / "model") == {"half0/w.bin": b"mine"}
+
+
+def test_a_setup_ended_as_it_replaces_a_damaged_file_puts_it_back(
+    env, linked_model, tmp_path, monkeypatch, capsys
+):
+    """#3963: behind a link everything is as it was, also when the new file had its name already."""
+    theirs = tmp_path / "theirs"
+    (theirs / "half0/w.bin").write_bytes(b"damaged")
+    before = _behind(theirs)
+    removed = _purged_as_named(env, monkeypatch, lambda: None)
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert removed == [1] and CHANGED in capsys.readouterr().out
+    assert _behind(theirs) == before and not list(theirs.rglob(".setup-*.old"))
+
+
+def test_a_damaged_file_is_replaced_and_nothing_of_it_is_left(env):
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    whole = _behind(env.root / "model")
+    (env.root / "model/half0/w.bin").write_bytes(b"damaged")
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    assert _behind(env.root / "model") == whole
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["before", "while a setup reads"])
+def test_a_purge_keeps_the_files_that_only_look_like_its_markers(env, monkeypatch, running):
+    """#3963: a name proves nothing, so no file of the Advisor's folder goes by its name."""
+    look = env.root / ".setup-running.notes.tmp"
+    env.root.mkdir()
+    if running:
+        ModelStore(env.root, pinned()).fetch(env.source, 0)
+        env.source.served.clear()
+
+    def change(purge):
+        look.write_bytes(b"mine")
+        purge()
+
+    if running:
+        assert len(_cancelled(env, monkeypatch, change)) == 1
+    else:
+        change(lambda: run(env, "remove", "--purge"))
+    assert look.read_bytes() == b"mine"
+
+
+def test_a_file_that_took_the_name_of_a_setups_record_is_kept(env, capsys):
+    """#3963: the setup ended well and deleted the file, as it had its marker's name."""
+    assert run(env, "remove", "--purge") == 0
+    manifest, kept = env.source.manifest, []
+
+    def replaced():
+        if not kept:
+            for path in list(env.root.iterdir()):
+                if path.name.startswith((".setup-running.", "model-purges")):
+                    path.rename(path.with_name(f"moved-{len(kept)}"))
+                    path.write_bytes(b"mine")
+                    kept.append(path)
+        return manifest()
+
+    env.source.manifest = replaced
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert kept and all(path.read_bytes() == b"mine" for path in kept)
+    assert CHANGED in capsys.readouterr().out and env.engine.loaded_half is None
+
+
+def _exchanger(env) -> Callable[[], None]:
+    """Puts another folder where the linked model folder is, once."""
+    link = env.root / "model"
+
+    def exchange():
+        if not (link / "empty/exchanged").exists():
+            _unlink(link)
+            _other_folder(link)
+            (link / "empty/exchanged").mkdir()
+
+    return exchange
+
+
+def _before(owner, name: str, monkeypatch, exchange: Callable[[], None]) -> None:
+    real = getattr(owner, name)
+
+    def call(*args, **options):
+        exchange()
+        return real(*args, **options)
+
+    wrapped = staticmethod(call) if owner is SetupSnapshot else call
+    monkeypatch.setattr(owner, name, wrapped)
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["first setup", "earlier setup"])
+@pytest.mark.parametrize(
+    "step", ["the key", "the engine's name", "its stop", "the pairing files", "the services"]
+)
+def test_a_model_folder_exchanged_at_any_step_before_the_start_is_not_loaded(
+    env, linked_model, monkeypatch, capsys, step, earlier
+):
+    """#4052: the folder was checked once, and every later step took it for that one."""
+    if earlier:
+        assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    owner, name = {
+        "the key": (env.keys, "private_key"),
+        "the engine's name": (env.engine, "identity"),
+        "its stop": (env.engine, "unload"),
+        "the pairing files": (SetupSnapshot, "write_private"),
+        "the services": (AdvisorServeOnly, "turn_off"),
+    }[step]
+    loads: list[int] = []
+    load = env.engine.load
+    monkeypatch.setattr(env.engine, "load", lambda *args: loads.append(args[1]) or load(*args))
+    _before(owner, name, monkeypatch, _exchanger(env))
+    capsys.readouterr()
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert (env.root / "model/empty/exchanged").is_dir()
+    assert f"Advisor setup failed: {CHANGED}" in capsys.readouterr().out
+    assert loads == [] and _behind(env.root.parent / "theirs") == linked_model
+
+
+def test_a_model_folder_exchanged_during_the_load_ends_the_setup(
+    env, linked_model, monkeypatch, capsys
+):
+    """#4052: what the engine read then was not verified, so it does not go on running."""
+    _before(env.engine, "load", monkeypatch, _exchanger(env))
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert f"Advisor setup failed: {CHANGED}" in capsys.readouterr().out
+    assert env.engine.loaded_half is None and not AdvisorState.read(env.root).installed
+
+
+@pytest.mark.usefixtures("linked_model")
+@pytest.mark.parametrize("step", ["the first look", "create", "/grant:r", "the last look"])
+def test_a_model_folder_exchanged_before_a_windows_stage_starts_is_not_loaded(
+    env, windows_scm, windows_setup, monkeypatch, capsys, step
+):
+    """#4052: the same refusal at every step up to the start of the service."""
+    exchange, unchanged, asked = _exchanger(env), AdvisorService._unchanged, []
+
+    def checked(service):
+        asked.append(unchanged(service))
+        return asked[-1]
+
+    def command(args, **options):
+        granted = any("/grant:r" in each for each in windows_scm.commands)
+        if step in args or (asked and step == "the first look") or granted:
+            exchange()
+        return windows_scm.run(args, **options)
+
+    monkeypatch.setattr(AdvisorService, "_unchanged", checked)
+    monkeypatch.setattr(subprocess, "run", command)
+    assert run(env, *windows_setup) == 1
+    assert (env.root / "model/empty/exchanged").is_dir()
+    assert f"Advisor setup failed: {CHANGED}" in capsys.readouterr().out
+    assert not windows_scm.running
+    assert not any("Start-Service" in args[-1] for args in windows_scm.commands)
+    assert not AdvisorState.read(env.root).installed
 
 
 # ---- the link files, the recorded endpoint and its binding ---------------------------------
