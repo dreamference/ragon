@@ -662,9 +662,15 @@ def test_each_holder_of_one_port_number_is_named(box):
     env, _, tmp = box
     held, also, number = _one_number_twice()
     with held, also:
-        out = _run({**env, "FAKE_REAL_SS": shutil.which("ss")}, tmp, "--engine-url", f"http://127.0.0.1:{number}")
+        out = _run(
+            {**env, "FAKE_REAL_SS": shutil.which("ss")},
+            tmp,
+            "--engine-url",
+            f"http://127.0.0.1:{number}",
+        )
     assert out.returncode != 0
-    assert _names_holder(out.stdout, "127.0.0.1", number) and _names_holder(out.stdout, "127.0.0.2", number), out.stdout
+    for address in ("127.0.0.1", "127.0.0.2"):
+        assert _names_holder(out.stdout, address, number), out.stdout
     assert _changes(tmp) == []
 
 
