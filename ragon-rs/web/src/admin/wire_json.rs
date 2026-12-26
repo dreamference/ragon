@@ -47,6 +47,9 @@ impl<'de> Visitor<'de> for NumberTextVisitor {
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a number")
     }
+    fn visit_str<E: Error>(self, s: &str) -> Result<NumberText, E> {
+        Err(E::invalid_type(serde::de::Unexpected::Str(s), &self))
+    }
     fn visit_string<E: Error>(self, s: String) -> Result<NumberText, E> {
         Ok(NumberText(s))
     }
