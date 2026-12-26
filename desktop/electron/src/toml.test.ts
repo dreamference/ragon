@@ -19,6 +19,7 @@ import { updateNoticeEnabled } from "./server";
 import { sshProjectsEnabled } from "./ssh-project";
 import { readConfig as readSyncConfig } from "./sync-host";
 import { telemetryOn } from "./telemetry";
+import { parseToml } from "./toml";
 
 let home: string;
 
@@ -82,5 +83,30 @@ describe("a config file that starts with a byte order mark", () => {
     write(".config/dreamference/config.toml", '[sync]\nexclude = ["~/private"]\n');
     const config = readSyncConfig({ CODEX_HOME: home, HOME: home, USERPROFILE: home }, "linux");
     expect(config?.exclude).toEqual([path.join(home, "private")]);
+  });
+});
+
+// The Rust and Python readers run the same cases (ragon-rs/desk/tests/toml_vectors.rs and
+// tests/test_toml_reader.py), so the app accepts and refuses what they do (ragon-tracker#2817).
+type Case = { name: string; toml: string; values?: unknown };
+const vectors: { valid: Case[]; invalid: Case[] } = JSON.parse(
+  fs.readFileSync(path.join(__dirname, "../../../ragon-rs/vectors/toml-1-1.json"), "utf8"),
+);
+
+/** The value as the case file writes it: a date or a time is its text, with seconds. */
+function plain(value: unknown): unknown {
+  if (value instanceof Date) return value.toISOString().replace(/\.000$/, "");
+  if (Array.isArray(value)) return value.map(plain);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, plain(item)]));
+}
+
+describe("the TOML cases every part of Ragon reads alike", () => {
+  it.each(vectors.valid)("reads: $name", ({ toml, values }) => {
+    expect(plain(parseToml(toml))).toEqual(values);
+  });
+
+  it.each(vectors.invalid)("refuses: $name", ({ toml }) => {
+    expect(() => parseToml(toml)).toThrow();
   });
 });

@@ -497,8 +497,9 @@ mod tests {
 
     fn write_log(dir: &Path, bytes: impl AsRef<[u8]>) {
         use std::io::Write;
+        // A new file, not an emptied one: Windows cuts no file that is open for appending only.
+        let _ = std::fs::remove_file(dir.join(NAME));
         let mut file = LogDir::open(dir).unwrap().append().unwrap();
-        file.set_len(0).unwrap();
         file.write_all(bytes.as_ref()).unwrap();
     }
 

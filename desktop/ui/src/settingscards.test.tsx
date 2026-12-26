@@ -10,6 +10,9 @@ import { adminLocales, type AdminLocale } from "./i18n";
 import { desktopLabel, DesktopLanguage } from "./i18n/desktop";
 import { KEYMAP } from "./keymap";
 import { DEFAULT_PREFS, type Prefs } from "./prefs";
+import { pullRequestDescription } from "./prtext";
+import { ScriptedServer } from "./scripted-server";
+import { commitMessage } from "./turns";
 import { SettingsDialog, type SettingsPage, type SettingsProps } from "./SettingsDialog";
 
 vi.mock("./bridge", async (original) => ({
@@ -28,6 +31,8 @@ vi.mock("./bridge", async (original) => ({
   readPersonal: vi.fn(async () => null),
   insights: vi.fn(async () => ({ sessions: 3, days: 2, lifetimeTokens: 48210, peakDay: null, currentStreak: 1, longestStreak: 2, longestSession: null })),
   chooseImage: vi.fn(async () => "/home/you/cat.png"),
+  // The editors the main process found on this machine: two, so that a choice can be told from the first one.
+  listEditors: vi.fn(async () => [{ id: "code", name: "VS Code", command: "/usr/bin/code" }, { id: "zed", name: "Zed", command: "/usr/bin/zedit" }]),
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -358,6 +363,96 @@ describe("every Settings group is the one card", () => {
     expect(box("Memories")?.disabled).toBe(false);
     for (const name of ["New chats use what is remembered", "Chats add to the memories", "Include chats that used the web or an MCP server"]) expect(box(name)?.disabled, name).toBe(true);
   });
+
+  /** Writes in a text area the way typing does, then leaves it, which is what saves it. */
+  const leave = async (field: HTMLTextAreaElement, text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.focus();
+    field.blur();
+  });
+  const fileOpen = () => main().querySelector<HTMLSelectElement>('select[aria-label="Default file open destination"]')!;
+  const reviewDelivery = () => main().querySelector<HTMLSelectElement>('select[aria-label="Review delivery"]')!;
+
+  it("Files open in offers the editors the app found, and saves the one chosen (test gap #3212)", async () => {
+    const onChange = vi.fn();
+    await show("general", { onChange });
+    expect(bridge.listEditors).toHaveBeenCalledTimes(1);
+    expect([...fileOpen().options].map((option) => [option.value, option.textContent])).toEqual([["", "The system's choice"], ["code", "VS Code"], ["zed", "Zed"]]);
+    expect(fileOpen().value).toBe("");
+    await choose(fileOpen(), "zed", "change");
+    expect(onChange.mock.calls).toEqual([[{ editor: "zed" }]]);
+    // Opened again, the page shows what was saved, and the system's choice is saved as none.
+    onChange.mockClear();
+    await show("general", { onChange, prefs: { ...DEFAULT_PREFS, editor: "code" } });
+    expect(fileOpen().value).toBe("code");
+    await choose(fileOpen(), "", "change");
+    expect(onChange.mock.calls).toEqual([[{ editor: null }]]);
+  });
+
+  it("Review delivery saves where /review puts its findings (test gap #3189)", async () => {
+    const onChange = vi.fn();
+    await show("git", { onChange });
+    expect([...reviewDelivery().options].map((option) => [option.value, option.textContent])).toEqual([["inline", "Inline, in the chat"], ["detached", "Detached, in a review chat of their own"]]);
+    expect(reviewDelivery().value).toBe("inline");
+    await choose(reviewDelivery(), "detached", "change");
+    expect(onChange.mock.calls).toEqual([[{ reviewDelivery: "detached" }]]);
+    // Opened again, the page shows what was saved.
+    await act(async () => root.render(<></>));
+    await show("git", { onChange, prefs: { ...DEFAULT_PREFS, reviewDelivery: "detached" } });
+    expect(reviewDelivery().value).toBe("detached");
+    await choose(reviewDelivery(), "inline", "change");
+    expect(onChange.mock.calls).toEqual([[{ reviewDelivery: "detached" }], [{ reviewDelivery: "inline" }]]);
+  });
+
+  it("the pull-request tab's switch saves off and on (test gap #3196)", async () => {
+    const onChange = vi.fn();
+    await show("git", { onChange, prefs: { ...DEFAULT_PREFS, pullRequests: true } });
+    expect(box("A pull-request tab")?.checked).toBe(true);
+    await act(async () => box("A pull-request tab")!.click());
+    expect(onChange.mock.calls).toEqual([[{ pullRequests: false }]]);
+    await show("git", { onChange, prefs: { ...DEFAULT_PREFS, pullRequests: false } });
+    expect(box("A pull-request tab")?.checked).toBe(false);
+    await act(async () => box("A pull-request tab")!.click());
+    expect(onChange.mock.calls).toEqual([[{ pullRequests: false }], [{ pullRequests: true }]]);
+  });
+
+  it("the commit and pull request instructions are saved trimmed, empty as Ragon's own, and reach the prompt each draft is asked from (test gap #3204)", async () => {
+    const onChange = vi.fn();
+    await show("git", { onChange });
+    const field = (name: string) => main().querySelector<HTMLTextAreaElement>(`textarea[aria-label="${name}"]`)!;
+    expect([field("Commit instructions").value, field("Pull request instructions").value, field("Commit instructions").placeholder]).toEqual(["", "", "Empty: Ragon's own"]);
+    expect(onChange).not.toHaveBeenCalled();
+    await leave(field("Commit instructions"), "  Start every message with a Why: line.\n");
+    expect(onChange.mock.calls).toEqual([[{ commitPrompt: "Start every message with a Why: line." }]]);
+    await leave(field("Pull request instructions"), "\tName the ticket and say how it was tested.  ");
+    expect(onChange.mock.calls).toEqual([[{ commitPrompt: "Start every message with a Why: line." }], [{ pullRequestPrompt: "Name the ticket and say how it was tested." }]]);
+    // Opened again, the page shows what was saved.
+    await act(async () => root.render(<></>));
+    const saved = { ...DEFAULT_PREFS, ...Object.assign({}, ...onChange.mock.calls.map(([change]) => change)) } as Prefs;
+    await show("git", { onChange, prefs: saved });
+    expect([field("Commit instructions").value, field("Pull request instructions").value]).toEqual(["Start every message with a Why: line.", "Name the ticket and say how it was tested."]);
+    // A draft is asked from the saved instruction, as the window passes each to its drafter (App.tsx).
+    const seen: string[] = [];
+    const server = new ScriptedServer({
+      "thread/start": () => ({ thread: { id: "draft" } }),
+      "turn/start": (params, self) => {
+        seen.push((params.input as { text: string }[])[0].text);
+        self.notify("turn/completed", { threadId: "draft", turn: { id: "x", status: "completed", items: [], error: null } });
+        return { turn: { id: "x" } };
+      },
+      "thread/unsubscribe": () => ({}),
+    });
+    const diff = "+retry\n";
+    await commitMessage(server.client, server.listen, "/work/project", null, diff, saved.commitPrompt ?? undefined);
+    await pullRequestDescription(server.client, server.listen, "/work/project", null, diff, "Retry with backoff", saved.pullRequestPrompt ?? undefined);
+    expect(seen).toEqual([`Start every message with a Why: line.\n\n${diff}`, `Name the ticket and say how it was tested.\n\nThe pull request's title: Retry with backoff\n\n${diff}`]);
+    // Emptied, an instruction is saved as none: Ragon's own again.
+    await leave(field("Commit instructions"), "   ");
+    expect(onChange.mock.calls).toEqual([[{ commitPrompt: "Start every message with a Why: line." }], [{ pullRequestPrompt: "Name the ticket and say how it was tested." }], [{ commitPrompt: null }]]);
+    await leave(field("Pull request instructions"), "");
+    expect(onChange.mock.calls.at(-1)).toEqual([{ pullRequestPrompt: null }]);
+  });
 });
 
 describe("the Settings navigation, the profile and the pet", () => {
@@ -408,5 +503,18 @@ describe("the Settings navigation, the profile and the pet", () => {
     expect(cards[1].textContent).toContain("dog.png");
     act(() => cards[0].querySelector("input")!.click());
     expect(props.onChange).toHaveBeenCalledWith({ petImage: null });
+  });
+
+  it("Show the pet is a switch: on asks for the pet's window, off asks to close it (test gap #3237)", async () => {
+    const off = await show("pets");
+    expect(box("Show the pet")!.checked).toBe(false);
+    await act(async () => box("Show the pet")!.click());
+    expect(off.onChange).toHaveBeenCalledWith({ petShown: true });
+    expect(off.onChange).toHaveBeenCalledTimes(1);
+    const on = await show("pets", { prefs: { ...DEFAULT_PREFS, petShown: true } as Prefs });
+    expect(box("Show the pet")!.checked).toBe(true);
+    await act(async () => box("Show the pet")!.click());
+    expect(on.onChange).toHaveBeenCalledWith({ petShown: false });
+    expect(on.onChange).toHaveBeenCalledTimes(1);
   });
 });

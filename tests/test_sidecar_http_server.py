@@ -4,7 +4,7 @@ import socket
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Final
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -58,27 +58,63 @@ def test_process_request_admits_and_hands_off_lock(monkeypatch: pytest.MonkeyPat
     srv._active.release()
 
 
-def test_process_request_busy_and_oserror(monkeypatch: pytest.MonkeyPatch) -> None:
+class _InlineThread:
+    """Runs the refusal's drain on the caller's thread."""
+
+    def __init__(self, target, args=(), daemon=None) -> None:
+        self.run = lambda: target(*args)
+
+    def start(self) -> None:
+        self.run()
+
+
+@pytest.mark.parametrize("failure", [None, BrokenPipeError("closed")])
+def test_process_request_busy_and_oserror(
+    monkeypatch: pytest.MonkeyPatch, failure: OSError | None
+) -> None:
     srv = _server(monkeypatch)
     lock, shutdown, super_proc = MagicMock(), MagicMock(), MagicMock()
     lock.acquire.return_value = False
     monkeypatch.setattr(srv, "_active", lock)
     monkeypatch.setattr(srv, "shutdown_request", shutdown)
     monkeypatch.setattr(ThreadingHTTPServer, "process_request", super_proc)
+    monkeypatch.setattr(mod.threading, "Thread", _InlineThread)
 
     conn = MagicMock(spec=socket.socket)
+    conn.sendall.side_effect = failure
+    conn.makefile.return_value.__enter__.return_value.read1.return_value = b""
     srv.process_request(conn, CLIENT_ADDR)
     lock.acquire.assert_called_once_with(timeout=mod.ADMISSION_SECONDS)
+    conn.sendall.assert_called_once_with(mod.BUSY)
+    assert call(mod.READ_SECONDS) not in conn.settimeout.call_args_list
+    super_proc.assert_not_called()
+    shutdown.assert_called_once_with(conn)
+    # The place among the refusals is free again, whether the answer went out or not.
+    assert srv._refusals._value == mod.MAX_REFUSALS
+
+
+@pytest.mark.parametrize("failure", [None, BrokenPipeError("closed")])
+def test_process_request_past_the_refusal_limit_never_waits(
+    monkeypatch: pytest.MonkeyPatch, failure: OSError | None
+) -> None:
+    monkeypatch.setattr(mod, "MAX_REFUSALS", 0)
+    srv = _server(monkeypatch)
+    lock, shutdown, super_proc, thread = MagicMock(), MagicMock(), MagicMock(), MagicMock()
+    lock.acquire.return_value = False
+    monkeypatch.setattr(srv, "_active", lock)
+    monkeypatch.setattr(srv, "shutdown_request", shutdown)
+    monkeypatch.setattr(ThreadingHTTPServer, "process_request", super_proc)
+    monkeypatch.setattr(mod.threading, "Thread", thread)
+
+    conn = MagicMock(spec=socket.socket)
+    conn.send.side_effect = failure
+    srv.process_request(conn, CLIENT_ADDR)
     conn.setblocking.assert_called_once_with(False)
     conn.send.assert_called_once_with(mod.BUSY)
     conn.settimeout.assert_not_called()
+    thread.assert_not_called()
     super_proc.assert_not_called()
     shutdown.assert_called_once_with(conn)
-
-    broken = MagicMock(spec=socket.socket)
-    broken.send.side_effect = BrokenPipeError("closed")
-    srv.process_request(broken, CLIENT_ADDR)
-    assert shutdown.call_count == 2
 
 
 def test_process_request_releases_lock_on_base_exception(monkeypatch: pytest.MonkeyPatch) -> None:

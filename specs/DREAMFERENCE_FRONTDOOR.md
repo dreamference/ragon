@@ -453,7 +453,7 @@ Sizes are those of the audit: S is half a working day, M is 1, L is 2. "Audit n"
 | 25 | The Nodes page: table, drain, one-click pairing, caps | M | 8, 22 | `admin/fleet.py:58,286` | actions on several nodes exist; the page is missing; tracker #371 |
 | 26 | A cap and a queue for agent runs on the primary | M | 5 | the existing memory checks | not covered by the audit |
 | 27 | Holds: a benchmark or GPU job on a node moves traffic; on the primary it leaves the door open | S + M + M | 8, 10 | `model_gate_service.py` | missing; audit 13; depends on OP31 |
-| 28 | The advisor through the primary, only if it ships in 0.9.12 | M | 9 | `ragon-rs/advise/src/resolve.rs:1`, `client.rs:58` | missing; audit 12 |
+| 28 | The advisor through the primary, only if it ships in 0.9.12 | M | 9 | `ragon-rs/advise/src/resolve.rs:1`, `client.rs:58` | built (#1122): `advisor_pool.py`, `advisor_link_server.py`, `ragon-rs/src/advise/door.rs`; the check on two real machines is open |
 | 29 | The routing log | S | 10 | the gate's request line | missing |
 | 30 | Egress audit and air gap on the primary | S | 9 | `egress_audit.py:1025` | the audit exists; the cluster's connections are not declared |
 | 31 | The backup holds the certificate authority; restoring on another box is documented | S | 6 | the primary's backup | not covered by the audit |

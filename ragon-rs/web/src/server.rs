@@ -117,6 +117,34 @@ struct BrowserDevice(String);
 #[derive(Clone, Copy)]
 struct AppSession;
 
+/// What the caller is that `guard` admitted. A handler takes the limits of a phone bridge and of a
+/// `watch` device from this, not from the headers again: the session or device they name may have
+/// ended since, and a request that names nothing any more has no limits (bug #3131).
+#[derive(Clone, Copy)]
+pub(crate) struct AdmittedCaller {
+    /// A phone bridge: its session, its device or its binding key.
+    pub(crate) bridge: bool,
+    /// A paired device that may only watch.
+    pub(crate) watch: bool,
+}
+
+impl AdmittedCaller {
+    /// What the headers say now; `guard` asks before and after it checks the credential, so one that
+    /// ends or changes in between leaves its limits here.
+    fn read(server: &Server, headers: &HeaderMap) -> Self {
+        Self { bridge: server.is_bridge_caller(headers), watch: server.watch_device(headers) }
+    }
+
+    fn or(self, other: Self) -> Self {
+        Self { bridge: self.bridge || other.bridge, watch: self.watch || other.watch }
+    }
+
+    /// Whether the request is a phone bridge's; one that `guard` did not mark counts as one.
+    pub(crate) fn is_bridge(caller: Option<axum::Extension<Self>>) -> bool {
+        caller.is_none_or(|axum::Extension(caller)| caller.bridge)
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub(crate) enum BrowserDeviceStatus {
     Alive,
@@ -1176,6 +1204,10 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
                     if bridge_call && let Ok(value) = HeaderValue::from_str(binding_caller_mark()) {
                         request.headers_mut().insert(BINDING_CALLER_HEADER, value);
                     }
+                    request.extensions_mut().insert(AdmittedCaller {
+                        bridge: identity.is_binding(),
+                        watch: credential.device.as_ref().is_some_and(|device| device.watch),
+                    });
                     request.extensions_mut().insert(credential);
                     return secured(next.run(request).await);
                 }
@@ -1206,6 +1238,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     let app_route = app_call(request.method(), path)
         || (app_run_call(request.method(), path) && crate::app_session::scheduled_view_on(&server.config.codex_home));
     let app = app_route && server.app_session(peer, headers).await;
+    let named = AdmittedCaller::read(&server, headers);
     let refused = !public
         && !app
         && (!server.authenticated(path, headers) || (ui_page(path) && server.machine_credential_only(headers)));
@@ -1259,11 +1292,13 @@ if (state && sessionStorage.getItem('ragon-forge-return') !== state) {
         }
         return secured(response);
     }
+    let caller = named.or(AdmittedCaller::read(&server, headers));
     if matches!(path, "/ws" | "/ws/answers")
         && let Some(credential) = server.socket_credential(headers)
     {
         request.extensions_mut().insert(credential);
     }
+    request.extensions_mut().insert(caller);
     if let Some(device) = browser {
         request.extensions_mut().insert(device);
     }
@@ -2051,9 +2086,11 @@ async fn healthz(State(server): State<Arc<Server>>) -> Response {
 
 /// A 403 for a `watch` device on a route that changes something (SYNC §5.1, O4).
 fn refuse_watch(server: &Server, headers: &HeaderMap) -> Option<Response> {
-    server.watch_device(headers).then(|| {
-        json_response(StatusCode::FORBIDDEN, json!({ "error": "This device may watch threads only." }))
-    })
+    server.watch_device(headers).then(watch_refusal)
+}
+
+fn watch_refusal() -> Response {
+    json_response(StatusCode::FORBIDDEN, json!({ "error": "This device may watch threads only." }))
 }
 
 /// The largest message a socket takes: 64 MiB, 64 KiB for an answers-only link (short text only),
@@ -2178,6 +2215,12 @@ async fn websocket(
     let limit = socket_message_max(answers, public.as_ref().map(|hold| hold.message_max));
     let upgrade = upgrade.max_message_size(limit);
     let upgrade = if public.is_some() || answers { upgrade.max_frame_size(limit) } else { upgrade };
+    // A page can put its CSRF value (checked at the public door) only in a subprotocol, and a browser
+    // drops a socket whose answer selects none of those it offered.
+    let upgrade = match public.as_ref().and_then(|_| crate::public_signin::csrf_subprotocol(&headers)) {
+        Some(offered) => upgrade.protocols([offered]),
+        None => upgrade,
+    };
     let overlay = server.public_host(header_str(&headers, header::HOST));
     let route = crate::phone::route_of(crate::phone::host_of(&headers), overlay, server.through_proxy(&headers) && !overlay);
     let local_route = route != crate::phone::Route::Internet;
@@ -2377,6 +2420,7 @@ async fn automations_route(
     State(server): State<Arc<Server>>,
     browser: Option<axum::Extension<BrowserDevice>>,
     app: Option<axum::Extension<AppSession>>,
+    admitted: Option<axum::Extension<AdmittedCaller>>,
     headers: HeaderMap,
     method: Method,
     uri: axum::http::Uri,
@@ -2386,7 +2430,8 @@ async fn automations_route(
     // A primary node's hop (auth::DeviceKind::Node): the guard let it in on this route only.
     let node_hop = auth::node_device_for_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE));
     let node_watch = !server.owner_session(&headers) && node_hop.as_ref().is_some_and(|device| device.scope == auth::Scope::Watch);
-    if changes && (server.watch_device(&headers) || node_watch) {
+    let admitted_watch = admitted.is_none_or(|axum::Extension(admitted)| admitted.watch);
+    if changes && (admitted_watch || server.watch_device(&headers) || node_watch) {
         return json_response(StatusCode::FORBIDDEN, json!({ "error": "watch devices cannot modify automations" }));
     }
     if changes && !server.addresses.origin_ok(header_str(&headers, header::ORIGIN)) {
@@ -2426,7 +2471,7 @@ async fn automations_route(
         .unwrap_or_default();
     // `desktop=1` asks for the whole report of a run. A phone bridge gets the summary its automation
     // allows, whatever its request says (AU-2).
-    if caller.is_bridge() || server.is_bridge_caller(&headers) {
+    if caller.is_bridge() || AdmittedCaller::is_bridge(admitted) {
         query.remove("desktop");
     }
     let method_str = method.as_str().to_owned();
@@ -2999,10 +3044,10 @@ fn project_refusal(refusal: &crate::project_folders::Refusal) -> Response {
 }
 
 /// The project routes are the owner's page's: never a watch device's or a phone bridge's.
-fn refuse_project_caller(server: &Server, headers: &HeaderMap) -> Option<Response> {
-    refuse_watch(server, headers).or_else(|| {
-        server
-            .is_bridge_caller(headers)
+fn refuse_project_caller(server: &Server, caller: Option<axum::Extension<AdmittedCaller>>, headers: &HeaderMap) -> Option<Response> {
+    let watch = caller.is_some_and(|axum::Extension(caller)| caller.watch);
+    refuse_watch(server, headers).or_else(|| watch.then(watch_refusal)).or_else(|| {
+        AdmittedCaller::is_bridge(caller)
             .then(|| json_response(StatusCode::FORBIDDEN, json!({ "error": "bridge", "message": "A phone bridge makes no projects." })))
     })
 }
@@ -3014,8 +3059,8 @@ fn project_account(server: &Server) -> String {
 
 /// A new project's own folder, from its name (`{"name"}`): answers `{"path"}`, the root the page
 /// then sends in `project/create`, or a refusal (a name the account already has: 409 `taken`).
-async fn project_folder(State(server): State<Arc<Server>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Some(refused) = refuse_project_caller(&server, &headers) {
+async fn project_folder(State(server): State<Arc<Server>>, caller: Option<axum::Extension<AdmittedCaller>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if let Some(refused) = refuse_project_caller(&server, caller, &headers) {
         return refused;
     }
     let name = serde_json::from_slice::<serde_json::Value>(&body)
@@ -3033,8 +3078,13 @@ async fn project_folder(State(server): State<Arc<Server>>, headers: HeaderMap, b
 
 /// Takes back a folder [`project_folder`] made when the project itself could not be made: only one
 /// of this account's project folders, and only while it is empty (`remove_dir` refuses any other).
-async fn project_folder_remove(State(server): State<Arc<Server>>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
-    if let Some(refused) = refuse_project_caller(&server, &headers) {
+async fn project_folder_remove(
+    State(server): State<Arc<Server>>,
+    caller: Option<axum::Extension<AdmittedCaller>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(refused) = refuse_project_caller(&server, caller, &headers) {
         return refused;
     }
     let folder = query.get("folder").map(String::as_str).unwrap_or_default();
@@ -3057,9 +3107,14 @@ async fn project_own(State(server): State<Arc<Server>>, Query(query): Query<Hash
 /// One file into a project's own folder: `?folder=<the project's folder>&path=<relative path>`,
 /// the bytes as the body (at most 25 MB). The folders on the way are made; a name already there
 /// is numbered. Answers the relative path written.
-async fn project_file(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>, request: Request) -> Response {
+async fn project_file(
+    State(server): State<Arc<Server>>,
+    caller: Option<axum::Extension<AdmittedCaller>>,
+    Query(query): Query<HashMap<String, String>>,
+    request: Request,
+) -> Response {
     use crate::project_folders::Refusal;
-    if let Some(refused) = refuse_project_caller(&server, request.headers()) {
+    if let Some(refused) = refuse_project_caller(&server, caller, request.headers()) {
         return refused;
     }
     let account = project_account(&server);
@@ -3388,6 +3443,54 @@ mod tests {
         let app = Router::new().route("/ragon/v1/users/me", get(answer));
         tokio::spawn(async move { axum::serve(listener, app).await });
         addr
+    }
+
+    /// Bug #3131: a phone bridge's device or session that ends after `guard` admitted its request is
+    /// a phone bridge's to the handler still, and one that only watches still only watches.
+    #[tokio::test]
+    async fn a_handler_holds_a_bridge_to_its_limits_when_its_credential_ends_after_the_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        std::fs::create_dir_all(&server.config.state_dir).unwrap();
+        let state = server.config.state_dir.clone();
+        let ask = |method: &'static str, path: &'static str, cookie: String, end: Arc<dyn Fn() + Send + Sync>| {
+            let app = Router::new()
+                .route("/api/projects/folder", post(project_folder).delete(project_folder_remove))
+                .route("/api/projects/file", post(project_file))
+                .layer(axum::middleware::from_fn(move |request: Request, next: Next| {
+                    end();
+                    next.run(request)
+                }))
+                .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
+                .with_state(server.clone());
+            async move {
+                let request = axum::http::Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("host", "localhost:3100")
+                    .header("origin", "http://localhost:3100")
+                    .header("cookie", cookie)
+                    .body(axum::body::Body::from(r#"{"name":"From a phone"}"#))
+                    .unwrap();
+                let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+                let status = response.status().as_u16();
+                let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+                (status, serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"].clone())
+            }
+        };
+        for (method, path) in [
+            ("POST", "/api/projects/folder"),
+            ("DELETE", "/api/projects/folder?folder=x"),
+            ("POST", "/api/projects/file?folder=x&path=y"),
+        ] {
+            let (id, token) = auth::add_device(&state, "signal-bridge").unwrap();
+            let cookie = format!("{}={token}", auth::DEVICE_COOKIE);
+            assert_eq!(ask(method, path, cookie.clone(), Arc::new(|| ())).await, (403, json!("bridge")), "{method} {path}: a live device");
+            let state = state.clone();
+            let revoke = Arc::new(move || drop(auth::revoke_device(&state, &id)));
+            assert_eq!(ask(method, path, cookie, revoke).await, (403, json!("bridge")), "{method} {path}: a device revoked after the guard");
+        }
+        assert!(!crate::project_folders::projects_root(&server.config.codex_home).exists(), "no folder was made");
     }
 
     #[tokio::test]

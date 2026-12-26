@@ -94,19 +94,51 @@ def test_each_page_shows_the_address_as_link_and_text(code: str) -> None:
     assert re.search(r"(?<!\d)2[,.\u00a0]400", band)
 
 
+_SKIPPED_DIRS = {".git", ".venv", "node_modules", "target", "__pycache__"}
+
+
+def _files_naming(needle: str, root: Path) -> list[str]:
+    """Repository-relative paths of the files under root that contain needle.
+
+    In a git checkout this asks git (tracked files only); in a tree without .git
+    (a git-archive export) it walks the directory, so the answer is the same.
+    """
+    inside = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"], cwd=root, capture_output=True, text=True
+    )
+    if inside.returncode == 0 and inside.stdout.strip() == "true":
+        return subprocess.run(
+            ["git", "grep", "-lF", needle], cwd=root, capture_output=True, text=True
+        ).stdout.split()
+    raw = needle.encode("utf-8")
+    found = []
+    for folder, names, files in os.walk(root):
+        names[:] = [name for name in names if name not in _SKIPPED_DIRS]
+        for name in files:
+            path = Path(folder) / name
+            if path.is_file() and not path.is_symlink() and raw in path.read_bytes():
+                found.append(path.relative_to(root).as_posix())
+    return sorted(found)
+
+
 def test_the_address_is_written_in_one_source_file() -> None:
-    found = subprocess.run(
-        ["git", "grep", "-lF", BUILDER.COMPANIES_EMAIL],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    ).stdout.split()
+    found = _files_naming(BUILDER.COMPANIES_EMAIL, ROOT)
     sources = [
         path for path in found if not (path.startswith("website/") and path.endswith("index.html"))
     ]
     assert sources == ["website/src/website_builder.py"]
     builder = (WEBSITE / "src" / "website_builder.py").read_text(encoding="utf-8")
     assert builder.count(BUILDER.COMPANIES_EMAIL) == 1
+
+
+def test_the_address_search_works_in_a_tree_without_git(tmp_path: Path) -> None:
+    (tmp_path / "website" / "src").mkdir(parents=True)
+    (tmp_path / "website" / "src" / "b.py").write_text("x = 'a@b.c'\n", encoding="utf-8")
+    (tmp_path / "website" / "index.html").write_text("a@b.c", encoding="utf-8")
+    (tmp_path / "other.txt").write_text("nothing", encoding="utf-8")
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / ".venv" / "x.py").write_text("a@b.c", encoding="utf-8")
+    assert _files_naming("a@b.c", tmp_path) == ["website/index.html", "website/src/b.py"]
 
 
 def test_the_readme_and_the_sign_in_page_match_the_site() -> None:

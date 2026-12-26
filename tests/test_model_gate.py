@@ -1374,28 +1374,27 @@ def test_a_device_sign_in_goes_through_the_gate_and_its_neighbours_do_not(accoun
     assert (page.status, page.getheader("Location")) == (302, "https://box.local:3100/device")
     connection.close()
     assert StandIn.seen == [], "the engine saw none of them"
-    # A neighbour is no sign-in route: it goes where every other path goes.
-    with contextlib.suppress(urllib.error.HTTPError):
+    # A neighbour is no sign-in route: the gate serves no such path.
+    with pytest.raises(urllib.error.HTTPError) as unknown:
         post(port, "/api/accounts/deviceauth/approve", b"{}")
-    assert [path for _method, path, *_ in StandIn.seen] == ["/api/accounts/deviceauth/approve"]
+    assert unknown.value.code == 404
+    assert StandIn.seen == []
 
 
 def test_a_secondarys_gate_offers_no_device_sign_in(accounts_live):
-    """The exchange is bound to the primary's issuer: these go where every other path goes."""
+    """The exchange is bound to the primary's issuer: a secondary serves none of these."""
     write(accounts_live["state"], "node.json", {"node_id": "id-2", "secondary": True})
     port = accounts_live["port"]
     for path in (DEVICE_CODE, DEVICE_POLL):
-        with contextlib.suppress(urllib.error.HTTPError):
+        with pytest.raises(urllib.error.HTTPError) as unknown:
             post(port, path, b'{"client_id": "ragon"}')
+        assert unknown.value.code == 404, path
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     connection.request("GET", "/codex/device")
-    assert connection.getresponse().getheader("Location") is None
+    page = connection.getresponse()
+    assert (page.status, page.getheader("Location")) == (404, None)
     connection.close()
-    assert [path for _method, path, *_ in StandIn.seen] == [
-        DEVICE_CODE,
-        DEVICE_POLL,
-        "/codex/device",
-    ]
+    assert StandIn.seen == []
 
 
 # -- the first account is made on the node itself (specs/DREAMFERENCE_AUTH.md §8.6) ------------
