@@ -767,44 +767,68 @@ def test_quarantined_browser_download_opens(
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
 def test_quarantined_browser_download_isolates_workers_and_cleans_up_stubs(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Tracker #3331: parallel xdist workers stay inside STATE and leave no stub sleep running."""
+    """A worker must leave a live sibling alone, even if an old PID record names it."""
     other_ragon = tmp_path / "other" / "Ragon.app" / "Contents" / "Resources" / "ragon"
-    other_ragon.parent.mkdir(parents=True)
-    other_ragon.write_text("#!/bin/bash\nexec sleep 30\n", encoding="utf-8")
-    other_ragon.chmod(0o755)
-    sibling = subprocess.Popen([str(other_ragon)])
+    sibling = subprocess.Popen([str(other_ragon), "60"], executable=shutil.which("sleep"))
     try:
+        command = subprocess.check_output(
+            ["ps", "-ww", "-o", "command=", "-p", str(sibling.pid)], text=True
+        )
+        assert str(other_ragon) in command
+        monkeypatch.setitem(
+            _DOWNLOAD_STUBS,
+            "open",
+            f'echo {sibling.pid} >> "$STATE/pids"\n' + _DOWNLOAD_STUBS["open"],
+        )
         test_quarantined_browser_download_opens(
-            tmp_path / "race",
-            "refused",
-            {"BLOCKS": "0", "OPEN_WAIT_S": "1"},
-            False,
-            "not notarised opened",
+            tmp_path / "race", "refused", {"BLOCKS": "0"}, False, "not notarised opened"
         )
         assert sibling.poll() is None
-
-        worker_dir = tmp_path / "gw[0]"
-        test_quarantined_browser_download_opens(
-            worker_dir,
-            "opens",
-            {"NOTARISED": "1"},
-            True,
-            "The downloaded app opens.",
-        )
-        assert sibling.poll() is None
-        assert (worker_dir / "state" / "tmp").is_dir()
-        resolved = str(worker_dir.resolve())
-        ps = subprocess.run(
-            ["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True, check=True
-        ).stdout
-        leaked = [
-            line.strip() for line in ps.splitlines() if str(worker_dir) in line or resolved in line
-        ]
-        assert leaked == []
     finally:
         sibling.kill()
         sibling.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+def test_download_teardown_reaches_an_unregistered_sleep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        _DOWNLOAD_STUBS,
+        "open",
+        'sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$STATE/unregistered"\n'
+        + _DOWNLOAD_STUBS["open"],
+    )
+    test_quarantined_browser_download_opens(
+        tmp_path, "refused", {"BLOCKS": "0"}, False, "not notarised opened"
+    )
+    pid = (tmp_path / "state" / "unregistered").read_text().strip()
+    status = subprocess.run(["ps", "-p", pid, "-o", "stat="], capture_output=True, text=True)
+    assert status.returncode == 1 or (
+        status.returncode == 0 and status.stdout.lstrip().startswith("Z")
+    ), pid
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+def test_download_lookup_refuses_a_different_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        _DOWNLOAD_STUBS,
+        "pgrep",
+        "lookup() (\n" + _DOWNLOAD_STUBS["pgrep"] + ")\n"
+        'if [[ "$2" == */Contents/Resources/ragon ]]; then\n'
+        '  if lookup -f "$STATE/other/Ragon.app/Contents/Resources/ragon"; then touch "$STATE/wrong"; fi\n'
+        'fi\nlookup "$@"\n',
+    )
+    worker_dir = tmp_path / "gw[0]"
+    test_quarantined_browser_download_opens(
+        worker_dir, "opens", {"NOTARISED": "1"}, True, "The downloaded app opens."
+    )
+    assert (worker_dir / "state" / "tmp").is_dir()
+    assert not (worker_dir / "state" / "wrong").exists()
 
 
 def test_the_dmg_is_opened_as_a_download_before_it_is_uploaded() -> None:
