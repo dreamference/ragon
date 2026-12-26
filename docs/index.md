@@ -11,7 +11,7 @@ A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthrop
 
 [Ragon product page →](https://ragon.dreamference.ai/) · The source is on [GitHub](https://github.com/dreamference/ragon).
 
-Your own AI coding agent. On your desk. Ragon turns a supported machine into a private AI that codes, searches and answers for you, with no cloud account, no API bill and no telemetry.
+Your own AI coding agent. On your desk. Ragon turns a supported machine into a private AI that codes, searches and answers for you, with no cloud account, no API bill and no telemetry by default.
 
 ## Main paths { .visually-hidden }
 

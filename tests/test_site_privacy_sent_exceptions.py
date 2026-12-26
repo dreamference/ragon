@@ -257,5 +257,8 @@ def test_no_english_page_or_picture_says_that_nothing_leaves() -> None:
     for name in (*names, *pictures):
         text = (ROOT / name).read_text(encoding="utf-8")
         assert "Nothing leaves" not in text, name
-        for said in re.findall(r"(?i)(.{0,14})no telemetry(.{0,12})", text):
+        # The editor extension is a program of its own, without an export.
+        ours = text.replace("on your machine, sends no telemetry and connects only", "")
+        ours = re.sub(r"</text>\s*<text[^>]*>", " ", ours)  # the picture's lines are one sentence
+        for said in re.findall(r"(?i)(.{0,14})no telemetry(.{0,12})", ours):
             assert "by default" in " ".join(said).lower(), (name, said)
