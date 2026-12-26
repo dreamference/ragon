@@ -1136,7 +1136,9 @@ async fn a_tab_reaches_the_app_server_through_the_policy_and_ask_threads_get_the
     let started = json!({ "method": "item/started", "params": { "threadId": "t1", "turnId": "u1", "item": { "type": "fileChange", "id": "i1", "changes": [{ "path": "a.ts" }] } } });
     let approval = json!({ "id": 90, "method": "item/commandExecution/requestApproval", "params": { "threadId": "t1", "turnId": "u1", "itemId": "i2", "command": "ls",
         "additionalPermissions": { "network": { "enabled": true }, "fileSystem": null } } });
-    for sent in [started, approval] {
+    // The newer list of the same change is what the page has to show, also while the request waits.
+    let replaced = json!({ "method": "item/fileChange/patchUpdated", "params": { "threadId": "t1", "turnId": "u1", "itemId": "i1", "changes": [{ "path": "a.ts", "kind": { "type": "delete" }, "diff": "" }] } });
+    for sent in [started, replaced.clone(), approval, replaced] {
         reply.send(sent.clone()).unwrap();
         assert_eq!(browser.message().await, sent);
     }
