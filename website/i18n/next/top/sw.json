@@ -1,5 +1,5 @@
 {
-  "top.tagline": "Hakuna kinachotoka kwenye mashine.",
+  "top.tagline": "Kwa chaguo-msingi, hakuna telemetri inayotoka kwenye mashine.",
   "top.nav_label": "Juu",
   "top.features": "Vipengele",
   "top.menu_features": "Vipengele",
@@ -18,7 +18,7 @@
   "top.benchmarks": "Vipimo vya utendaji",
   "top.community": "Jumuiya",
   "top.d_terminal": "Omba badiliko kwenye hazina yako na ukague diff.",
-  "top.d_web": "Ask and Work kwenye kivinjari, kwenye mashine hii tu.",
+  "top.d_web": "Ask and Work kwenye kivinjari: kwenye mashine hii tu, au, kwenye nodi inayoishiriki, pia kutoka mtandao wako kwa akaunti ya Ragon inayohudumiwa na UI hii ya wavuti.",
   "top.d_phone": "Uliza swali na upate mstari wa hali kutoka kwenye mashine.",
   "top.d_node": "Endesha modeli kwenye DGX Spark, AMD Ryzen AI Max (Linux au Windows 11) au Apple silicon Mac.",
   "top.d_linux": "Unganisha kutoka PC yoyote ya Linux, au endesha nodi ya Linux yenye AMD Ryzen AI Max.",
@@ -38,5 +38,7 @@
   "top.d_proof": "Namba, pamoja na chanzo cha kila moja.",
   "top.discussions": "Majadiliano",
   "top.d_issues": "Ripoti hitilafu au omba kipengele.",
-  "top.d_discussions": "Uliza swali au shiriki jinsi unavyotumia Ragon."
+  "top.d_discussions": "Uliza swali au shiriki jinsi unavyotumia Ragon.",
+  "top.whitepaper": "Waraka (PDF)",
+  "top.d_whitepaper": "Waraka wa teknolojia"
 }

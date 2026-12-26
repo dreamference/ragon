@@ -72,6 +72,17 @@ pub struct Rebuilt {
     pub quarantined: Vec<PathBuf>,
 }
 
+/// `ERROR_UNTRUSTED_MOUNT_POINT`: Windows made the junction and will not let this session through it.
+const UNTRUSTED_MOUNT_POINT: i32 = 448;
+
+/// The first wanted link that `open` is refused on with that error.
+pub fn blocked_link(skills_root: &Path, wanted: &[LinkSet], open: impl Fn(&Path) -> io::Result<()>) -> Option<PathBuf> {
+    wanted
+        .iter()
+        .flat_map(|set| set.links.keys().map(|name| skills_root.join(format!("{LINK_PREFIX}{}", set.agent)).join(name)))
+        .find(|link| open(link).is_err_and(|error| error.raw_os_error() == Some(UNTRUSTED_MOUNT_POINT)))
+}
+
 /// Brings every `from-*` folder under `skills_root` to `wanted`.
 ///
 /// `stamp` names this run's quarantine folder. The whole pass holds one lock, because Night Shift
@@ -275,6 +286,21 @@ fn two_step_swap(new: &Path, old: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod path_tests {
     use super::*;
+
+    #[test]
+    fn a_link_this_session_may_not_follow_is_named() {
+        // #2734: Windows 11 26H2 over ssh makes a junction and then refuses to go through it (error 448).
+        let folder = crate::testing::scratch("blocked-link");
+        let link = folder.join("from-ragon/doc");
+        let set = LinkSet {
+            agent: "ragon".to_string(),
+            source: Source::Folder(folder.clone()),
+            links: BTreeMap::from([("doc".to_string(), folder.clone())]),
+        };
+        let refused = |_: &Path| Err(io::Error::from_raw_os_error(UNTRUSTED_MOUNT_POINT));
+        assert_eq!(blocked_link(&folder, std::slice::from_ref(&set), refused), Some(link));
+        assert_eq!(blocked_link(&folder, &[set], |_| Ok(())), None);
+    }
 
     #[test]
     fn a_junction_target_reads_back_in_its_plain_form() {

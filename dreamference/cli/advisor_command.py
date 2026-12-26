@@ -1,9 +1,11 @@
 """`ragon-admin advisor {setup,status,remove,text-only}`: the product surface of the Advisor pair."""
 
 import argparse
+import socket
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
@@ -20,8 +22,10 @@ from dreamference.advisor import (
     SshPeerStatus,
     SystemdHost,
 )
-from dreamference.advisor.hf_model_source import MANIFEST_SHA256
 from dreamference.advisor.link_authorization import STATE_REL
+from dreamference.advisor.stage_answers import StageAnswers
+from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR, StageLayout
+from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli.advisor_parser import AdvisorParser
 from dreamference.cli.advisor_usage_error import AdvisorUsageError
@@ -34,9 +38,14 @@ USAGE: Final[str] = (
     "status,remove [--purge],text-only {on,off}}"
 )
 WINDOWS_USAGE: Final[str] = (
-    "usage: ragon-admin advisor {setup --half {0,1} --peer NAME [--service-executable PATH],"
+    "usage: ragon-admin advisor {setup --half {0,1} --peer NAME,"
     "start,stop,restart,status,remove [--purge]}"
 )
+CHAIN_USAGE: Final[str] = (
+    "usage: ragon-admin advisor {setup --half {0,1} --peer NAME [--keep-desktop],"
+    "setup --machines A B C,status,remove [--purge],text-only {on,off}}"
+)
+RECORD_S: Final[float] = 10.0  # one round of questions to the other machines for `status`
 USAGE_EXIT: Final[int] = 2
 STATE_ON: Final[str] = "on"
 
@@ -45,17 +54,23 @@ class AdvisorCommand:
     """Runs the `advisor` group."""
 
     @staticmethod
-    def default_env(config_path: str | None = None) -> AdvisorEnv:
+    def _enabled(feature: str, config_path: str | None) -> bool:
+        """Whether `[features]` of the settings file has `feature = true`; anything else is off."""
+        features = ConfigFileStorageManager.load_config_dict(
+            ConfigPathResolver.resolve_path(config_path)
+        ).get("features")
+        return isinstance(features, dict) and features.get(feature) is True
+
+    @classmethod
+    def chain_enabled(cls, config_path: str | None = None) -> bool:
+        """Whether an advisor on three Macs can be set up here."""
+        return sys.platform != _WINDOWS and cls._enabled("advisor_mac_chain", config_path)
+
+    @classmethod
+    def default_env(cls, config_path: str | None = None) -> AdvisorEnv:
         """The environment of this build: the real engine, Hugging Face source, ssh probe and host."""
         windows = sys.platform == _WINDOWS
-        features = (
-            ConfigFileStorageManager.load_config_dict(
-                ConfigPathResolver.resolve_path(config_path)
-            ).get("features")
-            if windows
-            else None
-        )
-        enabled = isinstance(features, dict) and features.get("advisor_windows_pair") is True
+        enabled = windows and cls._enabled("advisor_windows_pair", config_path)
         root = Path.home() / STATE_REL
         pair = AdvisorPair()
 
@@ -70,32 +85,63 @@ class AdvisorCommand:
             except PairRefusedError:
                 return None
 
-        engine = ProcessAdvisorEngine(root, peer_address)
-        engine.peer_ready = lambda: SshPeerStatus(pair).ready(peer_name())
-        return AdvisorEnv(
+        def others() -> dict[int, StageRecord | None]:
+            asked = AdvisorState.read(root).others()
+            return StageAnswers.ask(asked, SshPeerStatus(pair).record, RECORD_S)
+
+        def front() -> bool:
+            name = AdvisorState.read(root).others().get(0)
+            return name is not None and SshPeerStatus(pair).ready(name)
+
+        def engine(layout: StageLayout) -> ProcessAdvisorEngine:
+            made = ProcessAdvisorEngine(root, peer_address)
+            made.layout, made.peer_ready, made.others = layout, front, others
+            return made
+
+        env = AdvisorEnv(
             root=root,
-            engine=engine,
+            engine=engine(PAIR),
             source=HuggingFaceSource(),
             system=SystemdHost(),
             probe=SshLinkProbe(),
             keys=SshLinkKeys(pair),
-            manifest_sha256=MANIFEST_SHA256,
+            manifest_sha256=PAIR.manifest,
             peer_id=lambda peer: pair.trust(peer).node,
             windows=windows,
             windows_service=WindowsServiceManager() if windows else None,
             windows_pair_enabled=enabled,
         )
+        chain = replace(
+            env,
+            engine=engine(MAC_CHAIN),
+            source=HuggingFaceSource(layout=MAC_CHAIN),
+            manifest_sha256=MAC_CHAIN.manifest,
+            layout=MAC_CHAIN,
+            own_names=cls._own_names,
+        )
+        if cls.chain_enabled(config_path):
+            env.chain = chain.chain = chain
+        return chain if AdvisorState.read(root).machines else env
 
     @staticmethod
-    def _parser(windows: bool) -> argparse.ArgumentParser:
+    def _own_names() -> set[str]:
+        """This machine's node id and its host name, with and without the domain."""
+        from dreamference.node.node_identity import NodeIdentity
+
+        host = socket.gethostname()
+        return {NodeIdentity.read() or "", host, host.partition(".")[0]} - {""}
+
+    @staticmethod
+    def _parser(windows: bool, chain: bool) -> argparse.ArgumentParser:
         parser = AdvisorParser(prog="ragon-admin advisor", add_help=False)
         sub = parser.add_subparsers(dest="sub", parser_class=AdvisorParser, required=True)
         setup = sub.add_parser("setup")
-        setup.add_argument("--half", type=int, choices=(0, 1), required=True)
-        setup.add_argument("--peer", required=True)
+        setup.add_argument("--half", type=int, choices=(0, 1), required=not chain)
+        setup.add_argument("--peer", required=not chain)
         setup.add_argument("--keep-desktop", action="store_true")
+        if chain:
+            setup.add_argument("--machines", nargs=MAC_CHAIN.stages)
         if windows:
-            setup.add_argument("--service-executable", type=Path)
             for verb in ("start", "stop", "restart"):
                 sub.add_parser(verb)
         sub.add_parser("status")
@@ -104,6 +150,20 @@ class AdvisorCommand:
         text = sub.add_parser("text-only")
         text.add_argument("state", choices=("on", "off"))
         return parser
+
+    @staticmethod
+    def _machines(args: argparse.Namespace) -> list[str] | None:
+        """The three machines of a setup; None for a pair and for every other subcommand.
+
+        Raises:
+            AdvisorUsageError: A setup names both kinds, or neither in full.
+        """
+        if not hasattr(args, "machines"):
+            return None
+        pair = (args.half, args.peer)
+        if None in pair if args.machines is None else pair != (None, None):
+            raise AdvisorUsageError("name the half and the peer, or the three machines")
+        return args.machines
 
     @classmethod
     def run(cls, argv: Sequence[str], env: AdvisorEnv | None = None) -> int:
@@ -118,17 +178,21 @@ class AdvisorCommand:
         """
         env = env or cls.default_env()
         try:
-            args = cls._parser(env.windows).parse_args(list(argv))
+            args = cls._parser(env.windows, env.chain is not None).parse_args(list(argv))
+            machines = cls._machines(args)
         except AdvisorUsageError:
-            print(WINDOWS_USAGE if env.windows else USAGE)
+            print(WINDOWS_USAGE if env.windows else CHAIN_USAGE if env.chain else USAGE)
             return USAGE_EXIT
-        service = AdvisorService(env)
+        service = AdvisorService(env.chain if machines and env.chain else env)
         handlers: dict[str, Callable[[], int]] = {
-            "setup": lambda: service.setup(
-                args.half,
-                args.peer,
-                args.keep_desktop,
-                service_executable=getattr(args, "service_executable", None),
+            "setup": lambda: (
+                service.setup_chain(machines)
+                if machines
+                else service.setup(
+                    args.half,
+                    args.peer,
+                    args.keep_desktop,
+                )
             ),
             "status": service.status,
             "remove": lambda: service.remove(args.purge),

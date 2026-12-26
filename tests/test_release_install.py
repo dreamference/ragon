@@ -394,6 +394,7 @@ if [ "$1 $2" = "-m venv" ]; then
     echo "home = /usr/bin" > "$3/pyvenv.cfg"
     cat > "$3/bin/python" <<EOF
 #!/bin/sh
+[ "\$*" = "-m pip --version" ] && exit 0
 echo "\$*" >> "\$HOME/pip.log"
 mkdir -p "$3/lib/python3.12/site-packages/dreamference-9.9.9.dist-info"
 echo "Name: dreamference" > "$3/lib/python3.12/site-packages/dreamference-9.9.9.dist-info/METADATA"

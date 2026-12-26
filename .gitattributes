@@ -31,3 +31,7 @@ tests/golden/windows_service/service.json text eol=lf
 docs/dev/swe-bench/gate-slice-100.txt text eol=lf
 # Many branches append a line to the list of open bugs with a failing test.
 tests/known_bugs.txt merge=union
+# Compared byte for byte with what the website builder writes (#2619).
+website/.well-known/security.txt text eol=lf
+# The protocol types are compared with what the binary writes, which is LF on every system.
+desktop/ui/src/protocol/**/*.ts text eol=lf

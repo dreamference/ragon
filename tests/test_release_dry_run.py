@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import threading
+import tomllib
 import urllib.request
 from pathlib import Path
 from typing import Any, Final
@@ -353,6 +354,8 @@ def test_account_browser_check_uses_only_the_current_release_build_artifact() ->
     test = job["steps"][-1]
     assert test["env"]["RAGON_E2E_REQUIRE"] == "1"
     assert "tests/test_accounts_page_browser.py" in test["run"]
+    # The create-account form of the sign-in page is pressed by this one (tracker 3051).
+    assert "tests/test_accounts_signin_browser.py" in test["run"]
     assert "tests/test_web_ask_browser_gated.py" in test["run"]
     assert test["env"]["RAGON_BROWSER_E2E_MODULES"] == "${{ runner.temp }}/pw"
 
@@ -637,6 +640,18 @@ def test_programs_with_their_own_lockfile_run_their_whole_suite_and_stop_a_relea
     }
     assert "continue-on-error" not in job
     assert whole == programs, f"no blocking step runs the whole suite of {programs - whole}"
+
+
+def test_the_file_index_that_ships_cannot_be_told_its_free_memory() -> None:
+    """Only `ragon-docs`'s own tests build its `test-host` feature (tracker #4099)."""
+    crate = tomllib.loads((ROOT / "ragon-docs-rs/Cargo.toml").read_text(encoding="utf-8"))
+    assert crate["features"] == {"test-host": []}, "nothing turns it on by default"
+    assert crate["dev-dependencies"]["ragon-docs"] == {"path": ".", "features": ["test-host"]}
+    assert "ragon-docs" not in crate["dependencies"]
+    text = (WORKFLOWS / "release-build.yml").read_text(encoding="utf-8")
+    assert '! grep -aq RAGON_DOCS_TEST_MEM "$bin/ragon-docs"' in text, "the built program is read"
+    builder = (ROOT / "dreamference/runner/codex_branded_builder.py").read_text(encoding="utf-8")
+    assert "test-host" not in builder and "--all-features" not in builder
 
 
 def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() -> None:

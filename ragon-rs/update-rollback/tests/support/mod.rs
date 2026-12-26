@@ -596,6 +596,9 @@ impl Host for Machine {
     fn needs_administrator(&self) -> bool {
         true
     }
+    fn trusted(&self, _path: &Path) -> Result<()> {
+        Ok(())
+    }
     fn guards(&self) -> Result<()> {
         assert!(self.guarded, "asked before the starts were guarded");
         self.guards.clone()

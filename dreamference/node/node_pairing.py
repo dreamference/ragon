@@ -2672,8 +2672,8 @@ class NodePairing:
         root = Path.home() / STATE_REL
         node_id = record["node"]
 
-        def recorded(stage: "OwnStage") -> str:
-            return stage.state.peer_node
+        def recorded(stage: "OwnStage") -> set[str]:
+            return stage.state.nodes()
 
         @contextlib.contextmanager
         def checked() -> Iterator[None]:

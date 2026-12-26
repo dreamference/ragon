@@ -302,16 +302,36 @@ impl RlimitHost {
     }
 }
 
+/// The GiB of free memory, of 64 and with no earlyoom, that a test gives an [`RlimitHost`] in
+/// place of the machine's own. Compiled only with `test-host`: a built program never reads it.
+#[cfg(feature = "test-host")]
+fn test_available() -> Option<u64> {
+    let gib = std::env::var("RAGON_DOCS_TEST_MEM_AVAILABLE_GIB").ok()?;
+    Some(gib.parse::<u64>().ok()?.saturating_mul(GIB))
+}
+
 impl Host for RlimitHost {
     fn mem_available(&self) -> u64 {
+        #[cfg(feature = "test-host")]
+        if let Some(bytes) = test_available() {
+            return bytes;
+        }
         meminfo("MemAvailable:")
     }
 
     fn mem_total(&self) -> u64 {
+        #[cfg(feature = "test-host")]
+        if test_available().is_some() {
+            return 64 * GIB;
+        }
         meminfo("MemTotal:")
     }
 
     fn earlyoom_percent(&self) -> Option<f64> {
+        #[cfg(feature = "test-host")]
+        if test_available().is_some() {
+            return None;
+        }
         SystemdHost.earlyoom_percent()
     }
 

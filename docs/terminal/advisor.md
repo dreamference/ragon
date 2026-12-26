@@ -11,7 +11,9 @@ The advisor is a second, larger model that you can ask for advice when a task is
 - About 204 GB of free disk space on each node. Each node keeps all of the model's files, because every file holds parts of both halves.
 - A fast network link between the two nodes.
 
-A native Windows node cannot be one of the two yet. Its node program does not answer the requests that the halves send each other, so setup refuses on either node and changes nothing.
+Two native Windows nodes can be the pair instead, as a preview of its own: see [Two Windows nodes](#two-windows-nodes-preview). A Windows node and a DGX Spark cannot share one advisor.
+
+A larger set-up on three Macs has [a page of its own](advisor-three-macs.md).
 
 While an advisor is set up, it may use nearly all of each node's memory, and those two nodes serve the advisor only: search, image search, speech-to-text, mail, the code forge and the desktop session are off there until you remove the advisor.
 
@@ -56,6 +58,35 @@ For one session, set the environment variable `RAGON_ADVISOR_LEVEL` before you s
 
 A node that only announces an advisor on the network is never asked by a session, also when you have paired it. Of the two nodes, only the one that runs the first half (`--half 0`) has an address to ask on its own. Other machines ask through the primary of the cluster that both nodes belong to; they never connect to the advisor nodes. A session also does not ask on its own when you keep [hooks](hooks.md) in `~/.ragon/hooks.json`.
 
+## Two Windows nodes (preview)
+
+!!! warning "This release cannot set the pair up yet"
+    The engine program for Windows, `ragon-advisor-packed.exe`, and the packed model halves are not in a release yet. Setup names the missing program and starts nothing.
+
+Both computers need the native Ragon node, each paired with the other. The preview is off until you switch it on in `~/.config/dreamference/config.toml` on both:
+
+```toml
+[features]
+advisor_windows_pair = true
+```
+
+Each computer then runs its half as the Windows service `RagonAdvisor`, under an account of its own. The service starts only when you start it, also after a restart of the computer.
+
+`ragon-admin advisor status` has a line for each half, for example:
+
+```text
+Windows service: running.
+Stage 0 on this box: loaded, but without the other half (the link was lost).
+Stage 1 on SECOND: not connected.
+Sessions can continue without advice.
+```
+
+When the other computer is off, restarts or loses the network, the session goes on. It shows “The advisor did not answer. Continuing without advice.” each time it wanted to ask. The first half connects again by itself.
+
+With the switch off, nothing is installed, started or opened to the network, and the node refuses the other computer's requests. Switching the preview off does not stop a half that runs. To end a pair, run `ragon-admin advisor remove` on both computers. It deletes the service, its key, its firewall rule and what the node answered with. Uninstalling the node deletes the same on that computer, but not the pairing on the other one.
+
+An update of the node stops the advisor. Both halves have to run the same engine program, so update both computers and set both up again.
+
 ## What a consultation sends
 
 A consultation you ask for sends your question and the folder's uncommitted changes (`git diff HEAD`, cut short when it is very long) to the advisor node.
@@ -64,7 +95,7 @@ A consultation the session starts sends more: your messages in the session, its 
 
 The changes are the file contents as they stand in the diff, so anything secret in them is sent too, and so is anything secret in a message or a command's output. Commit, stash or remove what the advisor should not see before you ask, and set the level to `off`, or `RAGON_ADVISOR_LEVEL` to `off` for one session, when nothing should be sent on its own.
 
-The advisor node is one of your own machines. Air gap limits a consultation to the paired node on your network. If the advisor cannot be reached, you get the reason and no advice.
+The advisor node is one of your own machines. Air gap limits a consultation to the paired node on your network. If the advisor cannot be reached when you ask, you get the reason and no advice.
 
 ## Limits
 

@@ -2117,5 +2117,6 @@
   "admin.messageLog.messageLogText.older": "Mensagens mais antigas",
   "admin.messageLog.messageLogText.newer": "Mensagens mais recentes",
   "admin.messageLog.messageLogText.loading": "Lendo o registro de mensagens…",
-  "admin.messageLog.messageLogText.failed": "Não foi possível ler o registro de mensagens."
+  "admin.messageLog.messageLogText.failed": "Não foi possível ler o registro de mensagens.",
+  "admin.shell.en.browserOnlyAdmin": "O Admin deste nó é aberto no navegador, no próprio nó."
 }

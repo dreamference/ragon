@@ -2117,5 +2117,6 @@
   "admin.messageLog.messageLogText.older": "Daha eski mesajlar",
   "admin.messageLog.messageLogText.newer": "Daha yeni mesajlar",
   "admin.messageLog.messageLogText.loading": "Mesaj günlüğü okunuyor…",
-  "admin.messageLog.messageLogText.failed": "Mesaj günlüğü okunamadı."
+  "admin.messageLog.messageLogText.failed": "Mesaj günlüğü okunamadı.",
+  "admin.shell.en.browserOnlyAdmin": "Bu düğümün Admin sayfası, düğümün kendisinde tarayıcıda açılır."
 }

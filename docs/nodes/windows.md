@@ -53,7 +53,7 @@ If you allowed SSH, the installer then offers to ask an existing primary to pair
 
 ## What works
 
-- **Coding agent**: the default model serves your terminal, the desktop app, VS Code and computers on your network.
+- **Coding agent**: the default model serves your terminal, the desktop app, VS Code and other computers on your network, on networks set to Private or Domain in Windows, not on Public ones.
 - **Structured output**: JSON schema and constrained output.
 - **Images**: not supported; an image request gets an HTTP 400 error.
 

@@ -1,0 +1,447 @@
+//! Commands and session starts as a user gets them: each runs the launcher's own entry
+//! (`prepare_args`) with the words typed after `ragon`, in a process of its own. `ragon-code`,
+//! `ragon-docs`, the model server and Claude Code's installer are stand-ins.
+#![cfg(unix)]
+
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const WORDS: &str = "RAGON_ENTRY_WORDS";
+const BEGIN: &str = "<<<ragon begins>>>\n";
+const ARG: &str = "<<<arg>>>";
+
+/// The child's half: the launcher's start with the words in [`WORDS`]. A launcher command ends the
+/// process itself; a session start returns what it would hand to Codex, printed here. Without the
+/// variable this is no test.
+#[core::prelude::v1::test]
+fn ragon_child() {
+    let Ok(words) = std::env::var(WORDS) else { return };
+    let words: Vec<String> = serde_json::from_str(&words).unwrap();
+    let command = clap::Command::new("ragon")
+        .subcommand(clap::Command::new("exec").arg(clap::Arg::new("prompt")))
+        .subcommand(clap::Command::new("resume"))
+        .arg(clap::Arg::new("config").short('c').long("config").action(clap::ArgAction::Append).global(true))
+        .arg(clap::Arg::new("prompt"));
+    let args = std::iter::once("ragon".to_string()).chain(words).map(OsString::from).collect();
+    print!("{BEGIN}");
+    std::io::stdout().flush().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    match runtime.block_on(ragon_launcher::prepare_args(&command, args)) {
+        Ok(args) => {
+            for arg in args {
+                println!("{ARG}{}", arg.to_string_lossy());
+            }
+            std::process::exit(0);
+        }
+        Err(error) => {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+    }
+}
+
+struct Run {
+    code: Option<i32>,
+    out: String,
+    err: String,
+    pid: u32,
+}
+
+impl Run {
+    /// What a session start hands to Codex, one argument a line.
+    fn args(&self) -> String {
+        assert_eq!(self.code, Some(0), "{}{}", self.out, self.err);
+        let args: Vec<&str> = self.out.lines().filter_map(|line| line.split_once(ARG).map(|(_, arg)| arg)).collect();
+        assert!(!args.is_empty(), "nothing for Codex: {}{}", self.out, self.err);
+        args.join("\n")
+    }
+}
+
+fn child_args() -> [&'static str; 4] {
+    ["--exact", "ragon_child", "--nocapture", "--test-threads=1"]
+}
+
+fn words_json(words: &[&str]) -> String {
+    serde_json::to_string(words).unwrap()
+}
+
+/// `ragon <words>` typed in `dir`, without a terminal.
+fn ragon(dir: &Path, words: &[&str]) -> Run {
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(child_args())
+        .current_dir(dir)
+        .env(WORDS, words_json(words))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let end = child.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&end.stdout).into_owned();
+    let out = out.split_once(BEGIN).unwrap_or_else(|| panic!("the child did not start: {out}")).1.to_string();
+    Run { code: end.status.code(), out, err: String::from_utf8_lossy(&end.stderr).into_owned(), pid }
+}
+
+/// A model server on loopback: it lists one model and knows nothing else.
+fn model_server() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut head = Vec::new();
+                let mut buffer = [0; 4096];
+                while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+                    match stream.read(&mut buffer) {
+                        Ok(read) if read > 0 => head.extend_from_slice(&buffer[..read]),
+                        _ => return,
+                    }
+                }
+                let (status, body) = if head.starts_with(b"GET /v1/models ") {
+                    ("200 OK", r#"{"object":"list","data":[{"id":"m","object":"model","max_model_len":32768}]}"#)
+                } else {
+                    ("404 Not Found", "")
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    host
+}
+
+fn program(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("#!/bin/sh\n{script}")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn set_env(name: &str, value: impl AsRef<std::ffi::OsStr>) {
+    // SAFETY: each case has its own process (test_home.rs) and sets these before it starts a child.
+    unsafe { std::env::set_var(name, value) };
+}
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap())
+}
+
+fn user_config() -> PathBuf {
+    home().join(".config/dreamference/config.toml")
+}
+
+/// The machine of a case: a model server, stand-ins for the two index programs (each logs how it
+/// was called) and an empty project folder, returned.
+fn machine() -> PathBuf {
+    let home = home();
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let bin = home.join("stand-ins");
+    let log = |name: &str| bin.join(format!("{name}.log"));
+    program(
+        &bin.join("ragon-code"),
+        &format!(
+            "echo \"$@\" >>'{}'\nif [ \"$1\" = prompt-block ]; then\n if [ \"$2\" = --tools ]; then echo '# Code navigation'; echo 'Use the `code_*` tools.'\n else echo '# Code navigation'; echo 'Run ragon-code.'; fi\nfi\n",
+            log("ragon-code").display()
+        ),
+    );
+    program(
+        &bin.join("ragon-docs"),
+        &format!(
+            "echo \"$@\" >>'{}'\nif [ \"$1\" = prompt-block ]; then echo '# Your documents'; echo 'stand-in collection'; fi\n",
+            log("ragon-docs").display()
+        ),
+    );
+    set_env("RAGON_CODE_BIN", bin.join("ragon-code"));
+    set_env("RAGON_DOCS_BIN", bin.join("ragon-docs"));
+    set_env("DREAMFERENCE_VLLM_HOST", model_server());
+    project
+}
+
+fn called(name: &str) -> String {
+    std::fs::read_to_string(home().join("stand-ins").join(format!("{name}.log"))).unwrap_or_default()
+}
+
+#[test]
+fn a_session_start_starts_the_document_index_bound_to_its_own_process() {
+    let project = machine();
+    let run = ragon(&project, &["exec", "hi"]);
+    let args = run.args();
+    assert!(args.contains("mcp_servers.ragon_docs.command="), "{args}");
+    let wanted = format!("session --parent-pid {}", run.pid);
+    // Started beside the session, so the line may follow the start.
+    let limit = Instant::now() + Duration::from_secs(60);
+    while !called("ragon-docs").lines().any(|line| line == wanted) {
+        assert!(Instant::now() < limit, "no `{wanted}` among the calls: {}{}", called("ragon-docs"), run.err);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_code_tools_are_off_when_the_variable_or_the_config_says_so() {
+    let project = machine();
+    let offered = || ragon(&project, &["exec", "hi"]).args().contains("mcp_servers.ragon_code.command=");
+    assert!(offered(), "on unless switched off");
+    for off in ["0", "false", "no", "off", "OFF"] {
+        set_env("DREAMFERENCE_RAGON_CODE_TOOLS", off);
+        assert!(!offered(), "DREAMFERENCE_RAGON_CODE_TOOLS={off}");
+    }
+    set_env("DREAMFERENCE_RAGON_CODE_TOOLS", "");
+    assert!(offered(), "a blank variable says nothing");
+    write(&user_config(), "ragon_code_tools = false\n");
+    assert!(!offered(), "ragon_code_tools = false");
+    set_env("DREAMFERENCE_RAGON_CODE_TOOLS", "1");
+    assert!(offered(), "the variable wins over the file");
+}
+
+#[test]
+fn an_interactive_start_names_the_advisor_node_and_level_it_consults() {
+    use ragon_advise::setup;
+
+    let project = machine();
+    let state = home().join("advisor-state");
+    let url = "http://127.0.0.1:8730";
+    let (key, peers) = (b"fixture local key", b"ssh-ed25519 fixture peer key");
+    write(&state.join("link.key"), std::str::from_utf8(key).unwrap());
+    write(&state.join("link.peers"), std::str::from_utf8(peers).unwrap());
+    write(&state.join("link.bind"), &setup::binding_digest("peer", url, "", b"", key, peers));
+    let recorded = serde_json::json!({"installed": true, "half": 0, "peer": "peer", "url": url, "ca_file": ""});
+    write(&state.join("state.json"), &recorded.to_string());
+    set_env("RAGON_ADVISOR_STATE_DIR", &state);
+
+    let line = "advisor: this box (auto consults)";
+    let run = ragon(&project, &["hello"]);
+    run.args();
+    assert!(run.err.lines().any(|said| said == line), "{}", run.err);
+    write(&user_config(), "[advisor]\nlevel = \"verdict\"\n");
+    let run = ragon(&project, &["hello"]);
+    run.args();
+    assert!(run.err.lines().any(|said| said == "advisor: this box (verdict consults)"), "{}", run.err);
+    // Nobody reads the start of `exec`.
+    let run = ragon(&project, &["exec", "hi"]);
+    run.args();
+    assert!(!run.err.contains("advisor: this box"), "{}", run.err);
+}
+
+#[test]
+async fn prompt_show_prints_the_text_a_session_would_get() {
+    use ragon_launcher::prompt;
+
+    let project = machine();
+    let codex_home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+    let composed = async |chosen: &prompt::Prompt| {
+        prompt::compose(chosen, &prompt::current_parts(&codex_home, chosen, &project).await)
+    };
+
+    let show = ragon(&project, &["prompt", "show", "--composed"]);
+    assert_eq!(show.code, Some(0), "{}", show.err);
+    let default = prompt::resolve(&codex_home).prompt;
+    assert_eq!(show.out, composed(&default).await);
+    assert!(show.out.contains("# Your documents\nstand-in collection"), "{}", show.out);
+
+    let ask = ragon(&project, &["prompt", "show", "ask", "--composed"]);
+    assert_eq!(ask.code, Some(0), "{}", ask.err);
+    assert_ne!(ask.out, show.out);
+    assert!(ask.out.contains("Use the `code_*` tools."), "{}", ask.out);
+    // The same text as for `ask` chosen for new sessions.
+    write(&user_config(), "ragon_prompt = \"ask\"\n");
+    let chosen = prompt::resolve(&codex_home).prompt;
+    assert_eq!(chosen.name, "ask");
+    assert_eq!(ask.out, composed(&chosen).await);
+
+    let plain = ragon(&project, &["prompt", "show"]);
+    assert_eq!(plain.out, format!("{}\n", ask.out), "without --composed: the chosen prompt, a line end added");
+    assert!(plain.err.contains(&format!("ask: {} chars; blocks: ", ask.out.chars().count())), "{}", plain.err);
+}
+
+#[test]
+fn prompt_use_writes_the_users_file_and_the_next_list_marks_it() {
+    let project = machine();
+    write(&user_config(), "# mine\nmodel = \"m\"\n");
+    let used = ragon(&project, &["prompt", "use", "high-swe"]);
+    assert_eq!(used.code, Some(0), "{}", used.err);
+    assert!(used.out.contains("Prompt: high-swe for new sessions"), "{}", used.out);
+    let written = std::fs::read_to_string(user_config()).unwrap();
+    assert!(written.starts_with("# mine\nmodel = \"m\"\n"), "{written}");
+    assert!(written.contains("ragon_prompt = \"high-swe\""), "{written}");
+    assert!(!project.join("dreamference.toml").exists());
+
+    let list = ragon(&project, &["prompt", "list"]).out;
+    assert!(list.starts_with("Prompt for new sessions: high-swe ("), "{list}");
+    assert!(list.lines().any(|line| line.trim_start().starts_with("high-swe ") && line.ends_with("← new sessions")), "{list}");
+
+    let unknown = ragon(&project, &["prompt", "use", "no-such-prompt"]);
+    assert_eq!(unknown.code, Some(1), "{}{}", unknown.out, unknown.err);
+    assert_eq!(std::fs::read_to_string(user_config()).unwrap(), written);
+}
+
+#[test]
+fn airgapped_with_a_thread_reports_that_sessions_level() {
+    let project = machine();
+    ragon_launcher::airgapped::command(Some("thread-a"), "on");
+
+    let first = |thread: &str| {
+        let run = ragon(&project, &["airgapped", "--thread", thread]);
+        assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
+        run.out.lines().next().unwrap_or_default().to_string()
+    };
+    let (a, b) = (first("thread-a"), first("thread-b"));
+    assert!(a.starts_with("Airgapped: on ("), "{a}");
+    assert!(b.starts_with("Airgapped: off ("), "another session keeps the configured level: {b}");
+}
+
+/// A project with one of each of Claude Code's files, in a folder Ragon trusts.
+fn claude_project() -> PathBuf {
+    let project = machine().canonicalize().unwrap();
+    let codex_home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+    write(&codex_home.join("config.toml"), &format!("[projects.\"{}\"]\ntrust_level = \"trusted\"\n", project.display()));
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    write(&project.join("CLAUDE.md"), "Project rules.\n");
+    write(
+        &project.join(".claude/settings.json"),
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"./check-command.sh"}]}]}}"#,
+    );
+    write(
+        &project.join(".claude/agents/reviewer.md"),
+        "---\nname: reviewer\ndescription: Reviews a change\ntools: Read, Grep\n---\nReview it.\n",
+    );
+    write(&project.join(".mcp.json"), r#"{"mcpServers":{"tickets":{"command":"tickets-server"}}}"#);
+    project
+}
+
+#[test]
+fn compat_status_and_doctor_name_the_mode_and_each_of_the_projects_files() {
+    let project = claude_project();
+    let out = |words: &[&str]| {
+        let run = ragon(&project, words);
+        assert_eq!(run.code, Some(0), "{words:?}: {}{}", run.out, run.err);
+        run.out
+    };
+
+    assert!(out(&["compat", "status"]).starts_with("Compatibility mode: off (from "));
+    out(&["compat", "use", "claude"]);
+    assert!(out(&["compat"]).starts_with("Compatibility mode: claude (from "));
+
+    let doctor = out(&["compat", "doctor"]);
+    for wanted in [
+        "Compatibility mode: claude (from ".to_string(),
+        "Hooks: 1 group(s) from Claude Code's settings files:".to_string(),
+        "  PreToolUse [Bash] -> ./check-command.sh".to_string(),
+        "Agents: 1 from .claude/agents".to_string(),
+        "  reviewer, read-only (".to_string(),
+        "Memory: 1 Claude instruction file(s)".to_string(),
+        format!("  {} (15 bytes)", project.join("CLAUDE.md").display()),
+        "MCP servers: 1 from .mcp.json and ~/.claude.json:".to_string(),
+        "  tickets (project scope): waits for `ragon compat mcp approve`".to_string(),
+    ] {
+        assert!(doctor.contains(&wanted), "missing {wanted:?} in:\n{doctor}");
+    }
+    out(&["compat", "mcp", "approve", "tickets"]);
+    let doctor = out(&["compat", "doctor"]);
+    assert!(doctor.contains("  tickets (project scope): approved"), "{doctor}");
+}
+
+#[test]
+fn compat_mcp_lists_approves_and_revokes_what_the_project_offers() {
+    let project = claude_project();
+    let approvals = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("compat/claude/mcp-approved.json");
+    let approved = || -> Vec<String> {
+        let text = std::fs::read_to_string(&approvals).unwrap_or_default();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let entries = value.as_array().or_else(|| value.as_object().and_then(|all| all.values().find_map(|v| v.as_array())));
+        entries.into_iter().flatten().filter_map(|entry| entry["name"].as_str().map(str::to_string)).collect()
+    };
+    let run = |words: &[&str]| ragon(&project, &[&["compat", "mcp"], words].concat());
+    let listed = |state: &str| {
+        let out = run(&["list"]).out;
+        assert!(out.contains("tickets (project scope, ") && out.trim_end().ends_with(state), "{state}: {out}");
+    };
+
+    listed(": waits for approval");
+    assert!(approved().is_empty());
+    let unknown = run(&["approve", "nothing-here"]);
+    assert_eq!(unknown.code, Some(2), "{}{}", unknown.out, unknown.err);
+    assert!(unknown.err.contains("no server named nothing-here"), "{}", unknown.err);
+    let yes = run(&["approve", "tickets"]);
+    assert_eq!(yes.code, Some(0), "{}", yes.err);
+    assert!(yes.out.contains("Approved tickets (project scope)."), "{}", yes.out);
+    assert_eq!(approved(), ["tickets"]);
+    listed(": approved");
+    let no = run(&["revoke", "tickets"]);
+    assert_eq!(no.code, Some(0), "{}", no.err);
+    assert!(no.out.contains("Revoked 1 approval(s) of tickets."), "{}", no.out);
+    assert!(approved().is_empty());
+    listed(": waits for approval");
+}
+
+/// `ragon claude` at a terminal (`script` gives it one), answering its questions with `answer`.
+#[cfg(target_os = "linux")]
+fn ragon_claude(dir: &Path, answer: &str) -> String {
+    let exe = std::env::current_exe().unwrap();
+    let line = format!("'{}' {}", exe.display(), child_args().join(" "));
+    let mut child = std::process::Command::new("/usr/bin/script")
+        .args(["-qec", &line, "/dev/null"])
+        .current_dir(dir)
+        .env(WORDS, words_json(&["claude"]))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(answer.as_bytes()).unwrap();
+    let end = child.wait_with_output().unwrap();
+    drop(stdin);
+    String::from_utf8_lossy(&end.stdout).into_owned()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ragon_claude_offers_the_installer_and_runs_it_only_on_a_yes() {
+    let project = machine();
+    write(&user_config(), "[features]\nclaude_api = true\n");
+    let bin = home().join("stand-ins");
+    let asked = home().join("stand-ins/curl.log");
+    // The download: the installer it answers with puts a `claude` where Anthropic's does.
+    program(
+        &bin.join("curl"),
+        &format!(
+            "echo \"$@\" >>'{}'\ncat <<'END'\nmkdir -p \"$HOME/.local/bin\"\nprintf '#!/bin/sh\\n' >\"$HOME/.local/bin/claude\"\nchmod +x \"$HOME/.local/bin/claude\"\nEND\n",
+            asked.display()
+        ),
+    );
+    set_env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    let client = home().join(".local/bin/claude");
+    let question = "Claude Code is not installed. Install it with Anthropic's official installer?";
+
+    let declined = ragon_claude(&project, "n\n");
+    assert!(declined.contains(question), "{declined}");
+    assert!(!asked.exists() && !client.exists(), "a no downloads nothing: {declined}");
+    let again = ragon_claude(&project, "y\n");
+    assert!(!again.contains(question) && again.contains("To install it by hand"), "a no is kept: {again}");
+    assert!(!asked.exists() && !client.exists());
+
+    std::fs::remove_file(PathBuf::from(std::env::var_os("CODEX_HOME").unwrap()).join("claude-code/install-declined")).unwrap();
+    let accepted = ragon_claude(&project, "y\n");
+    assert!(accepted.contains(question), "{accepted}");
+    assert_eq!(std::fs::read_to_string(&asked).unwrap().trim(), "-fsSL https://claude.ai/install.sh", "{accepted}");
+    assert!(client.is_file(), "{accepted}");
+}

@@ -33,6 +33,7 @@ from dreamference.night_shift import (
     NightShiftScheduler,
     NightShiftSettings,
     NightShiftTaskRun,
+    night_shift_runner,
     night_shift_settings,
 )
 from dreamference.night_shift.night_shift_task_run import NUDGE
@@ -96,6 +97,10 @@ FAKE_RAGON = textwrap.dedent("""\
             handle.write(text)
     if mode == "hang":
         time.sleep(600)
+    if mode == "slow":
+        # A task that outlasts a short run window; it ends by itself if nothing stops it.
+        time.sleep(float(os.environ.get("FAKE_RAGON_SLOW_S", "15")))
+        mode = "change"
     if mode == "error":
         sys.exit(1)
     if mode == "change_then_error":
@@ -1234,6 +1239,50 @@ def test_the_airgapped_level_resolves_as_the_launcher_does(tmp_path, monkeypatch
     assert level("../escape") == "on"
 
 
+def test_the_task_tests_run_in_git_bash_not_the_wsl_launcher_in_system32(tmp_path, monkeypatch):
+    """#2783: `bash` on a Windows PATH may be the WSL launcher, which fails with no distribution."""
+    git_bin = tmp_path / "Git" / "bin"
+    git_bin.mkdir(parents=True)
+    git_bash = git_bin / "bash.exe"
+    git_bash.write_text("")
+    (tmp_path / "Git" / "cmd").mkdir()
+    git_exe = tmp_path / "Git" / "cmd" / "git.exe"
+    git_exe.write_text("")
+    found = {"bash": "C:\\Windows\\System32\\bash.exe", "git": str(git_exe)}
+    monkeypatch.setattr(
+        "dreamference.night_shift.night_shift_task_run.shutil.which", lambda name: found.get(name)
+    )
+    assert NightShiftTaskRun._bash_executable() == str(git_bash)
+    del found["git"]
+    found["bash"] = "C:\\Windows\\System32\\bash.exe"  # nothing else: the launcher is all there is
+    assert NightShiftTaskRun._bash_executable() == "bash"
+
+
+def test_on_windows_the_bash_on_path_is_named_by_its_full_path(tmp_path, monkeypatch):
+    """#2783: a bare `bash` makes CreateProcess run System32's, whatever PATH lists first."""
+    found = str(tmp_path / "Git" / "bin" / "bash.exe")
+    monkeypatch.setattr(
+        "dreamference.night_shift.night_shift_task_run.shutil.which", lambda _: found
+    )
+    monkeypatch.setattr("dreamference.night_shift.night_shift_task_run.WINDOWS_OS", os.name)
+    assert NightShiftTaskRun._bash_executable() == found
+
+
+@pytest.mark.parametrize("folder", ["System32", "Sysnative", "SysWOW64", "WindowsApps"])
+@pytest.mark.parametrize("beside_git", [("bin",), ("usr", "bin")])
+def test_no_wsl_launcher_is_taken_for_bash(tmp_path, monkeypatch, folder, beside_git):
+    """#2783: every place Windows keeps a `bash.exe` that only starts WSL."""
+    git_bash = tmp_path.joinpath("Git", *beside_git, "bash.exe")
+    git_bash.parent.mkdir(parents=True)
+    git_bash.write_text("")
+    git_exe = tmp_path / "Git" / "cmd" / "git.exe"
+    git_exe.parent.mkdir()
+    git_exe.write_text("")
+    found = {"bash": f"C:\\Users\\x\\{folder}\\bash.exe", "git": str(git_exe)}
+    monkeypatch.setattr("dreamference.night_shift.night_shift_task_run.shutil.which", found.get)
+    assert NightShiftTaskRun._bash_executable() == str(git_bash)
+
+
 def test_unsandboxed_tests_are_an_explicit_choice_and_refused_at_airgapped_on(setup, monkeypatch):
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
     monkeypatch.setenv("FAKE_RAGON_MODE", "change")
@@ -1589,15 +1638,11 @@ def test_the_desktop_apps_bundled_ragon_is_recognised_as_an_app_server(tmp_path)
     busy.mkdir(parents=True)
     # Two commands, so bash cannot exec `sleep` in its own place: with one it often did, and the
     # process's exe became /usr/bin/sleep, so the copy was never seen (about 1 run in 3).
-    server = subprocess.Popen([str(bundled), "-c", "sleep 30; true", "app-server"])
-    other = subprocess.Popen([str(bundled), "-c", "sleep 30; true", "exec"])
+    server = _spawn(bundled, "sleep 30; true", "app-server")
+    other = _spawn(bundled, "sleep 30; true", "exec")
     try:
         for process in (server, other):
             (busy / str(process.pid)).write_text('{"threads": ["t1"]}', encoding="utf-8")
-        for _ in range(50):  # until both have exec'd the copy
-            if all(os.path.realpath(f"/proc/{p.pid}/exe") == str(bundled) for p in (server, other)):
-                break
-            time.sleep(0.05)
         assert NightShiftHost.busy_app_server_pids(installed, str(tmp_path / "home")) == [
             server.pid
         ]
@@ -1619,10 +1664,9 @@ def test_a_ragon_web_that_is_not_the_installed_ragon_keeps_its_marker(tmp_path):
     installed = str(tmp_path / "installed" / "ragon")
     busy = tmp_path / "home" / "night" / "busy"
     busy.mkdir(parents=True)
-    server = subprocess.Popen([str(other_build), "-c", "sleep 30; true", "web", "serve"])
+    server = _spawn(other_build, "sleep 30; true", "web", "serve")
     try:
         (busy / str(server.pid)).write_text('{"threads": ["t1"]}', encoding="utf-8")
-        _wait_for_exe(server, other_build)
         assert NightShiftHost.busy_app_server_pids(installed, str(tmp_path / "home")) == [
             server.pid
         ]
@@ -1631,12 +1675,19 @@ def test_a_ragon_web_that_is_not_the_installed_ragon_keeps_its_marker(tmp_path):
         server.wait()
 
 
-def _wait_for_exe(process, path):
-    for _ in range(50):  # until it has exec'd the program
-        if os.path.realpath(f"/proc/{process.pid}/exe") == str(path):
-            return
-        time.sleep(0.05)
-    raise AssertionError(f"{process.pid} never ran {path}")
+def _spawn(path, script, *args):
+    """Starts a copy of bash and returns once it runs `script`, on its own word, not after a delay.
+
+    `Popen` returns when the exec has begun; the kernel fills in `/proc/<pid>/cmdline` a moment
+    later, so a reader that comes in between sees an empty command line (bug #3762, a loaded
+    machine). The script's first act is to say it is running.
+    """
+    process = subprocess.Popen(
+        [str(path), "-c", f"echo ready; {script}", *args], stdout=subprocess.PIPE, text=True
+    )
+    assert process.stdout.readline() == "ready\n"
+    assert os.path.realpath(f"/proc/{process.pid}/exe") == str(path)
+    return process
 
 
 def test_a_ragon_replaced_by_a_rebuild_still_counts(tmp_path):
@@ -1651,11 +1702,9 @@ def test_a_ragon_replaced_by_a_rebuild_still_counts(tmp_path):
     busy = tmp_path / "home" / "night" / "busy"
     busy.mkdir(parents=True)
     # `sleep 30; :` keeps bash itself running: a lone command would be exec'd in its place.
-    server = subprocess.Popen([str(installed), "-c", "sleep 30; :", "app-server"])
-    tui = subprocess.Popen([str(installed), "-c", "sleep 30; :"])
+    server = _spawn(installed, "sleep 30; :", "app-server")
+    tui = _spawn(installed, "sleep 30; :")
     try:
-        for process in (server, tui):
-            _wait_for_exe(process, installed)
         (busy / str(server.pid)).write_text('{"threads": ["t1"]}', encoding="utf-8")
         installed.unlink()
         shutil.copy("/bin/bash", installed)
@@ -4179,3 +4228,87 @@ def test_the_window_end_keeps_the_marks_of_a_run_stored_with_the_window_end_time
     run = _record_twice(tmp_path, task, marks, task)
     assert (run["read"], run["archived"], run["branch"]) == (True, True, None)
     assert run["ended_at_ms"] == window_end
+
+
+def _run_night_cli_with_two_slow_tasks(setup, monkeypatch, *window_args):
+    """`ragon-admin night run <window_args>` over a queue that outlasts a window of a few seconds."""
+    monkeypatch.setenv("FAKE_RAGON_MODE", "slow")
+    # The window is 12 s: a task must outlast it by more than the runner's 2 s poll.
+    monkeypatch.setenv("FAKE_RAGON_SLOW_S", "30")
+    monkeypatch.setenv("CODEX_HOME", str(setup["night"].parent))
+    monkeypatch.setenv("RAGON_NIGHT_RAGON_BIN", setup["ragon"])
+    for index in range(2):
+        queue(
+            setup["night"],
+            setup["repo"],
+            task_text=f"Slow task {index}",
+            task_id=f"20151001-0100-s{index}0",
+        )
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    with pytest.raises(SystemExit) as exited:
+        DreamferenceCLIController.run_cli(
+            ["night", "run", *window_args, "--idle-minutes", "0", "--ignore-open-sessions"]
+        )
+    assert exited.value.code == 0
+    first, second = NightShiftQueue.tasks(setup["night"])
+    # The first was stopped where the window closed, the second never started.
+    assert first["status"] != "done"
+    assert second["status"] == "queued" and second["attempts"] == 0
+    assert len(calls(setup)) == 1
+    report = next((setup["night"] / "reports").glob("*.md")).read_text(encoding="utf-8")
+    assert "The window closed with 1 task(s) not started; they stay queued." in report
+
+
+def test_night_run_minutes_stops_the_run_and_leaves_the_rest_queued(setup, fake_host, monkeypatch):
+    _run_night_cli_with_two_slow_tasks(setup, monkeypatch, "--minutes", "0.2")
+
+
+def test_night_run_until_stops_the_run_at_that_time(setup, fake_host, monkeypatch):
+    # The clock is set to twelve seconds before a full minute, so that HH:MM is near.
+    real_time = time.time
+    stop = (int(real_time()) // 60 + 2) * 60
+    offset = stop - 12 - real_time()
+    monkeypatch.setattr(time, "time", lambda: real_time() + offset)
+
+    class ShiftedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(time.time(), tz)
+
+    monkeypatch.setattr(night_shift_runner, "datetime", ShiftedDatetime)
+    until = datetime.fromtimestamp(stop).strftime("%H:%M")
+    _run_night_cli_with_two_slow_tasks(setup, monkeypatch, "--until", until)
+
+
+def test_test_timeout_stops_a_task_s_test_run_and_says_so(setup, tmp_path, monkeypatch):
+    finished, beat, stop = (tmp_path / name for name in ("test-ran-to-its-end", "beat", "stop"))
+    finished_sh, beat_sh, stop_sh = (shlex.quote(p.as_posix()) for p in (finished, beat, stop))
+    monkeypatch.setenv("FAKE_RAGON_MODE", "change")
+    # The command writes a byte five times a second for a minute, so that a process left alive
+    # after the timeout shows; `stop` ends it when this test fails.
+    command = (
+        f"for i in $(seq 300); do [ -e {stop_sh} ] && exit 1; echo >> {beat_sh}; sleep 0.2; done; "
+        f"touch {finished_sh}"
+    )
+    record = queue(setup["night"], setup["repo"], test=command)
+    run = NightShiftTaskRun(
+        setup["night"],
+        record,
+        NightShiftSettings({"test_timeout": "2s"}),
+        setup["ragon"],
+        deadline=time.time() + 120,
+    )
+    try:
+        run.run()
+        after = NightShiftQueue.read(setup["night"], record["id"])
+        assert after["result"]["test_result"].startswith("timed out"), after["result"][
+            "test_result"
+        ]
+        assert beat.stat().st_size > 0, "the test command never started"
+        beats = beat.stat().st_size
+        time.sleep(2)
+        assert beat.stat().st_size == beats, "the timed-out test command is still running"
+        assert not finished.exists()
+    finally:
+        stop.touch()

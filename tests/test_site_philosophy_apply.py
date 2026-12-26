@@ -16,7 +16,7 @@ LANGUAGES = [
 ]
 
 
-def test_the_every_page_line_says_ragon_sends_nothing_and_never_no_cookies():
+def test_the_every_page_line_names_what_ragon_does_not_send_and_never_no_cookies():
     for code in LANGUAGES:
         strings = json.loads(
             (SITE / "i18n" / "next" / "footer" / f"{code}.json").read_text(encoding="utf-8")
@@ -30,12 +30,15 @@ def test_the_every_page_line_says_ragon_sends_nothing_and_never_no_cookies():
     ):
         text = page.read_text(encoding="utf-8")
         assert "no telemetry, no cookies" not in text.lower(), page
-        assert 'class="footer-trust"><a href="/en/privacy/">Ragon sends nothing</a>' in text, page
+        assert (
+            'class="footer-trust"><a href="/en/privacy/">'
+            "Ragon sends no analytics or crash reports, and no telemetry by default</a>" in text
+        ), page
 
 
 def test_the_privacy_page_has_both_sections_and_lists_the_planned_networks():
     text = (SITE / "en" / "privacy" / "index.html").read_text(encoding="utf-8")
-    assert "What Ragon sends: nothing" in text and "What this website sets" in text
+    assert "What Ragon does not send" in text and "What this website sets" in text
     for needle in ("Reddit", "Google", "Global Privacy Control", "Do Not Track", "opt out"):
         assert needle in text, needle
 
@@ -55,7 +58,9 @@ def test_nothing_loads_from_other_hosts_and_no_cookie_code_is_on():
 
 
 def test_the_docs_footer_line_is_the_new_one():
-    assert "Ragon sends nothing" in (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+    assert "Ragon sends no analytics or crash reports, and no telemetry by default" in (
+        ROOT / "mkdocs.yml"
+    ).read_text(encoding="utf-8")
     assert "no cookies" not in (ROOT / "mkdocs.yml").read_text(encoding="utf-8").lower()
 
 

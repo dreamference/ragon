@@ -2539,7 +2539,7 @@
      "kind": "model",
      "optional": true,
      "pageOnly": false,
-     "help": "Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, llama-3.3-70b)",
+     "help": "Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, qwen3.8-flash-next-nvfp4-mtp)",
      "helpKey": "server.start.model"
     },
     "port": {
@@ -2693,7 +2693,7 @@
      "kind": "int:1..64",
      "optional": true,
      "pageOnly": false,
-     "help": "Multi-step scheduling iterations per step",
+     "help": "Refused: no engine Ragon starts takes a scheduler-step count",
      "helpKey": "server.start.numSchedulerSteps"
     },
     "maxNumBatchedTokens": {
@@ -3497,7 +3497,7 @@
      "kind": "bool",
      "optional": false,
      "pageOnly": false,
-     "help": "Keep the web UI on this machine; clients get ragon and web search only",
+     "help": "Close the web UI's port 3100 to the network, but not port 443, where an installed Linux node serves it after a sign-in",
      "helpKey": "node.enable.noWeb"
     },
     "noForge": {
@@ -3531,7 +3531,7 @@
   {
    "id": "node.disable",
    "cli": "ragon-admin node disable",
-   "help": "Stop advertising and put the web UI and web search back on this machine only",
+   "help": "Stop advertising and close web search and the web UI's port 3100 to the network, but not port 443",
    "route": {
     "operationId": "node.disable",
     "method": "POST",
@@ -16020,7 +16020,7 @@
     {
      "name": "--model",
      "dest": "model",
-     "help": "Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, llama-3.3-70b)"
+     "help": "Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, qwen3.8-flash-next-nvfp4-mtp)"
     },
     {
      "name": "--port",
@@ -16074,7 +16074,7 @@
     {
      "name": "--num-scheduler-steps",
      "dest": "num_scheduler_steps",
-     "help": "Multi-step scheduling iterations per step"
+     "help": "Refused: no engine Ragon starts takes a scheduler-step count"
     },
     {
      "name": "--attention-backend",
@@ -18007,7 +18007,7 @@
     {
      "name": "--no-web",
      "dest": "no_web",
-     "help": "Keep the web UI on this machine; clients get ragon and web search only"
+     "help": "Close the web UI's port 3100 to the network, but not port 443, where an installed Linux node serves it after a sign-in"
     },
     {
      "name": "--yes",
@@ -18024,7 +18024,7 @@
   },
   {
    "path": "node disable",
-   "help": "Stop advertising and put the web UI and web search back on this machine only",
+   "help": "Stop advertising and close web search and the web UI's port 3100 to the network, but not port 443",
    "options": [],
    "action": "node.disable"
   },

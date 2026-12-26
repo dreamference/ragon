@@ -262,3 +262,21 @@ def test_cli_key_mint_records_ordinary_provenance_atomically_and_preserves_key_o
         ).fetchone()[0]
         == 1
     )
+
+
+def test_node_user_legacy_sessions_lists_and_ends(tmp_path, capsys):
+    lines: list[str] = []
+    store = _store(tmp_path, lines)
+    user = store.create_user("legacy-user", "pw")
+    store.open_session("legacy-user", "mobile-app", "phone")
+    assert AccountsAdmin.run(_parse("legacy-sessions"), store) == 0
+    out = capsys.readouterr().out
+    assert "1 legacy sessions" in out and "legacy-user\tphone (mobile-app)" in out
+    assert AccountsAdmin.run(_parse("legacy-sessions", "--end"), store) == 0
+    assert "✅ Ended 1 legacy sessions" in capsys.readouterr().out
+    live = store.db.execute(
+        "SELECT COUNT(*) FROM tokens WHERE user_id = ? AND revoked IS NULL", (user["user_id"],)
+    ).fetchone()[0]
+    assert live == 0
+    assert AccountsAdmin.run(_parse("legacy-sessions"), store) == 0
+    assert "0 legacy sessions" in capsys.readouterr().out

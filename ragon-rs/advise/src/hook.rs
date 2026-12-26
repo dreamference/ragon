@@ -17,6 +17,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 const TIME_LIMIT: Duration = Duration::from_secs(90);
 const NO_ANSWER: &str = "The advisor did not answer. Continuing without advice.";
+/// The same for a chain of Macs, which is down as soon as one of its machines is.
+const CHAIN_LOST: &str = "The advisor did not answer, so this session goes on without advice.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -71,6 +73,8 @@ pub struct Env {
     pub(crate) deadline: Option<Instant>,
     /// When a hook's wait limit ends, with or without the time limit: git, the probe and the answer share it.
     collect_by: Option<Instant>,
+    /// The advisor is the chain of Macs: a consult that fails is always said (`Setup::chain`).
+    chain: bool,
     /// How long to wait behind another consult before skipping.
     pub queue_wait: Duration,
     pub probe_timeout: Duration,
@@ -83,6 +87,9 @@ pub struct Env {
     pub short_context: bool,
     effort_rule: bool,
     pub stream: bool,
+    /// Whether a session is told of every question that got no answer. So it is on Windows, where the
+    /// halves are two people's desktops and one that is off or restarts is an ordinary day.
+    pub says_failures: bool,
 }
 
 pub fn advisor_home(var: &dyn Fn(&str) -> Option<String>) -> PathBuf {
@@ -108,6 +115,7 @@ impl Env {
             wait: Duration::from_secs(180),
             deadline: None,
             collect_by: None,
+            chain: false,
             queue_wait: Duration::from_secs(60),
             probe_timeout: Duration::from_secs(2),
             skip_file: home.join("skip"),
@@ -116,6 +124,7 @@ impl Env {
             short_context: false,
             effort_rule: false,
             stream: false,
+            says_failures: false,
         }
     }
 
@@ -154,10 +163,12 @@ impl Env {
         // compared here with the recorded one, never used as the CA.
         let handed_ca = var("RAGON_ADVISOR_CA").map(PathBuf::from);
         let handed_pair = var("RAGON_ADVISOR_PAIR");
+        env.chain = setup.as_ref().is_some_and(|s| s.chain);
         env.set_up = setup.is_some_and(|s| {
             let recorded_ca = (!s.ca_file.is_empty()).then(|| PathBuf::from(&s.ca_file));
             s.installed && s.pair.is_some() && handed_pair == s.pair && env.url.as_deref() == Some(s.url.as_str()) && handed_ca == recorded_ca
         });
+        env.says_failures = cfg!(windows) && env.set_up;
         env.level = crate::resolve::parse_level(var("RAGON_ADVISOR_LEVEL").as_deref());
         if var("RAGON_ADVISOR_BACKGROUND").as_deref() == Some("1") {
             env.wait = Duration::from_secs(20 * 60);
@@ -250,6 +261,9 @@ impl Ended {
     fn notice(&self, env: &Env) -> Option<&str> {
         if self.too_long {
             return Some(&self.reason);
+        }
+        if env.chain {
+            return (!self.user_skipped).then_some(CHAIN_LOST);
         }
         if self.in_git {
             return Some(NO_ANSWER);
@@ -728,7 +742,8 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         Err(failure) => {
             store.log(&session, kind, failure.outcome, &failure.reason);
             store.record_call(&session, kind, round, failure.outcome, millis);
-            failure.notice(env).map(|message| json!({"systemMessage": message}).to_string())
+            let general = || (env.says_failures && !failure.user_skipped).then_some(NO_ANSWER);
+            failure.notice(env).or_else(general).map(|message| json!({"systemMessage": message}).to_string())
         }
         Ok(mut answer) => {
             related(&mut answer, items, &current_diff.text);

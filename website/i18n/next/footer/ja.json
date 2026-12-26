@@ -19,7 +19,7 @@
   "footer.legal_cookies": "Cookie 設定",
   "footer.legal_security": "セキュリティ",
   "footer.trademark": "GNU AGPL v3 のもとでオープンソースです。NVIDIA、DGX、DGX Spark は NVIDIA Corporation の商標です。その他の名称は各所有者の商標です。Ragon と Dreamference はこれらと提携していません。",
-  "footer.trust": "Ragon は何も送信しません",
+  "footer.trust": "Ragon はアナリティクスとクラッシュレポートを送信せず、テレメトリも既定では送信しません",
   "footer.guides": "ガイド",
   "footer.models": "モデル",
   "footer.night": "Night Shift",
@@ -46,5 +46,6 @@
   "footer.architecture": "アーキテクチャ",
   "footer.history": "SWE-bench の履歴",
   "footer.discussions": "ディスカッション",
-  "footer.companies": "企業のための Ragon"
+  "footer.companies": "企業のための Ragon",
+  "footer.whitepaper": "ホワイトペーパー（PDF）"
 }

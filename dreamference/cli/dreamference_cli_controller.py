@@ -74,6 +74,8 @@ def rich_console() -> "Console":
 
 
 # `ragon-admin benchmark_server` is retired in favour of `ragon-admin profile` (one release of pointer).
+# The config key `server start` says it ignores (#3811).
+SCHEDULER_STEPS_KEY: Final[str] = "num_scheduler_steps"
 BENCHMARK_SERVER_POINTER: Final[str] = (
     "`ragon-admin benchmark_server` was retired: use `ragon-admin profile` "
     "(specs/DREAMFERENCE_PROFILING.md; `ragon-admin profile --help`)."
@@ -275,6 +277,35 @@ class DreamferenceCLIController:
         from dreamference.node.node_browser import NodeBrowser
 
         AccountsMigrate.choose(NodeBrowser.browse)
+
+    @classmethod
+    def _init_settings(cls, args: argparse.Namespace) -> dict[str, str]:
+        """The options given to `init` that its config file keeps, by file key.
+
+        Args:
+            args (argparse.Namespace): The parsed command line.
+
+        Returns:
+            dict[str, str]: Only the options that were given.
+
+        Raises:
+            SystemExit: An option was given an empty value.
+        """
+        options = {
+            "vllm_host": ("--vllm-host", args.vllm_host),
+            "model": ("--model", args.model),
+            "draft_model": ("--draft-model", args.draft_model),
+            "agent_runner": ("--agent", args.agent),
+            "hf_token": ("--hf-token", args.hf_token),
+        }
+        given = {}
+        for key, (flag, value) in options.items():
+            if value is None:
+                continue
+            if not value.strip():
+                sys.exit(f"❌ {flag} was given an empty value; nothing was changed.")
+            given[key] = value
+        return given
 
     @classmethod
     def display_header(cls) -> None:
@@ -1930,7 +1961,6 @@ class DreamferenceCLIController:
             "Prefix Caching / Chunked",
             "[bold green]Enabled (Blackwell GB10 Optimized)[/bold green]",
         )
-        agent_table.add_row("Multi-Step Scheduling", f"{config.num_scheduler_steps} steps/iter")
         agent_table.add_row("KV Cache Dtype", config.kv_cache_dtype or "from model recipe")
         agent_table.add_row("Tool Call Parser", config.resolve_tool_call_parser())
         # Surfaced because on GB10 (SM121) the wrong MoE kernel does not error — it produces
@@ -2191,8 +2221,11 @@ class DreamferenceCLIController:
         return accounts <= {failure["account"] for failure in failures}
 
     @classmethod
-    def build_parser(cls) -> argparse.ArgumentParser:
+    def build_parser(cls, advisor_chain: bool = False) -> argparse.ArgumentParser:
         """Constructs ArgumentParser with subcommands for ragon-admin operations.
+
+        Args:
+            advisor_chain: `advisor setup` knows `--machines` (`[features] advisor_mac_chain`).
 
         Returns:
             argparse.ArgumentParser: Configured argument parser object.
@@ -2394,7 +2427,10 @@ class DreamferenceCLIController:
         start_server_parser.add_argument(
             "--model",
             default=None,
-            help=f"Model name to serve (default: the configured main model; examples: {DEFAULT_MODEL}, llama-3.3-70b)",
+            help=(
+                "Model name to serve (default: the configured main model; examples: "
+                f"{DEFAULT_MODEL}, qwen3.8-flash-next-nvfp4-mtp)"
+            ),
         )
         start_server_parser.add_argument(
             "--port",
@@ -2449,7 +2485,7 @@ class DreamferenceCLIController:
             "--num-scheduler-steps",
             type=int,
             default=None,
-            help="Multi-step scheduling iterations per step",
+            help="Refused: no engine Ragon starts takes a scheduler-step count",
         )
         start_server_parser.add_argument(
             "--attention-backend",
@@ -2989,7 +3025,8 @@ class DreamferenceCLIController:
         node_enable_parser.add_argument(
             "--no-web",
             action="store_true",
-            help="Keep the web UI on this machine; clients get ragon and web search only",
+            help="Close the web UI's port 3100 to the network, but not port 443, where an installed Linux node "
+            "serves it after a sign-in",
         )
         node_enable_parser.add_argument(
             "--yes",
@@ -3003,7 +3040,7 @@ class DreamferenceCLIController:
         )
         node_subparsers.add_parser(
             "disable",
-            help="Stop advertising and put the web UI and web search back on this machine only",
+            help="Stop advertising and close web search and the web UI's port 3100 to the network, but not port 443",
         )
         node_status_parser = node_subparsers.add_parser(
             "status",
@@ -3504,14 +3541,23 @@ class DreamferenceCLIController:
             "--half",
             type=int,
             choices=(0, 1),
-            required=True,
+            required=not advisor_chain,
             help="Which half of the model this box runs (0 or 1)",
         )
-        advisor_setup_parser.add_argument("--peer", required=True, help="The other advisor box")
+        advisor_setup_parser.add_argument(
+            "--peer", required=not advisor_chain, help="The other advisor box"
+        )
+        if advisor_chain:
+            advisor_setup_parser.add_argument(
+                "--machines",
+                nargs=3,
+                help="Three Macs instead of two boxes, in the order of their stages; run the same command on "
+                "each of them, the last one first",
+            )
         advisor_setup_parser.add_argument(
             "--keep-desktop", action="store_true", help="Do not switch the box to text-only"
         )
-        cls._add_windows_advisor_commands(advisor_setup_parser, advisor_subparsers)
+        cls._add_windows_advisor_commands(advisor_subparsers)
         advisor_subparsers.add_parser("status", help="Show the Advisor's state")
         advisor_remove_parser = advisor_subparsers.add_parser(
             "remove", help="Remove the Advisor; the model stays on disk"
@@ -3892,12 +3938,10 @@ class DreamferenceCLIController:
 
     @staticmethod
     def _add_windows_advisor_commands(
-        advisor_setup_parser: argparse.ArgumentParser,
         advisor_subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
     ) -> None:
-        """Register the Windows service executable option and lifecycle commands."""
+        """Register the lifecycle commands of the Windows service."""
         if sys.platform == _WINDOWS:
-            advisor_setup_parser.add_argument("--service-executable", help=argparse.SUPPRESS)
             for verb in ("start", "stop", "restart"):
                 advisor_subparsers.add_parser(verb)
 
@@ -5501,6 +5545,31 @@ class DreamferenceCLIController:
             raise
 
     @classmethod
+    def _refuse_scheduler_steps(cls, args: argparse.Namespace, config: DreamferenceConfig) -> None:
+        """Refuse `--num-scheduler-steps`, and say the old config key is ignored.
+
+        No engine Ragon starts has a setting for it, so a value given would change nothing. A line
+        left in a config file does not stop the start: the node's own service starts from that file.
+
+        Args:
+            args: The parsed `server start` command line.
+            config: Active DreamferenceConfig, for the config file's contents.
+
+        Raises:
+            SystemExit: The flag was given.
+        """
+        if getattr(args, "num_scheduler_steps", None) is not None:
+            raise SystemExit(
+                "❌ --num-scheduler-steps is not accepted: no engine Ragon starts takes a "
+                "scheduler-step count. Leave the option out."
+            )
+        if SCHEDULER_STEPS_KEY in config.file_data:
+            print(
+                "⚠️  The config key num_scheduler_steps is ignored: no engine Ragon starts takes "
+                "a scheduler-step count. Remove the line."
+            )
+
+    @classmethod
     def _handle_server_start(
         cls, args: argparse.Namespace, config: DreamferenceConfig, raw_argv: list[str]
     ) -> None:
@@ -5512,6 +5581,7 @@ class DreamferenceCLIController:
             raw_argv (list[str]): The command line given, for the hand-over to SGLang.
         """
         VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
+        cls._refuse_scheduler_steps(args, config)
         cls._refuse_during_night_run("server start")
         cls.display_header()
         # An explicit --model wins; otherwise the configured main model serves, so
@@ -5614,43 +5684,52 @@ class DreamferenceCLIController:
         """
         cls.display_header()
         try:
-            cls._download_models(args, config)
+            complete = cls._download_models(args, config)
         except AirgapRefusalError as refusal:
             sys.exit(str(refusal))
-        sys.exit(0)
+        # `init` and `node enable` go by this code (#2679).
+        sys.exit(0 if complete else 1)
 
     @classmethod
-    def _download_models(cls, args: argparse.Namespace, config: DreamferenceConfig) -> None:
+    def _download_models(cls, args: argparse.Namespace, config: DreamferenceConfig) -> bool:
         """Download what `model download` asks for.
 
         Args:
             args: The parsed `model download` arguments.
             config: The resolved configuration (token, default model, draft model).
+
+        Returns:
+            bool: False when something that was asked for is not there afterwards.
         """
         auto_t = getattr(args, "tensorize", False)
         if getattr(args, "all", False):
-            download_all_models(hf_token=config.hf_token, auto_tensorize=auto_t)
-        else:
-            target_model = args.model or config.model
-            if target_model and not ModelMatrixRegistry.is_offered(target_model):
-                print(f"❌ '{target_model}' is not a model Ragon offers.")
-                sys.exit(1)
-            if target_model:
-                # At the registry's pinned commits, the recipe's drafter included: what
-                # `server start` serves, so it fetches nothing more.
-                download_model_with_drafter(
-                    target_model, hf_token=config.hf_token, auto_tensorize=auto_t
-                )
-                if config.draft_model:
+            results = download_all_models(hf_token=config.hf_token, auto_tensorize=auto_t)
+            return all(results.values())
+        target_model = args.model or config.model
+        if target_model and not ModelMatrixRegistry.is_offered(target_model):
+            print(f"❌ '{target_model}' is not a model Ragon offers.")
+            sys.exit(1)
+        if target_model:
+            # At the registry's pinned commits, the recipe's drafter included: what
+            # `server start` serves, so it fetches nothing more.
+            complete = download_model_with_drafter(
+                target_model, hf_token=config.hf_token, auto_tensorize=auto_t
+            )
+            if config.draft_model:
+                # The draft model is fetched even after a failed main model.
+                complete = (
                     download_model(
                         config.draft_model, hf_token=config.hf_token, auto_tensorize=auto_t
                     )
-            else:
-                print(
-                    "⚠️  No model specified. Use --model <model_name> or initialize config "
-                    "with 'ragon-admin init "
-                    "--model <model_name>'"
+                    and complete
                 )
+            return complete
+        print(
+            "⚠️  No model specified. Use --model <model_name> or initialize config "
+            "with 'ragon-admin init "
+            "--model <model_name>'"
+        )
+        return True
 
     @classmethod
     def _handle_audit(cls, args: argparse.Namespace) -> None:
@@ -5729,6 +5808,25 @@ class DreamferenceCLIController:
                 sys.exit(0)
 
     @classmethod
+    def _parser_for(cls, raw_argv: list[str]) -> argparse.ArgumentParser:
+        """The parser of these words; `advisor` has more where the settings they name switch it on."""
+        chain = _ARG_ADVISOR in raw_argv and cls._advisor_chain(raw_argv)
+        return cls.build_parser(advisor_chain=True) if chain else cls.build_parser()
+
+    @staticmethod
+    def _advisor_chain(raw_argv: list[str]) -> bool:
+        """Whether the settings that these words name switch the advisor on three machines on."""
+        from dreamference.cli.advisor_command import AdvisorCommand
+
+        words = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+        words.add_argument("--config", help="The settings file, as in the real parser")
+        try:
+            known, _ = words.parse_known_args(raw_argv)
+        except argparse.ArgumentError:
+            return False  # `--config` without a path: the real parser says so
+        return AdvisorCommand.chain_enabled(known.config)
+
+    @classmethod
     def run_cli(
         cls,
         argv: list[str] | None = None,
@@ -5751,7 +5849,7 @@ class DreamferenceCLIController:
                 sys.exit(2)
             if args is None:
                 cls._exit_if_night_read_fast_path(raw_argv)
-            parser = cls.build_parser()
+            parser = cls._parser_for(raw_argv)
             if args is None:
                 args = parser.parse_args(cls.night_every_shorthand(raw_argv))
         except BaseException:
@@ -6076,7 +6174,14 @@ class DreamferenceCLIController:
 
             target_config_path = getattr(args, "config", None)
             resolved_path = ConfigPathResolver.resolve_path(target_config_path)
-            saved_config_path = generate_default_init_config(resolved_path)
+            try:
+                saved_config_path = generate_default_init_config(
+                    resolved_path,
+                    cls._init_settings(args),
+                    ConfigPathResolver.is_repository_file(resolved_path, target_config_path),
+                )
+            except (ValueError, OSError) as error:
+                sys.exit(f"❌ {error}")
             cls._ask_auth_role()
             from dreamference.context_engine import ContextEngine
 
@@ -6641,21 +6746,18 @@ class DreamferenceCLIController:
 
             words = [args.advisor_command or ""]
             if words[0] == _ADVISOR_SETUP:
-                words += ["--half", str(args.half), "--peer", args.peer]
+                words += [] if args.half is None else ["--half", str(args.half)]
+                words += [] if args.peer is None else ["--peer", args.peer]
+                machines = getattr(args, "machines", None)
+                words += ["--machines", *machines] if machines else []
                 words += ["--keep-desktop"] if args.keep_desktop else []
-                executable = getattr(args, "service_executable", None)
-                if executable is not None:
-                    words += ["--service-executable", executable]
             elif words[0] == _ADVISOR_REMOVE and args.purge:
                 words.append("--purge")
             elif words[0] == _ADVISOR_TEXT_ONLY:
                 words.append(args.state)
             advisor_args = [w for w in words if w]
-            if sys.platform == _WINDOWS:
-                sys.exit(
-                    AdvisorCommand.run(advisor_args, env=AdvisorCommand.default_env(args.config))
-                )
-            sys.exit(AdvisorCommand.run(advisor_args))
+            env = AdvisorCommand.default_env(args.config)
+            sys.exit(AdvisorCommand.run(advisor_args, env=env))
 
         elif args.command == _ARG_GOOGLE:
             cls._run_google(args.google_command)

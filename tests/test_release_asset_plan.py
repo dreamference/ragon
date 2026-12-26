@@ -373,3 +373,18 @@ def test_it_runs_as_a_program_with_the_standard_library_only(previous, tmp_path)
     for command in commands:
         done = subprocess.run(command, capture_output=True, text=True, check=False)
         assert done.returncode == 0 and "::" not in done.stdout, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(
+    ("x64", "engine_runner", "built"),
+    [("github", "", False), ("github", '["self-hosted"]', True), ("box", "", True)],
+)
+def test_the_windows_engine_is_planned_only_when_its_job_runs(x64, engine_runner, built):
+    """Bug #2937: with hosted runners only, windows.yml skips the engine job."""
+    inputs = {**INPUTS, "windows_x64_runner": x64, "windows_engine_runner": engine_runner}
+    planned = plan.planned_assets(ROOT, VERSION, inputs)
+    engine = {
+        f"ragon-engine-{VERSION}-windows-gfx1151.zip",
+        "ragon-engine-windows-gfx1151.sha256sums",
+    }
+    assert planned & engine == (engine if built else set())
