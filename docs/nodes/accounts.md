@@ -118,7 +118,7 @@ account menu and Account page.
 | `/apikey`, `/apikey list`, `/apikey revoke <name>` | mints, lists and revokes your API keys |
 | `/sessions` | lists and revokes your sessions and your phone or chat pairings |
 | `/logout` | signs this machine out |
-| `/users` | admins only: lists people; `/users reset\|promote\|demote\|remove <name> <your password>` needs your own password again |
+| `/users` | admins only: lists people; `/users reset\|promote\|demote\|remove <name> <your password>` needs your own password again, after one blank and exactly as it is; a line queued while a task runs is not sent |
 | `/delete-account` | removes your account after you type your username; the last admin cannot |
 
 In a chat (Signal, Telegram, Matrix) only `/whoami` and `/sessions` exist, and read only.
