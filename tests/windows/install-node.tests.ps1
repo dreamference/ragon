@@ -39,49 +39,152 @@ function Throws([string]$Name, [scriptblock]$Body, [string]$Pattern) {
     }
 }
 
-# What runs from the node's folder is ended before anything is removed (#3742). The process list and
-# the end of a process are stood in for, so this runs on Linux PowerShell too.
+# This account's web page is ended before anything of the node is removed, and nothing else is (#3742).
+# The process list, the handles and the task are stood in for, so this runs on Linux PowerShell too.
 function Test-NodeProcesses {
     $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-node-processes-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $Temp | Out-Null
+    $Link = Join-Path $Temp "link"
     try {
-        $Paths = Get-NodePaths (Join-Path $Temp "pf") (Join-Path $Temp "pd") (Join-Path $Temp "link")
-        New-Item -ItemType Directory -Path $Paths.Root | Out-Null
-        $Exe = Join-Path $Paths.Root "current/bin/ragon.exe"
+        $Paths = Get-NodePaths (Join-Path $Temp "pf") (Join-Path $Temp "pd") $Link
+        $Bin = Join-Path (Join-Path $Paths.Root "current") "bin"
+        $State = Join-Path $Temp "web"
+        New-Item -ItemType Directory -Path $Bin, $State, (Split-Path -Parent $Paths.LinkBin) -Force | Out-Null
+        # The junction on the machine's PATH; a link where there are no junctions.
+        $Kind = if ([Environment]::OSVersion.Platform -eq "Win32NT") { "Junction" } else { "SymbolicLink" }
+        New-Item -ItemType $Kind -Path $Paths.LinkBin -Value $Bin | Out-Null
+        $Exe = Join-Path $Bin "ragon.exe"
         $Linked = Join-Path $Paths.LinkBin "ragon.exe"
-        $Events = New-Object Collections.Generic.List[string]
-        $Stubborn = New-Object Collections.Generic.List[int]
-        $List = @(
-            # The page, started by the Task Scheduler's service; and one started through the junction.
-            @{ Id = 5; Parent = 1; Path = (Join-Path $Temp "svchost.exe"); Start = "1"; User = "SYSTEM"; ServiceCommand = "C:\Windows\svchost.exe -k netsvcs" }
-            @{ Id = 10; Parent = 5; Path = $Exe; Start = "110"; User = "u" }
-            @{ Id = 11; Parent = 1; Path = $Linked; Start = "111"; User = "u" }
-            # The same name elsewhere, and a folder whose name only begins with the node's.
-            @{ Id = 12; Parent = 1; Path = (Join-Path $Temp "ragon.exe"); Start = "112"; User = "u" }
-            @{ Id = 13; Parent = 1; Path = "$($Paths.Root)X/ragon.exe"; Start = "113"; User = "u" }
-            # The node's service and what it started; a job account's session.
-            @{ Id = 20; Parent = 4; Path = $Exe; Start = "120"; User = "ragon-node"; ServiceCommand = "`"$Exe`" server run" }
-            @{ Id = 21; Parent = 20; Path = (Join-Path $Paths.Root "current/engine/ragon-serve.exe"); Start = "121"; User = "ragon-node" }
-            @{ Id = 22; Parent = 1; Path = $Exe; Start = "122"; User = $NodeJobAccount }
-        )
-        $Hooks = @{
-            Processes = { $List }.GetNewClosure()
-            EndProcess = {
-                param($Id, $Start, $Path)
-                if ($Stubborn.Contains($Id)) { throw "Access is denied" }
-                $Events.Add("end $Id $Start")
-            }.GetNewClosure()
-            WebTasks = { @{ Name = "Ragon web (PC u)"; Arguments = "--headless `"$Exe`" web serve --lan" }; @{ Name = "Ragon web (PC other)"; Arguments = "--headless C:\Users\o\ragon.exe web serve" } }.GetNewClosure()
-            RemoveTask = { param($Name) $Events.Add("removetask $Name") }.GetNewClosure()
+        $Me = "S-1-5-21-1-2-3-1001"
+        $Him = "S-1-5-21-1-2-3-1002"
+        $File = Join-Path $State "server.json"
+        $W = @{ List = @(); Task = $null; Answer = 0; Stubborn = @(); Refuse = $false; Events = (New-Object Collections.Generic.List[string]); Gone = @{}; Restart = $null; Swap = @{} }
+        function New-Row($Id, $Parent, $Path, $Start, $Owner = $Me, $User = "u", $Service = $false) {
+            @{ Id = $Id; Parent = $Parent; Path = $Path; Start = "$Start"; Owner = $Owner; User = $User; Service = $Service }
         }
-        Stop-NodeProcesses $Paths $Hooks
-        Check "only the node folder's programs that no service or job account runs are ended" ($Events -join "|") "end 10 110|end 11 111|removetask Ragon web (PC u)|end 10 110|end 11 111"
+        $Hooks = @{
+            Me = { $Me }.GetNewClosure()
+            WebState = { $State }.GetNewClosure()
+            Processes = { @($W.List | Where-Object { -not $W.Gone[$_.Id] }) }.GetNewClosure()
+            Hold = {
+                param($Id)
+                $Row = if ($W.Swap[$Id]) { $W.Swap[$Id] } else { @($W.List | Where-Object { $_.Id -eq $Id })[0] }
+                if ($Row.Closed) { throw "Access is denied" }
+                # The closure below takes only what is this block's own.
+                $World = $W
+                @{
+                    Id = $Id; Parent = $Row.Parent; Path = $Row.Path; Started = $Row.Start; Owner = $Row.Owner; User = $Row.User
+                    End = {
+                        if ($World.Stubborn -contains $Id) { throw "Access is denied" }
+                        $World.Events.Add("end $Id"); $World.Gone[$Id] = $true
+                    }.GetNewClosure()
+                }
+            }.GetNewClosure()
+            Answers = { param($State, $Port) $W.Answer }.GetNewClosure()
+            WebTask = { $W.Task }.GetNewClosure()
+            RemoveTask = {
+                param($Task)
+                if ($W.Refuse) { throw "Access is denied" }
+                $W.Events.Add("removetask $($Task.Name)"); $W.Task = $null
+                if ($W.Restart) { $W.List += $W.Restart; [IO.File]::WriteAllText($File, "{`"pid`": $($W.Restart.Id), `"started`": `"$($W.Restart.Start)`"}") }
+            }.GetNewClosure()
+        }
+        function Reset($List, $Record) {
+            $W.List = @($List); $W.Answer = 0; $W.Stubborn = @(); $W.Refuse = $false; $W.Gone = @{}; $W.Restart = $null; $W.Swap = @{}
+            $W.Events.Clear()
+            $W.Task = @{ Name = "Ragon web (PC u)"; Owner = $Me; Execute = "conhost.exe"; Arguments = "--headless `"$Linked`" web serve --lan --port 3101 --log `"$(Join-Path $State 'web.log')`"" }
+            [IO.File]::WriteAllText($File, $Record)
+        }
+        # An error is among the events, so the check that follows shows it.
+        function Stop-It { try { Stop-NodeProcesses $Paths $Hooks } catch { $W.Events.Add("error: $($_.Exception.Message)") } }
+        function Events { $W.Events -join "|" }
+        $Record = '{"pid": 10, "port": 3101, "started": "110"}'
+        $Service = @((New-Row 20 4 $Exe 20 "S-1-5-80-1" "ragon-node" $true), (New-Row 21 20 (Join-Path $Paths.Root "current/engine/ragon-serve.exe") 21 "S-1-5-80-1" "ragon-node"))
+        $Page = @((New-Row 10 5 $Linked 110), (New-Row 11 10 $Exe 111))
+        $Apart = @(
+            # The same name elsewhere, a folder whose name only begins with the node's, a session's shell.
+            (New-Row 12 1 (Join-Path $Temp "ragon.exe") 112), (New-Row 13 1 "$($Paths.Root)X/ragon.exe" 113), (New-Row 14 11 (Join-Path $Temp "cmd.exe") 114),
+            (New-Row 22 1 $Exe 122 "S-1-5-21-1-2-3-1009" $NodeJobAccount))
 
-        $Events.Clear()
-        $Stubborn.Add(10)
-        Throws "a process that does not end stops the uninstall" { Uninstall-RagonNode $Paths @{} $Hooks "" $true } "could not be ended: process 10 .*Access is denied.*ragon web stop.*Nothing was removed"
-        Check "and nothing was removed: the folder, the task" "$(Test-Path -LiteralPath $Paths.Root) $(@($Events | Where-Object { $_ -like 'removetask*' }).Count)" "True 0"
+        Reset ($Service + $Page + $Apart) $Record
+        Stop-It
+        Check "the page, what it started and its task go, and nothing else" (Events) "removetask Ragon web (PC u)|end 10|end 11"
+        Check "with the record of the server that was ended" "$(Test-Path -LiteralPath $File)" "False"
+
+        Reset ($Service + $Page) $Record
+        $W.Restart = New-Row 15 5 $Exe 150
+        Stop-It
+        Check "one that the task started just before it went is ended too" (Events) "removetask Ragon web (PC u)|end 10|end 11|end 15"
+
+        Reset $Service $Record
+        $W.Restart = New-Row 15 5 $Exe 150
+        Stop-It
+        Check "also when none ran before" (Events) "removetask Ragon web (PC u)|end 15"
+
+        # What cannot be proven to be this account's page stops the uninstall before it changes anything.
+        $Name = [regex]::Escape($Exe)
+        $Refused = @(
+            @("another account's page", @((New-Row 10 5 $Exe 110 $Him "other")), $Record, "process 10 \($Name, run by other\).*ragon web stop.*as that user"),
+            @("a page whose account cannot be read", @((New-Row 10 5 $Exe 110 "" "")), $Record, "process 10 \($Name, its account cannot be read\)"),
+            @("a session of this account", ($Page + (New-Row 30 1 $Exe 130)), $Record, "process 30 \($Name\)"),
+            @("a number that was given out again", @((New-Row 10 5 $Exe 999)), $Record, "process 10 "),
+            @("a record without a time that nothing proves", $Page, '{"pid": 10, "port": 3101}', "process 10 .*process 11 "),
+            @("a child older than the page", @((New-Row 10 5 $Exe 110), (New-Row 11 10 $Exe 90)), $Record, "process 11 "),
+            @("a process that cannot be opened", @(((New-Row 10 5 $Exe 110) + @{ Closed = $true })), $Record, "process 10 .*Access is denied")
+        )
+        foreach ($Case in $Refused) {
+            Reset $Case[1] $Case[2]
+            Throws "$($Case[0]) stops the uninstall" { Uninstall-RagonNode $Paths @{} $Hooks "" $true } "$($Case[3]).*Nothing was removed"
+            Check "$($Case[0]): nothing ended, the task and the record stay" "$(Events)|$([bool]$W.Task)|$(Test-Path -LiteralPath $File)|$(Test-Path -LiteralPath $Paths.Root)" "|True|True|True"
+        }
+
+        Reset $Page '{"pid": 10, "port": 3101}'
+        $W.Answer = 10
+        Stop-It
+        Check "a record without a time is proven by the server's answer" (Events) "removetask Ragon web (PC u)|end 10|end 11"
+
+        Reset $Page $Record
+        # Between the list and the handle the number went to a program elsewhere.
+        $W.Swap = @{ 10 = (New-Row 10 1 (Join-Path $Temp "other.exe") 500); 11 = (New-Row 11 1 (Join-Path $Temp "other.exe") 501) }
+        $W.Task = $null
+        Stop-It
+        Check "what is ended is what was held, not what the list said" (Events) ""
+
+        # What `ragon web start` writes (the_task_that_web_start_writes_is_the_page_s in
+        # ragon-rs/web/src/page_process/tests.rs has the same lines), for a node in the folder of this test.
+        foreach ($Line in '--headless "C:\Program Files\Ragon\current\bin\ragon.exe" web serve --lan --port 3101 --log "C:\Users\u v\.ragon\web\web.log"',
+            '--headless "C:\Program Files\Ragon\current\bin\ragon.exe" web serve --log "C:\Users\u v\.ragon\web\web.log"') {
+            Reset @() $Record
+            $W.Task = @{ Name = "Ragon web (PC u)"; Owner = $Me; Execute = "conhost.exe"; Arguments = $Line.Replace('C:\Program Files\Ragon\current\bin\ragon.exe', $Exe) }
+            Stop-It
+            Check "the task that the page's start writes goes" (Events) "removetask Ragon web (PC u)"
+        }
+
+        # Tasks that are not this account's page for this node.
+        $Task = { param($Owner, $Execute, $Arguments) @{ Name = "Ragon web (PC u)"; Owner = $Owner; Execute = $Execute; Arguments = $Arguments } }
+        $Serve = "--headless `"$Exe`" web serve"
+        foreach ($Case in @(
+                @("another account's", (& $Task $Him "conhost.exe" $Serve)), @("one of no account", (& $Task "" "conhost.exe" $Serve)),
+                @("another program's", (& $Task $Me "cmd.exe" $Serve)), @("one that only names the folder", (& $Task $Me "conhost.exe" "--headless C:\Tools\backup.exe `"$Exe`" web serve")),
+                @("one with more words", (& $Task $Me "conhost.exe" "$Serve --other")), @("the client's", (& $Task $Me "conhost.exe" "--headless C:\Users\u\ragon.exe web serve")))) {
+            Reset @() $Record
+            $W.Task = $Case[1]
+            Stop-It
+            Check "$($Case[0]) task stays" "$(Events)|$([bool]$W.Task)" "|True"
+        }
+
+        Reset $Page $Record
+        $W.Refuse = $true
+        Throws "a task that cannot be removed stops the uninstall" { Uninstall-RagonNode $Paths @{} $Hooks "" $true } 'the task "Ragon web \(PC u\)".*could not be removed: Access is denied\. Nothing was removed\.'
+        Check "and the page runs on" "$(Events)|$(Test-Path -LiteralPath $File)|$(Test-Path -LiteralPath $Paths.Root)" "|True|True"
+
+        Reset $Page $Record
+        $W.Stubborn = @(10)
+        Throws "a page that does not end stops the uninstall, which says what has gone" { Uninstall-RagonNode $Paths @{} $Hooks "" $true } "process 10 .*could not be ended: Access is denied.*ragon web stop.*The task `"Ragon web \(PC u\)`".*was removed.*nothing else was"
+        Check "and the folder and the record stay" "$(Events)|$(Test-Path -LiteralPath $File)|$(Test-Path -LiteralPath $Paths.Root)" "removetask Ragon web (PC u)|True|True"
     } finally {
+        # The junction first: what it leads to is removed below.
+        if (Test-Path -LiteralPath $Paths.LinkBin) { [IO.Directory]::Delete($Paths.LinkBin) }
         Remove-Item -Recurse -Force $Temp -ErrorAction SilentlyContinue
     }
 }
@@ -577,7 +680,9 @@ try {
         Busy = { @($Running) }.GetNewClosure()
         # Never the machine's own processes or tasks (Test-NodeProcesses has its own).
         Processes = { @() }
-        WebTasks = { @() }
+        Me = { "S-1-5-21-1-2-3-1001" }
+        WebState = { Join-Path $Temp "no-web-state" }.GetNewClosure()
+        WebTask = { $null }
         OwnerSid = { param($Path) if (@($Foreign | Where-Object { $Path -like $_ }).Count) { "S-1-5-21-1-2-3-1001" } else { "S-1-5-32-544" } }.GetNewClosure()
     }
     function Read-Log { if (Test-Path $Log) { @(Get-Content $Log) } else { @() } }

@@ -1308,54 +1308,146 @@ function Remove-NodeWatchdog($Paths, $Tools, $Hooks, [bool]$RemoveData) {
     return $Found
 }
 
-# Ends what runs from the node's folder besides its services, before anything of the node is removed:
-# above all the web page a user started with `ragon web start` (a program that runs cannot be deleted,
-# tracker #3742). A process is taken by the folder its program is in, never by its name, and ended only
-# when its number still names the process listed (start time and program). The node's services and what
-# they started are stopped by the uninstall's own steps; what the job and sandbox accounts run is left
-# to the check that asks for those sessions to be closed. The page's task goes too, or it would start
-# the page again. ragon-rs/src/node_processes.rs does the same for `ragon update`.
-function Stop-NodeProcesses($Paths, $Hooks) {
-    $Roots = @(@($Paths.Root, $Paths.LinkBin) | Where-Object { $_ } | ForEach-Object { $_.Replace("\", "/").TrimEnd("/") + "/" })
-    $Under = {
-        param([string]$Path)
-        $Plain = $Path.Replace("\", "/")
-        [bool]@($Roots | Where-Object { $Plain.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count
+# A path with its links and junctions followed, with / between its parts.
+function Get-NodeRealPath([string]$Path) {
+    $Text = $Path -replace '^\\\\\?\\', ''
+    for ($Hop = 0; $Hop -lt 16; $Hop++) {
+        $At = $Text
+        $Rest = ""
+        $Next = $null
+        while ($At) {
+            $Item = Get-Item -Force -LiteralPath $At -ErrorAction SilentlyContinue
+            $Target = if ($Item -and ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { @($Item.Target)[0] }
+            $Parent = Split-Path -Parent $At
+            if ($Target) {
+                if (-not [IO.Path]::IsPathRooted($Target)) { $Target = Join-Path $Parent $Target }
+                $Next = ($Target -replace '^\\\\\?\\', '') + $Rest
+                break
+            }
+            if (-not $Parent) { break }
+            $Rest = [IO.Path]::DirectorySeparatorChar + (Split-Path -Leaf $At) + $Rest
+            $At = $Parent
+        }
+        if (-not $Next) { break }
+        $Text = $Next
+    }
+    return $Text.Replace("\", "/").TrimEnd("/")
+}
+
+function Test-NodeUnder([string]$Real, [string]$Root) { return $Real.StartsWith("$Root/", [StringComparison]::OrdinalIgnoreCase) }
+
+# What a web server wrote about itself; $null when there is nothing that can be read.
+function Get-NodeWebRecord([string]$File) {
+    if (Test-Path -LiteralPath $File) { try { return [IO.File]::ReadAllText($File) | ConvertFrom-Json } catch { } }
+}
+
+# Which processes are this account's web page, run from the node's folder ($null when it does not run). The
+# rule is that of `ragon web stop` and `ragon update` (ragon-rs/web/src/page_process.rs): a number says
+# nothing by itself, so a process is held first and everything is read from it; it is the server that this
+# account's server.json names, by number and start time (a record without a time: by the server's own answer
+# for this home's token), run by this account, and its real program is the node's ragon.exe. What it started
+# belongs to it when each step down has the same account and a program of the same folder. Anything else that
+# runs from the folder is refused, before anything is changed. Left out: the node's services with what they
+# started, this script with what started it, and what the job and sandbox accounts run (the uninstall asks
+# for those to be closed once no new one can come).
+function Get-NodeWebPage($Paths, $Hooks) {
+    $Root = Get-NodeRealPath $Paths.Root
+    $All = @(& $Hooks.Processes)
+    $ById = @{}
+    foreach ($One in $All) { $ById[[int]$One.Id] = $One }
+    $Kept = @{}
+    foreach ($One in $All) { if ($One.Service) { $Kept[[int]$One.Id] = $true } }
+    do {
+        $More = @($All | Where-Object { $Kept[[int]$_.Parent] -and -not $Kept[[int]$_.Id] -and [long]$_.Start -ge [long]$ById[[int]$_.Parent].Start })
+        foreach ($One in $More) { $Kept[[int]$One.Id] = $true }
+    } while ($More.Count)
+    $Next = $ById[[int]$PID]
+    $Kept[[int]$PID] = $true
+    while ($Next) {
+        $Up = $ById[[int]$Next.Parent]
+        if (-not $Up -or $Kept[[int]$Up.Id] -or [long]$Up.Start -gt [long]$Next.Start) { break }
+        $Kept[[int]$Up.Id] = $true
+        $Next = $Up
     }
     $Accounts = @($NodeJobAccount) + $NodeSandboxAccounts
-    # The page's task may start it while the first pass runs, so there is a second after the tasks went.
-    foreach ($Pass in 1, 2) {
-        $All = @(& $Hooks.Processes)
-        $Kept = @{}
-        foreach ($One in $All) {
-            if ($One.ServiceCommand -and @($Roots | Where-Object { $One.ServiceCommand.Replace("\", "/").IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count) { $Kept[[int]$One.Id] = $true }
+    $Here = @{}
+    $Other = @()
+    foreach ($One in $All) {
+        if ($Kept[[int]$One.Id] -or -not $One.Path -or -not (Test-NodeUnder (Get-NodeRealPath $One.Path) $Root)) { continue }
+        try { $Held = & $Hooks.Hold ([int]$One.Id) } catch { $Other += "process $($One.Id) ($($One.Path): $($_.Exception.Message))"; continue }
+        # It ended, or its number is another program's by now.
+        if (-not $Held -or -not (Test-NodeUnder (Get-NodeRealPath $Held.Path) $Root)) { continue }
+        if ($Held.User -and $Accounts -contains $Held.User) { continue }
+        $Here[[int]$One.Id] = $Held
+    }
+    $Me = & $Hooks.Me
+    $Server = $null
+    $State = & $Hooks.WebState
+    $File = Join-Path $State "server.json"
+    $Record = Get-NodeWebRecord $File
+    if ($Record -and $Record.pid) {
+        $Found = $Here[[int]$Record.pid]
+        if ($Found -and $Found.Owner -and $Found.Owner -eq $Me -and (Split-Path -Leaf $Found.Path) -eq "ragon.exe") {
+            $Proven = if ($Record.started) { [string]$Record.started -eq [string]$Found.Started } else { (& $Hooks.Answers $State $Record.port) -eq $Found.Id }
+            if ($Proven) { $Server = $Found }
         }
-        do {
-            $More = @($All | Where-Object { $Kept[[int]$_.Parent] -and -not $Kept[[int]$_.Id] })
-            foreach ($One in $More) { $Kept[[int]$One.Id] = $true }
-        } while ($More.Count)
-        # This script and what started it.
-        $Next = $PID
-        while ($Next -and -not $Kept[[int]$Next]) {
-            $Kept[[int]$Next] = $true
-            $Next = @($All | Where-Object { $_.Id -eq $Next } | ForEach-Object { $_.Parent })[0]
-        }
-        $Stuck = @()
-        foreach ($One in $All) {
-            if (-not $One.Path -or -not (& $Under $One.Path) -or $Kept[[int]$One.Id]) { continue }
-            if ($One.User -and @($Accounts | Where-Object { $One.User -eq $_ }).Count) { continue }
-            try { & $Hooks.EndProcess $One.Id $One.Start $One.Path }
-            catch { $Stuck += "process $($One.Id) ($($One.Path)): $($_.Exception.Message)" }
-        }
-        if ($Stuck.Count) {
-            throw "these run from the node's folder and could not be ended: $($Stuck -join '; '). End them (for the web page: ``ragon web stop`` as the user who started it), then run the uninstall again. Nothing was removed."
-        }
-        if ($Pass -eq 1) {
-            foreach ($Task in @(& $Hooks.WebTasks)) {
-                if (@($Roots | Where-Object { $Task.Arguments.Replace("\", "/").IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count) { & $Hooks.RemoveTask $Task.Name }
+    }
+    $Members = @()
+    if ($Server) {
+        $Folder = Split-Path -Parent (Get-NodeRealPath $Server.Path)
+        $Members = @($Server)
+        for ($At = 0; $At -lt $Members.Count; $At++) {
+            $Up = $Members[$At]
+            foreach ($Held in @($Here.Values)) {
+                if ($Held.Parent -ne $Up.Id -or @($Members | Where-Object { $_.Id -eq $Held.Id }).Count) { continue }
+                if ($Held.Owner -eq $Me -and [long]$Held.Started -ge [long]$Up.Started -and (Split-Path -Parent (Get-NodeRealPath $Held.Path)) -eq $Folder) { $Members += $Held }
             }
         }
     }
+    foreach ($Held in @($Here.Values | Sort-Object { $_.Id })) {
+        if (@($Members | Where-Object { $_.Id -eq $Held.Id }).Count) { continue }
+        $By = if (-not $Held.Owner) { ", its account cannot be read" } elseif ($Held.Owner -ne $Me) { ", run by $(if ($Held.User) { $Held.User } else { $Held.Owner })" } else { "" }
+        $Other += "process $($Held.Id) ($($Held.Path)$By)"
+    }
+    if ($Other.Count) {
+        throw "these run from the node's folder and are not known to be this account's web page: $($Other -join '; '). Whoever started them closes them first (a web page: ``ragon web stop`` as that user); then run the uninstall again."
+    }
+    if ($Members.Count) { return @{ Members = $Members; File = $File; Id = $Server.Id } }
+}
+
+# Whether a task is the one `ragon web start` writes for the account $Me, for the ragon.exe of the node.
+function Test-NodeWebTask($Task, [string]$Me, [string]$Root) {
+    if (-not $Me -or $Task.Owner -ne $Me -or $Task.Execute -ne "conhost.exe") { return $false }
+    $Shape = '^--headless (?:"(?<exe>[^"]+)"|(?<exe>[^"\s]+)) web serve(?: --lan)?(?: --port \d+)?(?: --log (?:"[^"]+"|[^"\s]+))?$'
+    if ([string]$Task.Arguments -cnotmatch $Shape) { return $false }
+    $Exe = Get-NodeRealPath $Matches["exe"]
+    return (Test-NodeUnder $Exe $Root) -and (Split-Path -Leaf $Exe) -eq "ragon.exe"
+}
+
+# Ends this account's web page before anything of the node is removed: a program that runs cannot be
+# deleted (tracker #3742). Its task goes first, or it would start the page again.
+function Stop-NodeProcesses($Paths, $Hooks) {
+    $Left = "Nothing was removed."
+    try {
+        $Page = Get-NodeWebPage $Paths $Hooks
+        $Task = & $Hooks.WebTask
+        if ($Task -and (Test-NodeWebTask $Task (& $Hooks.Me) (Get-NodeRealPath $Paths.Root))) {
+            try { & $Hooks.RemoveTask $Task } catch { throw "the task `"$($Task.Name)`", which starts the web page, could not be removed: $($_.Exception.Message)." }
+            $Left = "The task `"$($Task.Name)`", which starts the web page, was removed (``ragon web start`` makes it again); nothing else was."
+        }
+        # Looked at again: the task may have started one just before it went.
+        if (-not $Page) { $Page = Get-NodeWebPage $Paths $Hooks }
+        for ($Pass = 1; $Page; $Pass++) {
+            if ($Pass -gt 3) { throw "the web page starts again each time it is ended: stop what starts it, then run the uninstall again." }
+            foreach ($Held in $Page.Members) {
+                try { & $Held.End }
+                catch { throw "process $($Held.Id) ($($Held.Path)) of the web page could not be ended: $($_.Exception.Message). Run ``ragon web stop``, then the uninstall again." }
+                # Its record goes with it, unless that names a newer server by now.
+                if ($Held.Id -eq $Page.Id -and (Get-NodeWebRecord $Page.File).pid -eq $Held.Id) { Remove-Item -LiteralPath $Page.File -Force -ErrorAction SilentlyContinue }
+            }
+            $Page = Get-NodeWebPage $Paths $Hooks
+        }
+    } catch { throw "$($_.Exception.Message) $Left" }
 }
 
 # $WithWatchdog: also remove the primary's watchdog. The clean-up of an install that failed leaves it: it
@@ -1806,31 +1898,80 @@ try {
         $NodeHooks = @{
             Acl = { param($Path) Get-NodeAclShape $Path }
             Busy = { Get-NodeBusyProcesses }
+            Me = { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+            WebState = { Join-Path $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".ragon" }) "web" }
             Processes = {
                 $Services = @{}
-                foreach ($Service in @(Get-CimInstance Win32_Service -Filter "ProcessId>0")) { $Services[[int]$Service.ProcessId] = [string]$Service.PathName }
-                foreach ($Process in @(Get-CimInstance Win32_Process | Where-Object ExecutablePath)) {
+                $Names = @($NodeServiceName, "$NodeServiceName-jobs", "RagonAdvisor", "ragon-public-web")
+                foreach ($Service in @(Get-CimInstance Win32_Service -Filter "ProcessId>0")) { if ($Names -contains $Service.Name) { $Services[[int]$Service.ProcessId] = $true } }
+                foreach ($Process in @(Get-CimInstance Win32_Process | Where-Object CreationDate)) {
                     @{
                         Id = [int]$Process.ProcessId; Parent = [int]$Process.ParentProcessId; Path = $Process.ExecutablePath
-                        Start = [string]$Process.CreationDate.ToFileTimeUtc(); ServiceCommand = $Services[[int]$Process.ProcessId]
-                        User = [string](Invoke-CimMethod -InputObject $Process -MethodName GetOwner -ErrorAction SilentlyContinue).User
+                        Start = [string]$Process.CreationDate.ToFileTimeUtc(); Service = [bool]$Services[[int]$Process.ProcessId]
                     }
                 }
             }
-            EndProcess = {
-                param($Id, $Start, $Path)
-                $Now = Get-CimInstance Win32_Process -Filter "ProcessId=$Id"
-                if (-not $Now -or [string]$Now.CreationDate.ToFileTimeUtc() -ne $Start -or $Now.ExecutablePath -ne $Path) { return }
-                $Process = Get-Process -Id $Id -ErrorAction Stop
-                $Process.Kill()
-                if (-not $Process.WaitForExit(10000)) { throw "it did not end" }
-            }
-            WebTasks = {
-                foreach ($Task in @(Get-ScheduledTask -TaskName "Ragon web (*" -ErrorAction SilentlyContinue)) {
-                    @{ Name = $Task.TaskName; Arguments = [string]$Task.Actions[0].Arguments }
+            # Opens a process: as long as the handle is open its number is nobody else's, so what is asked by
+            # number afterwards is about this one, and it is ended through the same handle.
+            Hold = {
+                param($Id)
+                try { $Process = [Diagnostics.Process]::GetProcessById($Id) } catch [ArgumentException] { return $null }
+                $null = $Process.Handle
+                if ($Process.HasExited) { return $null }
+                $Row = Get-CimInstance Win32_Process -Filter "ProcessId=$Id"
+                if (-not $Row -or -not $Row.ExecutablePath) { throw "its program cannot be read" }
+                @{
+                    Id = $Id; Parent = [int]$Row.ParentProcessId; Path = $Row.ExecutablePath
+                    Started = [string]$Process.StartTime.ToFileTimeUtc()
+                    Owner = [string](Invoke-CimMethod -InputObject $Row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid
+                    User = [string](Invoke-CimMethod -InputObject $Row -MethodName GetOwner -ErrorAction SilentlyContinue).User
+                    End = {
+                        if ($Process.HasExited) { return }
+                        $Process.Kill()
+                        if (-not $Process.WaitForExit(10000)) { throw "it did not end" }
+                    }.GetNewClosure()
                 }
             }
-            RemoveTask = { param($Name) Unregister-ScheduledTask -TaskName $Name -Confirm:$false -ErrorAction SilentlyContinue }
+            # The process that answers for this home's token.
+            Answers = {
+                param($State, $Port)
+                try {
+                    $Request = [Net.HttpWebRequest]::Create("http://127.0.0.1:$([int]$Port)/healthz")
+                    $Request.Proxy = $null
+                    $Request.Timeout = 5000
+                    $Request.Headers.Add("Authorization", "Bearer " + [IO.File]::ReadAllText((Join-Path $State "token")).Trim())
+                    $Reply = $Request.GetResponse()
+                    try { return [int]((New-Object IO.StreamReader $Reply.GetResponseStream()).ReadToEnd() | ConvertFrom-Json).pid } finally { $Reply.Close() }
+                } catch { return 0 }
+            }
+            # This account's task of `ragon web start`, by its exact name.
+            WebTask = {
+                $Name = "Ragon web ($([Security.Principal.WindowsIdentity]::GetCurrent().Name.Replace('\', ' ')))"
+                $Service = New-Object -ComObject Schedule.Service
+                $Service.Connect()
+                $Folder = $Service.GetFolder("\")
+                $Task = @($Folder.GetTasks(1) | Where-Object { $_.Name -eq $Name })[0]
+                if (-not $Task) { return $null }
+                $Xml = [xml]$Task.Xml
+                $Runs = @($Xml.Task.Principals.Principal)
+                $Owner = if ($Runs.Count -eq 1) { [string]$Runs[0].UserId } else { "" }
+                if ($Owner -and $Owner -notlike "S-1-*") { $Owner = (New-Object Security.Principal.NTAccount($Owner)).Translate([Security.Principal.SecurityIdentifier]).Value }
+                $Actions = @($Xml.Task.Actions.ChildNodes | Where-Object { $_.NodeType -eq "Element" })
+                $One = $Actions.Count -eq 1 -and $Actions[0].LocalName -eq "Exec"
+                @{
+                    Name = $Task.Name; Owner = $Owner; Text = $Task.Xml
+                    Execute = $(if ($One) { [string]$Actions[0].Command }); Arguments = $(if ($One) { [string]$Actions[0].Arguments })
+                }
+            }
+            RemoveTask = {
+                param($Task)
+                $Service = New-Object -ComObject Schedule.Service
+                $Service.Connect()
+                $Folder = $Service.GetFolder("\")
+                $Now = @($Folder.GetTasks(1) | Where-Object { $_.Name -eq $Task.Name })[0]
+                if (-not $Now -or $Now.Xml -cne $Task.Text) { throw "it is no longer the one that was looked at" }
+                $Folder.DeleteTask($Now.Name, 0)
+            }
             UserExists = { param($Name) [bool](Get-LocalUser -Name $Name -ErrorAction SilentlyContinue) }
             # A local account for the node's jobs: not an administrator, a long random password. The
             # first pairing (`ragon node add` on the primary) logs in with it once and authorises the
