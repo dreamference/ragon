@@ -8,7 +8,7 @@ use crate::files::{self, Launch, Model, at};
 use crate::{Generation, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -25,6 +25,8 @@ const SOCKET: &str = "/var/run/docker.sock";
 /// Docker answers when the file system of the container is there.
 const TIMEOUT: Duration = Duration::from_secs(120);
 const OFFLINE: &str = "HF_HUB_OFFLINE=1";
+/// On a container that was made here: the version whose list asked for it.
+const MADE_FOR: &str = "ragon.generation";
 /// A commit or a tag of a model hub is far shorter.
 const MAX_REVISION: u64 = 128;
 
@@ -63,15 +65,26 @@ pub(crate) fn keep(
         generation: generation.into(),
         ..Kept::default()
     };
-    for found in all(data)? {
-        if let Some(restart) = found.restart(&notes) {
-            let made = Made::of(data, &found, &restart, found.is_up(&restart, &notes))?;
-            kept.containers.insert(found.name, made);
-        }
-    }
     // What could not be put back yet is still how this version runs.
-    if let Some(wanted) = read::<Kept>(&state.join(WANTED))? {
-        kept.containers.extend(wanted.containers);
+    let wanted = read::<Kept>(&state.join(WANTED))?.unwrap_or_default();
+    kept.containers = wanted.containers;
+    for found in all(data)? {
+        let pending = kept.containers.get(&found.name);
+        if pending.is_some_and(|made| made.replaces.as_ref() == Some(&found.id)) {
+            continue;
+        }
+        let Some(restart) = found.restart(&notes) else {
+            kept.containers.remove(&found.name);
+            continue;
+        };
+        let mut made = Made::of(data, &found, &restart, &notes)?;
+        // In place, but its start is still to come.
+        if pending.is_some_and(|pending| {
+            pending.is(&found, &wanted.generation) && pending.is_due(&found, &notes)
+        }) {
+            made.starts = true;
+        }
+        kept.containers.insert(found.name, made);
     }
     for (name, made) in &kept.containers {
         let image = made.image();
@@ -95,6 +108,11 @@ pub(crate) fn want(data: &Path, state: &Path, folder: &Path, left: &Path) -> Res
     let Some(mut kept) = read::<Kept>(&folder.join(KEPT))?.or_else(|| left.clone()) else {
         return Ok(());
     };
+    // A new version takes the list over, and what is made from now on is its own.
+    let from = kept.generation.clone();
+    if let Some(id) = folder.file_name() {
+        kept.generation = id.to_string_lossy().into_owned();
+    }
     for (name, last) in left.into_iter().flat_map(|left| left.containers) {
         if let Some(made) = kept.containers.get_mut(&name) {
             made.starts = last.starts;
@@ -104,7 +122,11 @@ pub(crate) fn want(data: &Path, state: &Path, folder: &Path, left: &Path) -> Res
     let mut unknown = String::new();
     for found in all(data)? {
         if let Some(made) = kept.containers.get_mut(&found.name) {
-            made.replaces = Some(found.id);
+            if made.is(&found, &from) {
+                made.id = found.id;
+            } else {
+                made.replaces = Some(found.id);
+            }
         } else if found.restart(&notes).is_some() && !found.is_stopped(&notes) {
             // The version that was left has made it, and this one does not know it. It stays down as if
             // a person had stopped it at its last start.
@@ -133,52 +155,57 @@ pub(crate) fn ask(state: &Path) {
     }
 }
 
-/// Start every container that [`want`] asked for, and make it first if it is not there. Returns the faults, and
-/// the names of those that are still not in place: nothing else may run under such a name.
+/// What [`put_back`] could not do.
+#[derive(Default)]
+pub(super) struct Left {
+    /// What is settled, and has to be said once.
+    pub(super) faults: Vec<String>,
+    /// Still on the list, each with the reason: nothing else may run under such a name.
+    pub(super) missing: BTreeMap<String, String>,
+}
+
+/// Put every container that [`want`] asked for in place, and start it if it ran. One leaves the list when both
+/// are done, or when somebody has decided otherwise since. `may` is asked before anything is changed: an
+/// operation that has begun writes a list of its own. The caller holds [`super::LOCK`].
 pub(super) fn put_back(
     data: &Path,
     state: &Path,
     docker: Tool,
     may: impl Fn() -> Result<()>,
-) -> Result<(Vec<String>, BTreeSet<String>)> {
+) -> Result<Left> {
     let path = state.join(WANTED);
+    let mut left = Left::default();
     let Some(mut wanted) = read::<Kept>(&path)? else {
-        return Ok(Default::default());
+        return Ok(left);
     };
-    let mut present: BTreeMap<String, Container> = all(data)?
-        .into_iter()
-        .map(|found| (found.name.clone(), found))
-        .collect();
-    let mut faults = Vec::new();
+    let notes = Notes::read(state)?;
     let names: Vec<String> = wanted.containers.keys().cloned().collect();
     for name in names {
+        may()?;
         let made = &wanted.containers[&name];
-        let present = present.remove(&name);
-        // The same one, or one that a person has made since. What was never started is an attempt of ours.
-        let in_place = present.as_ref().is_some_and(|present| {
-            present.id == made.id
-                || present.config.has_been_started_before
-                    && made.replaces.as_ref() != Some(&present.id)
+        let present = named(data, &name)?;
+        let done = match present {
+            Some(found) if made.is(&found, &wanted.generation) => Ok(Some(found)),
+            Some(found) if made.replaces.as_ref() != Some(&found.id) => {
+                left.faults.push(format!(
+                    "{name} was not put back: somebody has made another container with this name, and it is left as it is"
+                ));
+                Ok(None)
+            }
+            present => made
+                .check(docker)
+                .and_then(|()| made.put(&name, &wanted.generation, present.as_ref(), docker))
+                .and_then(|()| named(data, &name)?.ok_or("Docker does not show it".into()))
+                .map(Some)
+                .map_err(|why| format!("{name} was not put back: {why}")),
+        };
+        let done = done.and_then(|found| match found {
+            Some(found) => made.start(&found, docker, &notes),
+            None => Ok(()),
         });
-        if in_place {
-            // What an update stopped starts again.
-            if made.starts && present.is_some_and(|present| present.id == made.id) {
-                may()?;
-                if let Err(why) = docker(&["start", &made.id]) {
-                    faults.push(format!("{name} was not started: {why}"));
-                    continue;
-                }
-            }
-        } else {
-            may()?;
-            if let Err(why) = made.check(docker) {
-                faults.push(format!("{name} was not put back: {why}"));
-                continue;
-            }
-            if let Err(why) = made.put(&name, present.as_ref(), docker) {
-                faults.push(format!("{name} was not put back: {why}"));
-                continue;
-            }
+        if let Err(why) = done {
+            left.missing.insert(name, why);
+            continue;
         }
         wanted.containers.remove(&name);
         write(&path, &wanted)?;
@@ -186,7 +213,11 @@ pub(super) fn put_back(
     if wanted.containers.is_empty() {
         files::forget(&path)?;
     }
-    Ok((faults, wanted.containers.into_keys().collect()))
+    Ok(left)
+}
+
+fn named(data: &Path, name: &str) -> Result<Option<Container>> {
+    Ok(all(data)?.into_iter().find(|found| found.name == name))
 }
 
 /// Give up the images of every version but `previous` and the one whose containers are still to be put
@@ -206,7 +237,7 @@ pub(crate) fn forget(state: &Path, previous: Option<&Generation>, docker: Tool) 
 }
 
 impl Made {
-    fn of(data: &Path, found: &Container, restart: &str, starts: bool) -> Result<Self> {
+    fn of(data: &Path, found: &Container, restart: &str, notes: &Notes) -> Result<Self> {
         let folder = data.join("containers").join(&found.id);
         let part = |name: &str| -> Result<Value> {
             let path = folder.join(name);
@@ -260,7 +291,7 @@ impl Made {
         }
         Ok(Self {
             id: found.id.clone(),
-            starts,
+            starts: found.is_up(restart, notes),
             replaces: None,
             models,
             create,
@@ -269,6 +300,29 @@ impl Made {
 
     fn image(&self) -> &str {
         self.create["Image"].as_str().unwrap_or_default()
+    }
+
+    /// It is this one, or the one that was made for it.
+    fn is(&self, found: &Container, generation: &str) -> bool {
+        let labels = found.config.config.labels.as_ref();
+        let made_for = labels.and_then(|labels| labels.get(MADE_FOR));
+        found.id == self.id || made_for.is_some_and(|made_for| made_for == generation)
+    }
+
+    /// It ran when it was written down, and it is the same one or one that was never started.
+    fn is_due(&self, found: &Container, notes: &Notes) -> bool {
+        self.starts
+            && found.restart(notes).is_some()
+            && (found.id == self.id || !found.config.has_been_started_before)
+    }
+
+    fn start(&self, found: &Container, docker: Tool, notes: &Notes) -> Result<()> {
+        if !self.is_due(found, notes) {
+            return Ok(());
+        }
+        docker(&["start", &found.id])
+            .map(|_| ())
+            .map_err(|why| format!("{} was not started: {why}", found.name))
     }
 
     /// Refuses, with its name, what Docker or the engine would otherwise make empty or look for elsewhere.
@@ -293,7 +347,13 @@ impl Made {
         Ok(())
     }
 
-    fn put(&self, name: &str, present: Option<&Container>, docker: Tool) -> Result<()> {
+    fn put(
+        &self,
+        name: &str,
+        generation: &str,
+        present: Option<&Container>,
+        docker: Tool,
+    ) -> Result<()> {
         // Before the other one goes.
         docker(&["image", "inspect", "--format", "{{.Id}}", self.image()])?;
         if let Some(present) = present {
@@ -301,11 +361,9 @@ impl Made {
             docker(&["stop", &present.id])?;
             docker(&["rm", &present.id])?;
         }
-        docker(&["make", name, &self.create.to_string()])?;
-        if !self.starts {
-            return Ok(());
-        }
-        docker(&["start", name]).map(|_| ())
+        let mut create = self.create.clone();
+        create["Labels"][MADE_FOR] = generation.into();
+        docker(&["make", name, &create.to_string()]).map(|_| ())
     }
 }
 
