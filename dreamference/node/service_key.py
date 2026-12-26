@@ -165,6 +165,44 @@ def _sddl_allows_only_owner(sddl: str, user_sid: str) -> bool:
     return True
 
 
+def _dacl_sddl(k32: ctypes.CDLL, adv: ctypes.CDLL, sd: ctypes.c_void_p) -> str:
+    sddl = ctypes.c_void_p()
+    if not adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+        sd.value, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, ctypes.byref(sddl), None
+    ):
+        raise OSError("ConvertSecurityDescriptorToStringSecurityDescriptorW failed")
+    try:
+        return ctypes.wstring_at(sddl.value) if sddl.value else ""
+    finally:
+        k32.LocalFree(sddl.value)
+
+
+def windows_dacl(path: Path) -> str:
+    """The access list of a file or directory on Windows, as SDDL with every entry apart.
+
+    Raises:
+        OSError: It could not be read.
+    """
+    k32, adv = _win_dlls()
+    dacl, sd = ctypes.c_void_p(), ctypes.c_void_p()
+    rc = adv.GetNamedSecurityInfoW(
+        str(path),
+        SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION,
+        None,
+        None,
+        ctypes.byref(dacl),
+        None,
+        ctypes.byref(sd),
+    )
+    if rc != 0:
+        raise OSError(None, f"GetNamedSecurityInfoW failed: {rc}", None, rc)
+    try:
+        return _dacl_sddl(k32, adv, sd)
+    finally:
+        k32.LocalFree(sd.value)
+
+
 def _windows_is_private(path: Path) -> bool:
     try:
         k32, adv = _win_dlls()
@@ -190,15 +228,7 @@ def _windows_is_private(path: Path) -> bool:
         owner_sid = _sid_string(k32, adv, owner.value).upper()
         if owner_sid not in {user_sid, ADMINS_SID, SYSTEM_SID}:
             return False
-        sddl_ptr = ctypes.c_void_p()
-        if not adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            sd.value, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, ctypes.byref(sddl_ptr), None
-        ):
-            return False
-        try:
-            sddl = ctypes.wstring_at(sddl_ptr.value) if sddl_ptr.value else ""
-        finally:
-            k32.LocalFree(sddl_ptr.value)
+        sddl = _dacl_sddl(k32, adv, sd)
     except OSError:
         return False
     finally:
@@ -224,25 +254,37 @@ def is_private_path(path: Path) -> bool:
     return not (info.st_mode & (stat.S_IRWXG | stat.S_IRWXO)) and info.st_uid == os.getuid()
 
 
-def set_windows_acl(path: Path, *, private: bool = True, administrators_only: bool = False) -> None:
+def set_windows_acl(path: Path, *, private: bool = True) -> None:
     r"""Sets an explicit protected NTFS DACL on Windows; no-op on POSIX.
 
     Args:
         path: The file or directory whose DACL to update.
         private: True to restrict to SYSTEM, Administrators, and current user; False to also
             grant read access to `BUILTIN\Users`.
-        administrators_only: The current user gets no access of their own either.
     """
     if os.name != WINDOWS_OS_NAME:
         return
+    user_sid = _current_user_sid(*_win_dlls())
+    inh = "OICI" if path.is_dir() else ""
+    extra = "" if private else f"(A;{inh};FR;;;BU)"
+    owner = f"(A;{inh};FA;;;{user_sid})"
+    set_windows_dacl(path, f"D:P(A;{inh};FA;;;SY)(A;{inh};FA;;;BA){owner}{extra}")
+
+
+def set_windows_dacl(path: Path, sddl: str) -> None:
+    """Replaces the access list of a file or directory on Windows.
+
+    Args:
+        path: The file or directory. What it holds takes over the entries that say so.
+        sddl: The whole list. Marked protected (`D:P`), nothing is inherited from above.
+
+    Raises:
+        OSError: The list is not valid, or could not be set.
+    """
     from ctypes import wintypes
 
     k32, adv = _win_dlls()
-    user_sid = _current_user_sid(k32, adv)
-    inh = "OICI" if path.is_dir() else ""
-    extra = "" if private else f"(A;{inh};FR;;;BU)"
-    owner = "" if administrators_only else f"(A;{inh};FA;;;{user_sid})"
-    sddl = f"D:P(A;{inh};FA;;;SY)(A;{inh};FA;;;BA){owner}{extra}"
+    protected = sddl.startswith("D:P")
     sd = ctypes.c_void_p()
     if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(
         sddl, SDDL_REVISION_1, ctypes.byref(sd), None
@@ -257,7 +299,13 @@ def set_windows_acl(path: Path, *, private: bool = True, administrators_only: bo
         ):
             raise OSError("GetSecurityDescriptorDacl failed")
         rc = adv.SetNamedSecurityInfoW(
-            str(path), SE_FILE_OBJECT, PROTECTED_DACL_INFO, None, None, dacl.value, None
+            str(path),
+            SE_FILE_OBJECT,
+            PROTECTED_DACL_INFO if protected else DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            dacl.value,
+            None,
         )
         if rc != 0:
             # The code is Windows' own, so that a missing right is a PermissionError.

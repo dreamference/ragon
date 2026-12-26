@@ -219,6 +219,8 @@ def _write_host_stubs(stubs: pathlib.Path, built_bin: pathlib.Path, stub_workers
     )
     if stub_workers:
         (stubs / "systemctl").write_text(plain)
+        # The step refuses a runner whose user namespace rule is off; the test machine's own is not under test.
+        (stubs / "sysctl").write_text("#!/bin/sh\necho 1\n")
         (stubs / "systemd-run").write_text(_SYSTEMD_RUN_PASSTHROUGH)
         (stubs / "bwrap").write_text(_BWRAP_PASSTHROUGH)
         if shutil.which("strace") is None:
