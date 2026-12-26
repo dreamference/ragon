@@ -1,3 +1,4 @@
+import { serverActions } from "./pages/server/serverActions";
 import type { MoveTransport } from "./pages/nodes/move/moveFlow";
 import type { Authority } from "./pages/nodes/authority/authority";
 import type { PairingApi } from "./pages/nodes/pairing/api";
@@ -367,12 +368,7 @@ registerKeysHelp(helpEn);
 const actions: Action[] = [
   { id: "status", area: "dashboard", label: en.summary, risk: "read", inputs: {},
     effect: node => en.page(en.summary, node), command: () => "ragon-admin status" },
-  { id: "server.start", area: "server", label: en.startServer, risk: "risky", cuts: true, inputs: {},
-    effect: en.startEffect, command: inputs => `ragon-admin server start${inputs.port ? ` --port ${Number(inputs.port)}` : ""}${inputs.maxContext ? ` --max-context ${Number(inputs.maxContext)}` : ""}${inputs.noDraft === true ? " --no-draft" : ""}${inputs.engine === "ragon" || inputs.engine === "sglang" ? ` --engine ${inputs.engine}` : ""}${inputs.noGate === true ? " --no-gate" : ""}` },
-  { id: "server.stop", area: "server", label: en.stop, risk: "risky", cuts: true,
-    inputs: { port: { label: en.port, kind: "port?" } },
-    effect: (node, inputs) => en.stopEffect(node, Number(inputs.port)),
-    command: inputs => `ragon-admin server stop${inputs.port ? ` --port ${Number(inputs.port)}` : ""}` },
+  ...serverActions,
   { id: "node.user.reset", area: "accounts", label: en.reset, risk: "danger",
     inputs: { name: { label: en.name, kind: "pick:node.user.list" }, channel: { label: en.channel, kind: "pick:node.user.channels?" } },
     effect: (node, inputs) => en.resetEffect(String(inputs.name), node),

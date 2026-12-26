@@ -7,9 +7,6 @@
 3830 tests/test_ragon_cloud_attempts.py::test_cloud_status_prints_the_state_the_task_is_in
 3825 ragon-rs/src/compat_keys.rs::the_help_names_reload_skills
 3862 ragon-rs/web/tests/admin.rs::the_feedback_route_answers_every_upload_not_only_the_accounts_first_page
-4017 desktop/ui/src/admin/pages/server/serverStart.test.tsx::bring the retry of a failed start once Retry reads them
-4017 desktop/ui/src/admin/pages/server/serverStart.test.tsx::copies each retry of a start that ran out of memory, with the failed attempt's own port and settings
-4017 desktop/ui/src/admin/pages/server/serverStart.test.tsx::stops the server on the set port only after the confirmation
 4056 desktop/ui/src/admin/pages/night/nightControls.test.tsx::shows in the field the hours changed elsewhere, once read again (bug #4056)
 4056 desktop/ui/src/admin/pages/night/nightControls.test.tsx::shows in the field the hours the node kept, not the typed ones (bug #4056)
 4063 tests/test_cli_controller_server_start.py::test_server_start_gives_the_engine_the_drafter_that_init_saved
