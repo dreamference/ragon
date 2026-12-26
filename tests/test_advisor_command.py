@@ -4912,6 +4912,7 @@ class NativeStage:
         self.env, self.argv, self.platform, self.hold = env, argv, platform, hold
         self.running, self.busy, self.unknown = True, False, False
         self.answers = True
+        self.idle_service = "stopped"
         self.actions = []
         self.failure = self.stop_failure = self.start_failure = None
         self.scm = scm
@@ -4929,7 +4930,9 @@ class NativeStage:
         operation = words[2]
         if operation == "status":
             state = "running" if self.running else "stopped"
-            service = "unknown" if self.unknown else state
+            service = "running" if self.running else self.idle_service
+            if self.unknown:
+                service = "unknown"
             supervisor = "absent" if self.unknown else state
             healthy = self.running and self.answers and not self.unknown
             probe = "ok" if healthy else "no answer"
@@ -5173,17 +5176,29 @@ def test_mac_keeps_a_pending_stop_across_removal_attempts(native_stage, monkeypa
 
 
 @pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
-def test_mac_keeps_a_started_server_until_it_answers(native_stage, capsys):
-    assert native_stage.setup() == 0
+@pytest.mark.parametrize("operation", ["remove", "rollback", "already started"])
+def test_mac_acknowledges_a_supervisor_loading_its_model(native_stage, capsys, operation):
     native_stage.answers = False
-    assert native_stage.remove() == 0
-    assert native_stage.running and AdvisorState.read(native_stage.env.root).services_off
-    output = capsys.readouterr().out
-    assert "Started again: the model server" not in output and "advisor remove" in output
-    native_stage.answers = True
-    assert native_stage.remove() == 0
+    if operation == "rollback":
+        native_stage.failure = OSError("stage load failed")
+        assert native_stage.setup() == 1
+    else:
+        assert native_stage.setup() == 0
+        if operation == "already started":
+            native_stage.start_failure = "start refused"
+            assert native_stage.remove() == 0
+            assert "Could not start the model server" in capsys.readouterr().out
+            native_stage.running = True  # another caller has since started it
+        capsys.readouterr()
+        assert native_stage.remove() == 0
+    output = capsys.readouterr().out.lower()
+    assert "model server is starting" in output and "could not start" not in output
+    assert native_stage.running and native_stage.actions.count("start") == 1
     assert not AdvisorState.read(native_stage.env.root).services_off
-    assert native_stage.actions.count("start") == 1
+    assert not native_stage.hold.is_symlink()
+    native_stage.answers = True
+    assert run(native_stage.env, "status") == 3
+    assert "nobody saw it run again" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
@@ -5208,3 +5223,116 @@ def test_mac_keeps_the_hold_if_it_cannot_record_the_stop(native_stage, monkeypat
     assert AdvisorState.read(native_stage.env.root).stopping == ["native-model-server"]
     assert native_stage.remove() == 0
     assert native_stage.running and not AdvisorState.read(native_stage.env.root).services_off
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+@pytest.mark.parametrize("command", ["setup", "status", "remove"])
+@pytest.mark.parametrize(
+    "initial", ["running", "stopping", "advisor stopped", "user stopped", "reboot", "debt", "cold"]
+)
+def test_mac_native_lifecycle(native_stage, monkeypatch, capsys, initial, command):
+    from dreamference.advisor import native_model_server
+
+    stage = native_stage
+    monkeypatch.setattr(native_model_server, "STOP_WAIT_S", 0)
+    if initial in {"advisor stopped", "reboot", "debt"}:
+        assert stage.setup() == 0
+    if initial == "reboot":
+        stage.idle_service = "waiting"
+    elif initial == "debt":
+        stage.start_failure = "start refused"
+        assert stage.remove() == 0
+        stage.start_failure = None
+    elif initial == "stopping":
+        stage.busy = True
+        assert stage.setup() == 1
+    elif initial == "user stopped":
+        stage.running = False
+    elif initial == "cold":
+        stage.answers = False
+
+    before = AdvisorState.read(stage.env.root)
+    was_running = stage.running
+    was_held = stage.hold.is_symlink()
+    stage.actions.clear()
+    capsys.readouterr()
+    if command == "status":
+        installed = initial in {"advisor stopped", "reboot"}
+        assert run(stage.env, "status") == (0 if installed else 3)
+        output = capsys.readouterr().out.lower()
+        if installed:
+            assert any(
+                "the model server" in line for line in output.splitlines() if "off here:" in line
+            )
+        elif before.services_off:
+            assert "the model server" in output and "advisor remove" in output
+        else:
+            assert "not set up" in output
+        assert AdvisorState.read(stage.env.root) == before and not stage.actions
+        assert stage.running == was_running and stage.hold.is_symlink() == was_held
+    elif command == "setup":
+        assert stage.setup() == int(initial == "stopping")
+        state = AdvisorState.read(stage.env.root)
+        assert bool(state.services_off) == (initial != "user stopped")
+        assert bool(state.stopping) == (initial == "stopping")
+        assert stage.hold.is_symlink()
+        if initial == "stopping":
+            assert stage.running and "stage" not in stage.actions
+            assert "has not stopped" in capsys.readouterr().out
+        else:
+            assert not stage.running and state.installed
+            assert stage.actions == (["stop", "stage"] if was_running else ["stage"])
+            assert "the model server" in capsys.readouterr().out.lower()
+    else:
+        assert stage.remove() == 0
+        output = capsys.readouterr().out.lower()
+        state = AdvisorState.read(stage.env.root)
+        assert "advisor removed" in output and not state.installed
+        if initial == "stopping":
+            assert state.services_off and state.stopping and stage.hold.is_symlink()
+            assert not stage.actions and "ragon server stop" in output
+        else:
+            assert not state.services_off and not state.stopping and not stage.hold.is_symlink()
+            assert stage.running == (initial != "user stopped")
+            assert stage.actions == (["start"] if before.services_off else [])
+            if before.services_off:
+                assert "started again: the model server" in output
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+def test_mac_reboot_completes_an_interrupted_stop(native_stage, monkeypatch, capsys):
+    from dreamference.advisor import native_model_server
+
+    monkeypatch.setattr(native_model_server, "STOP_WAIT_S", 0)
+    native_stage.busy = True
+    assert native_stage.setup() == 1
+    native_stage.running = native_stage.busy = False
+    native_stage.idle_service = "waiting"
+    capsys.readouterr()
+    assert native_stage.remove() == 0
+    state = AdvisorState.read(native_stage.env.root)
+    assert native_stage.running and not state.stopping and not state.services_off
+    assert not native_stage.hold.is_symlink() and native_stage.actions.count("start") == 1
+    assert "Started again: the model server" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+@pytest.mark.parametrize(
+    ("service", "supervisor", "probe"),
+    [("running", "absent", "no answer"), ("waiting", "stale", "ok"), ("unknown", "absent", "ok")],
+)
+def test_mac_restore_requires_evidence_of_a_supervisor(
+    native_stage, monkeypatch, capsys, service, supervisor, probe
+):
+    assert native_stage.setup() == 0
+
+    def command(words, *args, **kwargs):
+        if words[1:3] == ["server", "status"] and native_stage.running:
+            report = f"service_state: {service}\nsupervisor: {supervisor}\nprobe: {probe}\n"
+            return subprocess.CompletedProcess(words, 3, report, "")
+        return native_stage.command(words, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", command)
+    assert native_stage.remove() == 0
+    assert "Could not start the model server" in capsys.readouterr().out
+    assert AdvisorState.read(native_stage.env.root).services_off
