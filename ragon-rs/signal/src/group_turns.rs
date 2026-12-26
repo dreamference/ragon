@@ -73,6 +73,7 @@ fn thread_of(event: &AgentEvent) -> Option<&str> {
         | AgentEvent::ToolCompleted { thread, .. }
         | AgentEvent::AutomationToolCall { thread, .. }
         | AgentEvent::UseChecked { thread, .. }
+        | AgentEvent::FilesProposed { thread, .. }
         | AgentEvent::ThreadSealed { thread, .. } => Some(thread),
         AgentEvent::Connected | AgentEvent::Disconnected | AgentEvent::ThreadReady { .. } | AgentEvent::ThreadFailed { .. } | AgentEvent::NightRepos { .. } | AgentEvent::RequestResolved { .. } => None,
     }
@@ -295,7 +296,7 @@ mod tests {
     fn every_approval_in_a_group_is_declined() {
         let mut turns = GroupTurns::default();
         let thread = open(&mut turns, "g1");
-        let event = AgentEvent::Approval { id: json!(7), thread, turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: Some("rm -rf x".to_string()), cwd: None, host: None, reason: None };
+        let event = AgentEvent::Approval { id: json!(7), thread, turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: Some("rm -rf x".to_string()), cwd: None, host: None, reason: None, item: "i".to_string(), files: Vec::new() };
         assert!(turns.owns_event(&event));
         assert_eq!(
             turns.event(&event),

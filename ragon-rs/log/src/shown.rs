@@ -3,6 +3,8 @@
 //! A field of a card is one line (`field`), text of several lines says on each that it belongs
 //! together (`marked`), and what can not be seen is written out in both.
 
+use serde_json::Value;
+
 /// Whether `c` can not be seen and could move the cursor, turn the reading direction or hide text.
 /// The selectors U+FE00 to U+FE0F are left out: they only choose how the emoji before them looks.
 pub fn unseen(c: char) -> bool {
@@ -68,9 +70,74 @@ pub fn marked(text: &str) -> String {
     literal(text).split('\n').map(|line| format!("│ {line}")).collect::<Vec<_>>().join("\n")
 }
 
+/// One file of a change that waits for approval, as the app-server names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileChange {
+    word: &'static str,
+    pub path: String,
+    pub moved_to: Option<String>,
+}
+
+impl FileChange {
+    /// The files of a `changes` list (`FileUpdateChange`). None when one of them can not be read, or
+    /// there is none: a part of a list is not what would be approved.
+    pub fn list(changes: &Value) -> Option<Vec<FileChange>> {
+        let named = |value: &Value| value.as_str().filter(|path| !path.is_empty()).map(str::to_string);
+        let read = |change: &Value| {
+            let kind = &change["kind"];
+            let moved = kind.get("move_path").or_else(|| kind.get("movePath")).filter(|to| !to.is_null());
+            let word = match (kind["type"].as_str()?, moved) {
+                ("add", None) => "add",
+                ("delete", None) => "delete",
+                ("update", None) => "change",
+                ("update", Some(_)) => "move",
+                _ => return None,
+            };
+            let moved_to = match moved {
+                Some(to) => Some(named(to)?),
+                None => None,
+            };
+            Some(FileChange { word, path: named(&change["path"])?, moved_to })
+        };
+        changes.as_array()?.iter().map(read).collect::<Option<Vec<_>>>().filter(|files| !files.is_empty())
+    }
+
+    /// Every path it touches.
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.path.as_str()).chain(self.moved_to.as_deref())
+    }
+
+    /// The lines of a card: what happens to the file, its path as `place` names it, and where it goes.
+    pub fn lines(&self, place: impl Fn(&str) -> String) -> String {
+        let mut lines = format!("{}: {}", self.word, field(&place(&self.path)));
+        if let Some(to) = &self.moved_to {
+            lines.push_str(&format!("\n  to: {}", field(&place(to))));
+        }
+        lines
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_list_of_files_is_read_whole_or_not_at_all() {
+        let change = |kind: Value| json!({ "path": "/w/a", "kind": kind, "diff": "" });
+        let read = |kind: Value| FileChange::list(&json!([change(json!({ "type": "add" })), change(kind)]));
+        let shown = |kind: Value| read(kind).unwrap()[1].lines(str::to_uppercase);
+        assert_eq!(shown(json!({ "type": "add" })), "add: /W/A");
+        assert_eq!(shown(json!({ "type": "delete" })), "delete: /W/A");
+        assert_eq!(shown(json!({ "type": "update", "move_path": null })), "change: /W/A");
+        assert_eq!(shown(json!({ "type": "update", "move_path": "/w/b\n" })), "move: /W/A\n  to: /W/B\\n");
+        for bad in [json!(null), json!("add"), json!({ "type": "link" }), json!({ "type": "update", "move_path": 7 }), json!({ "type": "update", "move_path": "" }), json!({ "type": "add", "move_path": "/w/b" })] {
+            assert_eq!(read(bad.clone()), None, "{bad}");
+        }
+        for bad in [json!(null), json!([]), json!([{ "kind": { "type": "add" } }]), json!([{ "path": "", "kind": { "type": "add" } }])] {
+            assert_eq!(FileChange::list(&bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn what_can_not_be_seen_is_written_out_and_the_rest_stays() {
