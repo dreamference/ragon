@@ -7,13 +7,16 @@ where Node is installed, from desktop/electron/mac/entitlements.mjs itself.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import plistlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -619,6 +622,9 @@ def test_the_unsigned_preview_proves_the_assessment_refuses_it() -> None:
 # that carries the mark and is not notarised and waits on its dialog, the app's process held. PLAIN_STATUS
 # is how the app ends when it runs; OPEN_WORKS=0 is an app that `open` does not start at all.
 _DOWNLOAD_STUBS = {
+    "mktemp": 'mkdir -p "$STATE/tmp"\nn=0\n'
+    'while ! mkdir "$STATE/tmp/$n" 2>/dev/null; do n=$((n + 1)); done\n'
+    'echo "$STATE/tmp/$n"\n',
     "hdiutil": '[[ "$1" == attach ]] || exit 0\nfor last; do :; done\n'
     'while [[ "$1" != -mountpoint ]]; do shift; done\ncp -R "$last"/. "$2"/\n',
     "ditto": 'cp -R "$1" "$2"\n',
@@ -631,25 +637,71 @@ _DOWNLOAD_STUBS = {
     "spctl": '[[ "${SPCTL:-$NOTARISED}" == 1 ]] && { echo "$5: accepted"; exit 0; }\n'
     'echo "$5: rejected"; exit 3\n',
     # A refused open leaves the app's process held and waits on the dialog; an allowed one also has
-    # the app's helper.
+    # the app's helper. `$STATE/ready` synchronizes background `open` startup with `pgrep`.
     "open": 'if [[ -e "$STATE/marked" && "$BLOCKS" == 1 && "$NOTARISED" != 1 ]]; then\n'
-    '  sleep 90 > /dev/null 2>&1 &\n  echo $! > "$STATE/app"\n'
-    "  exec sleep 90 > /dev/null 2>&1\nfi\n"
-    '[[ "$OPEN_WORKS" == 1 ]] || exit 0\n'
-    'sleep 90 > /dev/null 2>&1 &\necho $! > "$STATE/app"\ntouch "$STATE/helper"\n',
+    '  (sleep 30 > /dev/null 2>&1 & echo $! > "$STATE/app"; echo $! >> "$STATE/pids")\n'
+    '  : > "$STATE/ready"\n'
+    '  echo $$ >> "$STATE/pids"\n'
+    "  exec sleep 30 > /dev/null 2>&1\nfi\n"
+    'if [[ "$OPEN_WORKS" != 1 ]]; then\n  : > "$STATE/ready"\n  exit 0\nfi\n'
+    '(sleep 30 > /dev/null 2>&1 & echo $! > "$STATE/app"; echo $! >> "$STATE/pids")\n'
+    ': > "$STATE/helper"\n: > "$STATE/ready"\n',
     "killall": "exit 0\n",
-    # The looks for what `open` made are answered from the state, so no other test's process is found
-    # or stopped; the audit session's look is the real one.
-    "pgrep": 'live() { [[ -e "$STATE/app" ]] && kill -0 "$(cat "$STATE/app")" 2>/dev/null; }\n'
+    # Every look is answered from `$STATE`, never process-wide `/usr/bin/pgrep`, so concurrent
+    # xdist workers neither see nor signal each other's `Ragon.app/Contents/` processes.
+    "pgrep": 'live() { [[ -e "$1" ]] && kill -0 "$(cat "$1")" 2>/dev/null; }\n'
+    'wait_for() { local i=0; while [[ ! -e "$1" && "$i" -lt 200 ]]; do sleep 0.05; i=$((i + 1)); done; }\n'
     'case "$2" in\n'
-    '  "Ragon.app/Contents/Frameworks/Ragon Helper") live && [[ -e "$STATE/helper" ]] ;;\n'
-    '  Ragon.app/Contents/) live && cat "$STATE/app" ;;\n'
-    '  *) exec /usr/bin/pgrep "$@" ;;\nesac\n',
+    '  "Ragon.app/Contents/Frameworks/Ragon Helper")\n'
+    '    wait_for "$STATE/ready"\n'
+    '    live "$STATE/app" && [[ -e "$STATE/helper" ]] ;;\n'
+    "  Ragon.app/Contents/)\n"
+    '    rm -f "$STATE/ready" "$STATE/helper"\n'
+    '    live "$STATE/app" && cat "$STATE/app" ;;\n'
+    "  */Contents/Resources/ragon)\n"
+    "    i=0\n"
+    '    while [[ ! -e "$STATE/bundled" && "$i" -lt 200 ]] && live "$STATE/session_app"; do\n'
+    "      sleep 0.05; i=$((i + 1))\n"
+    "    done\n"
+    '    if live "$STATE/bundled"; then cat "$STATE/bundled"; : > "$STATE/seen"; else exit 1; fi ;;\n'
+    "  *) exit 1 ;;\nesac\n",
+    "python3": 'if [[ "${1:-}" == */audit_model_server.py ]]; then\n'
+    '  echo 9 > "$2"\n  echo $$ >> "$STATE/pids"\n  exec sleep 30 > /dev/null 2>&1\nfi\n'
+    "exit 1\n",
 }
 _DOWNLOADED_APP = (
+    'echo $$ > "$STATE/session_app"\n'
+    'echo $$ >> "$STATE/pids"\n'
+    'rm -f "$STATE/bundled" "$STATE/seen"\n'
     '[[ -e "$STATE/marked" && "${SPCTL:-}" == 1 && "$NOTARISED" != 1 ]] && kill -9 $$\n'
-    '"${0%/MacOS/*}/Resources/ragon" &\nsleep 2\nexit "$PLAIN_STATUS"\n'
+    '"${0%/MacOS/*}/Resources/ragon" &\n'
+    "child=$!\n"
+    'trap \'kill -9 "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true\' EXIT\n'
+    'i=0; while [[ ! -e "$STATE/seen" && "$i" -lt 200 ]]; do sleep 0.05; i=$((i + 1)); done\n'
+    "sleep 0.5\n"
+    'exit "$PLAIN_STATUS"\n'
 )
+_DOWNLOADED_RAGON = (
+    'echo $$ > "$STATE/bundled"\necho $$ >> "$STATE/pids"\nexec sleep 30 > /dev/null 2>&1\n'
+)
+
+
+def _cleanup_stub_pids(state: Path) -> None:
+    pids_file = state / "pids"
+    if not pids_file.exists():
+        return
+    pids = [int(tok) for tok in pids_file.read_text(encoding="utf-8").split() if tok.isdigit()]
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
+    deadline = time.monotonic() + 0.5
+    for pid in pids:
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except (ProcessLookupError, PermissionError):
+                break
+            time.sleep(0.01)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
@@ -676,13 +728,13 @@ def test_quarantined_browser_download_opens(
         folder.mkdir(parents=True)
     # `cp <dmg>` copies a file, so the image is a file here that the attach stand-in swaps for the folder.
     image = tmp_path / "Ragon.dmg"
-    image.write_text("image")
+    image.write_text("image", encoding="utf-8")
     programs = {stubs / name: body for name, body in _DOWNLOAD_STUBS.items()}
     programs[stubs / "hdiutil"] = _DOWNLOAD_STUBS["hdiutil"].replace('"$last"/.', f'"{dmg}"/.')
     programs[contents / "MacOS" / "Ragon"] = _DOWNLOADED_APP
-    programs[contents / "Resources" / "ragon"] = "sleep 3\n"
+    programs[contents / "Resources" / "ragon"] = _DOWNLOADED_RAGON
     for path, body in programs.items():
-        path.write_text("#!/usr/bin/env bash\n" + body)
+        path.write_text("#!/bin/bash\n" + body, encoding="utf-8")
         path.chmod(0o755)
     env = {
         **os.environ,
@@ -693,19 +745,22 @@ def test_quarantined_browser_download_opens(
         "BLOCKS": "1",
         "PLAIN_STATUS": "0",
         "OPEN_WORKS": "1",
-        "OPEN_WAIT_S": "2",
+        "OPEN_WAIT_S": "1",
         **facts,
     }
-    done = subprocess.run(
-        [str(MACOS / "open_quarantined.sh"), str(image), expected],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    try:
+        done = subprocess.run(
+            [str(MACOS / "open_quarantined.sh"), str(image), expected],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        _cleanup_stub_pids(state)
     assert (done.returncode == 0) is passes, done.stdout + done.stderr
     assert says in done.stdout, done.stdout + done.stderr
-    assert (state / "dmg").read_text().startswith("0081;")
+    assert (state / "dmg").read_text(encoding="utf-8").startswith("0081;")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
