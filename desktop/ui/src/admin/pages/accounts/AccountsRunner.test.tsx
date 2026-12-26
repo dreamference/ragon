@@ -64,7 +64,8 @@ describe.skipIf(!python)("accounts page controls change the person's account", (
     await settled();
     expect(admin.sent).toEqual([{ node: "A", action: "node.user.reset", inputs: { name: "ana", handOver: true } }]);
     // The link's token is the one the node keeps a hash of, for ana, unused.
-    const token = new URL(link, "http://node.invalid").searchParams.get("token")!;
+    const token = new URLSearchParams(new URL(link, "http://node.invalid").hash.slice(1)).get("token");
+    expect(token).toBeTruthy();
     expect(await admin.python(`import hashlib
 value = [list(row) for row in store.db.execute(
     "SELECT kind, hand_over, used, user_id = ? FROM invites WHERE token_hash = ?",

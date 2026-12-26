@@ -125,7 +125,12 @@ describe("Admin Accounts page buttons", () => {
     expect(control("accounts-people.select.ana")).toBeNull();
   });
 
-  it("says why when the node has no HTTPS address for an invite link", async () => {
+  it.each([
+    ["no_link_address", /No link was made.*HTTPS.*web page for the network/],
+    ["no_link_certificate", /No link was made.*HTTPS.*certificate/],
+    ["no_link_name", /No link was made.*HTTPS.*host name/],
+    ["no_link_proxy", /No link was made.*proxy.*X-Forwarded-Proto/],
+  ])("says why when the node has no HTTPS address for an invite link: %s", async (refused, why) => {
     const asked: unknown[] = [];
     const fake = server(fresh());
     // As ragon-rs/web/src/admin/mod.rs answers; the page words the reason in the admin's language.
@@ -133,7 +138,7 @@ describe("Admin Accounts page buttons", () => {
       const m = message as Record<string, unknown>;
       if (m.type !== "admin/run" || m.action !== "node.user.invite") return fake.send(message);
       asked.push(m.action);
-      return { status: 409, body: { error: "No link was made.", refused: "no_link_address" } };
+      return { status: 409, body: { error: "No link was made.", refused } };
     };
     const transport: AdminTransport = await connectAdmin(send, true);
     await act(async () => root.render(<AccountsPage node={node} session={session} transport={transport} openJob={() => undefined} />));
@@ -141,7 +146,7 @@ describe("Admin Accounts page buttons", () => {
     await press(control("accounts.create-invite"));
     for (let turn = 0; turn < 400 && !asked.length; turn++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
     await act(async () => undefined);
-    expect(Array.from(host.querySelectorAll("[role=alert]")).map(el => el.textContent).join(" ")).toMatch(/No link was made.*HTTPS/);
+    expect(Array.from(host.querySelectorAll("[role=alert]")).map(el => el.textContent).join(" ")).toMatch(why);
     expect(asked).toEqual(["node.user.invite"]);
   });
 
