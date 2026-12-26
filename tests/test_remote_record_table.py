@@ -494,6 +494,20 @@ def test_a_sound_field_is_never_called_malformed(node, monkeypatch, capsys, case
     assert sorted(posted, key=repr) == sorted(saved.values(), key=repr)
 
 
+def test_the_files_of_an_earlier_version_are_sound(node):
+    """What 0.9.11 left, its key order and its missing `ttl` included, taken from a run of it."""
+    address = {"type": "A", "name": HOOKS, "content": "192.0.2.7", "proxied": True, "comment": None}
+    data = {"flags": 0, "tag": "issue", "value": "example.org"}
+    removed = {"r3": address, "r4": {"type": "CAA", "name": HOOKS, "data": data}}
+    journal = {"marker": "208cf77ed160716e", "name": HOOKS, "removed": removed, "active": True}
+    record = {"dns_name": BOX, "hooks_cleanup": journal, "node_peer": True, "ssh": "the-box"}
+    RemoteSettings.write_private(RECORD, json.dumps({**record, "hooks_name": HOOKS}))
+    RemoteSettings.write_private(SWITCH, json.dumps({"enabled": True, "name": HOOKS, "port": 3110}))
+    assert RemoteAccess.setup(BOX, yes=True) == 0 and RemoteHooks.off() == 0
+    given_back = [{k: v for k, v in r.items() if k != "id"} for r in node.records]
+    assert address in given_back and removed["r4"] in given_back
+
+
 def test_a_field_of_a_later_version_is_kept(node):
     """An unknown field is no fault, and a command that writes the record gives it back."""
     record = {**SOUND[RECORD], "of_a_later_version": {"x": [1]}}
