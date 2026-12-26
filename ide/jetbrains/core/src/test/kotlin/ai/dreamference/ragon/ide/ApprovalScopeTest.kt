@@ -90,6 +90,17 @@ class ApprovalScopeTest {
         fileChange to setOf("threadId", "turnId", "itemId", "startedAtMs"),
     )
 
+    /** A value of each of them, as the server sends it. */
+    private val silent: Map<String, Map<String, Any>> = mapOf(
+        command to mapOf(
+            "threadId" to "th", "turnId" to "t1", "itemId" to "i1", "startedAtMs" to 2, "approvalId" to "seen-approval",
+            "commandActions" to listOf(mapOf("type" to "listFiles", "command" to "ls", "path" to null)),
+            "proposedExecpolicyAmendment" to listOf("ls"),
+            "proposedNetworkPolicyAmendments" to listOf(mapOf("host" to "h.example", "action" to "allow")),
+        ),
+        fileChange to mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1", "startedAtMs" to 2),
+    )
+
     @Test fun everyFieldOfTheProtocolIsOnTheCard() {
         for ((method, type) in mapOf(
             command to "CommandExecutionRequestApprovalParams", fileChange to "FileChangeRequestApprovalParams",
@@ -98,13 +109,19 @@ class ApprovalScopeTest {
             val asking = fieldsOf(type) - askNothing.getValue(method) - "availableDecisions"
             assertEquals(asking, samples.getValue(method).keys, "$type: a field the card is not known to show")
             assertEquals(asking, ApprovalScope.WORDED.getValue(method), type)
+            val wrong = ArrayList<String>()
             for ((field, sample) in samples.getValue(method)) {
                 val (value, words) = sample
                 val card = Rig().ask(method, mapOf(field to value))
-                assertTrue(words in shown(card), "$method $field: ${shown(card)}")
-                assertEquals(emptyList(), card.scope.unshown, "$method $field")
-                assertFalse(card.acceptDisabled, "$method $field")
+                if (words !in shown(card) || card.scope.unshown.isNotEmpty() || card.acceptDisabled) wrong.add("$field: ${shown(card)}")
             }
+            // A field that asks for nothing adds no line and stops nothing.
+            assertEquals(askNothing.getValue(method), silent.getValue(method).keys, type)
+            for ((field, value) in silent.getValue(method)) {
+                val card = Rig().ask(method, mapOf(field to value))
+                if (shown(card) != shown(Rig().ask(method, emptyMap())) || card.acceptDisabled) wrong.add("$field: ${shown(card)}")
+            }
+            assertEquals(emptyList(), wrong, type)
         }
     }
 

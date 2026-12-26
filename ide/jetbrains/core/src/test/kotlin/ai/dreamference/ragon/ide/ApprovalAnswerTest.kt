@@ -192,6 +192,7 @@ class ApprovalAnswerTest {
     private val amendment = mapOf("acceptWithExecpolicyAmendment" to mapOf("execpolicy_amendment" to listOf("ls")))
 
     @Test fun acceptNeedsARequestThatOffersExactlyIt() = onEdt {
+        val listed = "does not offer to be accepted once"
         val offers = listOf<Pair<Any?, Boolean>>(
             null to true,
             listOf("accept", "cancel") to true,
@@ -201,7 +202,6 @@ class ApprovalAnswerTest {
             listOf("acceptForSession", "cancel") to false,
             listOf(amendment, "cancel") to false,
             listOf(mapOf("accept" to emptyMap<String, Any?>())) to false,
-            listOf("Accept", "accept ") to false,
             "accept" to false,
             mapOf("accept" to true) to false,
             true to false,
@@ -209,13 +209,14 @@ class ApprovalAnswerTest {
             listOf(null, "accept") to false,
         )
         for (method in listOf(command, fileChange)) for ((offer, expected) in offers) {
+            // The answer that keeps a rule is one of a command's answers only.
+            if (method == fileChange && (offer as? List<*>)?.contains(amendment) == true) continue
             val rig = Rig()
             rig.changes(listOf(change("a.txt", mapOf("type" to "add"))))
             rig.ask(method, mapOf("command" to "ls").filter { method == command } + ("availableDecisions" to offer))
             val text = assertAccepts(expected, rig, "$method $offer")
-            if (!expected && (offer as? List<*>)?.all { it is String || it is Map<*, *> } == true) {
-                assertTrue("does not offer to be accepted once" in text, text)
-            }
+            val readable = offer is List<*> && offer.none { it == null || it is Number || it == mapOf("accept" to emptyMap<String, Any?>()) }
+            if (!expected) assertTrue((if (readable) listed else "availableDecisions") in text, text)
         }
     }
 
@@ -321,6 +322,231 @@ class ApprovalAnswerTest {
             rig.changes(listOf(change("a.txt", mapOf("type" to "add"))))
             rig.ask(method, mapOf("command" to "ls").filter { method == command } + (field to " "))
             assertTrue(field in assertAccepts(false, rig, field))
+        }
+    }
+
+    /** No way to accept is left: not the card, not the wider answer, not the diff's button or what sends it. Declining is. */
+    private fun assertNoAcceptAnywhere(rig: Rig, name: String): String {
+        val shown = rig.card()
+        for (decision in listOf("accept", "acceptForSession")) assertTrue(rig.answer(shown, decision) is AnswerResult.Lost, "$name: $decision")
+        if (shown.kind == ApprovalKind.FILE_CHANGE) assertNoAcceptInTheDiff(rig, name)
+        return assertAccepts(false, rig, name)
+    }
+
+    private fun assertNoAcceptInTheDiff(rig: Rig, name: String) {
+        val preview = rig.c.preview("t1", "i1")
+        if (preview != null) assertFalse(preview.acceptOffered, name)
+        for (decision in listOf("accept", "acceptForSession")) {
+            if (preview != null) assertTrue(rig.c.answerFromDiff(preview, decision) is AnswerResult.Lost, "$name: $decision")
+            assertTrue(rig.c.answerFromDiff("t1", "i1", decision, 7, rig.c.revisionOf("t1", "i1")!!) is AnswerResult.Lost, "$name: $decision by number")
+        }
+        assertEquals(emptyList(), rig.sent, name)
+    }
+
+    @Test fun aDiffWindowThatDoesNotShowTheWholeRequestHasNoAccept() = onEdt {
+        val one = change("a.txt", update())
+        val rows = listOf<Triple<String, List<Any?>, Map<String, Any?>>>(
+            Triple("two files", listOf(one, change("b.txt", mapOf("type" to "delete"))), emptyMap()),
+            Triple("a file twice", listOf(one, one), emptyMap()),
+            Triple("a file that cannot be rebuilt", listOf(one, change("b.txt", update(), "diff" to "@@ -1,1 +1,1 @@\n-zzz\n+y\n")), emptyMap()),
+            Triple("only a raw patch", listOf(change("b.txt", update(), "diff" to "@@ -1,1 +1,1 @@\n-zzz\n+y\n")), emptyMap()),
+            Triple("a reason", listOf(one), mapOf("reason" to "to save")),
+            Triple("a reason of blanks", listOf(one), mapOf("reason" to " ")),
+            Triple("a folder", listOf(one), mapOf("grantRoot" to "/srv/shared")),
+        )
+        for ((name, list, params) in rows) {
+            val first = Rig()
+            first.changes(list)
+            first.ask(fileChange, params)
+            assertNoAcceptInTheDiff(first, name)
+            // The card shows all of it, and is where it is accepted.
+            assertAccepts(true, first, name)
+
+            val later = Rig()
+            later.changes(listOf(change("z.txt", update())))
+            later.ask(fileChange, params)
+            val old = later.c.preview("t1", "i1")!!
+            later.patched(list)
+            assertFalse(old.acceptOffered, "$name, a window of the list before")
+            assertTrue(later.c.answerFromDiff(old, "accept") is AnswerResult.Lost, name)
+            assertNoAcceptInTheDiff(later, "$name, refreshed")
+            assertTrue(later.c.answerFromDiff(later.c.preview("t1", "i1")!!, "decline") is AnswerResult.Won, name)
+        }
+        // From several files to one: a new window shows all of it.
+        val rig = Rig()
+        rig.changes(listOf(one, change("b.txt", update())))
+        rig.ask(fileChange, emptyMap())
+        rig.patched(listOf(one))
+        val preview = rig.c.preview("t1", "i1")!!
+        assertTrue(preview.acceptOffered)
+        assertTrue(rig.c.answerFromDiff(preview, "accept") is AnswerResult.Won)
+    }
+
+    @Test fun aDiffWindowOfARequestThatWasSentAgainHasNoAccept() {
+        val rig = Rig()
+        rig.changes(listOf(change("a.txt", update())))
+        rig.ask(fileChange, emptyMap())
+        val old = rig.c.preview("t1", "i1")!!
+        assertTrue(old.acceptOffered)
+        rig.ask(fileChange, mapOf("reason" to "to save"))
+        assertFalse(old.acceptOffered)
+        assertTrue(rig.c.answerFromDiff(old, "accept") is AnswerResult.Lost)
+        assertEquals(emptyList(), rig.sent)
+    }
+
+    private val hostRule = mapOf("applyNetworkPolicyAmendment" to mapOf("network_policy_amendment" to mapOf("host" to "h.example", "action" to "allow")))
+
+    @Test fun oneAnswerThatCannotBeReadTakesAcceptAwayEverywhere() = onEdt {
+        fun rule(value: Any?) = mapOf("applyNetworkPolicyAmendment" to mapOf("network_policy_amendment" to value))
+        fun prefix(value: Any?) = mapOf("acceptWithExecpolicyAmendment" to mapOf("execpolicy_amendment" to value))
+        val unreadable = listOf<Any?>(
+            7, true, null, emptyList<Any>(), "Accept", "accept ", "", "approved", "acceptAlways",
+            emptyMap<String, Any?>(), mapOf("accept" to true), mapOf("accept" to emptyMap<String, Any?>()), mapOf("newAnswer" to mapOf("all" to true)),
+            mapOf("acceptWithExecpolicyAmendment" to null), mapOf("acceptWithExecpolicyAmendment" to listOf("ls")),
+            prefix(null), prefix("ls"), prefix(emptyList<Any>()), prefix(listOf("ls", 7)),
+            mapOf("acceptWithExecpolicyAmendment" to mapOf("execpolicy_amendment" to listOf("ls"), "scope" to "all")),
+            rule(null), rule("h.example"), rule(mapOf("host" to "h.example")), rule(mapOf("host" to 7, "action" to "allow")),
+            rule(mapOf("host" to " ", "action" to "allow")), rule(mapOf("host" to "h.example", "action" to "always")),
+            rule(mapOf("host" to "h.example", "action" to "allow", "port" to 1)), amendment + hostRule, amendment + ("note" to "x"),
+        )
+        // A file request has no answer that keeps a rule.
+        for ((method, members) in listOf(command to unreadable, fileChange to unreadable + listOf(amendment, hostRule))) {
+            for (member in members) for (offer in listOf(listOf("accept", "acceptForSession", member), listOf(member, "accept", "acceptForSession"))) {
+                val rig = Rig()
+                rig.changes(listOf(change("a.txt", update())))
+                rig.ask(method, mapOf("command" to "ls").filter { method == command } + ("availableDecisions" to offer))
+                val name = "$method ${Json.stringify(offer)}"
+                assertTrue("availableDecisions" in assertNoAcceptAnywhere(rig, name), name)
+            }
+        }
+        for (member in listOf(amendment, hostRule, "acceptForSession", "decline", "cancel")) {
+            val rig = Rig()
+            rig.ask(command, mapOf("command" to "ls", "availableDecisions" to listOf(member, "accept")))
+            assertAccepts(true, rig, "$member")
+        }
+    }
+
+    @Test fun aFieldOfTheOtherRequestIsNamedAndNotAccepted() = onEdt {
+        val ofACommand = mapOf<String, Any?>(
+            "kind" to "command", "approvalId" to "a1", "environmentId" to "local", "command" to "ls", "cwd" to "/work",
+            "networkApprovalContext" to host, "commandActions" to listOf(mapOf("type" to "unknown", "command" to "ls")),
+            "additionalPermissions" to mapOf("network" to mapOf("enabled" to true)),
+            "proposedExecpolicyAmendment" to listOf("ls"), "proposedNetworkPolicyAmendments" to emptyList<Any>(),
+        )
+        for ((field, value) in ofACommand) {
+            val first = Rig()
+            first.changes(listOf(change("a.txt", update())))
+            first.ask(fileChange, mapOf(field to value))
+            assertTrue("Other field $field: " in assertNoAcceptAnywhere(first, field), field)
+            val later = Rig()
+            later.changes(listOf(change("a.txt", update())))
+            later.ask(fileChange, mapOf(field to value))
+            later.patched(listOf(change("b.txt", update())))
+            assertTrue("Other field $field: " in assertNoAcceptAnywhere(later, "$field, refreshed"), field)
+        }
+        val rig = Rig()
+        rig.ask(command, mapOf("command" to "ls", "grantRoot" to "/srv"))
+        assertTrue("Other field grantRoot: " in assertNoAcceptAnywhere(rig, "grantRoot"))
+    }
+
+    @Test fun aFieldThatIsNotShownIsWhatItsNameSays() = onEdt {
+        val grant = mapOf("all" to true)
+        val common = mapOf<String, Any?>("startedAtMs" to grant)
+        for ((method, fields) in listOf(
+            fileChange to common,
+            command to common + mapOf("approvalId" to grant, "commandActions" to grant, "proposedExecpolicyAmendment" to grant, "proposedNetworkPolicyAmendments" to grant),
+        )) for ((field, value) in fields) {
+            val rig = Rig()
+            rig.changes(listOf(change("a.txt", update())))
+            rig.ask(method, mapOf("command" to "ls").filter { method == command } + (field to value))
+            assertTrue("Other field $field: " in assertNoAcceptAnywhere(rig, "$method $field"), field)
+        }
+        // The server's reading of a command stands in for nothing: without the command it is shown and not accepted.
+        val rig = Rig()
+        rig.ask(command, mapOf("networkApprovalContext" to host, "commandActions" to listOf(mapOf("type" to "unknown", "command" to "rm x"))))
+        assertTrue("rm x" in assertNoAcceptAnywhere(rig, "a reading with no command"))
+        val blank = Rig()
+        blank.ask(command, mapOf("networkApprovalContext" to host, "command" to " "))
+        assertTrue("Other field command: " in assertNoAcceptAnywhere(blank, "a command of blanks beside a host"))
+    }
+
+    private fun at(path: String) = mapOf("type" to "path", "path" to path)
+    private fun glob(pattern: String) = mapOf("type" to "glob_pattern", "pattern" to pattern)
+    private fun special(kind: String, subpath: String? = null) = mapOf("type" to "special", "value" to mapOf("kind" to kind, "subpath" to subpath))
+    private fun permits(files: Map<String, Any?>) = mapOf("command" to "ls", "additionalPermissions" to mapOf("fileSystem" to files))
+
+    @Test fun twoPermissionsThatWouldReadTheSameAreNotAccepted() = onEdt {
+        val pairs = listOf(
+            at("/srv/a\nb") to at("/srv/a\\nb"),
+            at("/srv/\u202ea") to at("/srv/\\u{202e}a"),
+            at("/tmp") to special("slash_tmp"),
+            at("the whole disk") to special("root"),
+            at("/srv (pattern)") to glob("/srv"),
+            at("the project's folders, docs") to special("project_roots", "docs"),
+            at("/srv/a") to at("/srv/a "),
+            at("/srv/a b") to at("/srv/a\u00a0b"),
+            at("/srv/ab") to at("/srv/a\u00adb"),
+            at("/srv/\u00e9") to at("/srv/e\u0301"),
+        )
+        for ((a, b) in pairs) for ((first, second) in listOf(a to b, b to a)) for (access in listOf("read", "write", "deny")) for (other in listOf(access, "read")) {
+            val rig = Rig()
+            rig.ask(command, permits(mapOf("entries" to listOf(mapOf("path" to first, "access" to access), mapOf("path" to second, "access" to other)))))
+            assertTrue("additionalPermissions.fileSystem" in assertNoAcceptAnywhere(rig, "$first $second $access $other"))
+        }
+        // The older lists hold paths, and are compared with the entries.
+        for (files in listOf(
+            mapOf("read" to listOf("/srv/a\nb", "/srv/a\\nb")),
+            mapOf("read" to listOf("/srv/a\nb"), "write" to listOf("/srv/a\\nb")),
+            mapOf("write" to listOf("/tmp"), "entries" to listOf(mapOf("path" to special("slash_tmp"), "access" to "write"))),
+        )) {
+            val rig = Rig()
+            rig.ask(command, permits(files))
+            assertNoAcceptAnywhere(rig, "$files")
+        }
+    }
+
+    @Test fun onePermissionSaidTwiceIsOneLineAndAccepted() = onEdt {
+        val rig = Rig()
+        rig.ask(command, permits(mapOf(
+            "read" to listOf("/srv/a\nb", "/srv/a\nb"), "write" to listOf("/srv/a\nb"),
+            "entries" to listOf(
+                mapOf("path" to at("/srv/a\nb"), "access" to "read"),
+                mapOf("path" to special("root"), "access" to "read"), mapOf("path" to special("root") - "subpath", "access" to "read"),
+            ),
+        )))
+        assertEquals("Ragon wants to run ls\nMay read: /srv/a\\nb\nthe whole disk\nMay write: /srv/a\\nb", assertAccepts(true, rig, "twice"))
+    }
+
+    @Test fun aPlaceOfBlanksIsNotAccepted() = onEdt {
+        for (files in listOf(mapOf("read" to listOf(" ")), mapOf("write" to listOf("/srv", "\u00a0"))) +
+            listOf(at(" "), glob(" "), special("project_roots", " "), special("project_roots", "")).map { mapOf("entries" to listOf(mapOf("path" to it, "access" to "read"))) }) {
+            val rig = Rig()
+            rig.ask(command, permits(files))
+            assertTrue("additionalPermissions.fileSystem." in assertNoAcceptAnywhere(rig, "$files"))
+        }
+    }
+
+    @Test fun twoFilesThatWouldReadTheSameAreNotAccepted() = onEdt {
+        for ((a, b) in listOf("a\nb.txt" to "a\\nb.txt", "a.txt" to "a.txt ", "\u00e9.txt" to "e\u0301.txt")) {
+            for (list in listOf(listOf(change(a, update()), change(b, update())), listOf(change("c.txt", update()), change(a, update("move_path" to b))))) {
+                val first = Rig()
+                first.changes(list)
+                first.ask(fileChange, emptyMap())
+                assertTrue("cannot be accepted here: changes" in assertNoAcceptAnywhere(first, "$a $b"))
+                val later = Rig()
+                later.changes(listOf(change("a.txt", update())))
+                later.ask(fileChange, emptyMap())
+                later.patched(list)
+                assertTrue("cannot be accepted here: changes" in assertNoAcceptAnywhere(later, "$a $b, refreshed"))
+            }
+        }
+    }
+
+    @Test fun aReasonOfBlanksIsOnTheCard() {
+        for (method in listOf(command, fileChange)) {
+            val rig = Rig()
+            rig.changes(listOf(change("a.txt", update())))
+            assertTrue("Reason:  " in ApprovalText.cardLines(rig.ask(method, mapOf("command" to "ls").filter { method == command } + ("reason" to " "))), method)
         }
     }
 
