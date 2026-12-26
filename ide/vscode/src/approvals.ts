@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
 import { shownChanges, type ShownChange } from "../../../desktop/shared/shown-changes";
+import { Asked } from "../../../desktop/ui/src/approval-scope";
 import { FILE_CHANGE, fileNamed, offeredFileAnswers, REFUSING, wholeFileRequest } from "./answers";
 import { diffPathKey, type DiffDocuments, type DiffSystem, type ShownProposal } from "./diff";
 import { fillText } from "./strings";
@@ -121,6 +122,8 @@ function parseChanges(raw: unknown, cwd: string | null, windows: boolean): Chang
 export class ApprovalSession {
   private readonly pending = new Map<string, Pending>();
   private readonly items = new Map<string, ChangeItem>();
+  /** Whether the change of each request is in progress, by the rule the cards of the panel follow. */
+  private readonly asked = new Asked();
 
   constructor(
     private readonly placeOf: (thread: string) => string | null,
@@ -138,6 +141,7 @@ export class ApprovalSession {
   /** One vetted frame of the child, recorded before the panel gets it. */
   receive(payload: unknown): void {
     const frame = record(payload);
+    this.asked.take(frame);
     const params = record(frame?.params);
     if (!frame) return;
     if (typeof frame.method === "string" && "id" in frame) {
@@ -224,7 +228,7 @@ export class ApprovalSession {
     if (this.waiting) this.changed();
   }
 
-  /** Refuses the panel's Accept while a file it changes has unsaved edits, or when the request does not take it or is not understood whole. */
+  /** Refuses the panel's Accept while a file it changes has unsaved edits, when the request does not take it or is not understood whole, or when its change is not in progress. */
   checkPanel(message: unknown): void {
     const request = this.answered(message);
     if (!request) return;
@@ -245,7 +249,7 @@ export class ApprovalSession {
    */
   private refusal(request: Pending, decision: unknown): string | null {
     if (REFUSING.includes(decision as string)) return null;
-    return this.dirtyBlock(request.item) ?? this.notTaken(request, decision);
+    return this.dirtyBlock(request.item) ?? this.notTaken(request, decision) ?? this.notRunning(request);
   }
 
   /** Why the request does not take this approving answer, whatever is open in the editor; null when it does. */
@@ -275,7 +279,7 @@ export class ApprovalSession {
   /** Whether the title bar of `shown` offers Accept. Unsaved edits do not hide it: pressing it names the file to save. */
   offersAccept(shown: ShownProposal): boolean {
     const request = this.requestOf(shown);
-    return request !== null && this.notTaken(request, "accept") === null && this.showsAll(shown, request) && !request.stale;
+    return request !== null && this.notTaken(request, "accept") === null && this.notRunning(request) === null && this.showsAll(shown, request) && !request.stale;
   }
 
   /** Sends the answer given in the title bar of `shown`; returns why it was not sent, or null. */
@@ -301,6 +305,7 @@ export class ApprovalSession {
   /** The child is gone: its requests take no answer, and the next child may use their ids again. */
   reset(): void {
     this.items.clear();
+    this.asked.clear();
     if (!this.pending.size) return;
     this.pending.clear();
     this.changed();
@@ -341,6 +346,14 @@ export class ApprovalSession {
       own: [...dirty].filter(([file]) => files.has(file)).map(([, uri]) => uri),
       unknown: changes && near.length === named.length ? [] : [...dirty.values()],
     };
+  }
+
+  /** Why the change of this request takes no approval now (#4227): it is over, or nobody said that it is in progress. */
+  private notRunning(request: Pending): string | null {
+    const seen = this.asked.seen(request.id);
+    if (seen?.state === "over") return this.documents.strings.approvalOver;
+    // Also one that nobody told, or whose files cannot be read.
+    return this.asked.passes(request.id, seen) ? null : this.documents.strings.approvalNotRunning;
   }
 
   private dirtyBlock(item: string | null): string | null {

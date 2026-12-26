@@ -158,8 +158,10 @@ export function same(one: unknown, other: unknown): boolean {
 
 const FILE_CHANGE = "item/fileChange/requestApproval";
 const PATCHED = "item/fileChange/patchUpdated";
-/** Items kept for the requests that may name them: the newest. */
+/** Items kept with what they say, for the requests that may name them: the newest, and those in progress before the others. */
 const MAX_ITEMS = 256;
+/** Items kept by their id alone, once they are not among those: that one is over must not be forgotten. */
+const MAX_ENDED = 65536;
 const idOf = (value: unknown): string => (typeof value === "string" ? value : "");
 
 /**
@@ -175,11 +177,22 @@ function evidenceOf(item: Json): Evidence | null | undefined {
   };
 }
 
+/** The kinds of item a request asks about, and every other one. */
+type Kind = "command" | "changes" | "other";
+const kindOf = (item: Json): Kind => (item.type === "commandExecution" ? "command" : item.type === "fileChange" ? "changes" : "other");
+
 /** What is known of an item: what it says, null when that could not be read, and its state; none was told by a list of changes alone. */
 interface Known {
   evidence: Evidence | null;
   state?: "running" | Closed;
+  kind: Kind;
+  /** What it said when it could last be read: one that is over begins again only as this. Null: as nothing. */
+  last: Evidence | null;
 }
+const isClosed = (state: Known["state"]): state is Closed => state === "over" || state === "unreadable";
+
+/** Whether a request of this method cannot be about an item of this kind. One for permissions can be about any. */
+const misses = (method: string, kind: Kind): boolean => (method === FILE_CHANGE ? kind !== "changes" : method === "item/commandExecution/requestApproval" && kind !== "command");
 
 /** The state of an item as the server gives it: `status` is a required field of each kind that can ask. */
 function stateOf(item: Json): "running" | Closed {
@@ -187,7 +200,8 @@ function stateOf(item: Json): "running" | Closed {
   return item.status === "completed" || item.status === "failed" || item.status === "declined" ? "over" : "unreadable";
 }
 
-const UNREAD: Known = { evidence: null, state: "unreadable" };
+/** An item of which only this much is known. */
+const only = (state?: Closed): Known => ({ evidence: null, state, kind: "other", last: null });
 
 interface Waiting {
   method: string;
@@ -219,6 +233,14 @@ export interface Ended {
 export class Asked {
   /** What is known of each item, by thread, turn and item. */
   private readonly items = new Map<string, Known>();
+  /**
+   * The items that `items` has no place for, each with how it is closed; none for one of another kind
+   * than a request asks about. A copy shares it until one of the two writes to it.
+   */
+  private ended = new Map<string, Closed | undefined>();
+  private shared = false;
+  /** Not even all ids could be kept: an item that is not known may be one that is over. */
+  private lost = false;
   /** The approvals waiting, by request id, whatever their thread. */
   private readonly waiting = new Map<string, Waiting>();
   /** Counts the changes to what waits. */
@@ -227,6 +249,9 @@ export class Asked {
   clone(): Asked {
     const copy = new Asked();
     for (const [key, known] of this.items) copy.items.set(key, known);
+    copy.ended = this.ended;
+    copy.lost = this.lost;
+    copy.shared = this.shared = true;
     for (const [key, entry] of this.waiting) copy.waiting.set(key, { ...entry });
     copy.version = this.version;
     return copy;
@@ -234,8 +259,14 @@ export class Asked {
 
   clear(): void {
     this.items.clear();
+    this.ended = new Map();
+    this.shared = this.lost = false;
     this.waiting.clear();
     this.version += 1;
+  }
+
+  private known(key: string): Known | undefined {
+    return this.items.get(key) ?? (this.ended.has(key) ? only(this.ended.get(key)) : this.lost ? only("unreadable") : undefined);
   }
 
   /** Takes in one message of the server. Returns the approvals that a newer request took the place of. */
@@ -270,13 +301,13 @@ export class Asked {
         ended.push({ id: JSON.parse(other) as unknown, thread });
       }
     }
-    const known = thread && turn && item ? this.items.get(JSON.stringify([thread, turn, item])) : undefined;
+    const known = thread && turn && item ? this.known(JSON.stringify([thread, turn, item])) : undefined;
     const now = known?.evidence;
     // Sent again as it was (a thread opened again): what was withdrawn stays so.
     const evidence = again && before.evidence !== undefined ? (same(before.evidence, now) ? before.evidence : null) : now;
     // The server says that a change began before it asks about it: one it only listed is not known to be in progress.
     const state = known?.state ?? (known && method === FILE_CHANGE ? "unreadable" : undefined);
-    const closed = (again ? before.closed : undefined) ?? (state === "running" ? undefined : state);
+    const closed = (again ? before.closed : undefined) ?? (isClosed(state) ? state : known && misses(method, known.kind) ? "unreadable" : undefined);
     if (!again || !same(before.evidence, evidence) || before.closed !== closed) this.version += 1;
     this.waiting.set(key, { method, params, thread, turn, item, call, evidence, ...(closed ? { closed } : {}), ...(arrival === undefined ? {} : { arrival }) });
     return ended;
@@ -330,24 +361,58 @@ export class Asked {
     // One that does not say whose it is may be about any.
     if (!thread || !turn || !id) return this.unread(thread, turn, id);
     const key = JSON.stringify([thread, turn, id]);
-    const known = this.items.get(key);
-    const read = evidenceOf(item as Json);
-    if (read === undefined && known === undefined) return;
-    let evidence = read ?? null;
-    let state = said === "none" ? known?.state : (said ?? (read === undefined ? "unreadable" : stateOf(item as Json)));
-    if (snapshot && known !== undefined) {
+    const known = this.known(key);
+    const typed = typeof (item as Json).type === "string";
+    // One that does not say its kind is taken for the one it was.
+    const kind = typed ? kindOf(item as Json) : (known?.kind ?? "other");
+    const about = (entry: Waiting) => entry.thread === thread && entry.turn === turn && entry.item === id;
+    if (typed && kind === "other" && (!known || known.kind === "other")) {
+      if (!known) this.forget(key);
+      return this.withdraw(about, null, isClosed(known?.state) ? known.state : undefined, kind);
+    }
+    let evidence = evidenceOf(item as Json) ?? null;
+    let state = said === "none" ? known?.state : (said ?? stateOf(item as Json));
+    let last = evidence ?? known?.last ?? null;
+    // Whether this can be the one that was known: what it says now is what it said last, or cannot be read.
+    const itself = known !== undefined && known.last !== null && (evidence === null || same(known.last, evidence));
+    if (known && known.kind !== kind) {
+      // Another kind of item under the id is another operation.
+      state = known.state === "over" || state === "over" ? "over" : "unreadable";
+      last = null;
+    } else if (known && snapshot) {
       if (!same(known.evidence, evidence)) evidence = null;
       // From before what is known, or after: an end stays one, and nothing else makes up for a state that is not known.
       if (known.state !== undefined && known.state !== state) state = known.state === "over" || state === "over" ? "over" : "unreadable";
+      last = itself ? known.last : null;
+    } else if (isClosed(known?.state)) {
+      // It begins again only as what it was: the server asks again about a command that the sandbox refused.
+      if (state === "running" && !(itself && evidence)) state = known.state;
+      last = itself ? known.last : null;
     }
-    this.keep(key, { evidence, state });
-    this.withdraw((entry) => entry.thread === thread && entry.turn === turn && entry.item === id, evidence, state === "running" ? undefined : state);
+    this.keep(key, { evidence, state, kind, last });
+    this.withdraw(about, evidence, isClosed(state) ? state : undefined, kind);
   }
 
   private keep(key: string, known: Known): void {
     this.items.delete(key);
     this.items.set(key, known);
-    if (this.items.size > MAX_ITEMS) this.items.delete(this.items.keys().next().value as string);
+    if (this.items.size <= MAX_ITEMS) return;
+    const [oldest] = this.items.keys();
+    const gone = [...this.items].find(([, { state }]) => state !== "running")?.[0] ?? oldest;
+    const { state } = this.items.get(gone)!;
+    this.items.delete(gone);
+    this.forget(gone, isClosed(state) ? state : "unreadable");
+  }
+
+  /** Keeps no more of an item than its id and how it is closed. */
+  private forget(key: string, state?: Closed): void {
+    if (!this.ended.has(key) && this.ended.size >= MAX_ENDED) {
+      this.lost = true;
+      return;
+    }
+    if (this.shared) this.ended = new Map(this.ended);
+    this.shared = false;
+    this.ended.set(key, state);
   }
 
   /** Nothing is known any more of the items this names; an empty name is any. */
@@ -355,19 +420,21 @@ export class Asked {
     const about = (of: string, on: string, id: string) => (!thread || of === thread) && (!turn || !on || on === turn) && (!item || !id || id === item);
     for (const key of this.items.keys()) {
       const [of, on, id] = JSON.parse(key) as [string, string, string];
-      if (about(of, on, id)) this.items.set(key, UNREAD);
+      if (about(of, on, id)) this.items.set(key, { ...this.items.get(key)!, evidence: null, state: "unreadable" });
     }
-    if (thread && turn && item) this.keep(JSON.stringify([thread, turn, item]), UNREAD);
+    const key = JSON.stringify([thread, turn, item]);
+    if (thread && turn && item) this.keep(key, { ...(this.known(key) ?? only()), evidence: null, state: "unreadable" });
     this.withdraw((entry) => about(entry.thread, entry.turn, entry.item), null, "unreadable");
   }
 
   /** News of the item these requests are about: what they showed goes when it says otherwise, and one that is closed stays so. */
-  private withdraw(from: (entry: Waiting) => boolean, evidence: Evidence | null, closed: Closed | undefined): void {
+  private withdraw(from: (entry: Waiting) => boolean, evidence: Evidence | null, closed: Closed | undefined, kind?: Kind): void {
     for (const entry of this.waiting.values()) {
       if (!from(entry)) continue;
-      const [otherwise, closes] = [entry.evidence && !same(entry.evidence, evidence), closed && !entry.closed];
+      const why = closed ?? (kind && misses(entry.method, kind) ? "unreadable" : undefined);
+      const [otherwise, closes] = [entry.evidence && !same(entry.evidence, evidence), why && !entry.closed];
       if (otherwise) entry.evidence = null;
-      if (closes) entry.closed = closed;
+      if (closes) entry.closed = why;
       if (otherwise || closes) this.version += 1;
     }
   }

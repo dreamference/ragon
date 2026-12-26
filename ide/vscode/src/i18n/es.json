@@ -44,6 +44,8 @@
   "approvalUnshown": "Esta tarjeta no puede mostrar la solicitud completa, así que no se puede aceptar aquí.",
   "approvalPartial": "Esta diferencia no muestra la solicitud completa, así que no se puede aceptar aquí. Responda en el panel de Ragon.",
   "approvalReplaced": "Una solicitud más reciente ha sustituido a esta, así que no se envió la respuesta. Responde a la solicitud que se muestra ahora o recházala.",
+  "approvalOver": "El agente indica que este cambio ya ha terminado, por lo que solo se puede rechazar.",
+  "approvalNotRunning": "El agente no ha indicado que este cambio esté en curso, por lo que solo se puede rechazar.",
   "approvalAccept": "Aceptar",
   "approvalDecline": "Rechazar",
   "dirtyLanded": "Ragon modificó {files} en el disco. Sus ediciones sin guardar siguen en el editor; si las guarda, reemplazará ese cambio.",

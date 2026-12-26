@@ -44,6 +44,8 @@
   "approvalUnshown": "Wannan katin ba zai iya nuna duk buƙatar ba, don haka ba za a iya karɓa a nan ba.",
   "approvalPartial": "Wannan diff bai nuna duk buƙatar ba, don haka ba za a iya karɓa a nan ba. Ka amsa a panel ɗin Ragon.",
   "approvalReplaced": "Wata sabuwar buƙata ta maye gurbin wannan, don haka ba a aika amsar ba. Ka amsa buƙatar da ake nunawa yanzu, ko ka ƙi ta.",
+  "approvalOver": "Wakilin ya ce wannan canjin ya riga ya ƙare, don haka ƙi kawai za a iya yi.",
+  "approvalNotRunning": "Wakilin bai ce wannan canjin yana gudana ba, don haka ƙi kawai za a iya yi.",
   "approvalAccept": "Karɓa",
   "approvalDecline": "Ƙi",
   "dirtyLanded": "Ragon ya canza {files} a faifai. Gyare-gyarenka da ba a ajiye ba suna nan a edita; idan ka ajiye su, za su maye gurbin wannan canjin.",
