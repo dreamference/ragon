@@ -293,6 +293,7 @@ def test_failed_late_preparation_starts_neither_memory_guard(monkeypatch):
         return start_thread(watchdog)
 
     monkeypatch.setattr(psi_watchdog.MemoryPressureWatchdog, "start", start)
+
     def start_unit(cls, name):
         started.append("unit")
         return True
