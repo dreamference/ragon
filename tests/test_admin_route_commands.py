@@ -547,11 +547,6 @@ def test_adding_a_matrix_user_is_greyed_because_it_prints_a_password(reached):
     assert reached == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #4098: the node is given no list to check a pick against",
-)
 def test_a_pick_sent_the_way_the_web_server_sends_it_reaches_its_command(reached, monkeypatch):
     """The web server sends the action and its inputs only; the node knows its own models."""
     home = Path.home()  # the test's own (conftest), on every system
@@ -563,11 +558,6 @@ def test_a_pick_sent_the_way_the_web_server_sends_it_reaches_its_command(reached
     assert [call.model_name for call in reached] == ["small"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #4089: a model name with a slash is refused as a pick",
-)
 @pytest.mark.parametrize(
     ("action", "field"), [("main-model.set", "modelName"), ("node.sync-model", "model")]
 )
@@ -593,11 +583,6 @@ def test_the_matrix_remove_route_reaches_its_command(reached):
     assert [vars(call) | {"yes": None} for call in reached] == [vars(expected) | {"yes": None}]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #4092: Remove Matrix leaves out the yes it needs",
-)
 def test_remove_matrix_is_already_confirmed_when_it_reaches_the_command(reached):
     """The page asked; the command refuses to delete anything without its yes switch."""
     _ask("matrix.remove", {})
@@ -606,11 +591,6 @@ def test_remove_matrix_is_already_confirmed_when_it_reaches_the_command(reached)
     assert reached[0].yes is True
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="bug #4095: the id of a picked folder is taken for its path",
-)
 def test_the_index_of_a_picked_folder_is_built_in_that_folder(reached, monkeypatch, tmp_path):
     """The list offers folders as ids, so that no path leaves the node; the command needs the path."""
     from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
