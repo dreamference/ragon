@@ -78,7 +78,27 @@ def ledger(kit: Path) -> list[Row]:
     out = []
     for number, line in enumerate(ledger_parts(kit)[0].splitlines(), 1):
         try:
-            out.append(json.loads(line))
+            row = json.loads(line)
+            fields = {
+                "start": ("run", "hold", "set", "boxes"),
+                "end": ("lists",),
+                "pack": ("lists",),
+            }
+            if not isinstance(row, dict) or not isinstance(row.get("what"), str):
+                raise ValueError("missing record type")
+            keys = fields.get(row["what"])
+            if keys is None or any(
+                not isinstance(row.get(k), str) or not row[k]
+                for k in ("block", *keys) if k != "lists"
+            ):
+                raise ValueError("unknown or incomplete record")
+            if "lists" in keys:
+                lists = row.get("lists")
+                if not isinstance(lists, list) or len(lists) != 2 or any(
+                    value is not None and not isinstance(value, str) for value in lists
+                ):
+                    raise ValueError("invalid stage lists")
+            out.append(row)
         except ValueError as error:
             raise LedgerError(f"ledger.jsonl: line {number} cannot be read") from error
     return out
@@ -330,6 +350,16 @@ class Reader:
         A row counts only when all its values are numbers, so a row of blanks or `nan` is a gap like a missing one.
         """
         width, table, times = len(self.facts["counters"]) + 1, [], []
+        header = next(csv.reader([samples[0]["row"]]), []) if samples else []
+        if len(header) != width:
+            return f"stage {stage}: {len(header) - 1} memory values, {width - 1} wanted"
+        configured = self.boxes["boxes"][stage]["sampler"][1:4]
+        columns = [re.sub(r"^\\\\[^\\]+", "", col).casefold() for col in header[1:]]
+        if (not header[0].startswith("(PDH-CSV") or len(configured) != 3
+                or columns != [col.casefold() for col in configured]
+                or not re.fullmatch(r"\\gpu adapter memory\([^)]+\)\\dedicated usage", columns[0])
+                or columns[1:] != [r"\memory\committed bytes", r"\memory\available mbytes"]):
+            return f"stage {stage}: unexpected memory counter header"
         for line in samples[1:]:
             row = next(csv.reader([line["row"]]), [])
             if len(row) != width:
