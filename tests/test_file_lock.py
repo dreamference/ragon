@@ -209,3 +209,25 @@ def test_msvcrt_fallback_translates_oserror_only_when_nonblocking(
             FileLock.lock(handle, wait=True)
         assert blocking_exc.value is underlying
         assert not isinstance(blocking_exc.value, BlockingIOError)
+
+
+@pytest.mark.parametrize(
+    ("number", "held"), [(errno.EACCES, True), (errno.EDEADLK, True), (errno.EIO, False)]
+)
+def test_only_windows_answer_for_a_held_lock_reads_as_contention(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, number: int, held: bool
+) -> None:
+    """ragon-tracker#1706: a drive that cannot lock at all is not another holder."""
+
+    def locking(_fileno: int, _mode: int, _length: int) -> None:
+        raise OSError(number, "refused")
+
+    fake = types.SimpleNamespace(LK_UNLCK=0, LK_LOCK=1, LK_NBLCK=2, locking=locking)
+    monkeypatch.setattr(file_lock_module, "fcntl", None)
+    monkeypatch.setattr(file_lock_module, "msvcrt", fake)
+    with (
+        (tmp_path / "service.lock").open("a", encoding="utf-8") as handle,
+        pytest.raises(OSError, match="refused") as raised,
+    ):
+        FileLock.lock(handle, wait=False)
+    assert isinstance(raised.value, BlockingIOError) is held
