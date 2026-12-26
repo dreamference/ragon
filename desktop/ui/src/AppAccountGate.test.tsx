@@ -2,6 +2,7 @@
 // The account gate in the whole window (tracker #3438): <App /> against a fake desktop bridge whose
 // node requires sign-in. The window opens on the sign-in dialog, which cannot be put away; a wrong
 // password keeps it; the right one lets the user in, and the node sees the sign-in the form made.
+// While it is up the app's own keys do nothing (#4299): no message, terminal or settings behind it.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,13 +20,22 @@ const SIGNED_OUT: AccountState = {
   node: "box", primary: "box", signedIn: false, user: null, role: null, apiKey: false, error: null, replaced: null,
 };
 
+const FOLDER = "/scratch/project";
+const THREAD = {
+  id: "thread-1", preview: "", cwd: FOLDER, createdAt: 1, updatedAt: 1, name: null, turns: [],
+  status: { type: "idle" }, modelProvider: "ragon", source: "vscode",
+};
+
 /** The main process: a node that has accounts and answers only the right password; and the app-server. */
 function fakeNode() {
   const requests: Request[] = [];
   const signIns: SignIn[] = [];
   let state: AccountState = SIGNED_OUT;
+  let quits = 0;
   const answers: Record<string, unknown> = {
     "thread/list": { data: [], nextCursor: null },
+    "thread/start": { thread: THREAD },
+    "turn/start": { turn: { id: "turn-1", items: [], status: "inProgress", error: null } },
     "permissionProfile/list": { data: [] },
     "model/list": { data: [] },
     "config/read": { config: {} },
@@ -43,8 +53,12 @@ function fakeNode() {
         state = { ...SIGNED_OUT, signedIn: true, user: message.username!, role: "user" };
         return { ok: true, username: message.username, role: "user", mustChangePassword: false };
       }
+      if (message.type === "app/quit") { quits += 1; return true; }
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
-      if (message.type === "work/target") return { cwd: null };
+      if (message.type === "work/target") return { cwd: FOLDER };
+      if (message.type === "editors/list" || message.type === "terminal/list") return [];
+      if (message.type === "env/list") return { found: [], problems: [] };
+      if (message.type === "night/list") return { tasks: [], reports: [] };
       if (message.type === "work/send") {
         const request = message.message as Request;
         if (request.id === undefined || !request.method) return undefined;
@@ -57,7 +71,7 @@ function fakeNode() {
       return null;
     },
   } as unknown as typeof window.electronBridge;
-  return { requests, signIns };
+  return { requests, signIns, quits: () => quits };
 }
 
 let host: HTMLDivElement;
@@ -65,7 +79,7 @@ let root: Root;
 
 beforeEach(() => {
   localStorage.clear();
-  window.location.hash = "";
+  window.location.hash = "#work";
   vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -77,6 +91,7 @@ afterEach(() => {
   host.remove();
   delete window.electronBridge;
   delete window.ragonWindowType;
+  window.location.hash = "";
   vi.unstubAllGlobals();
 });
 
@@ -86,6 +101,35 @@ function type(input: HTMLInputElement, text: string): void {
   setter.call(input, text);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
+
+function typeMessage(textarea: HTMLTextAreaElement, text: string): void {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, text);
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+/** Presses a key where a keyboard delivers it: at the focused element, bubbling up to the window. */
+async function press(key: string, mods: KeyboardEventInit = {}): Promise<void> {
+  await act(async () => {
+    const focused = document.activeElement;
+    (focused?.isConnected ? focused : document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...mods }));
+  });
+}
+
+/** A message from the keyboard: the key that puts the caret in the chat (Alt+L), then words and Enter where it went. */
+async function askFromTheKeyboard(text: string): Promise<void> {
+  await press("l", { altKey: true });
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLTextAreaElement)) return;
+  await act(async () => typeMessage(focused, text));
+  await press("Enter");
+}
+
+/** The same commands from the app's menu bar, which the main process sends the window. */
+async function menu(command: string): Promise<void> {
+  await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "command", payload: command } })); });
+}
+
+const settings = () => document.querySelector(".settings-view");
 
 const gate = () => document.querySelector<HTMLElement>("section.account-gate[aria-modal='true']");
 
@@ -102,6 +146,21 @@ describe("App behind the account gate", () => {
     // No chat was started and no message left for the agent while signed out.
     expect(node.requests.map((request) => request.method)).not.toContain("thread/start");
     expect(node.requests.map((request) => request.method)).not.toContain("turn/start");
+
+    // The user tries to work all the same: a message, a terminal and the settings, by their keys and by the menu.
+    const sentFor = (method: string) => node.requests.filter((request) => request.method === method).length;
+    await askFromTheKeyboard("let me in");
+    expect([sentFor("thread/start"), sentFor("turn/start")], "a message left the signed-out window").toEqual([0, 0]);
+    expect(gate()!.contains(document.activeElement), "the focus left the dialog").toBe(true);
+    await press("`", { ctrlKey: true });
+    expect(sentFor("command/exec"), "a terminal started in the signed-out window").toBe(0);
+    await press(",", { ctrlKey: true });
+    expect(settings(), "the settings opened in the signed-out window").toBeNull();
+    await menu("settings");
+    expect(settings(), "the menu opened the settings in the signed-out window").toBeNull();
+    // Leaving is still theirs: the key that quits the app does.
+    await press("q", { ctrlKey: true });
+    expect(node.quits()).toBe(1);
 
     const submit = async (password: string) => {
       await act(async () => {
@@ -120,5 +179,15 @@ describe("App behind the account gate", () => {
     expect(node.signIns.at(-1)).toEqual({ mode: "signIn", username: "ann", password: "right" });
     // Signed in, the window shows the account: the avatar button, with the user's initial.
     await vi.waitFor(() => expect(document.querySelector(".avatar-button .avatar")?.textContent).toBe("A"));
+
+    // And the same three keys now work.
+    await press(",", { ctrlKey: true });
+    await vi.waitFor(() => expect(settings()).not.toBeNull());
+    await menu("settings");
+    await vi.waitFor(() => expect(settings()).toBeNull());
+    await press("`", { ctrlKey: true });
+    await vi.waitFor(() => expect(sentFor("command/exec")).toBe(1));
+    await askFromTheKeyboard("hello");
+    await vi.waitFor(() => expect([sentFor("thread/start"), sentFor("turn/start")]).toEqual([1, 1]));
   });
 });
