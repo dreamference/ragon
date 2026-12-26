@@ -1715,6 +1715,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bug_2958_a_request_on_a_thread_with_no_running_question_names_no_member() {
+        let dir = std::env::temp_dir().join(format!("signal-idle-refusals-{:032x}", rand::random::<u128>()));
+        let (mut daemon, _, _) = tagged_by_a_stranger(&dir);
+        let state = daemon.state_dir.clone();
+        daemon.group_turns.message("room", "member", "question");
+        daemon.group_turns.opened("room", Ok("t-room".into()));
+        // The turn ends with nothing waiting; the thread stays the group's.
+        let done = AgentEvent::TurnCompleted { thread: "t-room".into(), error: None };
+        daemon.group_turns.event(&done);
+        for event in [
+            AgentEvent::Approval { id: json!(7), thread: "t-room".into(), turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: None, cwd: None, reason: None },
+            AgentEvent::AutomationToolCall { id: json!(8), thread: "t-room".into(), arguments: json!({}) },
+        ] {
+            assert!(daemon.group_turns.owns_event(&event));
+            let todo = daemon.group_turns.event(&event);
+            assert!(todo.iter().any(|d| matches!(d, crate::group_turns::Do::Respond { .. })), "still declined: {todo:?}");
+            daemon.carry_out_groups(todo).await;
+        }
+        let log = std::fs::read_to_string(state.join("group-admin.log")).unwrap_or_default();
+        let rows: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|r: &Value| r["change"] == "refusal").collect();
+        assert_eq!(rows.len(), 2, "{log}");
+        for (row, kind) in rows.iter().zip(["refused-approval", "refused-automation"]) {
+            assert_eq!((row["kind"].as_str(), row["group"].as_str(), row["role"].as_str()), (Some(kind), Some("room"), Some("unverified")), "{log}");
+            assert!(row.as_object().unwrap().contains_key("user") && row["user"].is_null(), "no sender is verified: {log}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn bug_2956_a_strangers_tag_leaves_no_line_while_messenger_groups_is_off() {
         let dir = std::env::temp_dir().join(format!("signal-strangers-off-{:032x}", rand::random::<u128>()));
         let (mut daemon, from, tag) = tagged_by_a_stranger(&dir);
