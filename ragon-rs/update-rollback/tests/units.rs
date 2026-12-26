@@ -2917,6 +2917,145 @@ fn the_undo_keeps_a_container_on_the_list_until_it_has_started() {
     linux.leaves_nothing();
 }
 
+/// `dreamference-matrix` ran when it was written down, and the version is back.
+fn waits_for_its_start(linux: &Linux) -> PathBuf {
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Stable);
+    let ours = linux.container("b1", "dreamference-matrix", "no");
+    change(&ours, "config.v2.json", |config| {
+        config["Image"] = "sha256:one".into();
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
+        config["State"]["Running"] = true.into();
+    });
+    linux
+        .machine()
+        .keep_containers(&linux.layout(), &linux.generation("0.9.13"))
+        .unwrap();
+    docker(&["stop", "b1"]).unwrap();
+    linux.goes_to(&linux.generation("new"), "0.9.13");
+    linux.layout().state.join("containers.wanted")
+}
+
+/// While an operation is at work, nothing on the list is touched.
+#[test]
+fn the_list_waits_while_the_record_lets_nothing_start() {
+    let linux = Linux::new();
+    let wanted = waits_for_its_start(&linux);
+    let before = fs::read(&wanted).unwrap();
+    linux.record(State::Held);
+    let (started, said) = linux.started();
+    assert!(started.is_empty() && said.is_err());
+    assert_eq!(fs::read(&wanted).unwrap(), before);
+    linux.record(State::Stable);
+    assert_eq!(
+        linux.started(),
+        (vec!["dreamference-matrix".to_string()], Ok(()))
+    );
+    assert!(!wanted.exists());
+}
+
+/// A run is stopped after a start and before the list says so. The next one neither starts a container again that a
+/// person has stopped since, nor makes one twice.
+#[test]
+fn an_entry_that_was_already_served_changes_nothing() {
+    let linux = Linux::new();
+    let wanted = waits_for_its_start(&linux);
+    let before = fs::read(&wanted).unwrap();
+    assert_eq!(linux.started().1, Ok(()));
+    docker(&["stop", "b1"]).unwrap();
+    fs::write(&wanted, before).unwrap();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    assert!(!wanted.exists());
+
+    let linux = Linux::new();
+    let folder = replaced_server(&linux, |_| {});
+    let wanted = linux.layout().state.join("containers.wanted");
+    let before = fs::read(&wanted).unwrap();
+    assert_eq!(linux.started().1, Ok(()));
+    let made = "new-dreamference-vllm-8000";
+    fs::write(folder.join(made).join("mark"), "").unwrap();
+    docker(&["stop", made]).unwrap();
+    fs::write(&wanted, before).unwrap();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    assert!(folder.join(made).join("mark").exists() && !wanted.exists());
+}
+
+/// A person takes the policy away while the start is still to come.
+#[test]
+fn a_policy_that_a_person_took_away_wins_over_what_was_written_down() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    let ours = linux.container("b1", "dreamference-matrix", "always");
+    change(&ours, "config.v2.json", |config| {
+        config["Image"] = "sha256:one".into();
+        config["State"]["Running"] = true.into();
+    });
+    linux
+        .machine()
+        .keep_containers(&linux.layout(), &linux.generation("0.9.13"))
+        .unwrap();
+    linux.goes_to(&linux.generation("new"), "0.9.13");
+    docker(&["stop", "b1"]).unwrap();
+    docker(&["update", "--restart=no", "b1"]).unwrap();
+    linux.machine().start_containers().unwrap();
+    assert_eq!(STARTED.take(), Vec::<String>::new());
+    assert!(!linux.layout().state.join("containers.wanted").exists());
+}
+
+/// Docker makes what a list says, with every right. One that a user could have written is not read, and the lock
+/// stays as it was.
+#[test]
+fn a_list_of_containers_that_a_user_could_have_written_is_refused() {
+    fn no_wanted(path: &Path) -> Result<()> {
+        match path.ends_with("containers.wanted") {
+            true => Err(format!("{} is open", path.display())),
+            false => there(path),
+        }
+    }
+    fn no_kept(path: &Path) -> Result<()> {
+        match path.components().any(|part| part.as_os_str() == "saved") {
+            true => Err(format!("{} is open", path.display())),
+            false => there(path),
+        }
+    }
+    let linux = Linux::new();
+    let wanted = waits_for_its_start(&linux);
+    let (layout, base) = (linux.layout(), linux.base());
+    let lock = layout.state.join("containers.lock");
+    fs::write(&lock, "as it was").unwrap();
+    let before = fs::read(&wanted).unwrap();
+    let (code, said) = by_hand(&linux, no_wanted, &|machine| replaced(&base, machine));
+    assert!(
+        code == 1 && said.contains("containers.wanted is open"),
+        "{said}"
+    );
+    let machine = |trusted| Machine {
+        trusted,
+        ..linux.machine()
+    };
+    let old = linux.generation("0.9.13");
+    let mut open = machine(no_wanted as fn(&Path) -> Result<()>);
+    for why in [
+        open.start_containers().unwrap_err(),
+        open.keep_containers(&layout, &old).unwrap_err(),
+        open.start(&layout.generation("new"), &Launch::default())
+            .unwrap_err(),
+    ] {
+        assert!(why.contains("containers.wanted is open"), "{why}");
+    }
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "as it was");
+    let mut open = machine(no_kept);
+    for why in [
+        open.kept_launch(&layout, &old).unwrap_err(),
+        open.start(&layout.generation("new"), &Launch::default())
+            .unwrap_err(),
+    ] {
+        assert!(why.contains("containers.json is open"), "{why}");
+    }
+    assert_eq!(fs::read(&wanted).unwrap(), before);
+    assert_eq!(STARTED.take(), Vec::<String>::new());
+}
+
 /// With a real Docker, which has no other container of ours: only in a machine made for it, as root. The return
 /// is interrupted when the other container is gone, then the set-up is undone.
 #[test]

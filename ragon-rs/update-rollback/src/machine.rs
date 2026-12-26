@@ -419,8 +419,19 @@ impl Machine<'_> {
     fn lock_containers_for(&self, patience: Duration) -> Result<files::Lock> {
         let lock = self.place.layout(self.folders).state.join(containers::LOCK);
         let mut held = files::wait(&lock, patience)?;
+        self.is_own(&lock.with_file_name(launch::WANTED))?;
         held.sign(&lock)?;
         Ok(held)
+    }
+
+    /// Refuses a list of containers that somebody could have put there before the folder was closed: Docker makes
+    /// what it says, with every right.
+    #[cfg(target_os = "linux")]
+    fn is_own(&self, list: &Path) -> Result<()> {
+        if files::is_gone(list) {
+            return Ok(());
+        }
+        (self.trusted)(list)
     }
 
     /// The end of the undo: [`Machine::start_containers_locked`], when nobody else is at work on them.
@@ -770,7 +781,9 @@ impl Host for Machine<'_> {
     }
     #[cfg(target_os = "linux")]
     fn kept_launch(&self, layout: &Layout, generation: &Generation) -> Result<Option<Launch>> {
-        launch::launch(&layout.saved(&generation.id))
+        let folder = layout.saved(&generation.id);
+        self.is_own(&folder.join(launch::KEPT))?;
+        launch::launch(&folder)
     }
     #[cfg(target_os = "linux")]
     fn forget_containers(&mut self, layout: &Layout, previous: Option<&Generation>) {
@@ -819,6 +832,8 @@ impl Host for Machine<'_> {
             // Until the end of the operation the record names the version that is left.
             let left = Record::read(&layout)?.ok_or(NOT_SET_UP)?.installed.id;
             let [folder, left] = [&*id, &left].map(|id| layout.saved(id));
+            self.is_own(&folder.join(launch::KEPT))?;
+            self.is_own(&left.join(launch::KEPT))?;
             launch::want(data, &layout.state, &folder, &left)?;
         }
         self.admitted = Some(self.with_services(|services| services.start(folder))?);
