@@ -679,4 +679,24 @@ for (const { name, before, files, approve, seen, after, passes, waits } of vecto
   for (let n = 0; n < 1100; n += 1) started(`other-${n}`, "c.ts");
   assert.match(text(p.els.approvals), /Create a\.ts[^]*Approve/);
 }
+// Nor does a step that is over begin again because many came after it.
+{
+  const { p, buttons, shown } = await session();
+  const told = (method, id, status) => p.socket.emit({ method, params: { threadId: "t1", turnId: "u1", item: { type: "commandExecution", id, status, command: "ls" } } });
+  told("item/started", "long", "inProgress");
+  for (const id of ["ended", ...Array.from({ length: 300 }, (_, n) => `other-${n}`)]) { told("item/started", id, "inProgress"); told("item/completed", id, "completed"); }
+  const ask = (itemId, params) => p.socket.emit({ id: "s1", method: "item/commandExecution/requestApproval", params: { threadId: "t1", turnId: "u1", itemId, ...params } });
+  ask("ended", { command: "ls" });
+  assert.deepEqual(named(buttons()), REFUSE);
+  assert.match(shown(), /already over/);
+  told("item/started", "ended", "inProgress");
+  ask("ended", { command: "ls", reason: "again" });
+  assert.deepEqual(named(buttons()), REFUSE);
+  ask("long", { command: "ls" });
+  assert.deepEqual(named(buttons()), APPROVE);
+  ask("host", { networkApprovalContext: { host: "a.example", protocol: "https" } });
+  assert.deepEqual(named(buttons()), APPROVE);
+  await click(buttons()[1]);
+  assert.deepEqual(answers(p).map((m) => m.result), [{ decision: "decline" }]);
+}
 console.log("ok");

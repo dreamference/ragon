@@ -674,6 +674,68 @@ mod tests {
         }
     }
 
+    /// A message about a command of turn `u`, under its id.
+    fn command(method: &str, id: &str, status: &str) -> Value {
+        json!({ "method": method, "params": { "threadId": "t", "turnId": "u", "item": { "type": "commandExecution", "id": id, "status": status, "command": "ls" } } })
+    }
+
+    /// Whether an approval and a refusal of a request about `item` are sent, asked now under id 7.
+    fn answered(asked: &mut Asked, method: &str, item: &str, more: Value) -> [bool; 2] {
+        let mut params = json!({ "threadId": "t", "turnId": "u", "itemId": item });
+        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        asked.take(&json!({ "id": 7, "method": method, "params": params }));
+        let (grant, refuse) = match method {
+            PERMISSIONS => (json!({ "permissions": { "network": { "enabled": true } } }), json!({ "permissions": {} })),
+            _ => (json!({ "decision": "accept" }), json!({ "decision": "decline" })),
+        };
+        let seen = asked.seen(&json!(7));
+        [asked.refusal(&json!({ "id": 7, "result": grant, "seen": seen })), asked.refusal(&json!({ "id": 7, "result": refuse }))].map(|why| why.is_none())
+    }
+
+    #[test]
+    fn an_item_that_is_over_stays_so_however_many_came_after_it() {
+        let mut asked = Asked::default();
+        asked.take(&command("item/started", "long", "inProgress"));
+        for id in ["ended", "again"] {
+            asked.take(&command("item/started", id, "inProgress"));
+            asked.take(&command("item/completed", id, "failed"));
+        }
+        for n in 0..MAX_ITEMS * 2 {
+            asked.take(&command("item/started", &format!("i{n}"), "inProgress"));
+            asked.take(&command("item/completed", &format!("i{n}"), "completed"));
+        }
+        assert_eq!(answered(&mut asked, COMMAND, "ended", json!({ "command": "ls" })), [false, true]);
+        assert_eq!(asked.seen(&json!(7)).unwrap()["state"], "over");
+        // Which command it was is not known any more: nothing begins it again.
+        asked.take(&command("item/started", "again", "inProgress"));
+        assert_eq!(answered(&mut asked, COMMAND, "again", json!({ "command": "ls" })), [false, true]);
+        // One that is in progress, and one that was never told, are not taken for it.
+        assert_eq!(answered(&mut asked, COMMAND, "long", json!({ "command": "ls" })), [true, true]);
+        assert_eq!(answered(&mut asked, COMMAND, "host", json!({ "networkApprovalContext": { "host": "a.example", "protocol": "https" } })), [true, true]);
+        assert_eq!(answered(&mut asked, PERMISSIONS, "more", json!({ "permissions": { "network": { "enabled": true } } })), [true, true]);
+    }
+
+    #[test]
+    fn a_connection_that_told_more_items_than_can_be_kept_approves_none_it_does_not_know() {
+        let mut asked = Asked::default();
+        let message = |n: usize| json!({ "method": "item/started", "params": { "threadId": "t", "turnId": "u", "item": { "type": "agentMessage", "id": format!("m{n}"), "text": "" } } });
+        (0..MAX_ENDED).for_each(|n| drop(asked.take(&message(n))));
+        assert_eq!(answered(&mut asked, COMMAND, "new", json!({ "command": "ls" })), [true, true]);
+        asked.take(&message(MAX_ENDED));
+        assert_eq!(asked.ended.len(), MAX_ENDED);
+        assert_eq!(answered(&mut asked, COMMAND, "newer", json!({ "command": "ls" })), [false, true]);
+        asked.clear();
+        assert_eq!(answered(&mut asked, COMMAND, "newer", json!({ "command": "ls" })), [true, true]);
+    }
+
+    #[test]
+    fn a_request_for_permissions_is_about_any_kind_of_item() {
+        let mut asked = Asked::default();
+        asked.take(&json!({ "method": "item/started", "params": { "threadId": "t", "turnId": "u", "item": { "type": "mcpToolCall", "id": "m" } } }));
+        assert_eq!(answered(&mut asked, PERMISSIONS, "m", json!({ "permissions": { "network": { "enabled": true } } })), [true, true]);
+        assert_eq!(answered(&mut asked, COMMAND, "m", json!({ "command": "ls" })), [false, true]);
+    }
+
     #[test]
     fn a_connection_keeps_only_so_many_items_and_forgets_them_with_the_server() {
         let told = |id: &str| json!({ "method": "item/started", "params": { "threadId": "t", "turnId": "u", "item": { "type": "commandExecution", "id": id, "status": "inProgress", "command": "ls" } } });

@@ -3312,9 +3312,9 @@ impl ragon_web_server::public::TurnSlots for FreeTurns {
 }
 
 /// A phone bridge writes its question from the request and sends no `seen`; its answers still hold
-/// nothing beside a grant of permissions (#4204).
+/// only the fields that the request that waits takes (#4204).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bridge_grants_no_permissions_beside_a_word_of_refusal() {
+async fn a_bridge_answers_with_the_fields_of_the_request_that_waits_alone() {
     let scratch = scratch("bridge-refusal");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -3339,16 +3339,28 @@ async fn a_bridge_grants_no_permissions_beside_a_word_of_refusal() {
 
     let wanted = json!({ "network": { "enabled": true } });
     let answer = |id: u64, result: &Value| json!({ "type": "work/send", "message": { "id": id, "result": result } });
-    // What the bridges send: a grant as asked, a refusal, and Signal's plain word, which grants nothing.
-    let sent = [json!({ "permissions": wanted, "scope": "turn" }), json!({ "permissions": {}, "scope": "turn" }), json!({ "decision": "decline" })];
-    for (id, result) in (90..).zip(&sent) {
-        let request = json!({ "id": id, "method": "item/permissions/requestApproval", "params": { "threadId": "t1", "turnId": "u1", "itemId": format!("p{id}"), "permissions": wanted } });
+    let (grant, none) = (json!({ "permissions": wanted, "scope": "turn" }), json!({ "permissions": {}, "scope": "turn" }));
+    let (accept, decline) = (json!({ "decision": "accept" }), json!({ "decision": "decline" }));
+    let mixed = json!({ "decision": "decline", "permissions": wanted });
+    // What does not fit is refused and leaves the request waiting; the answer after it goes on.
+    let [run, change, more] = ["commandExecution", "fileChange", "permissions"].map(|kind| format!("item/{kind}/requestApproval"));
+    let cases = [
+        (&more, [&mixed, &decline, &accept], &grant),
+        (&more, [&mixed, &decline, &accept], &none),
+        (&run, [&mixed, &none, &grant], &accept),
+        (&run, [&mixed, &none, &grant], &decline),
+        (&change, [&mixed, &none, &grant], &decline),
+    ];
+    for (id, (method, misfits, fits)) in (90..).zip(cases) {
+        let request = json!({ "id": id, "method": method, "params": { "threadId": "t1", "turnId": "u1", "itemId": format!("p{id}"), "permissions": wanted } });
         reply.send(request.clone()).unwrap();
         assert_eq!(bridge.message().await, request);
-        let refused = bridge.call(answer(id, &json!({ "decision": "decline", "permissions": wanted }))).await;
-        assert!(refused["error"].as_str().is_some_and(|why| why.contains("this answer does not fit the request that waits")), "{refused}");
-        assert!(bridge.call(answer(id, result)).await.get("error").is_none(), "{result}");
-        assert_eq!(next_frame(&mut app_server).await.0, json!({ "id": id, "result": result }));
+        for result in misfits {
+            let refused = bridge.call(answer(id, result)).await;
+            assert!(refused["error"].as_str().is_some_and(|why| why.contains("this answer does not fit the request that waits")), "{method} {result}: {refused}");
+        }
+        assert!(bridge.call(answer(id, fits)).await.get("error").is_none(), "{method} {fits}");
+        assert_eq!(next_frame(&mut app_server).await.0, json!({ "id": id, "result": fits }));
     }
     assert!(app_server.try_recv().is_err(), "nothing else reached the app-server");
     let _ = stop.send(());
