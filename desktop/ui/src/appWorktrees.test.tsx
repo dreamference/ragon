@@ -108,7 +108,7 @@ const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message
 const thread = (id: string, cwd: string) => ({ id, preview: id, cwd, createdAt: 1, updatedAt: 1, name: id, turns: [], status: { type: "idle" }, modelProvider: "ragon", source: "vscode" });
 
 /** The window on the repo, with the app-server stood in for; the worktree settings are what Settings writes into config.toml. */
-async function open(keep: number, beforeStart: () => () => Promise<void> = () => async () => {}) {
+async function open(keep: number, beforeStart: () => () => Promise<void> = () => async () => {}, inAsk = false) {
   const answers = (method: string, params: Record<string, unknown>): unknown => {
     if (method in appServer) return appServer[method](params);
     switch (method) {
@@ -172,7 +172,7 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
   await act(async () => root.render(<App />));
   await whileConnecting();
   // A window that was sent to Ask meanwhile lists no folders.
-  await vi.waitFor(() => expect(titled(".project h2", repo) ?? host.querySelector(".view-ask"), host.innerHTML.slice(0, 1500)).not.toBeNull(), { timeout: 10_000 });
+  await vi.waitFor(() => expect(titled(".project h2", repo) ?? (inAsk ? host.querySelector(".view-ask") : null), host.innerHTML.slice(0, 1500)).not.toBeNull(), { timeout: 10_000 });
 }
 const click = async (element: Element | null | undefined, what = "the control") => {
   expect(element, `${what} is on screen: ${host.textContent?.slice(0, 600)}`).toBeTruthy();
@@ -1598,6 +1598,38 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect((await goesTo("for the folder")).cwd).toBe(picked);
   });
 
+  it("a handoff that is not opened after all leaves the chat that was being started in front (#3874)", async () => {
+    mainAnswers["handoff/enabled"] = () => true;
+    mainAnswers["handoff/receive"] = () => null;
+    await open(4);
+    await until(() => button("Open handoff"), "Open handoff is offered");
+    await click(folderHeader());
+    const start = heldAnswer("thread/start");
+    await sendNow("to the old place");
+    await start.asked();
+    await click(button("Open handoff"));
+    await settle();
+    await start.make();
+    await until(() => told().length === 1, "the first message is sent");
+    await settle();
+    expect((await goesTo("one more")).id).toBe(told()[0].id);
+  });
+
+  it("the chat the app was launched for does not take the place of a folder chosen since, when it could be read only at the second try (#3874)", async () => {
+    mainAnswers["work/target"] = () => ({ cwd: null, thread: "thread-0" });
+    slow["thread/resume"] = Promise.reject(new Error("not today"));
+    slow["thread/resume"].catch(() => {});
+    await open(4);
+    await until(() => host.textContent?.includes("not today"), "the failure is said");
+    delete slow["thread/resume"];
+    picked = folderNamed("chosen");
+    await press("o");
+    await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://exit", payload: 1 } })); });
+    await click(await vi.waitFor(() => { expect(button("Try again")).toBeTruthy(); return button("Try again"); }));
+    await settle();
+    expect(await goesTo("for the folder")).toMatchObject({ cwd: picked });
+  });
+
   it.each([["received while nothing else is chosen", "received-0"]])("a handoff %s is in front (#3874)", async (_what, id) => {
     mainAnswers["handoff/enabled"] = () => true;
     mainAnswers["handoff/receive"] = () => id;
@@ -1961,7 +1993,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
   });
 
   describe("the address a browser window was opened with (#3874)", () => {
-    const opened = async (target: unknown, meanwhile: () => Promise<void>) => {
+    const opened = async (target: unknown, meanwhile: () => Promise<void>, inAsk = false) => {
       inBrowser = true;
       const profiles = later();
       slow["permissionProfile/list"] = profiles.promise;
@@ -1973,7 +2005,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
           await settle();
           await profiles.make();
         };
-      });
+      }, inAsk);
       await settle();
     };
     it("does not close the chat that was opened while the window connected, for the repositories", async () => {
@@ -1981,7 +2013,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
       expect((await goesTo("in the open chat")).id).toBe("thread-0");
     });
     it("does not take the place of a question begun while the window connected, for a chat", async () => {
-      await opened({ kind: "thread", threadId: "thread-0", approval: false }, async () => { await follow({ cwd: folderNamed("chosen") }); await settle(); await follow({ page: "ask" }); });
+      await opened({ kind: "thread", threadId: "thread-0", approval: false }, async () => { await follow({ cwd: folderNamed("chosen") }); await settle(); await follow({ page: "ask" }); }, true);
       expect(path.dirname((await goesTo("a question")).cwd)).toBe(path.join(dir, "ask"));
     });
     it("is followed when nothing else was chosen", async () => {
