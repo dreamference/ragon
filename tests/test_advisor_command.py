@@ -47,6 +47,8 @@ from dreamference.advisor.ssh_reply import SshReply
 from dreamference.advisor.stage_stop_error import StageStopError
 from dreamference.advisor.store import CHANGED, ModelStore
 from dreamference.advisor.systemd_host import SystemdHost
+from dreamference.advisor.what_stays import WhatStays
+from dreamference.advisor.windows_pair_files import WindowsPairFiles
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import advisor_command, dreamference_cli_controller
 from dreamference.cli.advisor_command import AdvisorCommand
@@ -1615,7 +1617,8 @@ def closes() -> Iterator[list[tuple[str, str]]]:
             Path(folder).chmod(0o700)
 
 
-REFUSED = "its contents could not be read: {why}"
+UNLISTED = "its contents could not be read"
+REFUSED = UNLISTED + ": {why}"
 WHAT_STAYS = {  # what lies at the name, and what the user reads in brackets behind it
     "an empty folder of the setup": "empty; the next setup uses it again",
     "an empty folder that others can change": "empty",
@@ -1689,6 +1692,123 @@ def test_a_folder_that_cannot_be_listed_is_named(env, monkeypatch, capsys, close
         assert last.startswith(f"What stays in {env.root}: ")
         assert "model (its contents could not be read: " in last
         assert sys.platform == "win32" or f"model ({REFUSED.format(why=why)})" in last
+
+
+@pytest.mark.parametrize("command", ["remove", "remove --purge"])
+def test_an_entry_that_nobody_may_look_at_ends_no_report(env, capsys, closes, command):
+    """#3963: a folder may be listed and yet refuse every look at what is in it."""
+    if sys.platform == "win32":
+        pytest.skip("Windows tells of an entry to whoever may list its folder")
+    if os.geteuid() == 0:
+        pytest.skip("the administrator may look at every entry")
+    model = env.root / "model"
+    for folder in (model / ".setup-notes", model / ".setup-private", env.root / ".setup-notes"):
+        folder.mkdir(parents=True, mode=0o700)
+        (folder / "mine").write_bytes(b"mine")
+    closes.append((str(model), ""))
+    model.chmod(0o600)
+    assert run(env, *command.split()) == (1 if "--purge" in command else 0)
+    [line] = [line for line in capsys.readouterr().out.splitlines() if f" in {env.root}: " in line]
+    why = f"it could not be read: {os.strerror(errno.EACCES)}"
+    assert f"model/.setup-notes ({why}), model/.setup-private ({why})" in line
+    assert ", .setup-notes (not empty)" in line or ": .setup-notes (not empty)" in line
+    assert "state.json" in line
+
+
+READS = {  # each read of the report: which one of which entry, and what is told when it fails
+    "a look at an entry": ("lstat", ".setup-notes", 1, "it could not be read"),
+    "the list of an entry": ("iterdir", ".setup-notes", 1, UNLISTED),
+    "the second look at an entry": ("lstat", ".setup-notes", 2, UNLISTED),
+    "a look at an entry of the model": ("lstat", "model/.setup-notes", 1, "it could not be read"),
+    "the list of an entry of the model": ("iterdir", "model/.setup-notes", 1, UNLISTED),
+    "a look at the model": ("lstat", "model", 1, "it could not be read"),
+    "the list of the model": ("iterdir", "model", 1, UNLISTED),
+    "the list of the root": ("iterdir", ".", 1, UNLISTED),
+}
+FAILURES = {
+    "it vanished": FileNotFoundError(errno.ENOENT, "gone"),
+    "it is refused": PermissionError(errno.EACCES, "refused"),
+    "it cannot be read": OSError(errno.EIO, "a broken disk"),
+    "the system gives no words": OSError("an odd one"),
+}
+
+
+@pytest.mark.parametrize("case", [(r, f) for r in READS for f in FAILURES], ids=", ".join)
+def test_no_failed_read_of_one_entry_ends_the_report(env, monkeypatch, capsys, case):
+    """#3963: every read of the report, and every way in which it can fail."""
+    (method, name, turn, told), error = READS[case[0]], FAILURES[case[1]]
+    for folder in (".setup-notes", ".setup-other", "model/.setup-notes", "model/.setup-other"):
+        (env.root / folder).mkdir(parents=True)
+    target, calls = env.root / name, []
+    real, lines = getattr(Path, method), WhatStays.lines
+
+    def fails(path):
+        if path == target:
+            calls.append(path)
+            if len(calls) == turn:
+                raise error
+        return real(path)
+
+    def told_while_it_fails(report):
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, method, fails)
+            return lines(report)
+
+    monkeypatch.setattr(WhatStays, "lines", told_while_it_fails)
+    assert run(env, "remove") == 0
+    assert len(calls) >= turn
+    out = capsys.readouterr().out
+    why = f"{told}: {error.strerror or error}"
+    vanished = isinstance(error, FileNotFoundError)
+    if name == ".":
+        assert ("What stays in" not in out) if vanished else (f"is not known: {why}." in out)
+        return
+    assert (f"{name} (" not in out) if vanished else (f"{name} ({why})" in out)
+    for other in (".setup-notes", ".setup-other", "model/.setup-notes", "model/.setup-other"):
+        if other != name and not other.startswith(f"{name}/"):
+            assert f"{other} (empty)" in out
+    assert "state.json" in out
+
+
+@pytest.mark.parametrize("failure", list(FAILURES))
+def test_a_box_whose_folder_is_not_known_ends_no_report(
+    env, windows_scm, windows_setup, monkeypatch, capsys, failure
+):
+    """#3963: the system may not say where the folder of the box is; the profile's is told."""
+    assert run(env, *windows_setup) == 0
+    say = AdvisorService._say_what_stays
+
+    def nowhere():
+        raise FAILURES[failure]
+
+    def unknown_then(service):
+        with monkeypatch.context() as patch:
+            patch.setattr(WindowsServiceManager, "machine_path", staticmethod(nowhere))
+            say(service)
+
+    monkeypatch.setattr(AdvisorService, "_say_what_stays", unknown_then)
+    capsys.readouterr()
+    assert run(env, "remove") == 0
+    out = capsys.readouterr().out
+    why = FAILURES[failure].strerror or FAILURES[failure]
+    assert f"What stays in the Advisor's folder of this box is not known: {why}." in out
+    assert f"What stays in {env.root}: " in out
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux takes such a name")
+def test_a_name_that_no_terminal_can_show_ends_no_report(env, monkeypatch):
+    """#3963: the name is told with its odd characters written out, and adds no line."""
+    env.root.mkdir()
+    for name in (b"odd\xff", b"two\nlines"):
+        Path(os.fsdecode(os.fsencode(env.root) + b"/" + name)).touch()
+    said = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", said)
+    assert AdvisorService(env, lambda line: print(line)).remove() == 0
+    said.flush()
+    [line] = [
+        line for line in said.buffer.getvalue().decode().splitlines() if f" in {env.root}: " in line
+    ]
+    assert "odd\\udcff" in line and "two\\nlines" in line and "state.json" in line
 
 
 def test_the_folder_of_the_box_that_cannot_be_listed_is_named(
@@ -2198,6 +2318,248 @@ def test_a_stage_that_a_setup_stopped_is_not_set_up_while_nothing_has_loaded_aga
     _nothing_is_set_up(env, windows_scm, capsys)
 
 
+CHANGES = ("nothing", "the peer's key", "this box's key", "a damaged file")
+
+
+def _change(env, what: str) -> None:
+    if what == "the peer's key":
+        env.keys.peer_key = "ssh-ed25519 AAAAnewpeer"
+    elif what == "this box's key":
+        env.keys.path.write_text("PRIVATE-NEW")
+        env.keys.own_public = lambda: "ssh-ed25519 AAAAnewown"
+    elif what == "a damaged file":
+        (env.root / "model/half0/w.bin").write_bytes(b"damaged")
+
+
+CHANGING = ("Start-Service", "Stop-Service", "NetFirewallRule", "/reset", "/grant:r", "create")
+
+
+@pytest.mark.parametrize("what", CHANGES)
+def test_a_repeated_windows_setup_records_that_nothing_is_set_up_before_it_changes_anything(
+    env, windows_scm, windows_setup, monkeypatch, what
+):
+    """#4052: `installed` is false on the disk from the first change until the load is proved."""
+    assert run(env, *windows_setup) == 0
+    _change(env, what)
+    seen: list[tuple[str, bool]] = []
+
+    def look(step: str) -> None:
+        seen.append((step, AdvisorState.read(env.root).installed))
+
+    def command(args, **options):
+        if any(word in " ".join(args) for word in CHANGING):
+            look(args[-1])
+        return windows_scm.run(args, **options)
+
+    opened, private = env.source.open, SetupSnapshot.write_private
+    offer, stage = WindowsPairFiles.offer, WindowsPairFiles.stage
+    env.source.open = lambda name: (look("download"), opened(name))[1]
+    monkeypatch.setattr(subprocess, "run", command)
+    monkeypatch.setattr(
+        SetupSnapshot, "write_private", staticmethod(lambda *a: (look("write"), private(*a))[1])
+    )
+    monkeypatch.setattr(
+        WindowsPairFiles, "offer", lambda *a, **k: (look("offer"), offer(*a, **k))[1]
+    )
+    monkeypatch.setattr(WindowsPairFiles, "stage", lambda *a: (look("stage"), stage(*a))[1])
+    assert run(env, *windows_setup) == 0
+    steps = {step for step, _ in seen}
+    assert {"write", "offer", "stage"} <= steps and ("download" in steps) == ("file" in what)
+    assert [step for step, installed in seen if installed] == []
+    assert AdvisorState.read(env.root).installed and run(env, "status") == 0
+
+
+STEPS = {  # each step of a setup over an existing one; how often it is passed before it fails
+    "the record": (AdvisorState, "write", 0),
+    "the stop": (WindowsServiceManager, "stop", 0),
+    "the link files": (SetupSnapshot, "write_private", 0),
+    "the new record": (AdvisorState, "write", 1),
+    "the grant": (WindowsServiceManager, "grant_model_access", 0),
+    "the service's files": (WindowsPairFiles, "stage", 0),
+    "the start": (WindowsServiceManager, "start", 0),
+    "the load": (WindowsPairFiles, "report", 0),
+    "the look whether it runs": (WindowsServiceManager, "instance", 1),
+    "the last record": (AdvisorState, "write", 3),
+}
+ENDS = ("failed before", "took effect without an answer", "interrupted")
+
+
+@pytest.mark.parametrize("case", [(s, e) for s in STEPS for e in ENDS], ids=", ".join)
+def test_a_windows_setup_over_another_one_that_ends_at_any_step(
+    env, windows_scm, windows_setup, monkeypatch, capsys, case
+):
+    """#4052: what is on the disk afterwards, that no start believes it, and that a new setup heals."""
+    (owner, name, passes), end = STEPS[case[0]], case[1]
+    assert run(env, *windows_setup) == 0
+    _change(env, "the peer's key")
+    kind, real = owner.__dict__[name], getattr(owner, name)
+    calls: list[str] = []
+
+    def step(*args, **options):
+        calls.append(name)
+        ends = len(calls) == passes + 1
+        if ends and end == "failed before":
+            raise OSError(errno.EIO, "no answer")
+        answer = real(*args, **options)
+        if ends:
+            raise KeyboardInterrupt if end == "interrupted" else OSError(errno.EIO, "no answer")
+        return answer
+
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, name, staticmethod(step) if isinstance(kind, staticmethod) else step)
+        if end == "interrupted":
+            with pytest.raises(KeyboardInterrupt):
+                run(env, *windows_setup)
+        else:
+            assert run(env, *windows_setup) == 1
+    said = capsys.readouterr().out
+    assert len(calls) > passes and "Advisor is set up" not in said
+    untouched = case == ("the record", "failed before")
+    assert AdvisorState.read(env.root).installed is untouched
+    assert windows_scm.running is (case[0] == "the record")  # nothing was changed yet
+    assert (UNFINISHED in said) is (case == ("the record", "took effect without an answer"))
+    assert ("so nothing is set up on this box" in said) is (case[0] != "the record")
+    if not untouched:
+        starts = windows_scm.starts
+        assert run(env, "start") == 1 and windows_scm.starts == starts
+        assert run(env, "status") == 1 and UNFINISHED in capsys.readouterr().out
+    windows_scm.commands.clear()
+    assert run(env, *windows_setup) == 0
+    # A stage that runs on is never taken over by a setup that did not see it load.
+    stop = ["Stop-Service"] if case[0] == "the record" else _starts(windows_scm)[:-1]
+    assert _starts(windows_scm) == [*stop, "Start-Service"]
+    assert AdvisorState.read(env.root).installed and run(env, "status") == 0
+
+
+def test_a_windows_stage_that_does_not_stop_for_a_new_setup_is_not_set_up(
+    env, windows_scm, windows_setup, capsys
+):
+    """#4052: it runs on with the old keys, and nothing on the disk calls that a setup."""
+    assert run(env, *windows_setup) == 0
+    _change(env, "the peer's key")
+    windows_scm.fail = "Stop-Service"
+    capsys.readouterr()
+    assert run(env, *windows_setup) == 1
+    said = capsys.readouterr().out
+    assert "Could not stop" in said and "The stage still runs" in said
+    assert windows_scm.running and not AdvisorState.read(env.root).installed
+    assert run(env, "restart") == 1 and run(env, "status") == 1
+
+
+@pytest.mark.parametrize("fails", ["the download", "the peer", "nothing"])
+def test_a_stage_that_read_a_damaged_file_is_not_taken_over_by_a_later_setup(
+    env, windows_scm, windows_setup, monkeypatch, capsys, fails
+):
+    """#4052: the first setup repaired the file and ended; the second found all files whole."""
+    assert run(env, *windows_setup) == 0
+    _change(env, "a damaged file")
+    opened = env.source.open
+
+    def cut(name):
+        raise OSError(errno.EIO, "no answer")
+
+    if fails == "the download":
+        env.source.open = cut
+    env.keys.fail = fails == "the peer"
+    capsys.readouterr()
+    assert run(env, *windows_setup) == (0 if fails == "nothing" else 1)
+    if fails != "nothing":
+        assert UNFINISHED in capsys.readouterr().out
+        assert not AdvisorState.read(env.root).installed and run(env, "start") == 1
+        env.source.open, env.keys.fail = opened, False
+        windows_scm.commands.clear()
+        assert run(env, *windows_setup) == 0
+    assert _starts(windows_scm)[-2:] == ["Stop-Service", "Start-Service"]
+
+
+@pytest.mark.parametrize("fails", ["the link", "the peer"])
+def test_a_windows_setup_that_ends_before_its_first_change_keeps_the_earlier_one(
+    env, windows_scm, windows_setup, fails
+):
+    """#4052: nothing was changed, so what is set up still is."""
+    assert run(env, *windows_setup) == 0
+    before = _contents(env.root)
+    if fails == "the link":
+        env.probe.reading = LinkReading(250.0, 9000.0)
+    env.keys.fail = fails == "the peer"
+    windows_scm.commands.clear()
+    assert run(env, *windows_setup) == 1
+    assert _contents(env.root) == before and _starts(windows_scm) == []
+    assert AdvisorState.read(env.root).installed and run(env, "status") == 0
+
+
+def test_a_last_report_of_the_ended_instance_does_not_certify_the_next_one(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: the old one renewed "up" after setup had looked, ended, and the next one only runs."""
+    assert run(env, *windows_setup) == 0
+    old = windows_scm.instance
+
+    def command(args, **options):
+        if "Start-Service" in args[-1]:
+            windows_scm.tell("up", at=int(time.time()) + 5)
+            windows_scm.begin()
+        return windows_scm.run(args, **options)
+
+    monkeypatch.setattr(windows_scm, "renews", False)
+    monkeypatch.setattr(subprocess, "run", command)
+    _short_waits(monkeypatch)
+    capsys.readouterr()
+    assert run(env, *windows_setup) == 1
+    assert json.loads(_report().read_text())["instance"] == old != windows_scm.instance
+    assert "no whole and current report" in _nothing_is_set_up(env, windows_scm, capsys)
+
+
+@pytest.mark.parametrize("last", ["up", "stopped"])
+def test_setup_waits_for_the_next_instance_whatever_the_ended_one_said_last(
+    env, windows_scm, windows_setup, monkeypatch, last
+):
+    """#4052: "stopped" of the old one ends the wait as little as "up" of it does."""
+    assert run(env, *windows_setup) == 0
+    slept = []
+
+    def command(args, **options):
+        if "Start-Service" in args[-1]:
+            windows_scm.tell(last)
+            windows_scm.begin()
+        return windows_scm.run(args, **options)
+
+    def sleep(_):
+        slept.append(AdvisorState.read(env.root).installed)
+        windows_scm.tell("loaded" if len(slept) == 2 else "loading")
+
+    monkeypatch.setattr(windows_scm, "renews", False)
+    monkeypatch.setattr(subprocess, "run", command)
+    monkeypatch.setattr(windows_stage_load, "sleep", sleep)
+    assert run(env, *windows_setup) == 0
+    assert slept == [False, False] and AdvisorState.read(env.root).installed
+
+
+def test_a_windows_stage_that_goes_on_serving_is_proved_by_its_own_report(
+    env, windows_scm, windows_setup, monkeypatch
+):
+    """Nothing changed, so the same instance runs on, and setup has nothing to wait for."""
+    assert run(env, *windows_setup) == 0
+    old, slept = windows_scm.instance, []
+    monkeypatch.setattr(windows_stage_load, "sleep", slept.append)
+    assert run(env, *windows_setup) == 0
+    assert windows_scm.instance == old and slept == [] and AdvisorState.read(env.root).installed
+
+
+def test_windows_status_believes_no_report_of_an_ended_instance(
+    env, windows_scm, windows_setup, capsys
+):
+    """#4052: the same join of a report and "it runs" for the ten seconds after a crash."""
+    assert run(env, *windows_setup) == 0
+    windows_scm.renews = False
+    windows_scm.begin()
+    capsys.readouterr()
+    assert run(env, "status") == 1
+    said = capsys.readouterr().out
+    assert "Windows service: running." in said and "Stage 0 on this box: not running." in said
+
+
 def test_a_windows_stage_that_ends_after_a_good_report_is_not_set_up(
     env, windows_scm, windows_setup, monkeypatch, capsys
 ):
@@ -2255,6 +2617,8 @@ NO_REPORTS = {  # a file that proves no load, although it says "loaded"
     "without its time": lambda scm: scm.report("loaded", at=None),
     "without its reason": lambda scm: scm.report("loaded", why=None),
     "without its program": lambda scm: scm.report("loaded", build=None),
+    "without its instance": lambda scm: scm.report("loaded", instance=None),
+    "of another start with the same number": lambda scm: scm.report("loaded", instance="4711-1"),
     "old": lambda scm: scm.report("loaded", at=int(time.time()) - 60),
     "of the other half": lambda scm: scm.report("loaded", half=1),
     "of another program": lambda scm: scm.report("loaded", build="0" * 64),
@@ -2308,8 +2672,10 @@ def test_the_node_writes_every_field_of_the_report_that_setup_reads():
     if not source.is_file():
         pytest.skip("a release has no sources")
     tell = source.read_text("utf-8").split("fn tell(")[1].split("to_json()")[0]
-    for name in ("half", "state", "why", "build", "manifest", "split", "at"):
+    for name in ("half", "state", "why", "build", "manifest", "split", "instance", "at"):
         assert f'"{name}"' in tell
+    # Written front to back over the old text: a new instance is never read before an old state.
+    assert tell.index('"state"') < tell.index('"instance"')
 
 
 def test_the_node_says_in_these_words_that_the_peer_is_away():
@@ -2605,6 +2971,16 @@ class FakeWindowsSCM:
         self.port: str | None = None
         self.says: str | None = None  # the stage's health instead of the one that serves
         self.renews = True  # the service writes its report anew every two seconds
+        self.starts = 0
+
+    @property
+    def instance(self) -> str:
+        """The process that runs the service: its number, which the system gives again, and its time."""
+        return f"4711-{133_000_000_000_000_000 + self.starts}"
+
+    def begin(self) -> None:
+        """A new process of the service; it has said nothing yet."""
+        self.running, self.starts = True, self.starts + 1
 
     @property
     def grants(self) -> set[str]:
@@ -2707,6 +3083,7 @@ class FakeWindowsSCM:
         half = int("--stage 1" in (self.image or ""))
         told = {"half": half, "state": state, "why": why}
         told |= {name: given[name] for name in ("build", "manifest", "split")}
+        told["instance"] = self.instance
         return json.dumps(told | {"at": int(time.time())} | other)
 
     def tell(self, state: str, why: str = "", **other: object) -> None:
@@ -2740,13 +3117,17 @@ class FakeWindowsSCM:
         if "Get-ItemProperty" in script:  # one line for each property that was asked for
             asked = {"-Name ImagePath": self.image, ").DisplayName": self.name}
             return "".join(f"{value}\r\n" for name, value in asked.items() if name in script)
-        if "Start-Service" in script:
-            self.running = True
+        if (
+            "Start-Service" in script and not self.running
+        ):  # as `_transition`: a running one is left
+            self.begin()
             self.tell(self.says or ("up" if "--stage 0" in self.image else "listening"))
         if "Stop-Service" in script:
             self.running = False
         if self.running and self.renews and "Start-Service" not in script:
             self._renew()
+        if "Win32_Service" in script:
+            return f"{self.instance}\r\n" if self.running else ""
         return "Running\n" if self.running else "Stopped\n"
 
 
@@ -2780,6 +3161,7 @@ def windows_scm(env, monkeypatch, tmp_path):
         (node / name).chmod(0o755)
     monkeypatch.setattr(subprocess, "run", scm.run)
     monkeypatch.setattr(windows_stage_load, "LOOK_EVERY_S", 0.01)
+    monkeypatch.setattr(windows_stage_load, "LOAD_WAIT_S", 3.0)  # a wait that never ends shows soon
     return scm
 
 
