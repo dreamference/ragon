@@ -36,7 +36,7 @@ class AdvisorState:
     the one before it.
 
     `services_off` names what `AdvisorServeOnly` stopped here and has to start again, and `stopping`
-    those of them whose stop docker has not confirmed.
+    those of them whose stop has not been confirmed.
 
     `program` is the stage program that a Windows setup registers with the service manager, and
     `setup_id` the id it registers it under: the proof that the service is this setup's.

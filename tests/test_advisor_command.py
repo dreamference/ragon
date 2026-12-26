@@ -4995,6 +4995,7 @@ class NativeStage:
     def __init__(self, env, argv, platform, hold, scm):
         self.env, self.argv, self.platform, self.hold = env, argv, platform, hold
         self.running, self.busy, self.unknown = True, False, False
+        self.answers = True
         self.actions = []
         self.failure = self.stop_failure = self.start_failure = None
         self.scm = scm
@@ -5014,8 +5015,10 @@ class NativeStage:
             state = "running" if self.running else "stopped"
             service = "unknown" if self.unknown else state
             supervisor = "absent" if self.unknown else state
-            report = f"service_state: {service}\nsupervisor: {supervisor}\nprobe: no answer\n"
-            return subprocess.CompletedProcess(words, 3, report, "")
+            healthy = self.running and self.answers and not self.unknown
+            probe = "ok" if healthy else "no answer"
+            report = f"service_state: {service}\nsupervisor: {supervisor}\nprobe: {probe}\n"
+            return subprocess.CompletedProcess(words, 0 if healthy else 3, report, "")
         self.actions.append(operation)
         if operation == "stop":
             assert AdvisorState.read(self.env.root).services_off
@@ -5230,3 +5233,38 @@ def test_mac_setup_and_status_name_the_stopped_server(native_stage, capsys):
             if "off here:" in line.lower()
         )
         assert "the model server" in off
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+def test_mac_keeps_a_pending_stop_across_removal_attempts(native_stage, monkeypatch, capsys):
+    from dreamference.advisor import native_model_server
+
+    monkeypatch.setattr(native_model_server, "STOP_WAIT_S", 0)
+    native_stage.busy = True
+    assert native_stage.setup() == 1
+    assert native_stage.remove() == 0
+    state = AdvisorState.read(native_stage.env.root)
+    assert state.services_off == state.stopping == ["native-model-server"]
+    assert native_stage.hold.is_symlink() and "start" not in native_stage.actions
+    output = capsys.readouterr().out
+    assert "Started again: the model server" not in output
+    assert "ragon server stop" in output and "ragon-admin advisor remove" in output
+    native_stage.running = False
+    assert native_stage.remove() == 0
+    state = AdvisorState.read(native_stage.env.root)
+    assert not state.services_off and not state.stopping and not native_stage.hold.is_symlink()
+    assert native_stage.running and native_stage.actions.count("start") == 1
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+def test_mac_keeps_a_started_server_until_it_answers(native_stage, capsys):
+    assert native_stage.setup() == 0
+    native_stage.answers = False
+    assert native_stage.remove() == 0
+    assert native_stage.running and AdvisorState.read(native_stage.env.root).services_off
+    output = capsys.readouterr().out
+    assert "Started again: the model server" not in output and "advisor remove" in output
+    native_stage.answers = True
+    assert native_stage.remove() == 0
+    assert not AdvisorState.read(native_stage.env.root).services_off
+    assert native_stage.actions.count("start") == 1
