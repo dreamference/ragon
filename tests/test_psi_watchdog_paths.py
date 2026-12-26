@@ -24,6 +24,7 @@ from dreamference.config import container_restart
 from dreamference.vllm_server import psi_watchdog
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
 from dreamference.vllm_server.unwaited_thread import UnwaitedThread
+from tests.simulated_cgroup import SimulatedCgroup
 
 FULL_ID = "0c" * 32
 
@@ -1294,3 +1295,88 @@ def test_the_outcome_of_a_refused_kill_leaves_the_containers_state_open(
     guard._container_id = FULL_ID
     guard._trip("avg60", 27.0, 60.0)
     assert "is not known" in capsys.readouterr().out.partition("🛑")[2]
+
+
+# The stop that needs no Docker
+
+
+@pytest.fixture
+def contained(monkeypatch, tmp_path, no_docker_cli):
+    """A guard that has found its container's cgroup, that cgroup, and the requests to Docker."""
+    monkeypatch.setattr(
+        psi_watchdog, "CGROUP_PROCS_CANDIDATES", (str(tmp_path / "{id}" / "cgroup.procs"),)
+    )
+    monkeypatch.setattr(psi_watchdog, "CGROUP_EMPTY_LIMIT_S", 0.2, raising=False)
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", ())
+    cgroup = SimulatedCgroup(monkeypatch, tmp_path / FULL_ID)
+    asked = []
+    monkeypatch.setattr(
+        MemoryPressureWatchdog,
+        "_docker_api",
+        lambda self, action, body=b"": asked.append((action.split("?")[0], self._target())) or True,
+    )
+    guard = MemoryPressureWatchdog("model")
+    guard._container_id = FULL_ID
+    guard._find_cgroup(FULL_ID)
+    return guard, cgroup, asked
+
+
+def test_a_stop_reaches_the_containers_processes_only(contained):
+    guard, cgroup, asked = contained
+
+    def number_is_reused():
+        cgroup.owner[4243] = "stranger"
+        cgroup.update()
+
+    cgroup.before_signal = number_is_reused
+    assert guard._kill() is True
+    assert cgroup.ended and set(cgroup.ended) == {"container"}
+    assert asked == [("update", FULL_ID)]
+
+
+def test_a_stop_reaches_a_process_that_started_during_it(contained):
+    guard, cgroup, _ = contained
+
+    def one_more():
+        cgroup.owner[4244] = "container"
+        cgroup.update()
+
+    cgroup.before_signal = one_more
+    assert guard._kill() is True
+    assert cgroup.owner == {}
+
+
+def test_a_stop_that_left_processes_is_handed_to_docker(contained):
+    guard, cgroup, asked = contained
+    cgroup.held = True
+    assert guard._kill() is True
+    assert asked == [("kill", FULL_ID)]
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_a_stop_that_took_long_counts_once_the_container_is_empty(monkeypatch, contained, ended):
+    """Docker has nothing left to kill then, but its restart policy has to be turned off."""
+    guard, cgroup, asked = contained
+    cgroup.held = True
+
+    def docker(self, action, body=b""):
+        asked.append((action.split("?")[0], self._target()))
+        if action.startswith("kill") and ended:
+            cgroup.let_go()
+        return action == "update"
+
+    monkeypatch.setattr(MemoryPressureWatchdog, "_docker_api", docker)
+    assert guard._kill() is ended
+    assert asked == [("kill", FULL_ID), *[("update", FULL_ID)] * ended]
+
+
+def test_a_stop_waits_for_the_container_to_be_empty(monkeypatch, contained):
+    guard, cgroup, asked = contained
+    monkeypatch.setattr(psi_watchdog, "CGROUP_EMPTY_LIMIT_S", 10.0, raising=False)
+    cgroup.held = True
+    later = threading.Timer(0.2, cgroup.let_go)
+    later.start()
+    assert guard._kill() is True
+    later.join()
+    assert cgroup.owner == {}
+    assert asked == [("update", FULL_ID)]
