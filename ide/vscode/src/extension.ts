@@ -167,7 +167,7 @@ function attachSurface(
   const resolveBinary = (): Found | null =>
     locateRagon({ setting: executableSetting(), env, platform });
 
-  const filter = new PolicyFilter();
+  const filter = new PolicyFilter(undefined, platform);
   const cwd = workspaceFolder();
   const isEditorRoot = () => cwd !== null && (vscode.workspace.workspaceFolders ?? [])
     .some((folder) => folder.uri.scheme === "file" && diffPathKey(folder.uri.fsPath) === diffPathKey(cwd));
@@ -178,7 +178,7 @@ function attachSurface(
   const approvals = documents
     ? new ApprovalSession((thread) => filter.placeOf(thread), (answer) => server.send(answer), documents, () => {
         approvalsWaiting(documents);
-      })
+      }, platform === "win32")
     : null;
   if (approvals) waitingSessions.add(approvals);
   if (diffs) {

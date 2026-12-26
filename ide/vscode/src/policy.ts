@@ -149,9 +149,12 @@ export const STATE_LIMIT = "app-server state limit exceeded";
  */
 export class PolicyFilter {
   private readonly places = new Map<string, string>();
-  private readonly pending = new WaitingRequests((thread) => this.placeOf(thread));
+  private readonly pending: WaitingRequests;
 
-  constructor(private readonly policy: Policy = POLICY) {}
+  /** `platform`: the system the child runs on, which is the host's own. */
+  constructor(private readonly policy: Policy = POLICY, platform: NodeJS.Platform = process.platform) {
+    this.pending = new WaitingRequests((thread) => this.placeOf(thread), platform === "win32");
+  }
 
   /** Forgets every pending request and thread folder: the child exited or a new one started. */
   reset(): void {
