@@ -1880,10 +1880,9 @@ impl Context {
             )),
         }
         if indexing {
-            lines.extend(crate::submodules::too_many_files(
+            lines.extend(crate::file_limit::too_many_files(
                 &self.repo,
                 &self.settings,
-                &self.submodules,
             ));
         }
         if !self.changed.is_empty() || !self.deleted.is_empty() {
