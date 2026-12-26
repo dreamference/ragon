@@ -465,7 +465,7 @@ class ClusterDoorSetup:
         closed = False
         try:
             NodeSettings.write_value(LOCAL_ONLY_SETTING, True)
-            closed = ModelGate.start(port, kept.image) and (
+            closed = ModelGate.start(port, kept.image, kept.adapters) and (
                 cls._wait(cls.problem, ANSWER_S) is None
             )
         finally:

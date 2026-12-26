@@ -1180,12 +1180,7 @@ class VLLMServerManager:
             adapter_args: list[str] = []
             library = None
             if gate and serve_adapters:
-                # The start's own answer; a rebuild (the drift check) takes the list's.
-                library = (
-                    serve_adapters
-                    if isinstance(serve_adapters, Path)
-                    else AdapterServing.listed_library()
-                )
+                library = AdapterServing.library_for(serve_adapters)
                 adapter_args = AdapterServing.ragon_args(
                     model, recipe, AdapterServing.launch_adapters(model), library
                 )
@@ -3007,8 +3002,38 @@ class VLLMServerManager:
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
         serve_adapters = AdapterServing.prepare(model, docker_image, gate and not api_key, engine)
+        try:
+            return self._start_prepared(launch, overrides, serve_adapters, gate, background)
+        finally:
+            # The engine's container, if there is one, keeps the library from here on.
+            AdapterServing.release(serve_adapters)
+
+    def _start_prepared(
+        self,
+        launch: dict[str, Any],
+        overrides: dict[str, Any],
+        serve_adapters: bool | Path,
+        gate: bool,
+        background: bool,
+    ) -> subprocess.Popen[str] | None:
+        """Starts the engine, and the gate before it, once everything they need is in place.
+
+        Args:
+            launch: `build_launch_command()`'s arguments.
+            overrides: The recipe's launch overrides.
+            serve_adapters: `AdapterServing.prepare()`'s answer.
+            gate: Whether the engine is behind the model gate.
+            background: Whether to return while the engine runs.
+
+        Returns:
+            subprocess.Popen[str] | None: The log stream in the background, else None.
+        """
+        from dreamference.vllm_server.adapter_serving import AdapterServing
+
         cmd = HostMountSources.ensure(
-            self.build_launch_command(**launch, gate=gate, serve_adapters=serve_adapters)
+            self.build_launch_command(
+                **launch, gate=gate, serve_adapters=AdapterServing.launch_answer(serve_adapters)
+            )
         )
         if TELEMETRY_FLAG not in cmd and telemetry_enabled():
             _say(
@@ -3181,6 +3206,7 @@ class VLLMServerManager:
         from dreamference.hardware import resolve_model_hf_repo
         from dreamference.node.node_settings import NodeSettings
         from dreamference.node.service_key import ServiceKey
+        from dreamference.vllm_server.adapter_serving import AdapterServing
         from dreamference.vllm_server.model_gate import ModelGate
 
         port = launch["port"]
@@ -3191,7 +3217,7 @@ class VLLMServerManager:
         self._startup_credential = None
         if gate:
             ModelGate.write_served(resolve_model_hf_repo(launch["model"]), revision)
-        if gate and ModelGate.start(port, launch["docker_image"]):
+        if gate and ModelGate.start(port, launch["docker_image"], AdapterServing.served_by(cmd)):
             if local_start and NodeSettings.auth_enforce():
                 self._startup_credential = ServiceKey.read()
             _say(

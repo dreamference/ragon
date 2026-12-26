@@ -160,6 +160,8 @@ PUBLIC_BIND_ADDRESS: Final[str] = "0.0.0.0"
 # `ClusterDoorSetup.close_model_port` writes it.
 LOCAL_ONLY_SETTING: Final[str] = "model_port_local"
 
+# The engine has no adapters: the gate reads no list of them.
+BASE_ONLY_FLAG: Final[str] = "--base-only"
 GATE_MEMORY: Final[str] = "256m"
 # What a container's own user sees of the files its processes hold open.
 OPEN_FILES: Final[str] = "ls -l /proc/[0-9]*/fd 2>/dev/null"
@@ -313,7 +315,7 @@ class ModelGate:
         return f"dreamference-gate-{port}"
 
     @classmethod
-    def run_command(cls, port: int, docker_image: str) -> list[str]:
+    def run_command(cls, port: int, docker_image: str, adapters: bool | None = None) -> list[str]:
         """The gate's `docker run`.
 
         Host network (it serves the public port as the engine did), restarted with the engine's
@@ -322,6 +324,7 @@ class ModelGate:
         Args:
             port: The public port.
             docker_image: The engine's image (it has a Python; nothing is pulled for the gate).
+            adapters: Whether the engine was given adapters; None goes by the adapter list.
 
         Returns:
             List[str]: The command.
@@ -355,7 +358,7 @@ class ModelGate:
             # The folder, not its files: a pairing and a renewal replace them while the gate runs.
             "-v",
             f"{ClusterTls.directory()}:{CONTAINER_CLUSTER_DIR}:ro",
-            *AdapterServing.gate_mounts(),
+            *AdapterServing.gate_mounts(adapters),
             *cls.runtime_mounts(),
             *cls.app_server_variable(),
             *cls.cloud_mounts(),
@@ -372,6 +375,7 @@ class ModelGate:
             "--state",
             CONTAINER_STATE_DIR,
             *(["--local-only"] if cls.local_only() else []),
+            *([BASE_ONLY_FLAG] if adapters is False else []),
             "--link",
             f"{PUBLIC_BIND_ADDRESS}:{cls.link_port(port)}",
             "--cluster-tls",
@@ -516,7 +520,7 @@ class ModelGate:
         ]
 
     @classmethod
-    def start(cls, port: int, docker_image: str) -> bool:
+    def start(cls, port: int, docker_image: str, adapters: bool | None = None) -> bool:
         """Replaces the gate's container.
 
         The service is copied beside its state first, so the container never mounts a path inside an
@@ -525,6 +529,8 @@ class ModelGate:
         Args:
             port: The public port.
             docker_image: The engine's image.
+            adapters: Whether the engine was given adapters. A gate of one that was not reads no
+                adapter list, whatever an earlier start left there; None goes by the list.
 
         Returns:
             bool: Whether the container started.
@@ -532,7 +538,7 @@ class ModelGate:
         Raises:
             SystemExit: The node's `config.toml` cannot be read; the gate that runs stays.
         """
-        ok, detail = cls.replace(port, docker_image)
+        ok, detail = cls.replace(port, docker_image, adapters)
         if ok:
             cls.start_accounts()
             cls.start_web()
@@ -543,8 +549,10 @@ class ModelGate:
         return ok
 
     @classmethod
-    def replace(cls, port: int, docker_image: str) -> tuple[bool, str]:
-        """Replace only the gate container and wait for its probe to answer."""
+    def replace(
+        cls, port: int, docker_image: str, adapters: bool | None = None
+    ) -> tuple[bool, str]:
+        """Replace only the gate container and wait for its probe to answer; `adapters` as `start`."""
         GATE_DIR.mkdir(parents=True, exist_ok=True)
         cls.write_auth_settings()  # First: it ends the start before anything else is changed.
         GateSettings(GATE_DIR).set_aside_legacy()
@@ -582,7 +590,7 @@ class ModelGate:
         if cls.app_server_launcher() is not None:
             cls.prepare_app_server_dirs()
         result = subprocess.run(
-            HostMountSources.ensure(cls.run_command(port, docker_image)),
+            HostMountSources.ensure(cls.run_command(port, docker_image, adapters)),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,

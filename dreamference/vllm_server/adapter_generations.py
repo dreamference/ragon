@@ -1,0 +1,237 @@
+"""Who owns an adapter library a start has finished, and which lock covers what.
+
+Where the hub cannot be ragon-serve's library, every start fills a folder of its own, a generation:
+`adapter-library/<token>` in the gate's state folder. One rule holds for all of them:
+
+- **The start that made a generation owns it** until its engine's container exists: it holds the
+  generation's lease, a lock the system frees when the process ends, however it ends. From then on
+  the container owns it, by a label that names the token, until the container is removed.
+- **Only `sweep` removes a finished generation**, and only one that no lease, no container and not
+  the gate's list names. Leases are asked before containers, so a start that hands over in between
+  is seen by one of the two. When Docker does not answer, nothing is removed.
+- **The gate's list belongs to the start that wrote it last.** A start may withdraw only the list
+  it found when it came; that check and the removal are one step under the list's lock.
+
+Three locks, taken in this order and never the other way round:
+
+1. `adapter-library.lock` (one gate): the library's folder. Filling and sweeping.
+2. `.locks/ragon-adapters.lock` in the hub (every gate of that hub): the names `lora.*` there. A
+   name that leads to an existing snapshot is never changed or removed, so what one gate serves
+   stays under another gate's start; a start that needs the name for something else takes a
+   generation of its own.
+3. `adapters.json.lock` (one gate): the list. Held for one read and one write, never for a copy.
+
+Every wait for a lock ends. A start that does not get one serves the base model alone.
+"""
+
+import re
+import shutil
+import subprocess
+import time
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager, suppress
+from pathlib import Path
+from typing import IO, ClassVar, Final
+
+from dreamference.config.file_lock import FileLock
+from dreamference.link_or_copy import is_link
+
+LIBRARY_DIR: Final[str] = "adapter-library"
+LEASES_DIR: Final[str] = "adapter-library.starts"
+LIBRARY_LOCK: Final[str] = "adapter-library.lock"
+HUB_LOCK: Final[tuple[str, str]] = (".locks", "ragon-adapters.lock")
+CONTAINER_LABEL: Final[str] = "ragon.adapter-library"
+TOKEN: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{16}")
+LOCK_POLL_S: Final[float] = 0.1
+DOCKER_WAIT_S: Final[float] = 10.0
+
+
+class AdapterGenerations:
+    """The locks, the leases and the removal of the libraries starts have made."""
+
+    # The leases of this process's starts, by generation.
+    leases: ClassVar[dict[Path, IO[str]]] = {}
+
+    @classmethod
+    @contextmanager
+    def held(
+        cls, path: Path, wait_s: float, waiting: Callable[[], None] | None = None
+    ) -> Iterator[None]:
+        """Holds a lock file; waits at most `wait_s` for it.
+
+        Args:
+            path: The lock file; it and its folder are made when missing.
+            wait_s: How long another holder may keep it; 0 asks once.
+            waiting: Called once when the lock is not free at once.
+
+        Yields:
+            None: While the lock is held.
+
+        Raises:
+            TimeoutError: It was not free in time.
+            OSError: The file cannot be opened or locked.
+        """
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a+", encoding="utf-8") as handle:
+            until = time.monotonic() + wait_s
+            while not cls._taken(handle):
+                if time.monotonic() >= until:
+                    raise TimeoutError(f"{path} stayed locked")
+                if waiting is not None:
+                    waiting()
+                    waiting = None
+                time.sleep(LOCK_POLL_S)
+            try:
+                yield
+            finally:
+                FileLock.unlock(handle)
+
+    @staticmethod
+    def _taken(handle: IO[str]) -> bool:
+        """Takes a lock if it is free; tells whether it did."""
+        try:
+            FileLock.lock(handle, wait=False)
+        except BlockingIOError:
+            return False
+        return True
+
+    @classmethod
+    def lease(cls, gate_dir: Path, token: str) -> None:
+        """Marks a generation as this start's, until `release` or the end of the process.
+
+        Args:
+            gate_dir: The gate's state folder.
+            token: The generation's name.
+
+        Raises:
+            OSError: The lease cannot be written.
+        """
+        path = gate_dir / LEASES_DIR / token
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a+", encoding="utf-8")
+        try:
+            FileLock.lock(handle, wait=False)
+        except BaseException:
+            handle.close()
+            raise
+        cls.leases[gate_dir / LIBRARY_DIR / token] = handle
+
+    @classmethod
+    def release(cls, generation: object) -> None:
+        """Ends a start's lease: its container has the generation now, or it never will.
+
+        Args:
+            generation: The generation's folder; anything else has no lease.
+        """
+        handle = cls.leases.pop(generation, None) if isinstance(generation, Path) else None
+        if handle is None:
+            return
+        with handle, suppress(OSError):
+            FileLock.unlock(handle)
+        with suppress(OSError):
+            Path(handle.name).unlink()
+
+    @classmethod
+    def leased(cls, gate_dir: Path, token: str) -> bool:
+        """Whether a start that still runs owns a generation; also when that cannot be told."""
+        path = gate_dir / LEASES_DIR / token
+        try:
+            with path.open("r+", encoding="utf-8") as handle:
+                FileLock.lock(handle, wait=False)
+                FileLock.unlock(handle)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return False
+
+    @classmethod
+    def in_containers(cls) -> set[str] | None:
+        """The generations that containers mount, running or not.
+
+        Returns:
+            set[str] | None: Their tokens; None when Docker does not say.
+        """
+        command = ["docker", "ps", "-a", "--filter", f"label={CONTAINER_LABEL}"]
+        command += ["--format", f'{{{{.Label "{CONTAINER_LABEL}"}}}}']
+        try:
+            listed = subprocess.run(
+                command, capture_output=True, text=True, check=False, timeout=DOCKER_WAIT_S
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return set(listed.stdout.split()) if listed.returncode == 0 else None
+
+    @classmethod
+    def mount(cls, gate_dir: Path, generation: Path, inside: str) -> list[str]:
+        """The engine's mount of a generation, read-only, and the label that makes it the owner.
+
+        Args:
+            gate_dir: The gate's state folder.
+            generation: The generation's folder.
+            inside: Its name in the container.
+
+        Returns:
+            list[str]: The options of `docker run`.
+
+        Raises:
+            OSError: The folder is not a generation of this gate.
+        """
+        cls.check(gate_dir, generation)
+        label = f"{CONTAINER_LABEL}={generation.name}"
+        return ["--label", label, "-v", f"{generation}:{inside}:ro"]
+
+    @classmethod
+    def check(cls, gate_dir: Path, generation: Path) -> None:
+        """Refuses a folder that is not a generation of this gate, wherever its name came from.
+
+        Args:
+            gate_dir: The gate's state folder.
+            generation: The folder.
+
+        Raises:
+            OSError: Its name is no token, it is a link, or it is not directly in the library.
+        """
+        root = gate_dir / LIBRARY_DIR
+        if (
+            TOKEN.fullmatch(generation.name) is None
+            or generation.parent != root
+            or is_link(generation)
+            or generation.resolve().parent != root.resolve()
+        ):
+            raise OSError(f"{generation} is not a library of this gate")
+
+    @classmethod
+    def sweep(cls, gate_dir: Path, kept: Collection[object]) -> None:
+        """Removes what no start and no container uses. Under the library's lock only.
+
+        Args:
+            gate_dir: The gate's state folder.
+            kept: Generations that stay whatever else is known.
+        """
+        root = gate_dir / LIBRARY_DIR
+        # In this order (the rule above): the folders, their leases, then the containers.
+        unused = [
+            folder
+            for folder in root.iterdir()
+            if folder not in kept and not cls.leased(gate_dir, folder.name)
+        ]
+        mounted = cls.in_containers() if unused else set()
+        if mounted is None:
+            return
+        for folder in unused:
+            if folder.name not in mounted:
+                shutil.rmtree(folder, ignore_errors=True)
+        cls._drop_dead_leases(gate_dir)
+
+    @classmethod
+    def _drop_dead_leases(cls, gate_dir: Path) -> None:
+        """Removes the lease files that killed starts left for generations that are gone."""
+        with suppress(OSError):
+            for path in (gate_dir / LEASES_DIR).iterdir():
+                gone = not (gate_dir / LIBRARY_DIR / path.name).exists()
+                if gone and not cls.leased(gate_dir, path.name):
+                    path.unlink()
+
+
+__all__ = ["AdapterGenerations"]

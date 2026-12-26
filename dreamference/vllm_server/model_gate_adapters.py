@@ -68,6 +68,8 @@ class ModelGateAdapters:
         """
         self.state_dir = state_dir
         self.upstream = upstream
+        # Set when the engine was given no adapters: a list in the folder is not this engine's.
+        self.base_only = False
         # What the engine held when it was last asked, least recently used first: the order alone is
         # the gate's own. The engine can restart without the gate, so no request relies on this.
         self.loaded: OrderedDict[str, bool] = OrderedDict()
@@ -85,6 +87,8 @@ class ModelGateAdapters:
             `path`, `files`, `display_name`, `description`, `version`, `trust`); None when the
             server serves no adapters.
         """
+        if self.base_only:
+            return None
         try:
             with (Path(self.state_dir) / LIST_FILE).open(encoding="utf-8") as handle:
                 record = json.load(handle)
