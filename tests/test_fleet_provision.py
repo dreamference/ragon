@@ -565,6 +565,15 @@ class FakeSession:
             self.machine.state.update(advertised="1")
         if "--forge-record " in script and "--forge-record unknown" not in script:
             self.machine.state.update(forge_state="1", forge_role="mirror")
+        named = any(word in script for word in ("--forge-record ", "forge on ", "forge follow "))
+        if named and not any(word in script for word in ("unknown", "--help")):
+            # Its forge runs from here on, as the probe's live look sees it.
+            self.machine.state.update(
+                forge_role="mirror",
+                forge_advertised="mirror",
+                forge_unit="active",
+                forge_container="true",
+            )
         if "docker pull" in script:
             self.machine.pulled = True
         if "searxng start" in script:

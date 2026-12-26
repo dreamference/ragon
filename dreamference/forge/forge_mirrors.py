@@ -97,7 +97,7 @@ class ForgeMirrors:
             return ["this node is the forge of record"]
         try:
             with ForgeSettings.state_lock():
-                state = ForgeSettings.kept_state()
+                state = ForgeSettings.decided_state()
                 if state.get("role") == ROLE_RECORD:
                     return [cls._record_here(plan)]
                 changed = state.get("record_node") != plan.get("record_node")

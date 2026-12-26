@@ -156,6 +156,10 @@ class NodeProvisioner:
                 "⚠️  --mesh is not built yet: only this machine is paired with each node "
                 "(run `ragon-admin node add` on another node to manage the fleet from there)."
             )
+        for host, result in self.results.items():
+            # The node serves without its forge; the run is not complete without it.
+            if result.get("forge_left") and result.get("complete"):
+                result.update(complete=False, left=f"its forge: ragon-admin node provision {host}")
         self.print_summary()
         return 0 if all(result.get("complete") for result in self.results.values()) else 1
 

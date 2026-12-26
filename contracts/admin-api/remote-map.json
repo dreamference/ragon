@@ -1034,7 +1034,7 @@
    "dreamference/node/old_way_nodes.py::OldWayNodes._not_ready": 1,
    "dreamference/node/node_power_cycle.py::NodePowerCycle._plug": 1,
    "dreamference/node/node_power_cycle.py::NodePowerCycle._answers": 1,
-   "dreamference/node/node_forge_record.py::NodeForgeRecord._through_the_plan": 2,
+   "dreamference/node/node_forge_record.py::NodeForgeRecord._hand_over": 1,
    "dreamference/node/node_provisioner.py::NodeProvisioner._step_pair": 1,
    "dreamference/node/node_provisioner.py::NodeProvisioner._start_and_verify": 1,
    "dreamference/node/node_provisioner.py::NodeProvisioner._info": 1,

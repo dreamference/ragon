@@ -26,7 +26,7 @@ REAL_FORGE_SETUP = ForgeService.__dict__["setup"]
 @pytest.fixture
 def machines(monkeypatch, tmp_path):
     """Two machines, `main` and `new`: `at(name)` makes one of them this machine."""
-    lan = {"announced": [], "here": "main", "roles": []}
+    lan = {"announced": [], "here": "main", "roles": [], "up": set()}
     ids = {}
 
     def at(name):
@@ -40,17 +40,26 @@ def machines(monkeypatch, tmp_path):
     monkeypatch.setattr(ForgeSettings, "set_enabled", classmethod(lambda cls, value: None))
     for step in ("ensure_image", "ensure_network"):
         monkeypatch.setattr(ForgeContainer, step, classmethod(lambda cls: True))
-    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: False))
+    monkeypatch.setattr(
+        ForgeContainer, "running", classmethod(lambda cls: lan["here"] in lan["up"])
+    )
+    monkeypatch.setattr(
+        ForgeContainer, "stopped", classmethod(lambda cls: lan["here"] not in lan["up"])
+    )
     monkeypatch.setattr(ForgeContainer, "fetch_refusal", classmethod(lambda cls: ""))
     monkeypatch.setattr(ForgeContainer, "wait_until_answering", classmethod(lambda cls, s=0: True))
     monkeypatch.setattr(ForgeService, "install_units", classmethod(lambda cls: None))
     monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: lan["here"]))
     monkeypatch.setattr(ForgeBind, "advertised_addresses", classmethod(lambda cls: []))
-    monkeypatch.setattr(
-        ForgeService,
-        "systemctl",
-        classmethod(lambda cls, *a: SimpleNamespace(returncode=0, stderr="")),
-    )
+
+    def systemctl(cls, *arguments):
+        if arguments[0] == "stop":
+            lan["up"].discard(lan["here"])
+        elif arguments[0] in ("start", "restart"):
+            lan["up"].add(lan["here"])
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(ForgeService, "systemctl", classmethod(systemctl))
     monkeypatch.setattr(
         ForgeService,
         "advertise",

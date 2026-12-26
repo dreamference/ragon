@@ -322,6 +322,57 @@ class ForgeSettings:
             raise ForgeStateError(cls._damaged(path))
         return data
 
+    @classmethod
+    def repositories_dir(cls) -> Path:
+        """Return the folder Forgejo keeps the repositories in.
+
+        Returns:
+            Path: `git/repositories` in the data folder, one folder per owner.
+        """
+        return cls.data_dir() / "git" / "repositories"
+
+    @classmethod
+    def no_repository_on_disk(cls) -> bool:
+        """Tell whether the repositories folder is known to hold nothing but empty owner folders.
+
+        Returns:
+            bool: False also when it cannot be read, or changes during the look.
+        """
+        folder = cls.repositories_dir()
+        try:
+            owners = list(folder.iterdir())
+        except FileNotFoundError:
+            # A link whose target is away (a disk that is not mounted) hides what is there.
+            links = [part for part in (folder, *folder.parents[:3]) if part.is_symlink()]
+            return all(link.exists() for link in links)
+        except OSError:
+            return False
+        try:
+            return not any(not owner.is_dir() or any(owner.iterdir()) for owner in owners)
+        except OSError:
+            return False
+
+    @classmethod
+    def decided_state(cls) -> dict[str, Any]:
+        """Read the state for whoever gives this node a role it does not have yet.
+
+        Returns:
+            dict[str, Any]: What `kept_state` returns.
+
+        Raises:
+            ForgeStateError: As `kept_state`, and when no role is kept although repositories are on
+                disk: this node had a role, and may have held the forge of record.
+        """
+        state = cls.kept_state()
+        if not state.get("role") and not cls.no_repository_on_disk():
+            raise ForgeStateError(
+                f"{cls.state_path()} keeps no role, but {cls.repositories_dir()} is not empty or "
+                "cannot be read, so this node may hold the forge of record; nothing was changed. "
+                "If it held the record, run `ragon-admin forge on --record here` on it; if it was a "
+                f"mirror, move {cls.data_dir()} aside and provision it again"
+            )
+        return state
+
     @staticmethod
     def _damaged(path: Path) -> str:
         return (

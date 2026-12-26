@@ -2550,6 +2550,7 @@ def test_rows_41_43_57_forge_on_starts_the_user_unit_and_names_why_when_it_canno
     from dreamference.admin.runner import AdminRunner
 
     calls = []
+    ForgeSettings.update_state(role="record")
 
     def run(command, **kwargs):
         calls.append((tuple(command), kwargs.get("env")))

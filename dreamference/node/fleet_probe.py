@@ -16,8 +16,34 @@ _SPACE: Final[str] = " "
 _GB10: Final[str] = "GB10"
 
 
+# Whether the forge really runs, not only what was decided. Each value stands on one shell line of its
+# own; `f` is the forge's state file here.
+FORGE_LOOK: Final[str] = (
+    r"""v forge_off "$(awk '/^[ \t]*\[/ {s=$0; sub(/#.*/, "", s); gsub(/[ \t\r]/, "", s); t=(s=="[forge]")} """
+    r"""t && /^[ \t]*enabled[ \t]*=[ \t]*false/ {print 1; exit}' "$HOME/.config/dreamference/config.toml" """
+    r'2>/dev/null)"'
+    "\n"
+    r'v forge_unit "$(XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user is-active '
+    r'ragon-forge.service 2>/dev/null)"'
+    "\n"
+    r"""v forge_container "$(docker inspect -f '{{.State.Running}}' ragon-forge 2>/dev/null || sg docker -c """
+    r'''"docker inspect -f '{{.State.Running}}' ragon-forge" 2>/dev/null)"'''
+    "\n"
+    r'v forge_advertised "$(sed -n '
+    r"'/<type>_ragon-forge\._tcp</,/<\/service>/s/.*<txt-record>role=\([a-z]*\)<.*/\1/p' "
+    r'/etc/avahi/services/ragon-node.service 2>/dev/null | head -n 1)"'
+    "\n"
+    # 0 only when the look worked and found no repository; what cannot be read counts as one.
+    r'case "$(LC_ALL=C find -L "$HOME/.local/share/dreamference/forge/data/git/repositories" -mindepth 1 '
+    r"""-maxdepth 2 \( ! -type d -o -path '*/repositories/*/*' \) 2>&1 | head -n 1)" in """
+    r"""""|*"/repositories': No such file"*|*"/repositories: No such file"*) v forge_repositories 0;; *) v """
+    r"forge_repositories 1;; esac"
+    "\n"
+)
+
 # The script's fixed part. Model folders and images are appended per run by `script`.
-BASE_SCRIPT: Final[str] = r"""
+BASE_SCRIPT: Final[str] = (
+    r"""
 v() { printf '%s=%s\n' "$1" "$2"; }
 [ -f /etc/dgx-release ] && v dgx 1 || v dgx 0
 v gpu "$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n 1)"
@@ -55,7 +81,9 @@ f="$HOME/.config/dreamference/forge/state.json"
 [ -e "$f" ] && v forge_state 1 || v forge_state 0
 v forge_role "$(sed -n 's/^ *"role": *"\([a-z]*\)".*/\1/p' "$f" 2>/dev/null | head -n 1)"
 v forge_record "$(sed -n 's/^ *"record_node": *"\([^"]*\)".*/\1/p' "$f" 2>/dev/null | head -n 1)"
-v telemetry "$(systemctl is-enabled nvidia-dgx-telemetry 2>/dev/null)"
+"""
+    + FORGE_LOOK
+    + r"""v telemetry "$(systemctl is-enabled nvidia-dgx-telemetry 2>/dev/null)"
 v free_gb "$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {printf "%d", $4/1048576}')"
 for c in "$HOME/dreamference.toml" "$HOME/.config/dreamference/config.toml"; do
   m="$(sed -n 's/^model *= *"\(.*\)".*/\1/p' "$c" 2>/dev/null | head -n 1)"
@@ -70,6 +98,7 @@ grep -Eq '"half": [01]' "$HOME/.local/share/dreamference/advisor/state.json" 2>/
 hub="${HF_HUB_CACHE:-${HUGGINGFACE_HUB_CACHE:-${HF_HOME:-$HOME/.cache/huggingface}/hub}}"
 v hub "$hub"
 """
+)
 
 
 class FleetProbe:

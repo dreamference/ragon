@@ -490,10 +490,12 @@ class NodeRoleProvisioner:
         running = session.run(
             FleetSession.with_docker_group("docker ps --format '{{.Names}}' | grep -qx ragon-forge")
         )
-        if running.returncode != 0:
+        if running.returncode != 0 and not forge.is_off(host):
             from dreamference.forge.forge_service import ForgeService
 
             if forge.record()[0] is None:
+                if not self.dry_run:
+                    return forge.deliver(host, session)
                 forge.waits(host)
                 return True
             if (self.dry_run or forge.takes_a_record(session)) and not self._change(

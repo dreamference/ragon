@@ -60,7 +60,6 @@ GIB_IN_GB: Final[float] = 1024**3 / 1000**3
 # provisioning node's word that it knows of none.
 RECORD_HERE: Final[str] = "here"
 RECORD_UNKNOWN: Final[str] = "unknown"
-REPOSITORY_SUFFIX: Final[str] = ".git"
 HOLDS_REPOSITORIES: Final[str] = (
     "this node's forge of record holds repositories (or took the role by a move); "
     "`forge move` hands the role over first"
@@ -70,6 +69,16 @@ WAITS: Final[str] = (
     "the one that should, then provision this one again from it (or, if this one should hold it, "
     "`ragon-admin forge on --record here`)"
 )
+ROLE_CHANGED: Final[str] = (
+    "this node's role in the forge changed while its forge was set up, so nothing was announced; "
+    "run `ragon-admin forge on` again"
+)
+# How the last `setup` ended (`ForgeService.last_outcome`). A refusal leaves role and data alone.
+RUNS: Final[str] = "runs"
+OFF: Final[str] = "off"
+WAITING: Final[str] = "waiting"
+REFUSED: Final[str] = "refused"
+FAILED: Final[str] = "failed"
 # The forge of record hands the mirror plan to its paired nodes at most this often.
 MIRROR_SYNC_INTERVAL_S: Final[int] = 3600
 # `ensure_oauth`: trust the issuer, load the source, then confirm nothing is left to change.
@@ -87,6 +96,8 @@ class ForgeService:
 
     # Why the last `setup` returned False, a fixed sentence (never command output, which can hold secrets).
     last_failure: str = ""
+    # How it ended: RUNS, OFF, WAITING, REFUSED or FAILED; "" before the first one.
+    last_outcome: str = ""
 
     @classmethod
     def unit_dir(cls) -> Path:
@@ -278,25 +289,15 @@ class ForgeService:
         """
         from dreamference.forge.forge_move import ForgeMove
 
-        root = ForgeSettings.data_dir() / "git" / "repositories"
         try:
             if (
                 ForgeSettings.kept_state().get("previous_record")
                 or ForgeMove.frozen_flag().exists()
             ):
                 return False
-            try:
-                owners = list(root.iterdir())
-            except FileNotFoundError:
-                return True
-            return not any(
-                repository.suffix == REPOSITORY_SUFFIX
-                for owner in owners
-                if owner.is_dir()
-                for repository in owner.iterdir()
-            )
         except OSError:
             return False
+        return ForgeSettings.no_repository_on_disk()
 
     @staticmethod
     def _names_a_record(node: str) -> bool:
@@ -323,11 +324,13 @@ class ForgeService:
 
         if not cls._names_a_record(node):
             return f"--record takes a node id, `{RECORD_HERE}` or `{RECORD_UNKNOWN}`, not {node!r}"
+        here = node in (RECORD_HERE, NodeIdentity.read())
         try:
-            role = ForgeSettings.kept_state().get("role")
+            # The word that this node holds the record is what a node that lost its role needs.
+            state = ForgeSettings.kept_state() if here else ForgeSettings.decided_state()
         except ForgeStateError as error:
             return str(error)
-        other = node not in (RECORD_HERE, RECORD_UNKNOWN, NodeIdentity.read())
+        role, other = state.get("role"), not here and node != RECORD_UNKNOWN
         if role == ROLE_RECORD and other and not cls.holds_no_repository():
             return HOLDS_REPOSITORIES
         if role == ROLE_MIRROR and node == RECORD_HERE:
@@ -380,17 +383,34 @@ class ForgeService:
         Returns:
             str: Why the role stays, or "".
         """
-        from dreamference.forge.forge_move import UNIT_NOT_LOADED
-
-        stopped = cls.systemctl("stop", UNIT)
-        if stopped.returncode not in (0, UNIT_NOT_LOADED) or ForgeContainer.running():
-            return "the forge here did not stop, so it stays the forge of record"
+        still = cls.not_stopped()
+        if still:
+            cls.systemctl("start", UNIT)
+            return f"{still}, so this node stays the forge of record; mend that and run it again"
         if not cls.holds_no_repository():
             cls.systemctl("start", UNIT)
             return HOLDS_REPOSITORIES
         ForgeSettings.update_state(role=ROLE_MIRROR, record_node=node, record_name=name)
         # The setup advertises the mirror once it runs.
         cls.advertise(None)
+        return ""
+
+    @classmethod
+    def not_stopped(cls) -> str:
+        """Stop the forge's unit and look whether its container is really gone.
+
+        Whoever moves the data or gives the role away holds the state lock and calls it first.
+
+        Returns:
+            str: Why it is not known to be stopped, or "".
+        """
+        from dreamference.forge.forge_move import UNIT_NOT_LOADED
+
+        stopped = cls.systemctl("stop", UNIT)
+        if stopped.returncode not in (0, UNIT_NOT_LOADED):
+            return f"the forge here did not stop ({(stopped.stderr or '').strip()[-200:]})"
+        if not ForgeContainer.stopped():
+            return "docker does not confirm that the forge's container here stopped"
         return ""
 
     @classmethod
@@ -405,7 +425,8 @@ class ForgeService:
             str | None: `record`, `mirror`, or None while this node waits to know.
 
         Raises:
-            ForgeStateError: The state file is there but cannot be read.
+            ForgeStateError: The state file is there but cannot be read, or it keeps no role
+                although repositories are on disk.
         """
         from dreamference.node.node_identity import NodeIdentity
 
@@ -414,6 +435,8 @@ class ForgeService:
             if state.get("role"):
                 return str(state["role"])
             told = state.get("told_record")
+            if not (isinstance(told, dict) and told.get("node") == NodeIdentity.read()):
+                ForgeSettings.decided_state()
             if told is None and cls.record_announced():
                 told = {"node": RECORD_UNKNOWN, "name": ""}
                 ForgeSettings.update_state(told_record=told)
@@ -491,7 +514,7 @@ class ForgeService:
             int: Only when docker could not be started.
         """
         try:
-            state = ForgeSettings.kept_state()
+            state = ForgeSettings.decided_state()
         except ForgeStateError as error:
             print(f"❌ {error}", file=sys.stderr)
             return 1
@@ -564,6 +587,43 @@ class ForgeService:
         NodeServiceFile.update(forge=(role, HTTP_PORT) if role else None)
 
     @classmethod
+    def _start_as(cls, role: str) -> subprocess.CompletedProcess | None:
+        """Start the forge's units, never between another process's stop and its new role.
+
+        Args:
+            role: The role this set-up settled.
+
+        Returns:
+            subprocess.CompletedProcess | None: The restart's result; None when the role changed.
+        """
+        with ForgeSettings.state_lock():
+            if ForgeSettings.role() != role:
+                return None
+            cls.systemctl("enable", UNIT, *TIMERS)
+            return cls.systemctl("restart", UNIT)
+
+    @classmethod
+    def publish(cls, role: str) -> str:
+        """Announce the forge, once a last look shows it running in the role it was set up for.
+
+        Args:
+            role: The role this set-up settled.
+
+        Returns:
+            str: Why nothing was announced, or "".
+        """
+        with ForgeSettings.state_lock():
+            if ForgeSettings.role() != role:
+                return ROLE_CHANGED
+            if not ForgeSettings.enabled():
+                cls.systemctl("disable", "--now", UNIT, *TIMERS)
+                return "the forge was switched off while it was set up"
+            if not ForgeContainer.running():
+                return f"the forge's container does not run; `journalctl --user -u {UNIT}` says why"
+            cls.advertise(role)
+        return ""
+
+    @classmethod
     def setup(cls, show_password: bool = True, record: tuple[str, str] | None = None) -> bool:
         """Set the forge up and start it (what `node enable` runs, and `forge on`).
 
@@ -574,12 +634,12 @@ class ForgeService:
         Returns:
             bool: Whether the forge runs.
         """
-        cls.last_failure = ""
+        cls.last_failure, cls.last_outcome = "", FAILED
         # Kept before anything can return: a forge set up later must still know it.
         refusal = cls.note_record(*record) if record else ""
         if refusal:
             print(f"❌ {refusal}")
-            cls.last_failure = refusal
+            cls.last_failure, cls.last_outcome = refusal, REFUSED
             return False
         return cls._set_up(show_password)
 
@@ -592,25 +652,13 @@ class ForgeService:
             print(
                 "💡 The forge is off on this node ([forge] enabled = false or DREAMFERENCE_FORGE=0)."
             )
+            cls.last_outcome = OFF
             return True
         if AdvisorServeOnly.on():
+            cls.last_outcome = OFF
             return cls._off_on_an_advisor_machine()
         role = cls._prepared_role()
-        if role is None:
-            return False
-        cls.install_units()
-        cls.systemctl("enable", UNIT, *TIMERS)
-        started = cls.systemctl("restart", UNIT)
-        if started.returncode != 0 or not ForgeContainer.wait_until_answering(180):
-            print(f"❌ The forge did not start: `journalctl --user -u {UNIT}` says why.")
-            unreachable = started.returncode != 0 and BUS_ERROR in (started.stderr or "").lower()
-            cls.last_failure = (
-                "the user's systemd is not reachable (no user session or XDG_RUNTIME_DIR)"
-                if unreachable
-                else f"the user unit {UNIT} did not start"
-                if started.returncode != 0
-                else f"the forge's container did not answer; `journalctl --user -u {UNIT}` says why"
-            )
+        if role is None or not cls._started(role):
             return False
         ready, password = ForgeAccounts.ensure()
         if not ready:
@@ -620,7 +668,10 @@ class ForgeService:
             print("⚠️  The forge's owner account is an administrator; it should not be.")
         cls.ensure_oauth()
         cls.systemctl("start", *TIMERS)
-        cls.advertise(role)
+        unpublished = cls.publish(role)
+        if unpublished:
+            return cls._not_published(unpublished)
+        cls.last_outcome = RUNS
         addresses = ForgeBind.advertised_addresses()
         where = (
             ", ".join(f"http://{address}:{HTTP_PORT}/" for address in addresses) or "loopback only"
@@ -646,6 +697,33 @@ class ForgeService:
         return True
 
     @classmethod
+    def _started(cls, role: str) -> bool:
+        """Start the forge in its role and wait until it answers; `last_failure` says why not."""
+        cls.install_units()
+        started = cls._start_as(role)
+        if started is None:
+            return cls._not_published(ROLE_CHANGED)
+        if started.returncode != 0 or not ForgeContainer.wait_until_answering(180):
+            print(f"❌ The forge did not start: `journalctl --user -u {UNIT}` says why.")
+            unreachable = started.returncode != 0 and BUS_ERROR in (started.stderr or "").lower()
+            cls.last_failure = (
+                "the user's systemd is not reachable (no user session or XDG_RUNTIME_DIR)"
+                if unreachable
+                else f"the user unit {UNIT} did not start"
+                if started.returncode != 0
+                else f"the forge's container did not answer; `journalctl --user -u {UNIT}` says why"
+            )
+            return False
+        return True
+
+    @classmethod
+    def _not_published(cls, reason: str) -> bool:
+        """End a set-up that must not announce its role; always False."""
+        cls.last_failure = reason
+        print(f"❌ {reason}")
+        return False
+
+    @classmethod
     def _prepared_role(cls) -> str | None:
         """Bring the forge's image and network here and settle the role, before anything starts.
 
@@ -664,11 +742,11 @@ class ForgeService:
         try:
             role = cls.decide_role()
         except ForgeStateError as error:
-            cls.last_failure = str(error)
+            cls.last_failure, cls.last_outcome = str(error), REFUSED
             print(f"❌ {error}")
             return None
         if role is None:
-            cls.last_failure = WAITS
+            cls.last_failure, cls.last_outcome = WAITS, WAITING
             print(f"⚠️  This node's forge waits: {WAITS}.")
         return role
 
@@ -700,8 +778,9 @@ class ForgeService:
         Raises:
             OSError: systemd did not stop it.
         """
-        stopped = cls.systemctl("disable", "--now", UNIT, *TIMERS)
-        cls.advertise(None)
+        with ForgeSettings.state_lock():
+            stopped = cls.systemctl("disable", "--now", UNIT, *TIMERS)
+            cls.advertise(None)
         if stopped.returncode != 0:
             reason = (stopped.stderr or "").strip()[-300:]
             raise OSError(f"systemd did not stop the forge: {reason}")
@@ -718,11 +797,13 @@ class ForgeService:
             if not cls.setup(show_password=False):
                 raise OSError(cls.last_failure)
             return
-        started = cls.systemctl("enable", "--now", UNIT, *TIMERS)
-        if started.returncode != 0:
-            reason = (started.stderr or "").strip()[-300:]
-            raise OSError(f"systemd did not start the forge: {reason}")
-        cls.advertise(role)
+        with ForgeSettings.state_lock():
+            role = ForgeSettings.role()
+            started = cls.systemctl("enable", "--now", UNIT, *TIMERS)
+            if started.returncode != 0:
+                reason = (started.stderr or "").strip()[-300:]
+                raise OSError(f"systemd did not start the forge: {reason}")
+            cls.advertise(role)
 
     @classmethod
     def off(cls) -> int:
