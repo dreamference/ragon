@@ -1198,7 +1198,7 @@ fn start_service(name: &str, doors: impl FnOnce(&str) -> Result<(), String>, sta
 /// registration as well as an in-progress setup in the calling profile.
 fn advisor_half() -> Result<bool, String> {
     #[cfg(windows)]
-    if crate::windows_service::query(crate::advisor_answers::FOLDER)
+    if crate::windows_service::query(crate::advisor_stage::SERVICE)
         .map_err(|error| error.to_string())?.is_some()
     {
         return Ok(true);

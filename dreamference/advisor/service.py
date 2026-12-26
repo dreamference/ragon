@@ -641,15 +641,22 @@ class AdvisorService:
     def _start_windows_stage(self, state: AdvisorState, registered: bool) -> None:
         """Stop the native model before starting the stage registered under the box lock."""
         others = AdvisorServeOnly(self.env.root, self.say)
-        try:
-            if NativeModelServer.here():
-                others.turn_off(state)
-            if self.windows_control("start"):
-                raise OSError("The Windows Advisor stage did not start.")
-        except BaseException:
-            if not registered and NativeModelServer.here():
-                self._windows_remove(state, False, box_held=True)
-            raise
+        with SetupSignals() as signals:
+            try:
+                if NativeModelServer.here():
+                    others.turn_off(state)
+                if self.windows_control("start"):
+                    raise OSError("The Windows Advisor stage did not start.")
+            except BaseException:
+                signals.hold_off()
+                with OptionalOutput.of_this_program():
+                    self._undo_new_windows_stage(state, registered)
+                raise
+
+    def _undo_new_windows_stage(self, state: AdvisorState, registered: bool) -> None:
+        """A previous registration keeps its half and the native server stays off."""
+        if not registered and NativeModelServer.here():
+            self._windows_remove(state, False, box_held=True)
 
     def _windows_manager(self, peer: str) -> WindowsServiceManager:
         """The service manager, once all that needs no look at the box allows a setup.
