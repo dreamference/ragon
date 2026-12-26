@@ -18,6 +18,11 @@
 //! | an update, the service stopped | the owners of all of it; everybody else is shut out, from reading and from changing |
 //! | an update beside a running service | the folder itself alone: the service could put another file in the place of one just looked at |
 //! | an owner or a list that cannot be read, or a link | refused, on an install and on an update |
+//! | what a program has open | the access list is asked when something is opened, and never again. With the service stopped, or before it ever ran: what a program has open to change or delete is refused, and so is what it has open to read where another account could read it. Asked before the closing and once more after it |
+//! | who may change the list or the owner | an account that is no administrator is refused: it may have it open to do just that, and Windows shows nobody such a handle |
+//! | an update while the service is absent, or in a state that is not known or cannot be read | refused before any folder and any rule of the firewall (`sidecar_run::prepare_step`) |
+//!
+//! Beside a running service nothing is said of what is open: its own programs have it open.
 //!
 //! Whatever is refused at the first look is refused before anything in that folder was changed. A second
 //! look after the closing asks the same again of what is there then.
@@ -25,7 +30,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::kept_rights::{
-    CHANGES_IT, Entry, INHERITED, List, below, closed, plain, private, readable, sddl,
+    CHANGES_IT, Entry, INHERIT_ONLY, INHERITED, List, below, closed, plain, private, readable, sddl,
 };
 use crate::sidecar_run::{
     Access, SID_ADMINISTRATORS, SID_SYSTEM, dacl_is_private, is_there, no_link_in,
@@ -97,7 +102,7 @@ pub type Theirs = Vec<(PathBuf, String)>;
 /// What to do about an owner that nothing is known of.
 fn way_on(place: &Path) -> String {
     format!(
-        "If that account was an administrator of this computer and all in it is as they left it, `icacls \"{}\" /setowner *{SID_ADMINISTRATORS}` in an elevated shell gives it to the Administrators, then install or update again",
+        "If that account was an administrator of this computer and all in it is as they left it, `icacls \"{}\" /setowner *{SID_ADMINISTRATORS}` in an elevated shell gives it to the Administrators. Restart the computer, which ends what that account may still have open, then install or update again",
         place.display()
     )
 }
@@ -427,6 +432,66 @@ fn none_stays(
     Ok(())
 }
 
+/// The rights with which somebody lets themselves and others in: to change the list, or the owner.
+const CHANGES_THE_LIST: u32 = 0x0004_0000 | 0x0008_0000;
+
+/// Refuses, before anything is changed, each of `places` on which an account that is no administrator may
+/// change who is let in. Taking that right away ends no handle that it was opened with, and none of the
+/// questions that Windows answers tells of one.
+fn none_changes_the_list(
+    places: &[PathBuf],
+    trust: &Trust,
+    on: &impl Computer,
+) -> Result<(), String> {
+    for place in places {
+        for Entry { sid, .. } in on.listed(place)?.1.entries.iter().filter(|e| {
+            e.kind == 0
+                && e.flags & INHERIT_ONLY == 0
+                && plain(e.mask) & CHANGES_THE_LIST != 0
+                && !trust.sids.contains(&e.sid.as_str())
+        }) {
+            let known = (trust.administrator)(sid).map_err(|why| {
+                told(place, format!("another account ({sid}) may change who is let in, and whether it is an administrator is not known: {why}"))
+            })?;
+            if !known {
+                return Err(told(
+                    place,
+                    format!(
+                        "another account ({sid}) may change who is let in, and may have it open to do so, which Windows does not show. Look at what is in it, take that right away, restart the computer, then install or update again"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Those of `places` whose list lets nobody but `readers` in.
+fn shut_already(
+    places: &[PathBuf],
+    readers: &[&str],
+    on: &impl Computer,
+) -> Result<Vec<PathBuf>, String> {
+    let mut shut = Vec::new();
+    for place in places {
+        let entries = on.listed(place)?.1.entries;
+        let others = |e: &Entry| e.kind == 0 && e.mask != 0 && !readers.contains(&e.sid.as_str());
+        if !entries.iter().any(others) {
+            shut.push(place.clone());
+        }
+    }
+    Ok(shut)
+}
+
+/// Refuses what a program has open in the `folder`, or the folder itself: to change it everywhere, to
+/// read it but in the places that were `shut` to others already.
+fn nothing_is_open(folder: &Path, shut: &[PathBuf], on: &impl Computer) -> Result<(), String> {
+    let shut: std::collections::HashSet<&PathBuf> = shut.iter().collect();
+    places(folder, true)?
+        .iter()
+        .try_for_each(|place| on.nobody_has_open(place, !shut.contains(place)))
+}
+
 /// Makes one folder private to the service, SYSTEM and the Administrators, who own it from then on, and
 /// reads back what it has. `reach` tells how much of what is in it is looked at and closed too: the rule
 /// at the top of this file.
@@ -470,12 +535,19 @@ pub fn close_private(
         rights,
         |theirs| {
             none_stays(folder, reach != Reach::Itself, trust.readers, on)?;
+            let mut shut = Vec::new();
+            if reach != Reach::Itself {
+                let kept = places(folder, true)?;
+                none_changes_the_list(&kept, &trust, on)?;
+                shut = shut_already(&kept, trust.readers, on)?;
+                nothing_is_open(folder, &shut, on)?;
+            }
             accounts.take(theirs, |place| on.give(place))?;
             on.close(folder)?;
             if reach == Reach::Itself {
                 return Ok(());
             }
-            let shut = shut_out(
+            let let_in = shut_out(
                 folder,
                 reach == Reach::Kept,
                 service,
@@ -484,15 +556,16 @@ pub fn close_private(
                 |place| on.listed(place),
                 |place, sddl| on.set_list(place, sddl),
             )?;
-            if let Some(first) = shut.first() {
+            if let Some(first) = let_in.first() {
                 println!(
                     "{}: other accounts were let in here, as in {} more below {}; now only the service, SYSTEM and the Administrators are",
                     first.display(),
-                    shut.len() - 1,
+                    let_in.len() - 1,
                     folder.display()
                 );
             }
-            Ok(())
+            // Nobody else opens anything any more: who did so until now shows here.
+            nothing_is_open(folder, &shut, on)
         },
     )?;
     let List { protected, entries } = on.listed(folder)?.1;
@@ -634,8 +707,15 @@ mod on_windows {
                 .for_each(|line| println!("{line}"));
             accounts.take(theirs, give)
         })?;
+        // Closing ends no handle: with one, the folder could still be taken away, or the settings written.
+        if ours {
+            win::nobody_has_open(root, false)?;
+        }
         accounts.take(&theirs, give)?;
         of_the_settings()?;
+        for settings in places(&settings, false)? {
+            win::nobody_has_open(&settings, false)?;
+        }
         // It never takes over who may read the folder it lies in.
         make(&state_dir)?;
         close_folder(&web, account, Reach::All)
@@ -1112,6 +1192,7 @@ mod tests {
         let me = std::env::var("USERNAME").unwrap();
         close(&state, &me, &[]).unwrap();
         close(&state, &me, &[]).unwrap();
+        use crate::sidecar::SETTINGS_FILE;
         let web = root.join("web");
         assert!(web.is_dir(), "made with no sidecar installed");
         let named = |path: &Path| path.display().to_string();
@@ -1130,6 +1211,24 @@ mod tests {
             run("icacls", &[&named(place), "/setowner", "*S-1-5-32-544"]);
         }
         close(&state, &me, &[]).unwrap();
+        // What a program has open to change, although nobody else could open it any more.
+        std::fs::write(root.join(SETTINGS_FILE), "").unwrap();
+        for place in [&file, &web, &root, &root.join(SETTINGS_FILE)] {
+            use std::os::windows::fs::OpenOptionsExt;
+            const DELETE: u32 = 0x0001_0000;
+            const SHARED: u32 = 7;
+            const FOLDERS_TOO: u32 = 0x0200_0000; // FILE_FLAG_BACKUP_SEMANTICS
+            let open = std::fs::OpenOptions::new()
+                .access_mode(DELETE)
+                .share_mode(SHARED)
+                .custom_flags(FOLDERS_TOO)
+                .open(place)
+                .unwrap();
+            let why = close(&state, &me, &[]).unwrap_err();
+            assert!(why.contains("has it open"), "{}: {why}", place.display());
+            drop(open);
+            close(&state, &me, &[]).unwrap();
+        }
         // A junction in its place, and one in place of a sidecar's folder.
         std::fs::rename(&web, base.join("elsewhere")).unwrap();
         run(
@@ -1465,7 +1564,7 @@ mod tests {
 
     /// What `server sidecar prepare` reaches once the update has stopped the service.
     fn stopped() -> Reach {
-        crate::sidecar_run::reach_of_update(Some("stopped"))
+        crate::sidecar_run::reach_of_update("ragon-node", Ok(Some("stopped"))).unwrap()
     }
 
     const BOTH: [fn() -> Reach; 2] = [|| Reach::All, stopped];
@@ -1591,7 +1690,7 @@ mod tests {
 
     #[test]
     fn rule_an_update_beside_a_running_service_closes_the_folder_itself_alone() {
-        let running = crate::sidecar_run::reach_of_update;
+        let running = |state| crate::sidecar_run::reach_of_update("ragon-node", Ok(state)).unwrap();
         for state in [
             Some("running"),
             Some("start_pending"),

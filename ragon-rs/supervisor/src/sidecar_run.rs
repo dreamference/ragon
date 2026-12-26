@@ -637,9 +637,41 @@ pub(crate) mod win {
         access_beside(path, FILE_SHARE_READ, true).map(|(access, _)| access)
     }
 
-    /// Not asked yet.
-    pub fn nobody_has_open(_path: &std::path::Path, _readers: bool) -> Result<(), String> {
-        Ok(())
+    /// Refuses a file or folder that another program has open so that it could still change or delete it,
+    /// and with `readers` one that a program has open to read: the access list was asked when it opened
+    /// it, and is not asked again. Windows refuses to open something for reading beside a handle whose
+    /// rights the new one does not agree to share. A handle that may only change the access list or the
+    /// owner is no such one, and shows here as little as anywhere. For two seconds it asks again: a virus
+    /// scanner is gone in a moment.
+    pub fn nobody_has_open(path: &std::path::Path, readers: bool) -> Result<(), String> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_DATA};
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let mut tries = 10;
+        loop {
+            // The right to the data has to be asked for: an open for the access list alone meets nobody.
+            let opened = std::fs::OpenOptions::new()
+                .access_mode(FILE_READ_DATA)
+                .share_mode(if readers { 0 } else { FILE_SHARE_READ })
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path);
+            let why = match opened {
+                Ok(_) => return Ok(()),
+                Err(why) => why,
+            };
+            if why.raw_os_error() != Some(ERROR_SHARING_VIOLATION) {
+                return Err(format!("{}: whether another program has it open cannot be asked: {why}", path.display()));
+            }
+            if tries == 0 {
+                let still = if readers { "read, change or delete it" } else { "change or delete it" };
+                return Err(format!(
+                    "{}: another program has it open and could still {still}, whatever its access list says. Close that program, or restart the computer, then install or update again",
+                    path.display()
+                ));
+            }
+            tries -= 1;
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
     }
 
     use crate::kept_rights::List;
@@ -1233,12 +1265,21 @@ fn within<'a>(folder: &Path, seen: &'a [Seen]) -> std::collections::BTreeMap<&'a
     seen.iter().map(|(place, _, content)| (place.strip_prefix(folder).unwrap_or(place), *content)).collect()
 }
 
-/// How far an update closes a sidecar's folder while the service is in `state`: all that is in it once
-/// the service is stopped, whose it is too. In every other state it may be at work in there, and could
-/// put another file in the place of one that was just looked at.
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub(crate) fn reach_of_update(state: Option<&str>) -> Reach {
-    if state == Some("stopped") { Reach::Kept } else { Reach::Itself }
+/// How far an update closes a sidecar's folder while the service `name` is in `state`: all that is in
+/// it once the service is stopped, whose it is too. In every other state it may be at work in there, and
+/// could put another file in the place of one that was just looked at.
+///
+/// # Errors
+/// The service is not there, or what it does is not known: neither says that it is at work, and to look
+/// at less for that would pass over what a stopped update refuses.
+pub(crate) fn reach_of_update(name: &str, state: Result<Option<&str>, String>) -> Result<Reach, String> {
+    match state {
+        Ok(Some("stopped")) => Ok(Reach::Kept),
+        Ok(Some("running" | "start_pending" | "stop_pending" | "continue_pending" | "pause_pending" | "paused")) => Ok(Reach::Itself),
+        Ok(Some(other)) => Err(format!("service {name}: Windows says it is in a state that is not known here ({other:?}), so nothing was changed. Stop it, then update again")),
+        Ok(None) => Err(format!("service {name} is not installed: run {} first", crate::cli::install_advice(name))),
+        Err(why) => Err(format!("service {name}: whether it is stopped cannot be read: {why}")),
+    }
 }
 
 /// Makes each sidecar's own folder (`{data_dir}`: `ProgramData\Ragon\<id>`) private to the service's
@@ -1624,7 +1665,8 @@ pub fn one_line(text: &str) -> String {
 /// firewall` makes them (`apply`, [`crate::firewall::apply_sidecars`], which reads every rule back
 /// by its name after the run). `account` is the installed service's account, `None` when it is not
 /// installed. Returns the lines to print; an error is one line naming the sidecar (or the rule,
-/// whose name holds the sidecar's id) and what failed. A descriptor the loader refuses is left out
+/// whose name holds the sidecar's id) and what failed. A service of which it is not known what it does
+/// is refused before anything is made. A descriptor the loader refuses is left out
 /// here as it is at every start: it is never started, so it needs neither folder nor rule.
 pub fn prepare_step(
     name: &str,
@@ -1641,9 +1683,12 @@ pub fn prepare_step(
         Ok(None) => return Err(format!("service {name} is not installed: run {} first", crate::cli::install_advice(name))),
         Err(e) => return Err(one_line(&format!("service {name}: its account cannot be read: {e}"))),
     };
+    let reach = || reach_of_update(name, state(name)).map_err(|e| one_line(&e));
+    // Before any folder and any rule, and also where no sidecar has a folder.
+    reach()?;
     let mut lines = Vec::new();
     for plan in &plans {
-        let reach = reach_of_update(state(name).map_err(|e| one_line(&e))?);
+        let reach = reach()?;
         let made = dirs(state_dir, std::slice::from_ref(plan), &account, reach).map_err(|e| one_line(&format!("sidecar {}: its folder: {e}", plan.id)))?;
         lines.extend(made.iter().map(|d| format!("sidecar folder: {} (SYSTEM, Administrators, {account}; checked)", d.display())));
     }
