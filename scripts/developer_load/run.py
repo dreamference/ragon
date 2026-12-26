@@ -63,7 +63,16 @@ def collect(args, data, identity_sha):
             watts = replay.Journal(paths[-1])
             stack.callback(watts.close)
             power.hour(clients, args.phase, args.meter, data["meter_id"], watts)
+    summary = phase_summary(args.phase, paths, data)
+    (base / "table.json").write_text(json.dumps(summary, indent=2, allow_nan=False))
     complete(base, paths, identity_sha)
+
+
+def phase_summary(phase, paths, data):
+    raw = [[json.loads(line) for line in path.read_text().splitlines()] for path in paths]
+    if phase == "curve":
+        return summarize.seats(raw[0])
+    return summarize.power(raw[1], phase, data["meter_id"], raw[0])
 
 
 def report(out, data, identity_sha):
@@ -77,11 +86,11 @@ def report(out, data, identity_sha):
         paths = ["turns.jsonl"] if phase == "curve" else ["turns.jsonl", "watts.jsonl"]
         if receipt != {"identity": identity_sha, "raw": {p: digest(base / p) for p in paths}}:
             raise ValueError("identity or raw journal differs in " + phase)
-        raw = [[json.loads(line) for line in (base / p).read_text().splitlines()] for p in paths]
+        summary = phase_summary(phase, [base / p for p in paths], data)
         if phase == "curve":
-            result = summarize.seats(raw[0])
+            result = summary
         else:
-            hours[phase] = summarize.power(raw[1], phase, data["meter_id"], raw[0])
+            hours[phase] = summary
     if (
         not hours["idle"]["end_utc"]
         < hours["one"]["start_utc"]
