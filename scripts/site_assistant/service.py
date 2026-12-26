@@ -40,7 +40,7 @@ ANSWER_SECONDS: Final[float] = 60.0
 CALL_SECONDS: Final[float] = 25.0
 # Passages the search adds to those that are always offered, the most the model takes a second
 # look at, and the most that are shown.
-SEARCHED: Final[int] = 12
+SEARCHED: Final[int] = 16
 LISTED: Final[int] = 6
 SHOWN: Final[int] = 3
 JSON_BYTES: Final[int] = 24 * 1024
