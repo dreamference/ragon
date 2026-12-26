@@ -688,4 +688,78 @@ def test_a_record_that_root_owns_is_read_through_sudo_when_the_installer_runs_as
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout == "ragon-install-record\t1\nline\n"
-    assert seen.read_text(encoding="utf-8").split() == ["head", "tail", "cat"]
+    words = seen.read_text(encoding="utf-8").split()
+    assert words == ["test", "test", "head", "test", "tail", "cat"]
+
+
+def _begin_record(tmp_path, sudo):
+    """install.sh's own mac_record_begin and its notes, with `sudo` as the body of the stand-in for $SUDO."""
+    import subprocess
+
+    script = INSTALL_SH.read_text(encoding="utf-8")
+
+    def part(first, after):
+        start = script.index(first)
+        return script[start : script.index(after, start)]
+
+    prefix = tmp_path / "prefix"
+    shell = "\n".join(
+        [
+            f"MAC_PREFIX='{prefix}'; MAC_RECORD=\"$MAC_PREFIX/{RECORD}\"; MAC_RECORDED=0",
+            f"MAC_STATE='{tmp_path}/state'; MAC_LIBRARY='{tmp_path}/library'",
+            f"WORK='{tmp_path}'; LOG='{tmp_path}/log'; SUDO=fakesudo",
+            "say() { echo \"$*\"; }",
+            f"fakesudo() {{ {sudo}\n}}",
+            part("probe() {", "# Read the current setting"),
+            part("mac_absent() {", "# mac_note_state:"),
+            re.search(r"^mac_root\(\) .*$", script, re.M).group(0),
+            'mac_record_begin && mac_note_new dir "$MAC_PREFIX/bin"',
+        ]
+    )
+    return subprocess.run(["bash", "-c", shell], capture_output=True, text=True)
+
+
+_AS_ROOT = os.getuid() == 0 if hasattr(os, "getuid") else False
+
+
+@pytest.mark.skipif(_AS_ROOT, reason="root reads and writes whatever the mode says")
+def test_the_record_is_begun_through_sudo_in_a_folder_the_admin_cannot_search(tmp_path):
+    """Tracker #4327: the probes of the record ran as the admin, who may not look into the prefix before sudo."""
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    record = prefix / RECORD
+    record.write_text(f"{HEADER}\nfile\tabc\t/kept\n", encoding="utf-8")
+    # The folder opens for what goes through sudo, and for nothing else.
+    sudo = (
+        f"chmod 0700 '{prefix}'\n"
+        '[ "$1" = install ] && set -- true\n'
+        '"$@"; local rc=$?\n'
+        f"chmod 0000 '{prefix}'; return $rc"
+    )
+    prefix.chmod(0o000)
+    try:
+        done = _begin_record(tmp_path, sudo)
+    finally:
+        prefix.chmod(0o755)
+    assert done.returncode == 0, done.stdout + done.stderr
+    noted = entries(record)
+    assert noted[0] == ("file", "abc", "/kept")
+    assert ("root", "prefix", str(prefix)) in noted
+    assert ("dir", "-", f"{prefix}/bin") in noted
+
+
+@pytest.mark.skipif(_AS_ROOT, reason="root reads and writes whatever the mode says")
+@pytest.mark.parametrize("mode", [0o400, 0o440, 0o444])
+def test_lines_go_into_a_record_that_was_read_only(tmp_path, mode):
+    """Tracker #4327: the mode was kept, and the first line appended to the record was then refused."""
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    record = prefix / RECORD
+    record.write_text(f"{HEADER}\n", encoding="utf-8")
+    record.chmod(mode)
+    done = _begin_record(tmp_path, '[ "$1" = install ] && return 0\n"$@"')
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert ("root", "prefix", str(prefix)) in entries(record)
+    assert ("dir", "-", f"{prefix}/bin") in entries(record)
+    # Who may read it stays as it was; only its owner gets to write it.
+    assert (record.stat().st_mode & 0o7777) == mode | 0o200
