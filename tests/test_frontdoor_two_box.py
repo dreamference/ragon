@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -525,6 +526,21 @@ def test_a_node_whose_stop_reports_a_failure_is_started_again(rig):
     assert "a command of the cluster file ended with 3" in row["detail"], said
     for box in rig.boxes.values():
         assert box.process.poll() is None and box.is_open(box.link)
+
+
+def test_a_killed_node_is_started_again_when_the_scenario_has_no_time_left(tmp_path, monkeypatch):
+    """Issue 3891: the way back has its own time, and what it takes is not the scenario's."""
+    started = tmp_path / "started"
+    touch = [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()"]
+    node = {"stop": [*touch, str(tmp_path / "stopped")], "start": [*touch, str(started)]}
+    one = suite.Suite(types.SimpleNamespace(nodes={"node": node}, limit_s=30))
+    monkeypatch.setattr(one, "takes_requests", lambda _node: started.exists())
+    one.deadline = time.monotonic() + 30
+    with pytest.raises(suite.TooLateError, match="a step"), one.killed("node"):
+        one.deadline = time.monotonic()
+        one.until("a step", lambda: False)
+    assert started.exists()
+    assert one.deadline < math.inf, "the scenario's own limit is back"
 
 
 def test_an_answer_that_comes_while_the_stop_command_still_returns_is_no_output_of_the_dead_node(
