@@ -277,3 +277,46 @@ def test_a_reading_that_comes_only_after_the_old_engine_went_still_gives_a_recor
         assert removed and _guarded(mgr.watchdog) == client.made[-1]
     finally:
         mgr.watchdog.stop()
+
+
+def _a_record_that_stays():
+    """The old engine's record can be read but not moved, because a folder is in its new place."""
+    record = write_record("0c" * 32, NAME)
+    (record.with_name(f"{record.name}.old") / "x").mkdir(parents=True)
+
+
+@pytest.mark.parametrize("unit", [False, True], ids=["thread", "unit"])
+@pytest.mark.parametrize("kind", [*KINDS, "the old record stays"])
+def test_no_guard_starts_when_the_late_record_cannot_be_made(monkeypatch, capsys, kind, unit):
+    """Bug #4390: a guard would read the record of the engine that is gone, or none at all."""
+    from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+
+    if kind == "the old record stays":
+        _a_record_that_stays()
+    else:
+        _inaccessible(kind)
+    client, units, threads = DockerClient(), [], []
+    monkeypatch.setattr(
+        PsiGuardUnit, "start", classmethod(lambda c, n: units.append("start") or unit)
+    )
+    monkeypatch.setattr(PsiGuardUnit, "stop", classmethod(lambda c: units.append("stop")))
+    begin = psi_watchdog.MemoryPressureWatchdog.start
+    monkeypatch.setattr(
+        psi_watchdog.MemoryPressureWatchdog, "start", lambda dog: threads.append(dog) or begin(dog)
+    )
+
+    def docker(argv):
+        if argv[:2] == ["docker", "rm"]:  # From here on PSI can be read.
+            monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 0.0))
+        return client(argv)
+
+    mgr, runs, _ = _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], docker)
+    for dog in threads:
+        dog.stop()
+    _docker_run(runs)  # The old engine is gone, so the new one still starts.
+    assert threads == [] and mgr.watchdog is None and not mgr.psi_guard_running
+    assert units == ["stop"]  # Nor does the unit of the old engine go on.
+    folder = Path.home() / ".local/state/ragon/containers"
+    said = [line for line in capsys.readouterr().out.splitlines() if str(folder) in line]
+    assert len(said) == 1 and "without a memory guard" in said[0]
+    assert "`ragon-admin server start`" in said[0]
