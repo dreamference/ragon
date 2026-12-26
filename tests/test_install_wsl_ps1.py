@@ -86,7 +86,10 @@ def test_whatif_entry_point_is_offline_and_read_only(tmp_path, release, opt_in):
     done = _run_installer(tmp_path, "-Role node -WhatIf", release, opt_in)
     assert done.returncode == 0, done.stderr
     assert "The node, in order" in done.stdout
-    assert "WSL" not in done.stdout and "restart" not in done.stdout.lower()
+    assert "WSL" not in done.stdout
+    # The one restart a node install has: the graphics memory's, after a yes (tracker #4440).
+    (restart,) = [line for line in done.stdout.splitlines() if "restart" in line.lower()]
+    assert "graphics memory" in restart and "only after a yes" in restart
     # pwsh itself makes AppData under USERPROFILE on Windows; the script writes nothing.
     assert [p.name for p in tmp_path.iterdir() if p.name != "AppData"] == []
 

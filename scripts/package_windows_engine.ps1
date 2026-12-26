@@ -19,7 +19,8 @@ How the DLLs are found:
 - The Visual C++ runtime (vcruntime*, msvcp*, concrt*, vcomp*) is not part of Windows: when the
   engine imports it, the copy in System32 is shipped beside the engine (app-local).
 - Libraries HIP loads at run time by name (amd_comgr*, hiprtc*) are not in any import table;
-  -Extra adds them by wildcard (the default covers both).
+  -Extra adds them by wildcard (the default covers both), and ragon-graphics-memory.exe, which
+  the node starts to set the graphics memory (ragon-rs/supervisor/src/memory_setup_windows.rs).
 
 Verification: with -VerifyArgs both staged programs are run from the staging directory with
 PATH reduced to System32 and HIP_PATH/ROCM_PATH removed, so a missing DLL fails here and not on
@@ -44,7 +45,7 @@ param(
     [string]$Exe = 'ragon-serve.exe',
     [string]$Commit = 'unknown',
     [string[]]$RuntimeDirs = @('C:\TheRock\build\bin'),
-    [string[]]$Extra = @('amd_comgr*.dll', 'hiprtc*.dll'),
+    [string[]]$Extra = @('amd_comgr*.dll', 'hiprtc*.dll', 'ragon-graphics-memory.exe'),
     [string]$VerifyArgs = '',
     [int]$VerifyExit = 0,
     [string]$Arch = 'gfx1151',
