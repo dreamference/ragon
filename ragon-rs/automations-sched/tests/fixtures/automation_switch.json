@@ -23,6 +23,36 @@
     [{ "featureRequirements": { "in_app_local_automation": null } }, true],
     [{ "featureRequirements": { "inAppLocalAutomation": false } }, true],
     [{ "featureRequirements": { "inAppLocalAutomation": true, "in_app_local_automation": null } }, true],
-    [{ "featureRequirements": "off" }, true]
+    [{ "featureRequirements": "off" }, true],
+    [{ "featureRequirements": [] }, true],
+    [{ "featureRequirements": [{ "in_app_local_automation": true }] }, true],
+    [{ "featureRequirements": false }, true],
+    [{ "featureRequirements": 0 }, true],
+    [null, false],
+    [[], true],
+    ["off", true],
+    ["", true],
+    [false, true],
+    [0, true]
+  ],
+  "answers": [
+    [{ "requirements": null }, false],
+    [{ "requirements": {} }, false],
+    [{}, true],
+    [null, true],
+    [[], true],
+    ["off", true],
+    [false, true],
+    [{ "featureRequirements": { "in_app_local_automation": true } }, true]
+  ],
+  "approvals": [
+    [null, true],
+    [["never"], true],
+    [["on-request"], false],
+    [[], false],
+    ["never", false],
+    [{ "0": "never" }, false],
+    [["never", 5], false],
+    [7, false]
   ]
 }

@@ -77,6 +77,8 @@ enum Turn {
 #[derive(Clone)]
 struct Stub {
     requirements: Value,
+    /// The whole answer to `configRequirements/read`, in place of one with `requirements`.
+    requirements_answer: Option<Value>,
     /// `config/read`'s `sandbox_mode`.
     default_mode: &'static str,
     /// `[windows] sandbox` and what `windowsSandbox/readiness` says; asked on Windows only.
@@ -107,6 +109,7 @@ impl Stub {
     fn new(turn: Turn) -> Stub {
         Stub {
             requirements: Value::Null,
+            requirements_answer: None,
             default_mode: "workspace-write",
             windows: ("elevated", "ready"),
             thread_sandbox: json!({"type": "workspaceWrite", "networkAccess": false, "writableRoots": []}),
@@ -174,7 +177,7 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
             };
             match method {
                 "initialize" => reply(json!({"userAgent": "stub"})),
-                "configRequirements/read" => reply(json!({"requirements": stub.requirements})),
+                "configRequirements/read" => reply(stub.requirements_answer.clone().unwrap_or_else(|| json!({"requirements": stub.requirements}))),
                 "account/read" => reply(stub.account.clone()),
                 "config/read" => {
                     if cwd.as_os_str().is_empty()
@@ -626,6 +629,25 @@ fn feature_requirement_off_skips_the_run() {
     }
 }
 
+// Bug #2655: an answer that is not understood is no permission: no chat and no turn starts.
+#[test]
+fn an_answer_about_requirements_that_is_not_understood_skips_the_run() {
+    let list = json!({"requirements": {"featureRequirements": [{"in_app_local_automation": true}]}});
+    for answer in [json!({}), json!([]), json!("off"), json!({"requirements": []}), json!({"requirements": "off"}), list] {
+        for kind in [AutomationKind::Cron, AutomationKind::Heartbeat] {
+            let fx = fixture();
+            let auto = automation(&fx, kind, "p", RunMode::Local);
+            let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+            stub.requirements_answer = Some(answer.clone());
+            let (rec, log, _) = go(&fx, &auto, stub, false, None);
+            assert_eq!(rec.state, RunState::Skipped, "{answer}, {kind:?}");
+            for method in ["thread/start", "thread/resume", "turn/start"] {
+                assert!(sent(&log, method).is_none(), "{answer}, {kind:?}: {method}");
+            }
+        }
+    }
+}
+
 /// `/airgapped` at the start of a run, and once its record names its chat.
 struct Levels {
     start: bool,
@@ -956,6 +978,7 @@ fn a_worktree_is_removed_when_the_run_cannot_start_the_turn() {
             let (Some(m), Some(id)) = (msg["method"].as_str(), msg.get("id")) else { continue };
             let result = match m {
                 "config/read" => json!({"config": {"windows": {"sandbox": "elevated"}}}),
+                "configRequirements/read" => json!({"requirements": null}),
                 "windowsSandbox/readiness" => json!({"status": "ready"}),
                 "thread/start" => json!({"sandbox": {"type": "workspaceWrite"}, "approvalPolicy": "never"}),
                 _ => json!({}),
@@ -1211,7 +1234,7 @@ fn run_with_child_frames(
     let script = r#"
         read -r line && echo '{"id":1,"result":{}}'
         read -r line  # initialized
-        read -r line && echo '{"id":2,"result":null}'
+        read -r line && echo '{"id":2,"result":{"requirements":null}}'
         read -r line && echo '{"id":3,"result":{"config":{"sandbox_mode":"workspace-write"}}}'
         read -r line && echo '{"id":4,"result":{"thread":{"id":"thr1"}}}'
         read -r line && echo '{"id":5,"result":{"turn":{"id":"turn1"}}}'

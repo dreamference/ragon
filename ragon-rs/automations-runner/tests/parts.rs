@@ -445,6 +445,15 @@ fn the_runner_reads_every_case_of_the_shared_switch_table() {
         let req = Requirements::from_response(&json!({"requirements": case[0]}));
         assert_eq!(req.automations_disabled(), case[1].as_bool().unwrap(), "{}", case[0]);
     }
+    // The whole answer: one that is not understood allows nothing (#2655).
+    for case in table["answers"].as_array().unwrap() {
+        let (req, off) = (Requirements::from_response(&case[0]), case[1].as_bool().unwrap());
+        assert_eq!((req.automations_disabled(), req.allows_never()), (off, !off), "{}", case[0]);
+    }
+    for case in table["approvals"].as_array().unwrap() {
+        let req = Requirements::from_response(&json!({"requirements": {"allowedApprovalPolicies": case[0]}}));
+        assert_eq!(req.allows_never(), case[1].as_bool().unwrap(), "{}", case[0]);
+    }
 }
 
 #[test]

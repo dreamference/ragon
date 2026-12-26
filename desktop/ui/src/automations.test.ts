@@ -111,7 +111,7 @@ describe("the permissions of an unattended run", () => {
     const net = { config: { sandbox_mode: "workspace-write", sandbox_workspace_write: { network_access: true } } };
     expect(resolveAutomationPermissions({ config: net }).sandbox).toBe("workspace-write (network on)");
     expect(resolveAutomationPermissions({ config: net, airgappedOn: true }).sandbox).toBe("workspace-write (network off)");
-    expect(resolveAutomationPermissions({ requirements: { featureRequirements: { in_app_local_automation: false } } }).automationsDisabledByRequirements).toBe(true);
+    expect(resolveAutomationPermissions({ requirements: { requirements: { featureRequirements: { in_app_local_automation: false } } } }).automationsDisabledByRequirements).toBe(true);
   });
 });
 
@@ -119,6 +119,14 @@ describe("the administrator's automation switch (#2655)", () => {
   it("reads every case of the table the runner is held to", () => {
     for (const [requirements, off] of switchTable.responses) {
       expect(resolveAutomationPermissions({ requirements: { requirements } }).automationsDisabledByRequirements, JSON.stringify(requirements)).toBe(off);
+    }
+    // The whole answer: one that is not understood allows nothing.
+    for (const [answer, off] of switchTable.answers) {
+      expect(resolveAutomationPermissions({ requirements: answer }), JSON.stringify(answer)).toMatchObject({ automationsDisabledByRequirements: off, neverForbiddenByRequirements: off });
+    }
+    for (const [allowedApprovalPolicies, never] of switchTable.approvals) {
+      const answer = { requirements: { allowedApprovalPolicies } };
+      expect(resolveAutomationPermissions({ requirements: answer }).neverForbiddenByRequirements, JSON.stringify(answer)).toBe(!never);
     }
   });
 });
