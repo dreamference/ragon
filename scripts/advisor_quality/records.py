@@ -33,7 +33,6 @@ class Found:
     open: list[str] = field(default_factory=list)
     ends: dict[str, str] = field(default_factory=dict)
     cut: Counter = field(default_factory=Counter)
-    last_cut: str | None = None
     peaks: list[dict[str, float]] = field(default_factory=lambda: [{}, {}])
     loads: list[list[float]] = field(default_factory=lambda: [[], []])
 
@@ -235,7 +234,6 @@ class Reader:
             bad.append(f"{asked['ask']}: no answer, and the block ended as {how!r}")
         if asked and how == "cut":
             self.found.cut[asked["ask"]] += 1
-            self.found.last_cut = asked["ask"]
         if out and how in ("refused", "load not seen", "no link"):
             bad.append(f"answers in a block that ended as {how!r}")
         return out, [f"{name}: {text}" for text in bad]
@@ -336,7 +334,6 @@ def load(kit: Path, which: str) -> Found:
 
 
 def left(kit: Path, which: str) -> list[str]:
-    """The questions without an answer that counts, in the set's order; the one cut last comes first."""
+    """The questions without an answer that counts, in the set's order; one that was cut is the next block's first."""
     found = load(kit, which)
-    names = [name for name in found.jobs if name not in found.answers]
-    return sorted(names, key=lambda name: name != found.last_cut)
+    return [name for name in found.jobs if name not in found.answers]

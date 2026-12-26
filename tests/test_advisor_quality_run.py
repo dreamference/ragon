@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -408,6 +408,11 @@ def _other_prompt(lines: list[dict]) -> list[dict]:
     return lines
 
 
+def _asked_twice(lines: list[dict]) -> list[dict]:
+    at = next(i for i, line in enumerate(lines) if line.get("ask") == GATE[-1])
+    return [*lines[: at + 2], *lines[at : at + 2], *lines[at + 2 :]]
+
+
 CASES: dict[str, tuple[Callable[[Kit], None], str, str]] = {
     "cut transfer": (
         lambda k: k.edit("gate-1", 0, "lines.jsonl", _drop_last, at_box=False),
@@ -584,6 +589,16 @@ CASES: dict[str, tuple[Callable[[Kit], None], str, str]] = {
         "FAIL",
         "the block gate-1 was used 2 times",
     ),
+    "a cut reading of the pack": (
+        lambda k: (k.home / "records/pack-after/0/pack.json").write_text("{}"),
+        "OPEN",
+        "pack-after: stage 0: pack.json is not",
+    ),
+    "a question asked twice in a block": (
+        lambda k: k.edit("gate-1", 0, "lines.jsonl", _asked_twice),
+        "FAIL",
+        "asked twice in one block",
+    ),
     "a run used twice": (lambda k: _twice(k, "run"), "FAIL", "was used 2 times"),
     "a hold used twice": (lambda k: _twice(k, "hold"), "FAIL", "was used 2 times"),
     "two ends": (
@@ -698,7 +713,7 @@ def test_a_fault_of_the_program_fails_the_set(kit: Kit, act: dict, words: str) -
     assert words in said
 
 
-def test_a_question_that_was_cut_comes_first_and_is_named_the_second_time(kit: Kit) -> None:
+def test_a_question_that_was_cut_is_asked_next_and_is_named_the_second_time(kit: Kit) -> None:
     kit.facts(hold_s=186, last_question_s=1)
     kit.good("ship")
     kit.act(0, hangs_at=5)
@@ -832,3 +847,68 @@ def test_an_answer_is_read_from_its_last_line() -> None:
     assert verdict.right("crux-1", "a</think>ANSWER: [1, 2]<|user|>", "stop", "[1, 2]") is True
     assert verdict.right("crux-1", "a</think>ANSWER: `[1, True]`", "stop", "[1, 1]") is False
     assert verdict.right("crux-1", "a</think>ANSWER: f(x)", "stop", "1") is None
+
+
+def test_a_comparison_that_contradicts_itself_is_no_pass(copy: Kit) -> None:
+    (copy.home / "compare.py").write_text(COMPARE.replace("sys.exit(0 if", "sys.exit(1 if"))
+    code, said = copy("verdict", "gate")
+    assert (code, last(said)) == (1, "FAIL"), said
+    assert "exit code and its lines disagree" in said
+
+
+def test_a_night_with_another_number_of_questions_is_refused(copy: Kit) -> None:
+    path = copy.home / "night.jsonl"
+    dump(path, [*records.rows(path), job("mmlu-600 high")])
+    code, said = copy("verdict", "night")
+    assert (code, last(said)) == (1, "FAIL"), said
+    assert "the set has 601 questions, not 600" in said
+
+
+@pytest.mark.parametrize("field", ["prompt_sha256", "max_new"])
+def test_a_reference_to_another_prompt_or_limit_is_no_pair(copy: Kit, field: str) -> None:
+    path = copy.home / "refs/night.jsonl"
+    lines = records.rows(path)
+    lines[7][field] = "0"
+    dump(path, lines)
+    code, said = copy("verdict", "night")
+    assert (code, last(said)) == (1, "FAIL"), said
+    assert f"{NIGHT[7]}: the reference answered another prompt" in said
+
+
+def test_a_scorer_that_stops_says_why(copy: Kit) -> None:
+    (copy.home / "refs/gold.json").write_text("{}")
+    code, said = copy("verdict", "night")
+    assert (code, last(said)) == (1, "FAIL"), said
+    assert "WRONG the scorer stopped: KeyError" in said
+
+
+def test_a_whole_night_with_a_fault_does_not_say_who_was_right(copy: Kit) -> None:
+    copy.mark("night-1", 0, rc=3)
+    code, said = copy("verdict", "night")
+    assert (code, last(said)) == (1, "FAIL"), said
+    assert "pairs: 600 of 600" in said
+    assert "right" not in said and "wins" not in said
+
+
+def test_the_loop_stops_at_the_first_fault_of_the_program(kit: Kit) -> None:
+    kit.act(0, fails_at=3)
+    code, said = kit("loop", "gate")
+    assert code == 1 and "the records have a fault" in said, said
+    assert sum(line["what"] == "start" for line in records.ledger(kit.home)) == 1
+
+
+def test_outside_the_window_nothing_starts(kit: Kit) -> None:
+    now = datetime.now(UTC)
+    kit.facts(window=[f"{now + timedelta(hours=h):%H:%M}" for h in (2, 3)])
+    code, said = kit("block", "gate-1", "gate")
+    assert code == 75 and "no room for a whole hold" in said, said
+    assert not (kit.root / "box0/lane").exists()
+
+
+def test_the_lock_of_a_killed_run_goes_back(kit: Kit) -> None:
+    for stage in (0, 1):
+        lane = kit.root / f"box{stage}/lane"
+        lane.mkdir()
+        (lane / "label.txt").write_text("quality-gate-1")
+    kit.good("unlock", "gate-1")
+    assert not list(kit.root.glob("box*/lane"))
