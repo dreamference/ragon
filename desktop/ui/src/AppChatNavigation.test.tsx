@@ -68,7 +68,9 @@ function fakeBridge(pinned: string[], more: Record<string, unknown> = {}) {
       switch (message.type) {
         case "work/start": return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
         case "work/target": return { cwd: FOLDER, thread: null };
-        case "prefs/read": return { welcomed: true, pinnedThreads: pinned };
+        // No summaries: three seconds after start the window reads an old chat for one, which on a
+        // busy machine falls in the middle of a test as a chat "opened" (tracker #4247).
+        case "prefs/read": return { welcomed: true, pinnedThreads: pinned, summarizeThreads: false };
         case "prefs/write": return message.values;
         case "app/home": return HOME;
         case "env/list": return { found: [], problems: [] };
@@ -167,6 +169,12 @@ function type(input: HTMLInputElement, text: string): void {
 }
 
 describe("go to chat 1-9 (#3625)", () => {
+  it("reads no chat by itself, however long the window has been up (#4247)", async () => {
+    const server = await start();
+    await act(async () => { await new Promise((done) => setTimeout(done, 3_500)); });
+    expect(server.opened()).toEqual([]);
+  }, 20_000);
+
   it("opens with Alt+1 to Alt+9 the chat at that place in the sidebar, the pinned chat first", async () => {
     const server = await start();
     for (const [place, id] of SIDEBAR.entries()) {
