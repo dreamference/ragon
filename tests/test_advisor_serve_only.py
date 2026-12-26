@@ -1621,8 +1621,11 @@ def test_a_launch_that_is_cut_off_gives_the_guard_back_to_the_server_that_runs(
     guard.watches = SERVER
     monkeypatch.setattr(psi_watchdog.MemoryPressureWatchdog, "start", lambda self: True)
 
+    interrupts = [KeyboardInterrupt]
+
     def cut(*_) -> None:
-        raise KeyboardInterrupt
+        if interrupts:  # one Ctrl-C, and the cleanup after it runs to its end
+            raise interrupts.pop()
 
     if cut_at == "guard":
         monkeypatch.setattr(psi_watchdog.MemoryPressureWatchdog, "stop", cut)
