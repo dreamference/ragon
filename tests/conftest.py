@@ -315,7 +315,14 @@ def _no_host_strix_sysfs(tmp_path_factory, monkeypatch):
 def _no_real_advisor_machine_folder(tmp_path_factory, monkeypatch):
     # Every unpairing on Windows takes the lock of the box in the Windows folder: a test run by an
     # administrator would make that folder, and would wait for a command that runs there.
+    from types import SimpleNamespace
+
+    from dreamference.advisor import native_model_server
     from dreamference.advisor.windows_service_manager import WindowsServiceManager
+
+    # Ordinary tests have no native supervisor or shared daemon folder. The native lifecycle
+    # fixture supplies a platform, a disposable machine folder, and the supervisor process.
+    monkeypatch.setattr(native_model_server, "sys", SimpleNamespace(platform="linux"))
 
     above = []
 

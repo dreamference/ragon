@@ -215,7 +215,9 @@ class AdvisorServeOnly:
         """
         if NativeModelServer.here():
             if NativeModelServer.running():
-                raise RuntimeError("The native model server still runs; stop it with `ragon server stop`.")
+                raise RuntimeError(
+                    "The native model server still runs; stop it with `ragon server stop`."
+                )
             return
         try:
             left = self._model_servers()
@@ -432,18 +434,27 @@ class AdvisorServeOnly:
         """
         from dreamference.advisor.link_authorization import LinkAuthorization
 
-        if self.on(self.root):
-            return
-        NativeModelServer.release(self.root)
-        if not AdvisorState.read(self.root).services_off:
+        initial = AdvisorState.read(self.root)
+        if initial.half is not None or not (
+            initial.services_off or NativeModelServer.has_hold(self.root)
+        ):
             return
         started: list[str] = []
         waiting: list[str] = []
         try:
             with LinkAuthorization.lock(self.root):
                 state = AdvisorState.read(self.root)
+                if state.half is not None:
+                    return
+                NativeModelServer.release(self.root)
+                if not state.services_off:
+                    return
                 if not server:
-                    waiting += [n for n in state.services_off if n.startswith(MODEL_SERVER)]
+                    waiting += [
+                        n
+                        for n in state.services_off
+                        if n.startswith(MODEL_SERVER) or n == NATIVE_SERVER
+                    ]
                 names = [name for name in state.services_off if name not in waiting]
                 stuck = self._settle(state, names)
                 names = [name for name in names if name not in stuck]

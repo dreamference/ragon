@@ -4993,6 +4993,7 @@ def test_no_pairing_touches_what_a_cut_off_request_left(
         "was off",
         "retry",
         "failed unload",
+        "cut during stop",
     ],
 )
 def test_native_server_and_stage_never_hold_the_model_together(
@@ -5007,6 +5008,15 @@ def test_native_server_and_stage_never_hold_the_model_together(
         stage, method = env.engine, "load"
         argv = ("setup", "--half", "0", "--peer", "stage-peer", "--keep-desktop")
     monkeypatch.setattr(sys, "platform", platform)
+    from dreamference.advisor import native_model_server
+
+    # A daemon on a Mac runs with a different home. Its machine folder is disposable here.
+    node = tmp_path / "system-node"
+    node.mkdir()
+    hold = tmp_path / "advisor-half"
+    monkeypatch.setattr(native_model_server, "MAC_NODE", node)
+    monkeypatch.setattr(native_model_server, "MAC_HOLD", hold)
+    monkeypatch.setattr(native_model_server, "sys", SimpleNamespace(platform=platform))
     original_run = subprocess.run
     native = {"running": outcome != "was off"}
     actions = []
@@ -5020,6 +5030,9 @@ def test_native_server_and_stage_never_hold_the_model_together(
         operation = words[2]
         if operation == "stop":
             assert AdvisorState.read(env.root).services_off
+            if outcome == "cut during stop" and "stop" not in actions:
+                actions.append("stop")
+                raise KeyboardInterrupt
             native["running"] = outcome == "still running"
         elif operation == "start":
             assert AdvisorState.read(env.root).half is None
@@ -5038,6 +5051,8 @@ def test_native_server_and_stage_never_hold_the_model_together(
 
     def start_stage(*args):
         actions.append("stage")
+        if platform == "darwin":
+            assert hold.readlink() == env.root.resolve()
         assert not native["running"], "the stage loaded beside the native server"
         if outcome in ("failed", "failed unload"):
             raise OSError("stage did not start")
@@ -5071,7 +5086,7 @@ def test_native_server_and_stage_never_hold_the_model_together(
         with pytest.raises(SystemExit) as ended:
             run(env, *argv)
         assert ended.value.code == 128 + signal.SIGTERM
-    elif outcome == "cut-off":
+    elif outcome in ("cut-off", "cut during stop"):
         with pytest.raises(KeyboardInterrupt):
             run(env, *argv)
     elif outcome in ("remove", "was off", "retry"):
@@ -5082,6 +5097,11 @@ def test_native_server_and_stage_never_hold_the_model_together(
             assert run(env, "remove") == 0
     else:
         assert run(env, *argv) == 1
+    assert not hold.is_symlink()
+    if outcome == "cut during stop":
+        assert [x for x in actions if x != "status"] == ["stop", "stop", "start"]
+        assert native["running"] and not AdvisorState.read(env.root).services_off
+        return
     if outcome == "was off":
         assert "stage" in actions and "start" not in actions and "stop" not in actions
         assert not native["running"]
