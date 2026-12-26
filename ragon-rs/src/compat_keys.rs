@@ -80,6 +80,11 @@ const NOT_IN_THE_MODE: &[&str] = &[
     "terminal-setup", "sandbox", "background", "voice",
 ];
 
+/// The commands of the mode that [`slash`] answers here; `/help` names each. A name that is not in
+/// this list has no answer of its own.
+const ANSWERED: &[&str] =
+    &["memory", "config", "doctor", "help", "rewind", "checkpoint", "undo", "add-dir", "effort", "reload-skills"];
+
 /// `Enter` with this draft in the composer: what to do instead of Codex's own handling, or None.
 /// The compatibility mode's answers, and `/worktree`'s sub-commands in any mode.
 pub fn enter(text: &str) -> Option<Enter> {
@@ -118,6 +123,13 @@ fn slash(text: &str, dir: &Path) -> Option<Enter> {
         return Some(Enter::Run(if args.is_empty() { format!("/{codex}") } else { format!("/{codex} {args}") }));
     }
     let say = |lines: Vec<String>| Some(Enter::Say(lines.join("\n")));
+    if NOT_IN_THE_MODE.contains(&name) {
+        return say(vec![format!("/{name} is not part of the compatibility mode.")]);
+    }
+    if !ANSWERED.contains(&name) {
+        // A custom command (.claude/commands) or a skill, typed the way Claude Code types them.
+        return crate::compat_commands::expand_prompt(line, dir).map(Enter::Run);
+    }
     match name {
         "memory" => say(memory_lines(dir)),
         "config" | "doctor" => say(crate::compat::report_lines()),
@@ -132,9 +144,7 @@ fn slash(text: &str, dir: &Path) -> Option<Enter> {
         )]),
         "reload-skills" => say(vec!["Skills are read when a session starts; start a new session to read them again.".to_string()]),
         "effort" => say(vec!["Alt+, lowers the reasoning effort and Alt+. raises it.".to_string()]),
-        _ if NOT_IN_THE_MODE.contains(&name) => say(vec![format!("/{name} is not part of the compatibility mode.")]),
-        // A custom command (.claude/commands) or a skill, typed the way Claude Code types them.
-        _ => crate::compat_commands::expand_prompt(line, dir).map(Enter::Run),
+        _ => None,
     }
 }
 
@@ -178,8 +188,9 @@ fn help_lines() -> Vec<String> {
         "  Ctrl+O transcript ([ to scrollback, v to the editor) · \\ then Enter, or Ctrl+J, for a newline".to_string(),
         "  Shift+Tab approval mode · Ctrl+C twice or Ctrl+D twice to exit".to_string(),
         format!(
-            "  Claude Code names: {} · /memory /config /doctor /help /rewind /add-dir /effort /reload-skills",
-            RENAMED.iter().map(|(claude, codex)| format!("/{claude} (/{codex})")).collect::<Vec<_>>().join(" ")
+            "  Claude Code names: {} · {}",
+            RENAMED.iter().map(|(claude, codex)| format!("/{claude} (/{codex})")).collect::<Vec<_>>().join(" "),
+            ANSWERED.iter().map(|name| format!("/{name}")).collect::<Vec<_>>().join(" ")
         ),
         "  `ragon compat doctor` lists what the mode reads and what differs.".to_string(),
     ]
