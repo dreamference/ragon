@@ -4104,18 +4104,24 @@ class ModelGateService:
         self.ids_at = now
         return self.ids
 
-    async def resolve_model(self, body: bytes) -> tuple[tuple[int, dict[str, Any]] | None, bytes]:
-        """Maps an alias to the served id, and refuses an unknown model (404 `model_not_found`)."""
+    async def resolve_model(
+        self, body: bytes, listing: dict[str, object] | None
+    ) -> tuple[tuple[int, dict[str, Any]] | None, bytes]:
+        """Maps an alias to the served id, and refuses an unknown model (404 `model_not_found`).
+
+        With no adapters served (`listing` None) an adapter's name is refused too (#1706).
+        """
         try:
             record = json.loads(body)
         except (ValueError, RecursionError):
             return None, body
-        if not isinstance(record, dict):
-            return None, body
-        model = record.get("model")
-        if not isinstance(model, str) or any(sep in model for sep in ("+", ":")):
+        model = record.get("model") if isinstance(record, dict) else None
+        adapter = isinstance(model, str) and any(sep in model for sep in ("+", ":"))
+        if not isinstance(model, str) or (adapter and listing is not None):
             return None, body  # An adapter: the adapter rules decide.
         ids = await self.served_ids()
+        if adapter:
+            return GateAdapters.unserved(model, ids), body
         target = GateCompat.alias_target(model, ids)
         if target is not None:
             record["model"] = target
@@ -4186,7 +4192,7 @@ class ModelGateService:
         request_body, note = GateCompat.sanitize(path, request_body)
         if note:
             self.log(note)
-        refusal, request_body = await self.resolve_model(request_body)
+        refusal, request_body = await self.resolve_model(request_body, listing)
         if refusal is not None:
             return refusal, b"", None
         if listing is None:

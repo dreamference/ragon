@@ -698,8 +698,12 @@ class ModelGateClaudeRoute:
         if listing is not None:
             refusal, data, swapped = await self.gate.adapters.rewrite(data, listing)
             call.adapted = swapped is not None
-            if refusal is not None:
-                return (refusal[0], json.dumps(refusal[1]).encode("utf-8")), b""
+        else:
+            refusal = gate_adapters.ModelGateAdapters.unserved(
+                chat["model"], await self.gate.served_ids()
+            )
+        if refusal is not None:
+            return (refusal[0], json.dumps(refusal[1]).encode("utf-8")), b""
         return None, data
 
     @contextlib.asynccontextmanager

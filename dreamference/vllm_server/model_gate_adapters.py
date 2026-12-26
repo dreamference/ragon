@@ -210,6 +210,25 @@ class ModelGateAdapters:
             "`/adapter off` or a new session uses the base model.",
         )
 
+    @classmethod
+    def unserved(cls, model: object, served: list[str]) -> tuple[int, dict[str, object]] | None:
+        """The refusal of an adapter's name at a gate that serves no adapters (#1706).
+
+        The engine of such a start was given none, and SGLang answers a name it does not know
+        with the base: `<base>+<name>` is refused as `not_listed` refuses it, never answered by
+        the base in its place. A name the engine lists itself goes on.
+
+        Args:
+            model: The request's `model`.
+            served: The ids the engine lists.
+
+        Returns:
+            tuple[int, dict[str, object]] | None: The status and the body, or None.
+        """
+        if not isinstance(model, str) or ADAPTER_SEPARATOR not in model or model in served:
+            return None
+        return cls.not_listed(model.partition(ADAPTER_SEPARATOR)[2], {"adapters": {}})
+
     # -- the loader ----------------------------------------------------------------------------
 
     async def ensure_loaded(self, name: str, listing: dict[str, object]) -> str | None:

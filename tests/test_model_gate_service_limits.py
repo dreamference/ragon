@@ -117,7 +117,7 @@ DEEP = b"[" * 100_000
 
 def test_a_model_request_of_deeply_nested_json_is_passed_on_not_raised(tmp_path):
     service = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
-    assert asyncio.run(service.resolve_model(DEEP)) == (None, DEEP)
+    assert asyncio.run(service.resolve_model(DEEP, None)) == (None, DEEP)
 
 
 def test_a_place_call_of_deeply_nested_json_is_refused_not_raised(tmp_path, monkeypatch):
