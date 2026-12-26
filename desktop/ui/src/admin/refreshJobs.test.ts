@@ -241,6 +241,44 @@ describe("a job cancelled while the jobs are being read", () => {
     expect(states()).toEqual(["cancelled"]);
   });
 
+  // A record that was asked for before the page heard of the cancelling, and whose log takes longer.
+  const crossing = async (recorded: string) => {
+    const { transport, hold, reportState, states } = await page("cancelled", "refused");
+    const releaseCancel = hold("admin/v1/cancel");
+    const cancelling = transport.cancelJob!(id);
+    const releaseList = hold("admin/v1/operations");
+    const refreshing = transport.refreshJobs!("n1");
+    reportState(recorded);
+    const releaseLog = hold("admin/v1/operationLog");
+    const reading = transport.readJob!(id);
+    await new Promise(resolve => setTimeout(resolve)); // the record is answered; its log is not
+    reportState("cancelling");
+    releaseList();
+    await refreshing;
+    expect(states()).toEqual(["cancelling"]);
+    releaseCancel();
+    await expect(cancelling).rejects.toThrow("already finished");
+    expect(states()).toEqual(["cancelling"]);
+    releaseLog();
+    return { transport, reading, reportState, states };
+  };
+
+  it.each(["running", "queued"])("keeps the cancelling a node reported against a %s record on its way since before", async recorded => {
+    const { transport, reading, reportState, states } = await crossing(recorded);
+    expect(await reading).toMatchObject({ state: "cancelling", log: ["a line"] });
+    expect(states()).toEqual(["cancelling"]);
+    // A question asked after that is the node's next word.
+    reportState("running");
+    expect((await transport.readJob!(id))?.state).toBe("running");
+    expect(states()).toEqual(["running"]);
+  });
+
+  it("ends a job that a node reported as cancelling from a record on its way since before", async () => {
+    const { reading, states } = await crossing("cancelled");
+    expect(await reading).toMatchObject({ state: "cancelled", log: ["a line"] });
+    expect(states()).toEqual(["cancelled"]);
+  });
+
   it("undoes only its own cancelling when no node reported one", async () => {
     const { transport, states } = await page("cancelled", "lost");
     await expect(transport.cancelJob!(id)).rejects.toThrow("did not answer");
