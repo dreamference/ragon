@@ -547,6 +547,76 @@ def test_adding_a_matrix_user_is_greyed_because_it_prints_a_password(reached):
     assert reached == []
 
 
+def _reaches(reached, action, inputs, typed):
+    """Enabled, and the command line it stands for is started once, with the request's arguments."""
+    out = _ask(action, inputs, NODES)
+    assert out["ok"] is True and not out.get("greyed") and not out.get("refused"), out
+    expected = DreamferenceCLIController.build_parser().parse_args(typed)
+    assert [vars(call) for call in reached] == [vars(expected)]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #4245: the balancer routes are planned, not built",
+)
+@pytest.mark.parametrize(
+    ("action", "inputs", "typed"),
+    [
+        ("node.balancer.add", {"name": "node-b"}, ["node", "balancer", "add", "node-b"]),
+        ("node.balancer.status", {}, ["node", "balancer", "status"]),
+        ("node.balancer.sessions", {}, ["node", "balancer", "sessions"]),
+    ],
+)
+def test_a_balancer_route_reaches_its_command(reached, action, inputs, typed):
+    """The refusal test above goes when the route is built; this one then has to pass."""
+    _reaches(reached, action, inputs, typed)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #4250: the service-key rotate route is planned, not built",
+)
+def test_the_service_key_rotate_route_reaches_its_command(reached):
+    """One rotation per request; a second would revoke the key the first has just made."""
+    _reaches(reached, "node.service-key.rotate", {}, ["node", "service-key", "rotate"])
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="bug #4248: the Matrix add-user route has no one-time result, so it is refused",
+)
+def test_adding_a_matrix_user_creates_the_account_and_hands_the_password_over_once(monkeypatch):
+    """The real command runs; only the homeserver's answer and the new password are fixed."""
+    from dreamference.chat.matrix_homeserver import MatrixHomeserver
+
+    home = Path.home()  # the test's own (conftest), on every system
+    password = "Zq7vT-m2Lx9-Rk4Hd-p8WcN"
+    registered: list[tuple[str, str, str]] = []
+
+    def register(_cls, localpart, secret, token):
+        registered.append((localpart, secret, token))
+        return {"user_id": f"@{localpart}:node.example"}
+
+    monkeypatch.setattr(MatrixHomeserver, "register", classmethod(register))
+    monkeypatch.setattr(MatrixHomeserver, "password", classmethod(lambda _cls: password))
+    monkeypatch.setattr(MatrixHomeserver, "overlay_name", classmethod(lambda _cls: None))
+    MatrixHomeserver._save(
+        "matrix-admin.json", {"server_name": "node.example", "registration_token": "invite"}
+    )
+    out = _ask("matrix.add-user", {"user": "ada"}, {"node.user.list": ["ada", "bo"]})
+    assert out["ok"] is True and not out.get("greyed") and not out.get("refused"), out["summary"]
+    assert registered == [("ada", password, "invite")]
+    assert MatrixHomeserver._load("matrix.json")["allowed"] == ["@ada:node.example"]
+    assert password in out["once"].values()
+    assert password not in json.dumps({key: value for key, value in out.items() if key != "once"})
+    kept = [path for path in home.rglob("*") if path.is_file()]
+    assert MatrixHomeserver._path("matrix.json") in {str(path) for path in kept}
+    assert [path for path in kept if password.encode() in path.read_bytes()] == []
+
+
 def test_a_pick_sent_the_way_the_web_server_sends_it_reaches_its_command(reached, monkeypatch):
     """The web server sends the action and its inputs only; the node knows its own models."""
     home = Path.home()  # the test's own (conftest), on every system
