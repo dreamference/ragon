@@ -4685,3 +4685,12 @@ def test_a_secondary_says_its_web_ui_is_the_primarys(machine):
     text = NodeAdvertiser.status()
     assert "Web UI (ragon web, port 3100): sends browsers to the primary" in text
     assert "node-7c1e0c7a" in text
+    # Not shared, then not advertised: the line still says where the page is (tracker #4040).
+    for switches in ({"advertise": True, "web": False}, {"advertise": False}):
+        NodeSettings.save(**switches)
+        (web_ui,) = [row for row in NodeAdvertiser.status().splitlines() if row[:6] == "Web UI"]
+        assert web_ui == (
+            "Web UI (ragon web, port 3100): sends browsers to the primary (this machine only). "
+            "This node is not the primary: Ragon's web UI is on the primary node, node-7c1e0c7a; "
+            "this node only sends browsers there."
+        )
