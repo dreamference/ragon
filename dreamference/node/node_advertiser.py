@@ -32,7 +32,12 @@ from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_primary_only import NodePrimaryOnly
 from dreamference.node.node_service_file import KEEP, NodeServiceFile
-from dreamference.node.node_settings import AUTH_PRIMARY, LOOPBACK, NodeSettings
+from dreamference.node.node_settings import (
+    AUTH_PRIMARY,
+    LOOPBACK,
+    ROLE_SECONDARY,
+    NodeSettings,
+)
 from dreamference.node.unpaired_node import UnpairedNode
 
 # `ragon web`'s port (ragon-rs/web/src/server.rs DEFAULT_PORT): what the advert's `web` record names.
@@ -179,6 +184,8 @@ class NodeAdvertiser:
         unpaired = UnpairedNode.line()
         for notice in cls.reach_notices(advertised=True, web=not no_web):
             _say(notice)
+        if elsewhere := NodeSettings.web_elsewhere_line():
+            _say(elsewhere)
         cls.apply_binds()
         _say(
             f"✅ This node is advertised as {socket.gethostname()} (_ragon-node._tcp, port {port}, "
@@ -190,6 +197,9 @@ class NodeAdvertiser:
     @classmethod
     def reach_notices(cls, advertised: bool, web: bool, web_page: bool = True) -> list[str]:
         """Says what the network reaches on this machine; `node enable` and `status` print it.
+
+        A secondary has no web UI of its own, on no port: both commands print
+        `NodeSettings.web_elsewhere_line()` there, whatever is shared.
 
         Args:
             advertised: Whether the node is advertised.
@@ -204,12 +214,7 @@ class NodeAdvertiser:
         notices = []
         if advertised:
             notices.append(MEMBER_NOTICE if NodePrimaryOnly.on() else SHARING_NOTICE)
-        if not web_page:
-            return notices
-        if elsewhere := NodeSettings.web_elsewhere_line():
-            if web:
-                notices.append(elsewhere)
-        else:
+        if web_page and NodeSettings.role() != ROLE_SECONDARY:
             notices.append(WEB_NOTICE if advertised and web else NO_WEB_NOTICE)
         return notices
 
@@ -240,10 +245,16 @@ class NodeAdvertiser:
             _say("✅ This node is not advertised.")
             return True
         if cls.run_privileged(["rm", "-f", str(path)], "remove the advertisement"):
-            _say(
-                "✅ The node is no longer advertised; SearXNG and the web UI's port 3100 are closed to the "
-                "network, but not port 443, where an installed Linux node serves the web UI."
+            closed = (
+                "✅ The node is no longer advertised; SearXNG and the web UI's port 3100 are closed to "
+                "the network"
             )
+            if elsewhere := NodeSettings.web_elsewhere_line():
+                _say(f"{closed}. {elsewhere}")
+            else:
+                _say(
+                    f"{closed}, but not port 443, where an installed Linux node serves the web UI."
+                )
             return True
         # Without root the file cannot be removed, but its owner can empty it: Avahi publishes
         # nothing from a file that is not a service group.
@@ -292,8 +303,8 @@ class NodeAdvertiser:
         else:
             shared = settings["advertise"] and settings["web"]
             reach = "the local network, after signing in" if shared else "this machine only"
-            if NodeSettings.web_elsewhere_line() is not None:
-                reach = f"sends browsers to the primary ({reach})"
+            if elsewhere := NodeSettings.web_elsewhere_line():
+                reach = f"sends browsers to the primary ({reach}). {elsewhere}"
             lines.append(f"Web UI (ragon web, port {WEB_PORT}): {reach}")
         lines.extend(cls.reach_notices(settings["advertise"], settings["web"], web_page))
         searxng = cls.searxng_published_address()
