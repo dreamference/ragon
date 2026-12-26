@@ -1158,3 +1158,14 @@ async fn bug_3729_every_answer_is_named_in_the_text_with_what_it_does() {
         assert_eq!(inbound.try_recv().ok(), (options.len() == 2).then_some(answer), "{options:?}");
     }
 }
+
+#[tokio::test]
+async fn bug_3729_an_approval_that_matrix_does_not_take_is_reported_to_the_hub() {
+    let (dir, _) = setup("not-shown", "http://127.0.0.1:1");
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    // Nothing answers at the homeserver's address.
+    let (_syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new("http://127.0.0.1:1", "bot-token"), dir, BOT, hub);
+    let chat = "matrix:!dm:x".to_string();
+    renderer.render(Outbound::Approval { chat: chat.clone(), id: "ab".into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] }).await;
+    assert_eq!(inbound.try_recv().ok(), Some(Inbound::NotShown { chat, approval: "ab".into() }));
+}
