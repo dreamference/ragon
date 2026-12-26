@@ -43,6 +43,7 @@
   "approvalNotOffered": "Wannan buƙatar ba ta ba da damar wannan amsar ba, don haka ba za a iya ba da ita a nan ba.",
   "approvalUnshown": "Wannan katin ba zai iya nuna duk buƙatar ba, don haka ba za a iya karɓa a nan ba.",
   "approvalPartial": "Wannan diff bai nuna duk buƙatar ba, don haka ba za a iya karɓa a nan ba. Ka amsa a panel ɗin Ragon.",
+  "approvalReplaced": "Wata sabuwar buƙata ta maye gurbin wannan, don haka ba a aika amsar ba. Ka amsa buƙatar da ake nunawa yanzu, ko ka ƙi ta.",
   "approvalAccept": "Karɓa",
   "approvalDecline": "Ƙi",
   "dirtyLanded": "Ragon ya canza {files} a faifai. Gyare-gyarenka da ba a ajiye ba suna nan a edita; idan ka ajiye su, za su maye gurbin wannan canjin.",

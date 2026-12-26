@@ -43,6 +43,7 @@
   "approvalNotOffered": "Permintaan ini tidak menawarkan jawaban ini, sehingga tidak dapat diberikan di sini.",
   "approvalUnshown": "Kartu ini tidak dapat menampilkan seluruh permintaan, sehingga tidak dapat diterima di sini.",
   "approvalPartial": "Diff ini tidak menampilkan seluruh permintaan, sehingga tidak dapat diterima di sini. Jawab di panel Ragon.",
+  "approvalReplaced": "Permintaan yang lebih baru telah menggantikan yang ini, sehingga jawaban tidak dikirim. Jawab permintaan yang kini ditampilkan, atau tolak.",
   "approvalAccept": "Terima",
   "approvalDecline": "Tolak",
   "dirtyLanded": "Ragon mengubah {files} di disk. Suntingan Anda yang belum disimpan masih ada di editor; menyimpannya akan menggantikan perubahan tersebut.",

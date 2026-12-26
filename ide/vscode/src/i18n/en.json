@@ -43,6 +43,7 @@
   "approvalNotOffered": "This request does not offer this answer, so it cannot be given here.",
   "approvalUnshown": "This card cannot show the whole request, so it cannot be accepted here.",
   "approvalPartial": "This diff does not show the whole request, so it cannot be accepted here. Answer in the Ragon panel.",
+  "approvalReplaced": "A newer request has replaced this one, so the answer was not sent. Answer the request shown now, or decline it.",
   "approvalAccept": "Accept",
   "approvalDecline": "Decline",
   "dirtyLanded": "Ragon changed {files} on disk. Your unsaved edits are still in the editor; saving them replaces that change.",

@@ -91,7 +91,7 @@
         {
           "command": "ragon.acceptDiff",
           "group": "navigation@1",
-          "when": "resource in ragon.acceptableDiffs || ragon.activeDiffAcceptable && resourceScheme == multi-diff-editor"
+          "when": "resource in ragon.acceptableDiffs || ragon.multiDiffAcceptable && resourceScheme == multi-diff-editor"
         },
         {
           "command": "ragon.declineDiff",

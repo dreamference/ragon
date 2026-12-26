@@ -43,6 +43,7 @@
   "approvalNotOffered": "Ombi hili halitoi chaguo la jibu hili, kwa hivyo haliwezi kutolewa hapa.",
   "approvalUnshown": "Kadi hii haiwezi kuonyesha ombi zima, kwa hivyo haliwezi kukubaliwa hapa.",
   "approvalPartial": "Diff hii haionyeshi ombi zima, kwa hivyo haliwezi kukubaliwa hapa. Jibu kwenye paneli ya Ragon.",
+  "approvalReplaced": "Ombi jipya limechukua nafasi ya hili, kwa hivyo jibu halikutumwa. Jibu ombi linaloonyeshwa sasa, au ulikatae.",
   "approvalAccept": "Kubali",
   "approvalDecline": "Kataa",
   "dirtyLanded": "Ragon imebadilisha {files} kwenye diski. Marekebisho yako ambayo hayajahifadhiwa bado yako kwenye kihariri; ukiyahifadhi, yatachukua nafasi ya badiliko hilo.",
