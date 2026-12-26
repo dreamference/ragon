@@ -661,7 +661,7 @@ mod tests {
                 }
             }
             // A question that is no approval still gets its own answers.
-            assert_eq!(sent(&asked, &json!({ "result": { "answers": {} } }))[0], true, "{method:?}");
+            assert!(sent(&asked, &json!({ "result": { "answers": {} } }))[0], "{method:?}");
         }
     }
 

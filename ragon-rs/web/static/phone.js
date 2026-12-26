@@ -575,7 +575,9 @@
       if (decision !== "decline" && !same(seenOf(message.id), seen)) return;
       // Its turn is over: nothing waits for this answer, and the card goes.
       if (!seenOf(message.id)) {
-        approvals.get(t).delete(message.id);
+        const cards = approvals.get(t);
+        cards.delete(message.id);
+        if (!cards.size) approvals.delete(t);
         return renderApprovals();
       }
       entry.sending = true; entry.note = "Sending...";
