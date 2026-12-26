@@ -544,40 +544,6 @@ pub(crate) mod win {
         Ok(control & SE_DACL_PROTECTED != 0)
     }
 
-    /// A folder's DACL: whether it is protected from inheritance, and each entry's
-    /// `(ace_type, SID string)`.
-    pub fn dacl(path: &std::path::Path) -> Result<(bool, Vec<(u8, String)>), String> {
-        use windows_sys::Win32::Foundation::LocalFree;
-        use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
-        use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
-        let name = wide(&path.display().to_string());
-        let mut acl: *mut ACL = std::ptr::null_mut();
-        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: out-pointers filled by the call; the ACL lies in the descriptor, which is freed
-        // with LocalFree after the entries were read.
-        unsafe {
-            let code = GetNamedSecurityInfoW(
-                name.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut acl,
-                std::ptr::null_mut(),
-                &mut sd,
-            );
-            if code != 0 {
-                return Err(format!("{}: {}", path.display(), std::io::Error::from_raw_os_error(code as i32)));
-            }
-            let protected = is_cut_off(sd);
-            let aces = aces_of(acl);
-            LocalFree(sd.cast());
-            protected
-                .and_then(|protected| Ok((protected, aces?.into_iter().map(|e| (e.kind, e.sid)).collect())))
-                .map_err(|why| format!("{}: {why}", path.display()))
-        }
-    }
-
     /// Each entry of a DACL: its type, flags, SID string and access mask. Fails closed: an entry that
     /// cannot be enumerated or whose SID cannot be read is an error, never skipped; one of another
     /// type than allowed (0) or denied (1) is told by its type, and the rules refuse it.
