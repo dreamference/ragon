@@ -934,10 +934,9 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
           echo "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
           sudo unzip -q -o "$RUNNER_TEMP/gradle.zip" -d /opt
-          arch=X64
-          if [ "$(uname -m)" = aarch64 ]; then arch=ARM64; fi
-          JAVA_HOME="$(printenv "JAVA_HOME_17_$arch")"
-          export JAVA_HOME
+          # The runner images give their JDK 17 this name on arm64 too (tracker #4141).
+          export JAVA_HOME="${JAVA_HOME_17_X64:?the runner image names no JDK 17}"
+          "$JAVA_HOME/bin/java" -version
           PATH="/opt/gradle-8.10.2/bin:$PATH" ragon-admin code setup
       - name: Test the code index router
         working-directory: ragon-code-rs
