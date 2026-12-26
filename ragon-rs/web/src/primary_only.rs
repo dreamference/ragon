@@ -424,7 +424,8 @@ pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server
     }
     let primary = &server.primary;
     let peer = request.extensions().get::<ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
-    let here = server.from_this_machine(peer, request.headers());
+    let interface = request.extensions().get::<crate::admin::Interface>().copied();
+    let here = server.local_to_node(peer, interface, request.headers());
     let id = match primary.role() {
         Role::Secondary(id) => id,
         Role::Unpaired => return primary.waits(),
