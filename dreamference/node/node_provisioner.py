@@ -51,6 +51,7 @@ from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import READY
 from dreamference.node.key_accounts import UNCONFIRMED
+from dreamference.node.node_forge_record import NodeForgeRecord
 from dreamference.node.node_pairing import NODE_ID, NodePairing
 from dreamference.node.node_reboot_record import NodeRebootRecord
 from dreamference.node.node_role_provisioner import NodeRoleProvisioner
@@ -375,6 +376,9 @@ class NodeProvisioner:
         ]
         if self.role is not None:
             steps = self.role.steps(steps)
+        else:
+            # After the pairing: an older Ragon learns the record only over it.
+            steps.append(NodeForgeRecord(self).deliver)
         for step in steps:
             if not step(host, session):
                 return
@@ -543,16 +547,8 @@ class NodeProvisioner:
         arguments = (
             ["node", "enable"] if self.options.get("web") else ["node", "enable", "--no-web"]
         )
-        if self.options.get("no_forge"):
-            arguments.append("--no-forge")
-        else:
-            # Which machine holds the forge of record: a new one never decides that alone.
-            from dreamference.forge.forge_service import ForgeService
-
-            arguments += [
-                part.replace("--record", "--forge-record", 1) if part.startswith("--") else part
-                for part in ForgeService.record_arguments()
-            ]
+        # Which machine holds the forge of record: a new one never decides that alone.
+        arguments += NodeForgeRecord(self).enable_arguments(host, session)
         enabled = session.run_admin(arguments, docker=True)
         if enabled.returncode != 0:
             return self._fail(
@@ -950,6 +946,7 @@ class NodeProvisioner:
         node_id = state.get("node_id", "")
         if not node_id or NodePairing.find(node_id, browse=False) is None:
             changes.append("pair (node add over the session)")
+        changes += NodeForgeRecord(self).dry_run_changes(host)
         if not self.options.get("no_start"):
             changes.append(
                 "start the model server and verify"

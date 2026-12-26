@@ -40,6 +40,7 @@ def machines(monkeypatch, tmp_path):
     monkeypatch.setattr(ForgeSettings, "set_enabled", classmethod(lambda cls, value: None))
     for step in ("ensure_image", "ensure_network"):
         monkeypatch.setattr(ForgeContainer, step, classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: False))
     monkeypatch.setattr(ForgeContainer, "fetch_refusal", classmethod(lambda cls: ""))
     monkeypatch.setattr(ForgeContainer, "wait_until_answering", classmethod(lambda cls, s=0: True))
     monkeypatch.setattr(ForgeService, "install_units", classmethod(lambda cls: None))
@@ -125,10 +126,16 @@ def test_a_machine_told_nothing_is_known_has_no_role_until_it_knows(machines, ca
     assert forge("on") == 1
     assert ForgeSettings.role() is None
     assert "forge on --record here" in capsys.readouterr().out
-    # The record appears: the machine follows it.
+    # It was told to wait, and waits until somebody tells it more.
     machines.lan["announced"] = [{"node": "a" * 8, "name": "main", "role": "record"}]
-    assert forge("on") == 0
-    assert ForgeSettings.role() == "mirror"
+    assert forge("on") == 1
+    assert ForgeSettings.role() is None
+    machines.lan["announced"] = []
+    main = record_of_main(machines)
+    told = provision(machines)
+    machines.at("new")
+    assert forge("follow", main, "--name", told[-1]) == 0
+    assert (ForgeSettings.role(), ForgeSettings.state()["record_node"]) == ("mirror", main)
 
 
 def test_a_waiting_machine_holds_the_record_only_on_a_persons_word(machines):
@@ -169,8 +176,12 @@ def test_a_record_that_holds_a_repository_is_never_made_a_mirror(machines, capsy
     assert forge("on", "--record", main) == 1
     assert "forge move" in capsys.readouterr().out
     assert ForgeSettings.role() == "record"
-    # `node enable` on it goes on running the record.
-    assert ForgeService.setup(record=(main, "main"))
+    # The refusal ends the set-up too: nothing is started or advertised anew.
+    before = list(machines.lan["roles"])
+    assert not ForgeService.setup(record=(main, "main"))
+    assert ForgeSettings.role() == "record" and machines.lan["roles"] == before
+    # Without another node's word it goes on running the record.
+    assert ForgeService.setup()
     assert ForgeSettings.role() == "record"
 
 
@@ -209,3 +220,26 @@ def test_node_enable_keeps_what_provisioning_told_it(machines, monkeypatch):
     assert exit_.value.code == 0
     assert ForgeSettings.state()["record_node"] == record
     assert ForgeSettings.role() == "mirror"
+
+
+@pytest.mark.parametrize("node", ["a" * 32, ""], ids=["named", "nameless"])
+def test_a_first_setup_beside_an_announced_record_waits_to_be_told(machines, capsys, node):
+    machines.at("new")
+    machines.lan["announced"] = [{"node": node, "name": "main", "role": "record"}]
+    assert forge("on") == 1
+    assert ForgeSettings.role() is None and machines.lan["roles"] == []
+    assert "forge on --record here" in capsys.readouterr().out
+    # The announcement going away is no news about the record.
+    machines.lan["announced"] = []
+    assert forge("on") == 1
+    assert ForgeSettings.role() is None and machines.lan["roles"] == []
+    main = record_of_main(machines)
+    machines.at("new")
+    assert forge("follow", main, "--name", "main") == 0
+    assert (ForgeSettings.role(), ForgeSettings.state()["record_node"]) == ("mirror", main)
+
+
+@pytest.mark.parametrize("announced", [[], [{"node": "a" * 32, "role": "mirror"}]])
+def test_a_first_setup_beside_no_record_is_the_record(machines, announced):
+    machines.lan["announced"] = announced
+    record_of_main(machines)
