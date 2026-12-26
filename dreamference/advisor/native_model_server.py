@@ -1,5 +1,6 @@
 """Observe and control the model supervisor that native nodes install."""
 
+import contextlib
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,18 @@ STATUS: Final = "status"
 UNHEALTHY: Final = 3
 FIELD_SEPARATOR: Final = ": "
 RUNNING: Final = "running"
+STOPPED: Final = "stopped"
+STOPPING: Final = "stop_pending"
+ACTIVE_SERVICES: Final = {
+    RUNNING,
+    "start_pending",
+    "continue_pending",
+    "pause_pending",
+    "paused",
+    "waiting",
+}
+INACTIVE_SERVICES: Final = {STOPPED, "not installed", "not loaded"}
+INACTIVE_SUPERVISORS: Final = {"absent", STOPPED, "stale"}
 NO_ANSWER: Final = "no answer"
 NATIVE_SERVER: Final = "native-model-server"
 MAC_NODE: Final = Path("/Library/Application Support/Ragon/node")
@@ -46,7 +59,7 @@ class NativeModelServer:
         return result
 
     @classmethod
-    def running(cls) -> bool:
+    def _state(cls) -> str:
         """Read both the service manager and the supervisor, including a cold start."""
         fields = dict(
             line.split(FIELD_SEPARATOR, 1)
@@ -55,38 +68,46 @@ class NativeModelServer:
         )
         service = fields.get("service_state")
         supervisor = fields.get("supervisor")
-        if supervisor == RUNNING or service in {
-            "running",
-            "start_pending",
-            "stop_pending",
-            "continue_pending",
-            "pause_pending",
-            "paused",
-            "waiting",
-        }:
-            return True
+        if service == STOPPING:
+            return STOPPING
+        if supervisor == RUNNING or service in ACTIVE_SERVICES:
+            return RUNNING
         if (
-            service in {"stopped", "not installed", "not loaded"}
-            and supervisor
-            in {
-                "absent",
-                "stopped",
-                "stale",
-            }
+            service in INACTIVE_SERVICES
+            and supervisor in INACTIVE_SUPERVISORS
             and fields.get("probe") == NO_ANSWER
         ):
-            return False
+            return STOPPED
         raise OSError("ragon server status did not confirm whether the native model server runs")
+
+    @classmethod
+    def running(cls) -> bool:
+        """A supervisor being stopped still holds the model until it exits."""
+        return cls._state() != STOPPED
 
     @classmethod
     def stop(cls) -> None:
         """Stop the supervisor and any model it is loading."""
-        cls._command("stop")
+        try:
+            cls._command("stop")
+        except Exception:
+            raise
+        except BaseException:
+            # The service manager can still be stopping the engine after its caller is interrupted.
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                cls._command("stop")
+            raise
 
     @classmethod
     def start(cls) -> None:
         """Restart a stopped supervisor and retain the retry record if the start fails."""
-        if not cls.running():
+        state = cls._state()
+        if state == STOPPING:
+            cls._command("stop")
+            state = cls._state()
+            if state == STOPPING:
+                raise OSError("The native model server is still stopping; retry Advisor removal.")
+        if state == STOPPED:
             cls._command(START)
 
     @staticmethod
@@ -101,11 +122,16 @@ class NativeModelServer:
                 raise OSError("Another profile holds the Advisor half on this Mac.") from None
 
     @staticmethod
-    def release(root: Path) -> None:
-        """Only the setup that took the Mac daemon out of use can release it."""
-        if (
+    def has_hold(root: Path) -> bool:
+        """Whether this profile took the installed Mac daemon out of use."""
+        return (
             sys.platform == MACOS
             and MAC_HOLD.is_symlink()
             and MAC_HOLD.readlink() == root.resolve()
-        ):
+        )
+
+    @classmethod
+    def release(cls, root: Path) -> None:
+        """Only the setup that took the Mac daemon out of use can release it."""
+        if cls.has_hold(root):
             MAC_HOLD.unlink()
