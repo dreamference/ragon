@@ -19,6 +19,8 @@ let host: HTMLDivElement;
 let root: Root;
 let schedule: { enabled: boolean; window: string; pausedUntil?: string; queue: object[]; finished: object[]; reports: string[] };
 let refuse: boolean;
+/** The hours the node keeps in place of the ones sent to it. */
+let stored: string | undefined;
 let fake: ReturnType<typeof fakeNode>;
 
 const field = () => host.querySelector<HTMLInputElement>('input[name="window"]')!;
@@ -37,13 +39,13 @@ async function change(name: string): Promise<void> {
   await settled(fake, before, "night.status");
 }
 
-async function show(): Promise<void> {
+async function show(offers = ["night.enable", "night.pause", "night.resume"]): Promise<void> {
   fake = fakeNode({
-    risks: { "night.status": "read", "night.enable": "change", "night.pause": "change", "night.resume": "change" },
+    risks: Object.fromEntries([["night.status", "read"], ...offers.map(action => [action, "change"])]),
     read: action => action === "night.status" ? structuredClone(schedule) : undefined,
     act(action, inputs) {
       if (refuse) return { summary: "", ok: false };
-      if (action === "night.enable") schedule = { ...schedule, enabled: true, window: String(inputs.window) };
+      if (action === "night.enable") schedule = { ...schedule, enabled: true, window: stored ?? String(inputs.window) };
       else if (action === "night.pause") schedule = { ...schedule, pausedUntil: "tomorrow 06:00" };
       else schedule = { ...schedule, pausedUntil: undefined };
       return { summary: "" };
@@ -51,12 +53,13 @@ async function show(): Promise<void> {
   });
   const transport = await connectAdmin(fake.send, true);
   await act(async () => root.render(<AdminPage area="night" {...{ node, session, transport }} openJob={() => {}} />));
-  await vi.waitFor(async () => { await act(async () => {}); expect(field()).not.toBeNull(); });
+  await vi.waitFor(async () => { await act(async () => {}); expect(host.querySelector('section[aria-label="Night Shift"]')).not.toBeNull(); });
 }
 
 beforeEach(() => {
   schedule = { enabled: false, window: "22:00-06:00", queue: [], finished: [], reports: [] };
   refuse = false;
+  stored = undefined;
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -93,6 +96,35 @@ describe("the hours of the Night Shift (#3426)", () => {
     expect(fake.received).toEqual([]);
     expect(host.querySelector('section[aria-label="Night Shift"] [role="status"]')?.textContent).toBe("Use the form 22:00-06:00.");
     expect(state()).toBe("Night Shift is off.");
+  });
+
+  // Without the right to set them the hours are plain text, which the page has only from the node's answer.
+  it("shows the hours of the schedule it reads again after a change", async () => {
+    await show(["night.pause", "night.resume"]);
+    const hours = () => [...host.querySelectorAll('section[aria-label="Night Shift"] > h2')].find(each => each.textContent === "Hours")!.nextElementSibling!;
+    expect(field()).toBeNull();
+    expect(hours().textContent).toBe("22:00-06:00");
+    schedule = { ...schedule, window: "20:00-04:00" };
+    await change("Pause");
+    expect(hours().textContent).toBe("20:00-04:00");
+  });
+
+  // Expected to fail until bug #4056 is fixed: the field keeps the hours it was first drawn with, or the typed ones.
+  it.fails("shows in the field the hours the node kept, not the typed ones (bug #4056)", async () => {
+    await show();
+    stored = "23:30-05:00";
+    await typeInto(field(), "23:30-05:15");
+    await change("Enable with these hours");
+    if (fake.received[0].inputs.window !== "23:30-05:15" || state() !== "Night Shift is on.") return; // not this bug
+    expect(field().value).toBe("23:30-05:00");
+  });
+
+  it.fails("shows in the field the hours changed elsewhere, once read again (bug #4056)", async () => {
+    await show();
+    if (field().value !== "22:00-06:00") return; // not this bug
+    schedule = { ...schedule, window: "20:00-04:00" };
+    await change("Pause");
+    expect(field().value).toBe("20:00-04:00");
   });
 
   it("says so when the node refuses, and the shift stays off", async () => {
