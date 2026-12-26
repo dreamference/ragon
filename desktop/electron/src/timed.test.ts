@@ -7,13 +7,19 @@ import path from "node:path";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { LET_GO, NOT_HELD, quoteArgument, windowsOutcome } from "../../shared/leader";
-import { execTimed } from "../../shared/server";
+import { undoErrorWords } from "../../ui/src/desk-undo";
+import { CUT_SHORT, LEFT_ENDED, MAY_HAVE_RUN, NOT_HELD, quoteArgument, windowsOutcome } from "../../shared/leader";
+import { execTimed, resultLost, type TimedError } from "../../shared/server";
+import { runRagon } from "./account";
 import { advise, advisorStatus } from "./advisor";
 import { airgappedOn, setDefault } from "./airgapped";
-import { listSnapshots } from "./desk-undo";
+import { composePrompt } from "./ask";
+import { listSnapshots, undo } from "./desk-undo";
+import { docsAdd, docsStatus } from "./docs";
+import { addTask } from "./night";
+import { Nodes } from "./nodes";
 import { command } from "./platform";
-import { nodeScript } from "./test-ragon";
+import { holderStandIn, nodeScript } from "./test-ragon";
 
 // The program that holds a Windows call, as it is started: a test may change its script, or refuse its start.
 const holder = vi.hoisted(() => ({ change: (script: string) => script }));
@@ -27,12 +33,36 @@ afterEach(() => { holder.change = (script) => script; });
 
 const ROOT = path.join(__dirname, "..", "..", "..");
 
+/** Advice to run a command again: only where it certainly did not run. */
+const AGAIN = /again|retry|repeat/i;
+
+/** How far the holder of a Windows call had come when it was lost, and what is known of the program then (#4178). */
+const LOST: [when: string, says: string, ran: "no" | "maybe" | "yes", code: string, why: string][] = [
+  ["before it said anything", "", "no", "ERR_NOT_HELD", NOT_HELD],
+  ["as it could not make the job", "unheld\n", "no", "ERR_NOT_HELD", NOT_HELD],
+  ["as Windows did not know the job at the start", "starting\nfailed 87\n", "no", "ERR_NOT_HELD", NOT_HELD],
+  ["between its word before the start and the one after it", "starting\n", "maybe", "ERR_MAY_HAVE_RUN", MAY_HAVE_RUN],
+  ["in the middle of its first word", "star", "maybe", "ERR_MAY_HAVE_RUN", MAY_HAVE_RUN],
+  ["while the program ran", "starting\nstarted\n", "maybe", "ERR_MAY_HAVE_RUN", CUT_SHORT],
+  ["as Windows did not give the exit status", "starting\nstarted\nlost\n", "maybe", "ERR_MAY_HAVE_RUN", CUT_SHORT],
+  ["after the program's end, before the release", "starting\nstarted\nexit 0\n", "yes", "ERR_LEFT_ENDED", LEFT_ENDED],
+  ["as Windows did not release what was left", "starting\nstarted\nexit 0\nkept\n", "yes", "ERR_LEFT_ENDED", LEFT_ENDED],
+];
+
 const running = (pid: number) => {
   try {
     process.kill(pid, 0);
     return true;
   } catch {
     return false;
+  }
+};
+/** Ends `pid` after a test; it may be ending by itself just then. */
+const stop = (pid: number) => {
+  try {
+    if (pid > 0) process.kill(pid, "SIGKILL");
+  } catch {
+    // Gone.
   }
 };
 /** Whether `pid` is gone, waiting up to 5 s for the system to clear it away. */
@@ -99,6 +129,104 @@ describe("a time limit on a call through a shell", () => {
     });
   });
 
+  describe.skipIf(process.platform === "win32")("where the holder of a Windows call is lost", () => {
+    let dir = "";
+    let ragon = "";
+    beforeEach(() => {
+      dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-timed-")));
+      ragon = path.join(dir, "ragon");
+      fs.writeFileSync(ragon, "", { mode: 0o755 });
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const lose = (told: Parameters<typeof holderStandIn>[1]) => {
+      const holder = holderStandIn(dir, told);
+      vi.stubEnv("SystemRoot", holder.root);
+      return holder;
+    };
+    const call = (timeout = 10_000, look?: string) =>
+      new Promise<{ error: TimedError | null; stderr: string }>((resolve) =>
+        execTimed(ragon, ["x"], { timeout, shell: false, look }, (error, _stdout, stderr) => resolve({ error, stderr })));
+
+    it.each(LOST)("%s", async (_when, says, ran, code, why) => {
+      const holder = lose({ says, prints: "done\n" });
+      const { error } = await call(10_000, "Look here.");
+      expect(error).toMatchObject({ ran, code, message: ran === "no" ? why : `${why} Look here.` });
+      expect(AGAIN.test(error!.message)).toBe(ran === "no");
+      expect(holder.started()).toHaveLength(says.startsWith("starting") ? 1 : 0);
+    }, 20_000);
+
+    it.each([
+      ["before it said anything", "", "no", "no answer within 1500 ms: the command had not started"],
+      ["while Windows started the program", "starting\n", "maybe", "no answer within 1500 ms: the command was ended, and may have done all of its work or only a part. Look here."],
+      ["while the program ran", "starting\nstarted\n", "maybe", "no answer within 1500 ms: the command was ended, and may have done all of its work or only a part. Look here."],
+      ["while something behind the program held its output", "starting\nstarted\nexit 0\n", "maybe", "no answer within 1500 ms: the command was ended, and may have done all of its work or only a part. Look here."],
+    ])("at the time limit, %s", async (_when, says, ran, message) => {
+      lose({ says, stays: true });
+      expect((await call(1500, "Look here.")).error).toMatchObject({ killed: true, ran, message });
+    }, 15_000);
+
+    it("is not where the program ended by itself, and an error of the program is no such loss", async () => {
+      lose({ says: "starting\nstarted\nexit 3\nreleased\n", errors: "why\n" });
+      const { error, stderr } = await call();
+      expect(error).toMatchObject({ code: 3, killed: false });
+      expect(error!.ran).toBeUndefined();
+      expect(resultLost(error, stderr)).toBeNull();
+    });
+
+    // What was printed before the loss reads like a success: no caller may pass it on as the answer or the reason.
+    describe.each(LOST.filter(([, , ran]) => ran !== "no").filter(([, says]) => ["starting\n", "starting\nstarted\n", "starting\nstarted\nexit 0\n"].includes(says)))("a caller: %s", (_when, says, _ran, _code, why) => {
+      const reason = (promise: Promise<unknown>) => promise.then(() => "it worked", (error: Error) => error.message);
+
+      it("the advisor", async () => {
+        lose({ says, prints: "level: off\n" });
+        const chat = { cwd: null, thread: null };
+        expect((await advisorStatus(ragon, chat)).state).toBe("unknown");
+        expect(await advise(ragon, "why?", chat)).toEqual({ ok: false, reason: `${why} The advisor may have been asked; its answer did not arrive.` });
+      });
+
+      it("the switch of the air-gap level, and the level itself", async () => {
+        lose({ says, prints: '{"level":"off","source":"default"}' });
+        expect(await airgappedOn(ragon, null, null)).toBe(true);
+        expect(await reason(setDefault(ragon, "on"))).toBe(`${why} Look at the air-gap level before you rely on it.`);
+      });
+
+      it("undo, in the main process and on the page", async () => {
+        const [home, work] = [path.join(dir, "home"), path.join(dir, "work")];
+        fs.mkdirSync(home);
+        fs.mkdirSync(work);
+        const store = path.join(home, ".ragon");
+        const record = path.join(store, "desk", "undo", createHash("sha256").update(work).digest("hex"));
+        fs.mkdirSync(record, { recursive: true });
+        fs.writeFileSync(path.join(record, "snapshots.json"), "[]");
+        const list = JSON.stringify([{ id: 1, created_at: 1, task_id: "t", kind: "before_change", task_start: true }]);
+        const holder = lose({ says, prints: '{"restored":{"id":1}}', well: { when: "--list", prints: list } });
+        const said = await reason(undo(ragon, work, "t", "change", home, { ...process.env, CODEX_HOME: store }));
+        expect(said).toBe(`It is not certain that the undo worked. ${why} Look at the files in the folder: each may be as before the undo or after it.`);
+        expect(undoErrorWords(new Error(said))).toBe(said);
+        expect(holder.started()).toHaveLength(2);
+      });
+
+      it("the account, the nodes, tonight's tasks, the documents and a prompt", async () => {
+        const node = JSON.stringify({ thisMachine: "client", nodes: [{ name: "n1", choice: "n1" }] });
+        lose({ says, prints: "done\n", errors: "first\nlast\n", well: { when: "node list", prints: node } });
+        const nodes = new Nodes();
+        await nodes.list(ragon);
+        const printed = " It had printed: last";
+        expect(await reason(runRagon(ragon, ["login"], process.env))).toBe(`${why} Look at the sign-in state.${printed}`);
+        expect(await reason(nodes.use(ragon, "n1"))).toBe(`${why} Look at which node is in use.${printed}`);
+        expect(await reason(addTask(ragon, dir, "tidy up", null))).toBe(`${why} Look at the list of tasks.${printed}`);
+        expect(await reason(docsAdd(ragon, dir))).toBe(`${why} Look at the folders and their state in Your documents.${printed}`);
+        expect(await reason(docsStatus(ragon))).toBe(`${why} It only reads, so it changed nothing.${printed}`);
+        const composed = await reason(composePrompt(ragon, "work", path.join(dir, "cwd"), process.env));
+        expect(composed).toBe(`the work prompt could not be composed: ${why} It only reads, so it changed nothing.`);
+      }, 20_000);
+    });
+  });
+
   it("reports failure past the limit after the launcher already ended well", async () => {
     // Started by Node: it holds the output, and has no console window on Windows.
     const start = `require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true, windowsHide: true }).unref(); console.log("ready");`;
@@ -126,7 +254,7 @@ describe("a time limit on a call through a shell", () => {
         expect(pid).toBeGreaterThan(0);
         expect(await gone(pid)).toBe(true);
       } finally {
-        if (running(pid)) process.kill(pid, "SIGKILL");
+        stop(pid);
       }
     }, 15_000);
 
@@ -160,7 +288,7 @@ describe("a time limit on a call through a shell", () => {
         expect(kill.mock.calls.filter(([target]) => target < 0)).toEqual([]);
       } finally {
         kill.mockRestore();
-        if (pid && running(pid)) process.kill(pid, "SIGKILL");
+        stop(pid);
       }
     }, 15_000);
 
@@ -177,7 +305,7 @@ describe("a time limit on a call through a shell", () => {
         expect(running(pid)).toBe(true);
       } finally {
         kill.mockRestore();
-        if (pid && running(pid)) process.kill(pid, "SIGKILL");
+        stop(pid);
       }
     }, 15_000);
 
@@ -218,7 +346,7 @@ describe("a time limit on a call through a shell", () => {
       await new Promise((resolve) => setTimeout(resolve, 1000));
       expect(running(pid)).toBe(true);
     } finally {
-      if (pid && running(pid)) process.kill(pid, "SIGKILL");
+      stop(pid);
     }
   }, 30_000);
 
@@ -242,7 +370,7 @@ describe("a time limit on a call through a shell", () => {
       await new Promise((resolve) => setTimeout(resolve, 1500));
       expect(running(pid)).toBe(true);
     } finally {
-      if (pid && running(pid)) process.kill(pid, "SIGKILL");
+      stop(pid);
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
     }
   }, 40_000);
@@ -264,12 +392,12 @@ describe("a time limit on a call through a shell", () => {
 });
 
 it("takes the program's end only from what its holder said, and only in full", () => {
-  expect(windowsOutcome("started\nexit 143\nreleased\n")).toEqual({ code: 143, signal: null });
-  // Neither the holder's silence nor a job it could not make has started anything.
-  for (const said of ["", "unheld\n", "failed 87\n", "failed 50\n"]) expect(windowsOutcome(said)).toMatchObject({ code: null, unheld: NOT_HELD });
-  // Windows did not take the limit off, or the holder was ended: what the run left has ended with it.
-  for (const said of ["started\n", "started\nexit 0\n", "started\nexit 0\nkept\n", "started\nlost\n"]) expect(windowsOutcome(said)).toMatchObject({ code: null, unheld: LET_GO });
-  expect([2, 5, 193].map((error) => windowsOutcome(`failed ${error}\n`).failed)).toEqual(["ENOENT", "EACCES", "UNKNOWN"]);
+  expect(windowsOutcome("starting\nstarted\nexit 143\nreleased\n")).toEqual({ code: 143, signal: null });
+  for (const [, said, ran, , why] of LOST) expect(windowsOutcome(said)).toEqual({ code: null, signal: null, lost: { ran, why } });
+  expect(windowsOutcome("starting\nfailed 50\n").lost).toEqual({ ran: "no", why: NOT_HELD });
+  // A word that did not arrive whole, or that could not be read, is not taken for another one.
+  for (const said of ["starting\nfailed 5", "?", "unheld"]) expect(windowsOutcome(said).lost?.ran).toBe("maybe");
+  expect([2, 5, 193].map((error) => windowsOutcome(`starting\nfailed ${error}\n`).failed)).toEqual(["ENOENT", "EACCES", "UNKNOWN"]);
 });
 
 it("quotes an argument as Windows programs read it", () => {
@@ -504,6 +632,37 @@ describe.runIf(process.platform === "win32")("the time limit of a call to a real
       process.env.SystemRoot = root;
     }
   }, 30_000);
+
+  // The holder itself, ended without a word at each moment; the program writes a file, prints, and stays or ends.
+  const END = "TerminateProcess(GetCurrentProcess(), 0);";
+  it.each<[string, (script: string, seen: string) => string, string, string, boolean]>([
+    ["before its first word", (script) => script.replace('if (!Say("starting"))', `${END} $&`), "ERR_NOT_HELD", NOT_HELD, false],
+    ["whose first word cannot be said", (script) => script.replace('if (!Say("starting"))', "CloseHandle(Descriptor(5)); $&"), "ERR_NOT_HELD", NOT_HELD, false],
+    ["just before the start", (script) => script.replace("if (!CreateProcessW", `${END} $&`), "ERR_MAY_HAVE_RUN", MAY_HAVE_RUN, false],
+    ["after the start, before it says so", (script, seen) => script.replace('Say("started");', `${seen} ${END} $&`), "ERR_MAY_HAVE_RUN", MAY_HAVE_RUN, true],
+    ["while the program runs", (script, seen) => script.replace('Say("started");', `$& ${seen} ${END}`), "ERR_MAY_HAVE_RUN", CUT_SHORT, true],
+    ["after the program's end", (script) => script.replace("control.ReadByte(); Leave(Limit", `${END} $&`), "ERR_LEFT_ENDED", LEFT_ENDED, true],
+    ["and Windows does not release what is left", (script) => script.replace("Limit(job, false)", "false"), "ERR_LEFT_ENDED", LEFT_ENDED, true],
+  ])("tells what is known of the program where its holder is lost %s (#4178)", async (_when, change, code, why, ran) => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-timed-"));
+    const marker = path.join(dir, "ran");
+    let changed = false;
+    holder.change = (script) => {
+      const now = change(script, `while (!File.Exists("${marker.replaceAll("\\", "/")}")) System.Threading.Thread.Sleep(20);`);
+      changed = now !== script;
+      return now;
+    };
+    const stays = why === MAY_HAVE_RUN || why === CUT_SHORT;
+    const error = await new Promise<TimedError | null>((resolve) =>
+      execTimed(process.execPath, ["-e", `require("fs").writeFileSync(${JSON.stringify(marker)}, "x"); console.log("done"); ${stays ? "setInterval(() => {}, 1000);" : ""}`],
+        { timeout: 60_000, shell: false, windowsHide: true, look: "Look here." }, (failed) => resolve(failed)));
+    expect(changed).toBe(true);
+    // Not the time limit: what was lost is the holder.
+    expect(error?.killed).toBeUndefined();
+    expect(error).toMatchObject({ code, message: code === "ERR_NOT_HELD" ? why : `${why} Look here.` });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(fs.existsSync(marker)).toBe(ran);
+  }, 70_000);
 
   it("holds a call with the system's own modules, whatever the caller's environment names", async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-timed-"));

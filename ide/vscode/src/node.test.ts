@@ -50,6 +50,24 @@ describe("the binary finder (T3, spec 3.2)", () => {
   it("Windows looks for ragon.exe on PATH", () => {
     expect(findRagon({ env: { Path: "C:\\tools" }, platform: "win32", isFile: files("C:\\tools\\ragon.exe") })).toEqual({ path: "C:\\tools\\ragon.exe", via: "path" });
   });
+  it("reads paths by the rules of the platform it is given, whatever it runs on (#4179)", () => {
+    const asked: string[] = [];
+    const none = (candidate: string) => { asked.push(candidate); return false; };
+    // A backslash is a letter of a name here, and the drive is nobody's.
+    findRagon({ env: { PATH: "/opt/a\\b:C:\\tools:\\tools" }, platform: "linux", home: "/h", isFile: none });
+    expect(asked).toEqual(["/opt/a\\b/ragon", "/h/.local/bin/ragon"]);
+    asked.length = 0;
+    findRagon({ env: { PATH: "/usr/bin" }, platform: "darwin", home: "/h", isFile: none });
+    expect(asked).toEqual(["/usr/bin/ragon", "/h/.local/bin/ragon", "/Applications/Ragon.app/Contents/Resources/ragon", "/h/Applications/Ragon.app/Contents/Resources/ragon"]);
+    asked.length = 0;
+    findRagon({ env: { Path: "rel;C:x;D:\\a b;\\\\srv\\share", LOCALAPPDATA: "E:\\local" }, platform: "win32", isFile: none });
+    expect(asked).toEqual(["D:\\a b\\ragon.exe", "\\\\srv\\share\\ragon.exe", "E:\\local\\Programs\\Ragon\\bin\\ragon.exe"]);
+    // Only a path without a drive gets one, from where there are drives.
+    const drive = process.platform === "win32" ? process.cwd().slice(0, 2) : "";
+    const all = () => true;
+    expect(findRagon({ setting: "\\tools\\ragon.exe", platform: "win32", isFile: all })?.path).toBe(`${drive}\\tools\\ragon.exe`);
+    expect(findRagon({ env: { Path: "\\tools" }, platform: "win32", isFile: all })?.path).toBe(`${drive}\\tools\\ragon.exe`);
+  });
   it("4: nothing found offers the install command and the release page only", () => {
     expect(findRagon({ env: { PATH: "/usr/bin" }, platform: "linux", home: "/h", isFile: files() })).toBeNull();
     const posix = notInstalled(undefined, "linux");

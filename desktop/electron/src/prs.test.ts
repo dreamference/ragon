@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import ghFields from "./fixtures/gh-pr-json-fields.json";
 import { activity as comments, branchName, ghEnv, handle, list, prNumber, review, view, type Gate, type Message } from "./prs";
@@ -32,6 +32,15 @@ describe("the pull-request tab's gh", () => {
 // The stand-in is a script with a shebang, which Windows runs only through a shell; prs.ts runs gh.exe
 // without one, as it should, so the two tests that reach the stand-in run on Linux and macOS.
 const scriptOnly = process.platform === "win32";
+
+// The limits are a minute and more: a test may shorten them.
+const limit = vi.hoisted(() => ({ ms: 0 }));
+vi.mock("node:child_process", async (original) => {
+  const real = await original<typeof import("node:child_process")>();
+  const execFile = (file: string, args: string[], options: object, done: () => void) => real.execFile(file, args, limit.ms ? { ...options, timeout: limit.ms } : options, done);
+  return { ...real, execFile, default: { ...real, execFile } };
+});
+afterEach(() => { limit.ms = 0; });
 
 describe("the tab's comments and reviews, and Create pull request", () => {
   let dir = "";
@@ -118,6 +127,15 @@ else if (args[1] === "create") console.log("https://github.example/acme/fetcher/
     await handle(create({ title: "Log every retry" }), gate("off"));
     expect(ran()[1].args).toEqual(["pr", "create", "--title=Log every retry", "--body="]);
   });
+
+  it.skipIf(scriptOnly)("says what may have been done where gh was ended at its limit (#4178)", async () => {
+    fs.writeFileSync(path.join(dir, "gh"), '#!/usr/bin/env node\nprocess.stderr.write("Creating pull request"); setInterval(() => {}, 1000);\n');
+    limit.ms = 1000;
+    const said = (message: Message) => handle(message, gate("off")).then(() => "it worked", (error: Error) => error.message);
+    expect(await said(create({ title: "x" }))).toBe("gh did not finish within 120 s and was ended. The pull request may be open all the same: look at the list of pull requests.");
+    expect(await said({ type: "pr/review", root: dir, number: 5, verdict: "approve", body: "" })).toBe("gh did not finish within 60 s and was ended. The review may have been sent all the same: look at the pull request.");
+    expect(await said({ ...activity, root: dir } as Message)).toBe("gh did not finish within 60 s and was ended.");
+  }, 20_000);
 
   // The stand-in answers any field name; a real `gh` refuses one it does not know ("Unknown JSON field").
   // The fixture pins the names gh accepts, so a misspelled one in prs.ts fails here.

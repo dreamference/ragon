@@ -521,6 +521,24 @@ describe("git on a Mac without the Command Line Tools", () => {
   });
 });
 
+describe("git ended at its time limit (#4178)", () => {
+  it.skipIf(process.platform === "win32")("may have done its work, and says what to look at; one that only reads says no more than that", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-git-slow-"));
+    nodeScript(dir, "git", 'if (process.argv.includes("config")) process.exit(0); process.stderr.write("Everything up-to-date"); setInterval(() => {}, 1000);\n');
+    const savedPath = process.env.PATH;
+    process.env.PATH = [dir, savedPath].join(path.delimiter);
+    const said = (args: string[]) => git.git(dir, args, undefined, 1000).then(() => "it worked", (error: Error) => error.message);
+    try {
+      expect(await said(["push", "--porcelain"])).toBe("git push did not finish within 1 s and was ended. It may have done all of its work or only a part. Look at the repository's status and log, and at the branch on the remote.");
+      expect(await said(["commit", "--quiet"])).toBe("git commit did not finish within 1 s and was ended. It may have done all of its work or only a part. Look at the repository's status and log.");
+      expect(await said(["status"])).toBe("git status did not finish within 1 s and was ended.");
+    } finally {
+      process.env.PATH = savedPath;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+});
+
 describe("git given input it does not read", () => {
   it.skipIf(process.platform === "win32")("answers with git's refusal, and the pipe it closed throws nothing", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-git-closed-"));

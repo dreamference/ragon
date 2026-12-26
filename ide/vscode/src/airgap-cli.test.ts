@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
+import { holderStandIn } from "../../../desktop/electron/src/test-ragon";
 import { MAX_DIAGNOSTIC_CHARS, MAX_DIAGNOSTIC_LINES, MAX_SELECTION_CHARS, applyContext, truncateChars, type IdeContext } from "./context";
 import { toWireContext } from "./ipc";
 import { readAirgapped, writeAirgappedDefault } from "./node";
@@ -82,6 +83,26 @@ describe.skipIf(!posix)("writeAirgappedDefault", () => {
     const r = fakeRagon("");
     await expect(writeAirgappedDefault(r.bin, "maybe" as never)).rejects.toThrow("off or on");
     expect(() => r.log()).toThrow();
+  });
+  it.each([
+    ["starting\n", "Ragon lost this command while Windows was starting it, so it may have run. Look at the air-gap level before you rely on it."],
+    ["starting\nstarted\nexit 0\n", "This command ran and ended, but Windows may have ended what it left running. Look at the air-gap level before you rely on it."],
+  ])("does not say what it printed where Windows lost it after %j (#4178)", async (says, message) => {
+    const own = mkdtempSync(path.join(dir, "lost-"));
+    const holder = holderStandIn(own, { says, prints: "default is on" });
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const root = process.env.SystemRoot;
+    process.env.SystemRoot = holder.root;
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      await expect(writeAirgappedDefault(fakeRagon("").bin, "on")).rejects.toThrow(new Error(message));
+      expect((await readAirgapped(fakeRagon("").bin, null)).source.startsWith("unknown")).toBe(true);
+      expect(holder.started()[0]).toMatch(/airgapped default on$/);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      if (root === undefined) delete process.env.SystemRoot;
+      else process.env.SystemRoot = root;
+    }
   });
   it("runs `airgapped default <level>` and returns trimmed stdout", async () => {
     const r = fakeRagon("default is on\n");
