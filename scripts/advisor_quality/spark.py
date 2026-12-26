@@ -13,8 +13,9 @@ Every answer comes here as soon as it is written, is checked, and is kept in spa
 Exit code: 0 done, 1 something is wrong (it is said what), 75 not now: give the same command again.
 """
 
-import base64
+import fcntl
 import hashlib
+import base64
 import io
 import json
 import math
@@ -86,6 +87,11 @@ def replace(path: Path, data: bytes) -> None:
         out.flush()
         os.fsync(out.fileno())
     fresh.replace(path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def source(name: str) -> Path:
@@ -522,11 +528,44 @@ def add(pair: Pair) -> int:
         return 1
     path, manifest = HERE / MORE, HERE / "MANIFEST"
     path.parent.mkdir(exist_ok=True)
-    others = [x for x in manifest.read_text(encoding="utf-8").splitlines() if x.split()[1] != MORE]
-    replace(path, pair.answers.data())
-    replace(manifest, ("\n".join([*others, f"{sha256(path)}  {MORE}"]) + "\n").encode())
+    if path.exists():
+        if path.read_bytes() != pair.answers.data():
+            say("the sealed reference differs from these answers")
+            return 1
+        return 0
+    data = pair.answers.data()
+    before = manifest.read_bytes()
+    after = before.rstrip(b"\n") + f"\n{hashlib.sha256(data).hexdigest()}  {MORE}\n".encode()
+    journal = FOLDER / "install.json"
+    replace(journal, json.dumps([sha256(manifest), hashlib.sha256(after).hexdigest(),
+                                 hashlib.sha256(data).hexdigest()]).encode())
+    replace(path, data)
+    replace(manifest, after)
+    journal.unlink()
     say(f"{MORE} sha256 {sha256(path)}, MANIFEST sha256 {sha256(manifest)}")
     return 0
+
+
+def resume_install() -> None:
+    """Finish the exact manifest update recorded before publishing a new reference."""
+    journal = FOLDER / "install.json"
+    if not journal.exists():
+        return
+    old, new, content = read(journal)
+    manifest, target = HERE / "MANIFEST", HERE / MORE
+    if sha256(manifest) == new and sha256(target) == content:
+        journal.unlink()
+        return
+    if sha256(manifest) != old:
+        raise SystemExit("manifest changed during reference installation")
+    if target.exists():
+        if sha256(target) != content:
+            raise SystemExit("reference changed during installation")
+        after = manifest.read_bytes().rstrip(b"\n") + f"\n{content}  {MORE}\n".encode()
+        if hashlib.sha256(after).hexdigest() != new:
+            raise SystemExit("inconsistent reference installation record")
+        replace(manifest, after)
+    journal.unlink()
 
 
 def end_once(*_: object) -> None:
@@ -540,15 +579,22 @@ def main(argv: list[str]) -> int:
     """Runs one command."""
     for sign in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sign, end_once)
-    match argv:
-        case ["ship"]:
-            return Pair().ship()
-        case ["run", until]:
-            return run(Pair(), booking_end(until))
-        case ["restore"]:
-            return 0 if Boxes().restore((0, 1), time.time() + RESTORE_LIMIT_S) else 1
-        case ["add"]:
-            return add(Pair())
+    if argv == ["restore"]:
+        return 0 if Boxes().restore((0, 1), time.time() + RESTORE_LIMIT_S) else 1
+    with (FOLDER / "controller.lock").open("a") as controller:
+        try:
+            fcntl.flock(controller, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            say("another controller is writing this kit")
+            return NOT_NOW
+        match argv:
+            case ["ship"]:
+                return Pair().ship()
+            case ["run", until]:
+                return run(Pair(), booking_end(until))
+            case ["add"]:
+                resume_install()
+                return add(Pair())
     print(__doc__)
     return 2
 

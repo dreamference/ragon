@@ -98,6 +98,8 @@ python3 spark.py run 2026-12-27T08:00Z    # holds until all is there or the book
 python3 spark.py add                      # refs/more/spark-376-600.jsonl and its line in MANIFEST
 ```
 
+If reference installation is interrupted, repeat `python3 spark.py add`. It finishes the recorded manifest update. A simultaneous writer to the same kit returns 75.
+
 **One hold** is planned for 58 minutes from the first GPU lock on, or until the booking ends if that is sooner. The work ends 15 minutes before that, and those are kept for the way back: it took 6 minutes as a rule and 12 once. The lock is not given back to keep the time: a server that starts slower than ever before keeps it longer, 40 minutes at most. Between two holds are 150 seconds. In a hold:
 
 1. Stage 1, then stage 0 takes the GPU lock of its box. Each box ends its work by its own clock; it needs no word from here for that.
@@ -117,7 +119,7 @@ Exit code 0: done. 75: the booking had no room for more; give the command again 
 | `A MODEL SERVER IS NOT BACK`, or `a hold left its model server stopped` | `python3 spark.py restore`; it waits for the lock, and says for each box whether the server answers |
 | `two holds in a row failed or gave nothing` | the lines above say why; after the repair give `run` again |
 | `was answered and is not whole in the file` | make room on the disk of stage 0 |
-| `WRONG` | nothing more is asked. The box does not run the recorded program or checkpoint; the answers cannot be used |
+| `WRONG` | nothing more is asked. The box does not run the recorded program or checkpoint; the answers cannot be used. The first rejection stays in `spark/rejected.txt` and also bars `add`. Keep the rejected kit for diagnosis |
 
 Each box has a separate recovery owner that holds the GPU lock while its guard and worker run. It restores service even when both disappear together. A reboot or loss of the recovery owner leaves the hold marker on disk. Run `spark.py restore` after the box returns. A failed restore also leaves the marker and bars a new booking until explicit recovery succeeds.
 
