@@ -132,5 +132,6 @@
   "cardDelete": "Supprimer : {file}",
   "cardChange": "Modifier : {file}",
   "cardMove": "Déplacer de : {from}\nDéplacer vers : {to}",
-  "approvalNotOffered": "Cette demande ne propose pas d'être acceptée une seule fois, elle ne peut donc pas être acceptée ici."
+  "approvalNotOffered": "Cette demande ne propose pas d'être acceptée une seule fois, elle ne peut donc pas être acceptée ici.",
+  "diffNotWhole": "Cette fenêtre ne montre pas toute la demande : répondez-y sur sa carte"
 }

@@ -102,6 +102,7 @@ class ApprovalScopeTest {
     )
 
     @Test fun everyFieldOfTheProtocolIsOnTheCard() {
+        val wrong = ArrayList<String>()
         for ((method, type) in mapOf(
             command to "CommandExecutionRequestApprovalParams", fileChange to "FileChangeRequestApprovalParams",
         )) {
@@ -109,20 +110,19 @@ class ApprovalScopeTest {
             val asking = fieldsOf(type) - askNothing.getValue(method) - "availableDecisions"
             assertEquals(asking, samples.getValue(method).keys, "$type: a field the card is not known to show")
             assertEquals(asking, ApprovalScope.WORDED.getValue(method), type)
-            val wrong = ArrayList<String>()
             for ((field, sample) in samples.getValue(method)) {
                 val (value, words) = sample
                 val card = Rig().ask(method, mapOf(field to value))
-                if (words !in shown(card) || card.scope.unshown.isNotEmpty() || card.acceptDisabled) wrong.add("$field: ${shown(card)}")
+                if (words !in shown(card) || card.scope.unshown.isNotEmpty() || card.acceptDisabled) wrong.add("$type.$field: ${shown(card)}")
             }
             // A field that asks for nothing adds no line and stops nothing.
             assertEquals(askNothing.getValue(method), silent.getValue(method).keys, type)
             for ((field, value) in silent.getValue(method)) {
                 val card = Rig().ask(method, mapOf(field to value))
-                if (shown(card) != shown(Rig().ask(method, emptyMap())) || card.acceptDisabled) wrong.add("$field: ${shown(card)}")
+                if (shown(card) != shown(Rig().ask(method, emptyMap())) || card.acceptDisabled) wrong.add("$type.$field: ${shown(card)}")
             }
-            assertEquals(emptyList(), wrong, type)
         }
+        assertEquals(emptyList(), wrong)
     }
 
     @Test fun everyPartOfAPermissionRequestIsInWords() {

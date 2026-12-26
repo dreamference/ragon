@@ -130,6 +130,7 @@ object ApprovalText {
                 "sessionLimit" -> "sessionLimit"
                 "unshown" -> "approvalUnshown"
                 "notOffered" -> "approvalNotOffered"
+                "diffNotWhole" -> "diffNotWhole"
                 else -> "approvalRefused"
             },
         )
@@ -264,37 +265,70 @@ class ApprovalCoordinator(
     private fun recordFor(approval: PendingApproval): FileChangeRecord? =
         items[itemKey(approval.threadId, approval.itemId)]?.takeIf { it.turnId == approval.turnId }
 
+    /** The files of a change request; null when its change list is not known or one of them is not in the project. */
+    private fun filesOf(approval: PendingApproval): List<ResolvedFile>? {
+        val files = recordFor(approval)?.let(::changePaths).orEmpty().map { resolve(it, approval.threadId) ?: return null }
+        return files.distinctBy { it.fsPath }.takeIf { it.isNotEmpty() }
+    }
+
+    /** The request's fields with what it is about as that is now: the item's command, or its files. */
+    private fun scopeOf(approval: PendingApproval): ApprovalScope {
+        if (approval.kind == ApprovalKind.COMMAND) {
+            return ApprovalScope.of("item/commandExecution/requestApproval", approval.params, itemCommand(approval))
+        }
+        val names = filesOf(approval).orEmpty().map { it.fsPath to ApprovalScope.plainLine(it.displayPath) }
+        return if (ApprovalScope.readsTheSame(names)) approval.scope.copy(unshown = approval.scope.unshown + "changes") else approval.scope
+    }
+
+    /**
+     * The one rule for an answer, as a reason code; null when it may be given. An answer that approves needs a request
+     * that is shown whole and offers it. The card's button and the diff's button ask this, and what sends the answer
+     * asks it again when it goes out. `diff`: the window the answer comes from, which has to show the whole request itself.
+     */
+    private fun refusal(approval: PendingApproval, decision: String, diff: DiffSource? = null): String? = when {
+        decision !in ApprovalScope.APPROVING -> null
+        overloaded -> "sessionLimit"
+        else -> scopeOf(approval).refusal(decision)
+            ?: if (approval.kind == ApprovalKind.FILE_CHANGE && filesOf(approval) == null) "noChangeDetails"
+            else if (diff != null && !diff.showsAllOf(approval)) "diffNotWhole"
+            else null
+    }
+
+    /** The change list a diff was built from, and what it could show of it. */
+    private class DiffSource(val record: FileChangeRecord, val view: DiffView?) {
+        /** Each file has a window of its own, which shows its two texts and nothing else of the request. */
+        fun showsAllOf(approval: PendingApproval): Boolean =
+            record.changes.size == 1 && record.status != "completed" &&
+                view is DiffView.Files && view.files.size == 1 && view.fallback.isEmpty() &&
+                approval.reason == null && approval.grantRoot == null && approval.scope.lines.isEmpty()
+    }
+
     private fun fileCard(approval: PendingApproval): PendingApproval {
         val record = recordFor(approval)
-        val paths = record?.let(::changePaths).orEmpty().associateWith { resolve(it, approval.threadId) }
-        val files = paths.map { (raw, file) -> file?.displayPath ?: raw }.distinct()
-        val checkable = !overloaded && paths.isNotEmpty() && paths.values.none { it == null }
-        val dirty = if (checkable) paths.values.filterNotNull().distinctBy { it.fsPath }.filter { buffers.isDirty(it.fsPath) }
-            else emptyList()
+        val shown = record?.let(::changePaths).orEmpty().map { resolve(it, approval.threadId)?.displayPath ?: it }.distinct()
+        val files = if (overloaded) null else filesOf(approval)
+        val dirty = files.orEmpty().filter { buffers.isDirty(it.fsPath) }
         val message = when {
-            !checkable -> ApprovalText.WAITING_FOR_DETAILS
+            files == null -> ApprovalText.WAITING_FOR_DETAILS
             dirty.isNotEmpty() -> ApprovalText.saveOrRevertFirst(dirty.first().displayPath)
             else -> null
         }
-        return approval.copy(files = files, operations = operations(record, approval), revision = record?.revision,
-            dirtyFiles = dirty.map { it.displayPath },
-            acceptDisabled = !checkable || approval.scope.refusal("accept") != null, dirtyMessage = message)
+        return approval.copy(files = shown, operations = operations(record, approval), revision = record?.revision,
+            dirtyFiles = dirty.map { it.displayPath }, scope = scopeOf(approval),
+            acceptDisabled = refusal(approval, "accept") != null, dirtyMessage = message)
+    }
+
+    /** The command of the item a request names, when it has none of its own. */
+    private fun itemCommand(approval: PendingApproval): ItemCommand? {
+        if (text(approval.params, "command") != null) return null
+        val known = commands[itemKey(approval.threadId, approval.itemId)] ?: return if (commandsLost) ItemCommand(null) else null
+        return known.command.takeIf { known.turnId == null || known.turnId == approval.turnId }
     }
 
     /** A command request as it is now: with the command of the item it names, when it has none of its own. */
-    private fun commandCard(approval: PendingApproval): PendingApproval {
-        val own = text(approval.params, "command")
-        val known = commands[itemKey(approval.threadId, approval.itemId)]
-        val item = when {
-            own != null -> null
-            known == null -> if (commandsLost) ItemCommand(null) else null
-            known.turnId == null || known.turnId == approval.turnId -> known.command
-            else -> null
-        }
-        val scope = ApprovalScope.of("item/commandExecution/requestApproval", approval.params, item)
-        return approval.copy(command = own ?: item?.text, scope = scope,
-            acceptDisabled = overloaded || scope.refusal("accept") != null)
-    }
+    private fun commandCard(approval: PendingApproval): PendingApproval =
+        approval.copy(command = text(approval.params, "command") ?: itemCommand(approval)?.text, scope = scopeOf(approval),
+            acceptDisabled = refusal(approval, "accept") != null)
 
     // ── what the server sends ─────────────────────────────────────────────────────────────────
 
@@ -379,6 +413,9 @@ class ApprovalCoordinator(
     private fun text(params: Map<String, Any?>, key: String): String? =
         (params[key] as? String)?.takeIf { it.isNotBlank() }
 
+    /** The reason, also one of blanks: it is part of the request. */
+    private fun reason(params: Map<String, Any?>): String? = (params["reason"] as? String)?.takeIf { it.isNotEmpty() }
+
     /** One notification or request from the server (after the filter). */
     fun handleServerMessage(message: Map<String, Any?>) {
         val method = message["method"] as? String ?: return
@@ -401,7 +438,7 @@ class ApprovalCoordinator(
                         val item = params["itemId"] as? String
                         if (thread == null || turn == null || item == null) return
                         val entry = PendingApproval(
-                            ApprovalKind.FILE_CHANGE, id!!, thread, turn, item, text(params, "reason"),
+                            ApprovalKind.FILE_CHANGE, id!!, thread, turn, item, reason(params),
                             grantRoot = text(params, "grantRoot"),
                             scope = ApprovalScope.of(method, params),
                         )
@@ -415,7 +452,7 @@ class ApprovalCoordinator(
                         if (thread == null || turn == null || item == null) return
                         val network = Json.asObject(params["networkApprovalContext"]).orEmpty()
                         val entry = PendingApproval(
-                            ApprovalKind.COMMAND, id!!, thread, turn, item, text(params, "reason"),
+                            ApprovalKind.COMMAND, id!!, thread, turn, item, reason(params),
                             cwd = text(params, "cwd"),
                             networkHost = text(network, "host"), networkProtocol = text(network, "protocol"),
                             params = params,
@@ -491,7 +528,7 @@ class ApprovalCoordinator(
             decision, ApprovalSource.PANEL, null, null, card)
 
     private fun consumeFileChange(target: ApprovalIdentity, decision: String, source: ApprovalSource,
-                                  previewRecord: FileChangeRecord?, previewRequest: PendingApproval?,
+                                  diff: DiffSource?, previewRequest: PendingApproval?,
                                   card: PendingApproval? = null): AnswerResult {
         if (decision !in fileDecisions) return AnswerResult.Lost("invalidDecision")
         val event: ApprovalEvent
@@ -503,36 +540,37 @@ class ApprovalCoordinator(
             if (entry.threadId != target.threadId || entry.turnId != target.turnId || entry.itemId != target.itemId) {
                 return AnswerResult.Lost("identityMismatch")
             }
-            entry.scope.refusal(decision)?.let { return AnswerResult.Lost(it) }
-            if (source == ApprovalSource.DIFF && decision in ApprovalScope.APPROVING && !diffShowsAll(entry)) return AnswerResult.Lost("unshown")
-            val record = recordFor(entry)
-            fun cardIsStale() = card != null &&
-                (card.requestToken !== pendingFiles[k]?.requestToken || card.revision != recordFor(entry)?.revision)
-            if (cardIsStale()) return AnswerResult.Lost("staleCard", message = ApprovalText.STALE_CARD)
+            fun stale(): AnswerResult.Lost? = when {
+                card != null && (card.requestToken !== pendingFiles[k]?.requestToken || card.revision != recordFor(entry)?.revision) ->
+                    AnswerResult.Lost("staleCard", message = ApprovalText.STALE_CARD)
+                pendingFiles[k] !== entry || (diff != null && !isNow(diff, entry, previewRequest)) ->
+                    AnswerResult.Lost("staleDiff", message = ApprovalText.STALE_DIFF)
+                else -> null
+            }
+            fun refused(): AnswerResult.Lost? = when (val reason = refusal(entry, decision, diff)) {
+                null -> null
+                "noChangeDetails" -> AnswerResult.Lost(reason, message = ApprovalText.WAITING_FOR_DETAILS)
+                else -> AnswerResult.Lost(reason)
+            }
+            stale()?.let { return it }
+            refused()?.let {
+                if (it.reason == "noChangeDetails") host.notify(ApprovalEvent.Updated(fileCard(entry)))
+                return it
+            }
             if (decision in ApprovalScope.APPROVING) {
-                val paths = record?.let(::changePaths).orEmpty()
-                val files = paths.map { resolve(it, entry.threadId) }
-                if (paths.isEmpty() || files.any { it == null }) {
-                    host.notify(ApprovalEvent.Updated(fileCard(entry)))
-                    return AnswerResult.Lost("noChangeDetails", message = ApprovalText.WAITING_FOR_DETAILS)
-                }
-                if (card != null && (card.files != files.filterNotNull().map { it.displayPath }.distinct() ||
-                        card.operations != operations(record, entry))) {
+                val files = filesOf(entry).orEmpty()
+                if (card != null && (card.files != files.map { it.displayPath }.distinct() || card.operations != operations(recordFor(entry), entry))) {
                     return AnswerResult.Lost("staleCard", message = ApprovalText.STALE_CARD)
                 }
-                val dirty = files.filterNotNull().distinctBy { it.fsPath }.filter { buffers.isDirty(it.fsPath) }
+                val dirty = files.filter { buffers.isDirty(it.fsPath) }
                 if (dirty.isNotEmpty()) {
                     val message = ApprovalText.saveOrRevertFirst(dirty[0].displayPath)
                     host.notify(ApprovalEvent.Updated(fileCard(entry)))
                     return AnswerResult.Lost("dirtyBuffer", dirty.map { it.displayPath }, message)
                 }
             }
-            // A buffer lookup may reenter the coordinator. Validate the displayed change again before sending.
-            if (cardIsStale()) return AnswerResult.Lost("staleCard", message = ApprovalText.STALE_CARD)
-            if (pendingFiles[k] !== entry || (previewRecord != null &&
-                    (entry !== previewRequest || items[itemKey(entry.threadId, entry.itemId)] !== previewRecord))) {
-                return AnswerResult.Lost("staleDiff", message = ApprovalText.STALE_DIFF)
-            }
+            // A buffer lookup may reenter the coordinator. Ask again for what is there now, before sending.
+            (stale() ?: refused())?.let { return it }
             // Out of the pending set before the write: a second answer finds nothing and loses.
             pendingFiles.remove(k)
             if (!host.sendResponse(entry.requestId, decision)) {
@@ -547,8 +585,9 @@ class ApprovalCoordinator(
         return result
     }
 
-    /** A diff shows the files and nothing else of its request. A folder to write in is accepted on the card, which names it. */
-    private fun diffShowsAll(entry: PendingApproval) = entry.grantRoot == null
+    /** Whether the request and the change list a diff was opened for are still the ones that wait. */
+    private fun isNow(diff: DiffSource, entry: PendingApproval, request: PendingApproval?): Boolean =
+        entry === request && items[itemKey(entry.threadId, entry.itemId)] === diff.record
 
     /** The pending file approval for an item, for the diff view's Accept and Decline. */
     fun pendingFor(threadId: String, itemId: String): PendingApproval? =
@@ -567,22 +606,33 @@ class ApprovalCoordinator(
             if (p.threadId != threadId || p.itemId != itemId) return AnswerResult.Lost("identityMismatch")
             val record = items[itemKey(threadId, itemId)] ?: return AnswerResult.Lost("staleDiff")
             if (record.revision != revision) return AnswerResult.Lost("staleDiff", message = ApprovalText.STALE_DIFF)
-            consumeFileChange(ApprovalIdentity(requestId, threadId, p.turnId, itemId), decision, ApprovalSource.DIFF, record, p)
+            consumeFileChange(ApprovalIdentity(requestId, threadId, p.turnId, itemId), decision, ApprovalSource.DIFF,
+                DiffSource(record, viewOf(record)), p)
         }
     }
 
-    class Preview internal constructor(
-        val view: DiffView,
-        internal val record: FileChangeRecord,
-        val pending: PendingApproval?,
-        /** Whether the diff's own Accept may be pressed; what sends the answer asks the same again. */
-        val acceptOffered: Boolean,
-    )
-    fun answerFromDiff(preview: Preview, decision: String): AnswerResult {
-        val p = preview.pending ?: return AnswerResult.Lost("alreadyResolved")
-        return consumeFileChange(ApprovalIdentity(p.requestId, p.threadId, p.turnId, p.itemId), decision,
-            ApprovalSource.DIFF, preview.record, p)
+    /** What a diff shows of an item, and the request that waits for it. */
+    inner class Preview internal constructor(val view: DiffView, private val record: FileChangeRecord, val pending: PendingApproval?) {
+        private val source = DiffSource(record, view)
+
+        /** Whether the diff's own Accept may be pressed now; what sends the answer asks the same again. */
+        val acceptOffered: Boolean get() = synchronized(lock) {
+            pending != null && pendingFiles[key(pending.requestId)].let { it != null && isNow(source, it, pending) } &&
+                refusal(pending, "accept", source) == null
+        }
+
+        /** The title of a window: while the request waits, what happens to the file, and where to answer when it is not here. */
+        fun title(file: FileView): String = title(if (pending == null) file.displayPath else file.operation.replace("\n", ", "))
+        fun title(name: String): String =
+            if (pending == null || acceptOffered) name else "$name · ${Messages.text("diffNotWhole")}"
+
+        internal fun answer(decision: String): AnswerResult {
+            val p = pending ?: return AnswerResult.Lost("alreadyResolved")
+            return consumeFileChange(ApprovalIdentity(p.requestId, p.threadId, p.turnId, p.itemId), decision, ApprovalSource.DIFF, source, p)
+        }
     }
+
+    fun answerFromDiff(preview: Preview, decision: String): AnswerResult = preview.answer(decision)
 
     /** Answers the exact command card the user saw, in the panel only; only the four plain decisions are accepted. */
     fun answerCommand(card: PendingApproval, decision: String): AnswerResult {
@@ -597,7 +647,7 @@ class ApprovalCoordinator(
             }
             val now = commandCard(entry)
             if (card != now) return AnswerResult.Lost("staleCard", message = ApprovalText.STALE_CARD)
-            now.scope.refusal(decision)?.let { return AnswerResult.Lost(it) }
+            refusal(entry, decision)?.let { return AnswerResult.Lost(it) }
             pendingCommands.remove(k)
             if (!host.sendResponse(entry.requestId, decision)) {
                 pendingCommands[k] = entry
@@ -656,6 +706,11 @@ class ApprovalCoordinator(
             val pending = pendingFiles.values.singleOrNull { it.threadId == threadId && it.itemId == itemId && it.turnId == record.turnId }
             record to pending
         }
+        return viewOf(record)?.let { Preview(it, record, pending) }
+    }
+
+    private fun viewOf(record: FileChangeRecord): DiffView? {
+        val threadId = record.threadId
         val applied = record.status == "completed"
         val views = ArrayList<FileView>()
         val fallback = ArrayList<Pair<String, String>>()
@@ -676,8 +731,7 @@ class ApprovalCoordinator(
                 )
             }
         }
-        return Preview(if (views.isEmpty()) DiffView.TextOnly(fallback) else DiffView.Files(views, fallback), record, pending,
-            acceptOffered = pending != null && diffShowsAll(pending) && pending.scope.refusal("accept") == null)
+        return if (views.isEmpty()) DiffView.TextOnly(fallback) else DiffView.Files(views, fallback)
     }
 
     // ── review and undo ───────────────────────────────────────────────────────────────────────

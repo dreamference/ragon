@@ -132,5 +132,6 @@
   "cardDelete": "Eliminar: {file}",
   "cardChange": "Cambiar: {file}",
   "cardMove": "Mover desde: {from}\nMover a: {to}",
-  "approvalNotOffered": "Esta solicitud no ofrece aceptarla una sola vez, así que no se puede aceptar aquí."
+  "approvalNotOffered": "Esta solicitud no ofrece aceptarla una sola vez, así que no se puede aceptar aquí.",
+  "diffNotWhole": "Esta ventana no muestra la solicitud completa: respóndela en su tarjeta"
 }

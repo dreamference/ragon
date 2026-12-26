@@ -132,5 +132,6 @@
   "cardDelete": "Excluir: {file}",
   "cardChange": "Alterar: {file}",
   "cardMove": "Mover de: {from}\nMover para: {to}",
-  "approvalNotOffered": "Este pedido não oferece a opção de aceitar uma única vez, por isso não pode ser aceito aqui."
+  "approvalNotOffered": "Este pedido não oferece a opção de aceitar uma única vez, por isso não pode ser aceito aqui.",
+  "diffNotWhole": "Esta janela não mostra o pedido inteiro: responda no cartão dele"
 }
