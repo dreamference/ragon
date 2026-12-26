@@ -17,7 +17,7 @@ import pytest
 
 from dreamference.admin import catalogue
 from dreamference.admin.backups import AdminBackups
-from dreamference.admin.runner import AdminRunner
+from dreamference.admin.runner import ALWAYS_ON, AdminRunner
 from dreamference.admin.update_power_actions import AdminUpdatePowerActions
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
@@ -104,7 +104,8 @@ def test_t4_every_wired_action_with_no_inputs_matches_the_parser_defaults():
         if required or not AdminRunner.wired(action, {}):
             continue
         try:
-            expected = vars(parser.parse_args(action.split(".")))
+            switches = [f"--{switch}" for switch in ALWAYS_ON.get(action, ())]
+            expected = vars(parser.parse_args([*action.split("."), *switches]))
         except SystemExit:
             continue  # the parser itself needs an argument the catalogue marks optional
         assert vars(AdminRunner.build_namespace(action, {})) == expected, action
@@ -577,8 +578,10 @@ def test_every_wired_action_builds_what_the_shown_command_parses():
     # `show`), the parser takes a text where the catalogue has a bool (night.every.add `test`,
     # swe-bench.run `compat`), or the sample is no choice of the parser's own list. The company
     # sign-in changes run through their handlers; their CLI takes `--admin` for its second step,
-    # which the API proves with step-up instead.
+    # which the API proves with step-up instead. The index sample is no ID of a registered folder
+    # (tests/test_admin_picks.py runs one that is).
     assert set(refused) <= {
+        "index",
         "node.sso.mode",
         "node.sso.temp-password",
         "node.sso.approve-link",

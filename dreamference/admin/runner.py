@@ -1158,7 +1158,8 @@ class AdminRunner:
             section = catalogue.load_catalogue()
             if action not in section["actions"]:
                 return cls._unlisted(action, inputs, op)
-            picker_lists = cls._picker_lists(action, lists, inputs)
+            closed = cls._closed_here(action, section, effective_platform, airgapped)
+            picker_lists = cls._picker_lists(action, lists, None if closed else inputs)
             try:
                 catalogue.vet_action_inputs(action, inputs, picker_lists, section)
             except AdminRefusalError as error:
@@ -1351,7 +1352,7 @@ class AdminRunner:
 
         A request brings no lists, so each picked field in `inputs` is checked against the list
         that this node offers for it now. A list that cannot be read stays absent, and the pick is
-        refused.
+        refused. An action that is closed here anyway passes no inputs: its answer is the reason.
         """
         resolved = (
             {**AdminBackups().lists(), **dict(lists or {})}
@@ -1564,7 +1565,8 @@ class AdminRunner:
             return cls._refused(cls._text("not_long"), refused="not_long")
         if effective["root"] != NO_ROOT and action != HOST_SETUP:
             return cls._refused(cls._text("root_unavailable"), refused="root_unavailable")
-        picker_lists = cls._picker_lists(action, lists, inputs)
+        closed = cls._closed_here(action, section, platform, airgapped)
+        picker_lists = cls._picker_lists(action, lists, None if closed else inputs)
         try:
             catalogue.vet_action_inputs(action, inputs, picker_lists, section)
         except AdminRefusalError as error:
@@ -2187,6 +2189,18 @@ class AdminRunner:
             if option is None or option.choices is None:
                 return cls._refused(cls._text("no_list", field=field), refused="inputs")
         return None
+
+    @classmethod
+    def _closed_here(
+        cls,
+        action: str,
+        section: Mapping[str, Any],
+        platform: str | None,
+        airgapped: bool | None,
+    ) -> bool:
+        """Whether this node greys the action out, whatever its inputs are."""
+        answer = cls._blocked(action, {}, section, platform, airgapped)
+        return answer is not None and answer.get("greyed") is True
 
     @classmethod
     def _blocked(
