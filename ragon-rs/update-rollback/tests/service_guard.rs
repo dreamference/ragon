@@ -2,6 +2,7 @@
 //! with real files and locks on a test install. The service manager is a stand-in.
 #![cfg(windows)]
 
+#[expect(dead_code, reason = "the other tests of Windows use the rest")]
 mod windows;
 
 use ragon_update_rollback::cli::Io;
