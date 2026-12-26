@@ -409,3 +409,28 @@ def test_a_certificate_the_node_refuses_leaves_it_as_it_was(cluster, capsys):
 def test_only_a_primary_takes_nodes_in(network, capsys):
     assert ClusterUpgrade.run(name="box") == 1
     assert "Only a primary" in capsys.readouterr().out
+
+
+def test_a_node_that_misses_the_first_certificate_request_is_asked_again(cluster, monkeypatch):
+    """Bug #4633: a paired node that did not answer once kept answering everybody for a day."""
+    from dreamference.node import node_certificate
+
+    NodePairing.record_path(NODE).unlink()
+    assert NodeCertificate.prepare() == ""
+    record = {**cluster[NODE].record, "ssh_port": 22}
+    NodePairing.publish(record)
+    real_run = NodePairing.run
+    asked: list[str] = []
+
+    def run(cls, rec, operation, *args, **kwargs):
+        asked.append(operation)
+        if len(asked) == 1:
+            return subprocess.CompletedProcess([], 255, "", "no answer")
+        return real_run(rec, operation, *args, **kwargs)
+
+    pauses: list[float] = []
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+    monkeypatch.setattr(node_certificate.time, "sleep", pauses.append)
+    NodeCertificate.after_pairing(record)
+    assert len(pauses) == 1, "asked again once, after a pause"
+    assert certified(cluster[NODE]) and not certified(cluster[OTHER])
