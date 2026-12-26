@@ -1812,6 +1812,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const files = pending;
       const branch = (newChoice.cloudBranch ?? newBranches?.current ?? "main").trim() || "main";
       const env = newChoice.cloudEnvironment;
+      const front = destination.asks();
       setSending(true);
       setDraftFor(from, "");
       setPending([]);
@@ -1822,11 +1823,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           branch,
           prompt: promptText,
         });
-        setActiveCloudTask(created);
+        if (front()) setActiveCloudTask(created);
         promptHistory.push(message);
       } catch (error) {
-        setDraftFor(from, message);
-        setPending(files);
+        giveBack(from, message);
+        putBack(files, front);
         notice(error);
       } finally {
         setSending(false);
@@ -3651,7 +3652,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   /** Opens an earlier cloud task: read first, so the view never shows an empty answer for a finished one. */
   const openCloudTask = (row: bridge.CloudTaskRow) => {
-    bridge.cloud.task({ id: row.id, environmentId: "", environmentLabel: row.environmentLabel, branch: "", prompt: row.title }).then(setActiveCloudTask).catch(notice);
+    const front = destination.asks();
+    bridge.cloud.task({ id: row.id, environmentId: "", environmentLabel: row.environmentLabel, branch: "", prompt: row.title }).then((task) => { if (front()) setActiveCloudTask(task); }).catch(notice);
   };
   if (adminOpen && webSignInRequired) {
     return <main className="startup">
