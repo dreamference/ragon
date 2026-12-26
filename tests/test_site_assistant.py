@@ -820,7 +820,7 @@ def test_a_question_that_names_its_machine_is_offered_that_machines_pages(
 def test_what_the_local_network_lets_others_do_is_offered(site: SiteIndex, tmp_path: Path) -> None:
     offered = _offered(site, "Could a visitor in our building send prompts to the node?", tmp_path)
     assert "Another machine on your network can therefore send it prompts" in offered
-    assert "nothing is encrypted on the local network" in _offered(
+    assert "Not everything on your local network is encrypted" in _offered(
         site, "Are prompts encrypted on their way?", tmp_path
     )
 
@@ -1255,3 +1255,25 @@ def test_the_buyers_questions_cover_every_subject() -> None:
     for group, number in least.items():
         assert sum(one["group"] == group for one in questions) >= number, group
     assert all(one["source"] and (one["unknown"] or one["must"]) for one in questions)
+
+
+@pytest.mark.parametrize(
+    ("question", "parts"),
+    [
+        (
+            "Can other people on my wifi use my model or read my data?",
+            ("send it prompts", "Not everything on your local network is encrypted"),
+        ),
+        (
+            "Can my company admin read my chats?",
+            ("never see each other's threads", "an administrator may watch, read-only"),
+        ),
+    ],
+)
+def test_a_privacy_promise_is_offered_with_its_exception_in_one_passage(
+    site: SiteIndex, question: str, parts: tuple[str, ...], tmp_path: Path
+) -> None:
+    """The panel shows one passage, so the exception stands in it (tracker #3854, #3856)."""
+    offered = _offered(site, question, tmp_path)
+    passages = [" ".join(one.split()) for one in re.split(r"(?m)^(?=\[\d+\] )", offered)]
+    assert [one for one in passages if all(part in one for part in parts)], offered[-4000:]
