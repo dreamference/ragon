@@ -589,12 +589,12 @@ def test_a_torn_last_line_and_an_answer_that_did_not_arrive(pair: Spark) -> None
 @pytest.mark.parametrize("fault", ["repeat", "program", "stop"])
 def test_an_answer_that_is_not_the_programs_ends_the_booking(pair: Spark, fault: str) -> None:
     name, change = {
-        "repeat": (ITEMS[3], {"digests": ["1"] * 24}),
+        "repeat": (ITEMS[3], {"digests": ["1" * 16] * 24}),
         "program": (ITEMS[20], {"run": {"build": "c"}}),
         "stop": (ITEMS[20], {"end": "max_new"}),
     }[fault]
     row = pair.rows[name.split()[0]]
-    row |= change | ({"digests": ["1"] * len(row["ids"])} if fault == "repeat" else {})
+    row |= change | ({"digests": ["1" * 16] * len(row["ids"])} if fault == "repeat" else {})
     (pair.root / "spark0/quality/rows.json").write_text(json.dumps(pair.rows))
     pair.act(each=0.05)
     code, said = pair.run()
