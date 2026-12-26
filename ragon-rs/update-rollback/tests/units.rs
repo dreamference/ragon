@@ -3292,6 +3292,32 @@ fn the_revision_of_a_model_is_read_only_in_its_cache() {
     assert_eq!(kept(), Ok(vec!["b/named r3".to_string()]));
 }
 
+/// A repository in a data mount cannot supply a revision for the server's cache.
+#[test]
+fn a_repository_requires_the_configured_cache_mount() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    let folder = server(&linux, "b1");
+    let hub = linux.base().join("hub");
+    let empty = linux.base().join("empty");
+    fs::create_dir(&empty).unwrap();
+    change(&folder, "hostconfig.json", |host| {
+        host["Binds"] = serde_json::json!([
+            format!("{}:/data:ro", hub.display()),
+            format!("{}:/hub:ro", empty.display()),
+        ]);
+    });
+    let why = keeps(&linux, &["serve", "b/named"], &[]).unwrap_err();
+    assert!(why.contains("b/named"), "{why}");
+    assert!(
+        !linux
+            .layout()
+            .state
+            .join("saved/old/containers.json")
+            .exists()
+    );
+}
+
 /// #4158: a model that the server needs and that is in no cache here refuses, however the arguments say it.
 #[test]
 fn a_model_that_is_not_there_refuses_before_the_version_is_left() {
@@ -3370,13 +3396,36 @@ fn a_model_that_is_not_there_refuses_before_the_version_is_left() {
     let saved = fs::read(linux.layout().state.join("saved/old/containers.json")).unwrap();
     docker(&["start", "b1"]).unwrap();
 
-    // Docker keeps this cache itself, and the volume is what is checked. Without any cache, the variable names a
-    // model of another server.
+    // A named volume proves neither the presence nor the revision of the model.
     change(&folder, "hostconfig.json", |host| {
         host["Binds"] = serde_json::json!(["images-cache:/app/.cache"]);
     });
-    let words = ["--model-id", "c/none"];
-    assert_eq!(keeps(&linux, &words, &["VISION_MODEL=c/none"]), Ok(vec![]));
+    for (args, env) in [
+        (vec!["--model-id", "c/none"], vec![]),
+        (vec!["service.py"], vec!["VISION_MODEL=c/none"]),
+        (
+            vec!["--speculative-config", r#"{"model":"c/none"}"#],
+            vec![],
+        ),
+        (
+            vec![
+                "--model",
+                "/app/.cache/huggingface/hub/models--c--none/snapshots/r1",
+            ],
+            vec![],
+        ),
+    ] {
+        let why = keeps(&linux, &args, &env).unwrap_err();
+        assert!(why.contains("c/none"), "{args:?} {env:?}: {why}");
+    }
+    docker(&["stop", "b1"]).unwrap();
+    assert_eq!(keeps(&linux, &["--model-id", "c/none"], &[]), Ok(vec![]));
+    let list = json(&linux.layout().state.join("saved/old"), "containers.json");
+    assert_eq!(
+        list["containers"]["dreamference-vllm-8000"]["create"]["Env"],
+        serde_json::json!(["HF_HUB_OFFLINE=1"])
+    );
+    docker(&["start", "b1"]).unwrap();
 
     let old = linux.generation("old");
     let list = linux.layout().state.join("saved/old/containers.json");
