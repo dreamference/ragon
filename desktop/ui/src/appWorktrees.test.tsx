@@ -2280,6 +2280,8 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await until(() => button("Restore"), "Restore is offered for the other chat");
     await act(async () => creation.make());
     await until(() => grown().length === 1, "the worktree is there again");
+    // On disk first, then the first chat's: its note goes only after that.
+    await until(() => sent.some((message) => JSON.stringify(message).includes(JSON.stringify(grown()[0])) && JSON.stringify(message).includes('"worktreeThreads"')), "it is the first chat's again");
     await settle();
     expect(button("Restore")).toBeTruthy();
     expect((await goesTo("in the other chat")).id).toBe("thread-9");
