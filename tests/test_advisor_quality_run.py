@@ -271,7 +271,7 @@ class Kit:
     # Changes of the records. `at_box`: the box itself wrote it so; else it was lost or changed on the way.
     def ledger(self, change: Callable[[list[dict]], list[dict]]) -> None:
         path = self.home / "records/ledger.jsonl"
-        dump(path, change(records.rows(path)))
+        dump(path, change(records.ledger(self.home)))
 
     def seal(self, block: str, stage: int, name: str = "list.json") -> None:
         digest = hashlib.sha256(

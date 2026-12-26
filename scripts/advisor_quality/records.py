@@ -83,6 +83,7 @@ def ledger(kit: Path) -> list[Row]:
                 "start": ("run", "hold", "set", "boxes"),
                 "end": ("lists",),
                 "pack": ("lists",),
+                "pack-attempt": (),
             }
             if not isinstance(row, dict) or not isinstance(row.get("what"), str):
                 raise ValueError("missing record type")
@@ -101,7 +102,11 @@ def ledger(kit: Path) -> list[Row]:
             out.append(row)
         except ValueError as error:
             raise LedgerError(f"ledger.jsonl: line {number} cannot be read") from error
-    return out
+    completed = {row["block"] for row in out if row["what"] == "pack"}
+    return [
+        row if row["what"] != "pack-attempt" else row | {"what": "pack", "lists": [None, None]}
+        for row in out if row["what"] != "pack-attempt" or row["block"] not in completed
+    ]
 
 
 def mend_ledger(kit: Path) -> str:
@@ -243,8 +248,15 @@ class Reader:
                 self.found.wrong.append(f"{path.name}: records that nobody started")
 
     def _pack_readings(self) -> None:
-        for at, line in enumerate(self.ledger):
-            if line["what"] != "pack":
+        readings = [at for at, row in enumerate(self.ledger) if row["what"] == "pack"]
+        starts = [at for at, row in enumerate(self.ledger) if row["what"] == "start"]
+        for pos, at in enumerate(readings):
+            line = self.ledger[at]
+            # An unused preflight may be replaced before any block starts. Keep both
+            # readings bracketing each block and always require the latest attempt.
+            if pos + 1 < len(readings) and not any(
+                (readings[pos - 1] if pos else -1) < start < readings[pos + 1] for start in starts
+            ):
                 continue
             if gone := missing(self.kit, line):
                 self.found.open.append(f"{line['block']}: {gone[0]}")
@@ -463,6 +475,8 @@ def not_ready(kit: Path, which: str) -> str | None:
     readings = [at for at, line in enumerate(reader.ledger) if line["what"] == "pack"]
     if not readings:
         return "run.py pack before comes first"
+    if ledger_parts(kit)[1]:
+        return "the last ledger record is incomplete"
     if found.wrong:
         return f"the records have a fault: {found.wrong[0]}"
     if not reader.packs or reader.packs[-1][0] != readings[-1]:
