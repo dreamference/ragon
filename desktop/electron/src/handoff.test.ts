@@ -5,7 +5,7 @@ import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { gitEnv } from "./git";
+import { GitError, gitEnv } from "./git";
 import { dismiss, enabled, interrupted, receive, send } from "./handoff";
 
 // What git is asked, in order: each question is a program to start.
@@ -17,6 +17,17 @@ vi.mock("../../shared/server", async (original) => {
     real.runProgram(file, args, options, callback);
   };
   return { ...real, runProgram };
+});
+
+// A git that fails the way a timed-out or broken git does: only for the commands a test names.
+const gitFault = vi.hoisted(() => ({ failing: null as ((args: string[]) => boolean) | null }));
+vi.mock("./git", async (original) => {
+  const real = await original<typeof import("./git")>();
+  return {
+    ...real,
+    git: (cwd: string, args: string[], ...rest: unknown[]) =>
+      gitFault.failing?.(args) ? Promise.reject(new real.GitError("Synthetic git failure", 128)) : (real.git as (...all: unknown[]) => Promise<string>)(cwd, args, ...rest),
+  };
 });
 
 const cleanup: string[] = [];
@@ -763,5 +774,57 @@ describe("cross-computer chat handoff", () => {
     expect(source.calls).toEqual([]);
     expect(run(a, "diff")).toContain("+pending");
     expect(fs.existsSync(file)).toBe(false);
+  });
+});
+
+describe("a git that fails is not an answer of none", () => {
+  afterEach(() => {
+    gitFault.failing = null;
+  });
+
+  it("refuses to send when git cannot say which branch the checkout is on", async () => {
+    const { root, subA, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    gitFault.failing = (args) => args[0] === "symbolic-ref";
+    await expect(send(source.home, source.request, source.id(), subA, file)).rejects.toThrow("Synthetic git failure");
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it("refuses to send when git cannot say whether there is a stash", async () => {
+    const { root, subA, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    write(subA, "code.txt", "pending\n");
+    gitFault.failing = (args) => args[0] === "rev-parse" && args.includes("refs/stash^{commit}");
+    await expect(send(source.home, source.request, source.id(), subA, file)).rejects.toThrow("Synthetic git failure");
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it("still takes git's own answer that a detached HEAD has no branch", async () => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    run(a, "checkout", "-q", "--detach");
+    await send(source.home, source.request, source.id(), subA, file);
+    expect(fs.existsSync(file)).toBe(true);
+  });
+});
+
+describe("a cut-off handoff notice that cannot be read", () => {
+  it("is told with the folder's name instead of being skipped", async () => {
+    const { root, subA } = setup();
+    const source = appServer(root, "home-a", subA);
+    const folder = path.join(source.home, "handoff-cut");
+    // A directory where the notice should be: reading it fails with EISDIR, whoever runs the test.
+    fs.mkdirSync(path.join(folder, "interrupted.txt"), { recursive: true });
+    const told = await interrupted(source.home);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain("handoff-cut");
+    expect(fs.existsSync(folder)).toBe(true);
+  });
+
+  it("still skips a folder that has no notice", async () => {
+    const { root, subA } = setup();
+    const source = appServer(root, "home-a", subA);
+    fs.mkdirSync(path.join(source.home, "handoff-none"));
+    expect(await interrupted(source.home)).toEqual([]);
   });
 });
