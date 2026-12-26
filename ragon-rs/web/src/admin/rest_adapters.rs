@@ -586,7 +586,7 @@ pub(super) fn project_success_body(
                 "configured": fields.get("configured").or_else(|| fields.get("level")).and_then(Value::as_str).unwrap_or("off"),
                 "tier": fields.get("tier").and_then(Value::as_str).unwrap_or("user"),
                 "overrideTier": str_or_null(fields.get("overrideTier").or_else(|| fields.get("override"))),
-                "writable": fields.get("writable").and_then(Value::as_bool).unwrap_or(true),
+                "writable": fields.get("configWritable").or_else(|| fields.get("writable")).and_then(Value::as_bool).unwrap_or(false),
                 "lastAudit": last_audit,
                 "items": items,
             })

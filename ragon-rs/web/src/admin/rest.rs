@@ -392,8 +392,11 @@ pub(super) async fn command(
     };
     let typed = fields.remove("confirmPhrase");
     let inputs = Value::Object(fields);
+    let lists =
+        super::lists_for_slashes(catalogue, &server.admin.parts(), node, &operation.id, &inputs)
+            .await;
     if catalogue
-        .vet_inputs(&operation.id, &inputs, &AdminLists::new())
+        .vet_inputs(&operation.id, &inputs, &lists)
         .is_err()
     {
         return refuse(StatusCode::BAD_REQUEST, "invalid_inputs");

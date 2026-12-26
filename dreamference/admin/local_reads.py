@@ -15,7 +15,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any, Final
@@ -41,6 +41,23 @@ ALERTS_LIST: Final[str] = "alerts.list"
 ALERTS_SET: Final[str] = "alerts.set"
 PLACEMENT_SHOW: Final[str] = "placement.show"
 PLACEMENT_SET: Final[str] = "placement.set"
+
+SWE_BENCH_LISTS: Final[tuple[str, ...]] = (
+    "swe-bench.runs",
+    "swe-bench.lists",
+    "swe-bench.files",
+    "swe-bench.images",
+)
+ACCOUNT_LISTS: Final[tuple[str, ...]] = (
+    "node.user.list",
+    "node.user.removed",
+    "node.user.invites",
+    "node.user.devices",
+    "node.user.sessions",
+    "node.user.channels",
+    "node.user.keys",
+    "node.group.list",
+)
 
 WHICH_MCP: Final[str] = "mcp"
 WHICH_SERVER: Final[str] = "server"
@@ -847,37 +864,83 @@ class AdminLocalReads:
     @classmethod
     def choices(cls, list_name: str) -> list[str]:
         """Resolves live picker values on this node for `{"op": "choices", "list": ...}`."""
-        from dreamference.admin.runner import AdminRunner
+        return cls.offered(list_name) or []
+
+    @classmethod
+    def offered(cls, list_name: str) -> list[str] | None:
+        """The values this node offers for a picker, or None when it has no such list.
+
+        The page is given this list and the runner checks the picked value against it, so that no
+        action can offer a value that the node then refuses for want of a list.
+        """
+        from dreamference.admin.chat_actions import AdminChatActions
         from dreamference.admin.signal_server_actions import AdminSignalServerActions
 
-        extra = AdminSignalServerActions.choices(list_name)
-        if extra is not None:
-            return extra
+        for owner in (AdminSignalServerActions, AdminChatActions):
+            found = owner.choices(list_name)
+            if found is not None:
+                return found
+        source = cls._list_sources().get(list_name)
+        return None if source is None else [str(value) for value in source()]
 
-        direct: dict[str, Callable[[], list[str]]] = {
+    @classmethod
+    def _list_sources(cls) -> dict[str, Callable[[], Iterable[object]]]:
+        """Every list of the catalogue's pickers that this module answers, by its name."""
+        from dreamference.admin.runner import AdminRunner
+        from dreamference.hardware.adapter_catalog import AdapterCatalog
+        from dreamference.hardware.adapter_store import AdapterStore
+        from dreamference.hardware.adapter_train_run import AdapterTrainRun
+        from dreamference.node.node_job_sender import NodeJobSender
+        from dreamference.node.node_power_settings import NodePowerSettings
+
+        def rows(
+            read: Callable[[Mapping[str, Any]], Mapping[str, Any]], key: str, *names: str
+        ) -> Callable[[], Iterable[object]]:
+            """The first filled one of the named fields, for each row of a read's answer."""
+
+            def values() -> Iterable[object]:
+                found = (read({}).get("fields") or {}).get(key) or []
+                named = (
+                    next((row[name] for name in names if row.get(name)), None)
+                    for row in found
+                    if isinstance(row, Mapping)
+                )
+                return [value for value in named if value is not None]
+
+            return values
+
+        def labs() -> list[str]:
+            return [switch.name for switch in SWITCHES]
+
+        def forge_repositories() -> list[object]:
+            return [row["name"] for row in AdminRunner._forge_repositories(True)[0]]
+
+        sources: dict[str, Callable[[], Iterable[object]]] = {
             NODE_LIST: cls.known_node_ids,
-            MODEL_LIST: lambda: [
-                str(m) for m in (cls.model_list({})["fields"].get("models") or [])
-            ],
-            LIST_LABS_SWITCHES: lambda: [s.name for s in SWITCHES],
+            MODEL_LIST: lambda: cls.model_list({})["fields"].get("models") or [],
+            LIST_LABS_SWITCHES: labs,
+            "labs.list": labs,
             "index.dirs": cls._index_dirs_choices,
-            LIST_CERT: lambda: [
-                str(c.get("service"))
-                for c in (AdminRunner.cert_list({})["fields"].get("certificates") or [])
-                if isinstance(c, Mapping) and c.get("service")
-            ],
+            LIST_CERT: rows(AdminRunner.cert_list, "certificates", "service"),
             "node.services": cls._node_services_choices,
+            "node.jobs": NodeJobSender.sent_ids,
+            "power.plugs": lambda: sorted(NodePowerSettings.load()["plugs"]),
+            "night.every.list": rows(AdminRunner.night_every_list_report, "items", "id"),
+            "monitor.items": rows(AdminRunner.monitor_status_report, "items", "id"),
+            # `remote revoke` finds a peer by its overlay name or its name, never by its id.
+            "remote.peers": rows(AdminRunner.remote_peers_report, "items", "dnsLabel", "name"),
+            "adapter.list": lambda: sorted(AdapterStore.entries()),
+            "adapter.available": lambda: [entry["name"] for entry in AdapterCatalog.available()],
+            "adapter.trainers": AdapterTrainRun.trainers,
+            "forge.repos": forge_repositories,
+            "forge.local-repos": forge_repositories,
+            # The web server holds the admin keys and revokes them itself: a node knows of none.
+            "admin.keys": list,
         }
-        if list_name in direct:
-            return direct[list_name]()
-        if list_name.startswith("swe-bench."):
-            return AdminRunner._swe_bench_lists().get(list_name, [])
-        if list_name in ("backup.list", "backup.destinations"):
-            return [str(x) for x in AdminBackups().lists().get(list_name, [])]
-        from dreamference.admin.chat_actions import AdminChatActions
-
-        chat_choices = AdminChatActions.choices(list_name)
-        if chat_choices is not None:
-            return chat_choices
-        raw = AdminAccounts().lists().get(list_name)
-        return [str(x) for x in raw] if isinstance(raw, list) else []
+        for name in SWE_BENCH_LISTS:
+            sources[name] = lambda name=name: AdminRunner._swe_bench_lists().get(name, [])
+        for name in ("backup.list", "backup.destinations"):
+            sources[name] = lambda name=name: AdminBackups().lists().get(name, [])
+        for name in ACCOUNT_LISTS:
+            sources[name] = lambda name=name: AdminAccounts().lists().get(name, [])
+        return sources
