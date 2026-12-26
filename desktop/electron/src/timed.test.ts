@@ -1,15 +1,26 @@
 // A time limit on a `ragon` call must end the program, not only the shell Windows starts a `.cmd` with (#3743).
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { quoteArgument } from "../../shared/leader";
+import { LET_GO, NOT_HELD, quoteArgument, windowsOutcome } from "../../shared/leader";
 import { execTimed } from "../../shared/server";
 import { setDefault } from "./airgapped";
 import { command } from "./platform";
 import { nodeScript } from "./test-ragon";
+
+// The program that holds a Windows call, as it is started: a test may change its script, or refuse its start.
+const holder = vi.hoisted(() => ({ change: (script: string) => script }));
+vi.mock("node:child_process", async (original) => {
+  const real = await original<typeof import("node:child_process")>();
+  const start = (file: string, args: string[], options: object) =>
+    real.spawn(file, args?.map?.((arg) => (arg.includes("RagonLeader") ? holder.change(arg) : arg)) ?? args, options);
+  return { ...real, spawn: start, default: { ...real, spawn: start } };
+});
+afterEach(() => { holder.change = (script) => script; });
 
 const ROOT = path.join(__dirname, "..", "..", "..");
 
@@ -32,35 +43,34 @@ describe("a time limit on a call through a shell", () => {
   afterEach(() => Object.defineProperty(process, "platform", platform));
 
   // There is no PowerShell here to hold the program in a job, as on a Windows that forbids it.
-  const windows = () => Object.defineProperty(process, "platform", { ...platform, value: "win32" });
-
-  it.skipIf(process.platform === "win32")("asks for the whole tree to be ended where Windows does not hold it", async () => {
-    const killTree = vi.fn((pid: number) => {
-      process.kill(pid, "SIGKILL");
-      return true;
-    });
-    windows();
-    const answered = new Promise<{ killed?: boolean } | null>((resolve) => {
-      execTimed("/bin/sleep", ["30"], { timeout: 500, shell: false }, (error) => resolve(error), killTree);
-    });
-    expect((await answered)?.killed).toBe(true);
-    expect(killTree).toHaveBeenCalledTimes(1);
+  it.skipIf(process.platform === "win32").each([
+    ["does not find", (script: string) => script],
+    // What Node throws where a policy forbids the start: that refusal has no name of its own.
+    ["forbids", () => { throw Object.assign(new Error("spawn UNKNOWN"), { code: "UNKNOWN" }); }],
+  ])("starts nothing where Windows %s the program that would hold it, and says what to do", async (_what, change) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-timed-"));
+    holder.change = change;
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      const error = await new Promise<(Error & { code?: unknown }) | null>((resolve) =>
+        execTimed("/bin/sh", ["-c", `echo x >> '${dir}/ran'; echo ready`], { timeout: 5000, shell: false }, (failed) => resolve(failed)));
+      expect(error).toMatchObject({ code: "ERR_NOT_HELD", message: NOT_HELD });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(fs.readdirSync(dir)).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }, 10_000);
 
-  // The launcher ends with 0 but something it started still holds its output: no error from `execFile`.
-  it.skipIf(process.platform === "win32")("reports failure past the limit after the shell already ended well", async () => {
-    const killTree = vi.fn(() => true);
-    windows();
-    const answered = new Promise<{ error: { killed?: boolean; message: string } | null; stdout: string }>((resolve) => {
-      execTimed("/bin/sh", ["-c", "sleep 5 & echo ready"], { timeout: 500, shell: false }, (error, stdout) => resolve({ error, stdout }), killTree);
-    });
-    const { error, stdout } = await answered;
+  it("reports failure past the limit after the launcher already ended well", async () => {
+    // Started by Node: it holds the output, and has no console window on Windows.
+    const start = `require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true, windowsHide: true }).unref(); console.log("ready");`;
+    const { error, stdout } = await new Promise<{ error: { killed?: boolean; message: string } | null; stdout: string }>((resolve) =>
+      execTimed(process.execPath, ["-e", start], { timeout: 6000, shell: false, windowsHide: true }, (failed, out) => resolve({ error: failed, stdout: out })));
     expect(stdout.trim()).toBe("ready");
     expect(error?.killed).toBe(true);
-    expect(error?.message).toContain("within 500 ms");
-    // The shell is gone, so its process id may already be another program's.
-    expect(killTree).not.toHaveBeenCalled();
-  }, 10_000);
+    expect(error?.message).toContain("within 6000 ms");
+  }, 20_000);
 
   // Linux and macOS, nothing stood in: the shell prints the process id of what it started.
   describe.skipIf(process.platform === "win32")("ends what the launcher started", () => {
@@ -117,6 +127,23 @@ describe("a time limit on a call through a shell", () => {
       }
     }, 15_000);
 
+    it("and nothing where the shell that holds the group is gone", async () => {
+      // The program ends that shell, the only other one of its group, and then itself: the group's number is free.
+      const kill = vi.spyOn(process, "kill");
+      let pid = 0;
+      try {
+        const answer = await timed(`for p in $(ps -A -o pid=,pgid= | awk -v g=$$ '$2 == g && $1 != g { print $1 }'); do kill -9 $p 2>/dev/null; done; sleep 30 & echo $!`, 1000);
+        pid = answer.pid;
+        expect(answer.error?.killed).toBe(true);
+        expect(pid).toBeGreaterThan(0);
+        expect(kill.mock.calls.filter(([target]) => target < 0)).toEqual([]);
+        expect(running(pid)).toBe(true);
+      } finally {
+        kill.mockRestore();
+        if (pid && running(pid)) process.kill(pid, "SIGKILL");
+      }
+    }, 15_000);
+
     it("but nothing of a run that answered in time", async () => {
       const { error, pid } = await timed("sleep 30 >/dev/null 2>&1 & echo $!", 10_000);
       try {
@@ -129,13 +156,17 @@ describe("a time limit on a call through a shell", () => {
   });
 
   it("leaves a run that answers in time alone", async () => {
-    const killTree = vi.fn(() => true);
-    const out = await new Promise<string>((resolve, reject) => {
-      execTimed(process.execPath, ["-e", "process.stdout.write('done')"], { timeout: 10_000, shell: false },
-        (error, stdout) => (error ? reject(error) : resolve(stdout)), killTree);
-    });
-    expect(out).toBe("done");
-    expect(killTree).not.toHaveBeenCalled();
+    const kill = vi.spyOn(process, "kill");
+    try {
+      const out = await new Promise<string>((resolve, reject) => {
+        execTimed(process.execPath, ["-e", "process.stdout.write('done')"], { timeout: 10_000, shell: false },
+          (error, stdout) => (error ? reject(error) : resolve(stdout)));
+      });
+      expect(out).toBe("done");
+      expect(kill).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+    }
   });
 
   it("leaves a program alone that a run in time started", async () => {
@@ -154,6 +185,31 @@ describe("a time limit on a call through a shell", () => {
     }
   }, 30_000);
 
+  it("leaves it alone too when the app ends after the call", async () => {
+    // The app is a Node of its own here: it makes one call, prints the answer and ends.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-timed-"));
+    for (const name of ["leader", "server"]) {
+      const source = fs.readFileSync(path.join(ROOT, "desktop", "shared", `${name}.ts`), "utf8");
+      fs.writeFileSync(path.join(dir, `${name}.js`), ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText);
+    }
+    const start = `const child = require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });
+      child.unref(); process.stdout.write(String(child.pid));`;
+    fs.writeFileSync(path.join(dir, "app.js"), `require("./server").execTimed(process.execPath, ["-e", ${JSON.stringify(start)}], { timeout: 20000, shell: false, windowsHide: true },
+      (error, stdout) => { process.stdout.write(error ? "error: " + error.message : stdout); });\n`);
+    let pid = 0;
+    try {
+      const said = await new Promise<string>((resolve, reject) =>
+        execFile(process.execPath, [path.join(dir, "app.js")], { timeout: 30_000, windowsHide: true }, (error, stdout) => (error ? reject(error) : resolve(stdout))));
+      expect(said).toMatch(/^\d+$/);
+      pid = Number(said);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      expect(running(pid)).toBe(true);
+    } finally {
+      if (pid && running(pid)) process.kill(pid, "SIGKILL");
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  }, 40_000);
+
   it("is what every call with a shell and a time limit uses", () => {
     const offenders: string[] = [];
     for (const folder of ["desktop/electron/src", "desktop/shared", "ide/vscode/src"]) {
@@ -168,6 +224,15 @@ describe("a time limit on a call through a shell", () => {
     }
     expect(offenders).toEqual([]);
   });
+});
+
+it("takes the program's end only from what its holder said, and only in full", () => {
+  expect(windowsOutcome("started\nexit 143\nreleased\n")).toEqual({ code: 143, signal: null });
+  // Neither the holder's silence nor a job it could not make has started anything.
+  for (const said of ["", "unheld\n", "failed 87\n", "failed 50\n"]) expect(windowsOutcome(said)).toMatchObject({ code: null, unheld: NOT_HELD });
+  // Windows did not take the limit off, or the holder was ended: what the run left has ended with it.
+  for (const said of ["started\n", "started\nexit 0\n", "started\nexit 0\nkept\n", "started\nlost\n"]) expect(windowsOutcome(said)).toMatchObject({ code: null, unheld: LET_GO });
+  expect([2, 5, 193].map((error) => windowsOutcome(`failed ${error}\n`).failed)).toEqual(["ENOENT", "EACCES", "UNKNOWN"]);
 });
 
 it("quotes an argument as Windows programs read it", () => {
@@ -185,6 +250,19 @@ describe("the answer of a call with a time limit", () => {
     expect(error!.message).toMatch(/^Command failed: .*\nwhy$/s);
     expect([stdout, stderr]).toEqual(["é", "why"]);
   });
+
+  // 143 is a shell's word for SIGTERM, and 0x52480000 was the holder's own on Windows.
+  it.each(process.platform === "win32" ? [143, 0x5248_0000, 0x5247_0002] : [129, 137, 143])("keeps the exit status %i, of one run", async (status) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-timed-"));
+    try {
+      const { error, stdout } = await answer(`require("fs").appendFileSync(${JSON.stringify(path.join(dir, "ran"))}, "x"); process.stdout.write("out"); process.exitCode = ${status}`);
+      expect(error).toMatchObject({ code: status, signal: undefined, killed: false });
+      expect(stdout).toBe("out");
+      expect(fs.readFileSync(path.join(dir, "ran"), "utf8")).toBe("x");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it("names a program that is not there", async () => {
     expect((await answer("", { file: path.join(ROOT, "no-such-program") })).error).toMatchObject({ code: "ENOENT" });
@@ -250,6 +328,33 @@ describe.runIf(process.platform === "win32")("the time limit of a call to a real
     expect(pid).toBeGreaterThan(0);
     expect(await gone(pid)).toBe(true);
   }, 40_000);
+
+  it("leaves no program where its holder is ended as it starts it", async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-timed-"));
+    pidFile = path.join(dir, "pid");
+    // A name of its own: a program that never ran its first instruction is still in the list.
+    const name = `held-${process.pid}.exe`;
+    const program = path.join(dir, name);
+    fs.copyFileSync(process.execPath, program);
+    const listed = () => execFileSync("tasklist.exe", ["/fi", `IMAGENAME eq ${name}`, "/fo", "csv", "/nh"], { encoding: "utf8" }).split("\n").filter((line) => line.includes(name));
+    // The moment right after the start, made long: the limit falls into it.
+    let changed = 0;
+    holder.change = (script) => script.replace(/out started\)\)[^;]*;/, (start) => { changed++; return `${start} System.Threading.Thread.Sleep(60000);`; });
+    try {
+      const error = await new Promise<{ killed?: boolean } | null>((resolve) => {
+        execTimed(program, ["-e", `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`],
+          { timeout: 12_000, shell: false, windowsHide: true }, (failed) => resolve(failed));
+      });
+      expect(changed).toBe(1);
+      expect(error?.killed).toBe(true);
+      for (let i = 0; i < 20 && listed().length > 0; i++) await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(listed()).toEqual([]);
+      // It had been started: nothing here is green because there was no program.
+      expect(childPid()).toBeGreaterThan(0);
+    } finally {
+      if (listed().length > 0) execFileSync("taskkill.exe", ["/f", "/im", name]);
+    }
+  }, 60_000);
 
   /** A `.cmd` that starts `started`, leaves it running with its output, and ends with 0. */
   const leaving = (started: string) => {
@@ -344,18 +449,35 @@ describe.runIf(process.platform === "win32")("the time limit of a call to a real
     expect(said).toEqual([3, JSON.stringify([args, dir, "é b", "C:\\only here", 0]), "why é"]);
   }, 40_000);
 
-  it("still runs the program where Windows does not start the one that would hold it", async () => {
+  it.each(["does not start", "gives no job to"])("does not run the program where Windows %s the one that would hold it", async (what) => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-timed-"));
     const root = process.env.SystemRoot;
     const env = { ...process.env };
-    process.env.SystemRoot = dir;
+    if (what === "does not start") process.env.SystemRoot = dir;
+    // As a policy does it for every script: PowerShell then refuses Add-Type.
+    else holder.change = (script) => `$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; ${script}`;
     try {
       const said = await new Promise<unknown[]>((resolve) =>
-        execTimed(process.execPath, ["-e", "process.stdout.write('ran'); process.exitCode = 3"], { timeout: 10_000, shell: false, windowsHide: true, env },
-          (error, stdout) => resolve([error?.code, stdout])));
-      expect(said).toEqual([3, "ran"]);
+        execTimed(process.execPath, ["-e", `require("fs").writeFileSync(${JSON.stringify(path.join(dir, "ran"))}, "x"); process.exitCode = 3`], { timeout: 20_000, shell: false, windowsHide: true, env },
+          (error) => resolve([error?.code, error?.message])));
+      expect(said).toEqual(["ERR_NOT_HELD", NOT_HELD]);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(fs.readdirSync(dir)).toEqual([]);
     } finally {
       process.env.SystemRoot = root;
     }
-  }, 20_000);
+  }, 30_000);
+
+  it("gives a .cmd its arguments as they are", async () => {
+    dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon 100% %OS% é-")));
+    const ragon = nodeScript(dir, "ragon", "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n");
+    const args = ["%OS%", "100%", "%", "%%", "a %PATH% b", "%OS", "%cd%", "%cd:~,%", 'say "%OS%"', "^&|<>", "plain", ""];
+    const run = command(ragon, args);
+    expect(run.shell).toBe(true);
+    const said = await new Promise<unknown[]>((resolve) =>
+      execTimed(run.file, run.args, { timeout: 30_000, shell: run.shell, windowsHide: true }, (error, stdout) => resolve([error, stdout])));
+    expect(said).toEqual([null, JSON.stringify(args)]);
+    // As every other call of a .cmd: Node's own shell.
+    expect(execFileSync(run.file, run.args, { shell: true, encoding: "utf8" })).toBe(JSON.stringify(args));
+  }, 40_000);
 });

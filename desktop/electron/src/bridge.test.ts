@@ -155,6 +155,30 @@ describe("the bridge", () => {
     expect(findRagon(null, { PATH: "/nowhere" }, "win32")).toBeNull();
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  it("answers with an absolute path, or not at all, whatever it was given", () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-desktop-find-")));
+    const [app, project] = [path.join(dir, "app"), path.join(dir, "project")];
+    const name = process.platform === "win32" ? "ragon.exe" : "ragon";
+    for (const folder of [app, project]) {
+      fs.mkdirSync(path.join(folder, "bin"), { recursive: true });
+      fs.writeFileSync(path.join(folder, "bin", name), folder);
+    }
+    const from = process.cwd();
+    // The folder the app runs in: a relative path is looked for there, and would be run in a project's.
+    process.chdir(app);
+    try {
+      expect(findRagon(null, { RAGON_BIN: path.join("bin", name) })).toBe(path.join(app, "bin", name));
+      expect(findRagon("bin", {})).toBe(path.join(app, "bin", name));
+      expect(findRagon(null, { PATH: ["bin", ""].join(path.delimiter) })).toBeNull();
+      expect(findRagon(null, { PATH: ["bin", path.join(project, "bin")].join(path.delimiter) })).toBe(path.join(project, "bin", name));
+      expect(findAdminTool({ RAGON_ADMIN: path.join("bin", "ragon-admin") }, () => null)).toBe(path.join(app, "bin", "ragon-admin"));
+      expect(findAdminTool({}, () => path.join("bin", "ragon-admin"))).toBe(path.join(app, "bin", "ragon-admin"));
+    } finally {
+      process.chdir(from);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("heartbeat turns", () => {
@@ -223,8 +247,8 @@ describe("findAdminTool", () => {
     expect(findAdminTool({ HOME: home }, () => null)).toBeNull();
     fs.writeFileSync(tool, "#!/bin/sh\n", { mode: 0o755 });
     expect(findAdminTool({ HOME: home }, () => null)).toBe(tool);
-    expect(findAdminTool({ HOME: home }, () => "/usr/bin/ragon-admin")).toBe("/usr/bin/ragon-admin");
-    expect(findAdminTool({ HOME: home, RAGON_ADMIN: "/x/stand-in" }, () => "/usr/bin/ragon-admin")).toBe("/x/stand-in");
+    expect(findAdminTool({ HOME: home }, () => path.resolve("/usr/bin/ragon-admin"))).toBe(path.resolve("/usr/bin/ragon-admin"));
+    expect(findAdminTool({ HOME: home, RAGON_ADMIN: path.resolve("/x/stand-in") }, () => "/usr/bin/ragon-admin")).toBe(path.resolve("/x/stand-in"));
   });
 });
 

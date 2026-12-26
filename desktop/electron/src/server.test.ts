@@ -404,21 +404,17 @@ describe("the time limit of composing a prompt", () => {
     vi.unstubAllEnvs();
   });
 
-  it.skipIf(process.platform === "win32")("ends the whole tree where a shell stands between on Windows", async () => {
+  it.skipIf(process.platform === "win32")("starts nothing where Windows does not hold the program, and says what to do", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-compose-"));
     const ragon = path.join(dir, "ragon.cmd");
-    fs.writeFileSync(ragon, "#!/bin/sh\nexec sleep 5\n", { mode: 0o755 });
-    // With the platform stood in, Node starts the shell that ComSpec names.
+    const ran = path.join(dir, "ran");
+    fs.writeFileSync(ragon, `#!/bin/sh\necho x > '${ran}'\nexec sleep 5\n`, { mode: 0o755 });
+    // With the platform stood in there is no PowerShell; a start without it would run the shell that ComSpec names.
     vi.stubEnv("comspec", ragon);
     Object.defineProperty(process, "platform", { ...realPlatform, value: "win32" });
-    const ended: number[] = [];
-    const tree = (pid: number) => {
-      ended.push(pid);
-      process.kill(pid, "SIGKILL");
-      return true;
-    };
-    await expect(composePrompt(ragon, "work", path.join(dir, "cwd"), process.env, 200, tree)).rejects.toThrow("took too long");
-    expect(ended).toHaveLength(1);
+    await expect(composePrompt(ragon, "work", path.join(dir, "cwd"), process.env, 2000)).rejects.toThrow("so Ragon did not start it");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(fs.existsSync(ran)).toBe(false);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

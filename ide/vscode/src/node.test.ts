@@ -1013,3 +1013,11 @@ realDescribe("real ragon app-server + CI mock model through extension host (trac
     60_000,
   );
 });
+
+it.runIf(process.platform === "win32")("names the drive of a path that has none", () => {
+  const full = path.resolve("\\tools\\ragon.exe");
+  expect(full).toMatch(/^[A-Za-z]:\\/);
+  const isFile = (candidate: string) => candidate === full;
+  expect(findRagon({ setting: "\\tools\\ragon.exe", env: {}, isFile })).toEqual({ path: full, via: "setting" });
+  expect(findRagon({ env: { PATH: "\\tools" }, isFile })).toEqual({ path: full, via: "path" });
+});

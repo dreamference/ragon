@@ -60,6 +60,8 @@ describe("command", () => {
       shell: true,
     });
     expect(command("run.bat", [], "win32").shell).toBe(true);
+    // No name stands between two percent signs (timed.test.ts runs it on Windows).
+    expect(command("run.bat", ["%OS%"], "win32").args).toEqual(['"%%cd:~,%OS%%cd:~,%"']);
   });
 });
 
