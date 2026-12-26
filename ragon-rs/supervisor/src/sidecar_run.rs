@@ -548,15 +548,15 @@ pub(crate) mod win {
             let protected = GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0 && control & SE_DACL_PROTECTED != 0;
             let aces = aces_of(acl);
             LocalFree(sd.cast());
-            aces.map(|aces| (protected, aces.into_iter().map(|(kind, sid, _)| (kind, sid)).collect()))
+            aces.map(|aces| (protected, aces.into_iter().map(|e| (e.kind, e.sid)).collect()))
                 .map_err(|why| format!("{}: {why}", path.display()))
         }
     }
 
-    /// Each entry of a DACL as `(ace_type, SID string, access mask)`. Fails closed: an entry that
+    /// Each entry of a DACL: its type, flags, SID string and access mask. Fails closed: an entry that
     /// cannot be enumerated or whose SID cannot be read is an error, never skipped; one of another
     /// type than allowed (0) or denied (1) is told by its type, and the rules refuse it.
-    unsafe fn aces_of(acl: *const windows_sys::Win32::Security::ACL) -> Result<Vec<(u8, String, u32)>, String> {
+    unsafe fn aces_of(acl: *const windows_sys::Win32::Security::ACL) -> Result<Vec<crate::kept_rights::Entry>, String> {
         use windows_sys::Win32::Security::{ACCESS_ALLOWED_ACE, ACE_HEADER, ACL_SIZE_INFORMATION, AclSizeInformation, GetAce, GetAclInformation};
         if acl.is_null() {
             return Err("no DACL (everyone admitted)".into());
@@ -583,7 +583,7 @@ pub(crate) mod win {
                 } else {
                     (String::new(), 0)
                 };
-                aces.push((header.AceType, sid, mask));
+                aces.push(crate::kept_rights::Entry { kind: header.AceType, flags: header.AceFlags, sid, mask });
             }
             Ok(aces)
         }
@@ -623,10 +623,16 @@ pub(crate) mod win {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             true,
         )
+        .map(|(access, _)| access)
     }
 
     /// [`access`] without what is in it.
     pub fn rights(path: &std::path::Path) -> Result<super::Access, String> {
+        listed(path).map(|(access, _)| access)
+    }
+
+    /// [`rights`], and its access list as it is.
+    pub fn listed(path: &std::path::Path) -> Result<(super::Access, List), String> {
         access_beside(
             path,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -637,7 +643,13 @@ pub(crate) mod win {
     /// [`access`], refused while any handle to it may write or delete: the access list was asked
     /// when that one was opened, and is not asked again.
     pub fn access_alone(path: &std::path::Path) -> Result<super::Access, String> {
-        access_beside(path, FILE_SHARE_READ, true)
+        access_beside(path, FILE_SHARE_READ, true).map(|(access, _)| access)
+    }
+
+    /// An access list: whether it is cut off from the folder above, and its entries.
+    pub struct List {
+        pub protected: bool,
+        pub entries: Vec<crate::kept_rights::Entry>,
     }
 
     /// [`access`] beside such other handles as `share` admits.
@@ -645,12 +657,14 @@ pub(crate) mod win {
         path: &std::path::Path,
         share: u32,
         read: bool,
-    ) -> Result<super::Access, String> {
+    ) -> Result<(super::Access, List), String> {
         use std::os::windows::fs::OpenOptionsExt;
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::{LocalFree, PSID};
         use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
-        use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+        use windows_sys::Win32::Security::{
+            ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+        };
         use windows_sys::Win32::Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_DATA,
             GetFileInformationByHandle, READ_CONTROL,
@@ -693,15 +707,91 @@ pub(crate) mod win {
                 return Err(told(std::io::Error::from_raw_os_error(code as i32).to_string()));
             }
             let owner = if sid.is_null() { None } else { sid_string(sid) };
-            let aces = aces_of(acl);
+            let (mut control, mut revision) = (0u16, 0u32);
+            let protected = GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0 && control & SE_DACL_PROTECTED != 0;
+            let entries = aces_of(acl);
             LocalFree(sd.cast());
+            let entries = entries.map_err(told)?;
             let folder = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-            Ok(super::Access {
+            let access = super::Access {
                 owner: owner.ok_or_else(|| told("no owner".into()))?,
-                aces: aces.map_err(told)?,
+                aces: entries.iter().map(|e| (e.kind, e.sid.clone(), e.mask)).collect(),
                 file: (info.dwVolumeSerialNumber.into(), u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)),
                 content: if folder || !read { None } else { Some(super::content_of(&file).map_err(|e| told(e.to_string()))?) },
-            })
+            };
+            Ok((access, List { protected, entries }))
+        }
+    }
+
+    /// Sets the access list of a file or folder to the one that `sddl` spells, and of nothing below it;
+    /// of a link, the link's own.
+    pub fn set_list(path: &std::path::Path, sddl: &str) -> Result<(), String> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetKernelObjectSecurity};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL, WRITE_DAC};
+        let told = |e: std::io::Error| format!("{}: its access list cannot be set: {e}", path.display());
+        let place = std::fs::OpenOptions::new()
+            .access_mode(READ_CONTROL | WRITE_DAC)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(told)?;
+        let text = wide(sddl);
+        let mut sd = std::ptr::null_mut();
+        // SAFETY: a NUL-terminated string and an open handle; the descriptor is freed after its one use.
+        unsafe {
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) == 0 {
+                return Err(told(std::io::Error::last_os_error()));
+            }
+            let set = if SetKernelObjectSecurity(place.as_raw_handle() as _, DACL_SECURITY_INFORMATION, sd) == 0 {
+                Err(told(std::io::Error::last_os_error()))
+            } else {
+                Ok(())
+            };
+            LocalFree(sd.cast());
+            set
+        }
+    }
+
+    /// Whether the account `sid` is itself named in this computer's Administrators group. One that is in
+    /// it only through another group is not found: whoever asks refuses that one.
+    pub fn is_administrator(sid: &str) -> Result<bool, String> {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::NetworkManagement::NetManagement::{LOCALGROUP_MEMBERS_INFO_0, NetApiBufferFree, NetLocalGroupGetMembers};
+        use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+        use windows_sys::Win32::Security::{LookupAccountSidW, SID_NAME_USE};
+        const MAX_PREFERRED_LENGTH: u32 = u32::MAX;
+        let failed = |e: std::io::Error| format!("the Administrators of this computer cannot be read: {e}");
+        let (mut name, mut domain) = (vec![0u16; 256], vec![0u16; 256]);
+        let (mut name_len, mut domain_len) = (name.len() as u32, domain.len() as u32);
+        let mut kind: SID_NAME_USE = 0;
+        let mut group = std::ptr::null_mut();
+        // SAFETY: NUL-terminated strings and sized buffers; the SID and the list are freed after use, and
+        // the list holds `read` entries whose SIDs lie in it.
+        unsafe {
+            if ConvertStringSidToSidW(wide(super::SID_ADMINISTRATORS).as_ptr(), &mut group) == 0 {
+                return Err(failed(std::io::Error::last_os_error()));
+            }
+            // The group's name is another one in another language.
+            let found = LookupAccountSidW(std::ptr::null(), group, name.as_mut_ptr(), &mut name_len, domain.as_mut_ptr(), &mut domain_len, &mut kind);
+            let why = std::io::Error::last_os_error();
+            LocalFree(group.cast());
+            if found == 0 {
+                return Err(failed(why));
+            }
+            let mut list: *mut u8 = std::ptr::null_mut();
+            let (mut read, mut total) = (0u32, 0u32);
+            let code = NetLocalGroupGetMembers(std::ptr::null(), name.as_ptr(), 0, &mut list, MAX_PREFERRED_LENGTH, &mut read, &mut total, std::ptr::null_mut());
+            if code != 0 || list.is_null() {
+                return Err(failed(std::io::Error::from_raw_os_error(code as i32)));
+            }
+            let members = std::slice::from_raw_parts(list.cast::<LOCALGROUP_MEMBERS_INFO_0>(), read as usize);
+            let named = members.iter().any(|member| sid_string(member.lgrmi0_sid).as_deref() == Some(sid));
+            NetApiBufferFree(list.cast());
+            Ok(named)
         }
     }
 
@@ -894,7 +984,7 @@ pub fn dacl_is_private(protected: bool, aces: &[(u8, String)], service_sid: &str
 }
 
 /// The rights (an access mask) with which an account changes a folder, what is in it, or who may.
-const CHANGES: u32 = 0x0002 | 0x0004 | 0x0010 | 0x0040 | 0x0100 // write, append, EA, delete child, attributes
+pub(crate) const CHANGES: u32 = 0x0002 | 0x0004 | 0x0010 | 0x0040 | 0x0100 // write, append, EA, delete child, attributes
     | 0x0001_0000 | 0x0004_0000 | 0x0008_0000 // DELETE, WRITE_DAC, WRITE_OWNER
     | 0x1000_0000 | 0x4000_0000; // GENERIC_ALL, GENERIC_WRITE
 
@@ -1163,6 +1253,13 @@ pub fn make_first_private_dirs(
     account: &str,
 ) -> Result<Vec<PathBuf>, String> {
     private_dirs(state_dir, plans, account, true)
+}
+
+/// Each sidecar's own folder, whether it is there or not.
+pub fn own_folders(state_dir: &Path, plans: &[Plan]) -> Vec<PathBuf> {
+    let state_dir = std::path::absolute(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
+    let (folders, _) = here(&state_dir);
+    plans.iter().map(|plan| folders.data(&plan.id)).collect()
 }
 
 #[cfg_attr(not(windows), allow(unused_variables))]

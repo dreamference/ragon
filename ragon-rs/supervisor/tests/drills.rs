@@ -403,6 +403,9 @@ mod registered {
             let root = base.join(format!("ragon-drill-{kind}-{}", std::process::id()));
             let setup = Self { name: drill_service_name(&root), root, port: free_port(), undo };
             std::fs::create_dir_all(setup.state()).unwrap();
+            // Only administrators may add to the folder that holds a node's state folder. Set by itself,
+            // so that the state folder made before keeps what every user has in a new one.
+            close_root(&setup.root);
             for (from, to) in [(SUPERVISOR, setup.supervisor()), (STANDIN, setup.engine())] {
                 std::fs::copy(from, to).unwrap();
             }
@@ -456,6 +459,24 @@ mod registered {
             }
             (self.undo)(self);
             let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// Leaves everybody but SYSTEM and the Administrators reading in `root`, without a change below it.
+    fn close_root(root: &Path) {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetFileSecurityW};
+        let list: Vec<u16> = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)".encode_utf16().chain(Some(0)).collect();
+        let root: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut sd = std::ptr::null_mut();
+        // SAFETY: NUL-terminated strings; the descriptor is freed after its one use.
+        unsafe {
+            assert_ne!(ConvertStringSecurityDescriptorToSecurityDescriptorW(list.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()), 0);
+            let set = SetFileSecurityW(root.as_ptr(), DACL_SECURITY_INFORMATION, sd);
+            LocalFree(sd as _);
+            assert_ne!(set, 0, "{}", std::io::Error::last_os_error());
         }
     }
 

@@ -1,10 +1,16 @@
 //! What the service of a Windows node believes beside its state folder: the folder they lie in, the web
 //! home, the sidecars' settings and their own folders. `server install` looks at them, closes them and
-//! looks again, before the service runs. install.ps1 does the same to the whole tree.
+//! looks again, before the service runs. install.ps1 does the same to the whole tree. Closing takes
+//! rights and gives none (`kept_rights`): who could not read something before cannot afterwards.
+//!
+//! Another administrator of the same computer may have installed the node: what belongs to an account
+//! that is one now is taken over, and said. Every other owner is refused, with the way to go on.
 
 use std::path::{Path, PathBuf};
 
-use crate::sidecar_run::{Access, is_there, nobody_else_writes, only_theirs};
+use crate::sidecar_run::{
+    Access, SID_ADMINISTRATORS, SID_SYSTEM, is_there, nobody_else_writes, only_theirs,
+};
 
 const BELIEVED: &str =
     "The node's service would believe what is in it. Look at it, move it away, then install again";
@@ -32,14 +38,34 @@ fn places(folder: &Path, deep: bool) -> Result<Vec<PathBuf>, String> {
     Ok(found)
 }
 
+/// Who may own what the service believes.
+pub struct Trust<'a> {
+    /// They may also change it.
+    pub sids: &'a [&'a str],
+    /// Whether an account that is none of them is an administrator of this computer. Asked only then.
+    pub administrator: &'a dyn Fn(&str) -> Result<bool, String>,
+}
+
+/// What a look found in another administrator's or the installer's name: the place and the owner.
+pub type Theirs = Vec<(PathBuf, String)>;
+
+/// What to do about an owner that nothing is known of.
+fn way_on(place: &Path) -> String {
+    format!(
+        "If that account was an administrator of this computer and all in it is as they left it, `icacls \"{}\" /setowner *{SID_ADMINISTRATORS}` in an elevated shell gives it to the Administrators, then install or update again",
+        place.display()
+    )
+}
+
 /// Whether one of `trusted` owns each of `places` and nobody else may change it. Until they are `closed`
 /// a folder may admit others by what it inherits; what they made in it is theirs, and refused for that.
 fn look(
     places: &[PathBuf],
     closed: bool,
-    trusted: &[&str],
+    trust: &Trust,
     rights: impl Fn(&Path) -> Result<Access, String>,
-) -> Result<(), String> {
+) -> Result<Theirs, String> {
+    let mut theirs = Vec::new();
     for place in places {
         let Access {
             owner, mut aces, ..
@@ -47,22 +73,36 @@ fn look(
         if !closed && place.is_dir() {
             aces.clear();
         }
-        only_theirs(&owner, &aces, trusted)
-            .map_err(|why| format!("{}: {why}. {BELIEVED}", place.display()))?;
+        let refused = |why: String| format!("{}: {why}. {BELIEVED}", place.display());
+        let mut trusted = trust.sids.to_vec();
+        if !trusted.contains(&owner.as_str()) {
+            let known = (trust.administrator)(&owner)
+                .map_err(|why| refused(format!("whose it is ({owner}) is not known: {why}")))?;
+            if !known {
+                let why = only_theirs(&owner, &[], &trusted).err().unwrap_or_default();
+                return Err(format!("{}. {}", refused(why), way_on(place)));
+            }
+            trusted.push(&owner);
+        }
+        nobody_else_writes(&aces, &trusted).map_err(refused)?;
+        if ![SID_SYSTEM, SID_ADMINISTRATORS].contains(&owner.as_str()) {
+            theirs.push((place.clone(), owner));
+        }
     }
-    Ok(())
+    Ok(theirs)
 }
 
-/// Looks at `folder`, `deep` or by itself, has `close` make and close it, and looks again.
+/// Looks at `folder`, `deep` or by itself, has `close` make and close it (told what in it does not
+/// belong to SYSTEM or the Administrators), and looks again.
 pub fn close_between(
     folder: &Path,
     deep: bool,
-    trusted: &[&str],
+    trust: &Trust,
     rights: impl Fn(&Path) -> Result<Access, String>,
-    close: impl FnOnce() -> Result<(), String>,
+    close: impl FnOnce(&Theirs) -> Result<(), String>,
 ) -> Result<(), String> {
-    look(&places(folder, deep)?, false, trusted, &rights)?;
-    close()?;
+    let theirs = look(&places(folder, deep)?, false, trust, &rights)?;
+    close(&theirs)?;
     let now = places(folder, deep)?;
     if now.is_empty() {
         return Err(format!(
@@ -70,7 +110,7 @@ pub fn close_between(
             folder.display()
         ));
     }
-    look(&now, true, trusted, &rights)
+    look(&now, true, trust, &rights).map(|_| ())
 }
 
 /// The folder that the state folder lies in: whoever may write there puts a web home or settings beside
@@ -79,36 +119,38 @@ pub fn close_between(
 pub fn close_root(
     root: &Path,
     ours: bool,
-    trusted: &[&str],
+    trust: &Trust,
     rights: impl Fn(&Path) -> Result<Access, String>,
-    close: impl FnOnce() -> Result<(), String>,
+    close: impl FnOnce(&Theirs) -> Result<(), String>,
 ) -> Result<(), String> {
     if !is_there(root)? {
         return Err(format!("{}: it is not there", root.display()));
     }
     let now = rights(root)?;
-    let others = nobody_else_writes(&now.aces, trusted);
-    if let (Err(why), false) = (&others, ours) {
+    if let (Err(why), false) = (nobody_else_writes(&now.aces, trust.sids), ours) {
         return Err(format!(
             "{}: {why}, and the node's service would believe what is put there. Give --state-dir a folder inside one that only administrators change",
             root.display()
         ));
     }
-    close_between(root, false, trusted, rights, || {
-        if others.is_err() { close() } else { Ok(()) }
+    close_between(root, false, trust, rights, |theirs| {
+        if ours { close(theirs) } else { Ok(()) }
     })
 }
 
 #[cfg(windows)]
 mod on_windows {
-    use super::{close_between, close_root, look, places};
+    use super::{Theirs, Trust, close_between, close_root, look, places};
+    use crate::kept_rights::{Entry, below, closed, judged, passed_on, sddl};
     use crate::sidecar::SETTINGS_FILE;
     use crate::sidecar_run::{
-        SID_ADMINISTRATORS, SID_SYSTEM, dacl_is_private, no_link_in, private_dir_args, win,
+        Access, SID_ADMINISTRATORS, SID_SYSTEM, dacl_is_private, no_link_in, private_dir_args, win,
     };
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    const SID_USERS: &str = "S-1-5-32-545";
+    /// Windows' own account for its files: it owns `Program Files`, and may change all there.
+    const SID_TRUSTED_INSTALLER: &str =
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 
     fn icacls(folder: &Path, args: &[&str]) -> Result<(), String> {
         let out = std::process::Command::new("icacls")
@@ -126,6 +168,45 @@ mod on_windows {
         ))
     }
 
+    /// The accounts of this node: the service's and the one that installs or updates it.
+    struct Accounts {
+        service: String,
+        installer: String,
+    }
+
+    impl Accounts {
+        fn of(account: &str) -> Result<Self, String> {
+            Ok(Self {
+                service: win::account_sid(account)?,
+                installer: crate::windows_service::current_user_sid().map_err(|e| e.to_string())?,
+            })
+        }
+
+        fn trusted(&self) -> [&str; 4] {
+            [
+                SID_SYSTEM,
+                SID_ADMINISTRATORS,
+                &self.service,
+                &self.installer,
+            ]
+        }
+
+        /// Gives the Administrators what an administrator's own account has: whoever stops being one
+        /// could otherwise still open it to others.
+        fn take(&self, theirs: &Theirs) -> Result<(), String> {
+            for (place, owner) in theirs.iter().filter(|(_, owner)| *owner != self.service) {
+                icacls(place, &["/setowner", &format!("*{SID_ADMINISTRATORS}")])?;
+                if *owner != self.installer {
+                    println!(
+                        "{}: it belonged to {owner}, an administrator of this computer, and belongs to the Administrators now",
+                        place.display()
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+
     /// Makes `folder` closed from its first moment, or gives the reason; one that is there stays.
     fn make(folder: &Path) -> Result<bool, String> {
         if super::is_there(folder)? {
@@ -139,63 +220,155 @@ mod on_windows {
             .map_err(|e| format!("{}: {e}", folder.display()))
     }
 
+    /// Closes the node's own folder `root`, whose entries were `before`, and what takes its access list
+    /// from there. Each list is set by itself: setting one the usual way has Windows hand the entries
+    /// down, also to what was shut to an account without being cut off. Links are passed over, and so is
+    /// `apart`, which is looked at and closed by itself.
+    fn close_tree(
+        root: &Path,
+        before: &[Entry],
+        service: &str,
+        apart: &[PathBuf],
+    ) -> Result<(), String> {
+        let told = |place: &Path, why: String| format!("{}: {why}", place.display());
+        let sorted = |entries: &[Entry]| {
+            let mut entries = entries.to_vec();
+            entries.sort();
+            entries
+        };
+        let now = win::listed(root)?.1;
+        let after = closed(before, service).map_err(|why| told(root, why))?;
+        if !now.protected || sorted(&now.entries) != sorted(&after) {
+            win::set_list(root, &sddl(true, &after))?;
+        }
+        let mut next = vec![(root.to_path_buf(), after)];
+        while let Some((folder, above)) = next.pop() {
+            for entry in std::fs::read_dir(&folder).map_err(|e| told(&folder, e.to_string()))? {
+                let place = entry.map_err(|e| told(&folder, e.to_string()))?.path();
+                if apart.iter().any(|one| same(one, &place)) {
+                    continue;
+                }
+                let data = match place.symlink_metadata() {
+                    Ok(data) => data,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(told(&place, e.to_string())),
+                };
+                if data.file_type().is_symlink() {
+                    continue;
+                }
+                let list = win::listed(&place)?.1;
+                if list.protected {
+                    continue;
+                }
+                if let Some(entry) = list.entries.iter().find(|entry| entry.kind > 1) {
+                    let why = format!(
+                        "it has an entry of type {}, which this check does not read",
+                        entry.kind
+                    );
+                    return Err(told(&place, why));
+                }
+                let after = below(&above, &list.entries, service, data.is_dir());
+                if sorted(&list.entries) != sorted(&after) {
+                    win::set_list(&place, &sddl(false, &after))?;
+                }
+                if data.is_dir() {
+                    next.push((place, after));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn same(a: &Path, b: &Path) -> bool {
+        a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+    }
+
     /// Closes the folder that `state_dir` lies in, and what the service reads there whatever sidecars are
-    /// installed. Run before the state folder itself is closed.
-    pub fn close(state_dir: &Path, account: &str) -> Result<(), String> {
+    /// installed. Run before the state folder itself is closed. `sidecars` are the sidecars' own folders,
+    /// which are left as they are: the install looks at each before it closes it.
+    pub fn close(state_dir: &Path, account: &str, sidecars: &[PathBuf]) -> Result<(), String> {
         let state_dir =
             std::path::absolute(state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
         let Some(root) = state_dir.parent() else {
             return Ok(());
         };
-        let service = win::account_sid(account)?;
-        let installer = crate::windows_service::current_user_sid().map_err(|e| e.to_string())?;
-        let trusted = [SID_SYSTEM, SID_ADMINISTRATORS, &service, &installer];
+        let accounts = Accounts::of(account)?;
+        let trusted = accounts.trusted();
+        let trust = Trust {
+            sids: &trusted,
+            administrator: &win::is_administrator,
+        };
         win::enable_backup();
         no_link_in(&state_dir)?;
-        let same = |a: &Path, b: &Path| a.as_os_str().eq_ignore_ascii_case(b.as_os_str());
-        let ours = make(root)?
+        let made = make(root)?;
+        let ours = made
             || crate::cli::default_state_dir()
                 .parent()
                 .is_some_and(|own| same(own, root));
-        // What others could read by what the folder inherited they still read.
-        close_root(root, ours, &trusted, win::rights, || {
-            let mut args = private_dir_args(root, account).split_off(1);
-            args.extend(["/grant:r".into(), format!("*{SID_USERS}:(OI)(CI)RX")]);
-            icacls(root, &args.iter().map(String::as_str).collect::<Vec<_>>())
+        // What a new folder would have taken over; else what the folder has.
+        let before = match root.parent() {
+            Some(above) if made => passed_on(&win::listed(above)?.1.entries, true),
+            _ => win::listed(root)?.1.entries,
+        };
+        let settings = root.join(SETTINGS_FILE);
+        let web = crate::node_home::web_home(&state_dir);
+        let of_the_settings = || look(&places(&settings, false)?, true, &trust, win::rights);
+        // Looked at while others could still write it, if they could: afterwards that shows no more.
+        let theirs = of_the_settings()?;
+        let mut above = trusted.to_vec();
+        above.push(SID_TRUSTED_INSTALLER);
+        let above = Trust {
+            sids: &above,
+            administrator: &win::is_administrator,
+        };
+        let on_it = |place: &Path| -> Result<Access, String> {
+            let (access, list) = win::listed(place)?;
+            Ok(Access {
+                aces: judged(&list.entries),
+                ..access
+            })
+        };
+        close_root(root, ours, &above, on_it, |theirs| {
+            let mut apart = vec![state_dir.clone(), web.clone(), settings.clone()];
+            apart.extend_from_slice(sidecars);
+            close_tree(root, &before, &accounts.service, &apart)?;
+            accounts.take(theirs)
         })?;
-        look(
-            &places(&root.join(SETTINGS_FILE), false)?,
-            true,
-            &trusted,
-            win::rights,
-        )?;
-        close_folder(&crate::node_home::web_home(&state_dir), account, true)
+        accounts.take(&theirs)?;
+        of_the_settings()?;
+        // It never takes over who may read the folder it lies in.
+        make(&state_dir)?;
+        close_folder(&web, account, true)
     }
 
     /// Makes one folder private to the service, SYSTEM and the Administrators, who own it from then on, and
     /// reads back what it has. With `deep` all that is in it is looked at too: before the service ever ran.
     pub fn close_folder(folder: &Path, account: &str, deep: bool) -> Result<(), String> {
-        let service = win::account_sid(account)?;
-        let installer = crate::windows_service::current_user_sid().map_err(|e| e.to_string())?;
+        let accounts = Accounts::of(account)?;
+        let (service, installer) = (&accounts.service, &accounts.installer);
         win::enable_backup();
         no_link_in(folder)?;
         close_between(
             folder,
             deep,
-            &[SID_SYSTEM, SID_ADMINISTRATORS, &service, &installer],
+            &Trust {
+                sids: &accounts.trusted(),
+                administrator: &win::is_administrator,
+            },
             win::rights,
-            || {
+            |theirs| {
                 let made = make(folder)?;
+                accounts.take(theirs)?;
                 let args = private_dir_args(folder, account).split_off(1);
                 icacls(folder, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
-                if made && ![SID_SYSTEM, &service].contains(&installer.as_str()) {
+                if made && ![SID_SYSTEM, service].contains(&installer.as_str()) {
                     icacls(folder, &["/remove:g", &format!("*{installer}")])?;
                 }
                 icacls(folder, &["/setowner", &format!("*{SID_ADMINISTRATORS}")])
             },
         )?;
         let (protected, aces) = win::dacl(folder)?;
-        dacl_is_private(protected, &aces, &service)
+        dacl_is_private(protected, &aces, service)
             .map_err(|why| format!("{}: not private: {why}", folder.display()))
     }
 }
@@ -205,13 +378,15 @@ pub use on_windows::{close, close_folder};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sidecar_run::{SID_ADMINISTRATORS, SID_SYSTEM};
     use std::cell::Cell;
 
     const SERVICE: &str = "S-1-5-80-1";
     const SOMEBODY: &str = "S-1-5-21-7";
     const USERS: &str = "S-1-5-32-545";
-    const TRUSTED: [&str; 3] = [SID_SYSTEM, SID_ADMINISTRATORS, SERVICE];
+    const TRUSTED: Trust = Trust {
+        sids: &[SID_SYSTEM, SID_ADMINISTRATORS, SERVICE],
+        administrator: &|_| Ok(false),
+    };
     const MODIFY: u32 = 0x0013_01BF;
     const READ: u32 = 0x0012_00A9;
 
@@ -257,7 +432,7 @@ mod tests {
                     },
                 )
             };
-            let done = close_between(&web, deep, &TRUSTED, rights, || {
+            let done = close_between(&web, deep, &TRUSTED, rights, |_| {
                 closed.set(true);
                 Ok(())
             });
@@ -277,6 +452,63 @@ mod tests {
     }
 
     #[test]
+    fn what_another_administrator_left_is_taken_over_and_any_other_owner_is_told_the_way_on() {
+        const FORMER: &str = "S-1-5-21-8";
+        let dir = folder("former");
+        let web = dir.join("web");
+        let asked = Cell::new(0);
+        let administrator = |sid: &str| {
+            asked.set(asked.get() + 1);
+            match sid {
+                FORMER => Ok(true),
+                "S-1-5-21-9" => Err("the group cannot be read".to_string()),
+                _ => Ok(false),
+            }
+        };
+        let trust = Trust {
+            sids: TRUSTED.sids,
+            administrator: &administrator,
+        };
+        // Whose `config.toml` is, and who else may change it.
+        let run = |owner: &str, other: &str| {
+            let taken = std::cell::RefCell::new(Vec::new());
+            let rights = |place: &Path| {
+                let owner = if place.is_file() && taken.borrow().is_empty() {
+                    owner
+                } else {
+                    SID_SYSTEM
+                };
+                access(owner, &[(other, MODIFY)])
+            };
+            let done = close_between(&web, true, &trust, rights, |theirs| {
+                taken.borrow_mut().extend(theirs.iter().cloned());
+                Ok(())
+            });
+            (done, taken.into_inner())
+        };
+        let file = web.join(".config/dreamference/config.toml");
+        assert_eq!(run(SID_ADMINISTRATORS, SERVICE), (Ok(()), Vec::new()));
+        assert_eq!(asked.get(), 0, "nobody is asked about without a need");
+        let (done, taken) = run(FORMER, SERVICE);
+        assert_eq!((done, taken), (Ok(()), vec![(file.clone(), FORMER.into())]));
+        // An administrator who does not own it, and everybody else, may not change it.
+        assert!(run(SID_SYSTEM, FORMER).0.unwrap_err().contains(FORMER));
+        assert!(run(FORMER, SOMEBODY).0.unwrap_err().contains(SOMEBODY));
+        for (owner, says) in [
+            (SOMEBODY, "another account"),
+            ("S-1-5-21-9", "is not known"),
+        ] {
+            let (done, taken) = run(owner, SERVICE);
+            let why = done.unwrap_err();
+            assert!(why.contains(says) && why.contains(owner), "{why}");
+            assert!(taken.is_empty(), "refused before anything was changed");
+            let way = format!("icacls \"{}\" /setowner *S-1-5-32-544", file.display());
+            assert_eq!(why.contains(&way), owner == SOMEBODY, "{why}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_folder_of_the_service_that_others_change_after_it_is_closed_is_refused() {
         let dir = folder("after");
         let web = dir.join("web");
@@ -286,7 +518,7 @@ mod tests {
                 true,
                 &TRUSTED,
                 |_| access(SID_SYSTEM, &[(USERS, mask)]),
-                || Ok(()),
+                |_| Ok(()),
             )
         };
         // A file that others may write is refused at the first look, a folder at the second.
@@ -297,13 +529,13 @@ mod tests {
         // One that somebody puts there between the looks is theirs.
         let late = web.join("late");
         let rights = |place: &Path| access(if place == late { SOMEBODY } else { SID_SYSTEM }, &[]);
-        let put = || std::fs::write(&late, "").map_err(|e| e.to_string());
+        let put = |_: &Theirs| std::fs::write(&late, "").map_err(|e| e.to_string());
         assert!(
             close_between(&web, true, &TRUSTED, rights, put)
                 .unwrap_err()
                 .contains(SOMEBODY)
         );
-        let gone = || std::fs::remove_dir_all(&web).map_err(|e| e.to_string());
+        let gone = |_: &Theirs| std::fs::remove_dir_all(&web).map_err(|e| e.to_string());
         let own = |_: &Path| access(SID_SYSTEM, &[]);
         assert!(
             close_between(&web, true, &TRUSTED, own, gone)
@@ -312,7 +544,7 @@ mod tests {
         );
         // What cannot be read is refused, not passed over.
         let unread = |_: &Path| Err("its access list cannot be read".to_string());
-        assert!(close_between(&dir, true, &TRUSTED, unread, || Ok(())).is_err());
+        assert!(close_between(&dir, true, &TRUSTED, unread, |_| Ok(())).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -322,7 +554,7 @@ mod tests {
         let dir = folder("link");
         let own = |_: &Path| access(SID_SYSTEM, &[]);
         let refused = |place: &Path, deep: bool| {
-            let done = close_between(place, deep, &TRUSTED, own, || {
+            let done = close_between(place, deep, &TRUSTED, own, |_| {
                 panic!("closed what the link names")
             });
             assert!(
@@ -360,8 +592,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let (root, state) = (base.join("Ragon"), base.join("Ragon").join("node"));
         let me = std::env::var("USERNAME").unwrap();
-        close(&state, &me).unwrap();
-        close(&state, &me).unwrap();
+        close(&state, &me, &[]).unwrap();
+        close(&state, &me, &[]).unwrap();
         let web = root.join("web");
         assert!(web.is_dir(), "made with no sidecar installed");
         let named = |path: &Path| path.display().to_string();
@@ -371,13 +603,15 @@ mod tests {
         for place in [&file, &web] {
             run("icacls", &[&named(place), "/setowner", "*S-1-5-32-546"]);
             assert!(
-                close(&state, &me).unwrap_err().contains("S-1-5-32-546"),
+                close(&state, &me, &[])
+                    .unwrap_err()
+                    .contains("S-1-5-32-546"),
                 "{}",
                 place.display()
             );
             run("icacls", &[&named(place), "/setowner", "*S-1-5-32-544"]);
         }
-        close(&state, &me).unwrap();
+        close(&state, &me, &[]).unwrap();
         // A junction in its place, and one in place of a sidecar's folder.
         std::fs::rename(&web, base.join("elsewhere")).unwrap();
         run(
@@ -390,7 +624,11 @@ mod tests {
                 &named(&base.join("elsewhere")),
             ],
         );
-        assert!(close(&state, &me).unwrap_err().contains("it is a link"));
+        assert!(
+            close(&state, &me, &[])
+                .unwrap_err()
+                .contains("it is a link")
+        );
         assert!(
             close_folder(&web, &me, false)
                 .unwrap_err()
@@ -402,7 +640,7 @@ mod tests {
             "icacls",
             &[&named(&root), "/grant", "*S-1-5-32-545:(OI)(CI)M"],
         );
-        assert!(close(&state, &me).unwrap_err().contains("--state-dir"));
+        assert!(close(&state, &me, &[]).unwrap_err().contains("--state-dir"));
         assert!(!web.exists(), "refused before anything was made");
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -414,7 +652,7 @@ mod tests {
             let closed = Cell::new(false);
             let rights =
                 |_: &Path| access(owner, &[(USERS, if closed.get() { READ } else { mask })]);
-            let done = close_root(&dir, ours, &TRUSTED, rights, || {
+            let done = close_root(&dir, ours, &TRUSTED, rights, |_| {
                 closed.set(true);
                 Ok(())
             });
@@ -441,7 +679,7 @@ mod tests {
                 true,
                 &TRUSTED,
                 |_| access(SID_SYSTEM, &[]),
-                || Ok(())
+                |_| Ok(())
             )
             .is_err()
         );

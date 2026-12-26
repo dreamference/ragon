@@ -31,6 +31,7 @@ pub mod job_service;
 pub mod job_socket;
 pub mod jobs;
 pub mod json;
+pub mod kept_rights;
 pub mod line_word;
 #[cfg(target_os = "macos")]
 pub mod macos_guard;

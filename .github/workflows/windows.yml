@@ -1410,6 +1410,13 @@ jobs:
             # A name that matches nothing passes: one test must have run.
             grep -q "^test result: ok. 1 passed" drill.log
           done
+          for unit in beside_state::tests::on_windows_the_folders_beside_the_state_folder_are_closed_or_refused \
+            sidecar_run::tests::prepare_on_windows_reads_each_folder_back_and_refuses_one_another_account_may_read; do
+            cargo test --release --lib -- --exact --ignored "$unit" | tee drill.log
+            grep -q "^test result: ok. 1 passed" drill.log
+          done
+          cargo test --release --test folder_drills -- --include-ignored --nocapture --test-threads=1 | tee drill.log
+          grep -q "^test result: ok. 4 passed" drill.log
 
   # The fit check for Windows (specs/DREAMFERENCE_FIT_CARD.md, row R3): scripts/fit/fit.ps1 under
   # Windows PowerShell 5.1 (powershell.exe) against each fixture case, never the runner's own

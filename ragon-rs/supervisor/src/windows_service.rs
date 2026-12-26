@@ -303,7 +303,8 @@ fn set_security(service: &Sc, sddl: &str) -> io::Result<()> {
 /// Creates the service (auto start, own process, `account` without a password), its description,
 /// an unrestricted service SID, failure actions that restart the supervisor after 5, 10 and 30 s,
 /// the operator's rights, and the state directory with modify rights for the service's account.
-pub fn install(name: &str, account: &str, command_line: &str, state_dir: &Path) -> io::Result<()> {
+/// `sidecars` are the folders of the sidecars' own, closed by themselves afterwards.
+pub fn install(name: &str, account: &str, command_line: &str, state_dir: &Path, sidecars: &[std::path::PathBuf]) -> io::Result<()> {
     let scm = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
     let (wname, wdisplay, wcmd, waccount) =
         (wide(name), wide("Ragon node model server"), wide(command_line), wide(account));
@@ -369,7 +370,7 @@ pub fn install(name: &str, account: &str, command_line: &str, state_dir: &Path) 
             }
         }
         set_security(&service, &service_sddl(&current_user_sid()?))?;
-        crate::beside_state::close(state_dir, account).map_err(io::Error::other)?;
+        crate::beside_state::close(state_dir, account, sidecars).map_err(io::Error::other)?;
         crate::sidecar_run::close_state_dir(state_dir, account).map_err(io::Error::other)?;
         Ok(())
     };

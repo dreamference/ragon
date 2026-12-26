@@ -1331,7 +1331,12 @@ fn install(opts: &Options) -> i32 {
         words.extend(run_args(opts, true));
         let command_line = windows_command_line(&words);
         let account = opts.account.clone().unwrap_or_else(|| format!(r"NT SERVICE\{}", opts.name));
-        if let Err(e) = crate::windows_service::install(&opts.name, &account, &command_line, &opts.state_dir) {
+        // Descriptors that cannot be read stop the install further down.
+        let own_folders = crate::sidecar_run::sidecars_dir(opts.sidecars_dir.as_deref())
+            .and_then(|dir| crate::sidecar_run::plans(&opts.state_dir, &dir).ok())
+            .map(|plans| crate::sidecar_run::own_folders(&opts.state_dir, &plans))
+            .unwrap_or_default();
+        if let Err(e) = crate::windows_service::install(&opts.name, &account, &command_line, &opts.state_dir, &own_folders) {
             eprintln!("server install: {e}");
             return 1;
         }
