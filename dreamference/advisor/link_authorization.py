@@ -382,7 +382,11 @@ class LinkAuthorization:
 
         others = AdvisorServeOnly(root, lambda line: sys.stderr.write(f"{line}\n"))
         others.desktop_again()
-        if not wipe:
+        if wipe:
+            from dreamference.advisor.native_model_server import NativeModelServer
+
+            NativeModelServer.release(root)
+        else:
             others.turn_on_again()
 
     @staticmethod
