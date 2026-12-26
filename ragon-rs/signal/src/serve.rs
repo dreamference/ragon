@@ -896,7 +896,7 @@ impl Daemon {
         if self.answers_allowed(group) {
             let next = self.strangers.message(group, sender, text, now_ms());
             if let Some(kind) = self.strangers.refusal_line(group, sender, now_ms()) {
-                groups::log_refusal(&self.state_dir, kind, group, sender);
+                groups::log_refusal(&self.state_dir, kind, group, sender, "answers-only");
             }
             self.next_answer(group, next).await;
         }
@@ -1003,6 +1003,7 @@ impl Daemon {
                         if !self.send_group_part(&group, &part).await { break; }
                     }
                 }
+                Do::Refused { group, user, kind } => groups::log_refusal(&self.state_dir, kind, &group, &user, "member"),
                 Do::Respond { id, result } => {
                     if let Some(agent) = self.agent.as_mut()
                         && agent.connection.send(json!({ "id": id, "result": result })).await.is_err()
