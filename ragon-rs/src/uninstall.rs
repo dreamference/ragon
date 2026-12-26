@@ -1681,7 +1681,11 @@ mod tests {
         let prompt = script.find("-Verb RunAs").unwrap();
         assert!(admin < desktop && desktop < prompt);
         assert!(script.contains(&format!("exit {NO_DESKTOP}")) && script.contains(&format!("exit {DECLINED}")));
-        let inner = format!("$ErrorActionPreference = 'Stop'; try {{ Remove-Thing; exit {ELEVATED_DONE} }} catch {{ exit {ELEVATED_FAILED} }}");
+        // #4205: the system's own PowerShell and modules, whatever the user's search paths name.
+        assert!(!script.contains("-FilePath powershell.exe") && !script.contains("{ powershell.exe"));
+        assert!(script.starts_with("$Shell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\\v1.0\\powershell.exe'\n"));
+        assert_eq!(script.matches("$Shell ").count(), 3, "{script}");
+        let inner = format!("$env:PSModulePath = Join-Path $PSHOME 'Modules'; $ErrorActionPreference = 'Stop'; try {{ Remove-Thing; exit {ELEVATED_DONE} }} catch {{ exit {ELEVATED_FAILED} }}");
         assert!(script.contains(&encoded(&inner)));
     }
 
