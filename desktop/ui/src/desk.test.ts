@@ -221,6 +221,25 @@ describe("saved folder choices on Windows (#2561)", () => {
   });
 });
 
+describe("saved folder choices under an 8.3 short name on Windows (#2561)", () => {
+  it("offers a short-name spelling of the folder to the disk, and takes what it says is the same folder", () => {
+    const saved = { "D:\\p\\DOCUME~1\\Ragon": "files" as const, "D:\\p\\Other": "code" as const };
+    // Opened by its long name: the short spelling is a name to ask the disk about; a plain other folder is not.
+    const same = otherSpellings("D:\\p\\Documents\\Ragon", saved);
+    expect(same).toEqual(["D:\\p\\DOCUME~1\\Ragon"]);
+    expect(folderViewMode("D:\\p\\Documents\\Ragon", saved, same)).toBe("files");
+    // Saved by its long name and opened by the short one.
+    const longSaved = { "D:\\p\\Documents\\Ragon": "files" as const, "D:\\p\\Other": "code" as const };
+    const back = otherSpellings("D:\\p\\DOCUME~1\\Ragon", longSaved);
+    expect(back).toContain("D:\\p\\Documents\\Ragon");
+    expect(withFolderView(saved, "D:\\p\\Documents\\Ragon", "code", same)).toEqual({ "D:\\p\\Other": "code", "D:\\p\\Documents\\Ragon": "code" });
+    // Without the disk's word the names stay apart, and a folder that merely has a tilde is not offered.
+    expect(folderViewMode("D:\\p\\Documents\\Ragon", saved)).toBe("code");
+    expect(otherSpellings("D:\\p\\Documents\\Ragon", { "D:\\p\\Documents\\Ragon~notes": "files" })).toEqual([]);
+    expect(otherSpellings("/w/DOCUME~1", { "/w/Documents": "files" })).toEqual([]);
+  });
+});
+
 describe("folders on Windows that differ in case only, or have the verbatim prefix (#2803)", () => {
   it("keeps the choices of two folders apart, and moves one the disk knows as the same", () => {
     const saved = { "C:\\w\\App": "files" as const };
