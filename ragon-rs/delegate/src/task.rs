@@ -1448,7 +1448,7 @@ pub fn format_stats(stats: &[ClassStats]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::exec::RunOutput;
     use crate::lookup::stays_inside;
@@ -2385,6 +2385,8 @@ mod tests {
                 "-c",
                 "core.autocrlf=false",
                 "-c",
+                "core.symlinks=true",
+                "-c",
                 "protocol.file.allow=always",
             ])
             .args(args)
@@ -2465,10 +2467,79 @@ mod tests {
         assert_eq!(git_in(&world.wt, &["diff", "HEAD"]), "", "{what}");
     }
 
-    #[cfg(unix)]
     fn link(target: impl AsRef<Path>, link: PathBuf) {
-        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_file(&link).or_else(|_| std::fs::remove_dir(&link));
+        #[cfg(unix)]
         std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        if link.parent().unwrap().join(&target).is_dir() {
+            std::os::windows::fs::symlink_dir(target, link).unwrap();
+        } else {
+            std::os::windows::fs::symlink_file(target, link).unwrap();
+        }
+    }
+
+    /// Whether this account may make symbolic links, as on Windows not every one may.
+    pub(crate) fn links_can_be_made(dir: &Path) -> bool {
+        let probe = dir.join("probe-of-links");
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink("nowhere", &probe);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file("nowhere", &probe);
+        match made {
+            Ok(()) => {
+                std::fs::remove_file(probe).unwrap();
+                true
+            }
+            Err(e) => {
+                if cfg!(unix) {
+                    panic!("{e}");
+                }
+                eprintln!("NOT TESTED: this account makes no links ({e})");
+                false
+            }
+        }
+    }
+
+    /// Lets every account write in `dir` and in what is made there.
+    pub(crate) fn let_everyone_in(dir: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, PermissionsExt::from_mode(0o777)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let mut icacls = std::process::Command::new("icacls");
+            let out = icacls
+                .arg(dir)
+                .args(["/grant", "*S-1-1-0:(OI)(CI)(M)"])
+                .output();
+            assert!(out.unwrap().status.success());
+        }
+    }
+
+    /// The access list of `path`, as Windows' own tool reads it.
+    #[cfg(windows)]
+    fn access_list(path: &Path) -> String {
+        let plain = path.display().to_string().replace(r"\\?\", "");
+        let ask =
+            format!("(Get-Acl -LiteralPath '{plain}').GetSecurityDescriptorSddlForm('Access')");
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ask])
+            .output()
+            .unwrap();
+        let list = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(list.starts_with("D:"), "{out:?}");
+        list
+    }
+
+    /// The task's own folder in the worktree `wt`.
+    fn set_aside(wt: &Path) -> Option<PathBuf> {
+        std::fs::read_dir(wt)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.to_string_lossy().contains(".ragon-task-"))
     }
 
     #[cfg(unix)]
@@ -2519,23 +2590,43 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_that_stays_inside_is_an_ordinary_change() {
-        let (mut w, env, _) = repository("links-in", &["lib/b.py", "lib/deep/c.py"], |main| {
-            link("src", main.join("to-src"));
+        let files = ["lib/b.py", "lib/deep/c.py", "src/was.py"];
+        let (mut w, env, _) = repository("links-in", &files, |main| {
+            if links_can_be_made(main.parent().unwrap()) {
+                link("src", main.join("to-src"));
+                std::fs::write(main.join("linked"), "").unwrap();
+            }
         });
-        let r = play(&mut w, &env, &["src/", "to-src"], |wt| {
+        if !w.wt.join("linked").exists() {
+            return;
+        }
+        let was = std::fs::read_link(w.wt.join("to-src")).unwrap();
+        assert_eq!(was, Path::new("src"), "it was a link before");
+        let deep: PathBuf = ["..", "lib", "deep"].iter().collect();
+        let to = deep.clone();
+        let r = play(&mut w, &env, &["src/", "to-src"], move |wt| {
             link("a.py", wt.join("src/same"));
-            link("../lib/deep", wt.join("src/deep"));
+            link(&to, wt.join("src/deep"));
+            link("a.py", wt.join("src/was.py"));
             link("lib", wt.join("to-src"));
         })
         .unwrap();
         assert!(r.pass, "{} {:?}", r.reason, r.notes);
-        assert_eq!(r.files, ["to-src", "src/deep", "src/same"]);
+        assert_eq!(r.files, ["src/was.py", "to-src", "src/deep", "src/same"]);
+        // What stands in the worktree of the caller.
+        let ends = |path: &str| std::fs::read_link(w.wt.join(path)).unwrap();
+        assert_eq!(ends("src/same"), Path::new("a.py"));
+        assert_eq!(ends("src/was.py"), Path::new("a.py"));
+        assert_eq!(ends("src/deep"), deep);
+        assert_eq!(ends("to-src"), Path::new("lib"));
+        assert_eq!(text(&w.wt, "src/same"), "x = 0\n");
+        assert!(w.wt.join("src/deep/c.py").is_file() && w.wt.join("to-src/b.py").is_file());
         assert!(
-            r.diff.contains("+../lib/deep") && r.changed_lines == 4,
-            "{}",
+            r.diff.contains("+../lib/deep") && r.changed_lines == 6,
+            "{} {}",
+            r.changed_lines,
             r.diff
         );
     }
@@ -3431,6 +3522,150 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn what_is_set_aside_is_for_this_account_alone() {
+        let (mut w, env, _) = repository("alone", &["src/deep/only.py"], |_| {});
+        // As a folder several accounts share.
+        let_everyone_in(&w.wt);
+        #[cfg(windows)]
+        assert!(access_list(&w.wt.join("src/a.py")).contains(";;;WD)"));
+        let (wt, seen) = (w.wt.clone(), std::rc::Rc::new(RefCell::new(0)));
+        let count = seen.clone();
+        let r = play_beside(&mut w, &env, move |at| {
+            if at != "put" {
+                return;
+            }
+            let own = set_aside(&wt).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = own.metadata().unwrap().permissions().mode();
+                assert_eq!(mode & 0o077, 0);
+            }
+            #[cfg(windows)]
+            {
+                let list = access_list(&own);
+                assert!(list.starts_with("D:P"), "nothing from above: {list}");
+                assert_eq!(list.matches('(').count(), 1, "one account: {list}");
+                assert!(!list.contains(";;;WD)"), "{list}");
+                // By its full path the file is still found, and nobody may write it.
+                for entry in std::fs::read_dir(&own).unwrap() {
+                    let path = entry.unwrap().path();
+                    let how = std::fs::File::options().write(true).open(&path);
+                    assert!(how.is_err(), "{} can be written", path.display());
+                }
+            }
+            *count.borrow_mut() += 1;
+        });
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+        assert_eq!(*seen.borrow(), 1);
+        assert_eq!(set_aside(&w.wt), None);
+        assert_eq!(text(&w.wt, "src/a.py"), "x = 1\n");
+        // What goes in is no more closed than a file made there by hand.
+        #[cfg(windows)]
+        for path in ["src/a.py", "src/more/new.py"] {
+            let beside = w.wt.join(path).with_file_name("beside");
+            std::fs::write(&beside, "").unwrap();
+            assert_eq!(
+                access_list(&w.wt.join(path)),
+                access_list(&beside),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_others_may_use_takes_no_file_of_the_user() {
+        // Once when it is asked before the run, once when the changes go in.
+        for turn in [1, 2] {
+            let (mut w, env, _) =
+                repository(&format!("open-{turn}"), &["src/deep/only.py"], |_| {});
+            let before = all_below(&w.wt);
+            let (wt, mut made) = (w.wt.clone(), 0);
+            crate::takeover::seam::set(move |at| {
+                if at == "made" {
+                    made += 1;
+                    if made == turn {
+                        let_everyone_in(&set_aside(&wt).unwrap());
+                    }
+                }
+            });
+            let r = play(&mut w, &env, &["src/"], |wt| {
+                put(wt, "src/a.py", "x = 1\n");
+                std::fs::remove_file(wt.join("src/deep/only.py")).unwrap();
+            });
+            crate::takeover::seam::clear();
+            let ran = w.log.borrow().iter().any(|l| l.starts_with("ragon exec "));
+            let why = match r {
+                Err(why) => why,
+                Ok(r) => {
+                    assert!(!r.pass && r.reason == "worktree", "{turn}: {}", r.reason);
+                    r.notes.join(" ")
+                }
+            };
+            assert!(why.contains("for this account alone"), "{turn}: {why}");
+            assert_eq!(ran, turn == 2, "{turn}");
+            assert_eq!(all_below(&w.wt), before, "{turn}");
+        }
+    }
+
+    /// The task's folder takes no new entry, as a file system without links takes no link.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_that_takes_no_link_is_refused_before_the_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut w, env, _) = repository("no-links", &[], |_| {});
+        let wt = w.wt.clone();
+        crate::takeover::seam::set(move |at| {
+            if at == "made" {
+                let own = set_aside(&wt).unwrap();
+                std::fs::set_permissions(own, PermissionsExt::from_mode(0o500)).unwrap();
+            }
+        });
+        let r = play(&mut w, &env, &["src/"], |wt| {
+            link("a.py", wt.join("src/same"))
+        });
+        crate::takeover::seam::clear();
+        // Its rights stop everybody but root.
+        if links_are_stopped(w.wt.parent().unwrap()) {
+            let e = r.map(|r| r.reason).unwrap_err();
+            assert!(e.contains("no link can be made in the worktree"), "{e}");
+            assert!(!w.log.borrow().iter().any(|l| l.starts_with("ragon exec")));
+            assert_eq!(git_in(&w.wt, &["status", "--porcelain"]), "");
+        }
+    }
+
+    #[cfg(unix)]
+    fn links_are_stopped(dir: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let sealed = dir.join("sealed");
+        std::fs::create_dir(&sealed).unwrap();
+        std::fs::set_permissions(&sealed, PermissionsExt::from_mode(0o500)).unwrap();
+        std::os::unix::fs::symlink("nowhere", sealed.join("link")).is_err()
+    }
+
+    /// A new folder takes the list of the one above whatever its mode is.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_list_the_worktree_hands_down_is_refused_before_the_run() {
+        let (mut w, env, _) = repository("handed-down", &[], |_| {});
+        let list =
+            "everyone allow list,search,add_file,delete_child,file_inherit,directory_inherit";
+        let mut chmod = std::process::Command::new("chmod");
+        assert!(
+            chmod
+                .args(["+a", list])
+                .arg(&w.wt)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let r = play(&mut w, &env, &["src/"], |wt| put(wt, "src/a.py", "x = 1\n"));
+        let e = r.map(|r| r.reason).unwrap_err();
+        assert!(e.contains("for this account alone"), "{e}");
+        assert_eq!(set_aside(&w.wt), None);
     }
 
     #[test]
