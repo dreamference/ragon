@@ -101,15 +101,15 @@ class AnswerGate:
         engine, model = self.env.engine, self.env.root / "model"
         assert isinstance(engine, ProcessAdvisorEngine)
         first = engine.argv(model, 0)
+        others = [take_list(self.out, stage) for stage in (1, 2)]
+        record = AnswerRecord(self.out, self.prompts, hash_folders([model]) + others)
+        self._same_weights(record.weights)
+        record.open()  # first: it cuts off what a stop left half-written
         for key, row in read_answers(self.out).items():
             if key in self.reference and row.get("max_new") != self.reference[key]["max_new"]:
                 raise ValueError(
                     f"{' '.join(key)} was asked with another limit than the reference's"
                 )
-        others = [take_list(self.out, stage) for stage in (1, 2)]
-        record = AnswerRecord(self.out, self.prompts, hash_folders([model]) + others)
-        self._same_weights(record.weights)
-        record.open()
 
         def command(asked: Path, key: Key) -> list[str]:
             limit = self.reference[key]["max_new"]
