@@ -474,7 +474,10 @@ pub(crate) fn check_snapshot(model: &Model) -> Result<()> {
 pub(crate) fn save(folder: &Path, paths: &[PathBuf]) -> Result<()> {
     remove_tree(folder)?;
     let work = || -> io::Result<()> {
-        fs::create_dir_all(folder)?;
+        if let Some(all) = folder.parent() {
+            make_folder(all)?;
+        }
+        make_folder(folder)?;
         let mut index = Vec::new();
         for (number, path) in paths.iter().enumerate() {
             let file = match fs::symlink_metadata(path) {
@@ -488,7 +491,7 @@ pub(crate) fn save(folder: &Path, paths: &[PathBuf]) -> Result<()> {
                 }
                 Ok(data) => {
                     let bytes = fs::read(path)?;
-                    put(&folder.join(number.to_string()), &bytes, |_| Ok(()))?;
+                    put(&folder.join(number.to_string()), &bytes, os::own)?;
                     Some(SavedFile {
                         sha256: hash(&bytes),
                         access: os::access(path, &data)?,
@@ -503,7 +506,7 @@ pub(crate) fn save(folder: &Path, paths: &[PathBuf]) -> Result<()> {
         put(
             &folder.join("index.json"),
             &serde_json::to_vec_pretty(&index)?,
-            |_| Ok(()),
+            os::own,
         )?;
         folder.parent().map_or(Ok(()), os::sync_folder)
     };
@@ -585,6 +588,18 @@ pub(crate) fn create_folders<const N: usize>(folders: [&PathBuf; N]) -> Result<(
         .try_for_each(|folder| fs::create_dir_all(folder).map_err(|error| at(folder, error)))
 }
 
+/// Make a folder that only administrators can write, unless it is there.
+pub(crate) fn make_folder(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match os::make_closed_folder(path) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        Err(_) if !fs::symlink_metadata(path)?.is_dir() => Err(io::Error::other("not a folder")),
+        _ => Ok(()),
+    }
+}
+
 /// Nothing has this name any more. A path that cannot be looked at is not gone, nor is a link to nothing.
 pub(crate) fn is_gone(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
@@ -607,9 +622,13 @@ pub(crate) fn lock(path: &Path) -> Result<Lock> {
 /// The file of a lock, made if it is not there. What somebody has put there before the folder was closed is
 /// refused: a link is not followed, and a pipe is not waited for.
 pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
+    let is_new = is_gone(path);
     let file = os::open_or_make_not_followed(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("not a plain file"));
+    }
+    if is_new {
+        os::own(path)?;
     }
     Ok(file)
 }
@@ -672,8 +691,10 @@ pub(crate) fn take(file: File, path: &Path) -> Result<Lock> {
 /// Allocate `bytes` on disk, so that they can be given back when the disk is full.
 pub(crate) fn preallocate(path: &Path, bytes: u64) -> Result<()> {
     let work = || -> io::Result<()> {
-        let file =
-            os::private(OpenOptions::new().create(true).truncate(true).write(true)).open(path)?;
+        // One that is there is not written into: by another name it can be anybody's file.
+        remove_file(path)?;
+        let file = os::private(OpenOptions::new().create_new(true).write(true)).open(path)?;
+        os::own(path)?;
         os::allocate(&file, bytes)?;
         file.sync_all()
     };

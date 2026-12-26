@@ -35,6 +35,8 @@ pub struct Machine {
     pub no_rules: Option<String>,
     pub fence: std::result::Result<(), String>,
     pub can_set_up: std::result::Result<(), String>,
+    /// How the path ends that somebody other than an administrator can write.
+    pub theirs: Option<&'static str>,
     pub boots: u32,
     /// The boot cannot be told from another one.
     pub nameless: bool,
@@ -197,6 +199,7 @@ impl Machine {
             guards: Ok(()),
             fence: Ok(()),
             can_set_up: Ok(()),
+            theirs: None,
             boots: fs::read_to_string(root.join("boots")).map_or(1, |boots| boots.parse().unwrap()),
             nameless: false,
             now: Some(1_000_000),
@@ -663,8 +666,11 @@ impl Host for Machine {
     fn needs_administrator(&self) -> bool {
         true
     }
-    fn trusted(&self, _path: &Path) -> Result<()> {
-        Ok(())
+    fn trusted(&self, path: &Path) -> Result<()> {
+        match self.theirs {
+            Some(name) if path.ends_with(name) => Err(format!("a user can write {name}")),
+            _ => Ok(()),
+        }
     }
     fn guards(&self) -> Result<()> {
         assert!(self.guarded, "asked before the starts were guarded");

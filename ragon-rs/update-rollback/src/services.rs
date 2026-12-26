@@ -41,7 +41,7 @@ impl Entries<'_> {
     pub fn guard(&self) -> Result<()> {
         for found in self.unguarded()? {
             let folder = self.folder();
-            fs::create_dir_all(&folder).map_err(|error| at(&folder, error))?;
+            files::make_folder(&folder).map_err(|error| at(&folder, error))?;
             let saved = saved_file(&self.layout.state, &found.name);
             files::atomic_write(&saved, found.command.as_bytes())
                 .map_err(|error| at(&saved, error))?;
