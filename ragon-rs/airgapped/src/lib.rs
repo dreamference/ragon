@@ -730,6 +730,10 @@ fn configured_runtime_dir() -> Option<PathBuf> {
 fn login_runtime_dir() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
+        #[cfg(test)]
+        if let Some(path) = tests::LOGIN_RUNTIME.with(|value| value.borrow().clone()) {
+            return path;
+        }
         use std::os::unix::fs::MetadataExt;
         let uid = std::fs::metadata("/proc/self").ok()?.uid();
         Some(PathBuf::from(format!("/run/user/{uid}")))
@@ -1890,6 +1894,9 @@ mod tests {
         pub(super) static CLOCK_STEP: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
         /// Whether this test does without files that have no name (`nameless`).
         pub(super) static NAMED_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        #[cfg(target_os = "linux")]
+        pub(super) static LOGIN_RUNTIME: std::cell::RefCell<Option<Option<PathBuf>>> =
+            const { std::cell::RefCell::new(None) };
     }
 
     #[test]
@@ -2148,6 +2155,22 @@ mod tests {
                 write(codex_home().unwrap(), "").unwrap();
                 assert!(Open::now(&[id], &[&home.join("work")]).is_none());
             }
+            #[cfg(target_os = "linux")]
+            "login-runtime" => {
+                // This child runs only this probe. Keep the system login directory untouched.
+                unsafe { std::env::remove_var("XDG_RUNTIME_DIR") };
+                let login = home.join("login");
+                LOGIN_RUNTIME.set(Some(Some(login.clone())));
+                let look = || Open::now(&[id], &[&home.join("work")]);
+                assert!(look().is_none(), "absent login directory");
+                create_dir_all(&login).unwrap();
+                let ordinary = look().expect("ordinary login");
+                assert!(ordinary.still());
+                std::fs::remove_dir_all(&login).unwrap();
+                assert!(!ordinary.still());
+                LOGIN_RUNTIME.set(Some(None));
+                assert!(look().is_none(), "unknown login directory");
+            }
             #[cfg(not(windows))]
             "runtime" => {
                 // The folder of the seals itself is away at both looks.
@@ -2179,12 +2202,27 @@ mod tests {
                 write(&runtime, "").unwrap();
                 assert!(Open::now(&[id], &[&home.join("work")]).is_none(), "it cannot be made");
             }
-            "second-disk" => {
+            case @ ("second-disk" | "protected-root") => {
                 NAMED_ONLY.set(true);
                 let second = second_disk();
                 let work = second.join(format!("ragon-second-{}", std::process::id()));
                 let disk = |at: &Path| FileState::of(at).unwrap().unwrap().id.unwrap().0;
                 assert_ne!(disk(&second), disk(&home), "{} is no second disk", second.display());
+                if case == "protected-root" {
+                    let root = second.ancestors().find(|p| {
+                        is_root(p, &FileState::of(p).unwrap().unwrap())
+                    }).unwrap();
+                    let probe = root.join(format!(".ragon-write-test-{}", std::process::id()));
+                    match std::fs::File::create_new(&probe) {
+                        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => (),
+                        Ok(file) => {
+                            drop(file);
+                            remove_file(probe).unwrap();
+                            panic!("fixture requires a volume root protected from writes");
+                        }
+                        Err(e) => panic!("checking volume permissions: {e}"),
+                    }
+                }
                 let policy = work.join("dreamference.toml");
                 create_dir_all(&work).unwrap();
                 let look = || Open::now(&[id], &[&work]);
@@ -2341,6 +2379,18 @@ mod tests {
         let named = std::env::var_os("RAGON_TEST_SECOND_DISK").map(PathBuf::from);
         let named = named.or_else(|| cfg!(target_os = "linux").then(|| PathBuf::from("/dev/shm")));
         std::fs::canonicalize(named.expect("RAGON_TEST_SECOND_DISK names the folder")).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn login_runtime_must_be_observable() {
+        in_a_home_of_its_own("hidden_change_probe", "login-runtime");
+    }
+
+    #[test]
+    #[ignore = "set RAGON_TEST_SECOND_DISK to a writable directory on a second volume with a protected root"]
+    fn writable_workspace_on_a_volume_with_a_protected_root() {
+        in_a_home_of_its_own("hidden_change_probe", "protected-root");
     }
 
     /// #2620: where the seals are is named, and it is not there.
