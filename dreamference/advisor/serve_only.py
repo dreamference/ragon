@@ -461,7 +461,8 @@ class AdvisorServeOnly:
             if not AdvisorState.damaged(self.root):
                 state.services_off = list(dict.fromkeys([*state.services_off, FORGE]))
                 state.write(self.root)
-            self._stop(FORGE, state)
+            if self._forge_runs():  # no unit file, nothing to disable
+                self._stop(FORGE, state)
 
     def turn_on_again(self, *, server: bool = True) -> None:
         """Starts what `turn_off` stopped, once this machine is no advisor machine any more.

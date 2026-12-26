@@ -1497,6 +1497,31 @@ def test_node_enable_starts_no_forge_and_remove_does(advisor, monkeypatch, capsy
     assert ONE_LINE in capsys.readouterr().out
 
 
+def test_node_enable_without_forge_units_calls_no_disable_and_returns_true(
+    advisor, monkeypatch, capsys
+):
+    """Bug #2917: a machine enabled with --no-forge has no forge unit; `disable` fails on it."""
+    monkeypatch.setattr(ForgeService, "setup", REAL_FORGE_SETUP)
+    ForgeSettings.update_state(role=None)
+    asked: list[tuple[str, ...]] = []
+
+    def no_unit(*arguments: str) -> subprocess.CompletedProcess:
+        asked.append(arguments)
+        verb = arguments[0]
+        if verb in ("is-active", "is-enabled"):
+            return subprocess.CompletedProcess(arguments, 3, "", "")
+        message = "Failed to disable unit: Unit file ragon-forge.service does not exist."
+        return subprocess.CompletedProcess(arguments, 1, "", message)
+
+    monkeypatch.setattr(ForgeService, "systemctl", no_unit)
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: False))
+    assert ForgeService.setup() is True
+    out = capsys.readouterr().out
+    assert "systemd did not stop" not in out and ONE_LINE in out
+    assert not [argv for argv in asked if argv[0] == "disable"]
+    assert "forge" in AdvisorState.read(advisor.root).services_off
+
+
 def test_forge_on_is_refused_and_writes_no_switch(advisor, capsys):
     assert ForgeService.on() == 1
     assert advisor.units.on is False and not ForgeSettings.config_path().exists()
