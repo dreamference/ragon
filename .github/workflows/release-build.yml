@@ -1184,12 +1184,14 @@ jobs:
           grep -q '^54 passed in ' "$RUNNER_TEMP/advisor-stream.log" || { echo "::error::not all 54 advisor cases passed"; exit 1; }
       # Tracker #3855: the browser tools of a phone chat, the output digest, Ragon's own settings and print
       # mode, each against the built ragon. A skip, like anything else but "N passed", fails the release.
+      # Tracker #3661, #3675: and that a session asks the vendor for nothing.
       - name: Built ragon tests of the model's input, settings and print mode
         run: |
           set -o pipefail
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_browser_turns_built.py tests/test_ragon_old_outputs_built.py \
-            tests/test_home_settings.py tests/test_ragon_compat_offline.py 2>&1 | tee "$RUNNER_TEMP/built-ragon.log"
+            tests/test_home_settings.py tests/test_ragon_compat_offline.py \
+            tests/test_ragon_vendor_egress_built.py 2>&1 | tee "$RUNNER_TEMP/built-ragon.log"
           tail -n 1 "$RUNNER_TEMP/built-ragon.log" | grep -Eq '^[0-9]+ passed(, [0-9]+ warnings?)? in ' || { echo "::error::a built ragon test did not run or did not pass"; exit 1; }
       # The six crates the export excludes from its workspace (each declares its own `[workspace]`),
       # tested by their own manifests in the export: the two automations binaries carry the contract
