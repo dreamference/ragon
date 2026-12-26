@@ -25,6 +25,9 @@ SECONDS_PER_MINUTE: Final[int] = 60
 SECONDS_PER_HOUR: Final[int] = 3600
 # The exit code of a command line that names no known subcommand.
 USAGE_EXIT: Final[int] = 2
+# `forge follow` on a machine that has no role yet, and on one whose forge is off.
+FOLLOW_WAITS_EXIT: Final[int] = 3
+FOLLOW_OFF_EXIT: Final[int] = 4
 # `forge key`'s only subcommand.
 KEY_ADD: Final[str] = "add"
 USAGE: Final[str] = (
@@ -240,11 +243,15 @@ class ForgeCommand:
             args: The parsed arguments (`node`, `name`).
 
         Returns:
-            int: 0, or 1 when it was refused or the forge does not run.
+            int: 0 when the forge runs, 3 when it waits because nobody knows the record, 4 when it
+            is off (the record's name is kept), 1 when it was refused or does not run.
         """
-        from dreamference.forge.forge_service import ForgeService
+        from dreamference.forge.forge_service import OFF, WAITING, ForgeService
 
-        return 0 if ForgeService.setup(show_password=False, record=(args.node, args.name)) else 1
+        ForgeService.last_outcome = ""
+        done = ForgeService.setup(show_password=False, record=(args.node, args.name))
+        special = {WAITING: FOLLOW_WAITS_EXIT, OFF: FOLLOW_OFF_EXIT}
+        return special.get(ForgeService.last_outcome, 0 if done else 1)
 
     @classmethod
     def run_off(cls, args: argparse.Namespace) -> int:

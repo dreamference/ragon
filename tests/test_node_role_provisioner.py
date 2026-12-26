@@ -145,6 +145,8 @@ def role_fleet(request, monkeypatch, tmp_path):
     )
     # This machine holds the forge of record, which the new one is told.
     NodeIdentity.ensure()
+    plan = {"record_node": NodeIdentity.read(), "token": "t", "repositories": []}
+    monkeypatch.setattr(ForgeMirrors, "fetch_plan", classmethod(lambda cls: plan))
     ForgeSettings.update_state(role="record")
     return {**harness, "synced": synced}
 

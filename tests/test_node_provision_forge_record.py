@@ -8,9 +8,11 @@ and the network browse are stand-ins.
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
+import tarfile
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +23,7 @@ from dreamference.forge.forge_accounts import ForgeAccounts
 from dreamference.forge.forge_bind import ForgeBind
 from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_mirrors import ForgeMirrors
+from dreamference.forge.forge_move import ForgeMove
 from dreamference.forge.forge_repositories import ForgeRepositories
 from dreamference.forge.forge_serve import ForgeServe
 from dreamference.forge.forge_service import ForgeService
@@ -31,6 +34,7 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_monitor_service import NodeMonitorService
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_provisioner import NodeProvisioner
+from dreamference.node.node_service_file import NodeServiceFile
 from tests.test_fleet_provision import FakeSession, StandIn, fleet  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
@@ -41,6 +45,15 @@ REAL_FORGE_SETUP = ForgeService.__dict__["setup"]
 ROOT = Path(__file__).resolve().parent.parent
 RELEASED = json.loads((ROOT / "tests/fixtures/released_forge_commands.json").read_text())
 MAIN, NEW = "main", "new"
+AVAHI_FILE = "/etc/avahi/services/ragon-node.service"
+NO_DOCKER = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock"
+# What the probe's own shell lines ask, answered by the stand-in machine and never by this one.
+PROBED = """
+v() { printf '%s=%s\\n' "$1" "$2"; }
+docker() { [ -z "$DOCKER_SAYS" ] && return 1; echo "$DOCKER_SAYS"; }
+sg() { return 1; }
+systemctl() { echo "$UNIT_SAYS"; }
+"""
 DAMAGED = [b"", b'{"role": "rec', b"[]", b'{"role": "recrod"}', b"\xff\xfe"]
 
 
@@ -52,6 +65,10 @@ class Lan:
         self.running, self.installed, self.advertised = set(), set(), {}
         self.announced, self.asked, self.released, self.refused = [], [], False, []
         self.on_stop = lambda: None
+        self.on_install = lambda: None
+        self.repositories, self.mirrored = [], []
+        self.failing_starts = self.failing_migrations = 0
+        self.docker_error, self.tree = "", None
 
     def at(self, name):
         """Make `name` this machine."""
@@ -85,8 +102,71 @@ class Lan:
         elif verb in ("start", "restart") and "ragon-forge.service" in arguments:
             if self.here not in self.installed:
                 return SimpleNamespace(returncode=5, stderr="not loaded")
+            if self.failing_starts:
+                self.failing_starts -= 1
+                return SimpleNamespace(returncode=1, stderr="failed")
             self.running.add(self.here)
         return SimpleNamespace(returncode=0, stderr="")
+
+    def docker(self, argv):
+        """What docker says of the forge's container here."""
+        if self.docker_error:
+            return subprocess.CompletedProcess(argv, 1, "", self.docker_error)
+        if self.here in self.running:
+            return subprocess.CompletedProcess(argv, 0, "true\n", "")
+        return subprocess.CompletedProcess(argv, 1, "", "Error: No such object: ragon-forge")
+
+    def api(self, method, path):
+        """The forge's API here, as far as a mirror plan uses it."""
+        if method == "GET":
+            return (200, {}) if path.removeprefix("/repos/") in self.mirrored else (404, {})
+        if self.failing_migrations:
+            self.failing_migrations -= 1
+            return 500, {"message": "no route to the record"}
+        self.mirrored.append("owner/app")
+        return 201, {}
+
+    def probe(self, script):
+        """Run the probe's own lines about the forge, on this machine's files."""
+        served = self.root / f"{self.here}.service"
+        role = self.advertised.get(self.here)
+        served.write_text("\n".join(NodeServiceFile._forge_lines("n", (role, 1) if role else None)))
+        lines = [line for line in script.splitlines() if "forge" in line]
+        runs = self.here in self.running
+        return subprocess.run(
+            ["sh", "-c", PROBED + "\n".join(lines).replace(AVAHI_FILE, str(served))],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **os.environ,
+                "DOCKER_SAYS": "" if self.docker_error else str(runs).lower(),
+                "UNIT_SAYS": "active" if runs else "inactive",
+            },
+        ).stdout
+
+    def released_command(self, kind, *arguments, input_text=""):
+        """Run a command of the released Ragon on this machine, with its own code."""
+        world, shared = self.root / "world.json", ("failing_starts", "failing_migrations")
+        lists = ("running", "installed", "announced", "mirrored")
+        state = {name: list(getattr(self, name)) for name in lists}
+        state.update({name: getattr(self, name) for name in shared}, advertised=self.advertised)
+        world.write_text(json.dumps(state))
+        driver = ROOT / "tests/fixtures/released_forge_driver.py"
+        done = subprocess.run(
+            [sys.executable, str(driver), str(self.tree), str(world), self.here, kind, *arguments],
+            capture_output=True,
+            text=True,
+            check=False,
+            input=input_text,
+            cwd=self.root,
+        )
+        assert "Traceback" not in done.stderr, done.stderr
+        state = json.loads(world.read_text())
+        self.running, self.installed = set(state["running"]), set(state["installed"])
+        self.advertised, self.mirrored = state["advertised"], state["mirrored"]
+        self.failing_starts, self.failing_migrations = (state[name] for name in shared)
+        return done
 
     def admin(self, *arguments):
         """Run the real `ragon-admin` on this machine."""
@@ -118,13 +198,7 @@ class MachineSession(FakeSession):
         if "dgx-release" in script:
             with self.lan.on(self.host):
                 self.machine.state["node_id"] = NodeIdentity.read()
-                forge = [line for line in script.splitlines() if "forge" in line]
-                read = subprocess.run(
-                    ["sh", "-c", "\n".join(['v() { printf \'%s=%s\\n\' "$1" "$2"; }', *forge])],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                ).stdout
+                read = self.lan.probe(script)
             for line in read.splitlines():
                 key, _, value = line.partition("=")
                 self.machine.state[key] = value
@@ -139,6 +213,8 @@ class MachineSession(FakeSession):
             self.lan.refused.append(arguments)
             return subprocess.CompletedProcess(arguments, 2, "", "unrecognized arguments")
         with self.lan.on(self.host):
+            if self.lan.tree:
+                return self.lan.released_command("admin", *arguments)
             return self.lan.admin(*arguments)
 
 
@@ -162,7 +238,7 @@ def lan(fleet, monkeypatch, tmp_path):  # noqa: F811
 
     stub(ForgeService, "setup", REAL_FORGE_SETUP.__func__)
     stub(ForgeService, "systemctl", lambda cls, *a: lan.systemctl(*a))
-    stub(ForgeService, "install_units", lambda cls: lan.installed.add(lan.here))
+    stub(ForgeService, "install_units", lambda cls: lan.installed.add(lan.here) or lan.on_install())
     stub(ForgeService, "host_name", lambda cls: lan.here)
     stub(ForgeService, "advertise", lambda cls, role: lan.advertised.update({lan.here: role}))
     for step in ("ensure_phone", "ensure_oauth"):
@@ -170,11 +246,13 @@ def lan(fleet, monkeypatch, tmp_path):  # noqa: F811
     for step in ("ensure_image", "ensure_network"):
         stub(ForgeContainer, step, lambda cls: True)
     stub(ForgeContainer, "fetch_refusal", lambda cls: "")
+    stub(ForgeContainer, "docker", lambda cls, argv, *_, **__: lan.docker(argv))
+    stub(ForgeContainer, "api", lambda cls, method, path, *_, **__: lan.api(method, path))
     stub(ForgeContainer, "running", lambda cls: lan.here in lan.running)
     stub(ForgeContainer, "wait_until_answering", lambda cls, s=0: lan.here in lan.running)
     stub(ForgeBind, "advertised_addresses", lambda cls: [])
     stub(ForgeRepositories, "install_hooks", lambda cls, mirror_trigger: 0)
-    stub(ForgeRepositories, "all", lambda cls, token=None: [])
+    stub(ForgeRepositories, "all", lambda cls, token=None: lan.repositories)
     stub(ForgeAccounts, "ensure", lambda cls: (True, None))
     stub(ForgeAccounts, "owner_is_admin", lambda cls: False)
     stub(ForgeAccounts, "mirror_token", lambda cls: "read-token")
@@ -186,6 +264,9 @@ def lan(fleet, monkeypatch, tmp_path):  # noqa: F811
     def paired_run(cls, record, request, capture=True, input_text=None, **_):
         if not request.startswith("forge-"):
             return subprocess.CompletedProcess([], 0, '{"model_port": 8000}', "")
+        if lan.tree and record["name"] == NEW:
+            with lan.on(NEW):
+                return lan.released_command("serve", *request.split(), input_text=input_text or "")
         out = io.StringIO()
         with lan.on(record["name"]), monkeypatch.context() as patch:
             patch.setattr("sys.stdin", io.StringIO(input_text or ""))
@@ -210,6 +291,34 @@ def make_record(lan, name):
         assert ForgeService.on() == 0
         assert ForgeSettings.role() == "record"
         return NodeIdentity.read()
+
+
+@pytest.fixture(scope="session")
+def released_tree(tmp_path_factory):
+    """The released package itself: from this checkout's tag, or from the archive that is named."""
+    folder = tmp_path_factory.mktemp("released")
+    archive = os.environ.get("RAGON_RELEASED_ARCHIVE")
+    if not archive:
+        archive = folder / "released.tar"
+        done = subprocess.run(
+            ["git", "archive", "-o", str(archive), RELEASED["release"], "dreamference"],
+            cwd=ROOT,
+            capture_output=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            pytest.skip(f"no {RELEASED['release']} in this checkout and no RAGON_RELEASED_ARCHIVE")
+    with tarfile.open(archive) as packed:
+        packed.extractall(folder / "tree", filter="data")
+    return folder / "tree"
+
+
+@pytest.fixture
+def released(lan, released_tree):
+    """The network, where the new machine runs the release's own code."""
+    lan.tree = released_tree
+    lan.repositories = [{"full_name": "owner/app", "private": False}]
+    return lan
 
 
 def repository(name="app.git"):
@@ -255,7 +364,7 @@ def test_provisioning_again_leaves_a_second_record_with_a_repository_alone(lan, 
     FakeSession.machines[NEW].state["advertised"] = "1"
     with lan.on(NEW):
         repository().mkdir(parents=True)
-    assert provision(lan) == 0
+    assert provision(lan) == 1
     assert lan.role(NEW) == lan.advertised[NEW] == "record" and NEW in lan.running
     assert "forge move" in capsys.readouterr().out
 
@@ -385,7 +494,7 @@ def test_a_damaged_state_is_never_a_first_setup(lan, damage, monkeypatch):
     lan.advertised.pop(NEW)
     lan.announced = [{"node": main, "name": MAIN, "role": "record"}]
     FakeSession.machines[NEW].state["advertised"] = "1"
-    assert provision(lan) == 0
+    assert provision(lan) == 1
     lan.at(NEW)
     for command in (["on"], ["on", "--record", main], ["on", "--record", "here"]):
         assert lan.admin("forge", *command).returncode != 0
@@ -416,24 +525,15 @@ def test_a_released_bundle_is_never_left_to_elect_itself(lan, monkeypatch):
     make_record(lan, MAIN)
     # The record gives no plan: the machine goes on waiting.
     monkeypatch.setattr(ForgeMirrors, "plan", classmethod(lambda cls: None))
-    assert provision(lan) == 0
+    assert provision(lan) == 1
     assert all("--help" in line for line in lan.refused), lan.refused
     assert ["forge", "on"] not in lan.asked
     assert lan.role(NEW) is None and NEW not in lan.advertised
 
 
-def test_the_released_commands_are_those_of_the_tag():
+def test_the_released_commands_are_those_of_the_tag(released_tree):
     def source(path):
-        done = subprocess.run(
-            ["git", "show", f"{RELEASED['release']}:{path}"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if done.returncode != 0:
-            pytest.skip(f"no {RELEASED['release']} in this checkout")
-        return done.stdout
+        return (released_tree / path).read_text(encoding="utf-8")
 
     cli = source("dreamference/cli/dreamference_cli_controller.py")
     enable = re.findall(r'node_enable_parser\.add_argument\(\s*"(--[a-z-]+)"', cli)
@@ -441,3 +541,306 @@ def test_the_released_commands_are_those_of_the_tag():
     forge = source("dreamference/forge/forge_command.py")
     assert sorted(re.findall(r'\bcommands\.add_parser\(\s*"([a-z-]+)"', forge)) == RELEASED["forge"]
     assert '        commands.add_parser("on", help=' in forge and RELEASED["forge on"] == []
+
+
+# -- a set-up that ended on the way (#4079, second review) ---------------------------------------
+
+
+def test_a_set_up_that_did_not_start_is_an_error_and_a_plain_retry_finishes_it(lan):
+    main = make_record(lan, MAIN)
+    lan.failing_starts = 2
+    assert provision(lan) == 1
+    assert lan.role(NEW) == "mirror" and NEW not in lan.running and NEW not in lan.advertised
+    lan.failing_starts = 0
+    assert provision(lan) == 0
+    assert (lan.role(NEW), lan.record_of(NEW)) == ("mirror", main)
+    assert lan.advertised[NEW] == "mirror" and NEW in lan.running
+
+
+@pytest.mark.parametrize("role", ["mirror", "record"])
+@pytest.mark.parametrize("missing", ["started", "announced"])
+def test_a_role_that_is_only_stored_is_not_a_forge_that_runs(lan, role, missing):
+    if role == "mirror":
+        make_record(lan, MAIN)
+        assert provision(lan) == 0
+    else:
+        make_record(lan, NEW)
+        FakeSession.machines[NEW].state["advertised"] = "1"
+    if missing == "started":
+        lan.running.discard(NEW)
+    else:
+        lan.advertised.pop(NEW)
+    assert provision(lan) == 0
+    assert NEW in lan.running and lan.advertised[NEW] == lan.role(NEW) == role
+
+
+def test_a_forge_that_is_off_is_not_said_to_mirror(lan, capsys):
+    main = make_record(lan, MAIN)
+    with lan.on(NEW):
+        ForgeSettings.set_enabled(False)
+    assert provision(lan) == 0
+    out = capsys.readouterr().out
+    assert "stays off" in out and "its forge mirrors" not in out
+    with lan.on(NEW):
+        assert ForgeService.on() == 0
+    assert (lan.role(NEW), lan.record_of(NEW)) == ("mirror", main), "the record's name was kept"
+
+
+def test_a_running_mirror_that_lacks_repositories_gets_the_plan_again(lan):
+    make_record(lan, MAIN)
+    assert provision(lan) == 0
+    lan.repositories = [{"full_name": "owner/app", "private": False}]
+    lan.failing_migrations = 1
+    assert provision(lan) == 1
+    assert provision(lan) == 0
+    assert lan.mirrored == ["owner/app"]
+
+
+def test_a_running_mirror_is_not_done_while_the_record_gives_no_plan(lan, monkeypatch, capsys):
+    make_record(lan, MAIN)
+    assert provision(lan) == 0
+    monkeypatch.setattr(ForgeMirrors, "plan", classmethod(lambda cls: None))
+    assert provision(lan) == 1
+    assert "forge status" in capsys.readouterr().out
+    assert NEW in lan.running and lan.advertised[NEW] == "mirror"
+
+
+def test_follow_says_how_it_ended(lan):
+    main = make_record(lan, MAIN)
+    lan.at(NEW)
+    assert lan.admin("forge", "follow", "unknown").returncode == 3
+    ForgeSettings.set_enabled(False)
+    assert lan.admin("forge", "follow", main).returncode == 4
+    ForgeSettings.set_enabled(True)
+    assert lan.admin("forge", "follow", main).returncode == 0
+    assert lan.admin("forge", "follow", "no-node").returncode == 1
+
+
+# -- a refusal that comes late -------------------------------------------------------------------
+
+
+def test_node_enable_fails_when_the_role_is_refused_after_the_first_look(lan):
+    main = make_record(lan, MAIN)
+    make_record(lan, NEW)
+    lan.at(NEW)
+    lan.on_stop = lambda: repository().mkdir(parents=True)
+    answer = lan.admin("node", "enable", "--forge-record", main)
+    assert answer.returncode != 0 and "forge move" in answer.stdout
+    assert ForgeSettings.role() == lan.advertised[NEW] == "record" and NEW in lan.running
+    assert repository().is_dir()
+
+
+def test_node_enable_that_waits_or_cannot_start_the_forge_still_enables_the_node(lan):
+    main = make_record(lan, MAIN)
+    lan.at(NEW)
+    assert lan.admin("node", "enable", "--forge-record", "unknown").returncode == 0
+    lan.failing_starts = 1
+    assert lan.admin("node", "enable", "--forge-record", main).returncode == 0
+    assert NEW not in lan.running and NEW not in lan.advertised
+
+
+# -- what is not known is not safe ---------------------------------------------------------------
+
+
+def test_a_container_docker_does_not_answer_for_is_not_a_stopped_one(lan):
+    """No unit is loaded and docker does not answer: the writer may still run."""
+    main = make_record(lan, MAIN)
+    make_record(lan, NEW)
+    lan.at(NEW)
+    lan.docker_error = NO_DOCKER
+    answer = lan.admin("forge", "on", "--record", main)
+    assert answer.returncode != 0 and "docker" in answer.stdout
+    assert ForgeSettings.role() == lan.advertised[NEW] == "record" and NEW in lan.running
+
+
+@pytest.mark.parametrize("state", [None, "{}", '{"mirrors_synced_at": 1}'])
+def test_repositories_without_a_role_are_left_alone_until_a_person_decides(lan, monkeypatch, state):
+    main = make_record(lan, MAIN)
+    lan.at(NEW)
+    repository().mkdir(parents=True)
+    if state is not None:
+        ForgeSettings.secrets_dir().mkdir(parents=True, exist_ok=True)
+        ForgeSettings.state_path().write_text(state)
+    FakeSession.machines[NEW].state["advertised"] = "1"
+    assert provision(lan) == 1
+    lan.at(NEW)
+    for command in (["on"], ["on", "--record", main], ["on", "--record", "unknown"]):
+        answer = lan.admin("forge", *command)
+        assert answer.returncode != 0 and "forge on --record here" in answer.stdout
+    plan = {"record_node": main, "record_name": MAIN, "token": "t", "repositories": []}
+    assert ForgeMirrors.apply(plan)[0].startswith("refused: ")
+    started = []
+    monkeypatch.setattr(ForgeService, "run_arguments", classmethod(lambda cls: ["docker"]))
+    monkeypatch.setattr("os.execvp", lambda *a: started.append(a))
+    assert ForgeService.run() == 1 and started == []
+    path = ForgeSettings.state_path()
+    assert (path.read_text() if path.exists() else None) == state
+    assert NEW not in lan.running and NEW not in lan.advertised
+    assert lan.admin("forge", "on", "--record", "here").returncode == 0
+    assert ForgeSettings.role() == lan.advertised[NEW] == "record" and repository().is_dir()
+
+
+def test_a_repositories_folder_that_cannot_be_read_is_not_an_empty_one(lan, monkeypatch):
+    lan.at(NEW)
+    folder = ForgeSettings.data_dir() / "git" / "repositories"
+    folder.mkdir(parents=True)
+    real = Path.iterdir
+
+    def iterdir(path):
+        if path == folder:
+            raise PermissionError(path)
+        return real(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    assert lan.admin("forge", "on").returncode != 0
+    assert ForgeSettings.role() is None and NEW not in lan.running
+
+
+# -- the role changes while another command sets the forge up ------------------------------------
+
+
+def test_a_set_up_never_announces_a_role_that_changed_meanwhile(lan, monkeypatch):
+    main = make_record(lan, MAIN)
+    make_record(lan, NEW)
+    lan.at(NEW)
+
+    def ensure(cls):
+        assert ForgeService.note_record(main, MAIN) == ""
+        return True, None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ForgeAccounts, "ensure", classmethod(ensure))
+        assert lan.admin("forge", "on").returncode != 0
+    assert ForgeSettings.role() == "mirror" and lan.advertised[NEW] is None
+    assert lan.admin("forge", "on").returncode == 0
+    assert lan.advertised[NEW] == "mirror"
+
+
+def test_a_set_up_does_not_start_the_forge_in_a_role_that_is_gone(lan):
+    main = make_record(lan, MAIN)
+    make_record(lan, NEW)
+    lan.at(NEW)
+
+    def follow():
+        lan.on_install = lambda: None
+        assert ForgeService.note_record(main, MAIN) == ""
+
+    lan.on_install = follow
+    assert lan.admin("forge", "on").returncode != 0
+    assert NEW not in lan.running and lan.advertised[NEW] is None
+
+
+def test_a_forge_switched_off_during_its_set_up_is_not_announced(lan, monkeypatch):
+    lan.at(NEW)
+
+    def ensure(cls):
+        ForgeSettings.set_enabled(False)
+        return True, None
+
+    monkeypatch.setattr(ForgeAccounts, "ensure", classmethod(ensure))
+    assert not ForgeService.setup()
+    assert lan.advertised.get(NEW) is None
+
+
+@pytest.mark.parametrize("step", ["become_mirror", "restore"])
+def test_a_move_touches_no_data_while_docker_does_not_answer(lan, monkeypatch, step):
+    from dreamference.forge.forge_backup import ForgeBackup
+
+    main = make_record(lan, MAIN)
+    make_record(lan, NEW)
+    lan.at(NEW)
+    repository().mkdir(parents=True)
+    lan.docker_error = NO_DOCKER
+    installed = []
+    monkeypatch.setattr(
+        ForgeBackup,
+        "install_data",
+        classmethod(lambda cls, folder: installed.append(folder) or (None, None)),
+    )
+    if step == "restore":
+        assert "docker" in ForgeMove.restore_here(Path("/nowhere"), main)["error"]
+    else:
+        assert not ForgeMove.become_mirror(main, MAIN)
+    assert installed == [] and repository().is_dir()
+    assert ForgeSettings.role() == "record" and NEW in lan.running
+
+
+# -- the released Ragon, with its own handlers ---------------------------------------------------
+
+
+def finished(lan, main):
+    assert (lan.role(NEW), lan.record_of(NEW)) == ("mirror", main)
+    assert lan.advertised[NEW] == "mirror" and NEW in lan.running
+    assert lan.mirrored == ["owner/app"]
+
+
+def test_the_release_itself_becomes_a_mirror_and_nothing_is_started_twice(released):
+    main = make_record(released, MAIN)
+    assert provision(released) == 0
+    finished(released, main)
+    released.asked.clear()
+    assert provision(released) == 0
+    assert released.asked == []
+
+
+def test_the_release_itself_waits_while_nobody_holds_the_record(released):
+    assert provision(released) == 0
+    assert released.role(NEW) is None and NEW not in released.running
+    main = make_record(released, MAIN)
+    assert provision(released) == 0
+    finished(released, main)
+
+
+def test_a_release_whose_forge_did_not_start_is_finished_by_a_plain_retry(released):
+    main = make_record(released, MAIN)
+    released.failing_starts = 1
+    assert provision(released) == 1
+    assert released.role(NEW) == "mirror" and NEW not in released.running
+    assert provision(released) == 0
+    finished(released, main)
+
+
+def test_a_release_cut_off_after_the_plan_is_finished_by_a_plain_retry(released):
+    main = make_record(released, MAIN)
+    with released.on(NEW):
+        plan = {"record_node": main, "record_name": MAIN, "token": "t", "repositories": []}
+        released.released_command("serve", "forge-mirror-apply", input_text=json.dumps(plan))
+    assert released.role(NEW) == "mirror" and NEW not in released.running
+    assert provision(released) == 0
+    finished(released, main)
+
+
+def test_a_release_that_did_not_take_the_last_plan_is_an_error_until_it_does(released):
+    main = make_record(released, MAIN)
+    # The first plan finds no forge and asks nothing of it; the last one is refused once.
+    released.failing_migrations = 1
+    assert provision(released) == 1
+    assert released.role(NEW) == "mirror" and released.mirrored == []
+    assert provision(released) == 0
+    finished(released, main)
+
+
+def test_a_release_whose_forge_is_off_is_not_turned_on(released):
+    make_record(released, MAIN)
+    with released.on(NEW):
+        ForgeSettings.set_enabled(False)
+    assert provision(released) == 0
+    with released.on(NEW):
+        assert not ForgeSettings.enabled()
+    assert NEW not in released.running and ["forge", "on"] not in released.asked
+
+
+@pytest.mark.parametrize("state", [None, "{}", '{"role": "rec'])
+def test_a_release_that_lost_its_role_keeps_its_repositories(released, state):
+    make_record(released, MAIN)
+    with released.on(NEW):
+        repository().mkdir(parents=True)
+        path = ForgeSettings.state_path()
+        if state is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(state)
+    assert provision(released) == 1
+    with released.on(NEW):
+        assert (path.read_text() if path.exists() else None) == state
+        assert repository().is_dir()
+    assert NEW not in released.running and NEW not in released.advertised
