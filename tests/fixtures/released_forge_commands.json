@@ -1,0 +1,6 @@
+{
+  "release": "v0.9.11.1",
+  "forge": ["archive", "backup", "github-mirror", "import", "key", "mirrors", "move", "off", "on", "password", "promote", "restore", "run", "status", "tick"],
+  "forge on": [],
+  "node enable": ["--no-forge", "--no-web", "--yes"]
+}

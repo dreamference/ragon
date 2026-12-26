@@ -964,6 +964,8 @@
 /forge/windows/                                 @dreamference/nodes @dreamference/security
 /tests/test_forge_native.py                      @dreamference/nodes
 /tests/test_forge_provisioned_role.py              @dreamference/nodes
+/tests/test_node_provision_forge_record.py         @dreamference/nodes
+/tests/fixtures/released_forge_commands.json        @dreamference/nodes
 /tests/test_forge_windows_scripts.py              @dreamference/nodes
 /ragon-rs/node-locator/                          @dreamference/nodes
 /ragon-rs/node-package/                          @dreamference/release

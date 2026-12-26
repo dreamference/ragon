@@ -30,6 +30,7 @@ from dreamference.forge.forge_settings import (
     ROLE_RECORD,
     ForgeSettings,
 )
+from dreamference.forge.forge_state_error import ForgeStateError
 
 
 class ForgeMirrors:
@@ -94,27 +95,20 @@ class ForgeMirrors:
 
         if plan.get("record_node") == ForgeBackup.node_id():
             return ["this node is the forge of record"]
-        state = ForgeSettings.state()
-        if state.get("role") == ROLE_RECORD:
-            from dreamference.forge.forge_service import ForgeService
-
-            record = str(plan.get("record_node"))
-            if ForgeService.holds_no_repository():
-                return [
-                    "refused: this node holds a forge of record with no repository; "
-                    f"`ragon-admin forge on --record {record}` on it makes it a mirror of "
-                    f"{plan.get('record_name')}"
-                ]
-            return [
-                "refused: this node holds the forge of record; `forge move` hands the role over first"
-            ]
-        changed = state.get("record_node") != plan.get("record_node")
-        ForgeSettings.update_state(
-            role=ROLE_MIRROR,
-            record_node=plan.get("record_node"),
-            record_name=plan.get("record_name"),
-            told_record=None,
-        )
+        try:
+            with ForgeSettings.state_lock():
+                state = ForgeSettings.kept_state()
+                if state.get("role") == ROLE_RECORD:
+                    return [cls._record_here(plan)]
+                changed = state.get("record_node") != plan.get("record_node")
+                ForgeSettings.update_state(
+                    role=ROLE_MIRROR,
+                    record_node=plan.get("record_node"),
+                    record_name=plan.get("record_name"),
+                    told_record=None,
+                )
+        except ForgeStateError as error:
+            return [f"refused: {error}"]
         ForgeSettings.write_secret("record-mirror-token", str(plan.get("token", "")))
         if changed:
             # The container learns the record's address (`--add-host`) when it starts.
@@ -155,6 +149,21 @@ class ForgeMirrors:
                 message = answer.get("message") if isinstance(answer, dict) else answer
                 lines.append(f"{full_name}: not mirrored (HTTP {status}: {message})")
         return lines
+
+    @classmethod
+    def _record_here(cls, plan: dict[str, Any]) -> str:
+        """Say what a forge of record does with another record's plan."""
+        from dreamference.forge.forge_service import ForgeService
+
+        if ForgeService.holds_no_repository():
+            return (
+                "refused: this node holds a forge of record with no repository; "
+                f"`ragon-admin forge on --record {plan.get('record_node')}` on it makes it a "
+                f"mirror of {plan.get('record_name')}"
+            )
+        return (
+            "refused: this node holds the forge of record; `forge move` hands the role over first"
+        )
 
     @classmethod
     def serve_apply(cls, text: str) -> int:

@@ -19,7 +19,7 @@ from typing import Any, Final
 from dreamference.forge.forge_accounts import ForgeAccounts
 from dreamference.forge.forge_anonymity import SCOPE_FULL, SCOPE_OFF, SCOPES, ForgeAnonymity
 from dreamference.forge.forge_container import ForgeContainer
-from dreamference.forge.forge_settings import ADMIN, OWNER, ForgeSettings
+from dreamference.forge.forge_settings import ADMIN, OWNER, ROLE_MIRROR, ForgeSettings
 
 CONFIG_NAME: Final[str] = "repositories.json"
 BRANCHES_AND_TAGS: Final[tuple] = ("refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*")
@@ -266,6 +266,8 @@ class ForgeRepositories:
     def create(cls, owner: str, name: str, private: bool, description: str = "") -> bool:
         """Create an empty repository for a user or an organisation, as `forge-admin`.
 
+        Under the lock a change of role takes: a node that became a mirror meanwhile creates none.
+
         Args:
             owner: The user or organisation.
             name: The repository's name.
@@ -275,6 +277,15 @@ class ForgeRepositories:
         Returns:
             bool: Whether it exists now.
         """
+        with ForgeSettings.state_lock():
+            if ForgeSettings.role() == ROLE_MIRROR:
+                print(f"❌ Could not create {owner}/{name}: this node's forge is a mirror.")
+                return False
+            return cls._create(owner, name, private, description)
+
+    @classmethod
+    def _create(cls, owner: str, name: str, private: bool, description: str) -> bool:
+        """Create it over the API; `create` holds the lock."""
         token = ForgeAccounts.admin_token()
         status, _ = ForgeContainer.api("GET", f"/repos/{owner}/{name}", token)
         if status == HTTPStatus.OK:

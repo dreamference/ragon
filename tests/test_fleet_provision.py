@@ -563,6 +563,8 @@ class FakeSession:
             self.machine.state.update(admin="1", bundle="this-test")
         if "node enable" in script:
             self.machine.state.update(advertised="1")
+        if "--forge-record " in script and "--forge-record unknown" not in script:
+            self.machine.state.update(forge_state="1", forge_role="mirror")
         if "docker pull" in script:
             self.machine.pulled = True
         if "searxng start" in script:

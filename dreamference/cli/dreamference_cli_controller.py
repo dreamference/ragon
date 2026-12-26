@@ -252,6 +252,27 @@ def _matrix_start_words(argv: list[str]) -> list[str]:
     return []
 
 
+def _refuse_forge_record(args: argparse.Namespace) -> None:
+    """Ends `node enable` before it advertises anything when its `--forge-record` cannot be taken."""
+    if args.no_forge or args.forge_record is None:
+        return
+    from dreamference.forge.forge_service import ForgeService
+
+    refusal = ForgeService.record_refusal(args.forge_record)
+    if refusal:
+        sys.exit(f"❌ {refusal}")
+
+
+def _set_up_forge(args: argparse.Namespace) -> None:
+    """Sets the node's forge up for `node enable`, with the record it was told of, if any."""
+    from dreamference.forge.forge_service import ForgeService
+
+    if args.forge_record is not None:
+        ForgeService.setup(record=(args.forge_record, args.forge_record_name))
+    else:
+        ForgeService.setup()
+
+
 def _start_node_monitor() -> None:
     """Start the node monitor after `node enable` and say so when it does not run."""
     from dreamference.node.node_monitor_service import NodeMonitorService
@@ -6342,6 +6363,7 @@ class DreamferenceCLIController:
                 sys.exit(AccountsEnterpriseAdmin.run(args))
 
             if args.node_command == _ARG_ENABLE:
+                _refuse_forge_record(args)
                 try:
                     enabled = NodeAdvertiser.enable(no_web=args.no_web, yes=args.yes)
                 except AirgapRefusalError as refusal:
@@ -6349,12 +6371,7 @@ class DreamferenceCLIController:
                 if enabled and not args.no_forge:
                     # The forge is part of the node (FORGEJO O1); a node works without it, so its
                     # failure is reported and does not fail the enable.
-                    from dreamference.forge.forge_service import ForgeService
-
-                    told = getattr(args, "forge_record", None)
-                    ForgeService.setup(
-                        **({"record": (told, args.forge_record_name)} if told else {})
-                    )
+                    _set_up_forge(args)
                 if enabled:
                     # On by default on every node (MONITORING O11); a failure does not fail the enable.
                     _start_node_monitor()

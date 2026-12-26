@@ -284,6 +284,14 @@ def test_no_forge_is_started_while_nobody_knows_the_record(role_fleet, capsys, m
     assert "its forge waits" in capsys.readouterr().out
 
 
+def test_a_running_second_record_is_told_of_this_one(role_fleet):
+    machine = FakeSession.machines["new-node"] = StandIn()
+    machine.files = {"forge": True}
+    machine.state.update(advertised="1", forge_state="1", forge_role="record")
+    assert provision() == 0
+    assert any(f"forge follow {NodeIdentity.read()} --name" in c for c in machine.commands)
+
+
 def test_a_dry_run_changes_nothing(role_fleet, capsys):
     machine = FakeSession.machines["new-node"] = StandIn()
     assert provision(dry_run=True) == 0

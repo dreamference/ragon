@@ -32,10 +32,15 @@ class Run:
     _fail = NodeProvisioner._fail
     _done = NodeProvisioner._done
 
+    _state = NodeProvisioner._state
+
     def __init__(self, **options):
         self.options = options
         self.results = {HOST: {"host": HOST, "done": []}}
         self.passwords = {}
+
+    def _reprobe(self, host, session):
+        return True
 
 
 class Session:
@@ -188,6 +193,12 @@ def test_only_the_folders_with_no_copy_anywhere_are_downloaded(monkeypatch):
 @pytest.fixture
 def mirrors(monkeypatch):
     from dreamference.forge.forge_mirrors import ForgeMirrors
+    from dreamference.forge.forge_settings import ForgeSettings
+    from dreamference.node.node_identity import NodeIdentity
+
+    # The provisioning machine holds the record; with none known no forge is started.
+    NodeIdentity.ensure()
+    ForgeSettings.update_state(role="record")
 
     synced = {"code": 0, "calls": 0}
 

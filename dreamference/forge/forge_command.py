@@ -28,8 +28,8 @@ USAGE_EXIT: Final[int] = 2
 # `forge key`'s only subcommand.
 KEY_ADD: Final[str] = "add"
 USAGE: Final[str] = (
-    "usage: ragon-admin forge {status,on,off,move,promote,backup,restore,key,github-mirror,password,"
-    "import,archive,mirrors}"
+    "usage: ragon-admin forge {status,on,follow,off,move,promote,backup,restore,key,github-mirror,"
+    "password,import,archive,mirrors}"
 )
 
 
@@ -64,6 +64,13 @@ class ForgeCommand:
             "(provisioning passes it)",
         )
         on.add_argument("--record-name", default="", help="The forge of record's host name")
+        follow = commands.add_parser(
+            "follow",
+            help="Take a provisioning node's word on who holds the forge of record; a forge that is "
+            "off stays off",
+        )
+        follow.add_argument("node", help="The node id of the forge of record")
+        follow.add_argument("--name", default="", help="The forge of record's host name")
         commands.add_parser("off", help="Stop the forge and its advertisement; the data is kept")
         move = commands.add_parser("move", help="Hand the forge of record to another (paired) node")
         move.add_argument(
@@ -155,6 +162,7 @@ class ForgeCommand:
         return {
             "status": cls.run_status,
             "on": cls.run_on,
+            "follow": cls.run_follow,
             "off": cls.run_off,
             "run": cls.run_run,
             "tick": cls.run_tick,
@@ -220,9 +228,23 @@ class ForgeCommand:
         """
         from dreamference.forge.forge_service import ForgeService
 
-        if getattr(args, "record", None):
+        if getattr(args, "record", None) is not None:
             return ForgeService.on(record=(args.record, args.record_name))
         return ForgeService.on()
+
+    @classmethod
+    def run_follow(cls, args: argparse.Namespace) -> int:
+        """Set the forge up as the record's mirror, unless it is off here.
+
+        Args:
+            args: The parsed arguments (`node`, `name`).
+
+        Returns:
+            int: 0, or 1 when it was refused or the forge does not run.
+        """
+        from dreamference.forge.forge_service import ForgeService
+
+        return 0 if ForgeService.setup(show_password=False, record=(args.node, args.name)) else 1
 
     @classmethod
     def run_off(cls, args: argparse.Namespace) -> int:

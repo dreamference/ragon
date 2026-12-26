@@ -18626,6 +18626,23 @@
    "action": "forge.on"
   },
   {
+   "path": "forge follow",
+   "help": "Take a provisioning node's word on who holds the forge of record; a forge that is off stays off",
+   "options": [
+    {
+     "name": "node",
+     "dest": "node",
+     "help": "The node id of the forge of record"
+    },
+    {
+     "name": "--name",
+     "dest": "name",
+     "help": "The forge of record's host name"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "forge off",
    "help": "Stop the forge and its advertisement; the data is kept",
    "options": [],

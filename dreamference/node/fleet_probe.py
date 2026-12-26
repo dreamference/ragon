@@ -51,6 +51,10 @@ else v avahi_file 0; fi
 [ -s "$f" ] && v advertised 1 || v advertised 0
 [ -f /etc/apparmor.d/ragon-bwrap ] && v sandbox_profile 1 || v sandbox_profile 0
 v userns_restricted "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)"
+f="$HOME/.config/dreamference/forge/state.json"
+[ -e "$f" ] && v forge_state 1 || v forge_state 0
+v forge_role "$(sed -n 's/^ *"role": *"\([a-z]*\)".*/\1/p' "$f" 2>/dev/null | head -n 1)"
+v forge_record "$(sed -n 's/^ *"record_node": *"\([^"]*\)".*/\1/p' "$f" 2>/dev/null | head -n 1)"
 v telemetry "$(systemctl is-enabled nvidia-dgx-telemetry 2>/dev/null)"
 v free_gb "$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {printf "%d", $4/1048576}')"
 for c in "$HOME/dreamference.toml" "$HOME/.config/dreamference/config.toml"; do

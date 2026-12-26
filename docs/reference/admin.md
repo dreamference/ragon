@@ -1336,6 +1336,15 @@ Turn the forge on (and set it up).
 | `--record` | The node id of the forge of record, `here` for this node, or `unknown` (provisioning passes it) |
 | `--record-name` | The forge of record's host name. |
 
+#### `ragon-admin forge follow`
+
+Take a provisioning node's word on who holds the forge of record; a forge that is off stays off.
+
+| Option | Description |
+|---|---|
+| `node` | The node id of the forge of record. |
+| `--name` | The forge of record's host name. |
+
 #### `ragon-admin forge off`
 
 Stop the forge and its advertisement; the data is kept.
