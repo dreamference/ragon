@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 
+use crate::node_processes::{self, Page};
+
 /// The record `install.ps1` writes beside `current`.
 pub const RECORD: &str = "node-install";
 
@@ -134,6 +136,13 @@ pub trait NodeHost {
     /// Jobs running or queued, from `ragon server job list`.
     fn jobs_in_flight(&self) -> anyhow::Result<usize>;
     fn stop(&self) -> anyhow::Result<()>;
+    /// Ends what else runs from the node's folder, the web page a user started among it, before the
+    /// folders move (node_processes.rs); `pages` gets the pages that are to be started again.
+    fn end_pages(&self, _pages: &mut Vec<Page>) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// The update is over, however it ended: starts those pages again, or says that they are stopped.
+    fn start_pages(&self, _pages: &[Page]) {}
     /// Starts the service from `current` and returns once it is healthy; an error when it is not
     /// within the limit.
     fn start_healthy(&self) -> anyhow::Result<()>;
@@ -239,6 +248,15 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
         }
     }
     refuse_busy(host)?;
+    let mut pages = Vec::new();
+    let outcome = swap_stopped(install, host, new_tag, &mut pages);
+    host.start_pages(&pages);
+    outcome
+}
+
+/// [`swap`] once the service is stopped.
+fn swap_stopped(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str, pages: &mut Vec<Page>) -> anyhow::Result<Outcome> {
+    let staging = install.staging();
     let (current, previous) = (install.current(), install.previous());
     let restart = |why: String| -> anyhow::Error {
         match host.start_healthy() {
@@ -250,10 +268,19 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
     if let Err(e) = host.stop() {
         return Err(restart(format!("could not stop the service, so no file was changed: {e:#}")));
     }
+    // Before anything is removed: a program that runs cannot be deleted, and `previous` holds the
+    // one of a page that was running at the last update.
+    if let Err(e) = host.end_pages(pages) {
+        return Err(restart(format!("{e:#}")));
+    }
     if previous.exists() {
         if let Err(e) = std::fs::remove_dir_all(&previous) {
             return Err(restart(format!("could not remove the older rollback folder: {e}")));
         }
+    }
+    // Again, for a page that its task started while the older folder was removed.
+    if let Err(e) = host.end_pages(pages) {
+        return Err(restart(format!("{e:#}")));
     }
     if let Err(e) = host.rename(&current, &previous) {
         return Err(restart(format!("could not move the current version aside: {e}")));
@@ -278,6 +305,9 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
         }
         Err(error) => {
             let _ = host.stop();
+            if let Err(e) = host.end_pages(pages) {
+                eprintln!("⚠️  {e:#}");
+            }
             let failed = install.root.join("failed");
             let _ = std::fs::remove_dir_all(&failed);
             // Whatever happens below, the service is started again from a `current` folder and
@@ -374,6 +404,14 @@ impl CommandHost<'_> {
     }
 }
 
+impl CommandHost<'_> {
+    /// Where the node's programs are started from: its folder, and the junction on the machine's PATH.
+    fn program_roots(&self) -> Vec<String> {
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        vec![self.install.root.display().to_string(), format!(r"{drive}\Ragon\bin")]
+    }
+}
+
 impl NodeHost for CommandHost<'_> {
     fn jobs_in_flight(&self) -> anyhow::Result<usize> {
         let jobs = self.install.jobs_dir.as_ref().map(|dir| dir.display().to_string());
@@ -397,6 +435,29 @@ impl NodeHost for CommandHost<'_> {
         #[cfg(windows)]
         stop_advisor()?;
         Ok(())
+    }
+
+    fn end_pages(&self, pages: &mut Vec<Page>) -> anyhow::Result<()> {
+        if !cfg!(windows) {
+            return Ok(());
+        }
+        let (ended, result) = match node_processes::end_under(&self.program_roots(), std::process::id(), &node_processes::powershell) {
+            Ok(ended) => (ended, Ok(())),
+            Err((ended, why)) => (ended, Err(anyhow::anyhow!("{why}"))),
+        };
+        for page in ended {
+            if !pages.contains(&page) {
+                pages.push(page);
+            }
+        }
+        result
+    }
+
+    fn start_pages(&self, pages: &[Page]) {
+        let (wait, pause) = (std::time::Duration::from_secs(20), std::time::Duration::from_secs(1));
+        for line in node_processes::start_again(pages, &self.program_roots(), &node_processes::powershell, wait, pause) {
+            println!("{line}");
+        }
     }
 
     fn start_healthy(&self) -> anyhow::Result<()> {
@@ -816,6 +877,16 @@ mod tests {
         failed_at_restore: RefCell<Vec<bool>>,
         failing_prepare: bool,
         failing_restore: bool,
+        failing_end: bool,
+        /// What was done to the web pages, each after the last call before it.
+        page_calls: RefCell<Vec<String>>,
+    }
+
+    impl FakeHost<'_> {
+        fn note(&self, what: &str) {
+            let after = self.calls.borrow().last().cloned().unwrap_or_default();
+            self.page_calls.borrow_mut().push(format!("{what} after {after}"));
+        }
     }
 
     impl NodeHost for FakeHost<'_> {
@@ -826,6 +897,19 @@ mod tests {
         fn stop(&self) -> anyhow::Result<()> {
             self.calls.borrow_mut().push("stop".into());
             if self.failing_stop { bail!("the Advisor's service did not stop") } else { Ok(()) }
+        }
+        fn end_pages(&self, pages: &mut Vec<Page>) -> anyhow::Result<()> {
+            self.note("end pages");
+            if self.failing_end {
+                bail!("the process 10 could not be ended");
+            }
+            if pages.is_empty() {
+                pages.push(Page { command: "ragon web start --lan".into(), task: None });
+            }
+            Ok(())
+        }
+        fn start_pages(&self, pages: &[Page]) {
+            self.note(&format!("pages again {}", pages.len()));
         }
         fn start_healthy(&self) -> anyhow::Result<()> {
             let number = self.calls.borrow().iter().filter(|c| c.starts_with("start")).count() + 1;
@@ -913,6 +997,8 @@ mod tests {
             failed_at_restore: RefCell::new(Vec::new()),
             failing_prepare: false,
             failing_restore: false,
+            failing_end: false,
+            page_calls: RefCell::default(),
         }
     }
 
@@ -1002,6 +1088,39 @@ mod tests {
         assert_eq!(std::fs::read(install.models().join("whisper/ggml-small.bin")).unwrap(), b"model v2");
         assert!(!install.models().join(".rollback").exists() && !install.models().join(".incoming").exists());
         assert!(install.current().join("bin/sidecars/voice.json").is_file());
+    }
+
+    /// A page a user started runs the node's own program: it is ended before anything is removed
+    /// or moved, and started again when the update is over (#3741).
+    #[test]
+    fn an_update_ends_the_web_page_before_the_folders_move_and_starts_it_again() {
+        let install = node("pages");
+        let host = host(&install, 0, &[]);
+        assert_eq!(swap(&install, &host, "v0.9.11").unwrap(), Outcome::Updated);
+        assert_eq!(*host.page_calls.borrow(), ["end pages after stop", "end pages after stop", "pages again 1 after start new"]);
+    }
+
+    #[test]
+    fn a_rolled_back_update_ends_the_new_page_too_and_starts_it_again() {
+        let install = node("pages-back");
+        let host = host(&install, 0, &[1]);
+        assert!(matches!(swap(&install, &host, "v0.9.11").unwrap(), Outcome::RolledBack { restarted: true, .. }));
+        assert_eq!(
+            *host.page_calls.borrow(),
+            ["end pages after stop", "end pages after stop", "end pages after stop", "pages again 1 after start old"]
+        );
+    }
+
+    #[test]
+    fn a_page_that_does_not_end_leaves_both_folders_and_the_old_version_runs() {
+        let install = node("pages-stuck");
+        std::fs::create_dir_all(install.previous()).unwrap();
+        let mut host = host(&install, 0, &[]);
+        host.failing_end = true;
+        let why = format!("{:#}", swap(&install, &host, "v0.9.11").unwrap_err());
+        assert!(why.contains("could not be ended") && why.contains("the old version was started again"), "{why}");
+        assert!(install.previous().is_dir());
+        assert_eq!(std::fs::read_to_string(install.current().join("bin/ragon.exe")).unwrap(), "old");
     }
 
     #[test]
