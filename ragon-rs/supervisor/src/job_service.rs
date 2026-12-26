@@ -222,10 +222,10 @@ pub enum Removal {
 }
 
 /// Keeps the job service running until `stop` is set, then stops it. A change is told to `log`.
-pub fn hold_with(manager: &dyn Manager, held: &mut Held, own: &str, store: &Store, stop: &AtomicBool, log: &dyn Fn(&str)) {
+pub fn hold_with<M: Manager>(manager: &M, held: &mut Held<M::Service>, own: &str, store: &Store, stop: &AtomicBool, log: &dyn Fn(&str)) {
     let mut said = String::new();
     while !stop.load(Ordering::SeqCst) {
-        let started = held.runs(manager, false).and_then(|runs| if runs { Ok(false) } else { held.start(manager, || Ok(())).map(|_| true) });
+        let started = held.runs(manager, &|| Ok(()), false).and_then(|runs| if runs { Ok(false) } else { held.start(manager, &|| Ok(()), || Ok(())).map(|_| true) });
         let line = match started {
             Ok(true) => format!("job service {own}: started"),
             Ok(false) => String::new(),
@@ -242,7 +242,7 @@ pub fn hold_with(manager: &dyn Manager, held: &mut Held, own: &str, store: &Stor
         }
         pause(stop);
     }
-    if let Err(e) = held.stop(manager) {
+    if let Err(e) = held.stop(manager, &|| Ok(())) {
         log(&format!("job service {own}: {e}"));
     }
 }
@@ -257,7 +257,7 @@ mod windows {
     use std::sync::atomic::AtomicBool;
 
     use super::{Removal, Work, hold_with, name, split_command_line};
-    use crate::beside::{Beside, Done, Held, Manager, Opened, Registration};
+    use crate::beside::{Beside, Done, Held, Manager, Registration};
     use crate::jobs::Store;
     use crate::model_inbox::service_sid;
     use crate::night_service::refuse_link;
@@ -268,9 +268,10 @@ mod windows {
     pub struct Installed;
 
     impl Manager for Installed {
+        type Service = services::Sc;
+
         fn registration(&self, service: &str) -> io::Result<Option<Registration>> {
-            let Some(line) = services::command_line(service)? else { return Ok(None) };
-            Ok(Some(Registration { line, account: services::account(service)?.unwrap_or_default() }))
+            services::registration(service)
         }
 
         fn process(&self, service: &str) -> io::Result<Option<u32>> {
@@ -282,7 +283,7 @@ mod windows {
             services::start(service)
         }
 
-        fn open(&self, service: &str) -> io::Result<Option<Box<dyn Opened + '_>>> {
+        fn open(&self, service: &str) -> io::Result<Option<Self::Service>> {
             services::opened(service)
         }
 

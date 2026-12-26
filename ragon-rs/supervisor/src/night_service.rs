@@ -40,9 +40,12 @@ impl Handed {
     /// # Errors
     /// The file could not be written; the earlier one is then still there.
     pub fn write(&self, queue: &Path) -> io::Result<()> {
+        place(&queue.join(HANDED), self.contents().as_bytes())
+    }
+
+    fn contents(&self) -> String {
         let level = if self.airgapped { "on" } else { "off" };
-        let text = Value::Object(vec![("host".into(), Value::str(self.host.as_str())), ("airgapped".into(), Value::str(level))]).to_json();
-        place(&queue.join(HANDED), text.as_bytes())
+        Value::Object(vec![("host".into(), Value::str(self.host.as_str())), ("airgapped".into(), Value::str(level))]).to_json()
     }
 
     /// Reads it. Only the word `off` is a node that is not air-gapped.
@@ -123,9 +126,9 @@ pub fn process(args: &[String], airgapped: Arc<AtomicBool>) -> Option<Box<dyn En
 
 /// The service of the Night Shift tasks as a process that the node's supervisor starts and stops.
 #[cfg_attr(not(windows), allow(dead_code, reason = "elsewhere only its tests make one"))]
-struct NightService<M> {
+struct NightService<M: Manager> {
     /// `Err`: the name of a node that is not the installed service.
-    held: Result<Held, String>,
+    held: Result<Held<M::Service>, String>,
     host: String,
     queue: PathBuf,
     airgapped: Arc<AtomicBool>,
@@ -133,22 +136,38 @@ struct NightService<M> {
 }
 
 #[cfg_attr(not(windows), allow(dead_code, reason = "elsewhere only its tests make one"))]
-impl<M> NightService<M> {
-    /// Under the air gap the hand-over says so, before any stop: a stop that reached a newer worker starts
-    /// that one again (src/beside.rs), and it must run no task. A failure keeps no worker from its stop.
-    fn close(&self) {
-        if self.held.is_ok() && self.airgapped.load(Ordering::SeqCst) {
-            let _ = Handed { host: self.host.clone(), airgapped: true }.write(&self.queue);
+impl<M: Manager> NightService<M> {
+    /// Publish an active gap before the stop. A publication error must block recovery,
+    /// but must never prevent stopping the worker.
+    fn recovery(&self) -> impl Fn() -> io::Result<()> + use<M> {
+        let host = self.host.clone();
+        let queue = self.queue.clone();
+        let gap = self.airgapped.clone();
+        let published = self.held.is_ok() && gap.load(Ordering::SeqCst);
+        let write = if published { Handed { host: host.clone(), airgapped: true }.write(&queue) } else { Ok(()) };
+        move || {
+            let check = || {
+                if let Err(e) = &write { return Err(io::Error::new(e.kind(), e.to_string())); }
+                let wanted = Handed { host: host.clone(), airgapped: gap.load(Ordering::SeqCst) };
+                if !published || !wanted.airgapped {
+                    wanted.write(&queue)?;
+                }
+                if std::fs::read(queue.join(HANDED))? != wanted.contents().as_bytes() || gap.load(Ordering::SeqCst) != wanted.airgapped {
+                    return Err(io::Error::other("the air-gap state changed"));
+                }
+                Ok(())
+            };
+            check().map_err(|e| io::Error::new(e.kind(), format!("Night Shift hand-over could not be verified: {e}")))
         }
     }
 }
 
 impl<M: Manager> Engine for NightService<M> {
     fn start(&mut self) -> io::Result<u32> {
-        self.close();
+        let recover = self.recovery();
         let held = self.held.as_mut().map_err(|name| waits(no_service(Work::Night, name)))?;
         let (host, queue, airgapped) = (&self.host, &self.queue, &self.airgapped);
-        let started = held.start(&self.manager, || {
+        let started = held.start(&self.manager, &recover, || {
             if airgapped.load(Ordering::SeqCst) {
                 return Err(waits(AIRGAPPED.to_string()));
             }
@@ -159,10 +178,10 @@ impl<M: Manager> Engine for NightService<M> {
     }
 
     fn try_wait(&mut self) -> io::Result<Option<i32>> {
-        self.close();
+        let recover = self.recovery();
         let Ok(held) = &mut self.held else { return Ok(Some(-1)) };
         // Taken away while it ran: the start that follows says so.
-        if !held.runs(&self.manager, self.airgapped.load(Ordering::SeqCst))? {
+        if !held.runs(&self.manager, &recover, self.airgapped.load(Ordering::SeqCst))? {
             return Ok(Some(-1));
         }
         // A config that cannot be read leaves the window as it was.
@@ -171,8 +190,8 @@ impl<M: Manager> Engine for NightService<M> {
     }
 
     fn kill(&mut self) -> io::Result<()> {
-        self.close();
-        self.held.as_mut().map_or(Ok(()), |held| held.stop(&self.manager))
+        let recover = self.recovery();
+        self.held.as_mut().map_or(Ok(()), |held| held.stop(&self.manager, &recover))
     }
 }
 
@@ -324,6 +343,21 @@ mod tests {
         assert!(!Handed::read(&queue).unwrap().airgapped);
         assert_eq!(night.manager.take(), ["stop ragon-node-night"], "{error}");
         assert!(error.to_string().contains("hand-over"), "{error}");
+        std::fs::remove_dir_all(queue.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn recovery_requires_the_published_level_to_read_back() {
+        let queue = queue("readback");
+        let gap = Arc::new(AtomicBool::new(true));
+        let night = night(&queue, &gap);
+        let verify = night.recovery();
+        // Both pass the worker's fail-closed read; neither confirms the requested write.
+        std::fs::write(queue.join(HANDED), br#"{"host":"http://h"}"#).unwrap();
+        assert!(Handed::read(&queue).unwrap().airgapped);
+        assert!(verify().unwrap_err().to_string().contains("hand-over"));
+        std::fs::remove_file(queue.join(HANDED)).unwrap();
+        assert!(verify().unwrap_err().to_string().contains("hand-over"));
         std::fs::remove_dir_all(queue.parent().unwrap()).unwrap();
     }
 

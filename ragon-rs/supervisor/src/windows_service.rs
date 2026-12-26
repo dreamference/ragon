@@ -44,7 +44,7 @@ use windows_sys::Win32::System::Services::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 pub use crate::beside::Query;
-use crate::beside::Opened;
+use crate::beside::{Opened, Registration};
 use crate::job_service::Work;
 
 const DELETE: u32 = 0x0001_0000;
@@ -59,7 +59,7 @@ fn last_error(what: &str) -> io::Error {
 }
 
 /// A service-manager handle, closed on drop.
-struct Sc(SC_HANDLE);
+pub struct Sc(SC_HANDLE);
 
 impl Drop for Sc {
     fn drop(&mut self) {
@@ -128,36 +128,17 @@ fn query_handle(service: &Sc) -> io::Result<Query> {
 /// The account the installed service runs as (its configuration's start name, `NT SERVICE\<name>`
 /// for the install's default); `Ok(None)` when it is not installed.
 pub fn account(name: &str) -> io::Result<Option<String>> {
-    config_text(name, |config| config.lpServiceStartName)
+    Ok(registration(name)?.map(|config| config.account))
 }
 
 /// The command line the installed service is started with; `Ok(None)` when it is not installed.
 pub fn command_line(name: &str) -> io::Result<Option<String>> {
-    config_text(name, |config| config.lpBinaryPathName)
+    Ok(registration(name)?.map(|config| config.line))
 }
 
-fn config_text(name: &str, field: impl FnOnce(&QUERY_SERVICE_CONFIGW) -> *mut u16) -> io::Result<Option<String>> {
+pub(super) fn registration(name: &str) -> io::Result<Option<Registration>> {
     let Some(service) = open(name, SERVICE_QUERY_CONFIG)? else { return Ok(None) };
-    // SAFETY: the first call asks the size; the second fills a buffer of that size, aligned for
-    // the structure (u64 words), whose string pointers point inside the same buffer.
-    unsafe {
-        let mut needed = 0u32;
-        QueryServiceConfigW(service.0, std::ptr::null_mut(), 0, &mut needed);
-        if needed == 0 {
-            return Err(last_error("QueryServiceConfigW"));
-        }
-        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
-        let config = buf.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
-        if QueryServiceConfigW(service.0, config, (buf.len() * 8) as u32, &mut needed) == 0 {
-            return Err(last_error("QueryServiceConfigW"));
-        }
-        let text = field(&*config);
-        if text.is_null() {
-            return Ok(Some(String::new()));
-        }
-        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-        Ok(Some(String::from_utf16_lossy(std::slice::from_raw_parts(text, len))))
-    }
+    service.registration().map(Some)
 }
 
 /// The service's state and process id; `Ok(None)` when it is not installed.
@@ -243,11 +224,36 @@ pub fn stop(name: &str, timeout: Duration) -> io::Result<()> {
 
 /// The service for a stop of one process ([`crate::beside::stop_process`]). Without the right to start it
 /// again, it is not opened.
-pub(super) fn opened(name: &str) -> io::Result<Option<Box<dyn Opened>>> {
-    Ok(open(name, SERVICE_STOP | SERVICE_START | SERVICE_QUERY_STATUS)?.map(|service| Box::new(service) as Box<dyn Opened>))
+pub(super) fn opened(name: &str) -> io::Result<Option<Sc>> {
+    let control = SERVICE_STOP | SERVICE_START | SERVICE_QUERY_STATUS;
+    match open(name, control | SERVICE_QUERY_CONFIG) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => open(name, control),
+        result => result,
+    }
 }
 
 impl Opened for Sc {
+    fn registration(&self) -> io::Result<Registration> {
+        // SAFETY: the second query fills aligned storage. Both NUL-terminated strings are
+        // copied while that single configuration snapshot is alive.
+        unsafe {
+            let mut needed = 0;
+            QueryServiceConfigW(self.0, std::ptr::null_mut(), 0, &mut needed);
+            if needed == 0 { return Err(last_error("QueryServiceConfigW")); }
+            let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+            let config = buf.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+            if QueryServiceConfigW(self.0, config, (buf.len() * 8) as u32, &mut needed) == 0 {
+                return Err(last_error("QueryServiceConfigW"));
+            }
+            let copy = |text: *const u16| {
+                if text.is_null() { return String::new(); }
+                let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+                String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
+            };
+            Ok(Registration { line: copy((*config).lpBinaryPathName), account: copy((*config).lpServiceStartName) })
+        }
+    }
+
     fn query(&self) -> io::Result<Query> {
         query_handle(self)
     }

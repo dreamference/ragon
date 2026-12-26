@@ -497,23 +497,45 @@ mod registered {
     #[test]
     #[ignore = "makes and removes a Windows service: needs an administrator"]
     fn a_stop_request_is_bound_to_the_observed_service_process() {
+        use std::cell::Cell;
         use std::num::NonZeroU32;
-        use ragon_supervisor::beside::{Ended, Manager, Opened, Query, stop_process};
+        use ragon_supervisor::beside::{Ended, Manager, Opened, Query, Registration, stop_process};
         use ragon_supervisor::job_service::Installed;
+        use ragon_supervisor::windows_service::Sc;
 
-        /// The worker is exchanged between the last look and the control (tracker #4391).
-        struct Exchanged<'a>(Box<dyn Opened + 'a>, &'a Setup);
-        impl Opened for Exchanged<'_> {
+        // Record the actual replacement independently of the status returned with the control.
+        struct Exchange<'a> {
+            service: Sc,
+            setup: &'a Setup,
+            exchange: bool,
+            replacement: Cell<u32>,
+            reply: Cell<Option<u32>>,
+            stale: Option<u32>,
+        }
+        impl Opened for Exchange<'_> {
+            fn registration(&self) -> std::io::Result<Registration> {
+                self.service.registration()
+            }
             fn query(&self) -> std::io::Result<Query> {
-                self.0.query()
+                self.service.query()
             }
             fn stop(&self) -> std::io::Result<Option<Query>> {
-                self.1.ok("stop", false);
-                self.1.ok("start", false);
-                self.0.stop()
+                if self.exchange {
+                    self.setup.ok("stop", false);
+                    self.setup.ok("start", false);
+                }
+                self.replacement.set(Installed.process(&self.setup.name)?.unwrap());
+                let Some(mut status) = self.service.stop()? else { panic!("replacement was running") };
+                if let Some(pid) = self.stale {
+                    status = Query { state: "stop_pending", pid };
+                }
+                // Independent oracle for the Windows status contract.
+                let known = matches!(status.state, "running" | "paused" | "pause_pending" | "continue_pending") && status.pid != 0;
+                self.reply.set(known.then_some(status.pid));
+                Ok(Some(status))
             }
             fn start(&self) -> std::io::Result<()> {
-                self.0.start()
+                self.service.start()
             }
         }
 
@@ -521,23 +543,39 @@ mod registered {
             let _ = s.run("uninstall", false);
         });
         setup.ok("install", true);
-        setup.ok("start", false);
-        let pid = NonZeroU32::new(Installed.process(&setup.name).unwrap().unwrap()).unwrap();
-        let other = NonZeroU32::new(std::process::id()).unwrap();
-        assert_ne!(pid, other);
         let service = || Installed.open(&setup.name).unwrap().unwrap();
-        assert!(matches!(stop_process(service().as_ref(), other).unwrap(), Ended::Meant));
-        assert_eq!(Installed.process(&setup.name).unwrap(), Some(pid.get()));
-        let ended = stop_process(&Exchanged(service(), &setup), pid).unwrap();
-        let Ended::Newer(newer, Ok(())) = ended else { panic!("{ended:?}") };
-        assert!(newer != 0 && newer != pid.get());
         let runs = || Installed.process(&setup.name).unwrap().and_then(NonZeroU32::new);
-        wait_until(30, "the newer worker running again", || runs().is_some());
-        let again = runs().unwrap();
-        assert!(again != pid && again.get() != newer);
-        let ended = stop_process(service().as_ref(), again).unwrap();
-        assert!(matches!(ended, Ended::Meant), "{ended:?}");
-        setup.gone();
+        for (exchange, inject_stale) in [(true, false), (true, true), (false, false)] {
+            setup.ok("start", false);
+            let pid = runs().unwrap();
+            let other = NonZeroU32::new(std::process::id()).unwrap();
+            assert_ne!(pid, other);
+            assert!(matches!(stop_process(&service(), other, &|| Ok(())).unwrap(), Ended::Meant));
+            assert_eq!(runs(), Some(pid));
+
+            let exchanged = Exchange { service: service(), setup: &setup, exchange, replacement: Cell::new(0), reply: Cell::new(None), stale: inject_stale.then_some(pid.get()) };
+            let ended = stop_process(&exchanged, pid, &|| Ok(())).unwrap();
+            let newer = exchanged.replacement.get();
+            assert_ne!(newer, 0);
+            assert_eq!(newer != pid.get(), exchange);
+            if let Some(named) = exchanged.reply.get() {
+                assert_eq!(named, newer);
+                if exchange {
+                    assert!(matches!(ended, Ended::Newer(n, Ok(())) if n == newer), "{ended:?}");
+                    wait_until(30, "the newer worker running again", || runs().is_some());
+                    let again = runs().unwrap();
+                    assert!(again != pid && again.get() != newer);
+                    setup.ok("stop", false);
+                } else {
+                    assert!(matches!(ended, Ended::Meant), "{ended:?}");
+                    assert!(runs().is_none());
+                }
+            } else {
+                assert!(matches!(ended, Ended::Unknown), "{ended:?}");
+                assert!(runs().is_none());
+            }
+            setup.gone();
+        }
     }
 
     /// Gives everyone all rights to what an open handle leads to.
