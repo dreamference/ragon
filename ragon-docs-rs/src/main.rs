@@ -617,10 +617,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             rebuild,
         } => {
             let docs = load_docs()?;
-            // `RAGON_DOCS_TEST_HOST=direct`, as for pdf_search: the workers as plain children
-            // under `RLIMIT_AS`, without bwrap, inside whatever scope runs this (measurements in a
-            // CPU-capped scope of their own; never the product's path).
-            let direct = std::env::var("RAGON_DOCS_TEST_HOST").as_deref() == Ok("direct");
+            // Off in the program that ships.
+            let direct = ragon_docs::controls::direct_host();
             let systemd = SystemdHost;
             let rlimit = ragon_docs::host::RlimitHost::in_temp();
             let host: &dyn ragon_docs::host::Host = if direct { &rlimit } else { &systemd };

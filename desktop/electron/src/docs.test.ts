@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import { type DocsCollection, docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { knowledgeCollection, knowledgeFolder } from "./knowledge";
-import { realRagon, realRagonDocs, withCleanDocsHome } from "./real-ragon";
+import { docsWorkersRun, realRagon, realRagonDocs, withCleanDocsHome } from "./real-ragon";
 import { nodeScript } from "./test-ragon";
 
 const VALID_COUNTS = {
@@ -126,7 +126,7 @@ if (process.argv[3] === "status") {
 const ragon = realRagon();
 const ragonDocs = realRagonDocs(ragon);
 
-describe.skipIf(!ragon || !ragonDocs)("local file index and project knowledge against real ragon and ragon-docs", () => {
+describe.skipIf(!ragon || !ragonDocs || !docsWorkersRun())("local file index and project knowledge against real ragon and ragon-docs", () => {
   it("runs docsStatus, docsAdd, docsReindex, docsRemove, syncKnowledge and locate over scratch collections without deleting source files", async () => {
     await withCleanDocsHome(ragonDocs as string, async (home, codexHome) => {
       const launcher = ragon as string;

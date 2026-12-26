@@ -5,7 +5,7 @@
 // for airgapped.real.test.ts alone (it guarantees a launcher: RAGON_REAL_BIN plus `test -x`);
 // elsewhere (windows, mac, windows-qa) these tests can still skip. Not a test itself.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -77,6 +77,20 @@ export function docsRuntimeInstalled(ragonDocs: string): boolean {
     ["libpdfium.so", "libonnxruntime.so"].every((name) => fs.existsSync(path.join(libDir, name))) &&
     ["model.onnx", "tokenizer.json"].every((name) => fs.existsSync(path.join(modelDir, name)))
   );
+}
+
+/**
+ * Whether `ragon-docs` can index here: its workers run under bubblewrap in memory-capped scopes of the
+ * user's systemd, and the program has no way round that. Fails closed when `RAGON_REAL_DOCS=1`.
+ */
+export function docsWorkersRun(): boolean {
+  const scope = ["--user", "--scope", "--quiet", "--collect", "--", "bwrap", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"];
+  const tried = spawnSync("systemd-run", scope, { encoding: "utf8", timeout: 30_000 });
+  if (tried.status === 0) return true;
+  if (requireRealDocs()) {
+    throw new Error(`RAGON_REAL_DOCS=1 but ragon-docs cannot run its workers here (bwrap in a systemd user scope): ${tried.error?.message ?? tried.stderr}`);
+  }
+  return false;
 }
 
 /** The real launcher's version line; shows in a failing run which build was tested. */
@@ -166,7 +180,6 @@ export async function withCleanHome<T>(body: (home: string) => Promise<T>): Prom
     "DREAMFERENCE_CONFIG_PATH",
     "DREAMFERENCE_RAGON_NODE",
     "RAGON_DOCS_BIN",
-    "RAGON_DOCS_TEST_HOST",
     "RAGON_DOCS_TEST_EMBEDDER",
   ];
   const saved = names.map((name) => [name, process.env[name]] as const);
@@ -188,13 +201,12 @@ export async function withCleanHome<T>(body: (home: string) => Promise<T>): Prom
   }
 }
 
-/** Runs `body` in a scratch home wired to the real `ragonDocs` binary without user-systemd/bwrap host side effects. */
+/** Runs `body` in a scratch home wired to the real `ragonDocs` binary, which indexes as it ships: see `docsWorkersRun`. */
 export async function withCleanDocsHome<T>(ragonDocs: string, body: (home: string, codexHome: string) => Promise<T>): Promise<T> {
   const hasRuntime = docsRuntimeInstalled(ragonDocs);
   return withCleanHome(async (home) => {
     const codexHome = process.env.CODEX_HOME!;
     process.env.RAGON_DOCS_BIN = ragonDocs;
-    process.env.RAGON_DOCS_TEST_HOST = "direct";
     if (!hasRuntime) process.env.RAGON_DOCS_TEST_EMBEDDER = "1";
     return body(home, codexHome);
   });

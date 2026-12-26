@@ -71,12 +71,12 @@ pub fn pdf_available() -> bool {
     crate::config::missing_runtime().is_none()
 }
 
-/// The environment a `pdf_search` run uses: the user's systemd, or (tests, with
-/// `RAGON_DOCS_TEST_HOST=direct`) plain children under `RLIMIT_AS`.
+/// The environment a `pdf_search` run uses: the user's systemd, or (a test build that is told so,
+/// [`crate::controls::direct_host`]) plain children under `RLIMIT_AS`.
 fn pdf_env(settings: &Settings) -> Result<crate::index::Env<'static>> {
     static SYSTEMD: crate::host::SystemdHost = crate::host::SystemdHost;
     static DIRECT: std::sync::OnceLock<crate::host::RlimitHost> = std::sync::OnceLock::new();
-    let direct = std::env::var("RAGON_DOCS_TEST_HOST").as_deref() == Ok("direct");
+    let direct = crate::controls::direct_host();
     let host: &'static dyn crate::host::Host = if direct {
         DIRECT.get_or_init(crate::host::RlimitHost::in_temp)
     } else {

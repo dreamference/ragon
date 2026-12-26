@@ -21,8 +21,9 @@ name = "ragon-docs"
 path = "src/main.rs"
 
 [features]
-# The fixed memory inputs of `RlimitHost` for this crate's own tests (tracker #4099). Only the
-# dev-dependency below turns it on, so `cargo test` compiles it and `cargo build` never does.
+# The fixed memory inputs of `RlimitHost` for this crate's own tests (tracker #4099) and the switches of
+# `src/controls.rs` (#4126). Only the dev-dependency below turns it on, so `cargo test` compiles it
+# and `cargo build` never does.
 test-host = []
 
 [dependencies]

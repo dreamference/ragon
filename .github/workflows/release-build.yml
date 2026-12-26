@@ -444,6 +444,18 @@ jobs:
           # Again, now that the bundles exist, inside the packaged app.asar: no credential string in the
           # preload or Work's page.
           npm run test:bundles
+      # The desktop checks below index as a release does (tracker #4126): the workers under bubblewrap,
+      # with its own AppArmor profile, in memory-capped scopes of a systemd user manager. They fail
+      # where the index cannot run; the program has no way round either.
+      - name: What the file index runs with
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$(id -u).service"
       # The account and local-index calls against the ragon this build bundles, not a stand-in script
       # (fake-tests audit rows 102, 104, 106; tracker #23): a field renamed in `ragon login status --json`
       # or `ragon docs status|locate --json` fails here.
@@ -451,6 +463,8 @@ jobs:
         working-directory: desktop/electron
         run: |
           test -x "$RUNNER_TEMP/ragon-docs"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           RAGON_REAL_BIN="$PWD/resources/ragon" RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs" RAGON_REAL_DOCS=1 npx vitest run src/real-ragon.test.ts src/docs.test.ts
       # First account and sign-out (audit row 104) against the shipped accounts service and model gate, so
       # this job needs this checkout's Python. The test skips without RAGON_REAL_GATE_PYTHON.
@@ -1052,6 +1066,11 @@ jobs:
           grep -Fq 'Docs egress audit: pass' "$audit_out"
           grep -F 'Processes started:' "$audit_out" | grep -Fq 'systemd-run ('
           grep -F 'Processes started:' "$audit_out" | grep -Fq 'bwrap ('
+      # `cargo test` builds ragon-docs with its tests' switches; the program that ships has none of them.
+      - name: The built file index obeys no test switch
+        run: |
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          RAGON_RELEASE_GATE=1 RAGON_DOCS_BIN="$bin/ragon-docs" python -m pytest -q tests/test_docs_index_shipped.py
       - name: Enable bubblewrap for sandbox tests
         run: |
           # bubblewrap is the sandbox; Ubuntu 24.04 blocks unprivileged user namespaces by default.
