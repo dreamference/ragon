@@ -1408,6 +1408,8 @@
 /tests/advisor_stage_peer.py                    @dreamference/nodes
 /scripts/advisor_quality/                       @dreamference/nodes
 /tests/test_advisor_quality_run.py              @dreamference/nodes
+/tests/test_advisor_quality_controls.py         @dreamference/nodes
+/tests/test_advisor_quality_spark.py            @dreamference/nodes
 /tests/advisor_box.py                           @dreamference/nodes
 /tests/test_advisor_two_boxes.py                @dreamference/nodes
 /tests/fixtures/advisor/release_manifest.json     @dreamference/nodes
@@ -1689,6 +1691,8 @@
 /tests/advisor_stage_peer.py                    @dreamference/nodes
 /scripts/advisor_quality/                       @dreamference/nodes
 /tests/test_advisor_quality_run.py              @dreamference/nodes
+/tests/test_advisor_quality_controls.py         @dreamference/nodes
+/tests/test_advisor_quality_spark.py            @dreamference/nodes
 /tests/fixtures/advisor/release_manifest.json     @dreamference/nodes
 /ragon-rs/advise/src/setup.rs                    @dreamference/agent
 /ragon-rs/advise/tests/setup.rs                  @dreamference/agent
