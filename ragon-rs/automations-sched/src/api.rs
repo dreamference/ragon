@@ -130,7 +130,7 @@ pub fn owner_collection(owner: &str) -> Result<String, String> {
 }
 
 /// What a scheduler that was never admitted means for the reader (docs/night-shift/scheduled-tasks.md).
-const NOT_RUN_HERE: &str = "Nothing on this PC runs scheduled automations now. They run only in the elevated Windows sandbox, which install.ps1 sets up.";
+pub const NOT_RUN_HERE: &str = "Nothing on this PC runs scheduled automations now. They run only in the elevated Windows sandbox, which install.ps1 sets up.";
 
 pub struct Api {
     store: AutomationStore,

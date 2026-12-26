@@ -212,8 +212,8 @@ pub fn run_with_env(args: &[String], env: &Environment) -> Output {
 }
 
 /// [`run_with_env`] on `system`, as [`std::env::consts::OS`] spells it.
-pub fn run_with_env_on(_system: &str, args: &[String], env: &Environment) -> Output {
-    commands::dispatch(args, env)
+pub fn run_with_env_on(system: &str, args: &[String], env: &Environment) -> Output {
+    commands::dispatch(system, args, env)
 }
 
 #[cfg(test)]

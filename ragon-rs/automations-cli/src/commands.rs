@@ -13,15 +13,15 @@ use ragon_automations::{
     RunMode, Sidecar, next_due_time, next_occurrences,
     validate_automation_id,
 };
-use ragon_automations_sched::api::{MAX_ACTIVE_HEARTBEATS, MAX_ACTIVE_STANDALONE};
+use ragon_automations_sched::api::{MAX_ACTIVE_HEARTBEATS, MAX_ACTIVE_STANDALONE, NOT_RUN_HERE};
 use serde_json::{Value, json};
 
 use crate::args::{AddArgs, Command, PromptSource, USAGE, parse};
-use crate::doctor::run_doctor;
+use crate::doctor::{STALE_TICK_THRESHOLD_MS, run_doctor};
 use crate::remote::{ApiClient, create_private_dir, write_private_file};
 use crate::{Environment, Output};
 
-pub fn dispatch(raw_args: &[String], env: &Environment) -> Output {
+pub fn dispatch(system: &str, raw_args: &[String], env: &Environment) -> Output {
     let cmd = match parse(raw_args) {
         Ok(cmd) => cmd,
         Err(msg) => {
@@ -34,10 +34,10 @@ pub fn dispatch(raw_args: &[String], env: &Environment) -> Output {
         Command::Help => Output::ok(USAGE),
         Command::List { json } => cmd_list(env, &store, json),
         Command::Show { id, json } => cmd_show(env, &store, &id, json),
-        Command::Add(args) => cmd_add(env, &store, args),
-        Command::Edit { id } => cmd_edit(env, &store, &id),
-        Command::Pause { id, json } => cmd_set_status(env, &store, &id, AutomationStatus::Paused, json),
-        Command::Resume { id, json } => cmd_set_status(env, &store, &id, AutomationStatus::Active, json),
+        Command::Add(args) => cmd_add(system, env, &store, args),
+        Command::Edit { id } => cmd_edit(system, env, &store, &id),
+        Command::Pause { id, json } => cmd_set_status(system, env, &store, &id, AutomationStatus::Paused, json),
+        Command::Resume { id, json } => cmd_set_status(system, env, &store, &id, AutomationStatus::Active, json),
         Command::Run { id, json } => cmd_run(env, &store, &id, json),
         Command::Rm { id, json } => cmd_rm(env, &store, &id, json),
         Command::Import { from, json } => cmd_import(env, &store, from.as_deref(), json),
@@ -46,6 +46,16 @@ pub fn dispatch(raw_args: &[String], env: &Environment) -> Output {
         Command::Serve => cmd_serve(env),
         Command::RunOne { args } => cmd_run_one(env, &args),
     }
+}
+
+/// Why nothing on this machine runs a saved automation, or `None`. Windows admits a scheduler only
+/// with the elevated sandbox, so there a scheduler has to have ticked lately, as `ragon web` asks.
+fn not_run_here(system: &str, env: &Environment, store: &AutomationStore) -> Option<&'static str> {
+    if system != "windows" {
+        return None;
+    }
+    let ticked = store.load_scheduler_state().ok().and_then(|state| state.last_tick_ms);
+    (!ticked.is_some_and(|at| env.now_ms - at <= STALE_TICK_THRESHOLD_MS)).then_some(NOT_RUN_HERE)
 }
 
 fn format_ms_utc(ms: i64) -> String {
@@ -449,7 +459,7 @@ fn load_prompt_text(base: &Path, src: &PromptSource) -> Result<String, String> {
     Ok(raw.strip_prefix('\u{feff}').unwrap_or(&raw).to_string())
 }
 
-fn cmd_add(env: &Environment, store: &AutomationStore, args: AddArgs) -> Output {
+fn cmd_add(system: &str, env: &Environment, store: &AutomationStore, args: AddArgs) -> Output {
     if let Some(id) = &args.id
         && let Err(err) = validate_reserved_id(id)
     {
@@ -575,6 +585,10 @@ fn cmd_add(env: &Environment, store: &AutomationStore, args: AddArgs) -> Output 
         };
     }
 
+    if let Some(why) = not_run_here(system, env, store) {
+        return Output::err(1, format!("ragon automations add: The automation was not saved. {why}\n"));
+    }
+
     if status == AutomationStatus::Active
         && let Err(err) = active_count_exceeded(env, store, AutomationKind::Cron, None)
     {
@@ -638,7 +652,7 @@ fn run_editor_on_temp(env: &Environment, initial_raw: &str) -> Result<String, St
     Ok(raw.strip_prefix('\u{feff}').unwrap_or(&raw).to_string())
 }
 
-fn cmd_edit(env: &Environment, store: &AutomationStore, id: &str) -> Output {
+fn cmd_edit(system: &str, env: &Environment, store: &AutomationStore, id: &str) -> Output {
     if let Err(err) = validate_automation_id(id) {
         return Output::err(2, format!("ragon automations edit: {err}\n"));
     }
@@ -695,6 +709,12 @@ fn cmd_edit(env: &Environment, store: &AutomationStore, id: &str) -> Output {
             };
             let was_active = current.is_active();
             let kind_changed = current.file.as_ref().is_none_or(|f| f.kind != parsed.kind);
+            if parsed.status == AutomationStatus::Active
+                && !was_active
+                && let Some(why) = not_run_here(system, env, store)
+            {
+                return Output::err(1, format!("ragon automations edit: the automation was not resumed. {why} `{id}` left unchanged\n"));
+            }
             if parsed.status == AutomationStatus::Active
                 && (!was_active || kind_changed)
                 && let Err(err) = active_count_exceeded(env, store, parsed.kind, Some(id))
@@ -803,6 +823,7 @@ fn edit_foreign(env: &Environment, id: &str, known_owner: Option<&str>) -> Outpu
 }
 
 fn cmd_set_status(
+    system: &str,
     env: &Environment,
     store: &AutomationStore,
     id: &str,
@@ -832,6 +853,11 @@ fn cmd_set_status(
                         1,
                         format!("ragon automations resume: automation `{id}` is invalid ({reason})\n"),
                     );
+                }
+                if file.status != AutomationStatus::Active
+                    && let Some(why) = not_run_here(system, env, store)
+                {
+                    return Output::err(1, format!("ragon automations resume: The automation was not resumed. {why}\n"));
                 }
                 if file.status != AutomationStatus::Active
                     && let Err(err) = active_count_exceeded(env, store, file.kind, Some(id))
