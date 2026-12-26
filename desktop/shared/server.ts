@@ -77,7 +77,8 @@ export function endChild(child: { pid?: number; kill: (signal: NodeJS.Signals) =
 /**
  * `execFile` with a time limit that ends everything under a shell too (ragon-tracker#3743). Node's own
  * `timeout` ends only the shell, and its callback then waits for the program behind it to close its pipes.
- * The error of a run cut short has `killed` set, as it has with Node's limit.
+ * A run past the limit always answers with an error that has `killed` set, also where the shell had
+ * already ended with 0 and something it started still held its output.
  */
 export function execTimed(
   file: string,
@@ -93,15 +94,16 @@ export function execTimed(
   const timer = setTimeout(() => {
     late = true;
     if (!child) return;
-    endChild(child, options.shell, killTree);
+    // A shell that has ended leaves only its process id, which may be another program's by now.
+    if (child.exitCode === null && child.signalCode === null) endChild(child, options.shell, killTree);
     // As Node does at its own limit: nothing that still holds a pipe delays the answer.
     child.stdout?.destroy();
     child.stderr?.destroy();
   }, timeout);
   child = execFile(file, args, rest, (error, stdout, stderr) => {
     clearTimeout(timer);
-    if (late && error) error.killed = true;
-    callback(error, String(stdout), String(stderr));
+    const failed = late ? Object.assign(error ?? new Error(`no answer within ${timeout} ms`), { killed: true }) : error;
+    callback(failed, String(stdout), String(stderr));
   });
 }
 
