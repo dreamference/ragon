@@ -435,6 +435,57 @@ fn a_secondary_sends_no_sign_in_on_and_nothing_with_a_body_in_the_clear() {
     }
 }
 
+/// Tracker #4306: a sign-in can be a read too. The one-time code of a phone bridge or of the app, and what a
+/// provider sends the browser back with, are in the query of a GET. A secondary takes none of them and sends
+/// the browser nowhere with them, whatever it knows of its primary; the bare pages are handed on as before.
+#[test]
+fn a_secondary_sends_no_sign_in_on_that_is_a_read() {
+    for (tag, url) in [("r-plain", "http://192.0.2.7:3100"), ("r-https", "https://primary.local:3100"), ("r-own", "http://127.0.0.1:3100"), ("r-lost", "")] {
+        for closed in [false, true] {
+            let dir = scratch(&format!("{tag}-{closed}"));
+            let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+            if closed {
+                pair(&secondary.home);
+            }
+            secondary.serve(&if url.is_empty() { String::new() } else { format!("{PRIMARY_ID}={url}") });
+            let app = format!("{}: 1\r\n", auth::APP_HEADER);
+            for (path, own) in [
+                ("/login?code=one-time&bridge=1", ""),
+                ("/login?code=one-time&bridge=1&profile=answers", ""),
+                ("/login?%63ode=one-time&bridge=1", ""),
+                ("/login?code=one-time", app.as_str()),
+                ("/login?code=one-time", ""),
+                ("/auth/enterprise/callback?state=s1&code=one-time", "Cookie: ragon_enterprise=handle-1\r\n"),
+                ("/auth/enterprise/callback?state=s1&error=one-time", ""),
+                ("/auth/enterprise/callback", ""),
+                ("/forge/user/oauth2/ragon/callback?state=s1&code=one-time", ""),
+            ] {
+                for accept in ["", "Accept: text/html\r\n"] {
+                    for method in ["GET", "HEAD"] {
+                        let answer = request_with(secondary.port, method, path, &format!("{own}{accept}"));
+                        let at = format!("{tag} closed={closed} {method} {path} {accept:?}");
+                        assert_eq!((answer.status, answer.header("location"), answer.header("set-cookie")), (403, None, None), "{at}: {}", answer.body);
+                        assert!(!answer.body.contains("one-time"), "{at}: {}", answer.body);
+                        if method == "GET" {
+                            let error = serde_json::from_str::<serde_json::Value>(&answer.body).unwrap()["error"].clone();
+                            assert_eq!(error["code"], "primary_only", "{at}");
+                            let name = if url.is_empty() { "node-7c1e0c7a" } else { url };
+                            assert!(error["message"].as_str().unwrap().contains(name), "{at} names the primary: {}", answer.body);
+                        }
+                    }
+                }
+            }
+            for path in ["/login", "/login?", "/signin", "/auth/enterprise/test", "/forge/user/login", "/forge/user/oauth2/ragon"] {
+                let answer = request_with(secondary.port, "GET", path, "Accept: text/html\r\n");
+                let to = format!("{url}{}", path.trim_end_matches('?'));
+                assert_eq!((answer.status, answer.header("location")), if url.is_empty() { (503, None) } else { (307, Some(to.as_str())) }, "{tag} closed={closed} {path}: {}", answer.body);
+            }
+            drop(secondary);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 #[test]
 fn a_secondary_whose_primary_cannot_be_found_says_so_in_one_plain_line() {
     let dir = scratch("lost");

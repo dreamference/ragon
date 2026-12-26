@@ -15,7 +15,8 @@
 //! line. A single node (neither key) is its own primary and is unchanged.
 //!
 //! A redirect keeps the method and the body, so a sign-in is refused here and sent nowhere, and any
-//! other request that is more than a read is handed on over HTTPS only (tracker #4306).
+//! other request that is more than a read is handed on over HTTPS only. A read that brings a sign-in's
+//! code in its query is a sign-in too (tracker #4306).
 //!
 //! A secondary that also holds its cluster's certificate accepts only its primary
 //! (specs/DREAMFERENCE_FRONTDOOR.md R36, R58, R59), and the primary reaches it over the link port,
@@ -417,12 +418,25 @@ fn sends(request: &Request<Body>) -> bool {
 }
 
 /// Whether a request signs somebody in or out: it carries a password, a code or a token. The pages where
-/// a person does that are reads, and are the primary's like every other page.
+/// a person does that are reads, and are the primary's like every other page; a read that brings the code
+/// itself is a sign-in ([`brings_a_code`]).
 fn signs_in(request: &Request<Body>) -> bool {
     let path = request.uri().path();
     path.starts_with("/api/auth/")
+        || brings_a_code(request)
         || sends(request)
             && (["/login", "/signin", "/device", "/pair", "/api/sync/pair"].contains(&path) || ["/auth/", "/oauth/"].iter().any(|routes| path.starts_with(routes)))
+}
+
+/// Whether a request, whatever its method, is one of the reads that take a sign-in's code from their
+/// query: `/login` with a query (a phone bridge's or the app's one-time code; the bare page has none), and
+/// the addresses a provider sends the browser back to, which are no pages at all.
+fn brings_a_code(request: &Request<Body>) -> bool {
+    match request.uri().path() {
+        "/login" => request.uri().query().is_some_and(|query| !query.is_empty()),
+        "/auth/enterprise/callback" | crate::forge::OAUTH_CALLBACK => true,
+        _ => false,
+    }
 }
 
 /// Refuses a call that this node neither serves nor hands on, naming the primary: a program's on a node
