@@ -213,7 +213,6 @@ pub(super) fn put_back(
     let Some(mut wanted) = read::<Kept>(&path)? else {
         return Ok(left);
     };
-    let mut notes = Notes::read(state)?;
     let names: Vec<String> = wanted.containers.keys().cloned().collect();
     for name in names {
         may()?;
@@ -235,7 +234,9 @@ pub(super) fn put_back(
                 .map_err(|why| format!("{name} was not put back: {why}")),
         };
         let done = done.and_then(|found| match found {
-            Some(found) => made.start(&found, data, state, docker, &mut notes),
+            // What was before this one can have taken minutes, and somebody can have stopped it since.
+            Some(found) => Notes::read(state)
+                .and_then(|mut notes| made.start(&found, data, state, docker, &mut notes)),
             None => Ok(()),
         });
         if let Err(why) = done {
