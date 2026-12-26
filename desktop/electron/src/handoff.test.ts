@@ -423,6 +423,29 @@ describe("cross-computer chat handoff", () => {
     expect(fs.readdirSync(destination.home).filter((name) => name.startsWith("handoff-"))).toEqual([]);
   });
 
+  it("takes nothing out after a failed resume when it cannot tell whether a file the handoff removed is there again", async () => {
+    const { root, a, b, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    write(a, "other/gone.txt", "to be removed\n");
+    run(a, "add", ".");
+    run(a, "commit", "-qm", "Shared commit");
+    run(b, "pull", "-q", a, "main");
+    run(a, "rm", "-q", "other/gone.txt");
+    run(a, "commit", "-qm", "Without it");
+    write(subA, "code.txt", "incoming\n");
+    const sent = run(a, "rev-parse", "HEAD");
+    await send(source.home, source.request, source.id(), subA, file);
+    destination.refuseResume(() => unreadable("gone.txt"));
+    try {
+      await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow("without losing work saved there meanwhile");
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(run(b, "rev-parse", "HEAD")).toBe(sent);
+    expect(fs.existsSync(path.join(b, "other/gone.txt"))).toBe(false);
+  });
+
   it("refuses a chat that is not saved any more once its running turn stopped, though it names a history file", async () => {
     const { root, a, subA, file } = setup();
     const source = appServer(root, "home-a", subA, true);
