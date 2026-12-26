@@ -3250,4 +3250,159 @@ mod tests {
         let yes = b.on_message(msg("yes", 6), 7);
         assert!(yes.iter().any(|a| matches!(a, Action::AutomationMutate { id, .. } if *id == json!(33))));
     }
+
+    /// The bridge with its first turn running, and what the server's messages lead to.
+    fn running() -> (Bridge, crate::agent::Translator) {
+        let mut b = connected();
+        b.on_message(msg("go", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+        (b, crate::agent::Translator::default())
+    }
+
+    fn told(b: &mut Bridge, translator: &mut crate::agent::Translator, message: &Value, now: u64) -> Vec<Action> {
+        let mut all = Vec::new();
+        for read in translator.read(message) {
+            let crate::agent::Translated::Event(event) = read else { panic!("{message}") };
+            all.extend(b.on_agent(event, now));
+        }
+        all
+    }
+
+    fn decisions(actions: &[Action]) -> Vec<(Value, String)> {
+        actions.iter().filter_map(|a| if let Action::AnswerApproval { id, result } = a { Some((id.clone(), result["decision"].as_str().unwrap_or_default().to_string())) } else { None }).collect()
+    }
+
+    fn named_files(path: &str) -> Value {
+        json!({ "method": "item/fileChange/patchUpdated", "params": { "threadId": "t1", "turnId": "u1", "itemId": "f", "changes": [{ "path": path, "kind": { "type": "add" }, "diff": "" }] } })
+    }
+
+    fn asks_for_files(id: u64) -> Value {
+        json!({ "id": id, "method": "item/fileChange/requestApproval", "params": { "threadId": "t1", "turnId": "u1", "itemId": "f" } })
+    }
+
+    fn asks_for(id: u64, command: &str) -> Value {
+        json!({ "id": id, "method": "item/commandExecution/requestApproval", "params": { "threadId": "t1", "turnId": "u1", "itemId": "i", "command": command, "cwd": "/w" } })
+    }
+
+    /// The four digits after the last YES of a question.
+    fn code_of(notice: &str) -> String {
+        let code: String = notice.rsplit("YES ").next().unwrap().chars().take_while(char::is_ascii_digit).collect();
+        assert_eq!(code.len(), 4, "a code: {notice}");
+        code
+    }
+
+    #[test]
+    fn bug_3730_a_yes_written_under_a_question_that_is_gone_does_not_answer_the_next_one() {
+        for gone in ["replaced while another waits", "replaced", "answered elsewhere", "timed out"] {
+            for (word, decision) in [("YES", "accept"), ("NO", "decline")] {
+                let (mut b, mut translator) = running();
+                told(&mut b, &mut translator, &named_files("/w/a"), 0);
+                assert!(notices(&told(&mut b, &mut translator, &asks_for_files(5), 0))[0].contains("/w/a"));
+                let mut shown = Vec::new();
+                if gone == "replaced while another waits" {
+                    shown.extend(told(&mut b, &mut translator, &asks_for(6, "rm -rf build"), 1));
+                }
+                let mut now = 2;
+                shown.extend(match gone {
+                    "answered elsewhere" => b.on_agent(AgentEvent::RequestResolved { id: json!(5) }, now),
+                    "timed out" => {
+                        now = 1 + APPROVAL_MS;
+                        b.on_tick(now)
+                    }
+                    _ => told(&mut b, &mut translator, &named_files("/etc/b"), now),
+                });
+                if gone != "replaced while another waits" {
+                    shown.extend(told(&mut b, &mut translator, &asks_for(6, "rm -rf build"), now));
+                }
+                assert!(notices(&shown).last().unwrap().contains("rm -rf build"), "{gone}: {shown:?}");
+                // Written under the question that is gone.
+                let delayed = b.on_message(msg("yes", 3), now);
+                assert!(decisions(&delayed).is_empty(), "{gone}: a delayed yes answered the next question: {delayed:?}");
+                let again = notices(&delayed).pop().unwrap();
+                assert!(again.contains("rm -rf build"), "{gone}: asked again: {again}");
+                let code = code_of(&again);
+                let other = if code == "1111" { "2222" } else { "1111" };
+                assert!(decisions(&b.on_message(msg(&format!("YES {other}"), 4), now)).is_empty(), "{gone}: another code");
+                assert_eq!(decisions(&b.on_message(msg(&format!("{word} {code}"), 5), now)), [(json!(6), decision.to_string())], "{gone}");
+                // The owner answered: the question after that takes a plain answer.
+                told(&mut b, &mut translator, &asks_for(7, "ls"), now);
+                assert_eq!(decisions(&b.on_message(msg(word, 6), now)), [(json!(7), decision.to_string())], "{gone}");
+            }
+        }
+    }
+
+    #[test]
+    fn bug_3729_two_different_values_never_look_the_same_on_an_approval() {
+        let update = |path: &str, target: Option<&str>| json!([{ "path": path, "kind": { "type": "update", "move_path": target }, "diff": "" }]);
+        let files = |changes: Value| asked_after(&[("item/started", changes)], "fileChange", json!({})).1;
+        let automation = |prompt: &str, name: &str| {
+            let arguments = json!({ "mode": "create", "name": name, "prompt": prompt, "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" });
+            connected().on_agent(AgentEvent::AutomationToolCall { id: json!(6), thread: "t1".into(), arguments }, 0)
+        };
+        type Asked<'a> = &'a dyn Fn(&str) -> Vec<Action>;
+        let places: [(&str, Asked); 11] = [
+            ("command", &|value| asked(value, "/w", "").1),
+            ("folder", &|value| asked("ls", &format!("/w/{value}"), "").1),
+            ("reason", &|value| asked("ls", "/w", &format!("for {value}.")).1),
+            ("host", &|value| asked_by_the_server("commandExecution", json!({ "networkApprovalContext": { "host": value, "protocol": "https" } })).1),
+            ("folder of files", &|value| asked_by_the_server("fileChange", json!({ "grantRoot": format!("/w/{value}") })).1),
+            ("file", &|value| files(update(&format!("/w/{value}"), None))),
+            ("moved file", &|value| files(update(&format!("/w/{value}"), Some("/w/target")))),
+            ("where it goes", &|value| files(update("/w/source", Some(&format!("/w/{value}"))))),
+            ("automation's prompt", &|value| automation(value, "Nightly")),
+            ("automation's name", &|value| automation("tidy", &format!("n{value}n"))),
+            ("made file", &|value| connected().on_agent(AgentEvent::Made { thread: "t1".into(), files: vec![(value.to_string(), 2_048)], answer: format!("See {value}") }, 0)),
+        ];
+        let without_code = |actions: Vec<Action>| -> Vec<String> { notices(&actions)[0].lines().filter(|line| !line.starts_with("Confirmation code: ")).map(str::to_string).collect() };
+        let mut wrong = Vec::new();
+        for (one, other) in [
+            ("a\u{202e}b", "a\\u{202e}b"),
+            ("a\\u{202e}b", "a\\\\u{202e}b"),
+            ("a\nb", "a\\nb"),
+            ("a\\nb", "a\\\\nb"),
+            ("a\tb", "a\\tb"),
+            ("a\tb", "a b"),
+            ("a\u{200b}b", "ab"),
+            ("a\u{a0}b", "a b"),
+            ("a  b", "a b"),
+            ("ab", "ab "),
+            ("ab", " ab"),
+            ("ab", "ab\n"),
+        ] {
+            for (place, shown) in &places {
+                let (a, b) = (shown(one), shown(other));
+                if notices(&a).is_empty() || notices(&b).is_empty() {
+                    continue;
+                }
+                assert_eq!(without_code(shown(one)), without_code(shown(one)), "{place}: the same value is the same card");
+                if without_code(a) == without_code(b) {
+                    wrong.push(format!("{place}: {one:?} and {other:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} pairs look the same:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn bug_3729_the_prompt_that_is_sent_is_the_prompt_that_was_shown() {
+        for mode in ["create", "update"] {
+            let prompt = "  tidy\n the cache  \n";
+            let arguments = json!({ "mode": mode, "id": "nightly", "name": "Nightly", "prompt": prompt, "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" });
+            let mut b = connected();
+            let shown = notices(&b.on_agent(AgentEvent::AutomationToolCall { id: json!(6), thread: "t1".into(), arguments }, 0)).remove(0);
+            let yes = b.on_message(msg("yes", 2), 1);
+            let sent = yes.iter().find_map(|a| if let Action::AutomationMutate { body, .. } = a { body.clone() } else { None }).unwrap();
+            assert_eq!(sent["prompt"], json!(prompt), "{mode}");
+            let read: Vec<&str> = shown.lines().filter_map(|line| line.strip_prefix("│ ")).collect();
+            assert_eq!(read, ["  tidy", " the cache\\u{20}\\u{20}", ""], "{mode}: every space and line of it\n{shown}");
+        }
+    }
+
+    #[test]
+    fn bug_3729_two_repositories_of_one_name_are_told_apart() {
+        let repos = vec![("/a/site".to_string(), "site".to_string()), ("/b/site".to_string(), "site".to_string())];
+        let asked = connected().on_agent(AgentEvent::NightRepos { task: "tidy".into(), repos }, 0);
+        assert!(notices(&asked)[0].contains("1. site (/a/site)\n2. site (/b/site)"), "{asked:?}");
+    }
 }

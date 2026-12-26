@@ -3089,3 +3089,29 @@ async fn node_pairing_button_is_delivered_and_accepted_only_in_the_bound_private
     assert!(messages.try_recv().is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The choices of a request, and what stands for them: more text, and the labels of the buttons.
+type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str]);
+
+#[tokio::test]
+async fn bug_3729_every_choice_is_named_on_its_button_or_in_the_text() {
+    let long = ["Keep the settings of the node as they are", "Keep the settings of the node, but restart", "Decline"];
+    let cases: [Case; 5] = [
+        (&["Approve", "Decline"], "", &["Approve", "Decline"]),
+        (&["Approve once", "Decline"], "", &["Approve once", "Decline"]),
+        (&["Queue it", "Cancel"], "", &["Queue it", "Cancel"]),
+        (&long, "\n\n1. Keep the settings of the node as they are\n2. Keep the settings of the node, but restart\n3. Decline", &["1", "2", "3. Decline"]),
+        // A letter outside ASCII is wide on a phone.
+        (&["노드의 설정을 지금 그대로 둡니다", "거절"], "\n\n1. 노드의 설정을 지금 그대로 둡니다\n2. 거절", &["1", "2. 거절"]),
+    ];
+    let (stand, api) = stand_in(default_answer()).await;
+    let renderer = Renderer::new(api);
+    for (n, (options, listed, labels)) in cases.into_iter().enumerate() {
+        renderer.render(Outbound::Approval { chat: "telegram:111".into(), id: format!("c{n}"), text: "Which?".into(), options: options.iter().map(|o| o.to_string()).collect() }).await;
+        let sent = &stand.bodies("sendMessage")[n];
+        let buttons: Vec<(&str, &str)> = sent["reply_markup"]["inline_keyboard"].as_array().unwrap().iter().map(|row| (row[0]["text"].as_str().unwrap(), row[0]["callback_data"].as_str().unwrap())).collect();
+        let presses: Vec<String> = (0..options.len()).map(|choice| format!("a:c{n}:{choice}")).collect();
+        assert_eq!(buttons, labels.iter().copied().zip(presses.iter().map(String::as_str)).collect::<Vec<_>>(), "{options:?}");
+        assert_eq!(sent["text"], format!("Which?{listed}"), "{options:?}");
+    }
+}
