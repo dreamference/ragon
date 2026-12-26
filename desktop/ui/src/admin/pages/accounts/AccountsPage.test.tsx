@@ -234,4 +234,46 @@ describe("Admin Accounts page buttons", () => {
     expect(groupRow("crew")).toEqual(["crew", "root", "1 sessions · 100 tokens / day"]);
     expect([groupOf("ana"), groupOf("bob"), groupOf("root")]).toEqual(["—", "—", "crew"]);
   });
+
+  it("turns the feedback pages with Older and goes back to the first with Newest", async () => {
+    const entry = (id: string) => ({ id, username: "ada", text: `note ${id}` });
+    const pages: Record<string, unknown> = {
+      "0": { entries: [entry("a1")], next: 8 },
+      "8": { entries: [entry("b1")], next: 16 },
+      "16": { entries: [entry("c1")], next: null },
+    };
+    const asked: string[] = [];
+    const idle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    const realFetch = globalThis.fetch;
+    localStorage.setItem("ragon.account.token", "fixture-token");
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://node.test");
+      if (url.pathname !== "/ragon/v1/feedback") return realFetch(input, init);
+      const offset = url.searchParams.get("offset") ?? "";
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-token");
+      asked.push(offset);
+      return new Response(JSON.stringify(pages[offset]), { headers: { "content-type": "application/json" } });
+    };
+    try {
+      await open(fresh());
+      await idle();
+      const feedback = () => host.querySelector('section[aria-label="Feedback"]')!;
+      const notes = () => [...feedback().querySelectorAll("li p")].map(item => item.textContent);
+      const buttons = () => [...feedback().querySelectorAll("button")].map(item => item.textContent);
+      const turn = async (label: string) => {
+        await press([...feedback().querySelectorAll("button")].find(item => item.textContent === label)!);
+        await idle();
+      };
+      expect([asked, notes(), buttons()]).toEqual([["0"], ["note a1"], ["Older feedback"]]);
+      await turn("Older feedback");
+      expect([asked, notes(), buttons()]).toEqual([["0", "8"], ["note b1"], ["Newest feedback", "Older feedback"]]);
+      await turn("Older feedback");
+      expect([asked, notes(), buttons()]).toEqual([["0", "8", "16"], ["note c1"], ["Newest feedback"]]);
+      await turn("Newest feedback");
+      expect([asked, notes(), buttons()]).toEqual([["0", "8", "16", "0"], ["note a1"], ["Older feedback"]]);
+    } finally {
+      globalThis.fetch = realFetch;
+      localStorage.removeItem("ragon.account.token");
+    }
+  });
 });

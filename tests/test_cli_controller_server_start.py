@@ -430,12 +430,6 @@ def test_server_start_hf_token_reaches_the_container_and_stays_off_its_command(m
     assert not any("hf_placeholder_for_the_test" in word for word in cmd)
 
 
-@pytest.mark.xfail(strict=True, reason="bug #3811: the value never reaches the engine")
-def test_server_start_num_scheduler_steps_reaches_the_engine(monkeypatch):
-    cmd, _ = _launched(monkeypatch, "--num-scheduler-steps", "3")
-    assert _value(cmd, "--num-scheduler-steps") == "3"
-
-
 def test_server_start_attention_backend_is_the_one_the_engine_is_given(monkeypatch):
     cmd, _ = _launched(monkeypatch, "--attention-backend", "FLASH_ATTN")
     assert _value(cmd, "--attention-backend") == "FLASH_ATTN"
@@ -488,3 +482,19 @@ def test_dreamference_cli_controller_start_diffusion_sidecar_uses_the_flagged_mo
     assert sidecar_started
     assert sidecar_started[0]["model"] == "my-diffusion-checkpoint"
     assert "Diffusion model ready at http://localhost:8001/v1" in capsys.readouterr().out
+
+
+def test_server_start_refuses_num_scheduler_steps_which_no_engine_takes(monkeypatch, capsys):
+    launched = []
+    monkeypatch.setattr(VLLMServerManager, "start_server", lambda self, **k: launched.append(k))
+    argv = ["server", "start", "--model", "qwen3.8-27b-nvfp4-dflash2"]
+    with pytest.raises(SystemExit) as refusal:
+        C.run_cli([*argv, "--num-scheduler-steps", "3"])
+    assert "no engine Ragon starts takes a scheduler-step count" in str(refusal.value.code)
+    assert not launched
+
+
+def test_server_start_says_a_config_line_for_scheduler_steps_is_ignored(monkeypatch, capsys):
+    config = MagicMock(file_data={"num_scheduler_steps": 3})
+    C._refuse_scheduler_steps(MagicMock(num_scheduler_steps=None), config)
+    assert "num_scheduler_steps is ignored" in capsys.readouterr().out

@@ -151,6 +151,8 @@ async fn connect(home: &Path) -> Result<codex_uds::UnixStream, Daemon> {
     codex_uds::UnixStream::connect(&socket).await.map_err(|err| match err.kind() {
         // Windows calls the network down when the socket's folder is not there.
         ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::NetworkDown => Daemon::Stopped,
+        // A path too long for a socket is refused before anything is looked at.
+        _ if !exists(&socket) => Daemon::Stopped,
         _ => Daemon::Silent(err.to_string()),
     })
 }
@@ -493,6 +495,24 @@ mod tests {
         let own = home(&["app-server-daemon/app-server.pid"]).await;
         settle(own.path(), &words("app-server daemon start")).await;
         assert!(package_selected(own.path()));
+    }
+
+    /// #3031: a socket's path that is too long for the system is refused before anything is looked at, which
+    /// says nothing about a daemon.
+    #[test]
+    async fn no_daemon_runs_where_a_long_path_has_no_socket() {
+        let folder = home(&["app-server-daemon/app-server.pid", "app-server-daemon/drop-selection"]).await;
+        let long = folder.path().join("x".repeat(120));
+        std::fs::create_dir(&long).unwrap();
+        std::fs::rename(state(folder.path()), state(&long)).unwrap();
+        settle(&long, &words("app-server daemon start")).await;
+        assert!(!package_selected(&long));
+        assert!(!exists(&state(&long).join(DROP_LATER)));
+
+        // Something is there: whether a daemon is behind it cannot be asked.
+        std::fs::create_dir(long.join("app-server-control")).unwrap();
+        std::fs::write(long.join("app-server-control/app-server-control.sock"), "").unwrap();
+        assert!(matches!(connect(&long).await, Err(Daemon::Silent(_))));
     }
 
     /// A daemon that answers each request with what `answer` makes of its method.
