@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from dreamference.node.service_key import ServiceKey
 from dreamference.runner import openhands_runner as mod
 from dreamference.runner.openhands_runner import OpenHandsRunner
 
@@ -109,3 +110,16 @@ def test_exit_code_is_propagated(env):
     env.sub.call.return_value = 7
     with patch("dreamference.chat.docker_bridge.DockerBridge.container_vllm_url", return_value="u"):
         assert OpenHandsRunner(CONFIG).run_session() == 7
+
+
+def test_the_container_gets_the_service_key_of_the_node_not_a_placeholder(env, monkeypatch):
+    """#3994: the model gate refuses a fixed placeholder as an invalid credential."""
+    monkeypatch.setattr(ServiceKey, "read", classmethod(lambda cls: "sk-ragon-node-key"))
+    with patch("dreamference.chat.docker_bridge.DockerBridge.container_vllm_url", return_value="u"):
+        assert OpenHandsRunner(CONFIG).run_session() == 0
+    call = env.sub.call.call_args
+    cmd = call.args[0]
+    assert not any("gb10-local-token" in word for word in cmd)
+    assert not any("sk-ragon-node-key" in word for word in cmd)  # never on the command line
+    assert cmd[cmd.index("LLM_API_KEY") - 1] == "-e"  # passed by name, read from the environment
+    assert call.kwargs["env"]["LLM_API_KEY"] == "sk-ragon-node-key"
