@@ -52,7 +52,7 @@
   "companies.page_f_other_rollout": "Central roll-out on Linux and Mac, and Windows Group Policy",
   "companies.page_f_policy": "Central policy for what the agent may do, set per group",
   "companies.page_f_local": "The model and your sessions stay on your own hardware",
-  "companies.page_f_telemetry": "Ragon's own programs send no telemetry",
+  "companies.page_f_telemetry": "Ragon's own programs send no telemetry by default",
   "companies.page_f_audit": "A network audit you can run yourself (Linux and Windows nodes)",
   "companies.page_f_airgap": "An air-gap switch that takes the network away from the agent's commands and turns off the built-in web and mail tools",
   "companies.page_f_backups": "Backups of accounts, settings and sessions",

@@ -39,7 +39,7 @@
 <h1>Privacy</h1>
 <p>Two different things: the program that runs on your machine, and this website.</p>
 <h2 id="ragon">What Ragon does not send</h2>
-<p>Ragon, the program on your machine, sends no telemetry, no analytics and no crash reports to us or to anyone else. What it does send, such as model requests, searches, downloads and updates, is listed under <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">what reaches the network, and when</a>. To check an agent session, <code>ragon-admin audit egress</code> on Linux and <code>ragon audit egress</code> on Windows trace it and report what it contacts; the list above covers more than such a session. A Mac node has no such audit.</p>
+<p>Ragon, the program on your machine, sends no analytics and no crash reports to us or to anyone else, and by default no telemetry. On a Mac or Windows node, an administrator can turn on an export of records about its operations, such as their names, timings and errors, to a collector they control. What it does send, such as model requests, searches, downloads and updates, is listed under <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">what reaches the network, and when</a>. To check an agent session, <code>ragon-admin audit egress</code> on Linux and <code>ragon audit egress</code> on Windows trace it and report what it contacts; the list above covers more than such a session. A Mac node has no such audit.</p>
 <h2 id="website">What this website sets</h2>
 <p>The website is not the program. It is planned to set advertising cookies from two networks, on every website page (front page, documentation and blog), so that visitors can be shown Ragon ads later. Audiences are collected before any ad runs.</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>Responsible for this website</h3>
 <p>Responsible: <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon sends no telemetry, analytics or crash reports</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon sends no analytics or crash reports, and no telemetry by default</a></p></footer>
 </body>
 </html>

@@ -52,7 +52,7 @@
   "companies.page_f_other_rollout": "Linux ve Mac'te merkezi dağıtım ve Windows Grup İlkesi",
   "companies.page_f_policy": "Aracının neler yapabileceğine dair, grup bazında belirlenen merkezi politika",
   "companies.page_f_local": "Model ve oturumlarınız kendi donanımınızda kalır",
-  "companies.page_f_telemetry": "Ragon'un kendi programları telemetri göndermez",
+  "companies.page_f_telemetry": "Ragon'un kendi programları varsayılan olarak telemetri göndermez",
   "companies.page_f_audit": "Kendiniz çalıştırabileceğiniz bir ağ denetimi (Linux ve Windows düğümleri)",
   "companies.page_f_airgap": "Aracının komutlarının ağa erişimini kesen ve yerleşik web ile e-posta araçlarını kapatan bir yalıtım anahtarı",
   "companies.page_f_backups": "Hesapların, ayarların ve oturumların yedekleri",

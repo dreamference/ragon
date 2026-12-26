@@ -52,7 +52,7 @@
   "companies.page_f_other_rollout": "Penerapan terpusat di Linux dan Mac, serta Group Policy Windows",
   "companies.page_f_policy": "Kebijakan terpusat tentang apa yang boleh dilakukan agen, diatur per grup",
   "companies.page_f_local": "Model dan sesi Anda tetap berada di perangkat keras Anda sendiri",
-  "companies.page_f_telemetry": "Program buatan Ragon tidak mengirim telemetri",
+  "companies.page_f_telemetry": "Program buatan Ragon secara bawaan tidak mengirim telemetri",
   "companies.page_f_audit": "Audit jaringan yang dapat Anda jalankan sendiri (node Linux dan Windows)",
   "companies.page_f_airgap": "Sakelar isolasi yang menutup akses jaringan bagi perintah agen dan mematikan alat web dan email bawaan",
   "companies.page_f_backups": "Cadangan akun, pengaturan, dan sesi",
