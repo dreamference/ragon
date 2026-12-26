@@ -219,7 +219,8 @@ class AdvisorCommand:
             else:
                 print(WINDOWS_USAGE if env.windows else CHAIN_USAGE if env.chain else USAGE)
             return USAGE_EXIT
-        service = AdvisorService(env.chain if machines and env.chain else env)
+        fresh = args.sub == "status" and AdvisorState.read(env.root).half is None
+        service = AdvisorService(env.chain if (machines or fresh) and env.chain else env)
         handlers: dict[str, Callable[[], int]] = {
             "setup": lambda: (
                 service.setup_chain(machines)

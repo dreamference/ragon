@@ -499,6 +499,19 @@ def test_with_the_switch_on_the_shipped_command_takes_three_machines(
     assert "--machines" in capsys.readouterr().out
 
 
+def test_status_with_the_switch_on_and_nothing_set_up_names_the_chain_program(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Bug #3310: the missing program is the chain's, not the pair's."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    config = tmp_path / "ragon.toml"
+    config.write_text(ON)
+    assert AdvisorCommand.run(["status"], env=AdvisorCommand.default_env(str(config))) == 3
+    said = capsys.readouterr().out
+    assert MAC_CHAIN.program in said and PAIR.program not in said
+
+
 @pytest.mark.parametrize(
     "words",
     [
