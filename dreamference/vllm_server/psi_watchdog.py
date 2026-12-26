@@ -64,7 +64,11 @@ from shutil import which
 from typing import Final
 
 from dreamference.config.container_restart import ContainerRestart
-from dreamference.vllm_server.container_record import FULL_CONTAINER_ID, ContainerRecord
+from dreamference.vllm_server.container_record import (
+    CHECK_CONTAINER_ID,
+    FULL_CONTAINER_ID,
+    ContainerRecord,
+)
 from dreamference.vllm_server.open_once_gate import OpenOnceGate
 from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
@@ -416,8 +420,7 @@ class MemoryPressureWatchdog:
         return (
             f"there is no usable record of the container that the server start made as "
             f"'{self.container_name}' ({ContainerRecord.path(self.container_name)}), as after a start by "
-            f"an older version or by hand; `ragon-admin server guard` says what to look at before "
-            f"`ragon-admin server start` writes one"
+            f"an older version or by hand. {CHECK_CONTAINER_ID}"
         )
 
     def _note(self, line: str) -> bool:

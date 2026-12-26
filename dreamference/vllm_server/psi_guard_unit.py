@@ -11,8 +11,7 @@ import sys
 from pathlib import Path
 from typing import Final
 
-from dreamference.config.ports import DEFAULT_MODEL_PORT
-from dreamference.vllm_server.container_record import ContainerRecord
+from dreamference.vllm_server.container_record import CHECK_CONTAINER_ID, ContainerRecord
 
 PSI_GUARD_UNIT: Final[str] = "ragon-psi-guard"
 SYSTEMD_TIMEOUT_S: Final[float] = 15.0
@@ -31,17 +30,13 @@ GUARDED_CONTAINER: Final[re.Pattern[str]] = re.compile(
 )
 UNGUARDED: Final[str] = (
     "⚠️  The running model server has no memory guard, at the latest from the guard's next start: "
-    "{why}. If memory runs out then, this machine can freeze. To guard it again, first see with "
-    "`docker ps -a --filter name={name}` whether that container is your model server. If it is not, "
-    "give it another name with `docker rename {name} other-name`, and stop the model server under the "
-    "name it has now. Only then run `{command}`: it removes the container '{name}' and starts the "
-    "model server with its guard."
+    "{why}. If memory runs out then, this machine can freeze. "
 )
 NO_RECORD: Final[str] = (
     "there is no usable record of the container '{name}', as after a start by an older version"
 )
 NOT_RECORDED: Final[str] = (
-    "'{name}' is not the container that the last server start made ({recorded:.12})"
+    "'{name}' now refers to a different container from the one recorded at launch"
 )
 
 
@@ -168,7 +163,7 @@ class PsiGuardUnit:
         whose that is, so the line has the operator look first (tracker #4389).
 
         Returns:
-            str | None: One line with the commands that repair it; None if there is nothing to tell.
+            str | None: One line explaining how to check the container identity; None if there is nothing to tell.
         """
         # Not at the top, for the reason given in start_server.
         from dreamference.vllm_server.psi_watchdog import read_memory_pressure_full
@@ -183,9 +178,7 @@ class PsiGuardUnit:
             why = NOT_RECORDED.format(name=name, recorded=recorded)
         else:
             return None
-        port = name.rpartition("-")[2]
-        other = f" --port {port}" if port.isdecimal() and int(port) != DEFAULT_MODEL_PORT else ""
-        return UNGUARDED.format(why=why, name=name, command=f"ragon-admin server start{other}")
+        return UNGUARDED.format(why=why) + CHECK_CONTAINER_ID
 
     @classmethod
     def tell(cls) -> None:
