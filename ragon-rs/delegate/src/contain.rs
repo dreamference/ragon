@@ -10,7 +10,8 @@
 //!   keeps with each the number of the one that started it, also when that one has ended
 //!   (`p_puniqueid`, "set on fork/spawn, doesn't change if reparented"). [`family`] looks at every
 //!   process there is: the run is over when each one younger than the command is shown to come from
-//!   another. One whose origin is lost is an error.
+//!   another. One whose origin is lost is an error. One that cannot be read counts as young, unless
+//!   it was there before the command, with the same start.
 //! - Other systems give no such proof: nothing is started there.
 //!
 //! What a service of the system starts when asked (systemd, a container engine) is no child of the
@@ -253,8 +254,9 @@ impl Contained {
     pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+        let before = family::Before::now()?;
         let mut child = cmd.spawn()?;
-        match family::Family::of(child.id() as i32) {
+        match family::Family::of(child.id() as i32, before) {
             Ok(family) => Ok(Self { child, family }),
             Err(e) => {
                 // SAFETY: the group is the one this command was started in.
@@ -338,9 +340,15 @@ mod family {
         pub ours: bool,
     }
 
+    /// The processes there were before the command, with the time each began.
+    pub struct Before(HashMap<i32, Began>);
+
+    type Began = [u8; 16];
+
     pub struct Family {
         /// The number of the command.
         own: u64,
+        before: Before,
         /// Who started whom, of the processes seen that are younger than the command.
         parents: HashMap<u64, u64>,
     }
@@ -357,6 +365,40 @@ mod family {
         let got =
             unsafe { libc::proc_pidinfo(pid, PROC_PIDUNIQIDENTIFIERINFO, ENDED_TOO, to, size) };
         (got == size && found.id != 0).then_some(found)
+    }
+
+    /// When the process `pid` began. Said of every process, also of one that is not to be read.
+    fn began(pid: i32) -> Option<Began> {
+        // `struct kinfo_proc`, which starts with the time.
+        let mut found = [0u64; 81];
+        let mut size = size_of_val(&found);
+        let mut name = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+        let (names, to) = (name.len() as u32, found.as_mut_ptr().cast());
+        // SAFETY: the system fills at most `size` bytes; nothing is set.
+        let got = unsafe {
+            let none = std::ptr::null_mut();
+            libc::sysctl(name.as_mut_ptr(), names, to, &mut size, none, 0)
+        };
+        let mut time = Began::default();
+        time[..8].copy_from_slice(&found[0].to_ne_bytes());
+        time[8..].copy_from_slice(&found[1].to_ne_bytes());
+        (got == 0 && size == size_of_val(&found)).then_some(time)
+    }
+
+    impl Before {
+        pub fn now() -> io::Result<Self> {
+            let all = all().ok_or_else(|| io::Error::other("the system does not say what runs"))?;
+            let known = all.into_iter().filter(|pid| *pid > 0);
+            Ok(Self(
+                known.filter_map(|pid| Some((pid, began(pid)?))).collect(),
+            ))
+        }
+
+        /// True for a process that ran before the command and not for a later one of its pid.
+        fn holds(&self, pid: i32) -> bool {
+            let was = self.0.get(&pid);
+            was.is_some() && began(pid).as_ref() == was
+        }
     }
 
     /// Every process there is at one moment.
@@ -377,20 +419,21 @@ mod family {
 
     impl Family {
         /// Of the command `pid`, a child of this process that was not waited for yet.
-        pub fn of(pid: i32) -> io::Result<Self> {
+        pub fn of(pid: i32, before: Before) -> io::Result<Self> {
             let own = unique(pid)
                 .ok_or_else(|| io::Error::other("the system does not say who starts whom"))?;
             Ok(Self {
                 own: own.id,
+                before,
                 parents: HashMap::new(),
             })
         }
 
-        /// The processes that may come from the command. `None` when one ended before it was looked
-        /// at: what it had started may be missing from the list.
+        /// The processes that may come from the command. One of them may have ended before it was
+        /// looked at, and what it had started may be missing: only an empty list says it all.
         pub fn look(&mut self) -> Option<Vec<Process>> {
             let mut young = Vec::new();
-            let mut whole = true;
+            let mut unread = Vec::new();
             for pid in all()?.into_iter().filter(|pid| *pid > 0) {
                 match unique(pid) {
                     Some(found) if found.id >= self.own => {
@@ -398,7 +441,13 @@ mod family {
                         young.push((pid, found.id));
                     }
                     Some(_) => {}
-                    None => whole = false,
+                    // It cannot be of the command when it was there before.
+                    None if self.before.holds(pid) => {}
+                    None => unread.push(Process {
+                        pid,
+                        id: 0,
+                        ours: false,
+                    }),
                 }
             }
             let of_unknown = |(pid, id): (i32, u64)| {
@@ -416,8 +465,8 @@ mod family {
                     ours: at == self.own,
                 })
             };
-            let found = young.into_iter().filter_map(of_unknown).collect();
-            whole.then_some(found)
+            let found = young.into_iter().filter_map(of_unknown);
+            Some(found.chain(unread).collect())
         }
     }
 

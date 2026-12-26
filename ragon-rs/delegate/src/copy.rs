@@ -20,7 +20,7 @@ use crate::exec::{
 use crate::folder::{Folder, Kind};
 use crate::paths::{as_kept, at, is_git, join, read_own, second_name};
 use crate::state::Work;
-use crate::takeover::TakeOver;
+use crate::takeover::{TakeOver, possible};
 
 /// Bytes of changed files taken over at most.
 const MAX_CHANGED_BYTES: usize = 128 * 1024 * 1024;
@@ -292,6 +292,17 @@ impl<'a> Source<'a> {
             }
         }
         Ok(copy)
+    }
+
+    /// An error when the changes of a task could not go into the worktree. A copy that takes links is
+    /// where one can come to be, so the worktree must take them then.
+    pub fn can_take_over(&self) -> Result<(), String> {
+        let link = self.work.path().join("link");
+        let links = make_link(Path::new("nowhere"), &link, false).is_ok();
+        if links {
+            remove_link(&link).map_err(|e| format!("{}: {e}", link.display()))?;
+        }
+        possible(&self.root, links)
     }
 
     /// Writes `changes` into the worktree: each only where nothing changed since the copies were

@@ -5,6 +5,10 @@
 //! and removed in the folder that was checked, wherever its path leads by then. Nothing is written
 //! over. What stands at a place is first moved into a folder of this task's own (`.ragon-task-…` in
 //! the worktree) and looked at there, and a new file is moved to its place only when that is empty.
+//! That folder is made for this account alone and shown to be so before anything is moved into it.
+//! Windows differs twice: an account can open a file by its path past a folder that is closed to it,
+//! so what was set aside is held against writing too; and a file keeps the access list of the folder
+//! it was made in, so a new one is made at its place, where nobody opens it before it is whole.
 //! Until [`TakeOver::keep`] everything can go back, and does when the value is dropped.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,6 +47,48 @@ pub struct TakeOver<'a> {
     own: BTreeSet<String>,
     steps: Vec<Step>,
     numbers: usize,
+    /// What nobody else may write as long as it is set aside, by its name there.
+    kept: BTreeMap<String, std::fs::File>,
+}
+
+/// A folder in `root` for this account alone, and its name.
+fn private(root: &Folder) -> Result<(String, Folder), String> {
+    let name = format!(
+        ".ragon-task-{}-{:016x}",
+        std::process::id(),
+        RandomState::new().hash_one(0)
+    );
+    let folder = root.make_private(&name).map_err(said(&name))?;
+    #[cfg(test)]
+    seam::reach("made");
+    if let Err(e) = folder.is_private() {
+        // Windows removes no folder that is held open.
+        drop(folder);
+        let _ = root.remove_folder(&name);
+        return Err(format!(
+            "the worktree takes no folder for this account alone: {e}"
+        ));
+    }
+    Ok((name, folder))
+}
+
+/// An error when a taking over could not be made in the worktree `root`: asked before a task runs.
+/// `links`: whether a task may come to have links.
+pub fn possible(root: &Folder, links: bool) -> Result<(), String> {
+    let (name, folder) = private(root)?;
+    let link = || {
+        folder.make_link("link", Path::new("nowhere"), false)?;
+        folder.remove("link")
+    };
+    let linked = if links { link() } else { Ok(()) };
+    drop(folder);
+    let gone = root.remove_folder(&name).map_err(said(&name))?;
+    linked.map_err(|e| format!("no link can be made in the worktree: {e}"))?;
+    if gone {
+        Ok(())
+    } else {
+        Err(format!("{name} holds files that are not the task's"))
+    }
 }
 
 fn above(path: &str) -> (&str, &str) {
@@ -71,13 +117,8 @@ impl<'a> TakeOver<'a> {
         }
         #[cfg(test)]
         seam::reach("checked");
-        let name = format!(
-            ".ragon-task-{}-{:016x}",
-            std::process::id(),
-            RandomState::new().hash_one(0)
-        );
         let root = root.again().map_err(said("the worktree"))?;
-        let aside = root.make_folder(&name, true).map_err(said(&name))?;
+        let (name, aside) = private(&root)?;
         let mut taking = Self {
             sums,
             root: path.to_path_buf(),
@@ -87,6 +128,7 @@ impl<'a> TakeOver<'a> {
             own: BTreeSet::new(),
             steps: vec![],
             numbers: 0,
+            kept: BTreeMap::new(),
         };
         let put = taking.put_all(changes).and_then(|()| {
             #[cfg(test)]
@@ -146,7 +188,8 @@ impl<'a> TakeOver<'a> {
             Step::Put { path, what } => {
                 let to = self.number();
                 self.aside_from(path, &to)?;
-                let is = self.sums.what(self.aside()?, &to);
+                let held = self.hold(&to);
+                let is = held.and_then(|()| self.sums.what(self.aside()?, &to));
                 if is.as_ref().is_ok_and(|is| is.as_ref() == Some(what)) {
                     self.own.insert(to);
                     return Ok(());
@@ -182,6 +225,7 @@ impl<'a> TakeOver<'a> {
         let Some(aside) = self.aside.take() else {
             return Ok(());
         };
+        self.kept.clear();
         for name in std::mem::take(&mut self.own) {
             aside.remove(&name).map_err(said(&self.name))?;
         }
@@ -221,8 +265,17 @@ impl<'a> TakeOver<'a> {
         from.rename(name, self.aside()?, to).map_err(said(path))
     }
 
+    /// From now on nobody else writes `name` of the task's folder.
+    fn hold(&mut self, name: &str) -> Result<(), String> {
+        if let Some(held) = self.aside()?.hold(name).map_err(|e| e.to_string())? {
+            self.kept.insert(name.to_string(), held);
+        }
+        Ok(())
+    }
+
     /// Moves `name` of the task's folder to `path`, where nothing stands.
     fn back_to(&mut self, name: &str, path: &str) -> Result<(), String> {
+        self.kept.remove(name);
         let (folder, to) = above(path);
         self.folder(folder)?;
         let into = &self.held[folder];
@@ -240,6 +293,7 @@ impl<'a> TakeOver<'a> {
                 kept: to.clone(),
             });
             // Looked at where nobody else writes it: it may have changed since the check.
+            self.hold(&to).map_err(|e| format!("{path}: {e}"))?;
             if self.sums.what(self.aside()?, &to)? != change.was {
                 return Err(moved_on(path));
             }
@@ -260,14 +314,11 @@ impl<'a> TakeOver<'a> {
             let what = self.sums.of(now);
             match now {
                 Now::File { bytes, program } => {
-                    let new = self.number();
                     let old = kept.get(path.as_str());
-                    self.write(&new, bytes, *program, old).map_err(said(path))?;
-                    self.back_to(&new, path)?;
-                    self.own.remove(&new);
+                    self.put_file(path, bytes, *program, old)?;
                 }
-                Now::Link(to, _) => {
-                    let made = self.folder(folder)?.make_link(above(path).1, to);
+                Now::Link(to, leads) => {
+                    let made = self.folder(folder)?.make_link(above(path).1, to, *leads);
                     made.map_err(said(path))?;
                 }
             }
@@ -279,26 +330,57 @@ impl<'a> TakeOver<'a> {
         Ok(())
     }
 
-    /// Writes the new file `name` in the task's folder, with the rights of `old` if there was one.
-    fn write(
+    /// Puts the new file `path` where nothing stands, with the rights of `old` if there was one.
+    #[cfg(not(windows))]
+    fn put_file(
         &mut self,
-        name: &str,
+        path: &str,
         bytes: &[u8],
         program: bool,
         old: Option<&String>,
-    ) -> std::io::Result<()> {
+    ) -> Result<(), String> {
+        let old = self.rights_of(old).map_err(said(path))?;
+        let new = self.number();
+        let mut file = self.aside()?.make_file(&new).map_err(said(path))?;
+        self.own.insert(new.clone());
+        write(&mut file, bytes, program, old).map_err(said(path))?;
+        self.back_to(&new, path)?;
+        self.own.remove(&new);
+        Ok(())
+    }
+
+    /// Makes the new file `path` where nothing stands: its access list is that of its folder. It is
+    /// open to nobody else until it is whole, and goes again when it does not become so.
+    #[cfg(windows)]
+    fn put_file(
+        &mut self,
+        path: &str,
+        bytes: &[u8],
+        program: bool,
+        old: Option<&String>,
+    ) -> Result<(), String> {
+        let old = self.rights_of(old).map_err(said(path))?;
+        let (folder, name) = above(path);
+        let folder = self.folder(folder)?;
+        let mut file = folder.make_file(name).map_err(said(path))?;
+        write(&mut file, bytes, program, old).map_err(|e| {
+            let gone = folder.unmake(&file);
+            let left = gone
+                .err()
+                .map(|e| format!("; what was written is left: {e}"));
+            format!("{path}: {e}{}", left.unwrap_or_default())
+        })
+    }
+
+    /// The rights of the file `old` in the task's folder.
+    fn rights_of(&self, old: Option<&String>) -> std::io::Result<Option<std::fs::Permissions>> {
         let aside = self.aside().map_err(std::io::Error::other)?;
-        let old = match old {
+        match old {
             Some(old) if aside.kind(old)? == Some(Kind::File) => {
-                Some(aside.file(old)?.metadata()?.permissions())
+                Ok(Some(aside.file(old)?.metadata()?.permissions()))
             }
-            _ => None,
-        };
-        let mut file = aside.make_file(name)?;
-        self.own.insert(name.to_string());
-        file.write_all(bytes)?;
-        let own = file.metadata()?.permissions();
-        file.set_permissions(rights(old.unwrap_or(own), program))
+            _ => Ok(None),
+        }
     }
 
     /// Makes the folder `path` and those above it, as far as they are not there.
@@ -381,6 +463,18 @@ impl Drop for TakeOver<'_> {
             let _ = self.back();
         }
     }
+}
+
+/// Fills the new file `file`, with the rights `old` if there were some.
+fn write(
+    file: &mut std::fs::File,
+    bytes: &[u8],
+    program: bool,
+    old: Option<std::fs::Permissions>,
+) -> std::io::Result<()> {
+    file.write_all(bytes)?;
+    let own = file.metadata()?.permissions();
+    file.set_permissions(rights(old.unwrap_or(own), program))
 }
 
 /// An error unless the place of `change` is as it was when the copies were made.

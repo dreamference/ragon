@@ -133,6 +133,11 @@ impl Work {
         })
     }
 
+    /// Where the copies are.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// An empty folder `name/<called>` for a copy, known from now on as one of this task.
     pub fn place(&self, name: &str, called: &str) -> Result<PathBuf, String> {
         let above = self.folder.as_ref().ok_or("the copies are gone")?;

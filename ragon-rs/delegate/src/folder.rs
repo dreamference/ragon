@@ -198,6 +198,54 @@ mod system {
             self.folder(name)
         }
 
+        /// Makes the folder `name`, which nothing had, for this account alone. Whether it became so
+        /// [`Folder::is_private`] says.
+        pub fn make_private(&self, name: &str) -> Result<Folder> {
+            self.make_folder(name, true)
+        }
+
+        /// An error unless this account alone may use this folder. A file system may keep other
+        /// rights than it was told, and macOS has lists a new folder takes from the one above.
+        pub fn is_private(&self) -> Result<()> {
+            let meta = self.0.metadata()?;
+            // SAFETY: a plain system call.
+            let me = unsafe { libc::geteuid() };
+            let open = meta.permissions().mode() & 0o077 != 0;
+            #[cfg(target_os = "macos")]
+            let open = open || self.has_list()?;
+            if meta.uid() != me || open {
+                return Err(Error::other("others may use it"));
+            }
+            Ok(())
+        }
+
+        /// Whether it has an access list beside its mode.
+        #[cfg(target_os = "macos")]
+        fn has_list(&self) -> Result<bool> {
+            unsafe extern "C" {
+                fn acl_get_fd_np(fd: i32, kind: i32) -> *mut libc::c_void;
+                fn acl_free(list: *mut libc::c_void) -> i32;
+            }
+            const ACL_TYPE_EXTENDED: i32 = 0x100;
+            // SAFETY: the folder is open; the list is given back once.
+            unsafe {
+                let list = acl_get_fd_np(self.fd(), ACL_TYPE_EXTENDED);
+                if list.is_null() {
+                    let e = Error::last_os_error();
+                    // None, or a file system that knows none.
+                    let none = matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTSUP));
+                    return if none { Ok(false) } else { Err(e) };
+                }
+                acl_free(list);
+                Ok(true)
+            }
+        }
+
+        /// Keeps others from writing the entry `name` while the answer lives, where the system can.
+        pub fn hold(&self, _name: &str) -> Result<Option<File>> {
+            Ok(None)
+        }
+
         /// Makes the file `name`, which nothing had, to write.
         pub fn make_file(&self, name: &str) -> Result<File> {
             let how = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
@@ -205,7 +253,7 @@ mod system {
         }
 
         /// Makes the link `name`, which nothing had.
-        pub fn make_link(&self, name: &str, to: &Path) -> Result<()> {
+        pub fn make_link(&self, name: &str, to: &Path, _folder: bool) -> Result<()> {
             let to = CString::new(to.as_os_str().as_bytes())?;
             // SAFETY: as in `openat`.
             done(unsafe { libc::symlinkat(to.as_ptr(), self.fd(), text(name)?.as_ptr()) })?;
@@ -296,7 +344,7 @@ mod system {
     use std::io::{Error, Result};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    use std::path::{Path, PathBuf};
+    use std::path::{Component, Path, PathBuf};
     use std::ptr::{null, null_mut};
 
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
@@ -305,18 +353,24 @@ mod system {
         FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile, NtSetInformationFile,
     };
     use windows_sys::Win32::Foundation::{
-        GENERIC_ALL, GENERIC_WRITE, HANDLE, LocalFree, PSID, RtlNtStatusToDosError,
+        GENERIC_ALL, GENERIC_WRITE, HANDLE, LUID, LocalFree, PSID, RtlNtStatusToDosError,
         STATUS_DIRECTORY_NOT_EMPTY, UNICODE_STRING,
     };
     use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
     use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
-        GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER,
-        TokenUser, WinAnonymousSid, WinAuthenticatedUserSid, WinBuiltinAdministratorsSid,
-        WinBuiltinGuestsSid, WinBuiltinUsersSid, WinInteractiveSid, WinLocalSystemSid, WinWorldSid,
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAceEx,
+        AdjustTokenPrivileges, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+        GetSecurityDescriptorControl, GetTokenInformation, ImpersonateSelf, InitializeAcl,
+        InitializeSecurityDescriptor, IsWellKnownSid, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+        OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, RevertToSelf, SE_CREATE_SYMBOLIC_LINK_NAME,
+        SE_DACL_PROTECTED, SE_PRIVILEGE_ENABLED, SECURITY_DESCRIPTOR, SecurityImpersonation,
+        SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        WinAnonymousSid, WinAuthenticatedUserSid, WinBuiltinAdministratorsSid, WinBuiltinGuestsSid,
+        WinBuiltinUsersSid, WinInteractiveSid, WinLocalSystemSid, WinWorldSid,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ALL_ACCESS,
         FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
@@ -324,8 +378,10 @@ mod system {
         WRITE_DAC, WRITE_OWNER,
     };
     use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
-    use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::System::Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
+    };
 
     use super::{Folder, Id, Kind, kind_of, single, there};
 
@@ -397,6 +453,19 @@ mod system {
 
         /// Opens the entry `name` of this folder, never what it links to.
         fn entry(&self, name: &str, access: u32, share: u32, make: u32, how: u32) -> Result<File> {
+            self.entry_with(name, access, share, make, how, null())
+        }
+
+        /// As [`Folder::entry`]; what it makes has the owner and the access list `rights`.
+        fn entry_with(
+            &self,
+            name: &str,
+            access: u32,
+            share: u32,
+            make: u32,
+            how: u32,
+            rights: *const SECURITY_DESCRIPTOR,
+        ) -> Result<File> {
             let mut name = wide(name)?;
             let bytes = u16::try_from(name.len() * 2)
                 .map_err(|_| Error::from(std::io::ErrorKind::InvalidFilename))?;
@@ -410,7 +479,7 @@ mod system {
                 RootDirectory: self.handle(),
                 ObjectName: &name,
                 Attributes: ANY_CASE,
-                SecurityDescriptor: null(),
+                SecurityDescriptor: rights.cast(),
                 SecurityQualityOfService: null(),
             };
             let how = how | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;
@@ -457,23 +526,124 @@ mod system {
             self.entry(name, FILE_GENERIC_READ, ANY, FILE_OPEN, how)
         }
 
-        /// Makes the folder `name`, which nothing had. Its rights are those of this folder.
+        /// Makes the folder `name`, which nothing had. Its rights come from this folder, also when it
+        /// is to be `_own`: what no other user may look in is made by [`Folder::make_private`].
         pub fn make_folder(&self, name: &str, _own: bool) -> Result<Folder> {
             self.entry(name, FOLDER, STAYS, FILE_CREATE, FILE_DIRECTORY_FILE)
                 .map(Folder)
         }
 
-        /// Makes the file `name`, which nothing had, to write.
-        pub fn make_file(&self, name: &str) -> Result<File> {
-            let how = FILE_NON_DIRECTORY_FILE;
-            self.entry(name, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_CREATE, how)
+        /// Makes the folder `name`, which nothing had, for this account alone: with an access list
+        /// of its own, which takes nothing from the folder above. Whether it became so
+        /// [`Folder::is_private`] says.
+        pub fn make_private(&self, name: &str) -> Result<Folder> {
+            const REVISION: u32 = 1;
+            let me = Me::now()?;
+            let mut list = [0u64; 64];
+            let size = size_of_val(&list) as u32;
+            let list = list.as_mut_ptr().cast::<ACL>();
+            // SAFETY: plain structures the system fills. The list, the account and the descriptor
+            // that names them live until the folder is made.
+            unsafe {
+                let mut rights: SECURITY_DESCRIPTOR = std::mem::zeroed();
+                let to = (&raw mut rights).cast();
+                let below = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+                let only = SE_DACL_PROTECTED;
+                if InitializeAcl(list, size, ACL_REVISION) == 0
+                    || AddAccessAllowedAceEx(list, ACL_REVISION, below, FILE_ALL_ACCESS, me.sid())
+                        == 0
+                    || InitializeSecurityDescriptor(to, REVISION) == 0
+                    || SetSecurityDescriptorOwner(to, me.sid(), 0) == 0
+                    || SetSecurityDescriptorDacl(to, 1, list, 0) == 0
+                    || SetSecurityDescriptorControl(to, only, only) == 0
+                {
+                    return Err(Error::last_os_error());
+                }
+                let how = FILE_DIRECTORY_FILE;
+                self.entry_with(name, FOLDER, STAYS, FILE_CREATE, how, &rights)
+                    .map(Folder)
+            }
         }
 
-        /// Windows makes a link only by its path, which is not enough here.
-        pub fn make_link(&self, _name: &str, _to: &Path) -> Result<()> {
-            Err(Error::other(
-                "a link cannot be made in a folder that is held open on Windows",
-            ))
+        /// An error unless this account owns this folder and its list names no other, with nothing
+        /// taken from the folder above.
+        pub fn is_private(&self) -> Result<()> {
+            let open = || Error::other("others may use it");
+            let access = Access::of(&self.0)?;
+            let me = Me::now()?;
+            let (mut control, mut revision) = (0, 0);
+            // SAFETY: the descriptor is valid while `access` lives.
+            if unsafe { GetSecurityDescriptorControl(access.all.0, &mut control, &mut revision) }
+                == 0
+            {
+                return Err(Error::last_os_error());
+            }
+            if !me.is(access.owner) || control & SE_DACL_PROTECTED == 0 {
+                return Err(open());
+            }
+            let entries = access.entries()?.ok_or_else(open)?;
+            let mine = |&(kind, mask, who): &(u8, u32, PSID)| {
+                kind == ALLOWS && mask == FILE_ALL_ACCESS && me.is(who)
+            };
+            if entries.len() == 1 && entries.iter().all(mine) {
+                Ok(())
+            } else {
+                Err(open())
+            }
+        }
+
+        /// Keeps others from writing, moving or removing the entry `name` while the answer lives; an
+        /// error when one has it open for that. The folder alone does not: Windows lets an account
+        /// open a file by its full path past a folder that is closed to it.
+        pub fn hold(&self, name: &str) -> Result<Option<File>> {
+            self.entry(name, FILE_GENERIC_READ, FILE_SHARE_READ, FILE_OPEN, 0)
+                .map(Some)
+        }
+
+        /// Makes the file `name`, which nothing had, to write. Nobody else opens it until it is
+        /// closed.
+        pub fn make_file(&self, name: &str) -> Result<File> {
+            let access = FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE;
+            self.entry(name, access, 0, FILE_CREATE, FILE_NON_DIRECTORY_FILE)
+        }
+
+        /// Removes the open file or link `made`, wherever it is.
+        pub fn unmake(&self, made: &File) -> Result<()> {
+            self.set(made, DISPOSITION, (&raw const REMOVED).cast(), 1)
+        }
+
+        /// Makes the link `name`, which nothing had, with the target `to`, a path from its folder;
+        /// `folder` when it leads to one (Windows has two kinds).
+        pub fn make_link(&self, name: &str, to: &Path, folder: bool) -> Result<()> {
+            let data = link_data(to)?;
+            let _right = LinkRight::take()?;
+            let how = if folder {
+                FILE_DIRECTORY_FILE
+            } else {
+                FILE_NON_DIRECTORY_FILE
+            };
+            let access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | DELETE;
+            let link = self.entry(name, access, 0, FILE_CREATE, how)?;
+            let mut got = 0u32;
+            // SAFETY: the handle is open and the buffer as long as said.
+            let made = unsafe {
+                DeviceIoControl(
+                    link.as_raw_handle() as HANDLE,
+                    FSCTL_SET_REPARSE_POINT,
+                    data.as_ptr().cast(),
+                    data.len() as u32,
+                    null_mut(),
+                    0,
+                    &mut got,
+                    null_mut(),
+                )
+            };
+            if made == 0 {
+                let e = Error::last_os_error();
+                self.unmake(&link)?;
+                return Err(e);
+            }
+            Ok(())
         }
 
         pub fn read_link(&self, name: &str) -> Result<PathBuf> {
@@ -569,17 +739,48 @@ mod system {
 
         /// Whether it is this user's (or the system's) and not every user's to write.
         pub fn is_own(&self) -> Result<()> {
-            let (mut owner, mut rights) = (null_mut(), null_mut());
+            let access = Access::of(&self.0)?;
+            let system = [WinLocalSystemSid, WinBuiltinAdministratorsSid];
+            let owner = access.owner;
+            if owner.is_null() || !(is_one_of(owner, &system) || Me::now()?.is(owner)) {
+                return Err(Error::other("it belongs to another user"));
+            }
+            // Without a list everything is allowed to everyone.
+            let everyone = || Error::other("every user may write in it");
+            for (kind, mask, who) in access.entries()?.ok_or_else(everyone)? {
+                match kind {
+                    ALLOWS | ALLOWS_IF if mask & WRITES != 0 && is_one_of(who, &EVERYONE) => {
+                        return Err(everyone());
+                    }
+                    ALLOWS | ALLOWS_IF | DENIES | DENIES_IF => {}
+                    _ => return Err(Error::other("who may write in it cannot be told")),
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// The owner and the access list of an open file.
+    struct Access {
+        owner: PSID,
+        list: *mut ACL,
+        /// What the two lead into.
+        all: Freed,
+    }
+
+    impl Access {
+        fn of(file: &File) -> Result<Self> {
+            let (mut owner, mut list) = (null_mut(), null_mut());
             let mut all = null_mut();
-            // SAFETY: `owner` and `rights` lead into `all`, which `Freed` keeps to the end.
+            // SAFETY: `owner` and `list` lead into `all`, which is kept with them.
             let said = unsafe {
                 GetSecurityInfo(
-                    self.0.as_raw_handle() as HANDLE,
+                    file.as_raw_handle() as HANDLE,
                     SE_FILE_OBJECT,
                     OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                     &mut owner,
                     null_mut(),
-                    &mut rights,
+                    &mut list,
                     null_mut(),
                     &mut all,
                 )
@@ -587,36 +788,32 @@ mod system {
             if said != 0 {
                 return Err(Error::from_raw_os_error(said as i32));
             }
-            let _all = Freed(all);
-            let system = [WinLocalSystemSid, WinBuiltinAdministratorsSid];
-            if owner.is_null() || !(is_one_of(owner, &system) || is_me(owner)?) {
-                return Err(Error::other("it belongs to another user"));
+            let all = Freed(all);
+            Ok(Self { owner, list, all })
+        }
+
+        /// The kind, the rights and the account of each entry; the account means nothing for a kind
+        /// other than those that allow or deny. `None` without a list.
+        fn entries(&self) -> Result<Option<Vec<(u8, u32, PSID)>>> {
+            if self.list.is_null() {
+                return Ok(None);
             }
-            // Without a list everything is allowed to everyone.
-            if rights.is_null() {
-                return Err(Error::other("every user may write in it"));
-            }
-            // SAFETY: the list is valid, see above.
-            for at in 0..u32::from(unsafe { (*rights).AceCount }) {
-                let mut entry = null_mut();
-                // SAFETY: as above; `entry` leads into the list.
-                if unsafe { GetAce(rights, at, &mut entry) } == 0 {
-                    return Err(Error::last_os_error());
-                }
-                // SAFETY: every entry starts with this header.
-                match unsafe { (*entry.cast::<ACE_HEADER>()).AceType } {
-                    ALLOWS | ALLOWS_IF => {}
-                    DENIES | DENIES_IF => continue,
-                    _ => return Err(Error::other("who may write in it cannot be told")),
-                }
-                let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
-                // SAFETY: both kinds that allow start as this one does.
-                let (mask, who) = unsafe { ((*entry).Mask, (&raw mut (*entry).SidStart).cast()) };
-                if mask & WRITES != 0 && is_one_of(who, &EVERYONE) {
-                    return Err(Error::other("every user may write in it"));
+            let mut found = Vec::new();
+            // SAFETY: the list is valid while `all` is kept, and every entry leads into it. The
+            // account of an entry is only pointed to.
+            unsafe {
+                for at in 0..u32::from((*self.list).AceCount) {
+                    let mut entry = null_mut();
+                    if GetAce(self.list, at, &mut entry) == 0 {
+                        return Err(Error::last_os_error());
+                    }
+                    let kind = (*entry.cast::<ACE_HEADER>()).AceType;
+                    let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+                    let who = (&raw mut (*entry).SidStart).cast();
+                    found.push((kind, (*entry).Mask, who));
                 }
             }
-            Ok(())
+            Ok(Some(found))
         }
     }
 
@@ -660,23 +857,83 @@ mod system {
             .any(|kind| unsafe { IsWellKnownSid(who, *kind) } != 0)
     }
 
-    fn is_me(who: PSID) -> Result<bool> {
-        let mut token: HANDLE = 0;
-        // SAFETY: plain system calls; the token is closed by `File`, the answer is as aligned as
-        // the structure at its start asks, and its name lies within it.
-        unsafe {
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                return Err(Error::last_os_error());
+    /// The account this process runs as: a `TOKEN_USER` and the name it leads to.
+    struct Me(Box<[u64; 32]>);
+
+    impl Me {
+        fn now() -> Result<Self> {
+            let mut token: HANDLE = 0;
+            let mut user = Box::new([0u64; 32]);
+            // SAFETY: plain system calls; the token is closed by `File`, and the answer is as
+            // aligned as the structure at its start asks.
+            unsafe {
+                if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                    return Err(Error::last_os_error());
+                }
+                let _token = File::from_raw_handle(token as _);
+                let (to, size) = (user.as_mut_ptr().cast(), size_of_val(&*user) as u32);
+                let mut used = 0;
+                if GetTokenInformation(token, TokenUser, to, size, &mut used) == 0 {
+                    return Err(Error::last_os_error());
+                }
             }
-            let _token = File::from_raw_handle(token as _);
-            let mut user = [0u64; 32];
-            let size = std::mem::size_of_val(&user) as u32;
-            let mut used = 0;
-            let to = user.as_mut_ptr().cast();
-            if GetTokenInformation(token, TokenUser, to, size, &mut used) == 0 {
-                return Err(Error::last_os_error());
+            Ok(Self(user))
+        }
+
+        fn sid(&self) -> PSID {
+            // SAFETY: `now` filled it, and the name lies within the box, which does not move.
+            unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+        }
+
+        fn is(&self, who: PSID) -> bool {
+            // SAFETY: `who` is valid while its descriptor is kept.
+            !who.is_null() && unsafe { EqualSid(who, self.sid()) } != 0
+        }
+    }
+
+    /// The right to make links, used by this thread alone while it lives. An administrator has it
+    /// turned off; an account without it makes links only where the system lets every account.
+    struct LinkRight;
+
+    impl LinkRight {
+        fn take() -> Result<Self> {
+            // SAFETY: plain system calls on structures that live long enough; the token is closed
+            // by `File`.
+            unsafe {
+                if ImpersonateSelf(SecurityImpersonation) == 0 {
+                    return Err(Error::last_os_error());
+                }
+                let right = Self;
+                let mut token: HANDLE = 0;
+                let access = TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY;
+                if OpenThreadToken(GetCurrentThread(), access, 1, &mut token) == 0 {
+                    return Err(Error::last_os_error());
+                }
+                let _token = File::from_raw_handle(token as _);
+                let mut which: LUID = std::mem::zeroed();
+                if LookupPrivilegeValueW(null(), SE_CREATE_SYMBOLIC_LINK_NAME, &mut which) == 0 {
+                    return Err(Error::last_os_error());
+                }
+                let on = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [LUID_AND_ATTRIBUTES {
+                        Luid: which,
+                        Attributes: SE_PRIVILEGE_ENABLED,
+                    }],
+                };
+                // Without it the making of the link says so.
+                AdjustTokenPrivileges(token, 0, &on, 0, null_mut(), null_mut());
+                Ok(right)
             }
-            Ok(EqualSid(who, (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) != 0)
+        }
+    }
+
+    impl Drop for LinkRight {
+        fn drop(&mut self) {
+            // SAFETY: a plain system call. A thread that stayed another would be wrong everywhere.
+            if unsafe { RevertToSelf() } == 0 {
+                std::process::abort();
+            }
         }
     }
 
@@ -688,10 +945,41 @@ mod system {
         unsafe { RtlNtStatusToDosError(STATUS_DIRECTORY_NOT_EMPTY) as i32 }
     }
 
+    const SYMLINK: u32 = 0xA000_000C;
+
+    /// The `REPARSE_DATA_BUFFER` of a symbolic link to `to`, a path from the link's folder. Only
+    /// such a link stays in the worktree.
+    fn link_data(to: &Path) -> Result<Vec<u8>> {
+        const RELATIVE: u32 = 1;
+        let own = |part: Component| matches!(part, Component::Prefix(_) | Component::RootDir);
+        if to.as_os_str().is_empty() || to.components().any(own) {
+            return Err(Error::other("the target is no path from the link's folder"));
+        }
+        let text: Vec<u8> = to
+            .as_os_str()
+            .encode_wide()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let too_long = |_| Error::from(std::io::ErrorKind::InvalidFilename);
+        let long = u16::try_from(text.len()).map_err(too_long)?;
+        // Four numbers and the flags, then the target twice: to follow and to show.
+        let all = u16::try_from(12 + 2 * text.len()).map_err(too_long)?;
+        if usize::from(all) + 8 > MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize {
+            return Err(Error::from(std::io::ErrorKind::InvalidFilename));
+        }
+        let mut data = SYMLINK.to_le_bytes().to_vec();
+        for number in [all, 0, 0, long, long, long] {
+            data.extend(number.to_le_bytes());
+        }
+        data.extend(RELATIVE.to_le_bytes());
+        data.extend(&text);
+        data.extend(&text);
+        Ok(data)
+    }
+
     /// The target in the `REPARSE_DATA_BUFFER` of a symbolic link or a junction.
     fn target(data: &[u8]) -> Option<PathBuf> {
         const JUNCTION: u32 = 0xA000_0003;
-        const SYMLINK: u32 = 0xA000_000C;
         let short = |at: usize| Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?));
         let names = match u32::from_le_bytes(data.get(..4)?.try_into().ok()?) {
             JUNCTION => 16,
@@ -702,8 +990,10 @@ mod system {
         let start = names + usize::from(short(8)?);
         let text = data.get(start..start + usize::from(short(10)?))?;
         let text: Vec<u16> = text
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|letter| u16::from_le_bytes(*letter))
             .collect();
         // The kernel's own form of a full path.
         let kernel: Vec<u16> = r"\??\".encode_utf16().collect();
@@ -787,6 +1077,49 @@ mod tests {
         }
         let e = Folder::open(&dir).unwrap().is_own().unwrap_err();
         assert!(e.to_string().contains("every user"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_made_for_this_account_is_shown_to_be_private() {
+        let dir = scratch("private");
+        let at = Folder::open(&dir).unwrap();
+        at.make_private("own").unwrap().is_private().unwrap();
+        assert!(at.make_private("own").is_err(), "it is there");
+        crate::task::tests::let_everyone_in(&dir.join("own"));
+        assert!(at.folder("own").unwrap().is_private().is_err());
+        at.make_folder("plain", false).unwrap();
+        crate::task::tests::let_everyone_in(&dir.join("plain"));
+        assert!(at.folder("plain").unwrap().is_private().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_is_made_in_the_folder_that_is_open() {
+        let dir = scratch("make-link");
+        std::fs::create_dir_all(dir.join("real/deep")).unwrap();
+        std::fs::write(dir.join("real/file"), "x").unwrap();
+        if !crate::task::tests::links_can_be_made(&dir) {
+            return;
+        }
+        let at = Folder::open(&dir).unwrap().folder("real").unwrap();
+        at.make_link("to-file", Path::new("file"), false).unwrap();
+        at.make_link("to-deep", Path::new("deep"), true).unwrap();
+        assert!(at.make_link("file", Path::new("deep"), true).is_err());
+        assert!(at.make_link("to-deep", Path::new("file"), false).is_err());
+        let to = |name: &str| std::fs::read_link(dir.join("real").join(name)).unwrap();
+        assert_eq!(
+            (to("to-file"), to("to-deep")),
+            ("file".into(), "deep".into())
+        );
+        assert_eq!(at.read_link("to-file").unwrap(), Path::new("file"));
+        assert_eq!(std::fs::read(dir.join("real/to-file")).unwrap(), b"x");
+        assert!(dir.join("real/to-deep").is_dir());
+        #[cfg(windows)]
+        for away in [r"C:\x", r"\x", r"C:x", ""] {
+            assert!(at.make_link("away", Path::new(away), false).is_err());
+            assert_eq!(at.kind("away").unwrap(), None, "{away}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

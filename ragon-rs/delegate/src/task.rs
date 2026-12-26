@@ -955,6 +955,9 @@ pub fn execute(
         Ok(source) => source,
         Err(e) => return refuse(e),
     };
+    if let Err(e) = source.can_take_over() {
+        return refuse(format!("a change could not go into the worktree: {e}"));
+    }
     let model_copy = match source.copy("a", &[]) {
         Ok(copy) => copy,
         Err(e) => return refuse(format!("no copy of the worktree could be made: {e}")),
