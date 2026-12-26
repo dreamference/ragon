@@ -173,3 +173,35 @@ describe("Revert the turn, in the repository the chat's folder is in (#2804)", {
     expect(fs.readFileSync(path.join(repo, "web", "a.txt"), "utf8")).toBe("alpha\n");
   });
 });
+
+describe("the view saved for a Windows folder (#2803, #2808)", { timeout: 60_000 }, () => {
+  /** Whether a chat in `cwd` shows the files view, saved for `named`; `same` is whether the two are one folder on the disk. */
+  async function shown(cwd: string, named: string, same: boolean): Promise<boolean> {
+    stored = { folderViews: { [named]: "files" } };
+    const only = thread("thread-1", cwd, [done("turn-1")]);
+    await open({
+      chats: [only], target: only,
+      main: (message) => {
+        if (message.type === "folder/same") return same ? message.others : [];
+        if (message.type === "git/repos") return [];
+        if (message.type === "git/enclosing") return null;
+        return undefined;
+      },
+    });
+    await until(() => host.querySelector(".desk-view-switch"), "the view switch");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+    return host.querySelector(".desk-view-switch")!.getAttribute("aria-label") === "Show as code";
+  }
+
+  it("is another folder's when only the case differs and the disk tells them apart", async () => {
+    expect(await shown("C:\\w\\app", "C:\\w\\App", false)).toBe(false);
+  });
+
+  it("is this folder's when the disk says both names are one folder", async () => {
+    expect(await shown("C:\\w\\app", "C:\\w\\App", true)).toBe(true);
+  });
+
+  it("is this folder's when it is named with the verbatim prefix", async () => {
+    expect(await shown("\\\\?\\C:\\w\\App", "C:\\w\\App", false)).toBe(true);
+  });
+});

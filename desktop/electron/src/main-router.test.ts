@@ -1092,6 +1092,7 @@ const cases = {
     return [{}, value([expect.objectContaining({ name: bundleName })])];
   },
   "folder/check": ({ home }) => [{ dir: home }, value(true)],
+  "folder/same": ({ home }) => [{ dir: home, others: [home, path.dirname(home)] }, value([home])],
   "preview/open": ({ window }) => [{ id: relative, url: site, thread, cwd: null }, value(null, () => {
     expect(window.contentView.addChildView).toHaveBeenCalledOnce();
     expect(desktop.loadUrl).toHaveBeenCalledWith(site);

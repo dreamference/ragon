@@ -15,17 +15,6 @@ export function carry(path: string, from: string, to: string): string {
   return insideFolder(path, base) ? `${to.replace(/[\\/]+$/, "")}${path.slice(base.length)}` : path;
 }
 
-/** A Windows path with one separator and no case, for comparing (it does not tell folders apart by case); any other path as it is (a backslash can be part of its name). */
-const oneSeparator = (path: string) => (/^([A-Za-z]:[\\/]|\\\\)/.test(path) ? path.replaceAll("/", "\\").toLowerCase() : path);
-
-/** The repository `folder` is in, from the roots `git.repos` answers for it, or null when it is in none. */
-export function repoRoot(folder: string, roots: string[]): string | null {
-  const [root] = roots;
-  if (!root) return null;
-  const [inner, outer] = [oneSeparator(folder), oneSeparator(root)];
-  return inner === outer || insideFolder(inner, outer) ? root : null;
-}
-
 /** The folder a thread's next turn runs in: its worktree folder, or the same folder in the local checkout after a hand-off. */
 export function turnCwd(link: WorktreeLink | undefined): string | null {
   if (!link) return null;

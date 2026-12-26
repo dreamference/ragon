@@ -1479,6 +1479,8 @@ export function createMessageHandler({
       case "folder/check":
         // A link's folder (DESKTOP §16 B19): taken only when it is an absolute folder that exists.
         return folder(message.dir).then(() => true, () => false);
+      case "folder/same":
+        return userFs.sameFolders(message.dir, message.others);
       case "git/origin": {
         // The open projects' remotes, compared with a link's `originUrl` (DESKTOP §16 B19); asked only when a link names one.
         const root = await git.checkRoot(message.dir).catch(() => null);

@@ -207,6 +207,7 @@ export type FromView =
   | { type: "mcpb/list" }
   /** A link's folder checked, and a project's origin remote (DESKTOP §16 B19). */
   | { type: "folder/check"; dir: string }
+  | { type: "folder/same"; dir: string; others: string[] }
   | { type: "git/origin"; dir: string }
   /** Undo in the plain Work view (desk-undo.ts, DESK_WORK §6.3): `ragon desk undo` run by the window, never through the server. */
   | { type: "desk/undo-list"; dir: string }

@@ -6,6 +6,7 @@
 import path from "node:path";
 
 import * as git from "../../electron/src/git";
+import * as userFs from "../../electron/src/userfs";
 import * as worktree from "../../electron/src/worktree";
 
 export type Sent = { type: string; [key: string]: unknown };
@@ -42,6 +43,7 @@ export function installMain(worktreeHome: string | null, other: Other = () => un
       switch (message.type) {
         case "git/repos": return git.repositories(message.cwd);
         case "git/enclosing": return git.enclosing(message.cwd);
+        case "folder/same": return userFs.sameFolders(message.dir, message.others);
         case "git/missing": return null;
         case "git/status": return git.status(await checked(message.root));
         case "git/diff": return git.diff(await checked(message.root), message.scope as git.Scope, (message.commit as string | null) ?? null);
