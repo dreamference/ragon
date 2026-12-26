@@ -5,6 +5,7 @@ kernel files, `docker`, `os.kill` and Docker's socket replaced by stand-ins unde
 """
 
 import io
+import json
 import re
 import shutil
 import socket
@@ -280,6 +281,7 @@ def test_permission_lost_mid_kill_falls_through_to_the_socket(tmp_path, monkeypa
     monkeypatch.setattr(psi_watchdog.os, "kill", kill)
     monkeypatch.setattr(MemoryPressureWatchdog, "_kill_via_docker_socket", lambda self: True)
     wd = MemoryPressureWatchdog("test-container")
+    wd._container_id = "abc123"
     wd._cgroup_procs = str(procs)
     wd._direct_kill_ok = True
     # One PID signalled is not the container killed: the rest of it still holds memory.
@@ -295,10 +297,11 @@ def test_pids_that_are_all_gone_are_not_a_kill(tmp_path, monkeypatch, no_docker_
     monkeypatch.setattr(psi_watchdog.os, "kill", _gone)
     monkeypatch.setattr(MemoryPressureWatchdog, "_kill_via_docker_socket", lambda self: False)
     wd = MemoryPressureWatchdog("test-container")
+    wd._container_id = "abc123"
     wd._cgroup_procs = str(procs)
     wd._direct_kill_ok = True
     assert wd._kill() is False
-    assert no_docker_cli == [["docker", "kill", "test-container"]]
+    assert no_docker_cli == [["docker", "kill", "abc123"]]
 
 
 def test_a_pid_gone_mid_kill_does_not_spare_the_rest(tmp_path, monkeypatch, no_docker_cli):
@@ -314,6 +317,7 @@ def test_a_pid_gone_mid_kill_does_not_spare_the_rest(tmp_path, monkeypatch, no_d
     monkeypatch.setattr(psi_watchdog.os, "kill", kill)
     monkeypatch.setattr(MemoryPressureWatchdog, "_docker_api", lambda self, action, body=b"": True)
     wd = MemoryPressureWatchdog("test-container")
+    wd._container_id = "abc123"
     wd._cgroup_procs = str(procs)
     wd._direct_kill_ok = True
     assert wd._kill() is True
@@ -329,6 +333,7 @@ def test_no_pid_is_signalled_without_a_probe_that_allowed_it(tmp_path, monkeypat
     monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: signalled.append(pid))
     monkeypatch.setattr(MemoryPressureWatchdog, "_docker_api", lambda self, action, body=b"": True)
     wd = MemoryPressureWatchdog("test-container")
+    wd._container_id = "abc123"
     wd._cgroup_procs = str(procs)
     wd._direct_kill_ok = probed
     assert wd._kill() is True
@@ -561,3 +566,219 @@ def test_sampling_goes_on_while_docker_does_not_answer(monkeypatch):
     finally:
         answer.set()
         watchdog.stop()
+
+
+# One trip, one container (bug #3999)
+
+
+class Dockerd:
+    """A container service of two containers: its socket, its command and the name that moves.
+
+    The kill over the socket is never answered and `docker kill` fails, so that a trip goes through
+    every step: the request, the command and the question whether the container has stopped.
+    """
+
+    def __init__(self, path):
+        self.names = {"model": "guarded"}
+        self.asked = []  # (what, the container it reached), in order
+        self.addressed = []  # The word each of them was asked with
+        self.mute = False  # No question gets an answer over the socket.
+        self.at_request = lambda: None  # Called once a kill request is in.
+        self.at_command = lambda: None
+        self.inspecting, self.answer = threading.Event(), threading.Event()
+        self._over = threading.Event()
+        self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._server.bind(path)
+        self._server.listen(8)
+        threading.Thread(target=self._accept, name="fake-dockerd", daemon=True).start()
+
+    def close(self):
+        self._over.set()
+        self.answer.set()
+        self._server.close()
+
+    def _reach(self, what, word):
+        container = self.names.get(word, word)
+        self.asked.append((what, container))
+        self.addressed.append(word)
+        return container
+
+    def _accept(self):
+        while True:
+            try:
+                conn, _ = self._server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn):
+        with conn:
+            method, path, _ = conn.recv(4096).decode().split(" ", 2)
+            _, _, word, action = path.split("/", 3)
+            if method == "GET":
+                if self.mute:
+                    self._over.wait(10)
+                    return
+                container = self.names.get(word, word)
+                name = next((n for n, c in self.names.items() if c == container), "renamed")
+                body = json.dumps({"Id": container, "Name": f"/{name}", "Pad": "x" * 9000}).encode()
+                conn.sendall(b"HTTP/1.0 200 OK\r\n\r\n" + body[:20])
+                conn.sendall(body[20:])  # An answer comes in more than one piece.
+            elif action.startswith("kill"):
+                self._reach("request", word)
+                self.at_request()
+                self._over.wait(10)
+            else:
+                self._reach("policy", word)
+                conn.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
+
+    def run(self, argv, **kwargs):
+        """`docker inspect`: the ID, as it was when asked and held back; or whether it runs."""
+        if "{{.Id}}" in argv:
+            container = self.names[argv[-1]]
+            self.inspecting.set()
+            self.answer.wait(10)
+            return subprocess.CompletedProcess(argv, 0, stdout=f"{container}\n")
+        self._reach("question", argv[-1])
+        return subprocess.CompletedProcess(argv, 0, stdout="false\n")
+
+    def popen(self, argv, **kwargs):
+        """`docker kill`, which fails."""
+        self._reach("command", argv[-1])
+        self.at_command()
+        return SimpleNamespace(wait=lambda timeout: 1)
+
+
+@pytest.fixture
+def dockerd(docker_socket, monkeypatch, tmp_path):
+    if not hasattr(socket, "AF_UNIX"):
+        pytest.skip("Linux dockerd AF_UNIX socket listener is unavailable on Windows")
+    service = Dockerd(docker_socket)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(psi_watchdog, "which", lambda command: None)
+    monkeypatch.setattr(psi_watchdog, "DOCKER_REQUEST_LIMIT_S", 1.0)
+    monkeypatch.setattr(psi_watchdog, "IDENTITY_LIMIT_S", 0.5, raising=False)
+    monkeypatch.setattr(psi_watchdog.subprocess, "run", service.run)
+    monkeypatch.setattr(psi_watchdog.subprocess, "Popen", service.popen)
+    monkeypatch.setattr(psi_watchdog, "CGROUP_PROCS_CANDIDATES", (str(tmp_path / "{id}.procs"),))
+    yield service
+    service.close()
+
+
+def _tripped(monkeypatch, dockerd, before_trip=lambda: None):
+    """A real watchdog, taken through one trip that begins while its ID question is held back."""
+    pressure = threading.Event()
+    monkeypatch.setattr(
+        psi_watchdog,
+        "read_memory_pressure_full",
+        lambda: (0.0, 27.0) if pressure.is_set() else (0.0, 0.0),
+    )
+    watchdog = MemoryPressureWatchdog("model", sample_interval_s=0.01)
+    assert watchdog.start()
+    assert dockerd.inspecting.wait(5)
+    before_trip()
+    pressure.set()
+    watchdog._thread.join(timeout=15)
+    assert not watchdog._thread.is_alive()
+    return watchdog
+
+
+def _records(tmp_path, capsys):
+    """The two lasting records, once the line about the name has had its time."""
+    log = tmp_path / ".local/state/ragon/psi-trips.log"
+    deadline, out = time.monotonic() + 5, ""
+    while time.monotonic() < deadline:
+        out += capsys.readouterr().out
+        if "stands for" in out and "stands for" in log.read_text():
+            break
+        time.sleep(0.02)
+    return log.read_text(), out
+
+
+@pytest.mark.parametrize("arrives", ["at the request", "at the command", "after the trip"])
+def test_a_trip_stays_with_one_container_while_its_id_arrives_late(
+    monkeypatch, dockerd, tmp_path, capsys, arrives
+):
+    """Bug #3999: the ID was still being looked up, and the name went to another container."""
+
+    def at_request():
+        dockerd.names["model"] = "replacement"
+        if arrives == "at the request":
+            dockerd.answer.set()
+            time.sleep(0.2)  # The watchdog takes it while it waits for its reply.
+
+    def at_command():
+        if arrives == "at the command":
+            dockerd.answer.set()
+            time.sleep(0.2)
+
+    dockerd.at_request, dockerd.at_command = at_request, at_command
+    watchdog = _tripped(monkeypatch, dockerd)
+
+    guarded = [(what, "guarded") for what in ("request", "command", "question")]
+    assert dockerd.asked == guarded
+    assert watchdog.killed
+    log, out = _records(tmp_path, capsys)
+    for record in (log, out):
+        assert record.count("memory stalled 27%") == 1
+        assert "'model' now stands for another container (replacement)" in record
+        assert "only guarded was acted on" in record
+
+
+def test_an_id_from_before_the_name_moved_does_not_split_the_trip(
+    monkeypatch, dockerd, tmp_path, capsys
+):
+    # The name moved while the first question was out, so its late answer is not the container
+    # that the trip has begun with. The record names both.
+    def move():
+        dockerd.names["model"] = "replacement"
+
+    dockerd.at_request = lambda: (dockerd.answer.set(), time.sleep(0.2))
+    _tripped(monkeypatch, dockerd, before_trip=move)
+
+    assert {container for _, container in dockerd.asked} == {"replacement"}
+    assert [what for what, _ in dockerd.asked] == ["request", "command", "question"]
+    for record in _records(tmp_path, capsys):
+        assert "'model' now stands for another container" not in record
+        assert "'model' earlier stood for another container (guarded)" in record
+
+
+def test_without_any_id_one_action_goes_by_name_and_nothing_after_it(monkeypatch, dockerd):
+    # Nothing says which container the name was, so a second call by name could reach another one.
+    dockerd.mute = True
+    dockerd.at_command = lambda: (
+        dockerd.names.update(model="replacement"),
+        dockerd.answer.set(),
+        time.sleep(0.2),
+    )
+    watchdog = _tripped(monkeypatch, dockerd)
+    assert dockerd.asked == [("command", "guarded")]
+    assert dockerd.addressed == ["model"]
+    assert not watchdog.killed  # The command failed, and nobody else can say.
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["same name", "name moved"])
+def test_a_direct_kill_keeps_down_the_guarded_container_only(
+    monkeypatch, dockerd, tmp_path, capsys, moved
+):
+    monkeypatch.setattr(container_restart, "STATE", tmp_path)
+    stops = tmp_path / container_restart.STOPPED
+    stops.write_text("")
+    (tmp_path / "guarded.procs").write_text("4242\n")
+    signalled = []
+    monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: signalled.append((pid, sig)))
+    wd = MemoryPressureWatchdog("model")
+    dockerd.answer.set()
+    wd._ensure_cgroup_resolved()
+    if moved:
+        dockerd.names = {"model": "replacement", "model-old": "guarded"}
+
+    wd._trip(psi_watchdog.TRIP_REASON_SUSTAINED, 27.0, 60.0)
+
+    assert wd.killed and signalled[-1][0] == 4242
+    assert dockerd.asked == [("policy", "guarded")]
+    # The service that starts the containers goes by this name, and the replacement may start.
+    assert stops.read_text().split()[0] == ("model-old" if moved else "model")
+    if moved:
+        for record in _records(tmp_path, capsys):
+            assert "'model' now stands for another container (replacement)" in record
