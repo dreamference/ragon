@@ -410,11 +410,35 @@ def test_a_virtualenv_whose_python_is_there_but_unusable_is_made_whole(
     else:
         shutil.copy(old, venv / "bin/python")
     (venv / "bin/python3.98").symlink_to("python")
-    (venv / "bin/python-config").write_text("mine")
+    kept = ("python-config", "python3.tool2", "python3.12-config2", "python3.1x2", "python3.")
+    for name in kept:
+        (venv / "bin" / name).write_text("mine")
     monkeypatch.setitem(base.FAKE_TOOLS, "python3", KEEPS_PYTHON + WORKING_PYTHON3)
     result = install(venv)
     assert result.returncode == 0, result.stdout + result.stderr
     assert logged(install.home, "admin.log")
     # The interpreter behind the link is not written to.
     assert old.read_text().startswith('#!/bin/sh\necho "No module named ensurepip"')
-    assert (venv / "bin/python-config").read_text() == "mine"
+    for name in kept:
+        assert (venv / "bin" / name).read_text() == "mine"
+
+
+def test_a_virtualenv_whose_bin_is_a_link_is_left_alone(install, tmp_path):
+    """Repair removes interpreters in `bin`, so a `bin` that is another folder is refused first."""
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    our_venv(venv)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    ran = tmp_path / "ran"
+    for name in ("python", "python3", "python3.12"):
+        (outside / name).write_text(f'#!/bin/sh\ntouch "{ran}"\nexit 1\n')
+        (outside / name).chmod(0o755)
+    shutil.rmtree(venv / "bin")
+    (venv / "bin").symlink_to(outside)
+    before = {path.name: path.read_bytes() for path in outside.iterdir()}
+    result = install(venv)
+    assert result.returncode != 0
+    assert "its bin is a link" in result.stdout + result.stderr
+    assert {path.name: path.read_bytes() for path in outside.iterdir()} == before
+    assert not ran.exists()
