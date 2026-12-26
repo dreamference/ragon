@@ -13,13 +13,11 @@ from typing import Any, Final
 
 from dreamference.config.config_file_storage_manager import (
     PRIVATE_MODE,
+    TOKEN_KEY,
     ConfigFileStorageManager,
 )
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.dreamference_config import DEFAULT_AGENT_RUNNER, NETWORK_KEYS
-
-# The key of the access token; a file that holds it is readable by its owner only.
-TOKEN_KEY: Final[str] = "hf_token"
 
 # The rights of everybody but the owner.
 OTHERS_RIGHTS: Final[int] = 0o077
@@ -101,31 +99,40 @@ def _refuse_another_owner(
 
 def _write(path: Path, settings: dict[str, Any], found: dict[str, Any] | None) -> None:
     """Puts `settings` into the file, saying what happened to one that was there."""
-    private = _holds_token(settings, found)
     if found is None:
         ConfigFileStorageManager.save_config_dict(
-            path, {"agent_runner": DEFAULT_AGENT_RUNNER, **settings}, private=private
+            path, {"agent_runner": DEFAULT_AGENT_RUNNER, **settings}
         )
         return
     changed = sorted(key for key, value in settings.items() if found.get(key) != value)
     if not changed:
-        if private and hasattr(os, "geteuid") and path.stat().st_mode & OTHERS_RIGHTS:
+        if (
+            _holds_token(settings, found)
+            and hasattr(os, "geteuid")
+            and path.stat().st_mode & OTHERS_RIGHTS
+        ):
             path.chmod(PRIVATE_MODE)
             sys.stdout.write(f"📝 {path} holds the access token and is now its owner's alone.\n")
         sys.stdout.write(f"📝 {path} exists and was kept as it is.\n")
         return
-    copy = _copy_beside(path, private=TOKEN_KEY in found)
-    ConfigFileStorageManager.save_config_dict(path, settings, private=private)
+    copy = _copy_beside(path)
+    ConfigFileStorageManager.save_config_dict(path, settings)
     keys = ", ".join(changed)
     sys.stdout.write(f"📝 Changed {keys} in {path}; the file as it was is in {copy}\n")
 
 
-def _copy_beside(path: Path, private: bool) -> Path:
+def _copy_beside(path: Path) -> Path:
     """Copies the file to the first free `<name>.bak`, `<name>.bak.1`, ….
 
-    The copy has the file's rights, or is its owner's alone when `private`. An earlier copy is never written over.
+    The copy has the file's rights, or is its owner's alone when what is copied holds the token. An
+    earlier copy is never written over.
     """
     content = path.read_bytes()
+    try:
+        text = content.decode("utf-8-sig")
+        private = TOKEN_KEY in ConfigFileStorageManager.parse_config_text(text, path)
+    except Exception:  # noqa: BLE001 - whatever cannot be read may hold it
+        private = True
     mode = PRIVATE_MODE if private else path.stat().st_mode & 0o777
     for number in itertools.count():
         copy = path.with_name(f"{path.name}.bak.{number}" if number else f"{path.name}.bak")
