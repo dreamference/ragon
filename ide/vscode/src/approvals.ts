@@ -21,8 +21,12 @@ const REFUSING = ["decline", "cancel"];
 
 interface Pending {
   id: RequestId;
-  item: string;
-  grantRoot: string | null;
+  /** The change it asks about; null when the request does not say. */
+  item: string | null;
+  /** Every field of the request is known here and can be read. */
+  whole: boolean;
+  /** It says more than its files: a reason, or a folder to write in. A diff shows neither. */
+  more: boolean;
   /** The approving answers the request takes. */
   offered: readonly string[];
 }
@@ -30,11 +34,51 @@ interface Pending {
 interface Change {
   source: string;
   target: string;
+  /** The diff of the file is the whole change: no move, no deletion, and something to see. */
+  plain: boolean;
+}
+
+interface ChangeItem {
+  turn: string;
+  /** Where the changes are; null when the host cannot tell. */
+  changes: Change[] | null;
+  /** Each entry of the newest list is known here and can be read. */
+  whole: boolean;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
+}
+
+/** The fields of a file change request (`item/fileChange/requestApproval`); another request's fields are not known here. */
+const REQUEST_FIELDS = ["threadId", "turnId", "itemId", "startedAtMs", "reason", "grantRoot", "availableDecisions"];
+
+/** Whether an object has only these fields; one that is null says nothing. */
+function onlyFields(value: Record<string, unknown>, known: readonly string[]): boolean {
+  return Object.entries(value).every(([key, entry]) => known.includes(key) || entry === null || entry === undefined);
+}
+
+/** Whether every field of a request is known and can be read. */
+function wholeRequest(params: Record<string, unknown>): boolean {
+  const { reason = null, grantRoot = null } = params;
+  return onlyFields(params, REQUEST_FIELDS) && (reason === null || typeof reason === "string") &&
+    (grantRoot === null || (typeof grantRoot === "string" && grantRoot.trim() !== ""));
+}
+
+/** Whether every entry of a list of changes is known and can be read: one that is not could be anything. */
+function wholeChanges(raw: unknown): boolean {
+  return Array.isArray(raw) && raw.length > 0 && raw.every((value) => {
+    const entry = record(value);
+    const kind = record(entry?.kind);
+    if (!entry || !kind || !onlyFields(entry, ["path", "kind", "diff"])) return false;
+    if (typeof entry.path !== "string" || !entry.path.trim() || typeof entry.diff !== "string") return false;
+    if (kind.type === "add" || kind.type === "delete") return onlyFields(kind, ["type"]);
+    // `movePath` is an older server's spelling.
+    const moves = [kind.move_path, kind.movePath].filter((move) => move !== null && move !== undefined);
+    return kind.type === "update" && onlyFields(kind, ["type", "move_path", "movePath"]) &&
+      moves.every((move) => typeof move === "string" && move.trim() !== "" && move === moves[0]);
+  });
 }
 
 /**
@@ -50,6 +94,12 @@ function offeredBy(list: unknown): readonly string[] {
 /** One item of one turn of one thread, the way `DiffSession` names a turn. */
 function itemKey(turn: string, item: string): string {
   return JSON.stringify([turn, item]);
+}
+
+/** The turn a message names, or null. */
+function turnOf(params: Record<string, unknown>): string | null {
+  const turnId = typeof params.turnId === "string" ? params.turnId : record(params.turn)?.id;
+  return typeof params.threadId === "string" && typeof turnId === "string" ? JSON.stringify([params.threadId, turnId]) : null;
 }
 
 /** The file a path names after links, also for a file that is not there yet. */
@@ -91,7 +141,8 @@ function parseChanges(raw: unknown, cwd: string | null): Change[] | null {
     const files = [entry.path, move ?? entry.path];
     if (files.some((file) => !file || file.includes("\0") || (!path.isAbsolute(file) && !cwd))) return null;
     const [source, target] = files.map((file) => path.resolve(cwd ?? "", file));
-    changes.push({ source, target });
+    const plain = (kind?.type === "add" || (kind?.type === "update" && move === null)) && Boolean(entry.diff);
+    changes.push({ source, target, plain });
   }
   return changes;
 }
@@ -99,7 +150,7 @@ function parseChanges(raw: unknown, cwd: string | null): Change[] | null {
 /** The file-change requests of one surface's own child. */
 export class ApprovalSession {
   private readonly pending = new Map<string, Pending>();
-  private readonly items = new Map<string, { turn: string; changes: Change[] | null }>();
+  private readonly items = new Map<string, ChangeItem>();
 
   constructor(
     private readonly placeOf: (thread: string) => string | null,
@@ -116,31 +167,26 @@ export class ApprovalSession {
   receive(payload: unknown): void {
     const frame = record(payload);
     const params = record(frame?.params);
-    if (!frame || !params) return;
+    if (!frame) return;
+    if (frame.method === "item/fileChange/requestApproval" && "id" in frame) {
+      this.ask(frame.id, params ?? {});
+      return;
+    }
+    if (!params) return;
     if (frame.method === "serverRequest/resolved" && !("id" in frame)) {
       this.settle(JSON.stringify(params.requestId));
       return;
     }
-    const info = record(params.turn);
-    const turnId = typeof params.turnId === "string" ? params.turnId : info?.id;
-    if (typeof params.threadId !== "string" || typeof turnId !== "string") return;
-    const turn = JSON.stringify([params.threadId, turnId]);
-    if ("id" in frame) {
-      if (frame.method !== "item/fileChange/requestApproval" || typeof params.itemId !== "string") return;
-      if (typeof frame.id !== "string" && typeof frame.id !== "number") return;
-      this.pending.set(JSON.stringify(frame.id), {
-        id: frame.id,
-        item: itemKey(turn, params.itemId),
-        grantRoot: typeof params.grantRoot === "string" ? params.grantRoot : null,
-        offered: offeredBy(params.availableDecisions),
-      });
-      this.changed();
+    if ("id" in frame) return;
+    const turn = turnOf(params);
+    if (!turn || typeof params.threadId !== "string") {
+      this.doubt(params);
       return;
     }
     if (frame.method === "turn/completed") {
       const ended = new Set([...this.items].filter(([, item]) => item.turn === turn).map(([key]) => key));
       for (const [key, request] of this.pending) {
-        if (JSON.parse(request.item)[0] === turn) this.settle(key);
+        if (request.item !== null && JSON.parse(request.item)[0] === turn) this.settle(key);
       }
       for (const key of ended) this.items.delete(key);
       return;
@@ -152,15 +198,39 @@ export class ApprovalSession {
     const id = patch ? params.itemId : item?.id;
     if (typeof id !== "string") return;
     const key = itemKey(turn, id);
-    const changes = parseChanges(patch ? params.changes : item?.changes, this.placeOf(params.threadId));
+    const raw = patch ? params.changes : item?.changes;
+    const changes = parseChanges(raw, this.placeOf(params.threadId));
     this.items.delete(key);
-    this.items.set(key, { turn, changes });
+    this.items.set(key, { turn, changes, whole: wholeChanges(raw) });
     if (this.items.size > MAX_ITEMS) this.items.delete(this.items.keys().next().value!);
     if (this.waiting) this.changed();
     if (done && item?.status === "completed" && changes) void this.warnLanded(key);
   }
 
-  /** Refuses the panel's Accept while a file it changes has unsaved edits, or when the request does not take it. */
+  /** One file change request, kept also when it does not say what it is about: such a request takes no Accept. */
+  private ask(id: unknown, params: Record<string, unknown>): void {
+    if (typeof id !== "string" && typeof id !== "number") return;
+    const turn = turnOf(params);
+    this.pending.set(JSON.stringify(id), {
+      id,
+      item: turn && typeof params.itemId === "string" ? itemKey(turn, params.itemId) : null,
+      whole: wholeRequest(params),
+      more: Boolean(params.reason) || Boolean(params.grantRoot),
+      offered: offeredBy(params.availableDecisions),
+    });
+    this.changed();
+  }
+
+  /** A newer message about a change that does not say whose turn it is: what is held of that change may be old. */
+  private doubt(params: Record<string, unknown>): void {
+    const id = typeof params.itemId === "string" ? params.itemId : record(params.item)?.id;
+    for (const [key, item] of this.items) {
+      if (JSON.parse(key)[1] === id) this.items.set(key, { ...item, whole: false });
+    }
+    if (this.waiting) this.changed();
+  }
+
+  /** Refuses the panel's Accept while a file it changes has unsaved edits, or when the request does not take it or is not understood whole. */
   checkPanel(message: unknown): void {
     const request = this.answered(message);
     if (!request) return;
@@ -186,6 +256,8 @@ export class ApprovalSession {
 
   /** Why the request does not take this approving answer, whatever is open in the editor; null when it does. */
   private notTaken(request: Pending, decision: unknown): string | null {
+    const item = request.item === null ? undefined : this.items.get(request.item);
+    if (!request.whole || !item?.whole) return this.documents.strings.approvalUnshown;
     return request.offered.includes(decision as string) ? null : this.documents.strings.approvalNotOffered;
   }
 
@@ -196,39 +268,28 @@ export class ApprovalSession {
     return requests.length === 1 ? requests[0] : null;
   }
 
+  /** Whether `shown` is all the request asks for: one answer covers the whole of it, also what this diff leaves out. */
+  private showsAll(shown: ShownProposal, request: Pending): boolean {
+    const changes = (request.item !== null && this.items.get(request.item)?.changes) || [];
+    const seen = new Set(shown.files.map(canonicalFile));
+    return !request.more && changes.length > 0 && changes.length === shown.files.length && changes.length === seen.size &&
+      changes.every(({ source, plain }) => plain && seen.has(canonicalFile(source)));
+  }
+
   /** Whether the title bar of `shown` offers Accept. Unsaved edits do not hide it: pressing it names the file to save. */
   offersAccept(shown: ShownProposal): boolean {
     const request = this.requestOf(shown);
-    return request !== null && this.notTaken(request, "accept") === null;
+    return request !== null && this.notTaken(request, "accept") === null && this.showsAll(shown, request);
   }
 
   /** Sends the answer given in the title bar of `shown`; returns why it was not sent, or null. */
   async answerShown(shown: ShownProposal, decision: "accept" | "decline"): Promise<string | null> {
     const request = this.requestOf(shown);
     if (!request) return this.documents.strings.approvalGone;
-    const { item } = request;
     if (decision === "accept") {
-      const seen = new Set(shown.files.map(canonicalFile));
-      const unseen = (this.items.get(item)?.changes ?? []).map(({ source }) => source)
-        .filter((file) => !seen.has(canonicalFile(file)));
       const blocked = this.refusal(request, decision);
       if (blocked) return blocked;
-      // One answer covers the whole request, also what this diff does not show.
-      if (unseen.length || request.grantRoot !== null) {
-        const detail = [
-          ...(unseen.length ? [fillText(this.documents.strings.approvalAlso, { files: unseen.join(", ") })] : []),
-          ...(request.grantRoot !== null ? [fillText(this.documents.strings.approvalGrant, { folder: request.grantRoot })] : []),
-        ].join("\n");
-        const answer = await vscode.window.showWarningMessage(
-          this.documents.strings.approvalWhole, { modal: true, detail }, this.documents.strings.approvalAccept);
-        if (answer !== this.documents.strings.approvalAccept) return null;
-        // The question can stay open for long: what was agreed to must still be what is asked.
-        if (this.pending.get(JSON.stringify(request.id)) !== request || !this.documents.current(shown)) {
-          return this.documents.strings.approvalGone;
-        }
-        const now = this.refusal(request, decision);
-        if (now) return now;
-      }
+      if (!this.showsAll(shown, request)) return this.documents.strings.approvalPartial;
     }
     try {
       await this.send({ id: request.id, result: { decision } });
@@ -257,21 +318,23 @@ export class ApprovalSession {
     const request = this.pending.get(key);
     if (!request) return;
     this.pending.delete(key);
-    const [turn, item] = JSON.parse(request.item) as [string, string];
-    this.documents.close(this, turn, item);
+    if (request.item !== null) {
+      const [turn, item] = JSON.parse(request.item) as [string, string];
+      this.documents.close(this, turn, item);
+    }
     this.changed();
   }
 
   /** The unsaved files among the item's own; every unsaved file when the item's files are not known. */
-  private dirtyIn(item: string): vscode.Uri[] {
+  private dirtyIn(item: string | null): vscode.Uri[] {
     const dirty = dirtyFiles();
-    const changes = this.items.get(item)?.changes;
+    const changes = item === null ? null : this.items.get(item)?.changes;
     if (!changes) return [...dirty.values()];
     const files = new Set(changes.flatMap(({ source, target }) => [canonicalFile(source), canonicalFile(target)]));
     return [...dirty].filter(([file]) => files.has(file)).map(([, uri]) => uri);
   }
 
-  private dirtyBlock(item: string): string | null {
+  private dirtyBlock(item: string | null): string | null {
     const [first] = this.dirtyIn(item);
     return first ? fillText(this.documents.strings.approvalDirty, { file: vscode.workspace.asRelativePath(first) }) : null;
   }
