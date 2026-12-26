@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 // The whole window (tracker #262): <App /> against a fake desktop bridge, one message typed into the
 // composer and sent, and the app-server requests that must leave the window for it.
+// Its shortcuts too (#3067 #3160 #3049 #3055 #3109): a key pressed the way a keyboard delivers it, from
+// the focused element up to the window, and what the user gets for it.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,9 +19,20 @@ const THREAD = {
   id: "thread-1", preview: "", cwd: "/scratch/ask/1", createdAt: 1, updatedAt: 1, name: null, turns: [],
   status: { type: "idle" }, modelProvider: "ragon", source: "vscode",
 };
+/** The one turn of a chat on screen: an answer with a code block at the start and another at the end. */
+const REPLY = {
+  id: "turn-1", status: "completed", error: null, diff: null,
+  items: [{ id: "item-1", type: "agentMessage", text: "Before.\n\n```sh\necho first\n```\n\nBetween.\n\n```sh\necho last\n```\n\nAfter." }],
+};
+
+/** What `model/list` says of the served model: the efforts it takes, and the one it uses until the user chooses. */
+const MODEL = {
+  id: "test-model", model: "test-model", displayName: "Test model", description: "",
+  supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }], defaultReasoningEffort: "medium",
+};
 
 /** The main process and, behind `work/send`, the app-server: it answers every request it reads. */
-function fakeBridge({ stallFirstInitialize = false } = {}) {
+function fakeBridge({ stallFirstInitialize = false, answers: more = {} }: { stallFirstInitialize?: boolean; answers?: Record<string, unknown> } = {}) {
   const requests: Request[] = [];
   const answers: Record<string, unknown> = {
     "thread/start": { thread: THREAD },
@@ -31,6 +44,7 @@ function fakeBridge({ stallFirstInitialize = false } = {}) {
     "configRequirements/read": { requirements: null },
     "collaborationMode/list": { data: [] },
     "fs/readDirectory": { entries: [] },
+    ...more,
   };
   window.ragonWindowType = "electron";
   window.electronBridge = {
@@ -55,6 +69,8 @@ function fakeBridge({ stallFirstInitialize = false } = {}) {
 
 let host: HTMLDivElement;
 let root: Root;
+/** Puts the real clipboard back after a test that gave the window one of its own; null when none did. */
+let restoreClipboard: (() => void) | null = null;
 
 beforeEach(() => {
   localStorage.clear();
@@ -69,8 +85,12 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  // A test may have opened the window on Work, or a shortcut moved its address: back to where the page starts.
+  window.location.hash = "";
   delete window.electronBridge;
   delete window.ragonWindowType;
+  restoreClipboard?.();
+  restoreClipboard = null;
   vi.unstubAllGlobals();
 });
 
@@ -79,6 +99,29 @@ function type(textarea: HTMLTextAreaElement, text: string): void {
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
   setter.call(textarea, text);
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+type KeyMods = Pick<KeyboardEventInit, "altKey" | "ctrlKey" | "shiftKey" | "metaKey">;
+
+/** Presses a key: it starts at the focused element, as a pressed key does, and bubbles up to the window's handler. */
+async function press(key: string, mods: Partial<KeyMods> = {}): Promise<void> {
+  await act(async () => {
+    // With nothing focused the page itself is where the key lands.
+    const focused = document.activeElement;
+    (focused?.isConnected ? focused : document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...mods }));
+  });
+}
+
+/** A clipboard the test can read back: what the window wrote is in the mock's calls. The real one is put back in afterEach. */
+function fakeClipboard() {
+  const before = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = vi.fn(async (_text: string) => undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true, writable: true });
+  restoreClipboard = () => {
+    if (before) Object.defineProperty(navigator, "clipboard", before);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  };
+  return writeText;
 }
 
 describe("App", () => {
@@ -234,6 +277,39 @@ describe("App", () => {
     // A command, not a message: nothing is asked of the agent.
     expect(requests.filter((r) => r.method === "turn/start" || r.method === "thread/start")).toEqual([]);
     expect(host.textContent).not.toContain("already works in the local checkout");
+  });
+
+  // The effort the turn starts with is the one chosen in the composer (tracker #3473).
+  it("starts the turn at the effort chosen in the composer's model menu", async () => {
+    const requests = fakeBridge({ answers: { "model/list": { data: [MODEL] } } });
+    await act(async () => root.render(<App />));
+    // Until the user chooses, the chip shows the model's own effort.
+    await vi.waitFor(() => expect(host.querySelector(".model-chip .model-effort")?.textContent).toBe("Medium"));
+
+    // The chip opens the menu; the effort is chosen under "Reasoning effort".
+    await act(async () => { host.querySelector<HTMLButtonElement>(".model-chip")!.click(); });
+    const high = await vi.waitFor(() => {
+      const found = Array.from(host.querySelectorAll<HTMLButtonElement>(".model-menu button")).find((button) => button.textContent === "High");
+      expect(found).toBeDefined();
+      return found!;
+    });
+    await act(async () => { high.click(); });
+    expect(host.querySelector(".model-menu")).toBeNull();
+    expect(host.querySelector(".model-chip .model-effort")?.textContent).toBe("High");
+
+    const textarea = await vi.waitFor(() => {
+      const found = host.querySelector<HTMLTextAreaElement>(".composer textarea");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await act(async () => type(textarea, "what does this window send?"));
+    await act(async () => { host.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!.click(); });
+
+    await vi.waitFor(() => expect(requests.map((r) => r.method)).toContain("turn/start"));
+    const turn = requests.find((r) => r.method === "turn/start")!;
+    expect(turn.params.threadId).toBe("thread-1");
+    expect(turn.params.effort).toBe("high");
+    expect(JSON.stringify(turn.params.input)).toContain("what does this window send?");
   });
 });
 
@@ -941,5 +1017,372 @@ describe("Settings, through the whole window", () => {
     expect(await create()).toEqual({ draft: true });
     expect(app.to("pr/create")[1]).toEqual({ type: "pr/create", root: FOLDER, draft: { title: COMMIT.subject, body: "", base: null, draft: true }, thread: null });
     expect(ask.mock.calls[1]).toEqual([`Create a pull request on GitHub as you: "${COMMIT.subject}" from this branch, as a draft?`]);
+  });
+});
+
+// Slash commands (tracker #3288 #3300 #3325 #3338 #3356): each typed into the composer as a user types it,
+// Enter on its row of the `/` menu, and what the window then shows or asks for.
+const SLASH_FOLDER = "/scratch/project";
+/** A chat of Work, in a project folder. */
+const CHAT = { ...THREAD, cwd: SLASH_FOLDER };
+/** A subagent `CHAT` started, as the server lists it. */
+const SUBAGENT = { ...CHAT, id: "thread-2", parentThreadId: CHAT.id, agentNickname: "Scout", agentRole: "explorer", createdAt: 2 };
+/** The worktree the main process makes for `CHAT`. */
+const WORKTREE = { root: "/scratch/worktrees/thread-1", cwd: "/scratch/worktrees/thread-1", sourceRoot: SLASH_FOLDER, sourceCwd: SLASH_FOLDER, headSha: "0f1e2d3c4b5a6978", branch: "main" };
+
+/** A message the window sends its main process (`bridge.ts`), by `type`. */
+type MainMessage = { type: string; [field: string]: unknown };
+
+/**
+ * A Work window with `CHAT` open in it. `answers` are the app-server's answers, by method; `main`
+ * answers what the window asks its main process, and returns undefined for a message that is not
+ * its own. `requests` holds every request the server got, `asked` every other message. With `thread`
+ * null, no chat is open.
+ */
+async function openWorkChat(answers: Record<string, unknown> = {}, main?: (message: MainMessage) => unknown, thread: string | null = CHAT.id) {
+  const requests = fakeBridge();
+  window.location.hash = "#work";
+  const forward = window.electronBridge!.sendMessageFromView;
+  const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
+  const served: Record<string, unknown> = { "thread/list": { data: [CHAT], nextCursor: null }, "thread/resume": { thread: CHAT }, ...answers };
+  const asked: MainMessage[] = [];
+  window.electronBridge!.sendMessageFromView = async (sent) => {
+    const message = sent as MainMessage & { message?: Request };
+    if (message.type === "work/target") return { cwd: null, thread };
+    if (message.type === "work/send") {
+      const request = message.message;
+      if (request && request.method in served) {
+        requests.push(request);
+        queueMicrotask(() => say({ id: request.id, result: served[request.method] }));
+        return undefined;
+      }
+    } else {
+      asked.push(message);
+      const answer = main?.(message);
+      if (answer !== undefined) return answer;
+    }
+    return forward(sent);
+  };
+  await act(async () => root.render(<App />));
+  await vi.waitFor(() => {
+    expect(host.querySelector(".composer textarea")).not.toBeNull();
+    if (thread) expect(host.querySelector(".worktree-header")).not.toBeNull();
+  });
+  return { requests, asked };
+}
+
+/** Sets a textarea the way typing does, the caret at the end (where the `/` menu reads from), so React sees the change. */
+function typeAtEnd(textarea: HTMLTextAreaElement, text: string): void {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, text);
+  textarea.setSelectionRange(text.length, text.length);
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+/** The composer's box for typing, as it is on screen now (the window may have drawn it again since). */
+function box(): HTMLTextAreaElement {
+  return host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+}
+
+/** Types `/name` as a user does, then presses Enter on the row the `/` menu offers for it. */
+async function runSlash(name: string): Promise<void> {
+  await act(async () => { typeAtEnd(box(), `/${name}`); });
+  await vi.waitFor(() => expect(host.querySelector('.completions[aria-label="Commands"] .completion-label')?.textContent).toBe(`/${name}`));
+  await act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+}
+
+/** What a slash command printed (the panel above the turns), once it is on screen. */
+function infoPanel(title: string): Promise<HTMLElement> {
+  return vi.waitFor(() => {
+    const found = host.querySelector<HTMLElement>(`.info-panel[aria-label="${title}"]`);
+    expect(found).not.toBeNull();
+    return found!;
+  });
+}
+
+/** The header's chip that says where the chat works, once the header knows its folder. */
+async function locationChip(): Promise<HTMLElement> {
+  await vi.waitFor(() => expect(host.querySelector(".chip.location")).not.toBeNull());
+  return host.querySelector<HTMLElement>(".chip.location")!;
+}
+
+/** The main process's worktrees and git: every folder is a repository of its own, on `main`. */
+const slashMainProcess = (message: MainMessage): unknown => {
+  if (message.type === "git/repos") return [message.cwd];
+  if (message.type === "git/status") return { root: message.root, branch: "main", head: null, upstream: null, ahead: 0, behind: 0, files: [] };
+  if (message.type === "worktree/create") return WORKTREE;
+  if (message.type === "worktree/handoff") return { snapshot: null };
+  if (message.type === "prefs/write") return message.values;
+  return undefined;
+};
+
+describe("slash commands typed into the composer", () => {
+  // Each test opens Work (`#work`): the hash is put back, as the bridge is above.
+  afterEach(() => { window.location.hash = ""; });
+
+  it("/permissions shows what the agent may do without asking, and a choice there is the one in use (#3288)", async () => {
+    await openWorkChat();
+    await runSlash("permissions");
+    const panel = await infoPanel("Permissions");
+    expect(Array.from(panel.querySelectorAll(".info-list button"), (button) => button.textContent)).toEqual(["Ask for approval (in use)", "Full access", "Read only"]);
+    await act(async () => { panel.querySelectorAll<HTMLButtonElement>(".info-list button")[1].click(); });
+    await vi.waitFor(() => expect(host.querySelector(".info-panel")).toBeNull());
+    expect(host.querySelector(".permission-chip")?.getAttribute("aria-label")).toBe("Change permissions: Full access");
+  });
+
+  it("/mention puts @ into the composer, which finds a file of this folder and inserts it (#3300)", async () => {
+    const { requests } = await openWorkChat({
+      fuzzyFileSearch: { files: [{ root: SLASH_FOLDER, path: "src/app.ts", file_name: "app.ts", match_type: "file", score: 1, indices: null }] },
+    });
+    await runSlash("mention");
+    await vi.waitFor(() => expect(box().value).toBe("@"));
+    // What the @ is for: the next letters search this chat's folder, and Enter inserts the file.
+    await act(async () => { typeAtEnd(box(), "@app"); });
+    await vi.waitFor(() => expect(requests.find((request) => request.method === "fuzzyFileSearch")?.params).toEqual({ query: "app", roots: [SLASH_FOLDER], cancellationToken: "composer" }));
+    await vi.waitFor(() => expect(host.querySelector('.completions[aria-label="Files"] .completion-label')?.textContent).toBe("app.ts"));
+    await act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(box().value).toBe("@src/app.ts ");
+  });
+
+  it("/diff shows how this folder differs from its remote branch (#3325)", async () => {
+    const { requests } = await openWorkChat({ gitDiffToRemote: { sha: "0123456789abcdef", diff: "--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old line\n+new line" } });
+    await runSlash("diff");
+    const panel = await infoPanel("Against 0123456789");
+    expect(requests.find((request) => request.method === "gitDiffToRemote")?.params).toEqual({ cwd: SLASH_FOLDER });
+    expect(panel.querySelector("pre.diff .del")?.textContent).toBe("-old line\n");
+    expect(panel.querySelector("pre.diff .add")?.textContent).toBe("+new line\n");
+  });
+
+  it("/diff says so when the folder is no different from its remote branch (#3325)", async () => {
+    const { requests } = await openWorkChat({ gitDiffToRemote: { diff: "" } });
+    await runSlash("diff");
+    const panel = await infoPanel("Against the remote");
+    expect(panel.textContent).toContain("No differences.");
+    expect(requests.find((request) => request.method === "gitDiffToRemote")?.params).toEqual({ cwd: SLASH_FOLDER });
+  });
+
+  it("/agents shows this chat's subagents again, to open them (#3338)", async () => {
+    const { requests } = await openWorkChat({ "thread/list": { data: [CHAT, SUBAGENT], nextCursor: null }, "thread/read": { thread: SUBAGENT } });
+    const findPanel = () => host.querySelector<HTMLElement>('.subagents[aria-label="Subagents"]');
+    /** The panel, once it is on screen. */
+    const shown = async () => {
+      await vi.waitFor(() => expect(findPanel()).not.toBeNull());
+      return findPanel()!;
+    };
+    let panel = await shown();
+    expect(panel.textContent).toContain("Scout");
+    await act(async () => { panel.querySelector<HTMLButtonElement>('[aria-label="Hide the subagents"]')!.click(); });
+    await vi.waitFor(() => expect(findPanel()).toBeNull());
+
+    await runSlash("agents");
+    panel = await shown();
+    expect(panel.textContent).toContain("Scout");
+    expect(host.querySelector(".info-panel")).toBeNull();
+    const open = Array.from(panel.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent === "Open");
+    await act(async () => { open!.click(); });
+    await vi.waitFor(() => expect(requests.find((request) => request.method === "thread/read" && request.params.threadId === "thread-2")?.params).toEqual({ threadId: "thread-2", includeTurns: true }));
+  });
+
+  it("/agents stops a working subagent from the panel it reopens (#3338)", async () => {
+    const { requests } = await openWorkChat({ "thread/list": { data: [CHAT, SUBAGENT], nextCursor: null } });
+    const findPanel = () => host.querySelector<HTMLElement>('.subagents[aria-label="Subagents"]');
+    await vi.waitFor(() => expect(findPanel()).not.toBeNull());
+    await act(async () => { findPanel()!.querySelector<HTMLButtonElement>('[aria-label="Hide the subagents"]')!.click(); });
+    await runSlash("agents");
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: {
+        method: "turn/started", params: { threadId: SUBAGENT.id, turn: { id: "turn-scout", items: [], status: "inProgress", error: null } },
+      } } }));
+    });
+    const stop = await vi.waitFor(() => {
+      const found = Array.from(findPanel()!.querySelectorAll<HTMLButtonElement>("button")).find((entry) => entry.textContent === "Stop");
+      expect(found).toBeDefined();
+      return found!;
+    });
+    await act(async () => { stop.click(); });
+    await vi.waitFor(() => expect(requests.filter((request) => request.method === "turn/interrupt").map((request) => request.params))
+      .toEqual([{ threadId: SUBAGENT.id, turnId: "turn-scout" }]));
+  });
+
+  it("opens the waiting chat from the strip and brings that chat's approval card into view (#3476)", async () => {
+    const OTHER = { ...CHAT, id: "thread-9", name: "The other chat", preview: "The other chat" };
+    const scrolled: string[] = [];
+    const scroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      if (this.classList.contains("approval")) scrolled.push(this.textContent ?? "");
+    };
+    try {
+      await openWorkChat({ "thread/list": { data: [CHAT, OTHER], nextCursor: null }, "thread/read": { thread: OTHER }, "thread/resume": { thread: CHAT } });
+      const ask = (id: number, threadId: string, command: string) => ({
+        id, method: "item/commandExecution/requestApproval",
+        params: { threadId, turnId: `turn-${id}`, itemId: `item-${id}`, command, cwd: SLASH_FOLDER },
+      });
+      await act(async () => {
+        for (const payload of [ask(901, CHAT.id, "echo mine"), ask(902, OTHER.id, "echo theirs")]) {
+          window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
+        }
+      });
+      const jump = await vi.waitFor(() => {
+        const found = host.querySelector<HTMLButtonElement>('.approval-strip-thread[title="Open The other chat and jump to its approval card"]');
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      expect(host.querySelector(".approval")?.textContent).toContain("echo mine");
+      await act(async () => { jump.click(); });
+      await vi.waitFor(() => expect(host.querySelector(".approval")?.textContent).toContain("echo theirs"));
+      await vi.waitFor(() => expect(scrolled.at(-1)).toContain("echo theirs"));
+    } finally {
+      HTMLElement.prototype.scrollIntoView = scroll;
+    }
+  });
+
+  it("/agents says when the chat has started no subagents (#3338)", async () => {
+    await openWorkChat();
+    await runSlash("agents");
+    expect((await infoPanel("Subagents")).textContent).toContain("This chat has started no subagents.");
+  });
+
+  it("/worktree hands this chat off to a worktree of its own (#3356)", async () => {
+    const { asked } = await openWorkChat({}, slashMainProcess);
+    const worktreeCalls = () => asked.filter((message) => message.type.startsWith("worktree/"));
+    expect((await locationChip()).textContent).toBe("local · main");
+
+    await runSlash("worktree");
+    await vi.waitFor(() => expect(host.querySelector(".chip.location")?.textContent ?? "").toContain("worktree · main"));
+    expect((await locationChip()).getAttribute("title")).toBe(WORKTREE.root);
+    expect(worktreeCalls()).toEqual([
+      { type: "worktree/create", sourceCwd: SLASH_FOLDER, base: null, withChanges: false, root: null },
+      { type: "worktree/bind", checkout: WORKTREE.root, thread: CHAT.id },
+      { type: "worktree/handoff", direction: "toWorktree", worktree: WORKTREE.root, local: SLASH_FOLDER, root: null, thread: CHAT.id },
+    ]);
+    // The chat is remembered as working there.
+    const saved = () => asked.filter((message) => message.type === "prefs/write")
+      .map((message) => (message.values as { worktreeThreads?: Record<string, { location: string }> } | undefined)?.worktreeThreads?.[CHAT.id]);
+    expect(saved()).toContainEqual({ checkout: WORKTREE.root, cwd: WORKTREE.cwd, source: SLASH_FOLDER, sourceCwd: SLASH_FOLDER, location: "worktree", snapshot: null });
+
+    // Again, nothing moves: the chat already works in its worktree.
+    await runSlash("worktree");
+    await vi.waitFor(() => expect(host.querySelector(".toasts")?.textContent ?? "").toContain("This chat already works in its worktree."));
+    expect(worktreeCalls()).toHaveLength(3);
+  });
+
+  it("/worktree, with no chat open, says so and asks the main process for nothing (#3356)", async () => {
+    const { asked } = await openWorkChat({}, slashMainProcess, null);
+    await runSlash("worktree");
+    await vi.waitFor(() => expect(host.querySelector(".toasts")?.textContent ?? "").toContain("Open a chat to hand it off to a worktree."));
+    expect(asked.filter((message) => message.type.startsWith("worktree/"))).toEqual([]);
+  });
+});
+
+describe("Shortcuts of the whole window", () => {
+  it("puts the cursor back in the message box for Alt+L (#3067)", async () => {
+    fakeBridge();
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => {
+      const found = host.querySelector<HTMLTextAreaElement>(".composer textarea");
+      expect(found?.disabled).toBe(false);
+    });
+    // The user has gone elsewhere in the window: another of its controls holds the focus.
+    const elsewhere = host.querySelector<HTMLButtonElement>(".add-button");
+    expect(elsewhere).not.toBeNull();
+    await act(async () => elsewhere!.focus());
+    expect(document.activeElement).toBe(elsewhere);
+
+    await press("l", { altKey: true });
+
+    // The message box on screen has the focus back.
+    await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector(".composer textarea")));
+  });
+
+  it("switches to Ask for Alt+Shift+1 (#3160)", async () => {
+    window.location.hash = "#work";
+    fakeBridge();
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(host.querySelector(".work.view-work")).not.toBeNull());
+    expect(host.querySelector(".work.view-ask")).toBeNull();
+
+    await press("1", { altKey: true, shiftKey: true });
+
+    await vi.waitFor(() => expect(host.querySelector(".work.view-ask")).not.toBeNull());
+    expect(host.querySelector(".work.view-work")).toBeNull();
+  });
+
+  it("starts a new chat in no project for Ctrl+Alt+O (#3049)", async () => {
+    const HOME = "/home/user";
+    // What the window asked its main process: the home folder is its to answer.
+    const asked: string[] = [];
+    const requests = fakeBridge();
+    const bridge = window.electronBridge!;
+    const answer = bridge.sendMessageFromView;
+    bridge.sendMessageFromView = async (sent) => {
+      const kind = (sent as { type: string }).type;
+      asked.push(kind);
+      return kind === "app/home" ? HOME : answer(sent);
+    };
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(host.querySelector(".work.view-ask")).not.toBeNull());
+
+    await press("o", { ctrlKey: true, altKey: true });
+
+    // Work's page for a chat not started yet, in the home folder: no project's.
+    await vi.waitFor(() => expect(host.querySelector(".work.view-work .work-empty p")?.textContent).toBe(HOME));
+    expect(asked).toContain("app/home");
+    expect(host.querySelector(".work.view-ask")).toBeNull();
+    expect(host.querySelector(".thread-pane .turns .turn")).toBeNull();
+    // Sent from that page, the first message starts a chat in the home folder, for no project.
+    const textarea = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => type(textarea, "where does this chat work?"));
+    await act(async () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!.click());
+    await vi.waitFor(() => expect(requests.map((request) => request.method)).toContain("turn/start"));
+    const started = requests.find((request) => request.method === "thread/start")!.params;
+    expect(started).toMatchObject({ cwd: HOME });
+    expect(started).not.toHaveProperty("projectId");
+  });
+
+  it("opens quick chat, an empty question in Ask, for Ctrl+Alt+N (#3055)", async () => {
+    window.location.hash = "#work";
+    fakeBridge();
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(host.querySelector(".work.view-work")).not.toBeNull());
+    // The list of chats is open over the page, as it is on a narrow window.
+    await act(async () => host.querySelector<HTMLButtonElement>(".menu-toggle")!.click());
+    await vi.waitFor(() => expect(host.querySelector(".work.drawer-open")).not.toBeNull());
+
+    await press("n", { ctrlKey: true, altKey: true });
+
+    // Ask's page for a question not asked yet, with nothing typed and the list closed.
+    await vi.waitFor(() => expect(host.querySelector(".work.view-ask .ask-empty")).not.toBeNull());
+    expect(host.querySelector(".work.view-work")).toBeNull();
+    expect(host.querySelector(".work.drawer-open")).toBeNull();
+    expect(host.querySelector(".thread-pane .turns .turn")).toBeNull();
+    expect(host.querySelector<HTMLTextAreaElement>(".composer textarea")?.value).toBe("");
+  });
+
+  it("copies the last code block of the reply for Ctrl+Shift+; (#3109)", async () => {
+    const writeText = fakeClipboard();
+    fakeBridge();
+    const bridge = window.electronBridge!;
+    const answer = bridge.sendMessageFromView;
+    bridge.sendMessageFromView = async (sent) => {
+      const message = sent as { type: string; message?: Request };
+      if (message.type === "work/target") return { cwd: null, thread: THREAD.id };
+      const request = message.message;
+      if (message.type !== "work/send" || request?.method !== "thread/resume") return answer(sent);
+      // The chat as the server knows it: the answer with its two code blocks.
+      queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", {
+        data: { channel: "work://message", payload: { id: request.id, result: { thread: { ...THREAD, turns: [REPLY] } } } },
+      })));
+      return undefined;
+    };
+    window.location.hash = "#work";
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(document.querySelectorAll(".thread-pane .turns pre")).toHaveLength(2));
+    expect(writeText).not.toHaveBeenCalled();
+
+    await press(";", { ctrlKey: true, shiftKey: true });
+
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const written = String(writeText.mock.calls[0][0]);
+    // The block's last newline, which the shortcut strips, can reach the clipboard as a space here (happy-dom's innerText).
+    expect(written.replace(/\s+$/, "")).toBe("echo last");
   });
 });

@@ -2448,6 +2448,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const home = await bridge.homeFolder();
       showView("work");
+      setNewProject(null);
       setNewCwd(home);
     } catch (error) {
       notice(error);

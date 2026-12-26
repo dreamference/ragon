@@ -576,9 +576,9 @@
 /desktop/ui/src/ReviewPane.test.tsx             @dreamference/desktop
 /desktop/ui/src/adminPrompt.window.test.tsx       @dreamference/desktop
 /desktop/ui/src/admin/restRequest.ts             @dreamference/desktop
-/desktop/ui/src/admin/pageControls.ts             @dreamference/desktop
-/desktop/ui/src/admin/pythonAdmin.ts              @dreamference/desktop
-/desktop/ui/src/admin/pythonAdmin.test.ts         @dreamference/desktop
+/desktop/ui/src/admin/pageControls.testkit.ts             @dreamference/desktop
+/desktop/ui/src/admin/pythonAdmin.testkit.ts              @dreamference/desktop
+/desktop/ui/src/admin/pythonAdmin.testkit.test.ts         @dreamference/desktop
 /desktop/ui/src/admin/restRequest.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/restRequestEdges.test.ts    @dreamference/desktop
 /desktop/ui/src/admin/v1Send.ts                  @dreamference/desktop
@@ -1001,6 +1001,7 @@
 /ragon-rs/src/node_advertise_macos.rs            @dreamference/nodes
 /ragon-rs/src/node_advertise_windows.rs          @dreamference/nodes
 /ragon-rs/src/node_job_macos.rs                  @dreamference/nodes
+/ragon-rs/vectors/advisor/                       @dreamference/nodes
 /ragon-rs/vectors/node-txt-keys.json             @dreamference/nodes
 /ragon-rs/vectors/node-choice-refusals.txt      @dreamference/nodes
 /ragon-rs/src/metal_recipe.rs                   @dreamference/nodes
@@ -1423,6 +1424,7 @@
 /tests/test_windows_qa_launcher_parts.py      @dreamference/release
 /tests/test_box_proofs.py                     @dreamference/quality
 /desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop
+/desktop/ui/src/admin/pages/energy/energyControls.test.tsx @dreamference/desktop
 /tests/test_model_gate_cloud_task_store_edges.py    @dreamference/quality
 /tests/test_accounts_key_rollover_through_secondary.py  @dreamference/nodes @dreamference/security
 /tests/test_night_shift_remote_gate_authority.py  @dreamference/nodes @dreamference/security

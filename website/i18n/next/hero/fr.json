@@ -7,6 +7,7 @@
   "hero.requirements": "Vérifiez si votre machine peut faire tourner Ragon",
   "hero.intro": "Ragon exécute l'IA sur votre propre machine, sans compte cloud.",
   "hero.github": "GitHub",
+  "hero.whitepaper": "Lire le livre blanc",
   "hero.label": "Un moteur d’IA local, prêt à l’emploi. Entièrement compatible avec Claude et Codex.",
   "hero.platforms": "Il s’exécute entièrement sur votre DGX Spark, votre Mac Apple silicon ou votre PC AMD Ryzen AI Max."
 }
