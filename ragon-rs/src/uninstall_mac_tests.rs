@@ -900,7 +900,8 @@ fn what_stays_of_the_accounts_is_given_to_root_before_it_goes() {
     let other = node();
     write(&other.root().join("Users/_ragon"), &account(Path::new("/var/elsewhere"), 401));
     other.remove();
-    assert!(!other.log().contains("chown"), "{}", other.log());
+    // No chown of its own, in a command or in a find; the record's rewrite has the word in its script.
+    assert!(!other.log().lines().any(|line| line.starts_with("chown") || line.contains("-exec chown")), "{}", other.log());
 }
 
 /// The third review of #269 (rel12-review-269-3), six points, a test or more each; the fifth is in
