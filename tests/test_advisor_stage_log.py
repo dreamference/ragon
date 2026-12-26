@@ -76,7 +76,7 @@ def test_a_known_refusal_uses_fixed_wording(home: Path, line: str, reason: str) 
         "ragon-glm53-pair: no 192.0.2.7:7611",
         "stage 1: at [2001:db8::7]:7611 or fe80::1%en0",
         "stage 1: resolve mini-c.local: unknown",
-        r"ragon-glm53-pair: cannot read C:\Users\example\k",
+        r"ragon-glm53-pair: cannot read C:\Users\user\k",
         "ragon-mac-stage: refused: std::bad_alloc at 12:30",
         "ragon-mac-stage: refused: advisor stage 1 needs private MiB and must leave 10 MiB available",
         "stage 1: stage private is not there: x",
