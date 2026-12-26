@@ -5,12 +5,29 @@
 //!
 //! Another administrator of the same computer may have installed the node: what belongs to an account
 //! that is one now is taken over, and said. Every other owner is refused, with the way to go on.
+//!
+//! The rule for a private folder, the web home or a sidecar's own, and for all that is in it
+//! (`close_private`; one test for each line of it below):
+//!
+//! | | |
+//! |---|---|
+//! | who may own an entry | the service, SYSTEM, the Administrators. What an administrator's own account owns is given to the Administrators. Any other owner is refused, and so is one of whom it is not known whether they are an administrator |
+//! | who may change or read it | the service, SYSTEM, the Administrators, as far as its list lets them: nobody is let in anew |
+//! | the folder itself | what it takes from the folder above goes; an entry of its own that lets another account in is refused |
+//! | an install | the owners of all of it; what somebody else may change is refused, who else may only read it is shut out |
+//! | an update, the service stopped | the owners of all of it; everybody else is shut out, from reading and from changing |
+//! | an update beside a running service | the folder itself alone: the service could put another file in the place of one just looked at |
+//! | an owner or a list that cannot be read, or a link | refused, on an install and on an update |
+//!
+//! Whatever is refused at the first look is refused before anything in that folder was changed. A second
+//! look after the closing asks the same again of what is there then.
 
 use std::path::{Path, PathBuf};
 
 use crate::kept_rights::{CHANGES_IT, Entry, List, below, closed, plain, private, readable, sddl};
 use crate::sidecar_run::{
-    Access, SID_ADMINISTRATORS, SID_SYSTEM, is_there, nobody_else_writes, only_theirs,
+    Access, SID_ADMINISTRATORS, SID_SYSTEM, dacl_is_private, is_there, no_link_in,
+    nobody_else_writes, only_theirs,
 };
 
 const BELIEVED: &str =
@@ -54,10 +71,22 @@ pub struct Trust<'a> {
 pub enum Reach {
     /// The folder itself: the service may be at work in it.
     Itself,
-    /// Also who else may read what is in it: the service is stopped.
-    Readers,
-    /// All in it, its owners too: the service never ran.
+    /// All in it, whose it is too, and everybody else is shut out: the service is stopped.
+    Kept,
+    /// All in it; what somebody else may change is refused: the service never ran.
     All,
+}
+
+/// What a look asks of each place, beside whose it is.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    /// Nothing: who else is let in is about to be shut out.
+    Owner,
+    /// Who may change a file. Until it is closed a folder may admit others by what it inherits; what
+    /// they made in it is theirs, and refused for that.
+    Before,
+    /// Who may change it, and who may read it where that is asked.
+    Closed,
 }
 
 /// What a look found in another administrator's or the installer's name: the place and the owner.
@@ -98,11 +127,10 @@ fn strangers(places: &[(PathBuf, String)], trust: &Trust) -> Vec<String> {
         .collect()
 }
 
-/// Whether one of `trusted` owns each of `places` and nobody else may change it. Until they are `closed`
-/// a folder may admit others by what it inherits; what they made in it is theirs, and refused for that.
+/// Whether one of `trusted` owns each of `places`, and what else `asked` says.
 fn look(
     places: &[PathBuf],
-    closed: bool,
+    asked: Look,
     trust: &Trust,
     rights: impl Fn(&Path) -> Result<Access, String>,
 ) -> Result<Theirs, String> {
@@ -111,7 +139,7 @@ fn look(
         let Access {
             owner, mut aces, ..
         } = rights(place)?;
-        if !closed && place.is_dir() {
+        if asked == Look::Owner || asked == Look::Before && place.is_dir() {
             aces.clear();
         }
         let refused = |why: String| format!("{}: {why}. {BELIEVED}", place.display());
@@ -129,9 +157,8 @@ fn look(
         let reads = |(kind, sid, mask): &&(u8, String, u32)| {
             *kind == 0 && *mask != 0 && !trust.readers.contains(&sid.as_str())
         };
-        if let (true, false, Some((_, sid, _))) =
-            (closed, trust.readers.is_empty(), aces.iter().find(reads))
-        {
+        let private = asked == Look::Closed && !trust.readers.is_empty();
+        if let (true, Some((_, sid, _))) = (private, aces.iter().find(reads)) {
             return Err(refused(format!("another account ({sid}) may read it")));
         }
         if ![SID_SYSTEM, SID_ADMINISTRATORS].contains(&owner.as_str()) {
@@ -150,7 +177,19 @@ pub fn close_between(
     rights: impl Fn(&Path) -> Result<Access, String>,
     close: impl FnOnce(&Theirs) -> Result<(), String>,
 ) -> Result<(), String> {
-    let theirs = look(&places(folder, deep)?, false, trust, &rights)?;
+    close_after(Look::Before, folder, deep, trust, rights, close)
+}
+
+/// [`close_between`] with what the `first` look asks.
+fn close_after(
+    first: Look,
+    folder: &Path,
+    deep: bool,
+    trust: &Trust,
+    rights: impl Fn(&Path) -> Result<Access, String>,
+    close: impl FnOnce(&Theirs) -> Result<(), String>,
+) -> Result<(), String> {
+    let theirs = look(&places(folder, deep)?, first, trust, &rights)?;
     close(&theirs)?;
     let now = places(folder, deep)?;
     if now.is_empty() {
@@ -159,7 +198,7 @@ pub fn close_between(
             folder.display()
         ));
     }
-    look(&now, true, trust, &rights).map(|_| ())
+    look(&now, Look::Closed, trust, &rights).map(|_| ())
 }
 
 /// The folder that the state folder lies in: whoever may write there puts a web home or settings beside
@@ -299,16 +338,139 @@ pub fn shut_out(
     Ok(changed)
 }
 
+/// The accounts of this node: the service's and the one that installs or updates it.
+pub struct Accounts {
+    pub service: String,
+    pub installer: String,
+}
+
+impl Accounts {
+    fn trusted(&self) -> [&str; 4] {
+        [
+            SID_SYSTEM,
+            SID_ADMINISTRATORS,
+            &self.service,
+            &self.installer,
+        ]
+    }
+
+    /// Has `give` give the Administrators what an administrator's own account has: whoever stops being
+    /// one could otherwise still open it to others.
+    fn take(
+        &self,
+        theirs: &Theirs,
+        give: impl Fn(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for (place, owner) in theirs.iter().filter(|(_, owner)| *owner != self.service) {
+            give(place)?;
+            if *owner != self.installer {
+                println!(
+                    "{}: it belonged to {owner}, an administrator of this computer, and belongs to the Administrators now",
+                    place.display()
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What [`close_private`] asks of the computer, and has it do to one place.
+pub trait Computer {
+    /// Whose a place is, and its access list.
+    fn listed(&self, place: &Path) -> Result<(String, List), String>;
+    /// Sets the list of one place, and of nothing below it.
+    fn set_list(&self, place: &Path, sddl: &str) -> Result<(), String>;
+    /// Whether an account is an administrator of this computer.
+    fn administrator(&self, sid: &str) -> Result<bool, String>;
+    /// Gives a place to the Administrators.
+    fn give(&self, place: &Path) -> Result<(), String>;
+    /// Makes the folder itself, where there is none, and has it be the Administrators' and private.
+    fn close(&self, folder: &Path) -> Result<(), String>;
+}
+
+/// Makes one folder private to the service, SYSTEM and the Administrators, who own it from then on, and
+/// reads back what it has. `reach` tells how much of what is in it is looked at and closed too: the rule
+/// at the top of this file.
+pub fn close_private(
+    folder: &Path,
+    accounts: &Accounts,
+    reach: Reach,
+    on: &impl Computer,
+) -> Result<(), String> {
+    let service = &accounts.service;
+    no_link_in(folder)?;
+    let trusted = accounts.trusted();
+    let trust = Trust {
+        sids: &trusted,
+        administrator: &|sid| on.administrator(sid),
+        readers: &[SID_SYSTEM, SID_ADMINISTRATORS, service],
+    };
+    let first = if reach == Reach::All {
+        Look::Before
+    } else {
+        Look::Owner
+    };
+    let rights = |place: &Path| {
+        let (owner, list) = on.listed(place)?;
+        Ok(Access {
+            owner,
+            aces: list
+                .entries
+                .into_iter()
+                .map(|e| (e.kind, e.sid, e.mask))
+                .collect(),
+            file: (0, 0),
+            content: None,
+        })
+    };
+    close_after(
+        first,
+        folder,
+        reach == Reach::All,
+        &trust,
+        rights,
+        |theirs| {
+            accounts.take(theirs, |place| on.give(place))?;
+            on.close(folder)?;
+            if reach == Reach::Itself {
+                return Ok(());
+            }
+            let shut = shut_out(
+                folder,
+                reach == Reach::Kept,
+                service,
+                &trusted,
+                theirs,
+                |place| on.listed(place),
+                |place, sddl| on.set_list(place, sddl),
+            )?;
+            if let Some(first) = shut.first() {
+                println!(
+                    "{}: other accounts were let in here, as in {} more below {}; now only the service, SYSTEM and the Administrators are",
+                    first.display(),
+                    shut.len() - 1,
+                    folder.display()
+                );
+            }
+            Ok(())
+        },
+    )?;
+    let List { protected, entries } = on.listed(folder)?.1;
+    let aces: Vec<_> = entries.into_iter().map(|e| (e.kind, e.sid)).collect();
+    dacl_is_private(protected, &aces, service)
+        .map_err(|why| format!("{}: not private: {why}", folder.display()))
+}
+
 #[cfg(windows)]
 mod on_windows {
     use super::{
-        List, Reach, Theirs, Trust, close_between, close_root, close_tree, look, places, same,
-        shut_out, strangers,
+        Accounts, Computer, List, Look, Reach, Trust, close_private, close_root, close_tree, look,
+        places, same, strangers,
     };
     use crate::kept_rights::{judged, passed_on};
     use crate::sidecar::SETTINGS_FILE;
     use crate::sidecar_run::{
-        Access, SID_ADMINISTRATORS, SID_SYSTEM, dacl_is_private, no_link_in, private_dir_args, win,
+        Access, SID_ADMINISTRATORS, SID_SYSTEM, no_link_in, private_dir_args, win,
     };
     use std::path::{Path, PathBuf};
 
@@ -336,12 +498,6 @@ mod on_windows {
         win::listed(place).map(|(access, list)| (access.owner, list))
     }
 
-    /// The accounts of this node: the service's and the one that installs or updates it.
-    struct Accounts {
-        service: String,
-        installer: String,
-    }
-
     impl Accounts {
         fn of(account: &str) -> Result<Self, String> {
             Ok(Self {
@@ -349,30 +505,10 @@ mod on_windows {
                 installer: crate::windows_service::current_user_sid().map_err(|e| e.to_string())?,
             })
         }
+    }
 
-        fn trusted(&self) -> [&str; 4] {
-            [
-                SID_SYSTEM,
-                SID_ADMINISTRATORS,
-                &self.service,
-                &self.installer,
-            ]
-        }
-
-        /// Gives the Administrators what an administrator's own account has: whoever stops being one
-        /// could otherwise still open it to others.
-        fn take(&self, theirs: &Theirs) -> Result<(), String> {
-            for (place, owner) in theirs.iter().filter(|(_, owner)| *owner != self.service) {
-                icacls(place, &["/setowner", &format!("*{SID_ADMINISTRATORS}")])?;
-                if *owner != self.installer {
-                    println!(
-                        "{}: it belonged to {owner}, an administrator of this computer, and belongs to the Administrators now",
-                        place.display()
-                    );
-                }
-            }
-            Ok(())
-        }
+    fn give(place: &Path) -> Result<(), String> {
+        icacls(place, &["/setowner", &format!("*{SID_ADMINISTRATORS}")])
     }
 
     /// Makes `folder` closed from its first moment, or gives the reason; one that is there stays.
@@ -418,7 +554,14 @@ mod on_windows {
         };
         let settings = root.join(SETTINGS_FILE);
         let web = crate::node_home::web_home(&state_dir);
-        let of_the_settings = || look(&places(&settings, false)?, true, &trust, win::rights);
+        let of_the_settings = || {
+            look(
+                &places(&settings, false)?,
+                Look::Closed,
+                &trust,
+                win::rights,
+            )
+        };
         // Looked at while others could still write it, if they could: afterwards that shows no more.
         let theirs = of_the_settings()?;
         let mut above = trusted.to_vec();
@@ -449,68 +592,55 @@ mod on_windows {
             strangers(&kept, &trust)
                 .iter()
                 .for_each(|line| println!("{line}"));
-            accounts.take(theirs)
+            accounts.take(theirs, give)
         })?;
-        accounts.take(&theirs)?;
+        accounts.take(&theirs, give)?;
         of_the_settings()?;
         // It never takes over who may read the folder it lies in.
         make(&state_dir)?;
         close_folder(&web, account, Reach::All)
     }
 
-    /// Makes one folder private to the service, SYSTEM and the Administrators, who own it from then on, and
-    /// reads back what it has. `reach` tells how much of what is in it is looked at and closed too.
+    /// This computer, for the folder of one service.
+    struct Here<'a> {
+        account: &'a str,
+        accounts: &'a Accounts,
+    }
+
+    impl Computer for Here<'_> {
+        fn listed(&self, place: &Path) -> Result<(String, List), String> {
+            listed(place)
+        }
+
+        fn set_list(&self, place: &Path, sddl: &str) -> Result<(), String> {
+            win::set_list(place, sddl)
+        }
+
+        fn administrator(&self, sid: &str) -> Result<bool, String> {
+            win::is_administrator(sid)
+        }
+
+        fn give(&self, place: &Path) -> Result<(), String> {
+            give(place)
+        }
+
+        fn close(&self, folder: &Path) -> Result<(), String> {
+            let installer = self.accounts.installer.as_str();
+            let made = make(folder)?;
+            let args = private_dir_args(folder, self.account).split_off(1);
+            icacls(folder, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+            if made && ![SID_SYSTEM, &self.accounts.service].contains(&installer) {
+                icacls(folder, &["/remove:g", &format!("*{installer}")])?;
+            }
+            give(folder)
+        }
+    }
+
+    /// [`close_private`] on this computer, for the service that runs as `account`.
     pub fn close_folder(folder: &Path, account: &str, reach: Reach) -> Result<(), String> {
-        let accounts = Accounts::of(account)?;
-        let (service, installer) = (&accounts.service, &accounts.installer);
+        let accounts = &Accounts::of(account)?;
         win::enable_backup();
-        no_link_in(folder)?;
-        close_between(
-            folder,
-            reach == Reach::All,
-            &Trust {
-                sids: &accounts.trusted(),
-                administrator: &win::is_administrator,
-                readers: &[SID_SYSTEM, SID_ADMINISTRATORS, service],
-            },
-            win::rights,
-            |theirs| {
-                let made = make(folder)?;
-                accounts.take(theirs)?;
-                let args = private_dir_args(folder, account).split_off(1);
-                icacls(folder, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
-                if made && ![SID_SYSTEM, service].contains(&installer.as_str()) {
-                    icacls(folder, &["/remove:g", &format!("*{installer}")])?;
-                }
-                icacls(folder, &["/setowner", &format!("*{SID_ADMINISTRATORS}")])?;
-                if reach == Reach::Itself {
-                    return Ok(());
-                }
-                let all = reach == Reach::Readers;
-                let trusted = accounts.trusted();
-                let shut = shut_out(
-                    folder,
-                    all,
-                    service,
-                    &trusted,
-                    theirs,
-                    listed,
-                    win::set_list,
-                )?;
-                if let Some(first) = shut.first() {
-                    println!(
-                        "{}: other accounts were let in here, as in {} more below {}; now only the service, SYSTEM and the Administrators are",
-                        first.display(),
-                        shut.len() - 1,
-                        folder.display()
-                    );
-                }
-                Ok(())
-            },
-        )?;
-        let (protected, aces) = win::dacl(folder)?;
-        dacl_is_private(protected, &aces, service)
-            .map_err(|why| format!("{}: not private: {why}", folder.display()))
+        close_private(folder, accounts, reach, &Here { account, accounts })
     }
 }
 #[cfg(windows)]
@@ -519,6 +649,7 @@ pub use on_windows::{close, close_folder};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kept_rights::INHERITED;
     use std::cell::Cell;
 
     const SERVICE: &str = "S-1-5-80-1";
@@ -1028,5 +1159,361 @@ mod tests {
             .is_err()
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const PRIOR: &str = "S-1-5-21-500-1";
+    const UPDATING: &str = "S-1-5-21-500-2";
+    const UNKNOWN: &str = "S-1-5-21-500-9";
+    const FULL: u32 = 0x001F_01FF;
+
+    /// A node's data folder with one sidecar's folder in it: the files are real, whose they are and
+    /// their lists are as Windows would keep them, and so is what closing the folder does to them.
+    struct Drawn {
+        base: PathBuf,
+        home: PathBuf,
+        kept: std::cell::RefCell<std::collections::HashMap<PathBuf, (String, List)>>,
+        /// Its owner and list cannot be read.
+        unread: Option<PathBuf>,
+        /// Every change that was made to a place.
+        done: std::cell::RefCell<Vec<PathBuf>>,
+    }
+
+    impl Drawn {
+        /// `standin` holds `file`, and `sub` with `sub/deep`. All is the service's and takes its list
+        /// from the folder; the Administrators own the folder.
+        fn new(name: &str) -> Self {
+            let base = folder(name).canonicalize().unwrap();
+            // Windows spells a canonical path in a way of its own.
+            let base = if cfg!(windows) { folder(name) } else { base };
+            let home = base.join("standin");
+            std::fs::create_dir_all(home.join("sub")).unwrap();
+            let inherited = |flags: u8| List {
+                protected: false,
+                entries: [
+                    (SID_SYSTEM, FULL),
+                    (SID_ADMINISTRATORS, FULL),
+                    (SERVICE, MODIFY),
+                ]
+                .map(|(sid, mask)| entry(flags | INHERITED, sid, mask))
+                .to_vec(),
+            };
+            let mut kept = std::collections::HashMap::new();
+            let own = Self::private();
+            kept.insert(home.clone(), (SID_ADMINISTRATORS.to_string(), own));
+            for file in ["file", "sub/deep"] {
+                let place = file.split('/').fold(home.clone(), |at, part| at.join(part));
+                std::fs::write(&place, "kept").unwrap();
+                kept.insert(place, (SERVICE.to_string(), inherited(0)));
+            }
+            kept.insert(home.join("sub"), (SERVICE.to_string(), inherited(3)));
+            Self {
+                base,
+                home,
+                kept: std::cell::RefCell::new(kept),
+                unread: None,
+                done: Default::default(),
+            }
+        }
+
+        fn private() -> List {
+            List {
+                protected: true,
+                entries: vec![
+                    entry(3, SID_SYSTEM, FULL),
+                    entry(3, SID_ADMINISTRATORS, FULL),
+                    entry(3, SERVICE, MODIFY),
+                ],
+            }
+        }
+
+        fn deep(&self) -> PathBuf {
+            self.home.join("sub").join("deep")
+        }
+
+        fn owned(&self, place: &Path, owner: &str) -> &Self {
+            self.kept.borrow_mut().get_mut(place).unwrap().0 = owner.into();
+            self
+        }
+
+        fn lets(&self, place: &Path, protected: bool, more: Entry) -> &Self {
+            let mut kept = self.kept.borrow_mut();
+            let list = &mut kept.get_mut(place).unwrap().1;
+            list.protected = protected;
+            list.entries.push(more);
+            drop(kept);
+            self
+        }
+
+        fn owner(&self, place: &Path) -> String {
+            self.kept.borrow()[place].0.clone()
+        }
+
+        fn who(&self, place: &Path) -> Vec<String> {
+            let kept = self.kept.borrow();
+            kept[place]
+                .1
+                .entries
+                .iter()
+                .map(|e| e.sid.clone())
+                .collect()
+        }
+
+        /// What an install (`Reach::All`) or `server sidecar prepare`, which every update runs, does.
+        fn prepare(&self, reach: Reach) -> Result<Vec<String>, String> {
+            use crate::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
+            let state = self.base.join("node");
+            let folders = Folders {
+                install: self.base.clone(),
+                data_root: self.base.clone(),
+                state: state.clone(),
+            };
+            let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
+            let text = r#"{"schema": 1, "id": "standin", "program": "standin.exe"}"#;
+            let plan = Descriptor::parse(text, "standin").unwrap();
+            let plan = plan.plan(&policy, &Settings::default(), Tier::Large, &folders);
+            let accounts = Accounts {
+                service: SERVICE.into(),
+                installer: UPDATING.into(),
+            };
+            crate::sidecar_run::prepare_step(
+                "ragon-node",
+                &state,
+                Ok(vec![plan.unwrap()]),
+                |name| Ok(Some(format!(r"NT SERVICE\{name}"))),
+                |state, plans, account| {
+                    let close = |dir: &Path, _: &str, reach| {
+                        assert_eq!(dir, self.home);
+                        close_private(dir, &accounts, reach, self)
+                    };
+                    crate::sidecar_run::private_dirs(state, plans, account, reach, close)
+                },
+                |_, _| Ok(()),
+            )
+        }
+
+        /// Refused for each of `by`, and nothing in the folder was changed.
+        fn refuses(&self, reach: Reach, by: &[&str]) {
+            let why = self.prepare(reach).expect_err("accepted");
+            assert!(by.iter().all(|word| why.contains(word)), "{why}");
+            assert_eq!(*self.done.borrow(), Vec::<PathBuf>::new(), "{why}");
+        }
+    }
+
+    impl Drop for Drawn {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    impl Computer for Drawn {
+        fn listed(&self, place: &Path) -> Result<(String, List), String> {
+            if self.unread.as_deref() == Some(place) {
+                return Err(told(place, "it or its access list cannot be read"));
+            }
+            Ok(self.kept.borrow()[place].clone())
+        }
+
+        fn set_list(&self, place: &Path, sddl: &str) -> Result<(), String> {
+            self.done.borrow_mut().push(place.into());
+            let mut kept = self.kept.borrow_mut();
+            let list = &mut kept.get_mut(place).unwrap().1;
+            // Entries only go: each that stays is spelled in the text.
+            list.entries
+                .retain(|e| sddl.contains(&format!("{:#x};;;{})", e.mask, e.sid)));
+            Ok(())
+        }
+
+        fn administrator(&self, sid: &str) -> Result<bool, String> {
+            match sid {
+                PRIOR | UPDATING => Ok(true),
+                UNKNOWN => Err("the group cannot be read".into()),
+                _ => Ok(false),
+            }
+        }
+
+        fn give(&self, place: &Path) -> Result<(), String> {
+            self.done.borrow_mut().push(place.into());
+            self.kept.borrow_mut().get_mut(place).unwrap().0 = SID_ADMINISTRATORS.into();
+            Ok(())
+        }
+
+        fn close(&self, folder: &Path) -> Result<(), String> {
+            self.done.borrow_mut().push(folder.into());
+            let mut kept = self.kept.borrow_mut();
+            // As `icacls /inheritance:r /grant:r` does: an entry of somebody else's own stays, and what
+            // is in the folder loses what it took from there.
+            let mut list = Self::private();
+            let (_, before) = &kept[folder];
+            let stays = |e: &&Entry| {
+                e.flags & INHERITED == 0 && !list.entries.iter().any(|own| own.sid == e.sid)
+            };
+            let own: Vec<Entry> = before.entries.iter().filter(stays).cloned().collect();
+            list.entries.extend(own);
+            kept.insert(folder.into(), (SID_ADMINISTRATORS.to_string(), list));
+            Ok(())
+        }
+    }
+
+    /// What `server sidecar prepare` reaches once the update has stopped the service.
+    fn stopped() -> Reach {
+        crate::sidecar_run::reach_of_update(Some("stopped"))
+    }
+
+    const BOTH: [fn() -> Reach; 2] = [|| Reach::All, stopped];
+
+    #[test]
+    fn rule_the_nodes_own_accounts_own_what_is_kept_and_it_stays_as_it_is() {
+        for reach in BOTH {
+            let node = Drawn::new("rule-own");
+            let node = node.owned(&node.home.join("file"), SID_SYSTEM);
+            let before = node.kept.borrow().clone();
+            node.prepare(reach()).unwrap();
+            assert_eq!(*node.kept.borrow(), before);
+        }
+    }
+
+    #[test]
+    fn rule_what_an_administrators_own_account_owns_is_given_to_the_administrators() {
+        for reach in BOTH {
+            // The one that installed it, and the one that updates it now.
+            for owner in [PRIOR, UPDATING] {
+                let node = Drawn::new("rule-admin");
+                let (home, deep) = (node.home.clone(), node.deep());
+                let node = node.owned(&home, owner).owned(&deep, owner);
+                node.prepare(reach()).unwrap();
+                for place in [&home, &deep] {
+                    assert_eq!(node.owner(place), SID_ADMINISTRATORS, "{}", place.display());
+                }
+                assert_eq!(node.owner(&home.join("file")), SERVICE);
+            }
+        }
+    }
+
+    #[test]
+    fn rule_an_entry_of_any_other_or_an_unknown_owner_is_refused_and_nothing_is_changed() {
+        for reach in BOTH {
+            for (owner, says) in [(SOMEBODY, "another account"), (UNKNOWN, "is not known")] {
+                for place in ["", "file", "sub", "sub/deep"] {
+                    let node = Drawn::new("rule-other");
+                    let parts = place.split('/').filter(|part| !part.is_empty());
+                    let place = parts.fold(node.home.clone(), |at, part| at.join(part));
+                    // It lets nobody else in: whoever owns it could at any time.
+                    let node = node.owned(&place, owner);
+                    node.refuses(reach(), &[owner, says, &place.display().to_string()]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rule_an_install_shuts_out_who_reads_and_refuses_what_others_may_change() {
+        let node = Drawn::new("rule-install");
+        let (file, sub, deep) = (node.home.join("file"), node.home.join("sub"), node.deep());
+        let node = node
+            .lets(&file, true, entry(0, USERS, READ))
+            .lets(&sub, false, entry(3, SOMEBODY, READ))
+            .lets(&deep, false, entry(0, SOMEBODY, READ));
+        node.prepare(Reach::All).unwrap();
+        for place in [&file, &sub, &deep] {
+            assert_eq!(
+                node.who(place),
+                [SID_SYSTEM, SID_ADMINISTRATORS, SERVICE],
+                "{}",
+                place.display()
+            );
+        }
+        let node = Drawn::new("rule-install");
+        let node = node.lets(&node.deep(), false, entry(0, USERS, MODIFY));
+        node.refuses(Reach::All, &[USERS, "may change it"]);
+    }
+
+    #[test]
+    fn rule_an_update_of_a_stopped_service_shuts_out_who_reads_and_who_changes() {
+        let node = Drawn::new("rule-stopped");
+        let (file, sub, deep) = (node.home.join("file"), node.home.join("sub"), node.deep());
+        let node = node
+            .lets(&file, true, entry(0, USERS, MODIFY))
+            .lets(&sub, true, entry(3, SOMEBODY, MODIFY))
+            .lets(&deep, false, entry(0, PRIOR, READ));
+        node.prepare(stopped()).unwrap();
+        for place in [&file, &sub, &deep] {
+            assert_eq!(
+                node.who(place),
+                [SID_SYSTEM, SID_ADMINISTRATORS, SERVICE],
+                "{}",
+                place.display()
+            );
+        }
+    }
+
+    #[test]
+    fn rule_an_update_beside_a_running_service_closes_the_folder_itself_alone() {
+        let running = crate::sidecar_run::reach_of_update;
+        for state in [
+            Some("running"),
+            Some("start pending"),
+            Some("stop pending"),
+            None,
+        ] {
+            let node = Drawn::new("rule-running");
+            let (home, file) = (node.home.clone(), node.home.join("file"));
+            let node = node
+                .owned(&home, PRIOR)
+                .lets(&home, false, entry(3 | INHERITED, USERS, READ))
+                .owned(&file, SOMEBODY)
+                .lets(&file, true, entry(0, USERS, READ));
+            let before = node.kept.borrow()[&file].clone();
+            node.prepare(running(state)).unwrap();
+            assert_eq!(node.owner(&home), SID_ADMINISTRATORS);
+            assert_eq!(node.who(&home), [SID_SYSTEM, SID_ADMINISTRATORS, SERVICE]);
+            assert_eq!(node.kept.borrow()[&file], before);
+            let node = Drawn::new("rule-running");
+            let node = node.owned(&home, SOMEBODY);
+            node.refuses(running(state), &[SOMEBODY]);
+        }
+    }
+
+    #[test]
+    fn rule_what_cannot_be_read_is_refused_and_nothing_is_changed() {
+        for reach in BOTH {
+            for place in ["", "file", "sub", "sub/deep"] {
+                let mut node = Drawn::new("rule-unread");
+                let parts = place.split('/').filter(|part| !part.is_empty());
+                let place = parts.fold(node.home.clone(), |at, part| at.join(part));
+                node.unread = Some(place.clone());
+                node.refuses(reach(), &["cannot be read", &place.display().to_string()]);
+            }
+            // An entry of its own of a type that the rules do not read may let anybody in.
+            let node = Drawn::new("rule-unread");
+            let odd = Entry {
+                kind: 9,
+                ..entry(0, "", 0)
+            };
+            let node = node.lets(&node.deep(), false, odd);
+            node.refuses(reach(), &["type 9"]);
+            #[cfg(unix)]
+            {
+                let node = Drawn::new("rule-unread");
+                std::os::unix::fs::symlink(&node.base, node.home.join("link")).unwrap();
+                node.refuses(reach(), &["it is a link"]);
+            }
+        }
+    }
+
+    #[test]
+    fn rule_the_folder_itself_is_refused_with_an_entry_of_its_own_for_another_account() {
+        for reach in [Reach::All, stopped(), Reach::Itself] {
+            let node = Drawn::new("rule-itself");
+            let node = node.lets(&node.home, true, entry(3, USERS, READ));
+            node.refuses(reach, &[USERS, "may read it"]);
+            // What it takes from the folder above goes.
+            let node = Drawn::new("rule-itself");
+            let node = node.lets(&node.home, false, entry(3 | INHERITED, USERS, READ));
+            node.prepare(reach).unwrap();
+            assert_eq!(
+                node.who(&node.home),
+                [SID_SYSTEM, SID_ADMINISTRATORS, SERVICE]
+            );
+        }
     }
 }

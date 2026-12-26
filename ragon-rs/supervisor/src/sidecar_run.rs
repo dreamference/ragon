@@ -1267,17 +1267,23 @@ fn within<'a>(folder: &Path, seen: &'a [Seen]) -> std::collections::BTreeMap<&'a
 /// ones too, so one switched on later finds its folder ready. Run by the elevated install; returns
 /// the folders made.
 pub fn make_private_dirs(state_dir: &Path, plans: &[Plan], account: &str) -> Result<Vec<PathBuf>, String> {
-    private_dirs(state_dir, plans, account, Reach::Itself)
+    private_dirs(state_dir, plans, account, Reach::Itself, private_dir)
 }
 
-/// [`make_private_dirs`] while the service `name` is stopped, as an update has it: who else could read
-/// what a folder holds is shut out too. Beside a running service only the folder itself is closed, as
-/// the service could put another file in the place of one that was just looked at.
+/// How far an update closes a sidecar's folder while the service is in `state`: all that is in it once
+/// the service is stopped, whose it is too. In every other state it may be at work in there, and could
+/// put another file in the place of one that was just looked at.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn reach_of_update(state: Option<&str>) -> Reach {
+    if state == Some("stopped") { Reach::Kept } else { Reach::Itself }
+}
+
+/// [`make_private_dirs`] as an update has it, by what the service `name` does at the moment.
 #[cfg(windows)]
 fn make_updated_private_dirs(name: &str, state_dir: &Path, plans: &[Plan], account: &str) -> Result<Vec<PathBuf>, String> {
     let service = crate::windows_service::query(name).map_err(|e| e.to_string())?;
-    let stopped = service.is_some_and(|service| service.state == "stopped");
-    private_dirs(state_dir, plans, account, if stopped { Reach::Readers } else { Reach::Itself })
+    let reach = reach_of_update(service.map(|service| service.state));
+    private_dirs(state_dir, plans, account, reach, private_dir)
 }
 
 /// [`make_private_dirs`] before the service ever ran: what an existing folder holds is looked at too.
@@ -1286,7 +1292,7 @@ pub fn make_first_private_dirs(
     plans: &[Plan],
     account: &str,
 ) -> Result<Vec<PathBuf>, String> {
-    private_dirs(state_dir, plans, account, Reach::All)
+    private_dirs(state_dir, plans, account, Reach::All, private_dir)
 }
 
 /// Each sidecar's own folder, whether it is there or not.
@@ -1296,21 +1302,27 @@ pub fn own_folders(state_dir: &Path, plans: &[Plan]) -> Vec<PathBuf> {
     plans.iter().map(|plan| folders.data(&plan.id)).collect()
 }
 
-#[cfg_attr(not(windows), allow(unused_variables))]
-fn private_dirs(
+/// One private folder: [`crate::beside_state::close_folder`]; elsewhere than on Windows it is only made.
+#[cfg(windows)]
+use crate::beside_state::close_folder as private_dir;
+#[cfg(not(windows))]
+fn private_dir(dir: &Path, _account: &str, _reach: Reach) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// Has `close` make and close the folder of each of `plans` for the service's `account`.
+pub(crate) fn private_dirs(
     state_dir: &Path,
     plans: &[Plan],
     account: &str,
     reach: Reach,
+    close: impl Fn(&Path, &str, Reach) -> Result<(), String>,
 ) -> Result<Vec<PathBuf>, String> {
     let (folders, _) = here(state_dir);
     let mut made = Vec::new();
     for plan in plans {
         let dir = folders.data(&plan.id);
-        #[cfg(windows)]
-        crate::beside_state::close_folder(&dir, account, reach)?;
-        #[cfg(not(windows))]
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        close(&dir, account, reach)?;
         made.push(dir);
     }
     Ok(made)
