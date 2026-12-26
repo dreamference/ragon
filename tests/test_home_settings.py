@@ -210,6 +210,7 @@ def _offers_the_browser(account, value: str) -> bool:
     model = Model([], lambda n: 100)
     threading.Thread(target=model.serve_forever, daemon=True).start()
     home = account / "home"
+    instance = "0123456789abcdef" * 2
     (home / "config.toml").write_text(
         f"[features]\nbrowser_use = false\nbrowser_composer = {value}\n"
     )
@@ -221,6 +222,7 @@ def _offers_the_browser(account, value: str) -> bool:
         "DREAMFERENCE_CONFIG_PATH": str(account / "ragon.toml"),
         "DREAMFERENCE_RAGON_GMAIL": "false",
         "NO_COLOR": "1",
+        "RAGON_APP_SERVER_INSTANCE": instance,
     }
     try:
         server = subprocess.Popen(
@@ -235,7 +237,7 @@ def _offers_the_browser(account, value: str) -> bool:
         model.shutdown()
         model.server_close()
     assert server.returncode == 0, said[-3000:]
-    return (home / "browser" / f"app-server.{server.pid}.json").exists()
+    return (home / "browser" / f"app-server.{server.pid}.{instance}.json").exists()
 
 
 @pytest.mark.installed_binary
