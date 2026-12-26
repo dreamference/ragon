@@ -2528,7 +2528,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
       expect(await sendAgain("another question")).toMatchObject({ files: [] });
     });
 
-    it("stays an incognito question", async () => {
+    it.each(["and a new question was begun", "in the same composer"])("stays an incognito question when incognito is switched off since, %s", async (since) => {
       await open(4);
       const incognito = async () => {
         await click(host.querySelector('.composer button[aria-haspopup="menu"]'), "the add menu");
@@ -2540,7 +2540,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
       const start = heldAnswer("thread/start");
       await sendNow("between us");
       await start.asked();
-      await press("n");
+      if (since !== "in the same composer") await press("n");
       await incognito();
       expect(host.querySelector(".incognito-banner")).toBeNull();
       await failed(start);

@@ -1885,7 +1885,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const notSent = (message: Unsent, since: Front | null = null) => {
     const key = draftKeyOf(message.view, null);
     const empty = !draftsRef.current[key]?.trim() && !attachedRef.current[key]?.length;
-    if (!since?.holds() && !(empty && stillMeantFor(message))) return setUnsent((list) => [...list, message]);
+    // Switching incognito on or off is no choice of a place, but what is written then is for the other kind of question.
+    const goesOn = since !== null && since.holds() && (message.view !== "ask" || incognitoNextRef.current === message.incognito);
+    if (!goesOn && !(empty && stillMeantFor(message))) return setUnsent((list) => [...list, message]);
     if (message.words) giveBack(key, message.words);
     putBack(message.files, key);
   };
