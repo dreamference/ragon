@@ -185,7 +185,7 @@ def _failed_setup(box: ChainBox, **limits: float | str) -> str:
     # The message is copied into bug reports: it names no machine's address and no home folder.
     assert not [text for text in (str(box.home), "127.0.0.") if text in done.stdout], done.stdout
     assert "~/.local/share/dreamference/advisor/engine.log" in done.stdout, done.stdout
-    return done.stdout
+    return done.stdout + done.stderr
 
 
 @needs_proc
@@ -193,7 +193,10 @@ def test_a_stage_whose_load_took_long_still_says_that_the_next_one_is_not_there(
     """Setup's limit for the wait starts at the end of the load, and leaves the stage time to end."""
     limits = {"start_wait_s": 5, "load_s": 2, "next_wait_s": 4, "give_up_s": 10}
     said = _failed_setup(minis[1], **limits, free_s=2)
-    assert "the engine stopped at start: stage 1: stage 2 is not there: " in said, said
+    assert (
+        "the engine stopped at start: cannot reach stage 2. Check that it is running; see ~/"
+        in said
+    ), said
     assert "did not listen" not in said
 
 
@@ -213,14 +216,15 @@ def test_a_load_over_its_limit_is_called_that_and_the_next_stage_is_asked(
 
 
 @needs_proc
-def test_a_stage_that_stopped_at_start_shows_only_its_programs_own_message(minis) -> None:
+def test_an_unrecognized_reason_at_start_stays_in_the_log(minis) -> None:
     home = minis[1].home
     said = _failed_setup(minis[1], ends=True, says=f"{FOREIGN} {home} 127.0.0.3:7611")
     assert "the engine stopped at start: the reason is in the log; see ~/" in said, said
     assert FOREIGN not in said
     own = f"ragon-mac-stage: cannot read {home}/.ssh/key for 127.0.0.3:7611"
     said = _failed_setup(minis[1], ends=True, says=own)
-    shown = "ragon-mac-stage: cannot read ~/.ssh/key for <address>; see ~/"
+    assert ".ssh/key" not in said
+    shown = "the reason is in the log; see ~/"
     assert f"the engine stopped at start: {shown}" in said, said
 
 
@@ -237,12 +241,22 @@ def test_a_stage_that_stopped_at_start_shows_only_its_programs_own_message(minis
 def test_stage_diagnostic_values_stay_in_the_log(minis, ends: bool, diagnostic: str) -> None:
     marker = "made-up-private-stage-value"
     box = minis[1]
-    said = _failed_setup(
-        box, ends=ends, says=diagnostic.format(marker), start_wait_s=2, load_s=100
-    )
+    said = _failed_setup(box, ends=ends, says=diagnostic.format(marker), start_wait_s=2, load_s=100)
     assert diagnostic.format(marker) in (box.root / "engine.log").read_text()
     assert marker not in said
     assert "the reason is in the log" in said.lower()
+
+
+@needs_proc
+@pytest.mark.parametrize("ends", [True, False], ids=["early-exit", "load-timeout"])
+def test_setup_shows_how_to_enable_a_stage_that_refused(minis, ends: bool) -> None:
+    diagnostic = (
+        "ragon-mac-stage: refused: the Mac advisor chain is switched off "
+        "(RAGON_ADVISOR_MAC_CHAIN=1 turns it on)"
+    )
+    said = _failed_setup(minis[1], ends=ends, says=diagnostic, start_wait_s=2, load_s=100)
+    assert "Set RAGON_ADVISOR_MAC_CHAIN=1 to turn it on" in said
+    assert diagnostic not in said
 
 
 @needs_proc
@@ -253,7 +267,7 @@ def test_a_stage_that_does_not_end_after_its_wait_is_stopped_and_its_reason_show
     """Whether the program gave its reason before setup's limit or only while it was stopped."""
     said = _failed_setup(minis[1], start_wait_s=12, next_wait_s=1, give_up_s=2, **stuck)
     assert "within 3 s after its load: it listens only once stage 2 is there" in said, said
-    assert "Its last message: stage 1: stage 2 is not there: " in said, said
+    assert "Cannot reach stage 2. Check that it is running" in said, said
 
 
 def test_a_fourth_mini_stays_a_plain_node(minis) -> None:
