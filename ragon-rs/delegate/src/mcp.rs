@@ -105,12 +105,14 @@ pub fn serve_stdio() -> i32 {
                     let _ = out.flush();
                 }
             }));
-        } else if let Some(resp) =
-            handle_line(&trimmed, allow_classes.as_deref(), &mut inline_probe, &inline_backends)
+        } else if let Some(resp) = handle_line(
+            &trimmed,
+            allow_classes.as_deref(),
+            &mut inline_probe,
+            &inline_backends,
+        ) && reply(&writer, resp).is_err()
         {
-            if reply(&writer, resp).is_err() {
-                return 1;
-            }
+            return 1;
         }
     }
     for w in workers {
@@ -552,7 +554,7 @@ pub fn task_tool_definition() -> Value {
     json!({
         "name": "task",
         "description": format!(
-            "Hand a BOUNDED edit with ONE clear test to the local Ragon model. It runs `ragon exec` in your linked worktree (clean, no uncommitted change) restricted to `allowed_files`, then checks the result itself: a change outside the allowed files (or in a test file, outside T2) is reverted and fails the task, a commit is undone, the class's size limit applies, then the acceptance test and ruff on touched Python. Returns {{pass, reason, files, changed_lines, diff, acceptance, gates, agent}}. It NEVER commits and never applies anything: review the diff (give a reviewer only the brief and the diff), apply it yourself if good, then record the verdict with `task_verdict`. Takes 5 to 30 minutes (timeout up to {MAX_AGENT_TIMEOUT_S}s): call it from a background subagent. Classes: T1 lint/format/typing fixes, T2 test-only fixes, T3 mechanical refactors, T4 docs updates, T5 small UI items. Refused while a benchmark runs. Do not use it for design decisions, security-sensitive code or anything without a test."
+            "Hand a BOUNDED edit with ONE clear test to the local Ragon model. It runs `ragon exec` in a copy of the tracked files of your linked worktree (clean, no uncommitted change, not in a temp folder) restricted to `allowed_files`, then checks the result itself and puts only the allowed changes into your worktree: a change outside the allowed files (or in a test file, outside T2) or a commit fails the task, the class's size limit applies, then the acceptance test and ruff on touched Python. Returns {{pass, reason, files, changed_lines, diff, acceptance, gates, agent}}. It NEVER commits and never applies anything: review the diff (give a reviewer only the brief and the diff), apply it yourself if good, then record the verdict with `task_verdict`. Takes 5 to 30 minutes (timeout up to {MAX_AGENT_TIMEOUT_S}s): call it from a background subagent. Classes: T1 lint/format/typing fixes, T2 test-only fixes, T3 mechanical refactors, T4 docs updates, T5 small UI items. Refused while a benchmark runs. Do not use it for design decisions, security-sensitive code or anything without a test."
         ),
         "inputSchema": {
             "type": "object",

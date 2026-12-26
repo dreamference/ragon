@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { localReference } from "./artifacts";
 import { DeskHeaderSwitch, DeskWorkspaceContent } from "./DeskView";
-import { DeskFolderSession, deskViewField, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, withFolderView } from "./desk";
+import { DeskFolderSession, deskViewField, turnDeskSteps, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, withFolderView } from "./desk";
 import { DEFAULT_PREFS, loadPrefs, savePrefs } from "./prefs";
 import type { Thread } from "./protocol/v2/Thread";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
@@ -229,4 +229,10 @@ describe("deskViewField", () => {
     expect(deskViewField("", saved)).toEqual({});
     expect(deskViewField(null, undefined)).toEqual({});
   });
+});
+
+it("lists a file entry that names no operation as changed, not as written (tracker #3967)", () => {
+  const item = { type: "fileChange", id: "f1", status: "completed", changes: [{ path: "odd.docx" }, { path: "new.docx", kind: { type: "add" }, diff: "x" }] };
+  const turn = { id: "u1", status: "completed", items: [item], error: null, diff: null } as never;
+  expect(turnDeskSteps([turn], "/work/documents").map((step) => step.text)).toEqual(["Changed odd.docx", "Wrote new.docx"]);
 });

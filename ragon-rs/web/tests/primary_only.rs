@@ -313,6 +313,179 @@ fn only_the_primary_serves_the_web_ui_and_the_other_node_sends_browsers_there() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An invite's or a reset's page takes a secret and a password: its hand-off to the primary goes to
+/// HTTPS or to this machine, never over the network in the clear (tracker #3912).
+#[test]
+fn a_secondary_hands_an_invite_page_on_over_https_only() {
+    for (tag, url, sent) in [
+        ("plain", "http://192.0.2.7:3100", false),
+        ("https", "https://primary.local:3100", true),
+        ("own", "http://127.0.0.1:3100", true),
+    ] {
+        let dir = scratch(&format!("invite-{tag}"));
+        let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+        secondary.serve(&format!("{PRIMARY_ID}={url}"));
+        let answer = request(secondary.port, "GET", "/invite");
+        let to = format!("{url}/invite");
+        assert_eq!((answer.status, answer.header("location")), if sent { (307, Some(to.as_str())) } else { (403, None) }, "{url}: {}", answer.body);
+        assert!(sent || answer.body.contains("new link"), "{url}: {}", answer.body);
+        // The token of a link of before the fragment is never handed on, so the primary's page could
+        // only ask for a code that a reset does not have (#3677).
+        let old = request(secondary.port, "GET", "/invite?token=one-time");
+        assert_eq!((old.status, old.header("location")), (403, None), "{url}: {}", old.body);
+        assert!(old.body.contains("new link") && !old.body.contains("one-time"), "{url}: {}", old.body);
+        assert_eq!(request(secondary.port, "GET", "/signin").status, 307, "{url}: the other pages are handed on as before");
+        drop(secondary);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Tracker #3912: a redirect keeps the method and the body, so a secondary sends the secret and the new
+/// password nowhere, whether it knows its primary, serves its clients or not, or gets it from a proxy.
+#[test]
+fn a_secondary_takes_no_invite_secret_and_sends_it_nowhere() {
+    let known = |url: &str| format!("{PRIMARY_ID}={url}");
+    for (tag, pages) in [("i-https", known("https://primary.local:3100")), ("i-plain", known("http://192.0.2.7:3100")), ("i-own", known("http://127.0.0.1:3100")), ("i-lost", String::new())] {
+        for closed in [false, true] {
+            let dir = scratch(&format!("{tag}-{closed}"));
+            let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+            if closed {
+                pair(&secondary.home);
+            }
+            secondary.serve(&pages);
+            for path in ["/api/auth/invite/open", "/api/auth/invite/redeem"] {
+                for more in ["", "Accept: text/html\r\n", "X-Forwarded-For: 192.0.2.9\r\nX-Forwarded-Proto: https\r\n", "X-Forwarded-For: 192.0.2.9\r\nX-Forwarded-Proto: http\r\n", "X-Forwarded-For: 192.0.2.9\r\n"] {
+                    for method in ["POST", "GET"] {
+                        let answer = request_with(secondary.port, method, path, more);
+                        assert_eq!((answer.status, answer.header("location")), (403, None), "{tag} {closed} {method} {path} {more:?}: {}", answer.body);
+                        assert!(answer.body.contains("new link"), "{tag} {closed} {path}: {}", answer.body);
+                    }
+                }
+            }
+            drop(secondary);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// Tracker #4306: a redirect keeps the method and the body, so a secondary that still serves its clients
+/// takes no sign-in and sends it nowhere, whatever it knows of its primary. Anything else that is more than
+/// a read is handed on to HTTPS or to this machine only.
+#[test]
+fn a_secondary_sends_no_sign_in_on_and_nothing_with_a_body_in_the_clear() {
+    let known = |url: &str| format!("{PRIMARY_ID}={url}");
+    for (tag, url, private) in [
+        ("s-plain", "http://192.0.2.7:3100", false),
+        ("s-https", "https://primary.local:3100", true),
+        ("s-own", "http://127.0.0.1:3100", true),
+        ("s-lost", "", false),
+    ] {
+        let dir = scratch(tag);
+        let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+        secondary.serve(&if url.is_empty() { String::new() } else { known(url) });
+        let refused = |method: &str, path: &str, more: &str| {
+            let answer = request_with(secondary.port, method, path, more);
+            assert_eq!((answer.status, answer.header("location")), (403, None), "{tag} {method} {path} {more:?}: {}", answer.body);
+            let error = serde_json::from_str::<serde_json::Value>(&answer.body).unwrap()["error"].clone();
+            assert_eq!(error["code"], "primary_only", "{tag} {method} {path}");
+            let name = if url.is_empty() { "node-7c1e0c7a" } else { url };
+            assert!(error["message"].as_str().unwrap().contains(name), "{tag} {method} {path} names the primary: {}", answer.body);
+        };
+        for (method, path) in [
+            ("POST", "/api/auth/login"),
+            ("POST", "/api/auth/refresh"),
+            ("POST", "/api/auth/session"),
+            ("DELETE", "/api/auth/session"),
+            ("POST", "/api/auth/device"),
+            ("POST", "/api/auth/authorize"),
+            ("POST", "/auth/enterprise/start"),
+            ("POST", "/auth/enterprise/session"),
+            ("POST", "/auth/enterprise/first"),
+            ("POST", "/auth/enterprise/home/session"),
+            ("POST", "/oauth/token"),
+            ("POST", "/oauth/revoke"),
+            ("POST", "/login"),
+            ("POST", "/signin"),
+            ("POST", "/api/sync/pair"),
+        ] {
+            for more in ["", "Accept: text/html\r\n", "X-Forwarded-For: 192.0.2.9\r\nX-Forwarded-Proto: https\r\n"] {
+                refused(method, path, more);
+            }
+        }
+        // The rest, an address that only looks like none of the above included.
+        for (method, path) in [("POST", "/api/threads"), ("PUT", "/ragon/v1/users/me"), ("POST", "/api/emergency/promote"), ("POST", "/api/%61uth/login"), ("DELETE", "/api/x")] {
+            if private {
+                let answer = request(secondary.port, method, path);
+                assert_eq!((answer.status, answer.header("location")), (307, Some(format!("{url}{path}").as_str())), "{tag} {method} {path}: {}", answer.body);
+            } else if !url.is_empty() {
+                refused(method, path, "");
+            } else {
+                let answer = request(secondary.port, method, path);
+                assert_eq!((answer.status, answer.header("location")), (503, None), "{tag} {method} {path}: {}", answer.body);
+            }
+        }
+        // The pages where a person signs in are the primary's, as before.
+        for path in ["/", "/login", "/signin", "/device", "/oauth/authorize"] {
+            let answer = request(secondary.port, "GET", path);
+            let to = format!("{url}{path}");
+            assert_eq!((answer.status, answer.header("location")), if url.is_empty() { (503, None) } else { (307, Some(to.as_str())) }, "{tag} {path}: {}", answer.body);
+        }
+        drop(secondary);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Tracker #4306: a sign-in can be a read too. The one-time code of a phone bridge or of the app, and what a
+/// provider sends the browser back with, are in the query of a GET. A secondary takes none of them and sends
+/// the browser nowhere with them, whatever it knows of its primary; the bare pages are handed on as before.
+#[test]
+fn a_secondary_sends_no_sign_in_on_that_is_a_read() {
+    for (tag, url) in [("r-plain", "http://192.0.2.7:3100"), ("r-https", "https://primary.local:3100"), ("r-own", "http://127.0.0.1:3100"), ("r-lost", "")] {
+        for closed in [false, true] {
+            let dir = scratch(&format!("{tag}-{closed}"));
+            let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+            if closed {
+                pair(&secondary.home);
+            }
+            secondary.serve(&if url.is_empty() { String::new() } else { format!("{PRIMARY_ID}={url}") });
+            let app = format!("{}: 1\r\n", auth::APP_HEADER);
+            for (path, own) in [
+                ("/login?code=one-time&bridge=1", ""),
+                ("/login?code=one-time&bridge=1&profile=answers", ""),
+                ("/login?%63ode=one-time&bridge=1", ""),
+                ("/login?code=one-time", app.as_str()),
+                ("/login?code=one-time", ""),
+                ("/auth/enterprise/callback?state=s1&code=one-time", "Cookie: ragon_enterprise=handle-1\r\n"),
+                ("/auth/enterprise/callback?state=s1&error=one-time", ""),
+                ("/auth/enterprise/callback", ""),
+                ("/forge/user/oauth2/ragon/callback?state=s1&code=one-time", ""),
+            ] {
+                for accept in ["", "Accept: text/html\r\n"] {
+                    for method in ["GET", "HEAD"] {
+                        let answer = request_with(secondary.port, method, path, &format!("{own}{accept}"));
+                        let at = format!("{tag} closed={closed} {method} {path} {accept:?}");
+                        assert_eq!((answer.status, answer.header("location"), answer.header("set-cookie")), (403, None, None), "{at}: {}", answer.body);
+                        assert!(!answer.body.contains("one-time"), "{at}: {}", answer.body);
+                        if method == "GET" {
+                            let error = serde_json::from_str::<serde_json::Value>(&answer.body).unwrap()["error"].clone();
+                            assert_eq!(error["code"], "primary_only", "{at}");
+                            let name = if url.is_empty() { "node-7c1e0c7a" } else { url };
+                            assert!(error["message"].as_str().unwrap().contains(name), "{at} names the primary: {}", answer.body);
+                        }
+                    }
+                }
+            }
+            for path in ["/login", "/login?", "/signin", "/auth/enterprise/test", "/forge/user/login", "/forge/user/oauth2/ragon"] {
+                let answer = request_with(secondary.port, "GET", path, "Accept: text/html\r\n");
+                let to = format!("{url}{}", path.trim_end_matches('?'));
+                assert_eq!((answer.status, answer.header("location")), if url.is_empty() { (503, None) } else { (307, Some(to.as_str())) }, "{tag} closed={closed} {path}: {}", answer.body);
+            }
+            drop(secondary);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 #[test]
 fn a_secondary_whose_primary_cannot_be_found_says_so_in_one_plain_line() {
     let dir = scratch("lost");

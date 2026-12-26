@@ -5,10 +5,13 @@ after `server start` has returned, and `server stop` takes it down with the cont
 """
 
 import contextlib
+import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Final
+
+from dreamference.vllm_server.container_record import CHECK_CONTAINER_ID, ContainerRecord
 
 PSI_GUARD_UNIT: Final[str] = "ragon-psi-guard"
 SYSTEMD_TIMEOUT_S: Final[float] = 15.0
@@ -23,6 +26,22 @@ DOCKER_TIMEOUT_S: Final[float] = 15.0
 RUNNING_SERVERS: Final = (
     "docker", "ps", "--filter", "name=^dreamference-vllm-[0-9]+$", "--format", "{{.Names}}"
 )  # fmt: skip
+DOCKER_ANSWER_S: Final[float] = 10.0
+DOCKER_RUNNING: Final[str] = "true"
+# The container in a unit file of any release: the last word of its command.
+GUARDED_CONTAINER: Final[re.Pattern[str]] = re.compile(
+    r"^ExecStart=.*\.psi_watchdog\s+([A-Za-z0-9][\w.-]*)\s*$", re.MULTILINE
+)
+UNGUARDED: Final[str] = (
+    "⚠️  The running model server has no memory guard, at the latest from the guard's next start: "
+    "{why}. If memory runs out then, this machine can freeze. "
+)
+NO_RECORD: Final[str] = (
+    "there is no usable record of the container '{name}', as after a start by an older version"
+)
+NOT_RECORDED: Final[str] = (
+    "'{name}' now refers to a different container from the one recorded at launch"
+)
 
 
 class PsiGuardUnit:
@@ -173,3 +192,60 @@ class PsiGuardUnit:
             with contextlib.suppress(OSError):
                 path.unlink()
             cls._systemctl("daemon-reload")
+
+    @classmethod
+    def container(cls) -> str | None:
+        """The name of the container that the installed unit guards; None without a unit."""
+        try:
+            found = GUARDED_CONTAINER.search(cls.unit_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return found and found[1]
+
+    @classmethod
+    def notice(cls) -> str | None:
+        """What to tell about a model server that the installed guard cannot act on.
+
+        The guard acts only on the container whose ID the server start wrote down, and a start by an
+        older version wrote none (tracker #4260). Docker's answer about the name is only compared.
+
+        Returns:
+            str | None: One line explaining how to check the container identity; None if there is nothing to tell.
+        """
+        # Not at the top, for the reason given in start_server.
+        from dreamference.vllm_server.psi_watchdog import read_memory_pressure_full
+
+        name = cls.container()
+        if name is None or read_memory_pressure_full() is None:
+            return None
+        recorded = ContainerRecord.read(name)
+        if recorded is None:
+            why = NO_RECORD.format(name=name)
+        elif cls._running_id(name) not in (None, recorded):
+            why = NOT_RECORDED.format(name=name)
+        else:
+            return None
+        return UNGUARDED.format(why=why) + CHECK_CONTAINER_ID
+
+    @classmethod
+    def tell(cls) -> None:
+        """Prints that notice, as `ragon-admin server guard` does; nothing if there is none."""
+        if (lost := cls.notice()) is not None:
+            sys.stdout.write(f"{lost}\n")
+
+    @staticmethod
+    def _running_id(name: str) -> str | None:
+        """The ID of the running container with that name; None without one or without an answer."""
+        question = ("--type=container", "--format", "{{.Id}} {{.State.Running}}", name)
+        try:
+            result = subprocess.run(
+                ["docker", "inspect", *question],
+                capture_output=True,
+                text=True,
+                timeout=DOCKER_ANSWER_S,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        found, _, running = result.stdout.strip().partition(" ")
+        return found if result.returncode == 0 and running == DOCKER_RUNNING else None

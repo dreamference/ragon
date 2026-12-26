@@ -711,6 +711,7 @@ def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
         [
             sys.executable,
             "-I",
+            "-S",  # no installed `dreamference`, as in the container (#3691)
             str(copy),
             "--listen",
             f"127.0.0.1:{port}",

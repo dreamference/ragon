@@ -21,10 +21,10 @@ pub fn pairing_link(name: &str, port: u16, code: &str) -> String {
 }
 
 /// The link an invite or a reset carries for a server on `name:port`: the one-time token only, no
-/// account, role or password. The QR code and the page's link both show this text.
+/// account, role or password, in the fragment, which a browser sends to no server, over HTTPS, as a password is set behind it. The QR code and the page's link both show this text.
 pub fn invite_link(name: &str, port: u16, token: &str) -> String {
     let host = if name.contains(':') && !name.starts_with('[') { format!("[{name}]") } else { name.to_string() };
-    format!("http://{host}:{port}/invite?token={token}")
+    format!("https://{host}:{port}/invite#token={token}")
 }
 
 /// How likely another device reaches this machine by `name`, lower first: a home or office LAN
@@ -129,8 +129,8 @@ mod tests {
 
     #[test]
     fn an_invite_link_carries_the_token_and_nothing_else() {
-        assert_eq!(invite_link("node.local", 3100, "abc_-9"), "http://node.local:3100/invite?token=abc_-9");
-        assert_eq!(invite_link("fd00::1", 3100, "t"), "http://[fd00::1]:3100/invite?token=t");
+        assert_eq!(invite_link("node.local", 3100, "abc_-9"), "https://node.local:3100/invite#token=abc_-9");
+        assert_eq!(invite_link("fd00::1", 3100, "t"), "https://[fd00::1]:3100/invite#token=t");
         assert!(svg(&invite_link("node.local", 3100, "abc")).is_some());
     }
 

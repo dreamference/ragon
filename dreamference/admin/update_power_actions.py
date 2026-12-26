@@ -673,6 +673,11 @@ class AdminUpdatePowerActions:
         new_ver = cls._installed_version() if ok else prev_ver
         changed = ok and new_ver != prev_ver
         restart_needed = list(RESTART_GROUPS) if ok else []
+        # Not at the top: that package takes a while to load.
+        from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+
+        if ok and (lost_guard := PsiGuardUnit.notice()) is not None and lost_guard not in summary:
+            summary = f"{summary} {lost_guard}"
         cls._write_state_json(
             UPDATE_STATUS_FILE,
             {

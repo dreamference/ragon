@@ -66,12 +66,13 @@ class PacedEngine(Engine):
     EARLY = 0  # how many first long answers end by themselves after `EARLY_S`
     EARLY_S = 1.5
     SLOT_S = 0  # a request beside another one waits so long for its session slot
+    FIRST_LATE_S = 0  # the first long answer begins so much later, as on a busy machine
     ONE_A_PROMPT = False  # a request waits for the answer to the same prompt
 
     def __init__(self, *args):
         super().__init__(*args)
         self.busy, self.prompts = 0, collections.defaultdict(threading.Lock)
-        self.longs, self.counter = 0, threading.Lock()
+        self.longs, self.late, self.counter = 0, False, threading.Lock()
 
     def answer(self, call, body):
         prompt = json.loads(body)["input"]
@@ -98,6 +99,10 @@ class PacedEngine(Engine):
                     lasts_s = self.EARLY_S
         tokens = min(tokens, lasts_s * self.WRITES)
         time.sleep(self.THINKS_S)
+        with self.counter:
+            first, self.late = not (short or self.late), self.late or not short
+        if first:
+            time.sleep(self.FIRST_LATE_S)
         call.send_response(200)
         call.send_header("Content-Type", "text/event-stream")
         call.end_headers()
@@ -172,6 +177,11 @@ class Elsewhere:
         self.url = f"http://127.0.0.1:{self.server.server_port}"
 
 
+# The rig's limit for a step. The cases measure order and answers, not how fast a busy machine
+# fills the seats; one that is about the limit sets its own (tracker #3953, #4211).
+PATIENT_S = 120
+
+
 class Rig:
     """The cluster and its cluster file."""
 
@@ -196,7 +206,7 @@ class Rig:
                 for node_id in boxes
             },
             "slow_prompt_words": 20_000,
-            "limit_s": 15,
+            "limit_s": PATIENT_S,
         }
 
     def run(self, *scenarios):
@@ -380,6 +390,12 @@ def test_a_scenario_is_red_when_the_primary_is_wrong(rig, name):
     assert why in row["detail"], said
 
 
+def test_a_machine_slow_to_fill_the_seats_is_not_red(rig):
+    """Tracker #3953: the first answer of each machine begins later than the rig's 15 s limit."""
+    engines(rig, FIRST_LATE_S=16.0)
+    test_the_suite_passes_and_names_what_has_not_landed(rig, "seats")
+
+
 @pytest.mark.parametrize("thinks_s", [0, suite.WATCH_S + 0.5])
 def test_the_queue_scenario_is_red_when_more_requests_run_than_there_are_seats(rig, thinks_s):
     """Also when an engine says nothing for longer than the suite watches: that is not a wait."""
@@ -427,7 +443,6 @@ def test_answers_that_an_engine_begins_late_still_hold_the_seats(rig, how):
 )
 def test_queue_position_keeps_its_seats_when_answers_end_early(rig, how):
     """Issue 3812: early-ending seat holders are replaced or the scenario starts over in time."""
-    rig.data["limit_s"] = 20
     engines(rig, **how)
     code, (row,), said = rig.run("queue-position")
     assert (code, row["result"]) == (suite.GOOD, "pass"), said
@@ -445,7 +460,6 @@ def test_queue_position_keeps_its_seats_when_answers_end_early(rig, how):
 )
 def test_other_scenarios_keep_their_seats_when_answers_end_early(rig, name, how):
     """The other scenarios that rely on a long answer recover from an early finish the same way."""
-    rig.data["limit_s"] = 20
     if name == "node-dies-in-the-answer":
         for node in rig.data["nodes"].values():
             node["stop"] = [
@@ -461,7 +475,6 @@ def test_other_scenarios_keep_their_seats_when_answers_end_early(rig, name, how)
 
 def test_queue_position_is_red_when_the_door_gives_a_wrong_position(rig):
     """A wrong queue position fails even when early seat holders trigger a restart."""
-    rig.data["limit_s"] = 20
     engines(rig, EARLY=2, EARLY_S=1.5)
     rig.change(
         "front_door.py",
@@ -475,7 +488,6 @@ def test_queue_position_is_red_when_the_door_gives_a_wrong_position(rig):
 
 def test_queue_position_is_red_when_the_door_gives_no_position(rig):
     """A door that omits the waiting position fails even when early seat holders restart."""
-    rig.data["limit_s"] = 20
     engines(rig, EARLY=2, EARLY_S=1.5)
     rig.change(
         "front_door.py",
@@ -490,10 +502,33 @@ def test_queue_position_is_red_when_the_door_gives_no_position(rig):
     ), said
 
 
-def test_queue_position_is_red_when_a_waiter_never_gets_its_seat(rig):
-    """A waiter left queued after a seat frees up fails within `limit_s` without retrying."""
+@pytest.mark.parametrize("fill_s", [0.0, 6.0], ids=["seats at once", "seats after 6 s"])
+def test_queue_position_is_red_when_a_waiter_never_gets_its_seat(rig, fill_s, monkeypatch, capsys):
+    """A waiter left queued after a seat frees up fails within `limit_s` without retrying.
+
+    The suite runs here, not as a process: the short limit is for the step this case is about, and
+    filling the seats before it has `PATIENT_S` (tracker #4211). No held answer ends by itself: one
+    that did while the seats were still filling would never be replaced by this door.
+    """
     rig.data["limit_s"] = 5
-    engines(rig, EARLY=1, EARLY_S=7.0)
+    take_seats, running = suite.Suite.take_seats, suite.Suite.seats_running
+    began: list[float] = []
+
+    def filled_late(self, held):
+        began.append(time.monotonic())
+        return time.monotonic() - began[0] >= fill_s and running(self, held)
+
+    def patient(self, keys, what):
+        step, self.cluster.limit_s = self.cluster.limit_s, PATIENT_S
+        self.deadline = time.monotonic() + PATIENT_S
+        try:
+            return take_seats(self, keys, what)
+        finally:
+            self.cluster.limit_s = step
+            self.deadline = time.monotonic() + suite.TRIES * step
+
+    monkeypatch.setattr(suite.Suite, "seats_running", filled_late)
+    monkeypatch.setattr(suite.Suite, "take_seats", patient)
     rig.change(
         "placement.py",
         "        elif self._queue.remove(request_id, now) is None and request_id in self._running:\n"
@@ -505,7 +540,10 @@ def test_queue_position_is_red_when_a_waiter_never_gets_its_seat(rig):
         "            self._release(request_id)\n"
         "        return self._run(now)",
     )
-    code, (row,), said = rig.run("queue-position")
+    cluster, out = rig.folder / "cluster.json", rig.folder / "report.json"
+    cluster.write_text(json.dumps(rig.data))
+    code = suite.main([str(cluster), "--out", str(out), "--only", "queue-position"])
+    (row,), said = json.loads(out.read_text())["scenarios"], capsys.readouterr().out
     assert (code, row["result"]) == (suite.RED, "fail"), said
     assert "not within 5 s: an answer once a seat is free" in row["detail"], said
 

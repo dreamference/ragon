@@ -170,6 +170,10 @@ Remove the model server's container.
 |---|---|
 | `--port` | Port of the server to remove. |
 
+#### `ragon-admin server guard`
+
+Report a lost memory guard and how to check the container identity.
+
 #### `ragon-admin server logs`
 
 Tail the model server Docker container logs.

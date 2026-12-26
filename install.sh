@@ -2477,7 +2477,12 @@ if [ "$ROLE" = "node" ]; then
         say "  🔌 Power: for the node to return after a power loss, set \"Restore on AC power loss\" / \"Power on after power failure\" in the PC's firmware; Ragon cannot set it."
     fi
     say ""
-    if [ "${upgraded:-0}" = 1 ]; then admin node upgrade --notice || true; fi
+    if [ "${upgraded:-0}" = 1 ]; then
+        admin node upgrade --notice || true
+    elif [ "${existing_admin:-0}" = 1 ]; then
+        # The notice above says it too. Here no role was settled, but a server may run without its guard.
+        admin server guard || true
+    fi
     if [ "$FAILED" = 0 ] && [ -n "$UNFINISHED" ]; then rm -f "$UNFINISHED"; fi
     if [ "$FAILED" = 1 ]; then
         say "⚠️  Not everything succeeded: the lines with ❌ say what to run. Log: $LOG"

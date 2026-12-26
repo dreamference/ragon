@@ -249,6 +249,8 @@ pub struct Server {
     /// The folder of the node's CA, set by `serve` when it serves TLS: `/ragon/v1/ca.pem` answers
     /// from it (a Windows node has no gate on port 8000 that would, node_tls.rs).
     node_ca_dir: std::sync::OnceLock<PathBuf>,
+    /// The name other machines open this server by over HTTPS ([`network_name`]).
+    network_name: std::sync::OnceLock<String>,
     /// The primary's door (door.rs), taken by `serve_with`.
     #[cfg(unix)]
     door: std::sync::Mutex<Option<tokio::net::UnixListener>>,
@@ -359,6 +361,7 @@ impl Server {
             admin: crate::admin::Admin::new(),
             automations: crate::automations::Routes::default(),
             node_ca_dir: std::sync::OnceLock::new(),
+            network_name: std::sync::OnceLock::new(),
             #[cfg(unix)]
             door: std::sync::Mutex::new(None),
             node_dir: std::sync::OnceLock::new(),
@@ -401,8 +404,12 @@ impl Server {
         *self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
 
-    /// Names the folder of the node's CA, whose certificate `/ragon/v1/ca.pem` then serves.
+    /// Names the folder of the node's CA, whose certificate `/ragon/v1/ca.pem` then serves. The server
+    /// certificate beside it is the one this server was started with, so its name is taken here.
     pub fn set_node_ca_dir(&self, dir: PathBuf) {
+        if let Some(name) = network_name(&crate::node_tls::certified_names(&dir), &self.config.lan_names, &crate::cli::node_label()) {
+            let _ = self.network_name.set(name);
+        }
         let _ = self.node_ca_dir.set(dir);
     }
 
@@ -861,6 +868,45 @@ impl Server {
             .map_or_else(unknown, |client| client.to_string())
     }
 
+    /// A proxy on this machine reports the browser's protocol. For a direct request the
+    /// connection itself must be local or encrypted. TLS on the public listener ends at the node.
+    pub(crate) fn private_way(&self, extensions: &axum::http::Extensions, headers: &HeaderMap) -> bool {
+        if extensions.get::<crate::public::FromPublic>().is_some() {
+            return true;
+        }
+        let loopback = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().is_some_and(|info| info.0.ip().to_canonical().is_loopback());
+        self.proxied_over_https(headers, loopback).unwrap_or_else(|| loopback || extensions.get::<crate::tls::Encrypted>().is_some_and(|connection| connection.0))
+    }
+
+    /// Whether the proxy in front says that this request came to it over HTTPS (the last
+    /// `X-Forwarded-Proto`); None without a proxy. A protocol that is missing or unreadable is a no: a
+    /// name set for the front says how it is meant to be reached, not how this request came.
+    pub(crate) fn proxied_over_https(&self, headers: &HeaderMap, loopback_peer: bool) -> Option<bool> {
+        let said = headers.get_all("x-forwarded-proto").iter().next_back();
+        if said.is_none() && !self.through_proxy(headers) {
+            return None;
+        }
+        let last = said.and_then(|value| value.to_str().ok()).and_then(|value| value.rsplit(',').next()).map(str::trim);
+        Some(loopback_peer && last.is_some_and(|protocol| protocol.eq_ignore_ascii_case("https")))
+    }
+
+    /// The HTTPS address of this server for other machines, with a name that its certificate covers and
+    /// that it answers to; None when it serves only its own machine, or has no such certificate or name.
+    pub(crate) fn lan_https(&self) -> Option<String> {
+        self.network_name.get().map(|name| format!("https://{name}:{}", self.config.port))
+    }
+
+    /// Why [`Self::lan_https`] has none, as Admin says it.
+    pub(crate) fn no_lan_https(&self) -> &'static str {
+        if self.config.lan_names.is_empty() {
+            crate::admin::text::NO_LINK_ADDRESS
+        } else if self.node_ca_dir.get().is_none() {
+            crate::admin::text::NO_LINK_CERTIFICATE
+        } else {
+            crate::admin::text::NO_LINK_NAME
+        }
+    }
+
     /// Check the opaque cookie against the current account and its live device session.
     pub(crate) async fn browser_device_alive(&self, cookie: &str) -> bool {
         self.browser_device_status(cookie).await == BrowserDeviceStatus::Alive
@@ -1110,6 +1156,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/oauth/authorize", get(signin_page))
         .route("/codex/device", get(codex_device))
         .merge(crate::enterprise::routes())
+        .merge(crate::invite::routes())
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/refresh", post(auth_refresh))
         .route("/api/auth/session", post(auth_session).delete(auth_logout))
@@ -1239,6 +1286,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         path,
         "/login" | "/pair.css" | "/ragon-app-icon.png" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
     ) || crate::enterprise::PUBLIC_PATHS.contains(&path)
+        || crate::invite::PUBLIC_PATHS.contains(&path)
         || (path == "/bridge.js" && server.front_host_ok(headers));
     // A person's browser gets the UI only with an account sign-in. A bridge's session or a Signal
     // bridge's device cookie is a program's credential: it keeps its routes, never a page.
@@ -1524,7 +1572,7 @@ fn html(status: StatusCode, body: &str) -> Response {
 }
 
 /// A page in the reader's language: the answer depends on `Accept-Language` and the language cookie.
-fn html_localized(status: StatusCode, body: &str) -> Response {
+pub(crate) fn html_localized(status: StatusCode, body: &str) -> Response {
     let mut response = html(status, body);
     access_i18n::vary(&mut response);
     response
@@ -2068,8 +2116,8 @@ async fn node_ca(State(server): State<Arc<Server>>, headers: HeaderMap) -> Respo
     match server.node_ca_dir.get().and_then(|dir| crate::node_tls::ca_pem(dir)) {
         Some(pem) => {
             let mut response = ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response();
-            let lan = !server.config.lan_names.is_empty();
-            if let Some(value) = lan_origin(&crate::cli::node_label(), lan, server.config.port).and_then(|origin| origin.parse().ok()) {
+            // For the lines Admin shows (OP21): the page's address may be a relay's or a forward's.
+            if let Some(value) = server.lan_https().and_then(|origin| origin.parse().ok()) {
                 response.headers_mut().insert("x-ragon-lan-web", value);
             }
             response
@@ -2078,11 +2126,16 @@ async fn node_ca(State(server): State<Arc<Server>>, headers: HeaderMap) -> Respo
     }
 }
 
-/// The node's own web address on its network, which the certificate `node_ca` serves covers, for the
-/// lines Admin shows (OP21): the page's address may be a relay's or a forward's. None without `--lan`
-/// or a host name.
-fn lan_origin(label: &str, lan: bool, port: u16) -> Option<String> {
-    (lan && label != "ragon-node").then(|| format!("https://{label}.local:{port}"))
+/// The name for the node's own web address: one that its certificate covers and that the server answers
+/// to. First `<own>.local`, then another `.local` name, then a full name such as the overlay's; never one
+/// that means the machine it is read on.
+fn network_name(certified: &[String], served: &[String], own: &str) -> Option<String> {
+    let own = format!("{own}.local");
+    certified
+        .iter()
+        .filter(|name| name.contains('.') && *name != "localhost.local" && served.iter().any(|served| served.eq_ignore_ascii_case(name)))
+        .min_by_key(|name| (**name != own, !name.ends_with(".local")))
+        .cloned()
 }
 
 async fn healthz(State(server): State<Arc<Server>>) -> Response {
@@ -2697,7 +2750,7 @@ async fn codex_device() -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, "/device")]).into_response()
 }
 
-fn field<'a>(body: &'a serde_json::Value, name: &str) -> Option<&'a str> {
+pub(crate) fn field<'a>(body: &'a serde_json::Value, name: &str) -> Option<&'a str> {
     body.get(name).and_then(serde_json::Value::as_str)
 }
 
@@ -2720,7 +2773,7 @@ async fn auth_login(State(server): State<Arc<Server>>, headers: HeaderMap, exten
 }
 
 /// `forwarded`, keeping the `Retry-After` of a limited answer.
-fn limited(answer: Result<(u16, serde_json::Value, Option<String>), String>) -> Response {
+pub(crate) fn limited(answer: Result<(u16, serde_json::Value, Option<String>), String>) -> Response {
     match answer {
         Ok((status, body, wait)) => {
             let mut response = forwarded(Ok((status, body)));
@@ -3878,8 +3931,21 @@ mod radix_plus_tests {
 
     #[test]
     fn the_certificate_names_the_nodes_own_web_address_or_none() {
-        assert_eq!(super::lan_origin("box", true, 8443).as_deref(), Some("https://box.local:8443"));
-        assert_eq!(super::lan_origin("box", false, 8443), None);
-        assert_eq!(super::lan_origin("ragon-node", true, 8443), None);
+        let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let served = names(&["192.0.2.4", "box", "box.local", "old", "old.local", "ragon-ab12.example"]);
+        for (certified, served, own, expected) in [
+            (&["box.local", "box", "localhost"][..], &served, "box", Some("box.local")),
+            // The file of the name says another one than the certificate (tracker #4025).
+            (&["box.local", "box", "localhost"], &served, "old", Some("box.local")),
+            (&["box.local", "old.local"], &served, "old", Some("old.local")),
+            (&["localhost", "ragon-ab12.example"], &served, "ragon-node", Some("ragon-ab12.example")),
+            // Covered but not answered to, answered to but not covered, this machine only, no network.
+            (&["elsewhere.local", "localhost"], &served, "elsewhere", None),
+            (&["localhost"], &served, "box", None),
+            (&["localhost.local", "localhost"], &names(&["localhost.local"]), "localhost", None),
+            (&["box.local"], &names(&[]), "box", None),
+        ] {
+            assert_eq!(super::network_name(&names(certified), served, own).as_deref(), expected, "{certified:?} {own}");
+        }
     }
 }

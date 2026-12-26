@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{app} kwenye {host} inaomba kuingia kwa akaunti yako ya Ragon.",
   "access.js.authorizeApp": "{app} inaomba kuingia kwa akaunti yako ya Ragon.",
   "access.js.allowNamed": "Ruhusu {app}",
-  "access.js.wrongAccount": "ragon web hii ni ya akaunti nyingine."
+  "access.js.wrongAccount": "ragon web hii ni ya akaunti nyingine.",
+  "access.invite.pageTitle": "Chagua nenosiri lako - Ragon",
+  "access.invite.heading": "Chagua nenosiri lako",
+  "access.invite.inviteIntro": "Chagua jina na nenosiri la akaunti yako kwenye nodi hii.",
+  "access.invite.resetIntro": "Chagua nenosiri jipya la akaunti yako. Vipindi vyako vilivyo wazi vitaisha.",
+  "access.invite.codeIntro": "Weka msimbo wa mwaliko wako, au fungua kiungo ulichopewa.",
+  "access.invite.repeat": "Rudia nenosiri",
+  "access.invite.save": "Weka nenosiri",
+  "access.invite.next": "Endelea",
+  "access.invite.notEncrypted": "Anwani hii haijasimbwa kwa njia fiche, kwa hivyo nenosiri haliwezi kuwekwa hapa. Mwombe msimamizi kiungo kipya.",
+  "access.js.inviteInvalid": "Kiungo au msimbo huu si sahihi, umeshatumika au muda wake umeisha. Omba mpya.",
+  "access.js.inviteLimited": "Umejaribu mara nyingi mno. Subiri dakika chache kisha ujaribu tena.",
+  "access.js.inviteName": "Jina lina herufi, tarakimu, nukta, mistari ya chini au vistari 1 hadi 32.",
+  "access.js.invitePassword": "Nenosiri hilo haliwezi kutumika. Tumia herufi 12 hadi 256 na si nenosiri la kawaida.",
+  "access.js.inviteMismatch": "Manenosiri hayo mawili hayafanani.",
+  "access.js.inviteCompany": "Ingia kwa akaunti ya kampuni yako badala yake.",
+  "access.js.inviteDone": "Nenosiri lako limewekwa. Ingia kama {name}.",
+  "access.js.inviteElsewhere": "Nenosiri lako limewekwa. Ingia kama {name} katika programu ya Ragon au kwa ragon login kwenye kifaa chako."
 }
