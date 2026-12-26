@@ -593,7 +593,7 @@ def test_the_install_and_nodes_pages_name_the_mac_memory_exceptions():
     install = next(
         line
         for line in _text("get-started/installation.md").splitlines()
-        if "Machines with **32 GiB**" in line
+        if "machines with **32 GiB**" in line
     )
     overview = next(
         line
