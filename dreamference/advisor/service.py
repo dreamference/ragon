@@ -526,14 +526,17 @@ class AdvisorService:
     def _windows_setup(self, half: int, peer: str) -> int:
         """Setup of a Windows stage: the service manager runs it, not this program's engine.
 
-        What may refuse is asked first, then the peer and the download without the lock, and then
-        all of it again under the lock that lasts until the stage has started. This box offers its
+        What may refuse is asked first, without the lock, because opening the lock of the box makes
+        its folder and closes it to others. It is asked again under the lock, then the peer and the
+        download come without the lock, and then all of it a last time under the lock that lasts
+        until the stage has started. This box offers its
         half before it asks the peer: each of the two boxes needs the other's key, so the first of
         the two setups ends at the peer that offers nothing yet and is run again after the second.
         """
         root = self.env.root
         try:
             manager = self._windows_manager(peer)
+            self._windows_setup_allowed(manager, half, peer)
             with LinkAuthorization.lock(root, installing=True):
                 peer_node, _ = self._windows_setup_allowed(manager, half, peer)
                 WindowsPairFiles(manager).offer(self.env.keys.own_public())
@@ -581,7 +584,7 @@ class AdvisorService:
     ) -> tuple[str, bool]:
         """Checks the registration, the programs, the pairing and who may read the model folder.
 
-        The caller holds the lock.
+        It only reads. What it allowed without the lock is asked again under the lock.
 
         Returns:
             tuple[str, bool]: The peer's node id, and whether this profile's own stage is registered.
