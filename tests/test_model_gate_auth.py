@@ -288,10 +288,24 @@ def test_userinfo_without_a_valid_subject_cannot_supply_a_cache_scope(tmp_path, 
     assert result.get("status") == 401
 
 
-async def call_usage_gate(gate, key, identity, *, error=False, reply_bytes=None):
+async def call_usage_gate(gate, key, identity, *, error=False, reply_bytes=None, blocked=None):
     finished = asyncio.Event()
 
     async def handle(reader, writer):
+        if blocked is not None:
+            drain = writer.drain
+            first_drain = True
+
+            async def block_body_drain():
+                nonlocal first_drain
+                if first_drain:
+                    first_drain = False
+                    await drain()
+                else:
+                    blocked.set()
+                    await asyncio.Future()
+
+            writer.drain = block_body_drain
         try:
             await gate.handle(reader, writer)
         finally:
@@ -311,6 +325,9 @@ async def call_usage_gate(gate, key, identity, *, error=False, reply_bytes=None)
             answer = await reader.read()
         else:
             answer = await reader.readuntil(b"\r\n\r\n") + await reader.readexactly(reply_bytes)
+        if blocked is not None:
+            await blocked.wait()
+            writer.write_eof()
         writer.close()
         await writer.wait_closed()
         await finished.wait()
@@ -401,9 +418,19 @@ def test_primary_counts_each_engine_completion_through_replay_and_restart(live, 
     asyncio.run(asyncio.wait_for(scenario(), 15))
 
 
-@pytest.mark.parametrize("extra_bytes", [0, 1, None], ids=["complete", "short", "close-delimited"])
+@pytest.mark.parametrize(
+    ("extra_bytes", "block_drain", "output_size"),
+    [
+        pytest.param(0, False, 0, id="complete"),
+        pytest.param(1, False, 0, id="short"),
+        pytest.param(None, False, 0, id="close-delimited"),
+        pytest.param(0, True, 0, id="blocked-drain"),
+        pytest.param(None, True, 0, id="close-delimited-blocked-drain"),
+        pytest.param(0, False, 300_000, id="large-reply"),
+    ],
+)
 def test_primary_counts_only_complete_usage_when_client_disconnects_first(
-    live, tmp_path, extra_bytes
+    live, tmp_path, extra_bytes, block_drain, output_size
 ):
     sign_in(live)
     key = live["store"].mint_key("t-alice", "usage")
@@ -412,7 +439,10 @@ def test_primary_counts_only_complete_usage_when_client_disconnects_first(
     (state / "node.json").write_text(
         json.dumps({"node_id": "one", "primary_id": "one", "secondary": False}), encoding="utf-8"
     )
-    reply = {"usage": {"prompt_tokens": 23, "completion_tokens": 5}, "choices": []}
+    reply = {
+        "choices": [{"message": {"content": "x" * output_size}}],
+        "usage": {"prompt_tokens": 23, "completion_tokens": 5},
+    }
     body = json.dumps(reply).encode()
 
     async def engine(reader, writer):
@@ -441,8 +471,12 @@ def test_primary_counts_only_complete_usage_when_client_disconnects_first(
                 ("127.0.0.1", 0), upstream, str(state), accounts=live["service"].auth.accounts
             )
             identity = "00000000-0000-4000-8000-000000000001"
-            assert await call_usage_gate(gate, key, identity, reply_bytes=len(body)) == reply
-            if extra_bytes == 0:
+            blocked = asyncio.Event() if block_drain else None
+            answer = await call_usage_gate(
+                gate, key, identity, reply_bytes=len(body), blocked=blocked
+            )
+            assert answer == reply
+            if extra_bytes != 1:
                 assert raw_usage_totals(state) == (1, 23, 0, 5)
             else:
                 assert not (state / "runtime" / "raw-usage.sqlite3").exists()
