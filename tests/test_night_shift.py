@@ -1263,7 +1263,7 @@ def test_the_task_tests_run_in_git_bash_not_the_wsl_launcher_in_system32(tmp_pat
 
 @pytest.mark.parametrize("sandboxed", [True, False])
 def test_with_only_the_wsl_launcher_a_night_tasks_tests_do_not_start(setup, monkeypatch, sandboxed):
-    """#3873: the runner starts no launcher for them; in the sandbox `ragon` finds the shell."""
+    """#3873: the runner itself starts no launcher; what it gives to `ragon sandbox` is unchanged."""
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
     monkeypatch.setenv("FAKE_RAGON_MODE", "change")
     found = {"bash": "C:\\Windows\\System32\\bash.exe"}
