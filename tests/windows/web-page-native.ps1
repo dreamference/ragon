@@ -1,25 +1,44 @@
 # The web page of a Windows node on a real Windows: `ragon web stop`, the uninstall and the update end
 # this account's page and nothing else (tracker #3737 #3741 #3742 #3749 #3786).
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\web-page-native.ps1 -Build DIR [-Expect red]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\web-page-native.ps1 -Build DIR `
+#       -Released FILE [-Expect red]
 #
 # DIR has the three files of one version: ragon.exe, install.ps1, and update-proof.exe, the launcher's test
 # program (`cargo test --no-run -p ragon-launcher --lib` for Windows in the Codex export, then the program it
-# names; it has ragon-rs/src/node_update/native_proof.rs). Needs an elevated shell. No GPU, and no
-# node: it makes two accounts, a folder and tasks with the name of this run, does everything as those
-# accounts, and removes them. The node's own folder, service, accounts and tasks are never named, with one
-# exception: the Advisor's rows need a service RagonAdvisor, which is made here only when the machine has
-# none; where it has one these rows are reported as not proven.
+# names; it has ragon-rs/src/node_update/native_proof.rs). FILE is the ragon.exe of the release v0.9.11.1 (its
+# asset ragon-x86_64-pc-windows-msvc.gz, unpacked); without it the rows "released" are reported as not proven.
+# Needs an elevated shell. No GPU, and no node.
 #
-# Expected: one `ok` line per row below and the last line `RESULT green: 16 rows` (exit 0). -Expect red, for
+# What it creates, and removes at the end:
+#   - the folder ragon-page-proof-RUN on the system drive; RUN is a random word of this run. A folder that is
+#     there already is never used;
+#   - two accounts, ragonpA<RUN> and ragonpB<RUN>, members of Administrators, with random passwords, and their
+#     profiles. They are known by the SIDs that Windows gave them: an account that was there before is neither
+#     used nor removed, whatever its name;
+#   - tasks in the root of the Task Scheduler that run as these two SIDs, among them their
+#     "Ragon web (...)";
+#   - processes of these two SIDs, which are held, looked at again and ended through the same handle;
+#   - the service RagonAdvisor, only when the machine has none, and removed only while it runs this run's
+#     program. Where the machine has one the Advisor's rows are reported as not proven.
+# Nothing else is changed: the uninstall's rows run the installer's Uninstall-RagonNode on this run's folder,
+# and what it does to services, the firewall, accounts and the PATH is written down instead of done. What
+# could not be removed is named in a line LEFT BEHIND. The passwords and the log are for administrators; what
+# an account runs without an elevated token, and says, is in a folder for that account alone.
+#
+# Expected: one `ok` line per row below and the last line `RESULT green: N rows` (exit 0). -Expect red, for
 # a build from before the repair: the rows marked "red before" fail, last line `RESULT red as expected`.
 param(
     [Parameter(Mandatory = $true)][string]$Build,
+    [string]$Released = "",
     [ValidateSet("green", "red")][string]$Expect = "green",
-    [string]$Run = [Guid]::NewGuid().ToString("N").Substring(0, 6),
+    # The script passes these to itself.
+    [string]$Run = "",
     [switch]$Body
 )
 $ErrorActionPreference = "Stop"
+if (-not $Body) { $Run = [Guid]::NewGuid().ToString("N").Substring(0, 8) }
+elseif (-not $Run) { throw "-Body is the script's own" }
 $Work = Join-Path $env:SystemDrive "ragon-page-proof-$Run"
 $Names = @{ A = "ragonpA$Run"; B = "ragonpB$Run" }
 $Rows = [ordered]@{
@@ -32,38 +51,88 @@ $Rows = [ordered]@{
     "uninstall: this account's page and task go, others of the same name stay" = "red before"
     "uninstall: another account's page stops it before anything changes" = "red before"
     "uninstall: a task that cannot be removed stops it before anything changes" = "red before"
+    "record without a time: a process that does not listen on its port is not ended" = "red before"
+    "released page: ``ragon web stop`` ends it" = ""
+    "released page: the uninstall ends it" = ""
+    "released page: the update ends it and names the command" = ""
+    "released page on a second computer: ``ragon web stop`` ends it" = ""
+    "released page on a second computer: the uninstall ends it" = ""
+    "released page on a second computer: the update ends it and names the command" = ""
     "update: the LAN page comes back from the new version" = ""
     "update: and a second time" = ""
     "update: rolled back, the page comes back from the old version" = ""
+    "update: on a second computer the page comes back from the new version" = ""
     "update: another account's page stops it before anything changes" = "red before"
     "advisor: stopped after an update, which names the other box" = ""
     "advisor: runs again after a rollback" = ""
     "advisor: one that ends after its start is said to be stopped" = "red before"
 }
 
+
+# The SID of the account a task runs as; nothing when Windows does not know it.
+$Sids = @{}
+function Get-Sid([string]$Name) {
+    if (-not $Name -or $Name -like "S-1-*") { return $Name }
+    if (-not $Sids.ContainsKey($Name)) {
+        $Sids[$Name] = try { (New-Object Security.Principal.NTAccount($Name)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { "" }
+    }
+    return $Sids[$Name]
+}
+function Get-RunTasks([string[]]$Owners) {
+    @(Get-ScheduledTask -TaskPath "\" | Where-Object { $Sid = Get-Sid $_.Principal.UserId; $Sid -and $Owners -contains $Sid })
+}
+# Ends what runs as one of these SIDs from below a folder (all of theirs without one): held first, so that
+# what is looked at is what is ended. Returns the number of those that still run.
+function Stop-RunProcesses([string[]]$Owners, [string]$Folder = "") {
+    $Left = 0
+    foreach ($Row in @(Get-CimInstance Win32_Process)) {
+        if ($Row.ProcessId -eq $PID -or ($Folder -and -not ("$($Row.ExecutablePath)".StartsWith("$Folder\", [StringComparison]::OrdinalIgnoreCase)))) { continue }
+        try { $Process = [Diagnostics.Process]::GetProcessById($Row.ProcessId); $null = $Process.Handle } catch { continue }
+        if ($Process.HasExited) { continue }
+        $Now = Get-CimInstance Win32_Process -Filter "ProcessId=$($Row.ProcessId)"
+        if (-not $Now) { continue }
+        $Sid = "$((Invoke-CimMethod -InputObject $Now -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid)"
+        if (-not $Sid -or $Owners -notcontains $Sid) { continue }
+        if ($Folder -and -not ("$($Now.ExecutablePath)".StartsWith("$Folder\", [StringComparison]::OrdinalIgnoreCase))) { continue }
+        try { $Process.Kill() } catch { }
+        if (-not $Process.WaitForExit(10000)) { $Left++ }
+    }
+    return $Left
+}
+
 if (-not $Body) {
     if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw "run this from an elevated shell" }
-    foreach ($File in "ragon.exe", "update-proof.exe", "install.ps1") { if (-not (Test-Path (Join-Path $Build $File))) { throw "$Build has no $File" } }
-    if (Test-Path $Work) { throw "$Work is there already: pass another -Run" }
+    $Files = "ragon.exe", "update-proof.exe", "install.ps1"
+    foreach ($File in $Files) { if (-not (Test-Path (Join-Path $Build $File))) { throw "$Build has no $File" } }
+    if ($Released -and -not (Test-Path -LiteralPath $Released -PathType Leaf)) { throw "there is no $Released" }
+    if (Test-Path $Work) { throw "$Work is there already: run this again" }
     $Code = 1
-    $Advisor = $false
+    # What this run made, filled in as it is made; the clean-up knows nothing else.
+    $Made = @{ Folder = $false; Users = @(); Service = "" }
     try {
+        # Without -Force: a folder that somebody made meanwhile is an error.
         New-Item -ItemType Directory $Work | Out-Null
-        # Only the administrators and Windows; the body opens what the accounts need.
-        & icacls.exe $Work /inheritance:r /grant "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /q | Out-Null
-        Copy-Item (Join-Path $Build "*") $Work
+        $Made.Folder = $true
+        & icacls.exe $Work /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" /q | Out-Null
+        if ($LASTEXITCODE) { throw "the folder could not be closed" }
+        foreach ($File in $Files) { Copy-Item (Join-Path $Build $File) $Work }
+        if ($Released) { Copy-Item -LiteralPath $Released (Join-Path $Work "released.exe") }
         Copy-Item $PSCommandPath (Join-Path $Work "body.ps1")
-        $Secrets = @{}
+        $Accounts = @{}
         foreach ($Key in "A", "B") {
-            $Secrets[$Key] = "aA1-" + [Guid]::NewGuid().ToString("N")
-            New-LocalUser -Name $Names[$Key] -Password (ConvertTo-SecureString $Secrets[$Key] -AsPlainText -Force) -Description "Ragon page proof $Run" | Out-Null
+            $Secret = "aA1-" + [Guid]::NewGuid().ToString("N")
+            # An account of this name that was there before is an error here, and never among $Made.
+            $User = New-LocalUser -Name $Names[$Key] -Password (ConvertTo-SecureString $Secret -AsPlainText -Force) -Description "Ragon page proof $Run"
+            $Made.Users += $User.SID.Value
+            $Accounts[$Key] = @{ Sid = $User.SID.Value; Secret = $Secret }
             # An administrator may run a task with a password; what runs as B gets no elevated token.
-            Add-LocalGroupMember -SID "S-1-5-32-544" -Member $Names[$Key]
+            Add-LocalGroupMember -SID "S-1-5-32-544" -Member $User
         }
-        $Secrets | ConvertTo-Json | Set-Content (Join-Path $Work "secrets.json")
+        $Accounts | ConvertTo-Json | Set-Content (Join-Path $Work "accounts.json")
         if (-not (Get-Service RagonAdvisor -ErrorAction SilentlyContinue)) {
             $Exe = Join-Path $Work "advisor.exe"
-            # Runs until it is stopped; with the file `advisor-ends` beside it, for a second.
+            # Runs until it is stopped; with the file `advisor-ends` beside it, for a second, which is well
+            # inside the time that an update watches it (ADVISOR_STAYS in ragon-rs/src/node_update.rs).
             Add-Type -OutputAssembly $Exe -OutputType ConsoleApplication -ReferencedAssemblies System.ServiceProcess -TypeDefinition @"
 using System; using System.IO; using System.Threading; using System.ServiceProcess;
 class Advisor : ServiceBase {
@@ -75,35 +144,56 @@ class Advisor : ServiceBase {
 }
 "@
             New-Service -Name RagonAdvisor -BinaryPathName "`"$Exe`"" -DisplayName "Ragon page proof $Run" -StartupType Manual | Out-Null
-            $Advisor = $true
+            $Made.Service = "`"$Exe`""
             Set-Content (Join-Path $Work "advisor-here") ""
         }
         $Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$Work\body.ps1`" -Build `"$Work`" -Expect $Expect -Run $Run -Body"
         $Action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME "powershell.exe") -Argument $Arguments
-        $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
-        Register-ScheduledTask -TaskName "ragon-page-proof-$Run" -Action $Action -Settings $Settings -User "$env:COMPUTERNAME\$($Names.A)" -Password $Secrets.A -RunLevel Highest | Out-Null
+        $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 25)
+        Register-ScheduledTask -TaskName "ragon-page-proof-$Run" -Action $Action -Settings $Settings -User "$env:COMPUTERNAME\$($Names.A)" -Password $Accounts.A.Secret -RunLevel Highest | Out-Null
         Start-ScheduledTask -TaskName "ragon-page-proof-$Run"
-        $Until = (Get-Date).AddMinutes(15)
+        $Until = (Get-Date).AddMinutes(25)
         while (-not (Test-Path (Join-Path $Work "code")) -and (Get-Date) -lt $Until) { Start-Sleep -Milliseconds 500 }
         if (Test-Path (Join-Path $Work "log")) { Get-Content (Join-Path $Work "log") | ForEach-Object { Write-Host $_ } }
         if (Test-Path (Join-Path $Work "code")) { $Code = [int](Get-Content (Join-Path $Work "code")) } else { Write-Host "RESULT none: the body did not end" }
     } finally {
         $ErrorActionPreference = "Continue"
-        # Everything here has the name of this run.
-        Get-ScheduledTask | Where-Object { $_.TaskName -like "ragon-page-proof-$Run*" -or ($_.TaskName -like "Ragon web (*" -and $_.TaskName -match "$Run\)$") } | Unregister-ScheduledTask -Confirm:$false
-        if ($Advisor) { & sc.exe stop RagonAdvisor | Out-Null; & sc.exe delete RagonAdvisor | Out-Null }
-        Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$Work\", [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-        Start-Sleep -Seconds 2
-        foreach ($Name in $Names.Values) {
-            $User = Get-LocalUser -Name $Name -ErrorAction SilentlyContinue
-            if (-not $User) { continue }
-            Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $User.SID.Value } | Remove-CimInstance
-            Remove-LocalUser -Name $Name
+        $Left = @()
+        if ($Made.Users.Count) {
+            # The tasks first: they would start something again.
+            Get-RunTasks $Made.Users | Unregister-ScheduledTask -Confirm:$false
+            for ($Try = 1; (Stop-RunProcesses $Made.Users) -and $Try -lt 3; $Try++) { }
+            $Left += @(Get-RunTasks $Made.Users | ForEach-Object { "the task $($_.TaskName)" })
         }
-        # The link first: what it leads to goes with the folder.
-        if (Test-Path "$Work\link\bin") { [IO.Directory]::Delete("$Work\link\bin") }
-        Remove-Item -Recurse -Force $Work
-        foreach ($Left in @($Work) + @($Names.Values | Where-Object { Get-LocalUser -Name $_ -ErrorAction SilentlyContinue })) { if ($Left -ne $Work -or (Test-Path $Work)) { Write-Host "LEFT BEHIND: $Left"; $Code = 1 } }
+        if ($Made.Service) {
+            $Service = Get-CimInstance Win32_Service -Filter "Name='RagonAdvisor'"
+            if ($Service -and $Service.PathName -eq $Made.Service) {
+                if ($Service.State -ne "Stopped") { Stop-Service RagonAdvisor -Force }
+                & sc.exe delete RagonAdvisor | Out-Null
+                $Service = Get-CimInstance Win32_Service -Filter "Name='RagonAdvisor'"
+                if ($Service -and $Service.PathName -eq $Made.Service) { $Left += "the service RagonAdvisor" }
+            }
+        }
+        foreach ($Sid in $Made.Users) {
+            # A profile stays in use for a moment after its last process.
+            for ($Try = 1; $Try -le 15; $Try++) {
+                $Of = @(Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'")
+                if (-not $Of.Count) { break }
+                $Of | Remove-CimInstance -ErrorAction SilentlyContinue
+                if (Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'") { Start-Sleep -Seconds 2 }
+            }
+            if (Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'") { $Left += "the profile of $Sid" }
+            Remove-LocalGroupMember -SID "S-1-5-32-544" -Member $Sid -ErrorAction SilentlyContinue
+            Remove-LocalUser -SID $Sid
+            if (Get-LocalUser -SID $Sid -ErrorAction SilentlyContinue) { $Left += "the account $Sid" }
+        }
+        if ($Made.Folder) {
+            # The link first: what it leads to goes with the folder.
+            if (Test-Path "$Work\link\bin") { [IO.Directory]::Delete("$Work\link\bin") }
+            for ($Try = 1; (Test-Path $Work) -and $Try -le 5; $Try++) { Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue; if (Test-Path $Work) { Start-Sleep -Seconds 2 } }
+            if (Test-Path $Work) { $Left += "the folder $Work" }
+        }
+        foreach ($One in $Left) { Write-Host "LEFT BEHIND: $One"; $Code = 1 }
     }
     exit $Code
 }
@@ -119,16 +209,17 @@ function Row([string]$Name, [scriptblock]$Test) {
 }
 function Must([bool]$What, [string]$Why) { if (-not $What) { throw $Why } }
 
-$Secrets = Get-Content (Join-Path $Work "secrets.json") -Raw | ConvertFrom-Json
+$Accounts = Get-Content (Join-Path $Work "accounts.json") -Raw | ConvertFrom-Json
+$Ours = @($Accounts.A.Sid, $Accounts.B.Sid)
 $Number = 0
 # Runs a program as one of the accounts, by a task with its password. -Stay: does not wait for its end.
 function Invoke-As([string]$Key, [string]$Level, [string]$Line, [switch]$Stay) {
     $script:Number++
-    $File = Join-Path $Work "runs\$Number"
+    $File = Join-Path $Work "runs\$Key\$Number"
     Set-Content "$File.cmd" "@echo off`r`nset CODEX_HOME=`r`n$Line > `"$File.out`" 2>&1`r`necho %errorlevel%> `"$File.code`""
     $Action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$File.cmd`""
     $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    Register-ScheduledTask -TaskName "ragon-page-proof-$Run-$Number" -Action $Action -Settings $Settings -User "$env:COMPUTERNAME\$($Names[$Key])" -Password $Secrets.$Key -RunLevel $Level | Out-Null
+    Register-ScheduledTask -TaskName "ragon-page-proof-$Run-$Number" -Action $Action -Settings $Settings -User "$env:COMPUTERNAME\$($Names[$Key])" -Password $Accounts.$Key.Secret -RunLevel $Level | Out-Null
     Start-ScheduledTask -TaskName "ragon-page-proof-$Run-$Number"
     if ($Stay) { return }
     $Until = (Get-Date).AddSeconds(150)
@@ -163,19 +254,31 @@ function Get-Port { $Listener = New-Object Net.Sockets.TcpListener ([Net.IPAddre
 function Get-Page { Get-Content $Record -Raw | ConvertFrom-Json }
 
 function Reset-Case {
-    foreach ($Server in @(Get-Servers $Work)) { Stop-Process -Id $Server.ProcessId -Force -ErrorAction SilentlyContinue }
-    $null = Wait-For { -not @(Get-Servers $Work).Count } "the servers of the last row still run"
-    Get-ScheduledTask | Where-Object { $_.TaskName -like "ragon-page-proof-$Run-*" -or $_.TaskName -eq $TaskName } | Unregister-ScheduledTask -Confirm:$false
+    # Not this script's own task: it is the one that runs it.
+    Get-RunTasks $Ours | Where-Object { $_.TaskName -ne "ragon-page-proof-$Run" } | Unregister-ScheduledTask -Confirm:$false
+    $null = Wait-For { $null = Stop-RunProcesses $Ours $Work; -not @(Get-Servers $Work).Count } "the servers of the last row still run"
     Remove-Item $Record -Force -ErrorAction SilentlyContinue
+    # Also after an uninstall, which takes the folder and the link with it.
+    New-Item -ItemType Directory -Force $Paths.Root, $Paths.LinkRoot | Out-Null
     foreach ($Tree in "previous", "staging", "failed", "current") { Remove-Item -Recurse -Force (Join-Path $Paths.Root $Tree) -ErrorAction SilentlyContinue }
+    Set-Content (Join-Path $Paths.Root "ragon-page-proof") $Run
     Set-Tree "current" "1"
+    if (-not (Test-Path $Paths.LinkBin)) { New-Item -ItemType Junction -Path $Paths.LinkBin -Value (Join-Path $Paths.Root "current\bin") | Out-Null }
     Set-Content (Join-Path $Paths.Root "node-install") "tag=v0.0.1"
+    Set-Second $false
+}
+# Whether this account's home is a second computer, which pins its primary; none is reached here.
+function Set-Second([bool]$Second) {
+    $Share = Join-Path $env:USERPROFILE ".config\dreamference"
+    New-Item -ItemType Directory -Force $Share | Out-Null
+    $Pin = if ($Second) { ', "primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"' }
+    [IO.File]::WriteAllText("$Share\node-advertise.json", "{`"advertise`": true$Pin}")
 }
 # A version's tree; the mark after its end makes each version's program another file.
-function Set-Tree([string]$Name, [string]$Mark, [switch]$Unhealthy) {
+function Set-Tree([string]$Name, [string]$Mark, [switch]$Unhealthy, [string]$Program = "ragon.exe") {
     $Bin = Join-Path $Paths.Root "$Name\bin"
     New-Item -ItemType Directory -Force $Bin, (Join-Path $Paths.Root "$Name\engine") | Out-Null
-    Copy-Item (Join-Path $Work "ragon.exe") $Bin
+    Copy-Item (Join-Path $Work $Program) (Join-Path $Bin "ragon.exe")
     [IO.File]::AppendAllText((Join-Path $Bin "ragon.exe"), "proof $Mark")
     Set-Content (Join-Path $Paths.Root "$Name\engine\ragon-serve.exe") $Mark
     if ($Unhealthy) { Set-Content (Join-Path $Bin "proof-unhealthy") "" }
@@ -191,7 +294,7 @@ function Start-Page([switch]$Lan) {
     $Id = (Get-Page).pid
     # A task of a person who is not signed in at the screen starts nothing: with a password it does.
     $Xml = Export-ScheduledTask -TaskName $TaskName
-    Register-ScheduledTask -TaskName $TaskName -Xml $Xml.Replace("InteractiveToken", "Password") -User "$env:COMPUTERNAME\$($Names.A)" -Password $Secrets.A -Force | Out-Null
+    Register-ScheduledTask -TaskName $TaskName -Xml $Xml.Replace("InteractiveToken", "Password") -User "$env:COMPUTERNAME\$($Names.A)" -Password $Accounts.A.Secret -Force | Out-Null
     return Get-CimInstance Win32_Process -Filter "ProcessId=$Id"
 }
 # The other account's page, run from the same folder.
@@ -207,41 +310,90 @@ function Invoke-Update {
     if (Test-Path "$Work\advisor-here") { $env:RAGON_PAGE_PROOF_ADVISOR = "1" }
     return (Invoke-Here (Join-Path $Work "update-proof.exe") @("native_proof", "--ignored", "--nocapture", "--test-threads", "1")).Text
 }
-# What the uninstall does first, with the installer's own code and hooks; its error, or nothing.
-function Invoke-Uninstall { try { Stop-NodeProcesses $Paths $Hooks; return "" } catch { return $_.Exception.Message } }
+# A page of v0.9.11.1, started as its user did, from the node's folder; it writes no start time.
+function Start-Released([switch]$Second) {
+    Set-Tree "current" "0" -Program "released.exe"
+    Set-Second $Second
+    $Port = Get-Port
+    $Said = Invoke-As A Highest "`"$(Join-Path $Paths.LinkBin 'ragon.exe')`" web start --port $Port"
+    $null = Wait-For { (Test-Path $Record) -and (Get-Page).port -eq $Port } "the page did not start: $($Said.Text)"
+    $Id = (Get-Page).pid
+    $null = Wait-For { @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $Id }).Count } "it does not listen"
+    Must ($null -eq (Get-Page).started) "the released record says a start time"
+    if ($Second) { Must ((Get-Status $Port) -in 307, 503) "a second computer's page answers $(Get-Status $Port)" }
+    return Get-CimInstance Win32_Process -Filter "ProcessId=$Id"
+}
+# The status of the page's /healthz for its owner's token.
+function Get-Status([int]$Port) {
+    $Request = [Net.HttpWebRequest]::Create("http://127.0.0.1:$Port/healthz")
+    $Request.Proxy = $null; $Request.Timeout = 5000; $Request.AllowAutoRedirect = $false
+    $Request.Headers.Add("Authorization", "Bearer " + [IO.File]::ReadAllText((Join-Path (Split-Path $Record) "token")).Trim())
+    try { $Reply = $Request.GetResponse() } catch [Net.WebException] { $Reply = $_.Exception.Response; if (-not $Reply) { return 0 } }
+    try { return [int]$Reply.StatusCode } finally { $Reply.Close() }
+}
+# The installer's own uninstall of this run's folder; its error, or nothing. $Done: what it did or would have
+# done to the machine, in order.
+$Done = New-Object Collections.Generic.List[string]
+function Invoke-Uninstall {
+    $Done.Clear()
+    Remove-Item "$Work\tools.log" -Force -ErrorAction SilentlyContinue
+    try { $null = Uninstall-RagonNode $Paths $Tools $Hooks "" $true; $Why = "" } catch { $Why = $_.Exception.Message }
+    if (Test-Path "$Work\tools.log") { Get-Content "$Work\tools.log" | ForEach-Object { $Done.Add("$_".Trim()) } }
+    return $Why
+}
+# That an uninstall which was refused changed nothing.
+function Must-BeWhole {
+    Must (-not $Done.Count) "it went on: $($Done -join '; ')"
+    Must ((Test-Path (Join-Path $Paths.Root "current\bin\ragon.exe")) -and (Test-Path $Paths.LinkBin) -and (Test-Path (Join-Path $Paths.Root "node-install"))) "something of the node's folder was removed"
+}
+function Must-BeGone {
+    Must (-not (Test-Path $Paths.Root) -and -not (Test-Path $Paths.LinkBin)) "the node's folder or its link is left"
+    Must (@($Done | Where-Object { $_ -like "ragon server uninstall*" }).Count -eq 1) "the rest of the uninstall did not run: $($Done -join '; ')"
+}
 
 try {
-    New-Item -ItemType Directory "$Work\runs", "$Work\link", "$Work\apart" | Out-Null
-    & icacls.exe "$Work\secrets.json" /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" /q | Out-Null
-    # The other account runs these without an elevated token.
-    & icacls.exe $Work /grant "*S-1-5-32-545:(OI)(CI)RX" /q | Out-Null
-    & icacls.exe "$Work\runs" /grant "*S-1-5-32-545:(OI)(CI)M" /q | Out-Null
+    New-Item -ItemType Directory "$Work\runs", "$Work\runs\A", "$Work\runs\B", "$Work\pf", "$Work\link", "$Work\apart" | Out-Null
+    # What the accounts run without an elevated token. The rest of the folder is for administrators.
+    foreach ($Grant in @(@("pf", "RX", "A"), @("pf", "RX", "B"), @("link", "RX", "A"), @("link", "RX", "B"), @("apart", "RX", "B"), @("runs\A", "M", "A"), @("runs\B", "M", "B"))) {
+        & icacls.exe "$Work\$($Grant[0])" /grant "*$($Accounts.($Grant[2]).Sid):(OI)(CI)$($Grant[1])" /q | Out-Null
+        if ($LASTEXITCODE) { throw "no access for $($Grant[2]) to $($Grant[0])" }
+    }
 
     $Tree = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Work "install.ps1"), [ref]$null, [ref]$null)
     $Pieces = foreach ($Statement in $Tree.EndBlock.Statements) {
-        if (($Statement -is [Management.Automation.Language.FunctionDefinitionAst] -and $Statement.Name -match '^(Get-Node|Test-Node|Stop-Node)') -or
-            ($Statement -is [Management.Automation.Language.AssignmentStatementAst] -and $Statement.Left.Extent.Text -match '^\$Node(Service|Job|Sandbox)')) { $Statement.Extent.Text }
+        if (($Statement -is [Management.Automation.Language.FunctionDefinitionAst] -and $Statement.Name -match '-(Ragon)?Node') -or
+            ($Statement -is [Management.Automation.Language.AssignmentStatementAst] -and $Statement.Left.Extent.Text -match '^\$Node(Service|Job|Sandbox|Sshd)')) { $Statement.Extent.Text }
     }
     . ([scriptblock]::Create($Pieces -join "`n"))
-    $Table = @($Tree.FindAll({ param($Node) $Node -is [Management.Automation.Language.HashtableAst] -and @($Node.KeyValuePairs | Where-Object { "$($_.Item1)" -in "Processes", "RemoveTask" }).Count -eq 2 }, $true))[0]
-    $Hooks = . ([scriptblock]::Create($Table.Extent.Text))
+    $Table = @($Tree.FindAll({ param($Node) $Node -is [Management.Automation.Language.AssignmentStatementAst] -and $Node.Left.Extent.Text -eq '$NodeHooks' }, $true))[0]
+    if (-not $Table) { throw "install.ps1 has no `$NodeHooks" }
+    . ([scriptblock]::Create($Table.Extent.Text))
+    # The hooks that look at the page and end it are the installer's own; every other one is written down.
+    $Hooks = @{}
+    foreach ($Name in $NodeHooks.Keys) {
+        $Hooks[$Name] = if ($Name -in "Me", "WebState", "Processes", "Hold", "Answers", "Listens", "Sid", "WebTask", "RemoveTask") { $NodeHooks[$Name] }
+        else { { param($What) $Done.Add("$Name $What".Trim()) }.GetNewClosure() }
+    }
+    # And so is every program it runs.
+    $Tools = @{}
+    foreach ($Name in "Sc", "Icacls", "Ragon", "Sshd") {
+        $Tools[$Name] = Join-Path $Work "$($Name.ToLower()).cmd"
+        Set-Content $Tools[$Name] "@echo off`r`necho %~n0 %*>> `"$Work\tools.log`"`r`nexit /b 0"
+    }
 
     $Paths = Get-NodePaths "$Work\pf" "$Work\pd" "$Work\link"
-    New-Item -ItemType Directory -Force $Paths.Root | Out-Null
-    Set-Content (Join-Path $Paths.Root "ragon-page-proof") $Run
+    if (-not ("$($Paths.Root)\".StartsWith("$Work\")) -or -not ("$($Paths.State)\".StartsWith("$Work\")) -or -not ("$($Paths.LinkRoot)\".StartsWith("$Work\"))) { throw "the installer names a folder that is not of this run" }
     $env:CODEX_HOME = $null
     $Record = Join-Path $env:USERPROFILE ".ragon\web\server.json"
     $TaskName = "Ragon web ($((& whoami.exe).Replace('\', ' ')))"
-    Set-Tree "current" "1"
-    New-Item -ItemType Junction -Path $Paths.LinkBin -Value (Join-Path $Paths.Root "current\bin") | Out-Null
+    Reset-Case
+    # Nothing is shared at first.
+    Remove-Item (Join-Path $env:USERPROFILE ".config\dreamference\node-advertise.json")
     $Ragon = Join-Path $Paths.LinkBin "ragon.exe"
     Row "lan: refused where nothing is shared, with the step that helps" {
         $Said = Invoke-Here $Ragon @("web", "start", "--lan", "--port", "$(Get-Port)")
         Must ($Said.Code -ne 0 -and $Said.Text -match "-Role node" -and $Said.Text -match "ragon web start --lan" -and -not (Test-Path $Record)) $Said.Text
     }
-    $Share = Join-Path $env:USERPROFILE ".config\dreamference"
-    New-Item -ItemType Directory -Force $Share | Out-Null
-    [IO.File]::WriteAllText("$Share\node-advertise.json", '{"advertise": true}')
     Copy-Item "$Work\ragon.exe" "$Work\apart\ragon.exe"
 
     Reset-Case
@@ -301,7 +453,7 @@ try {
         Must (-not (Test-Runs $Page) -and -not (Test-Task $TaskName) -and -not (Test-Path $Record)) "the page or its task or record is left"
         Must (Test-Runs $Apart) "a ragon.exe of another folder was ended"
         Must $Kept "another task, which only names the folder, was removed"
-        Remove-Item (Join-Path $Paths.Root "current\bin\ragon.exe")
+        Must-BeGone
     }
 
     Reset-Case
@@ -312,6 +464,7 @@ try {
         Say "       said: $Why"
         Must ((Test-Runs $Other) -and (Test-Runs $Page) -and (Test-Task $TaskName) -and (Test-Path $Record)) "something was ended or removed"
         Must ($Why -match "process $($Other.ProcessId) " -and $Why -match [regex]::Escape($Names.B) -and $Why -match "Nothing was removed") "the text does not name it"
+        Must-BeWhole
     }
 
     Reset-Case
@@ -321,8 +474,64 @@ try {
         $Held = [IO.File]::Open("$env:SystemRoot\System32\Tasks\$TaskName", "Open", "Read", "Read")
         try { $Why = Invoke-Uninstall } finally { $Held.Dispose() }
         Say "       said: $Why"
+        Must ($Why -match "the task `"$([regex]::Escape($TaskName))`", which starts the web page, could not be removed: " -and $Why -match "Nothing was removed") "it was not refused for the task"
+        Must (Test-Task $TaskName) "the task is gone"
         Must ((Test-Runs $Page) -and (Test-Path $Record)) "the page was ended"
-        Must ($Why -match "Nothing was removed") "it was not refused"
+        Must-BeWhole
+    }
+
+    Reset-Case
+    Row "record without a time: a process that does not listen on its port is not ended" {
+        $Page = Start-Page
+        # As v0.9.11.1 writes it, for a port on which another program answers with this number.
+        $Old = Get-Page
+        $Port = Get-Port
+        $Liar = '$L = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, #PORT#); $L.Start(); ' +
+            '$T = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nConnection: close`r`n`r`n{`"pid`": #PID#}"); $B = New-Object byte[] 4096; ' +
+            'while ($true) { $C = $L.AcceptTcpClient(); $S = $C.GetStream(); $null = $S.Read($B, 0, 4096); $S.Write($T, 0, $T.Length); $C.Close() }'
+        $Liar = $Liar.Replace("#PORT#", "$Port").Replace("#PID#", "$($Old.pid)")
+        Invoke-As A Highest "powershell.exe -NoProfile -EncodedCommand $([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Liar)))" -Stay
+        [IO.File]::WriteAllText($Record, (@{ pid = $Old.pid; port = $Port; lan = $false; urls = @(); https_urls = @() } | ConvertTo-Json))
+        $null = Wait-For { (Get-Status $Port) -eq 200 } "nothing answers on the port"
+        $Said = Invoke-Here $Ragon @("web", "stop")
+        Say "       said: $($Said.Text.Trim())"
+        Must ($Said.Code -ne 0 -and (Test-Runs $Page) -and (Test-Path $Record) -and (Test-Task $TaskName)) "stop: code $($Said.Code), runs $(Test-Runs $Page)"
+        $Why = Invoke-Uninstall
+        Must ($Why -match "process $($Old.pid) " -and (Test-Runs $Page) -and (Test-Path $Record) -and (Test-Task $TaskName)) "uninstall: $Why"
+        Must-BeWhole
+        Set-Tree "staging" "2"
+        $Said = Invoke-Update
+        Must ($Said -match "nothing was changed" -and (Test-Runs $Page) -and (Test-Path $Record)) "update: $Said"
+    }
+    Reset-Case
+
+    foreach ($Second in $false, $true) {
+        $Kind = if ($Second) { "released page on a second computer" } else { "released page" }
+        $Which = "${Kind}: ``ragon web stop`` ends it", "${Kind}: the uninstall ends it", "${Kind}: the update ends it and names the command"
+        if (-not (Test-Path "$Work\released.exe")) { $Which | ForEach-Object { $Unproven.Add($_); Say "not proven (no -Released): $_" }; continue }
+        Reset-Case
+        Row $Which[0] {
+            $Page = Start-Released -Second:$Second
+            $Said = Invoke-Here "$Work\apart\ragon.exe" @("web", "stop")
+            Must ($Said.Code -eq 0 -and -not (Test-Runs $Page) -and -not (Test-Path $Record)) $Said.Text
+        }
+        Reset-Case
+        Row $Which[1] {
+            $Page = Start-Released -Second:$Second
+            $Why = Invoke-Uninstall
+            Must (-not $Why -and -not (Test-Runs $Page) -and -not (Test-Path $Record)) $Why
+            Must-BeGone
+        }
+        Reset-Case
+        Row $Which[2] {
+            $Page = Start-Released -Second:$Second
+            $Port = (Get-Page).port
+            Set-Tree "staging" "2"
+            $Said = Invoke-Update
+            Must ($Said -match "PROOF updated" -and -not (Test-Runs $Page) -and -not (Test-Path $Record)) $Said
+            # It made no task that could start it again.
+            Must ($Said -match "start it with ``ragon web start --port $Port``") "the command is not named: $Said"
+        }
     }
 
     Reset-Case
@@ -347,6 +556,23 @@ try {
         Must ($Said -match "PROOF rolled back, restarted true" -and $Said -match "started the web page again") $Said
         $Server = @(Get-Servers $Paths.Root)
         Must ($Server.Count -eq 1 -and (Get-Version $Server[0]) -eq "3" -and (Get-Page).lan) "not the old version's page"
+    }
+
+    Reset-Case
+    Row "update: on a second computer the page comes back from the new version" {
+        Set-Second $true
+        $null = Start-Page
+        $Before = Get-Page
+        $Status = Get-Status $Before.port
+        Must ($Status -in 307, 403, 503) "a second computer's page answers $Status"
+        Set-Tree "staging" "2"
+        $Said = Invoke-Update
+        Must ($Said -match "PROOF updated" -and $Said -match "started the web page again") $Said
+        $Now = Get-Page
+        $Server = @(Get-Servers $Paths.Root)
+        Must ($Server.Count -eq 1 -and $Server[0].ProcessId -eq $Now.pid -and $Now.pid -ne $Before.pid -and (Get-Version $Server[0]) -eq "2") "$($Server.Count) servers, record $($Now.pid)"
+        # The restart opened nothing of it.
+        Must ((Get-Status $Now.port) -in 307, 403, 503) "it answers $(Get-Status $Now.port) now"
     }
 
     Reset-Case
@@ -383,7 +609,7 @@ try {
             Set-Content "$Work\advisor-ends" ""
             Set-Tree "staging" "2" -Unhealthy
             $Said = Invoke-Update
-            Must ($Said -match "PROOF rolled back" -and $Said -match "sc.exe start RagonAdvisor" -and (& $State) -eq "Stopped") "$(& $State): $Said"
+            Must ($Said -match "PROOF rolled back" -and $Said -match "it was started and ended again" -and $Said -match "sc.exe start RagonAdvisor" -and (& $State) -eq "Stopped") "$(& $State): $Said"
         }
     }
     Reset-Case
