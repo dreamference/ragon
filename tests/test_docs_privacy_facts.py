@@ -332,6 +332,7 @@ def test_the_setting_the_privacy_page_names_makes_the_gate_refuse(tmp_path, monk
     assert verdict() == "refuse"
 
 
+@pytest.mark.usefixtures("airgap_off")
 @pytest.mark.parametrize("required", [False, True])
 def test_the_setting_the_privacy_page_names_ends_a_start_without_the_check(monkeypatch, required):
     """The real start decides: with the page's setting nothing serves when the check cannot start."""
