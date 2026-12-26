@@ -935,7 +935,7 @@ class VLLMServerManager:
 
         if RagonServeLaunchBuilder.is_ragon(recipe):
             if not self.is_docker_available():
-                raise RuntimeError(
+                raise DockerUnavailableError(
                     "Docker is required to run the model server but is not available. "
                     "Please ensure Docker is installed and the daemon is running (`docker ps` must succeed)."
                 )
@@ -979,7 +979,7 @@ class VLLMServerManager:
 
         if SGLangLaunchBuilder.is_sglang(recipe):
             if not self.is_docker_available():
-                raise RuntimeError(
+                raise DockerUnavailableError(
                     "Docker is required to run the model server but is not available. "
                     "Please ensure Docker is installed and the daemon is running (`docker ps` must succeed)."
                 )
