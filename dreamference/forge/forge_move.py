@@ -182,6 +182,19 @@ class ForgeMove:
         )
         return ForgeService.setup(show_password=False)
 
+    @staticmethod
+    def names_this_node(name: str | None) -> bool:
+        """Whether a target names this node: `here`, its host name or its own node id.
+
+        Admin offers node ids, this node's own among them, and no node is paired with itself.
+        """
+        from dreamference.forge.forge_service import ForgeService
+        from dreamference.node.node_identity import NodeIdentity
+
+        if not name:
+            return False
+        return name in HERE_NAMES or name in (ForgeService.host_name(), NodeIdentity.read())
+
     @classmethod
     def move(cls, name: str | None, back: bool = False) -> int:
         """Move the forge of record (`forge move <node>` and `forge move --back`).
@@ -193,11 +206,7 @@ class ForgeMove:
         Returns:
             int: 0 when the target is the record with every ref, 1 otherwise.
         """
-        from dreamference.forge.forge_service import ForgeService
-
-        if ForgeSettings.role() == ROLE_MIRROR and (
-            back or name in HERE_NAMES or name == ForgeService.host_name()
-        ):
+        if ForgeSettings.role() == ROLE_MIRROR and (back or cls.names_this_node(name)):
             return cls.pull_here()
         if ForgeSettings.role() != ROLE_RECORD:
             print(
@@ -479,16 +488,15 @@ class ForgeMove:
         """Make the newest set a node holds the forge of record there (`forge promote <node>`).
 
         Args:
-            name: A paired node, or None (or this machine's name) for this node.
+            name: A paired node, or None (or this machine's name or id) for this node.
 
         Returns:
             int: 0 when the node is the record with every ref of the set.
         """
         from dreamference.forge.forge_mirrors import ForgeMirrors
-        from dreamference.forge.forge_service import ForgeService
         from dreamference.node.node_pairing import NodePairing
 
-        if name in (None, "", "here", ForgeService.host_name()):
+        if not name or cls.names_this_node(name):
             folder = ForgeBackup.latest()
             if folder is None:
                 print("❌ This node holds no backup set to promote from.")
