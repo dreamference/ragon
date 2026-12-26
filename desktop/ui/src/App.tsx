@@ -21,7 +21,7 @@ import { Composer, PermissionPicker, permissionText, type ComposerAttachment } f
 import { advisorLine } from "./advisor";
 import { PromptHistory, browserMentioned, browserState, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
-import { changeDiff, revertQuestion, underDirectory } from "./diff";
+import { changeDiff, changeOperation, revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
 import { deskViewField, folderViewMode, withFolderView } from "./desk";
@@ -2632,10 +2632,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const selectedChatRepoThread = HOST === "web" && view === "work" ? checkoutThreadForCwd(workFolder) : null;
   const [remoteHandoff, setRemoteHandoff] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
+  /** What the main process tells of the handoffs a quit cut off: here and there until each is dismissed (tracker #2178). */
+  const [cutOffHandoffs, setCutOffHandoffs] = useState<bridge.CutOffHandoff[]>([]);
   useEffect(() => {
     if (state.server !== "ready" || HOST !== "electron") return;
     void bridge.chatHandoff.enabled().then(setRemoteHandoff);
-    bridge.chatHandoff.interrupted().then((told) => told?.forEach(notice)).catch(notice);
+    bridge.chatHandoff.interrupted().then((told) => { if (told) setCutOffHandoffs(told); }).catch(notice);
   }, [state.server, notice]);
   const transferChat = async (direction: "send" | "receive") => {
     setHandoffBusy(true);
@@ -4064,7 +4066,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             })}>Copy update command</button>
           </div>
         ) : null}
-        <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })} />
+        <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })}
+          kept={cutOffHandoffs} onDismissKept={(id) => {
+            setCutOffHandoffs((known) => known.filter((each) => each.id !== id));
+            bridge.chatHandoff.dismiss(id).catch(notice);
+          }} />
         {state.protocolErrors.length > 0 ? <div className="notice">The agent's server wrote something that is not a protocol message: {state.protocolErrors[state.protocolErrors.length - 1]}</div> : null}
 
         {missingWorktree && missingWorktree === selected?.thread.id ? (
@@ -4684,8 +4690,11 @@ function CopyButton({ text: value }: { text: string }) {
 }
 
 
-/** Recoverable errors and short confirmations as toasts (spec R22): they leave on their own, or by a click. */
-function Toasts(props: { messages: string[]; onDismiss: (index: number) => void }) {
+/**
+ * Recoverable errors and short confirmations as toasts (spec R22): they leave on their own, or by a click.
+ * A `kept` one holds a path or a name to copy: it stays, its text can be marked, and its button alone dismisses it.
+ */
+function Toasts(props: { messages: string[]; onDismiss: (index: number) => void; kept: bridge.CutOffHandoff[]; onDismissKept: (id: string) => void }) {
   const latest = useRef(props);
   latest.current = props;
   const seen = useRef(new Set<string>());
@@ -4700,9 +4709,14 @@ function Toasts(props: { messages: string[]; onDismiss: (index: number) => void 
       }, Math.min(15_000, 5_000 + message.length * 40));
     }
   }, [props.messages]);
-  if (props.messages.length === 0) return null;
+  if (props.messages.length === 0 && props.kept.length === 0) return null;
   return (
     <div className="toasts">
+      {props.kept.map(({ id, text }) => (
+        <div key={id} className="toast notice kept" role="status">
+          <span>{text}</span> <button type="button" className="link-button" onClick={() => props.onDismissKept(id)}>Dismiss</button>
+        </div>
+      ))}
       {props.messages.map((message, index) => (
         <div key={`${index}-${message}`} className="toast notice" role="status" onClick={() => props.onDismiss(index)}>{message}</div>
       ))}
@@ -4993,15 +5007,15 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
     case "fileChange": {
       const at = (path: string) => resolvedPath(files?.cwd, path);
       // In Ask, a file the answer made is a card, as the compared app shows what it made (§4.1); edits stay diffs.
-      const made = files?.ask ? item.changes.filter((change) => change.kind.type === "add") : [];
-      const edited = files?.ask ? item.changes.filter((change) => change.kind.type !== "add") : item.changes;
+      const made = files?.ask ? item.changes.filter((change) => changeOperation(change) === "add") : [];
+      const edited = files?.ask ? item.changes.filter((change) => changeOperation(change) !== "add") : item.changes;
       return (
         <div className={`item files status-${item.status}`}>
           {made.map((change) => <MadeFile key={change.path} path={change.path} diff={changeDiff(change)} onOpen={() => files?.open(at(change.path), null)} />)}
           {edited.map((change) => (
             <details key={change.path}>
-              <summary><Icon name="fileDiff" size={14} />{change.kind.type === "add" ? "Added" : change.kind.type === "delete" ? "Deleted" : "Edited"} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={changeDiff(change)} />
-                {files && change.kind.type !== "delete" ? (
+              <summary><Icon name="fileDiff" size={14} />{{ add: "Added", delete: "Deleted", update: "Edited", unknown: "Changed" }[changeOperation(change)]} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={changeDiff(change)} />
+                {files && changeOperation(change) !== "delete" ? (
                   <button className="icon open-file" title="Open in a tab" aria-label={`Open ${change.path} in a tab`}
                     onClick={(event) => { event.preventDefault(); files.open(at(change.path), null); }}><Icon name="file" size={14} /></button>
                 ) : null}

@@ -1641,6 +1641,7 @@
 /desktop/electron/src/handoff.ts @dreamference/desktop
 /desktop/electron/src/handoff.test.ts @dreamference/desktop
 /desktop/electron/src/handoff.appserver.test.ts @dreamference/desktop
+/desktop/electron/src/main-quit.test.ts @dreamference/desktop
 /tests/test_codex_daemon_lifecycle.py        @dreamference/quality
 /tests/test_ragon_removed_commands.py             @dreamference/quality
 /tests/test_install_ps1_binary_checksum.py        @dreamference/quality
@@ -1751,6 +1752,7 @@
 /desktop/ui/src/desktopMain.testkit.ts           @dreamference/desktop
 /desktop/ui/src/appRevertTurn.test.tsx           @dreamference/desktop
 /desktop/ui/src/appWorktrees.test.tsx            @dreamference/desktop
+/desktop/ui/src/AppFileChange.test.tsx           @dreamference/desktop
 /tests/test_windows_acl_local_admin_alias.py        @dreamference/nodes @dreamference/security
 /ragon-rs/monitor/tests/commands.rs  @dreamference/agent
 /ragon-rs/sync/tests/cli.rs  @dreamference/agent

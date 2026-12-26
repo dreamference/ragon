@@ -4,6 +4,7 @@
 // the turn last produced with its rendered check pages, and the task's steps in plain words. Pure
 // helpers plus an RpcClient session so scripted-server tests run in Node without a browser.
 
+import { changeOperation } from "./diff";
 import { joinPath, parentOf, resolvedPath, treeEntries } from "./files";
 import type { CommandExecResponse } from "./protocol/v2/CommandExecResponse";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
@@ -280,8 +281,9 @@ function deskChanges(
         for (const change of item.changes) {
           const path = deskPath(root, change.path);
           if (!visibleDeskFile(root, path)) continue;
-          if (change.kind.type === "delete") marks.set(path, "removed");
-          else if (marks.get(path) === "new" || (change.kind.type === "add" && !baseline.get(parentOf(path))?.has(path))) {
+          const operation = changeOperation(change);
+          if (operation === "delete") marks.set(path, "removed");
+          else if (marks.get(path) === "new" || (operation === "add" && !baseline.get(parentOf(path))?.has(path))) {
             marks.set(path, "new");
           }
           else marks.set(path, "changed");
@@ -338,7 +340,7 @@ export function deskFileList(
 function producedPaths(cwd: string, turn: TurnView): string[] {
   return turn.items.flatMap((item) => {
     if (item.type === "fileChange" && item.status === "completed") {
-      return item.changes.filter((change) => change.kind.type !== "delete").map((change) => deskPath(cwd, change.path));
+      return item.changes.filter((change) => changeOperation(change) !== "delete").map((change) => deskPath(cwd, change.path));
     }
     if (item.type === "commandExecution" && item.source !== "userShell" && item.status === "completed" && item.exitCode === 0) {
       return writtenDeskFiles(item.command, item.cwd);
@@ -540,7 +542,8 @@ export function turnDeskSteps(turns: readonly TurnView[], cwd: string | null): D
       for (const change of item.changes) {
         const full = deskPath(cwd, change.path);
         const name = baseName(full);
-        const verb = change.kind.type === "delete" ? "Removed" : "Wrote";
+        const operation = changeOperation(change);
+        const verb = operation === "delete" ? "Removed" : operation === "unknown" ? "Changed" : "Wrote";
         const status: DeskStep["status"] = item.status === "inProgress" ? "inProgress" : item.status === "failed" ? "failed" : "completed";
         steps.push({
           id: `${item.id}:${change.path}`,

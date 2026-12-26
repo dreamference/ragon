@@ -117,6 +117,35 @@ it("finds the files of a resumed chat's waiting change", async () => {
   expect(card().textContent).toContain("Create kept.ts");
 });
 
+it("only lets a change with an entry it cannot read be declined (tracker #3967)", async () => {
+  await openChat();
+  await push({ method: "item/started", params: { threadId: "t1", turnId: "u1", startedAtMs: 0, item: item([{ path: "new.ts", kind: { type: "add" }, diff: "" }, { path: "odd.ts" }]) } });
+  await ask({ grantRoot: "/srv/shared" });
+  expect([...card().querySelectorAll("li")].map((line) => line.textContent)).toEqual([
+    "Write anywhere under /srv/shared until this chat ends", "Create new.ts", "Unknown change to odd.ts",
+  ]);
+  expect(card().textContent).toContain("The host did not say what it does to every file, so it can only be declined.");
+  expect(button("Approve once").disabled).toBe(true);
+  await press("Decline");
+  expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: "decline" } });
+});
+
+it("withdraws the approval, and says why, when a newer list names no operation for a file", async () => {
+  await openChat();
+  const list = [{ path: "new.ts", kind: { type: "add" }, diff: "" }];
+  await push({ method: "item/started", params: { threadId: "t1", turnId: "u1", startedAtMs: 0, item: item(list) } });
+  await ask({});
+  expect(button("Approve once").disabled).toBe(false);
+  await push({ method: "item/fileChange/patchUpdated", params: { threadId: "t1", turnId: "u1", itemId: "i1", changes: [...list, { path: "odd.ts" }] } });
+  expect(card().textContent).toContain("Unknown change to odd.ts");
+  expect(card().textContent).toContain("The host did not say what it does to every file, so it can only be declined.");
+  expect(button("Approve once").disabled).toBe(true);
+  // The first list again gives nothing back, and the words about the other one are gone.
+  await push({ method: "item/fileChange/patchUpdated", params: { threadId: "t1", turnId: "u1", itemId: "i1", changes: list } });
+  expect(card().textContent).not.toContain("odd.ts");
+  expect(button("Approve once").disabled).toBe(true);
+});
+
 it("only lets a change that names nothing be declined", async () => {
   await openChat();
   await ask({ reason: "Trust me" });

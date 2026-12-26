@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { approvalScope, Asked, askedItem, mayAnswer, plainLine } from "./approval-scope";
+import { approvalScope, Asked, askedItem, changeLines, mayAnswer, plainLine } from "./approval-scope";
 import { sshProject } from "./bridge";
 import { ScopeLines, ScopeUnshown } from "./ScopeLines";
 import { RpcClient } from "./rpc";
@@ -21,6 +21,23 @@ function changeScope(grantRoot: string | null | undefined, files: readonly strin
   return [...(grantRoot ? [`Write anywhere under ${plainLine(grantRoot)} until this chat ends`] : []), ...files];
 }
 
+const itemKey = (thread: unknown, turn: unknown, item: unknown): string => JSON.stringify([thread, turn, item]);
+
+/**
+ * The lines of a list in which an entry names no operation (tracker #3967); null for every other list. They
+ * only tell the reader why the change can be declined alone: `Asked` holds such a list for unreadable.
+ */
+function unclearLines(changes: unknown): string[] | null {
+  if (!Array.isArray(changes)) return null;
+  const entries = changes as Array<{ path?: unknown; kind?: { type?: unknown } | null } | null>;
+  if (!entries.some((entry) => entry && entry.kind?.type == null)) return null;
+  const lines = entries.map((entry) => {
+    if (entry?.kind?.type != null) return changeLines([entry])[0] ?? "";
+    return typeof entry?.path === "string" && entry.path.trim() ? `Unknown change to ${plainLine(entry.path)}` : "";
+  });
+  return lines.includes("") ? null : lines;
+}
+
 export function SshProjectDialog({ onClose }: { onClose(): void }) {
   const client = useMemo(() => new RpcClient(sshProject.transport), []);
   const [host, setHost] = useState("");
@@ -39,6 +56,8 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
   // The approvals waiting, up to the last message that came, drawn or not; its version draws the cards again.
   const [asked] = useState(() => new Asked());
   const [, drawAsked] = useState(0);
+  // The newest list of each item in which an entry names no operation: shown, never approved.
+  const [unclear, setUnclear] = useState<ReadonlyMap<string, string[]>>(new Map());
   const streamed = useRef("");
   const lifecycle = useRef(0);
 
@@ -52,6 +71,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
     setTurnId(null);
     setApprovals([]);
     asked.clear();
+    setUnclear(new Map());
     setTranscript([]);
     setDraft("");
     setBusy(false);
@@ -84,6 +104,18 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
     const ended = asked.take(message).map(({ id }) => id);
     if (ended.length) setApprovals((pending) => pending.filter((entry) => !ended.includes(entry.id)));
     if (asked.version !== before) drawAsked(asked.version);
+    const { method, params } = message as { method?: string; params?: { threadId?: unknown; turnId?: unknown; itemId?: unknown; changes?: unknown; item?: { type?: unknown; id?: unknown; changes?: unknown } | null } };
+    const patched = method === "item/fileChange/patchUpdated";
+    if (patched || ((method === "item/started" || method === "item/completed") && params?.item?.type === "fileChange")) {
+      const key = itemKey(params?.threadId, params?.turnId, patched ? params?.itemId : params?.item?.id);
+      const lines = unclearLines(patched ? params?.changes : params?.item?.changes);
+      setUnclear((known) => {
+        if (!lines && !known.has(key)) return known;
+        const next = new Map(known);
+        if (lines) next.set(key, lines); else next.delete(key);
+        return next;
+      });
+    }
   };
   client.onNotification = (notice) => {
     if (notice.method === "turn/started") {
@@ -208,7 +240,8 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                   // What this card shows goes with its answer: the app's own process holds an approval to it.
                   const seen = asked.seen(approval.id);
                   const item = askedItem(seen);
-                  const scope = file ? changeScope(approval.params.grantRoot, item.files ?? []) : [];
+                  const vague = file && !item.files?.length ? unclear.get(itemKey(approval.params.threadId, approval.params.turnId, approval.params.itemId)) : undefined;
+                  const scope = file ? changeScope(approval.params.grantRoot, vague ?? item.files ?? []) : [];
                   const scoped = approvalScope(approval.method, approval.params, item);
                   const may = (decision: "accept" | "decline") => mayAnswer(approval.method, approval.params, item, { decision });
                   return (
@@ -220,6 +253,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                           {scope.length
                             ? <ul>{scope.map((line) => <li key={line}><code>{line}</code></li>)}</ul>
                             : <p>The host did not say which files this changes, so it can only be declined.</p>}
+                          {vague ? <p>The host did not say what it does to every file, so it can only be declined.</p> : null}
                         </>
                       ) : (
                         <>

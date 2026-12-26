@@ -2,9 +2,10 @@
 //! (`specs/DREAMFERENCE_RAGON_CLAUDE_PLUGIN.md` §4.2, §6.2, §6.3).
 //!
 //! The caller (a Claude agent) hands over a spec: a linked worktree, the files that may change,
-//! the steps and ONE acceptance test. The server runs the local `ragon exec` in that worktree, then
-//! checks the result itself, never trusting the agent: no commit, no file outside the allowed list
-//! (reverted, and the task fails), no test file outside T2, the class's size limit, the acceptance
+//! the steps and ONE acceptance test. The server runs the local `ragon exec` in a copy of that
+//! worktree ([`crate::copy`]), then checks the result itself, never trusting the agent, and takes
+//! over the changed files of the scope alone: no commit, no file outside the allowed list (left
+//! behind, and the task fails), no test file outside T2, the class's size limit, the acceptance
 //! test, and ruff on touched Python. It returns facts (a bounded diff, the files, the acceptance
 //! tail) and never commits. Every task is appended to a ledger, without content, and the
 //! reviewer's verdict is appended later, so a class can be gated on its measured acceptance.
@@ -15,14 +16,17 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::exclude::{Rules, acceptance_file, acceptance_file_change, dependency_change, is_manifest, lockfile};
+use crate::copy::{Change, Changes, Source, seen_by_git, show_new};
+use crate::exclude::{Rules, acceptance_file_change, dependency_change, is_manifest, lockfile};
 use crate::exec::{
-    RunSpec, Runner, StatusEntry, check_relative, delegate_ragon_bin, git, ignored_paths,
-    is_build_artifact, linked_worktree, main_checkout, parse_numstat, sandbox_check, sandbox_env,
-    sandboxed, status_entries, tail_of, under_submodule, venv_tool,
+    GitFolders, RunSpec, Runner, Submodules, Tracked, delegate_ragon_bin, git, git_file,
+    linked_worktree, parse_numstat, sandbox_check, sandbox_env, sandboxed, status_entries, tail_of,
+    tracked, venv_tool,
 };
-use crate::lookup::stays_inside;
-use crate::tools::{RunTestRequest, RunTestResult, run_test, test_command};
+use crate::links::Links;
+use crate::paths::{Place, as_kept, fold, no_plain_file, place, read_own, read_text};
+use crate::state::{State, Work};
+use crate::tools::{RunTestRequest, RunTestResult, TestCommand, run_test_in, test_command};
 
 /// The classes `task` serves.
 pub const TASK_CLASSES: &[&str] = &["T1", "T2", "T3", "T4", "T5"];
@@ -55,6 +59,9 @@ pub struct TaskEnv {
     pub ragon_bin: String,
     /// The user's `~/.config/dreamference/config.toml`, read for `[claude_plugin] exclude`.
     pub user_config: Option<PathBuf>,
+    /// The folders every sandboxed command may write, whatever it was started for (`/tmp`). A task
+    /// is refused for a worktree in one of them.
+    pub open_to_all: Vec<PathBuf>,
 }
 
 impl TaskEnv {
@@ -79,12 +86,36 @@ impl TaskEnv {
             node,
             ragon_bin,
             user_config,
+            open_to_all: temp_folders(),
         }
     }
 
     fn state_dir(&self) -> PathBuf {
         self.codex_home.join("claude-plugin")
     }
+
+    /// The folder of [`TaskEnv::open_to_all`] that `path` (canonical) lies in, if any.
+    fn open_folder(&self, path: &Path) -> Option<PathBuf> {
+        // One that cannot be resolved counts by its own name.
+        let mut open = self
+            .open_to_all
+            .iter()
+            .map(|dir| dir.canonicalize().unwrap_or_else(|_| dir.clone()));
+        open.find(|dir| path.starts_with(dir))
+    }
+}
+
+/// The temp folders a sandboxed command may write.
+fn temp_folders() -> Vec<PathBuf> {
+    let named = ["TMPDIR", "TEMP", "TMP"]
+        .iter()
+        .filter_map(std::env::var_os);
+    let mut all: Vec<PathBuf> = named.filter(|v| !v.is_empty()).map(PathBuf::from).collect();
+    all.push(std::env::temp_dir());
+    if cfg!(unix) {
+        all.push("/tmp".into());
+    }
+    all
 }
 
 /// The one acceptance test.
@@ -142,13 +173,15 @@ pub struct TaskResult {
     pub id: String,
     pub class: String,
     pub pass: bool,
-    /// `ok`, or why it failed: `excluded` (a protected path), `dependencies` (a lockfile or a
+    /// `ok`, or why it failed: `excluded` (a protected path, the test that judges the task, or a
+    /// path that leads out of the worktree, into `.git` or into a submodule), `dependencies` (a lockfile or a
     /// dependency section), `agent`, `committed`, `scope`, `test_files`, `weakened_tests`,
-    /// `too_large`, `acceptance`, `gate`, `empty`.
+    /// `too_large`, `acceptance`, `gate`, `empty`, `worktree` (the worktree itself changed while the
+    /// model worked, so nothing was taken over), `server`.
     pub reason: String,
     /// The allowed files that changed.
     pub files: Vec<String>,
-    /// Out-of-scope changes the server reverted.
+    /// Changes the model made that the worktree did not get.
     pub reverted: Vec<String>,
     pub changed_lines: usize,
     pub diff: String,
@@ -172,7 +205,7 @@ pub fn size_limit(class: &str) -> usize {
 
 /// True for a path that is a test file by the usual conventions.
 pub fn is_test_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
+    let lower = fold(path);
     let mut parts: Vec<&str> = lower.split('/').collect();
     let name = parts.pop().unwrap_or("");
     parts.iter().any(|c| matches!(*c, "tests" | "test" | "__tests__" | "e2e"))
@@ -182,22 +215,23 @@ pub fn is_test_path(path: &str) -> bool {
         || name.contains(".spec.")
 }
 
-fn in_scope(path: &str, allowed: &[String]) -> bool {
-    allowed.iter().any(|a| if a.ends_with('/') { path.starts_with(a.as_str()) } else { path == a })
+/// A request that may run.
+struct Checked {
+    worktree: PathBuf,
+    /// `allowed_files`, each brought to its one form before the model runs.
+    allowed: Vec<Place>,
+    accept: RunTestRequest,
+    test: TestCommand,
+    tracked: Vec<Tracked>,
+    submodules: Submodules,
 }
 
-fn validate(req: &TaskRequest) -> Result<(PathBuf, RunTestRequest), String> {
+fn validate(req: &TaskRequest) -> Result<Checked, String> {
     if !TASK_CLASSES.contains(&req.class.as_str()) {
         return Err(format!("unknown class {:?}; the classes are {}", req.class, TASK_CLASSES.join(", ")));
     }
     if req.allowed_files.is_empty() || req.allowed_files.len() > MAX_FILES {
         return Err(format!("`allowed_files` lists 1 to {MAX_FILES} files"));
-    }
-    for f in &req.allowed_files {
-        check_relative(f, "allowed file")?;
-        if f.split('/').any(|c| c == ".git") {
-            return Err("`.git` can never be an allowed file".to_string());
-        }
     }
     if req.steps.is_empty() || req.steps.len() > MAX_STEPS {
         return Err(format!("`steps` lists 1 to {MAX_STEPS} steps"));
@@ -206,9 +240,27 @@ fn validate(req: &TaskRequest) -> Result<(PathBuf, RunTestRequest), String> {
         return Err(format!("each step is 1 to {MAX_STEP_CHARS} characters"));
     }
     let worktree = linked_worktree(&req.worktree)?;
-    for f in req.allowed_files.iter().chain(req.acceptance.cwd.iter()) {
-        if let Some(sub) = under_submodule(&worktree, f) {
-            return Err(format!("{f} is inside the submodule {sub}, which a task never changes or builds in"));
+    let mut allowed = Vec::new();
+    for f in &req.allowed_files {
+        let file = place(&worktree, f, "allowed file")?;
+        if file.path().is_empty() {
+            return Err(format!(
+                "allowed file {f} is the worktree itself; name its files or folders"
+            ));
+        }
+        allowed.push(file);
+    }
+    let cwd = req
+        .acceptance
+        .cwd
+        .as_deref()
+        .map(|c| place(&worktree, c, "cwd"))
+        .transpose()?;
+    let tracked = tracked(&worktree).map_err(|e| format!("the submodules are unknown: {e}"))?;
+    let submodules = Submodules::among(&worktree, &tracked)?;
+    for f in allowed.iter().chain(&cwd) {
+        if let Some(sub) = submodules.holding(f) {
+            return Err(in_submodule(f, sub));
         }
     }
     let accept = RunTestRequest {
@@ -220,12 +272,19 @@ fn validate(req: &TaskRequest) -> Result<(PathBuf, RunTestRequest), String> {
         timeout_s: Some(900),
         lines: Some(60),
     };
-    test_command(&accept)?;
-    Ok((worktree, accept))
+    let test = test_command(&accept)?;
+    Ok(Checked {
+        worktree,
+        allowed,
+        accept,
+        test,
+        tracked,
+        submodules,
+    })
 }
 
 /// The prompt `ragon exec` receives: the spec and the rules the server will check anyway.
-pub fn build_prompt(req: &TaskRequest, accept: &RunTestRequest) -> String {
+pub fn build_prompt(req: &TaskRequest, allowed: &[Place], accept: &RunTestRequest) -> String {
     let steps: Vec<String> = req.steps.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, s.trim())).collect();
     let mut cmd = match accept.runner.as_str() {
         "pytest" => format!("python -m pytest {} -q -x", accept.target),
@@ -250,7 +309,11 @@ pub fn build_prompt(req: &TaskRequest, accept: &RunTestRequest) -> String {
          switch branches or touch git state.\n- {tests}\n- Add no dependency and change no lockfile: such a change rejects the whole task.\n\
          - If the steps cannot be done within the allowed files, stop and say why in your last message.",
         steps.join("\n"),
-        req.allowed_files.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n"),
+        allowed
+            .iter()
+            .map(|f| format!("- {}", f.given()))
+            .collect::<Vec<_>>()
+            .join("\n"),
     )
 }
 
@@ -338,7 +401,13 @@ fn now() -> String {
 
 impl Ledger {
     pub fn new(env: &TaskEnv) -> Self {
-        Self { path: env.state_dir().join("ledger.jsonl") }
+        Self::in_folder(&env.state_dir())
+    }
+
+    fn in_folder(state: &Path) -> Self {
+        Self {
+            path: state.join("ledger.jsonl"),
+        }
     }
 
     pub fn append(&self, record: &Value) -> Result<(), String> {
@@ -385,8 +454,7 @@ impl Ledger {
                         s.tasks += 1;
                         let verdict = records
                             .iter()
-                            .filter(|r| r["kind"] == "verdict" && r["id"] == t["id"])
-                            .last()
+                            .rfind(|r| r["kind"] == "verdict" && r["id"] == t["id"])
                             .and_then(|r| r["verdict"].as_str());
                         match verdict {
                             Some("accept") => s.accepted += 1,
@@ -449,25 +517,33 @@ fn alive(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists() || !cfg!(target_os = "linux")
 }
 
-fn take_slot(env: &TaskEnv, id: &str) -> Result<Slot, String> {
-    let dir = env.state_dir().join("running");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("state folder: {e}"))?;
+fn take_slot(env: &TaskEnv, state: &State, id: &str) -> Result<Slot, String> {
+    // It is a folder of the state folder and no link.
+    state.folder("running")?;
+    let dir = state.path.join("running");
     let mut running = 0;
-    for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
-        let pid = std::fs::read_to_string(entry.path()).ok().and_then(|t| t.trim().parse::<u32>().ok());
-        match pid {
-            Some(p) if alive(p) => running += 1,
-            _ => {
-                let _ = std::fs::remove_file(entry.path());
+    for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().is_none_or(|e| e != "pid") {
+            continue;
+        }
+        match read_own(&path) {
+            Ok(None) => {}
+            Ok(Some(text)) if text.trim().parse().is_ok_and(|pid| !alive(pid)) => {
+                let _ = std::fs::remove_file(path);
             }
+            // One that cannot be read may be of a task that starts just now.
+            _ => running += 1,
         }
     }
     if running >= env.max_parallel {
         return Err(format!("busy: {running} task(s) running, the limit is {}", env.max_parallel));
     }
     let path = dir.join(format!("{id}.pid"));
-    std::fs::write(&path, std::process::id().to_string()).map_err(|e| e.to_string())?;
-    Ok(Slot { path })
+    let mut file = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
+    let slot = Slot { path };
+    write!(file, "{}", std::process::id()).map_err(|e| e.to_string())?;
+    Ok(slot)
 }
 
 /// Refuses while a SWE-bench run is on: a `ragon-swe-*` unit is active (the model gate refuses
@@ -489,103 +565,248 @@ fn benchmark_running(runner: &dyn Runner) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-/// Puts a path back as it is at HEAD: restores a tracked file, deletes a new one.
-fn revert(runner: &dyn Runner, wt: &Path, e: &StatusEntry) -> Result<(), String> {
-    if !stays_inside(&e.path) {
-        return Err(format!("unsafe path {}", e.path));
-    }
-    match e.code {
-        '?' | 'A' | 'R' => {
-            let _ = git(runner, wt, &["rm", "-f", "--cached", "--ignore-unmatch", "--", &e.path]);
-            let full = wt.join(&e.path);
-            match std::fs::symlink_metadata(&full) {
-                Ok(m) if m.is_dir() => std::fs::remove_dir_all(&full).map_err(|er| er.to_string()),
-                Ok(_) => std::fs::remove_file(&full).map_err(|er| er.to_string()),
-                Err(_) => Ok(()),
-            }
-        }
-        _ => git(runner, wt, &["checkout", "HEAD", "--", &e.path]).map(|_| ()),
-    }
+fn is_repository(wt: &Path, folder: &str) -> bool {
+    std::fs::symlink_metadata(wt.join(folder).join(".git")).is_ok()
 }
 
-/// Why the declared scope touches a protected path or names a lockfile, if it does. A folder is
-/// checked by its name and by every file git tracks under it.
-fn scope_protected(
-    runner: &dyn Runner,
-    wt: &Path,
-    allowed: &[String],
-    rules: &Rules,
-) -> Result<(), String> {
-    for entry in allowed {
-        let name = entry.trim_end_matches('/');
-        if let Some(rule) = rules.matching(name) {
-            return Err(format!(
-                "the scope touches a protected path: {}",
-                rule.explain(name)
-            ));
-        }
-        if let Some(what) = lockfile(name) {
-            return Err(format!(
-                "the scope names {name}, {what}; a task never changes a lockfile or a dependency list"
-            ));
-        }
-        if entry.ends_with('/') {
-            let tracked = git(runner, wt, &["ls-files", "-z", "--", name])?;
-            for path in tracked.split('\0').filter(|p| !p.is_empty()) {
-                if let Some(rule) = rules.matching(path) {
-                    return Err(format!(
-                        "the scope {entry} holds a protected path: {}",
-                        rule.explain(path)
-                    ));
+/// What no task changes, fixed before the model runs. The scope is asked before the run and every
+/// changed path after it, by the same function ([`Guard::refuses`]).
+struct Guard {
+    rules: Rules,
+    submodules: Submodules,
+    /// The other names the worktree's links give a path.
+    links: Links,
+    /// The acceptance test: the file that judges the task.
+    test: TestCommand,
+}
+
+type Refusal = (&'static str, String);
+
+impl Guard {
+    /// Every name of `place`, and every name a link shows one of them under.
+    fn names(&self, place: &Place) -> Result<Vec<String>, String> {
+        let mut all: Vec<String> = place.names().to_vec();
+        for name in place.names() {
+            for other in self.links.names(name)? {
+                if !all.contains(&other) {
+                    all.push(other);
                 }
             }
         }
+        Ok(all)
     }
-    Ok(())
+
+    /// Why a change to `at` in `wt` is refused, by any of its names, with the reason of the result.
+    fn refuses(&self, wt: &Path, at: &Place) -> Option<Refusal> {
+        let excluded = |why: String| Some(("excluded", why));
+        if let Some(sub) = self.submodules.holding(at) {
+            return excluded(in_submodule(at, sub));
+        }
+        let names = match self.names(at) {
+            Ok(names) => names,
+            Err(why) => return excluded(why),
+        };
+        // A name given by a link says so.
+        let shown = |name: &String, why: String| match at.names().contains(name) {
+            true => why,
+            false => format!("{} is what {name} shows: {why}", at.given()),
+        };
+        for name in &names {
+            if let Some(rule) = self.rules.matching(name) {
+                return excluded(shown(name, rule.explain(name)));
+            }
+        }
+        for name in &names {
+            if lockfile(name).is_some() {
+                let why = dependency_change(name, None, None)?;
+                return Some(("dependencies", shown(name, why)));
+            }
+        }
+        for name in at.names() {
+            let mut folder = name.as_str();
+            loop {
+                if !folder.is_empty() && is_repository(wt, folder) {
+                    return excluded(format!(
+                        "{name} is in {folder}, a git repository of its own"
+                    ));
+                }
+                match folder.rsplit_once('/') {
+                    Some((above, _)) => folder = above,
+                    None => break,
+                }
+            }
+            if let Some(why) = no_plain_file(wt, name) {
+                return excluded(why);
+            }
+        }
+        None
+    }
+
+    /// Why the declared scope is refused, if it is. A folder is checked by its names and by every
+    /// file git tracks under it.
+    fn scope(&self, wt: &Path, tracked: &[Tracked], allowed: &[Place]) -> Result<(), String> {
+        for entry in allowed {
+            if let Some((_, why)) = self.refuses(wt, entry) {
+                return Err(format!("the scope is refused: {why}"));
+            }
+            if !entry.is_folder() {
+                continue;
+            }
+            let refused = |why: String| format!("the scope {} is refused: {why}", entry.given());
+            if let Some(sub) = self.submodules.below(entry) {
+                return Err(refused(format!(
+                    "it holds the submodule {sub}, which a task never changes; name the files or folders beside it"
+                )));
+            }
+            for path in tracked.iter().map(|t| &t.path).filter(|p| entry.covers(p)) {
+                for name in self.links.names(path).map_err(refused)? {
+                    if let Some(rule) = self.rules.matching(&name) {
+                        return Err(refused(rule.explain(&name)));
+                    }
+                }
+                if let Some(why) = no_plain_file(wt, path) {
+                    return Err(refused(why));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The first change no task makes, whatever its scope: one [`Guard::refuses`], one to the test
+    /// that judges it, one to a dependency. `wt` is a copy with the changes, `real` the worktree
+    /// it was made of; `accept` names the copy. A manifest's old content comes from HEAD and is
+    /// compared section by section with the new one.
+    fn changed(
+        &self,
+        runner: &dyn Runner,
+        real: &Path,
+        wt: &Path,
+        changes: &[Change],
+        accept: &RunTestRequest,
+    ) -> Option<Refusal> {
+        let excluded = |why: String| Some(("excluded", why));
+        let judges = |name: &str| self.test.file.iter().any(|file| fold(file) == fold(name));
+        for path in changes.iter().map(|c| c.path.as_str()) {
+            let place = match place(wt, &format!("./{path}"), "changed path") {
+                Ok(place) => place,
+                Err(why) => return excluded(why),
+            };
+            if let Some(refusal) = self.refuses(wt, &place) {
+                return Some(refusal);
+            }
+            let names = match self.names(&place) {
+                Ok(names) => names,
+                Err(why) => return excluded(why),
+            };
+            // The judge itself is looked at below: a task may write a new one. Another file that a
+            // link shows as the judge, or that leads to it, is none.
+            let own = |name: &&String| judges(name) && *name != path;
+            let named = place.names().iter().find(own);
+            if let Some(name) = named.or_else(|| names.iter().find(own).filter(|_| !judges(path))) {
+                return excluded(format!(
+                    "{path} leads to {name}, the file the acceptance command names"
+                ));
+            }
+        }
+        let codes: Vec<(String, char)> = changes.iter().map(|c| (c.path.clone(), c.code)).collect();
+        if let Some(why) = acceptance_file_change(&codes, &self.test.file) {
+            return excluded(why);
+        }
+        match test_command(accept) {
+            Ok(test)
+                if test.dir.strip_prefix(wt).ok() == self.test.dir.strip_prefix(real).ok()
+                    && test.file == self.test.file => {}
+            Ok(_) => return excluded("the acceptance command would run another test".into()),
+            Err(why) => return excluded(why),
+        }
+        for change in changes.iter().filter(|c| is_manifest(&c.path)) {
+            let path = &change.path;
+            let before = match change.code {
+                '?' => None,
+                _ => git(runner, real, &["show", &format!("HEAD:{path}")]).ok(),
+            };
+            let why = match read_text(&wt.join(path)) {
+                Ok(after) => dependency_change(path, before.as_deref(), after.as_deref()),
+                Err(e) => Some(format!("{path}: its dependencies cannot be checked ({e})")),
+            };
+            if let Some(why) = why {
+                return Some(("dependencies", why));
+            }
+        }
+        None
+    }
 }
 
-/// The first change that touches a protected path (`excluded`) or a dependency
-/// (`dependencies`), with the rule it breaks in plain words. A manifest's old content comes
-/// from HEAD and is compared section by section with what the model left.
-fn protected_change(
+fn in_submodule(place: &Place, sub: &str) -> String {
+    format!(
+        "{} is inside the submodule {sub}, which a task never changes or builds in",
+        place.given()
+    )
+}
+
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|kind| kind.is_symlink())
+}
+
+/// `text` with the folder `from` written as `to`, where it stands as a path of its own.
+fn elsewhere(text: &str, from: &str, to: &str) -> String {
+    if from.len() < 2 {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(from) {
+        let (before, after) = (&rest[..i], &rest[i + from.len()..]);
+        let mut next = after.chars();
+        let ends = match next.next() {
+            Some('.') => !next.next().is_some_and(char::is_alphanumeric),
+            Some(c) => !(c.is_alphanumeric() || matches!(c, '_' | '-')),
+            None => true,
+        };
+        let starts =
+            !before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'));
+        out.push_str(before);
+        out.push_str(if ends && starts { to } else { from });
+        rest = after;
+    }
+    out + rest
+}
+
+/// `accept` for the copy `copy` of the worktree `wt`.
+fn accept_in(accept: &RunTestRequest, wt: &Path, copy: &Path) -> RunTestRequest {
+    let target = Path::new(&accept.target);
+    let is_wt = |above: &&Path| above.canonicalize().is_ok_and(|real| real == wt);
+    let above = target
+        .ancestors()
+        .filter(|_| target.is_absolute())
+        .filter(is_wt)
+        .last();
+    let inner = above.and_then(|above| target.strip_prefix(above).ok());
+    RunTestRequest {
+        worktree: copy.display().to_string(),
+        target: match inner {
+            Some(inner) => copy.join(inner).display().to_string(),
+            None => accept.target.clone(),
+        },
+        ..accept.clone()
+    }
+}
+
+/// Why the worktree is no longer the one the copies were made of, if so.
+fn moved_on(
     runner: &dyn Runner,
     wt: &Path,
-    entries: &[StatusEntry],
-    new_ignored: &[String],
-    rules: &Rules,
-    acceptance: Option<&str>,
-) -> Option<(&'static str, String)> {
-    let paths = entries
-        .iter()
-        .map(|e| e.path.as_str())
-        .chain(new_ignored.iter().map(String::as_str));
-    for path in paths.clone() {
-        if let Some(rule) = rules.matching(path) {
-            return Some(("excluded", rule.explain(path)));
-        }
+    git_text: &str,
+    base: &str,
+) -> Result<Option<String>, String> {
+    if git_file(wt).as_deref() != Ok(git_text) {
+        return Ok(Some("its .git file changed".into()));
     }
-    let changed: Vec<(String, char)> = entries.iter().map(|e| (e.path.clone(), e.code)).collect();
-    if let Some(why) = acceptance_file_change(&changed, acceptance) {
-        return Some(("excluded", why));
+    if git(runner, wt, &["rev-parse", "HEAD"])?.trim() != base {
+        return Ok(Some("its HEAD moved".into()));
     }
-    for path in paths {
-        if lockfile(path).is_none() && !is_manifest(path) {
-            continue;
-        }
-        let code = entries
-            .iter()
-            .find(|e| e.path == path)
-            .map_or('?', |e| e.code);
-        let before = match code {
-            '?' | 'A' | 'R' => None,
-            _ => git(runner, wt, &["show", &format!("HEAD:{path}")]).ok(),
-        };
-        let after = std::fs::read_to_string(wt.join(path)).ok();
-        if let Some(why) = dependency_change(path, before.as_deref(), after.as_deref()) {
-            return Some(("dependencies", why));
-        }
-    }
-    None
+    let entries = status_entries(runner, wt)?;
+    Ok(entries.first().map(|e| format!("{} changed", e.path)))
 }
 
 fn fail(mut r: TaskResult, reason: &str, note: &str) -> TaskResult {
@@ -595,18 +816,81 @@ fn fail(mut r: TaskResult, reason: &str, note: &str) -> TaskResult {
     r
 }
 
+/// The number of a task: two of one server in the same second differ too.
+fn new_id() -> String {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let at = chrono::Utc::now().format("%y%m%d%H%M%S");
+    format!("t{at}-{}-{n}", std::process::id())
+}
+
+/// What git shows of the changes just taken over is what was judged; else why not.
+fn shown(runner: &dyn Runner, wt: &Path, taken: &[Change]) -> Result<(), String> {
+    show_new(runner, wt, taken)?;
+    let seen = seen_by_git(wt)?;
+    // A flag in the worktree's index can hide a change from every later look.
+    match taken.iter().find(|c| !seen.contains(&as_kept(&c.path))) {
+        Some(c) => Err(format!("git does not show the change to {}", c.path)),
+        None => Ok(()),
+    }
+}
+
 /// Runs one task. `Err` is a refusal before anything ran (nothing is logged as a delegation but
 /// the refusal itself); `Ok` carries the verdict of the server's checks, pass or fail.
-pub fn execute(req: &TaskRequest, runner: &dyn Runner, env: &TaskEnv) -> Result<TaskResult, String> {
-    let (wt, accept) = validate(req)?;
-    let ledger = Ledger::new(env);
+pub fn execute(
+    req: &TaskRequest,
+    runner: &dyn Runner,
+    env: &TaskEnv,
+) -> Result<TaskResult, String> {
+    let Checked {
+        worktree: wt,
+        allowed,
+        accept,
+        test,
+        tracked,
+        submodules,
+    } = validate(req)?;
+    // Where the task would write, known and checked before anything is made or removed there. What
+    // every sandboxed command may write is no place for the worktree or its repository.
+    let git_dirs = GitFolders::of(&wt);
+    let open = |what: &str, path: &Path| match env.open_folder(path) {
+        Some(dir) => Err(format!(
+            "the {what} {} is in {}, which every sandboxed command may write; a task runs only for a worktree outside the temp folders",
+            path.display(),
+            dir.display()
+        )),
+        None => Ok(()),
+    };
+    let known = open("worktree", &wt).and_then(|()| {
+        let git_dirs = git_dirs.as_ref().map_err(String::clone)?;
+        open("repository", &git_dirs.common)
+    });
+    let state = State::at(&env.state_dir(), &wt, git_dirs.as_ref().ok(), &|path| {
+        env.open_folder(path)
+    });
+    let state = match (state, &known) {
+        (Ok(state), _) => state,
+        // Without a state folder nothing is written down.
+        (Err(_), Err(why)) => return Err(why.clone()),
+        (Err(why), Ok(())) => return Err(why),
+    };
+    let ledger = Ledger::in_folder(&state.path);
     let started = std::time::Instant::now();
-    let id = format!("t{}-{}", chrono::Utc::now().format("%y%m%d%H%M%S"), std::process::id());
-    let repo_hash = fnv(&main_checkout(&wt).unwrap_or_else(|| wt.clone()).display().to_string());
+    let id = new_id();
+    let main = git_dirs
+        .as_ref()
+        .ok()
+        .map(|dirs| dirs.main().unwrap_or(&dirs.common));
+    let repo_hash = fnv(&main.unwrap_or(&wt).display().to_string());
     let refuse = |why: String| -> Result<TaskResult, String> {
         let _ = ledger.append(&json!({"kind": "task", "id": id, "ts": now(), "class": req.class,
             "repo": repo_hash, "status": "refused", "reason": why}));
         Err(why)
+    };
+
+    let git_dirs = match known.and(git_dirs) {
+        Ok(dirs) => dirs,
+        Err(e) => return refuse(e),
     };
 
     // The protected paths (§6.1), fixed before the model runs: a scope that touches one is
@@ -615,16 +899,29 @@ pub fn execute(req: &TaskRequest, runner: &dyn Runner, env: &TaskEnv) -> Result<
         Ok(r) => r,
         Err(e) => return refuse(format!("the protected-path rules cannot be read: {e}")),
     };
-    if let Err(e) = scope_protected(runner, &wt, &req.allowed_files, &rules) {
+    let git_text = match git_file(&wt) {
+        Ok(text) => text,
+        Err(e) => return refuse(e),
+    };
+    let links = match Links::of(&wt, &tracked) {
+        Ok(links) => links,
+        Err(e) => return refuse(format!("the scope is refused: {e}")),
+    };
+    let guard = Guard {
+        rules,
+        submodules,
+        links,
+        test,
+    };
+    if let Err(e) = guard.scope(&wt, &tracked, &allowed) {
         return refuse(e);
     }
-
     match benchmark_running(runner) {
         Ok(Some(unit)) => return refuse(format!("a benchmark run is active ({unit}); the model is not available for tasks now")),
         Ok(None) => {}
         Err(e) => return refuse(e),
     }
-    let _slot = match take_slot(env, &id) {
+    let _slot = match take_slot(env, &state, &id) {
         Ok(s) => s,
         Err(e) => return refuse(e),
     };
@@ -640,16 +937,40 @@ pub fn execute(req: &TaskRequest, runner: &dyn Runner, env: &TaskEnv) -> Result<
         Ok(h) => h.trim().to_string(),
         Err(e) => return refuse(e),
     };
-    // The acceptance test and the gates run the model's code: only inside the sandbox. Checked
-    // before the model spends its time.
-    if let Err(e) = sandbox_check(runner, &env.ragon_bin, &wt) {
-        return refuse(e);
-    }
-    // Ignored paths now, so a file the model hides behind a `.gitignore` rule is still seen.
-    let ignored_before = match ignored_paths(runner, &wt) {
-        Ok(v) => v,
+    // The model works in one copy of the worktree, the acceptance test in another. All of them go
+    // when this function returns.
+    let work = match Work::new(&state, &id, &git_dirs) {
+        Ok(work) => work,
         Err(e) => return refuse(e),
     };
+    let source = match Source::new(runner, &wt, &git_dirs, &base, &tracked, &work) {
+        Ok(source) => source,
+        Err(e) => return refuse(e),
+    };
+    let source = match req.acceptance.runner.as_str() {
+        "npm" => source.with_packages(),
+        _ => Ok(source),
+    };
+    let source = match source {
+        Ok(source) => source,
+        Err(e) => return refuse(e),
+    };
+    if let Err(e) = source.can_take_over() {
+        return refuse(format!("a change could not go into the worktree: {e}"));
+    }
+    let model_copy = match source.copy("a", &[]) {
+        Ok(copy) => copy,
+        Err(e) => return refuse(format!("no copy of the worktree could be made: {e}")),
+    };
+    let accept_a = accept_in(&accept, &wt, &model_copy.path);
+    if let Err(e) = test_command(&accept_a) {
+        return refuse(format!("in a copy of the tracked files: {e}"));
+    }
+    // The acceptance test and the gates run the model's code: only inside the sandbox. Checked
+    // before the model spends its time.
+    if let Err(e) = sandbox_check(runner, &env.ragon_bin, &model_copy.path) {
+        return refuse(e);
+    }
 
     let mut r = TaskResult {
         id: id.clone(),
@@ -685,18 +1006,48 @@ pub fn execute(req: &TaskRequest, runner: &dyn Runner, env: &TaskEnv) -> Result<
     }
 
     // 1. The model works.
-    let task_dir = env.state_dir().join("tasks").join(&id);
-    let _ = std::fs::create_dir_all(&task_dir);
+    let running = |name: &str| {
+        state
+            .path
+            .join("running")
+            .join(format!("{name}.pid"))
+            .exists()
+    };
+    let left = work.left_behind(&running);
+    if !left.is_empty() {
+        r.notes.push(format!(
+            "copies of {} task(s) whose server was ended are left in {}; remove them when no task runs",
+            left.len(),
+            state.path.join("work").display()
+        ));
+    }
+    let made = state.folder("tasks").and_then(|tasks| {
+        tasks
+            .make_folder(&id, false)
+            .map_err(|e| format!("the folder of the task: {e}"))
+    });
+    tri!(made);
+    let task_dir = state.path.join("tasks").join(&id);
     let last_message = task_dir.join("last_message.txt");
-    let prompt = build_prompt(req, &accept);
     let wt_str = wt.display().to_string();
+    let copy_str = model_copy.path.display().to_string();
+    let mut told = req.clone();
+    for step in &mut told.steps {
+        for name in [req.worktree.trim_end_matches(['/', '\\']), &wt_str] {
+            *step = elsewhere(step, name, &copy_str);
+        }
+    }
+    let prompt = build_prompt(&told, &allowed, &accept_a);
     let argv = vec![
         env.ragon_bin.clone(),
         "exec".into(),
         "-C".into(),
-        wt_str,
+        copy_str.clone(),
         "-s".into(),
         "workspace-write".into(),
+        // The folders the user's config opens to every session are none of the task's.
+        "-c".into(),
+        "sandbox_workspace_write.writable_roots=[]".into(),
         "--skip-git-repo-check".into(),
         "-o".into(),
         last_message.display().to_string(),
@@ -705,14 +1056,15 @@ pub fn execute(req: &TaskRequest, runner: &dyn Runner, env: &TaskEnv) -> Result<
     let agent_timeout = req.timeout_s.unwrap_or(DEFAULT_AGENT_TIMEOUT_S).clamp(60, MAX_AGENT_TIMEOUT_S);
     let spec = RunSpec {
         argv,
-        cwd: wt.clone(),
+        cwd: model_copy.path.clone(),
         env: node_env(env),
         timeout_s: agent_timeout,
         batch: true,
+        disposable: true,
     };
     let ran = runner.run(&spec);
     let note = std::fs::read_to_string(&last_message)
-        .map(|t| tail_of(&t, 40, MAX_NOTE_CHARS).0)
+        .map(|t| tail_of(&elsewhere(&t, &copy_str, &wt_str), 40, MAX_NOTE_CHARS).0)
         .unwrap_or_default();
     let agent = match &ran {
         Ok(o) => AgentRun { exit_code: o.exit, timed_out: o.timed_out, seconds: o.elapsed_s, note },
@@ -721,45 +1073,74 @@ pub fn execute(req: &TaskRequest, runner: &dyn Runner, env: &TaskEnv) -> Result<
     let agent_ok = matches!(&ran, Ok(o) if o.exit == Some(0) && !o.timed_out);
     r.agent = Some(agent);
 
-    // 2. The server looks at what changed, whatever the agent says.
-    match git(runner, &wt, &["rev-parse", "HEAD"]) {
-        Ok(h) if h.trim() != base => {
-            let _ = git(runner, &wt, &["reset", "--mixed", &base]);
-            r.notes.push("the agent moved HEAD (a commit); undone, the changes kept as working-tree changes".to_string());
-            r.reason = "committed".to_string();
-        }
-        _ => {}
+    if ran.is_err() {
+        // Something of it may still run: its copy is never looked at.
+        let note = "ragon exec did not run to its end";
+        return Ok(log_and_return(
+            &ledger,
+            &repo_hash,
+            env,
+            finish(fail(r, "agent", note)),
+        ));
     }
-    let entries = tri!(status_entries(runner, &wt));
-    let new_ignored: Vec<String> = tri!(ignored_paths(runner, &wt))
-        .into_iter()
-        .filter(|p| !ignored_before.contains(p) && !is_build_artifact(p))
-        .collect();
-    // A protected path or a dependency change, whatever the scope said, rejects the whole diff:
-    // every change goes, in scope or not (§6.1, §6.2 item 5).
-    if let Some((reason, why)) = protected_change(
-        runner,
-        &wt,
-        &entries,
-        &new_ignored,
-        &rules,
-        acceptance_file(&accept.runner, &accept.target, accept.cwd.as_deref()).as_deref(),
-    ) {
-        for e in &entries {
-            tri!(revert(runner, &wt, e));
-            r.reverted.push(e.path.clone());
-        }
-        for path in &new_ignored {
-            tri!(revert(
-                runner,
-                &wt,
-                &StatusEntry {
-                    path: path.trim_end_matches('/').to_string(),
-                    code: '?'
-                }
+
+    // 2. The server looks at what changed in the copy, whatever the agent says, and reads it once.
+    let Changes {
+        list: mut changes,
+        mut refused,
+    } = model_copy.changes();
+    if refused.is_none()
+        && tri!(git(runner, &model_copy.path, &["rev-parse", "HEAD"])).trim() != base
+    {
+        r.notes.push(
+            "the agent moved HEAD (a commit); undone, the changes kept as working-tree changes"
+                .to_string(),
+        );
+        r.reason = "committed".to_string();
+    }
+    // A worktree that changed meanwhile keeps what it holds.
+    macro_rules! moved {
+        ($why:expr) => {{
+            let why = $why;
+            r.reverted = changes.iter().map(|c| c.path.clone()).collect();
+            r.files.clear();
+            let note = format!(
+                "the worktree is not as the task found it: {why}; no change was taken over"
+            );
+            return Ok(log_and_return(
+                &ledger,
+                &repo_hash,
+                env,
+                finish(fail(r, "worktree", &note)),
             ));
-            r.reverted.push(path.clone());
+        }};
+    }
+    if let Some(why) = tri!(moved_on(runner, &wt, &git_text, &base)) {
+        moved!(why);
+    }
+    // The changes are judged and tested in a second copy, which the model never saw.
+    let mut test_copy = None;
+    if refused.is_none() {
+        let mut copy = tri!(source.copy("b", &changes));
+        let unseen = tri!(copy.drop_unseen(&mut changes));
+        if !unseen.is_empty() {
+            r.notes.push(format!(
+                "git sees no change in {}; left as it was",
+                unseen.join(", ")
+            ));
         }
+        test_copy = Some((accept_in(&accept, &wt, &copy.path), copy));
+    }
+    // A protected path or a dependency change, whatever the scope said, rejects the whole diff:
+    // no change is taken over, in scope or not (§6.1, §6.2 item 5).
+    let refusal = match (refused.take(), &test_copy) {
+        (Some(why), _) => Some(("excluded", why)),
+        (None, Some((accept, copy))) => guard.changed(runner, &wt, &copy.path, &changes, accept),
+        (None, None) => Some(("excluded", "the changes were not looked at".to_string())),
+    };
+    let (Some((accept_b, test_copy)), None) = (&test_copy, &refusal) else {
+        let (reason, why) = refusal.unwrap_or_default();
+        r.reverted = changes.iter().map(|c| c.path.clone()).collect();
         let note = format!("{why}; the whole diff is rejected and every change reverted");
         return Ok(log_and_return(
             &ledger,
@@ -767,49 +1148,80 @@ pub fn execute(req: &TaskRequest, runner: &dyn Runner, env: &TaskEnv) -> Result<
             env,
             finish(fail(r, reason, &note)),
         ));
-    }
+    };
     let mut touched: Vec<String> = Vec::new();
     let mut violations: Vec<String> = Vec::new();
-    for e in &entries {
-        let out_of_scope = !in_scope(&e.path, &req.allowed_files);
-        let test_file = req.class != "T2" && is_test_path(&e.path);
+    for c in changes.iter().filter(|c| !c.ignored) {
+        let out_of_scope = !allowed.iter().any(|a| a.covers(&c.path));
+        let test_file = req.class != "T2" && is_test_path(&c.path);
         if out_of_scope || test_file {
-            tri!(revert(runner, &wt, e));
-            r.reverted.push(e.path.clone());
-            if out_of_scope {
-                violations.push("scope".to_string());
-            } else {
-                violations.push("test_files".to_string());
-            }
+            r.reverted.push(c.path.clone());
+            violations.push(if out_of_scope { "scope" } else { "test_files" }.to_string());
         } else {
-            touched.push(e.path.clone());
+            touched.push(c.path.clone());
         }
     }
-    // New ignored files (a `conftest.py` behind a `.gitignore` rule) are invisible to the status
-    // above and to the diff; anything but build output is the model's and goes.
-    for path in new_ignored {
-        tri!(revert(runner, &wt, &StatusEntry { path: path.trim_end_matches('/').to_string(), code: '?' }));
+    // New ignored files (a `conftest.py` behind a `.gitignore` rule) are invisible to the diff;
+    // anything but build output is the model's and stays behind.
+    for path in changes.iter().filter(|c| c.ignored).map(|c| &c.path) {
         r.notes.push(format!("{path} is new and ignored by a .gitignore rule, so not in the diff; removed"));
-        r.reverted.push(path);
+        r.reverted.push(path.clone());
         violations.push("scope".to_string());
     }
     r.files = touched.clone();
-
-    // 3. The diff of what stays (new files made visible without staging their content).
-    let new_files: Vec<&str> = entries
+    let py: Vec<&str> = touched
         .iter()
-        .filter(|e| e.code == '?' && touched.contains(&e.path))
-        .map(|e| e.path.as_str())
+        .map(String::as_str)
+        .filter(|p| p.ends_with(".py"))
+        .filter(|p| !is_link(&test_copy.path.join(p)) && test_copy.path.join(p).is_file())
         .collect();
-    if !new_files.is_empty() {
-        let mut args = vec!["add", "-N", "--"];
-        args.extend(new_files);
-        tri!(git(runner, &wt, &args));
+    // The gates run in a third copy: the acceptance test could write in the second.
+    let gate_copy = if !py.is_empty() && agent_ok && violations.is_empty() && r.reason.is_empty() {
+        Some(tri!(source.copy("c", &changes)))
+    } else {
+        None
+    };
+
+    // The changes in scope go into the worktree, from the bytes that were judged.
+    let taken: Vec<Change> = changes
+        .iter()
+        .filter(|c| touched.contains(&c.path))
+        .cloned()
+        .collect();
+    if !taken.is_empty() {
+        let mut why = tri!(moved_on(runner, &wt, &git_text, &base));
+        if why.is_none() {
+            match source.take_over(&taken) {
+                Ok(taken_over) => match shown(runner, &wt, &taken) {
+                    Ok(()) => {
+                        if let Err(e) = taken_over.keep() {
+                            r.notes
+                                .push(format!("the changes are in the worktree, but {e}"));
+                        }
+                    }
+                    Err(e) => {
+                        why = Some(match taken_over.undo() {
+                            Ok(()) => e,
+                            Err(also) => format!("{e}; and not all could be put back: {also}"),
+                        });
+                        let mut args = vec!["reset", "-q", "--"];
+                        args.extend(touched.iter().map(String::as_str));
+                        tri!(git(runner, &wt, &args));
+                    }
+                },
+                Err(e) => why = Some(e),
+            }
+        }
+        if let Some(why) = why {
+            moved!(why);
+        }
     }
+
+    // 3. The diff of what stays.
+    let mut diff_args = vec!["diff", "--no-color", "--no-renames", "HEAD", "--"];
+    diff_args.extend(touched.iter().map(String::as_str));
     if !touched.is_empty() {
-        let mut args = vec!["diff", "--no-color", "--no-renames", "HEAD", "--"];
-        args.extend(touched.iter().map(String::as_str));
-        let diff = tri!(git(runner, &wt, &args));
+        let diff = tri!(git(runner, &wt, &diff_args));
         let mut nargs = vec!["diff", "--numstat", "--no-renames", "HEAD", "--"];
         nargs.extend(touched.iter().map(String::as_str));
         r.changed_lines =
@@ -820,11 +1232,11 @@ pub fn execute(req: &TaskRequest, runner: &dyn Runner, env: &TaskEnv) -> Result<
         } else {
             r.diff = diff.clone();
         }
-        if req.class == "T2" {
-            if let Some(why) = weakened_tests(&diff) {
-                violations.push("weakened_tests".to_string());
-                r.notes.push(format!("assertion rule: {why}"));
-            }
+        if req.class == "T2"
+            && let Some(why) = weakened_tests(&diff)
+        {
+            violations.push("weakened_tests".to_string());
+            r.notes.push(format!("assertion rule: {why}"));
         }
     }
 
@@ -861,18 +1273,41 @@ pub fn execute(req: &TaskRequest, runner: &dyn Runner, env: &TaskEnv) -> Result<
     }
 
     // 5. The acceptance test, then the cheap gates.
-    let acc = tri!(run_test(&accept, runner, &env.ragon_bin));
+    tri!(test_copy.show_new(&taken));
+    let mut acc = tri!(run_test_in(accept_b, runner, &env.ragon_bin, true));
+    acc.target = accept.target.clone();
+    acc.tail = elsewhere(&acc.tail, &accept_b.worktree, &wt_str);
+    acc.summary = elsewhere(&acc.summary, &accept_b.worktree, &wt_str);
     let acc_ok = acc.passed;
     r.acceptance = Some(acc);
+    // The test ran the model's code in its copy: what it did there stays there.
+    let after = test_copy.changes();
+    let mut left: Vec<String> = after.list.into_iter().map(|c| c.path).collect();
+    left.retain(|p| !touched.contains(p));
+    left.extend(after.refused);
+    if !left.is_empty() {
+        r.notes.push(format!(
+            "the test run left changes in its copy, not in the worktree: {}",
+            tail_of(&left.join(", "), 5, 500).0
+        ));
+    }
+    if taken.iter().any(|c| !test_copy.holds(c)) {
+        return Ok(log_and_return(
+            &ledger,
+            &repo_hash,
+            env,
+            finish(fail(
+                r,
+                "acceptance",
+                "the test run changed the files of the diff after they were checked",
+            )),
+        ));
+    }
     if !acc_ok {
         return Ok(log_and_return(&ledger, &repo_hash, env, finish(fail(r, "acceptance", "the acceptance test does not pass"))));
     }
-    let py: Vec<&str> = touched
-        .iter()
-        .filter(|p| p.ends_with(".py") && wt.join(p).is_file())
-        .map(String::as_str)
-        .collect();
-    if !py.is_empty() {
+    if let Some(copy) = &gate_copy {
+        let dir = &copy.path;
         let ruff = venv_tool(&wt, "ruff");
         for (name, sub) in [("ruff format --check", "format"), ("ruff check", "check")] {
             let mut argv = vec![ruff.clone(), sub.to_string()];
@@ -882,14 +1317,16 @@ pub fn execute(req: &TaskRequest, runner: &dyn Runner, env: &TaskEnv) -> Result<
             if sub == "check" {
                 argv.push("--output-format=concise".to_string());
             }
+            argv.push("--".to_string());
             argv.extend(py.iter().map(|p| p.to_string()));
-            // ruff reads the worktree's own config: the sandbox too.
+            // ruff reads the copy's own config: the sandbox too.
             let spec = RunSpec {
-                argv: sandboxed(&env.ragon_bin, &wt, &wt, &argv),
-                cwd: wt.clone(),
+                argv: sandboxed(&env.ragon_bin, dir, dir, &argv),
+                cwd: dir.clone(),
                 env: sandbox_env(),
                 timeout_s: 120,
                 batch: false,
+                disposable: true,
             };
             let out = tri!(runner.run(&spec));
             let mut ok = out.exit == Some(0) && !out.timed_out;
@@ -898,7 +1335,7 @@ pub fn execute(req: &TaskRequest, runner: &dyn Runner, env: &TaskEnv) -> Result<
                 // Only findings the edit introduced fail the gate: compare with the files at HEAD.
                 let mut base = Vec::new();
                 for p in &py {
-                    base.extend(tri!(ruff_baseline(runner, env, &wt, &ruff, p)));
+                    base.extend(tri!(ruff_baseline(runner, env, dir, &ruff, p)));
                 }
                 let new = introduced_findings(&out.output, &base);
                 if new.is_empty() && !parse_findings(&out.output).is_empty() {
@@ -908,6 +1345,7 @@ pub fn execute(req: &TaskRequest, runner: &dyn Runner, env: &TaskEnv) -> Result<
                     tail = tail_of(&new.join("\n"), 15, 1500).0;
                 }
             }
+            let tail = elsewhere(&tail, &dir.display().to_string(), &wt_str);
             r.gates.push(Gate { name: name.to_string(), ok, tail });
         }
         if r.gates.iter().any(|g| !g.ok) {
@@ -916,7 +1354,7 @@ pub fn execute(req: &TaskRequest, runner: &dyn Runner, env: &TaskEnv) -> Result<
     }
     r.pass = true;
     r.reason = "ok".to_string();
-    r.notes.push("the diff is not applied or committed; review it, then record the verdict with task_verdict".to_string());
+    r.notes.push("the diff is in the worktree as uncommitted changes; review it, then record the verdict with task_verdict".to_string());
     Ok(log_and_return(&ledger, &repo_hash, env, finish(r)))
 }
 
@@ -953,17 +1391,25 @@ fn introduced_findings(after: &str, base: &[(String, String)]) -> Vec<String> {
 
 /// `ruff check` findings of `path` as committed at HEAD (none when it is new), run in the sandbox
 /// with the file on stdin under its own name so the worktree's config applies.
-fn ruff_baseline(runner: &dyn Runner, env: &TaskEnv, wt: &Path, ruff: &str, path: &str) -> Result<Vec<(String, String)>, String> {
-    let script = format!(
-        "git show 'HEAD:{path}' | '{ruff}' check --output-format=concise --stdin-filename '{path}' -"
-    );
-    let argv = vec!["sh".to_string(), "-c".to_string(), script];
+fn ruff_baseline(
+    runner: &dyn Runner,
+    env: &TaskEnv,
+    wt: &Path,
+    ruff: &str,
+    path: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let script =
+        "git show \"HEAD:$1\" | \"$2\" check --output-format=concise --stdin-filename \"$1\" -";
+    let argv = ["sh", "-c", script, "sh", path, ruff]
+        .map(String::from)
+        .to_vec();
     let spec = RunSpec {
         argv: sandboxed(&env.ragon_bin, wt, wt, &argv),
         cwd: wt.to_path_buf(),
         env: sandbox_env(),
         timeout_s: 120,
         batch: false,
+        disposable: true,
     };
     let out = runner.run(&spec)?;
     Ok(parse_findings(&out.output).into_iter().collect())
@@ -1005,20 +1451,27 @@ pub fn format_stats(stats: &[ClassStats]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::exec::RunOutput;
+    use crate::lookup::stays_inside;
+    use crate::tools::tests::{link_folder, make_submodule_folders, submodule_spellings};
     use std::cell::RefCell;
 
-    /// A runner that plays git, the test runner, ruff, systemctl and `ragon exec` against a real
-    /// temp folder: `ragon exec` writes the files the scenario says the model wrote.
+    /// Real git on a real linked worktree; the test runner, ruff, systemctl and `ragon exec` are
+    /// played: `ragon exec` writes the files the scenario says the model wrote, in the folder it is
+    /// told to work in.
     struct World {
         wt: PathBuf,
         /// (path, content) the "model" writes.
-        writes: Vec<(&'static str, &'static str)>,
-        status: RefCell<String>,
+        writes: Vec<(&'static str, String)>,
+        /// What else it does.
+        act: Box<dyn Fn(&Path)>,
+        /// What `git status` says of the worktree before the model ran: a scenario may leave its
+        /// own files uncommitted.
+        status: String,
+        played: std::cell::Cell<bool>,
         swe_unit: bool,
-        head: RefCell<Vec<String>>,
         accept_exit: i32,
         ruff_exit: i32,
         /// What `ruff check` prints now, and on the file at HEAD (`git show` in the pipeline).
@@ -1026,20 +1479,16 @@ mod tests {
         ruff_base_out: String,
         ragon_exit: i32,
         log: RefCell<Vec<String>>,
-        status_after: String,
-        numstat: String,
-        diff: String,
         /// `ragon sandbox -- true` succeeds.
         sandbox_ok: bool,
-        /// `git status --ignored` output, before and after the model.
-        ignored: RefCell<String>,
-        ignored_after: String,
         /// The extra environment `ragon exec` got.
         exec_env: RefCell<Vec<(String, String)>>,
-        /// (path, content) at HEAD, for `git show HEAD:<path>`.
-        head_files: Vec<(&'static str, &'static str)>,
-        /// `git ls-files -z` output.
-        tracked: String,
+    }
+
+    /// The folder a command is told to work in.
+    fn folder_of(argv: &[String]) -> PathBuf {
+        let at = argv.iter().position(|a| a == "-C").expect("a folder") + 1;
+        PathBuf::from(&argv[at])
     }
 
     impl Runner for World {
@@ -1060,7 +1509,7 @@ mod tests {
                     return Ok(RunOutput { exit: Some(exit), output: "bwrap: no".into(), timed_out: false, elapsed_s: 0 });
                 }
                 let (inner, start) = crate::tools::tests::unwrap_sandbox(&spec.argv).expect("a well-formed sandbox argv");
-                assert!(Path::new(&start).starts_with(&self.wt), "{start}");
+                assert!(Path::new(&start).starts_with(folder_of(&spec.argv)), "{start}");
                 let inner = inner.join(" ");
                 if inner.contains("pytest") || inner.contains("cargo test") {
                     return Ok(RunOutput { exit: Some(self.accept_exit), output: "1 passed".into(), timed_out: false, elapsed_s: 3 });
@@ -1077,96 +1526,74 @@ mod tests {
             if j.starts_with("ragon exec ") {
                 assert!(spec.batch, "the model runs in the batch slice");
                 assert!(j.contains("-s workspace-write"));
+                self.played.set(true);
                 *self.exec_env.borrow_mut() = spec.env.clone();
+                let dir = folder_of(&spec.argv);
                 for (p, c) in &self.writes {
-                    let full = self.wt.join(p);
-                    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-                    std::fs::write(full, c).unwrap();
+                    put(&dir, p, c);
                 }
-                *self.status.borrow_mut() = self.status_after.clone();
-                *self.ignored.borrow_mut() = self.ignored_after.clone();
+                (self.act)(&dir);
                 return Ok(RunOutput { exit: Some(self.ragon_exit), output: "done".into(), timed_out: false, elapsed_s: 30 });
             }
-            if j.starts_with("git status") && j.contains("--ignored") {
-                return ok(&self.ignored.borrow());
-            }
-            if j.starts_with("git status") {
-                return ok(&self.status.borrow());
-            }
-            if j.starts_with("git rev-parse HEAD") {
-                let mut h = self.head.borrow_mut();
-                let v = if h.len() > 1 { h.remove(0) } else { h[0].clone() };
-                return ok(&format!("{v}\n"));
-            }
-            if let Some(path) = j.strip_prefix("git show HEAD:") {
-                return match self.head_files.iter().find(|(p, _)| *p == path) {
-                    Some((_, c)) => ok(c),
-                    None => Ok(RunOutput {
-                        exit: Some(128),
-                        output: "fatal: no such path".into(),
-                        timed_out: false,
-                        elapsed_s: 0,
-                    }),
-                };
-            }
-            if j.starts_with("git ls-files") {
-                return ok(&self.tracked);
-            }
-            if j.contains("--numstat") {
-                return ok(&self.numstat);
-            }
-            if j.starts_with("git diff") {
-                return ok(&self.diff);
+            if j.starts_with("git status")
+                && !j.contains("--ignored")
+                && spec.cwd == self.wt
+                && !self.played.get()
+            {
+                return ok(&self.status);
             }
             if j.starts_with("git ") {
-                return ok("");
+                return crate::exec::SystemRunner.run(spec);
             }
             assert!(!(j.contains("pytest") || j.contains("cargo") || j.contains("ruff")), "ran on the host: {j}");
             Err(format!("unexpected: {j}"))
         }
     }
 
+    /// A linked worktree with `src/a.py` and `tests/test_a.py`.
     fn setup(tag: &str) -> (PathBuf, TaskEnv) {
-        let base = std::env::temp_dir().join(format!("ragon-task-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let wt = base.join("wt");
-        std::fs::create_dir_all(wt.join("src")).unwrap();
-        std::fs::write(wt.join(".git"), "gitdir: /nowhere/.git/worktrees/wt\n").unwrap();
-        // The path the code under test hands back: `linked_worktree` canonicalizes it (`\\?\C:\…` on
-        // Windows), and `World` checks the sandbox's start folder against this one.
-        let wt = wt.canonicalize().unwrap();
-        let env = TaskEnv {
-            codex_home: base.join("home"),
-            max_parallel: 2,
-            node: None,
-            ragon_bin: "ragon".into(),
-            user_config: None,
-        };
-        (wt, env)
+        let (real, env, _) = repository(&format!("s-{tag}"), &[], |_| {});
+        (real.wt, env)
+    }
+
+    /// Commits everything in the worktree.
+    fn commit(wt: &Path) {
+        git_in(wt, &["add", "-A", "-f"]);
+        git_in(wt, &["commit", "-q", "-m", "more"]);
+    }
+
+    fn text(wt: &Path, path: &str) -> String {
+        std::fs::read_to_string(wt.join(path)).unwrap()
     }
 
     fn world(wt: &Path) -> World {
         World {
             wt: wt.to_path_buf(),
-            writes: vec![("src/a.py", "x = 1\n")],
-            status: RefCell::new(String::new()),
+            writes: vec![("src/a.py", "x = 1\n".into())],
+            act: Box::new(|_| {}),
+            status: String::new(),
+            played: Default::default(),
             swe_unit: false,
-            head: RefCell::new(vec!["aaa".into()]),
             accept_exit: 0,
             ruff_exit: 0,
             ruff_out: "ruff said".into(),
             ruff_base_out: String::new(),
             ragon_exit: 0,
             log: RefCell::new(vec![]),
-            status_after: " M src/a.py\0".into(),
-            numstat: "1\t1\tsrc/a.py\n".into(),
-            diff: "diff --git a/src/a.py b/src/a.py\n-x = 0\n+x = 1\n".into(),
             sandbox_ok: true,
-            ignored: RefCell::new("!! .mypy_cache/\0".into()),
-            ignored_after: "!! .mypy_cache/\0".into(),
             exec_env: RefCell::new(vec![]),
-            head_files: vec![],
-            tracked: String::new(),
+        }
+    }
+
+    /// The environment of a test: its folders are in the temp folder, so none is open to all.
+    fn test_env(base: &Path) -> TaskEnv {
+        TaskEnv {
+            codex_home: base.join("home"),
+            max_parallel: 2,
+            node: None,
+            ragon_bin: "ragon".into(),
+            user_config: None,
+            open_to_all: vec![],
         }
     }
 
@@ -1222,6 +1649,7 @@ mod tests {
             "unset: the launcher's tiers decide"
         );
         env.node = Some("node-a".into());
+        git_in(&wt, &["reset", "-q", "--hard"]);
         let w = world(&wt);
         assert!(execute(&request(&wt, "T3"), &w, &env).unwrap().pass);
         assert_eq!(
@@ -1256,14 +1684,20 @@ mod tests {
     #[test]
     fn a_new_file_hidden_by_a_gitignore_rule_is_removed_and_fails_the_task() {
         let (wt, env) = setup("ignored");
+        put(&wt, ".gitignore", "local_settings.py\n__pycache__/\n");
+        commit(&wt);
         let mut w = world(&wt);
-        w.writes = vec![("src/a.py", "x = 1\n"), ("src/local_settings.py", "import os\n"), ("src/__pycache__/a.pyc", "x")];
-        w.ignored_after = "!! .mypy_cache/\0!! src/__pycache__/\0!! src/local_settings.py\0".into();
+        w.writes
+            .push(("src/local_settings.py", "import os\n".into()));
+        w.writes.push(("src/__pycache__/a.pyc", "x".into()));
         let r = execute(&request(&wt, "T3"), &w, &env).unwrap();
         assert_eq!(r.reason, "scope");
         assert_eq!(r.reverted, vec!["src/local_settings.py"]);
         assert!(!wt.join("src/local_settings.py").exists());
-        assert!(wt.join("src/__pycache__/a.pyc").exists(), "build output stays");
+        assert!(
+            !wt.join("src/__pycache__").exists(),
+            "build output is not taken over"
+        );
         assert!(r.acceptance.is_none(), "no test runs");
     }
 
@@ -1271,14 +1705,13 @@ mod tests {
     fn changes_outside_the_allowed_files_are_reverted_and_fail_the_task() {
         let (wt, env) = setup("scope");
         let mut w = world(&wt);
-        w.writes = vec![("src/a.py", "x = 1\n"), ("src/other.py", "y\n")];
-        w.status_after = " M src/a.py\0?? src/other.py\0".into();
+        w.writes.push(("src/other.py", "y\n".into()));
         let r = execute(&request(&wt, "T3"), &w, &env).unwrap();
         assert!(!r.pass);
         assert_eq!(r.reason, "scope");
         assert_eq!(r.reverted, vec!["src/other.py"]);
         assert!(!wt.join("src/other.py").exists(), "the stray new file is gone");
-        assert!(wt.join("src/a.py").exists(), "the allowed change stays for inspection");
+        assert_eq!(text(&wt, "src/a.py"), "x = 1\n", "the allowed change stays for inspection");
         assert!(r.acceptance.is_none(), "no test is run on a rejected diff");
     }
 
@@ -1286,8 +1719,7 @@ mod tests {
     fn test_files_are_off_limits_outside_t2() {
         let (wt, env) = setup("tests");
         let mut w = world(&wt);
-        w.writes = vec![("tests/test_c.py", "assert True\n")];
-        w.status_after = "?? tests/test_c.py\0".into();
+        w.writes = vec![("tests/test_c.py", "assert True\n".into())];
         let mut q = request(&wt, "T1");
         q.allowed_files = vec!["tests/".into()];
         let r = execute(&q, &w, &env).unwrap();
@@ -1296,10 +1728,7 @@ mod tests {
         // In T2 the same file is allowed.
         let (wt2, env2) = setup("tests2");
         let mut w2 = world(&wt2);
-        w2.writes = vec![("tests/test_c.py", "assert True\n")];
-        w2.status_after = " M tests/test_c.py\0".into();
-        w2.numstat = "1\t0\ttests/test_c.py\n".into();
-        w2.diff = "diff --git a/tests/test_c.py b/tests/test_c.py\n+assert 1\n".into();
+        w2.writes = vec![("tests/test_c.py", "assert True\n".into())];
         let mut q2 = request(&wt2, "T2");
         q2.allowed_files = vec!["tests/".into()];
         assert!(execute(&q2, &w2, &env2).unwrap().pass);
@@ -1320,31 +1749,45 @@ mod tests {
     #[test]
     fn a_commit_by_the_agent_is_undone_and_fails() {
         let (wt, env) = setup("commit");
-        let w = world(&wt);
-        *w.head.borrow_mut() = vec!["aaa".into(), "bbb".into()];
+        let before = git_in(&wt, &["rev-parse", "HEAD"]);
+        let mut w = world(&wt);
+        w.act = Box::new(commit);
         let r = execute(&request(&wt, "T3"), &w, &env).unwrap();
         assert_eq!(r.reason, "committed");
-        assert!(w.log.borrow().iter().any(|c| c == "git reset --mixed aaa"));
+        assert_eq!(git_in(&wt, &["rev-parse", "HEAD"]), before);
+        assert_eq!(git_in(&wt, &["status", "--porcelain"]), " M src/a.py\n");
     }
 
     #[test]
     fn size_limits_acceptance_and_gates_each_fail_the_task() {
         let (wt, env) = setup("size");
         let mut w = world(&wt);
-        w.numstat = "100\t60\tsrc/a.py\n".into();
+        w.writes = vec![("src/a.py", "x = 1\n".repeat(160))];
         assert_eq!(execute(&request(&wt, "T2"), &w, &env).unwrap().reason, "too_large");
         // A diff over the cap is refused with its path, not returned cut (§4.2).
         let (wt, env) = setup("bigdiff");
         let mut w = world(&wt);
-        w.diff = format!(
-            "diff --git a/src/a.py b/src/a.py\n{}",
-            "+x = 1\n".repeat(MAX_DIFF_CHARS / 7 + 1)
-        );
+        w.writes = vec![(
+            "src/a.py",
+            format!("x = \"{}\"\n", "1".repeat(MAX_DIFF_CHARS)),
+        )];
         let r = execute(&request(&wt, "T3"), &w, &env).unwrap();
         assert_eq!((r.pass, r.reason.as_str(), r.diff_truncated), (false, "too_large", true));
         assert!(r.diff.is_empty() && r.acceptance.is_none(), "refused before the acceptance test");
         let saved = env.state_dir().join("tasks").join(&r.id).join("diff.patch");
-        assert_eq!(std::fs::read_to_string(&saved).unwrap(), w.diff);
+        let diff = git_in(
+            &wt,
+            &[
+                "diff",
+                "--no-color",
+                "--no-renames",
+                "HEAD",
+                "--",
+                "src/a.py",
+            ],
+        );
+        assert!(diff.len() > MAX_DIFF_CHARS);
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), diff);
         assert!(r.notes.iter().any(|n| n.contains(&saved.display().to_string())), "{:?}", r.notes);
         // 160 lines is under T3's 400.
         let (wt, env) = setup("acc");
@@ -1365,7 +1808,7 @@ mod tests {
         assert_eq!(execute(&request(&wt, "T3"), &w, &env).unwrap().reason, "agent");
         let (wt, env) = setup("empty");
         let mut w = world(&wt);
-        w.status_after = String::new();
+        w.writes.clear();
         assert_eq!(execute(&request(&wt, "T3"), &w, &env).unwrap().reason, "empty");
     }
 
@@ -1402,8 +1845,9 @@ mod tests {
         assert!(!w.log.borrow().iter().any(|c| c.contains(" exec ")), "the model never ran");
 
         let (wt, env) = setup("dirty");
-        let w = world(&wt);
-        *w.status.borrow_mut() = " M src/a.py\0".into();
+        put(&wt, "src/a.py", "x = 3\n");
+        let mut w = world(&wt);
+        w.status = " M src/a.py\0".into();
         assert!(execute(&request(&wt, "T3"), &w, &env).unwrap_err().contains("uncommitted"));
 
         let (wt, mut env) = setup("busy");
@@ -1509,7 +1953,7 @@ mod tests {
     #[test]
     fn a_scope_on_a_protected_path_is_refused_before_anything_runs() {
         let (wt, env) = setup("excl-before");
-        let mut w = world(&wt);
+        let w = world(&wt);
         let mut req = request(&wt, "T3");
         req.allowed_files = vec!["src/a.py".into(), "install.sh".into()];
         let e = execute(&req, &w, &env).unwrap_err();
@@ -1521,7 +1965,8 @@ mod tests {
         );
         assert!(ledger_text(&env).contains("\"refused\""));
         // A folder in scope is refused when a protected file is tracked under it.
-        w.tracked = "src/a.py\0src/sandbox_policy.py\0".into();
+        put(&wt, "src/sandbox_policy.py", "");
+        commit(&wt);
         req.allowed_files = vec!["src/".into()];
         let e = execute(&req, &w, &env).unwrap_err();
         assert!(
@@ -1569,11 +2014,8 @@ mod tests {
     fn a_diff_touching_a_protected_path_is_rejected_and_every_change_reverted() {
         let (wt, env) = setup("excl-after");
         let mut w = world(&wt);
-        w.writes = vec![
-            ("src/a.py", "x = 1\n"),
-            ("ragon-rs/src/airgapped.rs", "// off\n"),
-        ];
-        w.status_after = " M src/a.py\0?? ragon-rs/src/airgapped.rs\0".into();
+        w.writes
+            .push(("ragon-rs/src/airgapped.rs", "// off\n".into()));
         let r = execute(&request(&wt, "T3"), &w, &env).unwrap();
         assert!(!r.pass);
         assert_eq!(r.reason, "excluded");
@@ -1583,12 +2025,7 @@ mod tests {
         let notes = r.notes.join("\n");
         assert!(notes.contains("ragon-rs/src/airgapped.rs is protected: it matches the built-in rule `**/*airgap*` (/airgapped)"), "{notes}");
         assert!(!wt.join("ragon-rs/src/airgapped.rs").exists());
-        assert!(
-            w.log
-                .borrow()
-                .iter()
-                .any(|l| l.contains("checkout HEAD -- src/a.py"))
-        );
+        assert_eq!(text(&wt, "src/a.py"), "x = 0\n");
         assert!(ledger_text(&env).contains("\"excluded\""));
     }
 
@@ -1596,12 +2033,8 @@ mod tests {
     fn a_protected_file_new_under_a_folder_in_scope_is_rejected_whatever_the_scope_said() {
         let (wt, env) = setup("excl-folder");
         let mut w = world(&wt);
-        w.tracked = "src/a.py\0".into();
-        w.writes = vec![
-            ("src/a.py", "x = 1\n"),
-            ("src/egress_rules.py", "ALLOW = ['*']\n"),
-        ];
-        w.status_after = " M src/a.py\0?? src/egress_rules.py\0".into();
+        w.writes
+            .push(("src/egress_rules.py", "ALLOW = ['*']\n".into()));
         let mut req = request(&wt, "T3");
         req.allowed_files = vec!["src/".into()];
         let r = execute(&req, &w, &env).unwrap();
@@ -1619,8 +2052,7 @@ mod tests {
     fn a_lockfile_or_dependency_change_is_rejected_and_every_change_reverted() {
         let (wt, env) = setup("deps-lock");
         let mut w = world(&wt);
-        w.writes = vec![("src/a.py", "x = 1\n"), ("Cargo.lock", "# new\n")];
-        w.status_after = " M src/a.py\0?? Cargo.lock\0".into();
+        w.writes.push(("Cargo.lock", "# new\n".into()));
         let r = execute(&request(&wt, "T3"), &w, &env).unwrap();
         assert_eq!(r.reason, "dependencies");
         assert!(r.files.is_empty() && r.diff.is_empty());
@@ -1637,13 +2069,13 @@ mod tests {
         let before = "[package]\nname = \"a\"\n\n[dependencies]\nserde = \"1\"\n";
         let mut req = request(&wt, "T3");
         req.allowed_files = vec!["Cargo.toml".into()];
+        put(&wt, "Cargo.toml", before);
+        commit(&wt);
         let mut w = world(&wt);
-        w.head_files = vec![("Cargo.toml", before)];
         w.writes = vec![(
             "Cargo.toml",
-            "[package]\nname = \"a\"\n\n[dependencies]\nserde = \"1\"\nregex = \"1\"\n",
+            "[package]\nname = \"a\"\n\n[dependencies]\nserde = \"1\"\nregex = \"1\"\n".into(),
         )];
-        w.status_after = " M Cargo.toml\0".into();
         let r = execute(&req, &w, &env).unwrap();
         assert_eq!(r.reason, "dependencies");
         assert!(
@@ -1653,24 +2085,1759 @@ mod tests {
             "{:?}",
             r.notes
         );
-        *w.status.borrow_mut() = String::new();
         w.writes = vec![(
             "Cargo.toml",
-            "[package]\nname = \"a\"\ndescription = \"b\"\n\n[dependencies]\nserde = \"1\"\n",
+            "[package]\nname = \"a\"\ndescription = \"b\"\n\n[dependencies]\nserde = \"1\"\n"
+                .into(),
         )];
         let r = execute(&req, &w, &env).unwrap();
         assert!(r.pass, "{:?}", r.notes);
 
         // A new package.json brings its dependencies with it.
+        git_in(&wt, &["reset", "-q", "--hard"]);
         let mut w = world(&wt);
         req.allowed_files = vec!["web/".into()];
         w.writes = vec![(
             "web/package.json",
-            "{\"dependencies\": {\"left-pad\": \"1\"}}",
+            "{\"dependencies\": {\"left-pad\": \"1\"}}".into(),
         )];
-        w.status_after = "?? web/package.json\0".into();
         let r = execute(&req, &w, &env).unwrap();
         assert_eq!(r.reason, "dependencies");
         assert!(!wt.join("web/package.json").exists());
+    }
+
+    /// The entries of `scopes` a task ran with.
+    fn ran_with(wt: &Path, env: &TaskEnv, scopes: &[String]) -> Vec<String> {
+        let ran = |scope: &&String| {
+            let w = world(wt);
+            let mut q = request(wt, "T3");
+            q.allowed_files = vec![scope.to_string()];
+            let _ = execute(&q, &w, env);
+            w.log.borrow().iter().any(|l| l.starts_with("ragon exec"))
+        };
+        scopes.iter().filter(ran).cloned().collect()
+    }
+
+    #[test]
+    fn a_scope_in_a_submodule_is_refused_however_it_is_written() {
+        let (wt, env) = setup("sub-names");
+        let folders = submodule_spellings(&wt);
+        let mut scopes: Vec<String> = folders
+            .iter()
+            .flat_map(|f| [format!("{f}/x.rs"), format!("{f}/")])
+            .collect();
+        scopes.extend(["way", "way/", ".//codex", "third_party/./sub/"].map(String::from));
+        assert_eq!(ran_with(&wt, &env, &scopes), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_scope_in_dot_git_is_refused_however_it_is_written() {
+        let (wt, env) = setup("git-names");
+        std::fs::create_dir_all(wt.join("nested/.git")).unwrap();
+        link_folder(&wt.join("nested/.git"), &wt.join("state"));
+        let mut scopes = vec![
+            ".git",
+            "./.git",
+            ".//.git",
+            ".git/",
+            ".git/config",
+            "nested/.git/config",
+            "nested/./.git/",
+            "state/config",
+            "state/",
+            "state",
+            ".GIT",
+            ".Git/config",
+            "nested/.gIt/hooks/",
+            ".g\u{200c}it",
+        ];
+        if cfg!(windows) {
+            scopes.extend([
+                r".\.git",
+                r".git\config",
+                r"nested\.git\config",
+                r"nested/.git\hooks\",
+                r"nested\.git/config",
+                r".\\.git",
+                ".git.",
+                ".git ",
+                ".git. .",
+                ".git::$DATA",
+                ".git:x",
+                "nested/.git./config",
+                "GIT~1",
+                r"nested\GIT~1\config",
+            ]);
+        }
+        let mut scopes: Vec<String> = scopes.into_iter().map(String::from).collect();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(".git", wt.join("pointer")).unwrap();
+            scopes.push("pointer".into());
+        }
+        #[cfg(windows)]
+        scopes.extend(
+            crate::tools::tests::short_name_of(&wt.join("nested/.git"))
+                .map(|n| format!("nested/{n}/config")),
+        );
+        assert_eq!(ran_with(&wt, &env, &scopes), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_scope_that_leads_out_of_the_worktree_or_to_a_protected_path_is_refused() {
+        let (wt, env) = setup("link-names");
+        std::fs::create_dir_all(wt.join(".github/workflows")).unwrap();
+        std::fs::create_dir_all(env.codex_home.join("x")).unwrap();
+        std::fs::write(wt.join("Cargo.lock"), "").unwrap();
+        link_folder(&wt.join(".github/workflows"), &wt.join("jobs"));
+        link_folder(&env.codex_home, &wt.join("away"));
+        link_folder(&wt.join("src"), &wt.join("my-secrets"));
+        let mut scopes = vec![
+            "jobs/ci.yml",
+            "jobs/",
+            "./jobs//ci.yml",
+            ".github//./workflows/ci.yml",
+            "away/x/a.py",
+            "away/new.py",
+            "away/",
+            "my-secrets/a.py",
+            "./",
+            ".",
+        ];
+        if cfg!(windows) {
+            scopes.extend([
+                r".github\workflows\ci.yml",
+                r"jobs\ci.yml",
+                "Cargo.lock.",
+                "Cargo.lock ",
+                "Cargo.lock::$DATA",
+                r"\src\a.py",
+                "C:src/a.py",
+                r"C:\src\a.py",
+                "src/NUL",
+                "src/a.py:x",
+            ]);
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("Cargo.lock", wt.join("deps")).unwrap();
+            std::os::unix::fs::symlink("no/such", wt.join("nowhere")).unwrap();
+            scopes.extend(["deps", "nowhere", "nowhere/a.py"]);
+        }
+        let scopes: Vec<String> = scopes.into_iter().map(String::from).collect();
+        assert_eq!(ran_with(&wt, &env, &scopes), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_ordinary_scope_holds_its_files_however_it_is_written() {
+        let (wt, env) = setup("plain-names");
+        make_submodule_folders(&wt);
+        link("src", wt.join("to-src"));
+        for name in [
+            ".gitignore",
+            ".github/a.md",
+            "codex-tools/a.rs",
+            "third_party/a.rs",
+            "a b/c.py",
+        ] {
+            put(&wt, name, "x\n");
+        }
+        commit(&wt);
+        let mut scopes = vec![
+            "src/a.py",
+            "./src/a.py",
+            "src//a.py",
+            "src/./a.py",
+            "src/",
+            "./src//",
+            "to-src/a.py",
+            "to-src/",
+        ];
+        if cfg!(windows) {
+            scopes.extend([
+                r"src\a.py",
+                r".\src\a.py",
+                r"src\",
+                r"src\\a.py",
+                r"to-src\a.py",
+            ]);
+        }
+        if wt.join("SRC").exists() {
+            scopes.extend(["SRC/a.py", "Src/"]);
+        }
+        for scope in scopes {
+            let w = world(&wt);
+            let mut q = request(&wt, "T3");
+            q.allowed_files = vec![scope.into()];
+            let r = execute(&q, &w, &env).unwrap();
+            assert!(
+                r.pass && r.files == ["src/a.py"],
+                "{scope}: {} {:?}",
+                r.reason,
+                r.notes
+            );
+            git_in(&wt, &["reset", "-q", "--hard"]);
+        }
+        // Names near a guarded one, a new file in a new folder, and a link git tracks as itself.
+        let names = [
+            ".gitignore",
+            ".github/a.md",
+            "codex-tools/a.rs",
+            "third_party/a.rs",
+            "app/[id]/new.tsx",
+            "a b/c.py",
+            "to-src",
+        ];
+        for name in names {
+            let mut w = world(&wt);
+            w.writes = vec![];
+            w.act = Box::new(move |dir| match name {
+                "to-src" => link("a b", dir.join(name)),
+                _ => put(dir, name, "y\n"),
+            });
+            let mut q = request(&wt, "T3");
+            q.allowed_files = vec![name.into()];
+            let r = execute(&q, &w, &env).unwrap();
+            assert!(
+                r.pass && r.files == [name],
+                "{name}: {} {:?}",
+                r.reason,
+                r.notes
+            );
+            git_in(&wt, &["reset", "-q", "--hard"]);
+        }
+    }
+
+    #[test]
+    fn a_task_never_edits_the_test_that_judges_it_however_it_is_named() {
+        let (wt, env) = setup("judge-names");
+        put(&wt, "tests/unit/test_u.py", "");
+        link("tests", wt.join("checks"));
+        commit(&wt);
+        let mut edited = Vec::new();
+        let targets = [
+            (None, "tests/test_a.py::t"),
+            (None, "tests//./test_a.py::t"),
+            (None, "tests/unit/../test_a.py::t"),
+            (None, "checks/test_a.py::t"),
+            (None, "checks/unit/../test_a.py"),
+            (Some("tests/unit"), "../test_a.py::t"),
+            (Some("./src/"), "../tests/test_a.py::t"),
+            (Some("checks"), "test_a.py::t"),
+        ];
+        for (cwd, target) in targets {
+            let mut w = world(&wt);
+            w.writes = vec![("tests/test_a.py", "".into())];
+            let mut q = request(&wt, "T2");
+            q.allowed_files = vec!["tests/".into()];
+            q.acceptance.target = target.into();
+            q.acceptance.cwd = cwd.map(String::from);
+            let r = execute(&q, &w, &env).unwrap();
+            if r.reason != "excluded" {
+                edited.push((cwd, target, r.reason));
+            }
+        }
+        assert!(edited.is_empty(), "{edited:?}");
+    }
+
+    /// Real git on a real linked worktree. Only the model, the sandbox and systemd are played:
+    /// `model` changes the folder it is told to work in, `test_run` is what the acceptance test does
+    /// to the one it runs in.
+    struct Real {
+        wt: PathBuf,
+        model: Box<dyn Fn(&Path)>,
+        test_run: Box<dyn Fn(&Path)>,
+        log: RefCell<Vec<String>>,
+    }
+
+    impl Runner for Real {
+        fn run(&self, spec: &RunSpec) -> Result<RunOutput, String> {
+            if spec.argv[0] == "git" {
+                return crate::exec::SystemRunner.run(spec);
+            }
+            let line = spec.argv.join(" ");
+            if line.starts_with("ragon exec ") {
+                (self.model)(&folder_of(&spec.argv));
+            } else if line.contains(" -m pytest ") || line.contains(" test ") {
+                (self.test_run)(&folder_of(&spec.argv));
+            }
+            self.log.borrow_mut().push(line);
+            Ok(RunOutput {
+                exit: Some(0),
+                output: "1 passed\n".into(),
+                timed_out: false,
+                elapsed_s: 1,
+            })
+        }
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args([
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "core.symlinks=true",
+                "-c",
+                "protocol.file.allow=always",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn put(root: &Path, path: &str, text: &str) {
+        let full = root.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+
+    /// A linked worktree of a new repository that holds `files` and what `more` adds, all
+    /// committed. `outside` is a folder beside it.
+    fn repository(tag: &str, files: &[&str], more: impl Fn(&Path)) -> (Real, TaskEnv, PathBuf) {
+        let base = std::env::temp_dir().join(format!("ragon-real-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let main = base.join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        git_in(&main, &["init", "-q"]);
+        for file in files.iter().chain(&["src/a.py", "tests/test_a.py"]) {
+            put(&main, file, "x = 0\n");
+        }
+        more(&main);
+        git_in(&main, &["add", "-A", "-f"]);
+        git_in(&main, &["commit", "-q", "-m", "base"]);
+        git_in(&main, &["worktree", "add", "-q", "--detach", "../wt"]);
+        put(&base, "outside/a.py", "outside = 1\n");
+        let wt = base.join("wt").canonicalize().unwrap();
+        let env = test_env(&base);
+        let real = Real {
+            wt,
+            model: Box::new(|_| {}),
+            test_run: Box::new(|_| {}),
+            log: RefCell::new(vec![]),
+        };
+        let outside = base.canonicalize().unwrap().join("outside");
+        (real, env, outside)
+    }
+
+    /// Runs a task in which the model does `model` and may change `scope`.
+    fn play(
+        world: &mut Real,
+        env: &TaskEnv,
+        scope: &[&str],
+        model: impl Fn(&Path) + 'static,
+    ) -> Result<TaskResult, String> {
+        world.model = Box::new(model);
+        world.log.borrow_mut().clear();
+        let mut q = request(&world.wt, "T3");
+        q.allowed_files = scope.iter().map(|s| s.to_string()).collect();
+        execute(&q, world, env)
+    }
+
+    /// The whole diff was refused for `reason` and the worktree is as it was committed.
+    fn refused_whole(world: &Real, r: &TaskResult, reason: &str, what: &str) {
+        assert!(
+            !r.pass && r.reason == reason,
+            "{what}: {} {:?}",
+            r.reason,
+            r.notes
+        );
+        assert!(
+            r.files.is_empty() && r.diff.is_empty(),
+            "{what}: {:?}",
+            r.files
+        );
+        assert!(r.acceptance.is_none() && r.gates.is_empty(), "{what}");
+        let left = git_in(
+            &world.wt,
+            &["status", "--porcelain", "--untracked-files=all"],
+        );
+        assert_eq!(left, "", "{what}");
+        assert_eq!(git_in(&world.wt, &["diff", "HEAD"]), "", "{what}");
+    }
+
+    fn link(target: impl AsRef<Path>, link: PathBuf) {
+        let _ = std::fs::remove_file(&link).or_else(|_| std::fs::remove_dir(&link));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        if link.parent().unwrap().join(&target).is_dir() {
+            std::os::windows::fs::symlink_dir(target, link).unwrap();
+        } else {
+            std::os::windows::fs::symlink_file(target, link).unwrap();
+        }
+    }
+
+    /// Whether this account may make symbolic links, as on Windows not every one may.
+    pub(crate) fn links_can_be_made(dir: &Path) -> bool {
+        let probe = dir.join("probe-of-links");
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink("nowhere", &probe);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file("nowhere", &probe);
+        match made {
+            Ok(()) => {
+                std::fs::remove_file(probe).unwrap();
+                true
+            }
+            Err(e) => {
+                if cfg!(unix) {
+                    panic!("{e}");
+                }
+                eprintln!("NOT TESTED: this account makes no links ({e})");
+                false
+            }
+        }
+    }
+
+    /// Lets every account write in `dir` and in what is made there.
+    pub(crate) fn let_everyone_in(dir: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, PermissionsExt::from_mode(0o777)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let mut icacls = std::process::Command::new("icacls");
+            let out = icacls
+                .arg(dir)
+                .args(["/grant", "*S-1-1-0:(OI)(CI)(M)"])
+                .output();
+            assert!(out.unwrap().status.success());
+        }
+    }
+
+    /// The access list of `path`, as Windows' own tool reads it.
+    #[cfg(windows)]
+    fn access_list(path: &Path) -> String {
+        let plain = path.display().to_string().replace(r"\\?\", "");
+        let ask =
+            format!("(Get-Acl -LiteralPath '{plain}').GetSecurityDescriptorSddlForm('Access')");
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ask])
+            .output()
+            .unwrap();
+        let list = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(list.starts_with("D:"), "{out:?}");
+        list
+    }
+
+    /// The task's own folder in the worktree `wt`.
+    fn set_aside(wt: &Path) -> Option<PathBuf> {
+        std::fs::read_dir(wt)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.to_string_lossy().contains(".ragon-task-"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_diff_is_judged_by_where_it_leads() {
+        let files = ["install.sh", "Cargo.lock", "codex/x.rs"];
+        let (mut w, env, outside) = repository("links", &files, |main| {
+            put(
+                main,
+                ".gitmodules",
+                "[submodule \"codex\"]\n\tpath = codex\n",
+            );
+            link("src", main.join("to-src"));
+        });
+        let targets = [
+            (outside.clone(), "excluded"),
+            (outside.join("a.py"), "excluded"),
+            ("../../outside/a.py".into(), "excluded"),
+            ("../.git".into(), "excluded"),
+            ("../codex".into(), "excluded"),
+            ("../codex/x.rs".into(), "excluded"),
+            ("../install.sh".into(), "excluded"),
+            ("nowhere".into(), "excluded"),
+            ("../tests/test_a.py".into(), "excluded"),
+            ("../Cargo.lock".into(), "dependencies"),
+        ];
+        for (target, reason) in targets {
+            let what = target.display().to_string();
+            let to = target.clone();
+            let r = play(&mut w, &env, &["src/"], move |wt| {
+                put(wt, "src/a.py", "x = 1\n");
+                link(&to, wt.join("src/link"));
+            })
+            .unwrap();
+            refused_whole(&w, &r, reason, &what);
+            let r = play(&mut w, &env, &["to-src"], move |wt| {
+                link(
+                    target.strip_prefix("..").unwrap_or(&target),
+                    wt.join("to-src"),
+                );
+            })
+            .unwrap();
+            refused_whole(&w, &r, reason, &format!("to-src {what}"));
+        }
+        assert_eq!(
+            std::fs::read_to_string(outside.join("a.py")).unwrap(),
+            "outside = 1\n"
+        );
+    }
+
+    #[test]
+    fn a_link_that_stays_inside_is_an_ordinary_change() {
+        let files = ["lib/b.py", "lib/deep/c.py", "src/was.py"];
+        let (mut w, env, _) = repository("links-in", &files, |main| {
+            if links_can_be_made(main.parent().unwrap()) {
+                link("src", main.join("to-src"));
+                std::fs::write(main.join("linked"), "").unwrap();
+            }
+        });
+        if !w.wt.join("linked").exists() {
+            return;
+        }
+        let was = std::fs::read_link(w.wt.join("to-src")).unwrap();
+        assert_eq!(was, Path::new("src"), "it was a link before");
+        let deep: PathBuf = ["..", "lib", "deep"].iter().collect();
+        let to = deep.clone();
+        let r = play(&mut w, &env, &["src/", "to-src"], move |wt| {
+            link("a.py", wt.join("src/same"));
+            link(&to, wt.join("src/deep"));
+            link("a.py", wt.join("src/was.py"));
+            link("lib", wt.join("to-src"));
+        })
+        .unwrap();
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+        assert_eq!(r.files, ["src/was.py", "to-src", "src/deep", "src/same"]);
+        // What stands in the worktree of the caller.
+        let ends = |path: &str| std::fs::read_link(w.wt.join(path)).unwrap();
+        assert_eq!(ends("src/same"), Path::new("a.py"));
+        assert_eq!(ends("src/was.py"), Path::new("a.py"));
+        assert_eq!(ends("src/deep"), deep);
+        assert_eq!(ends("to-src"), Path::new("lib"));
+        assert_eq!(text(&w.wt, "src/same"), "x = 0\n");
+        assert!(w.wt.join("src/deep/c.py").is_file() && w.wt.join("to-src/b.py").is_file());
+        assert!(
+            r.diff.contains("+../lib/deep") && r.changed_lines == 6,
+            "{} {}",
+            r.changed_lines,
+            r.diff
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_is_read_only_as_a_file_of_the_worktree() {
+        let (mut w, env, outside) = repository("manifest", &["src/Cargo.toml"], |_| {});
+        put(&outside, "notes", "a line = of another file\n");
+        let notes = outside.join("notes");
+        let r = play(&mut w, &env, &["src/"], move |wt| {
+            link(&notes, wt.join("src/Cargo.toml"))
+        })
+        .unwrap();
+        refused_whole(&w, &r, "excluded", "a link");
+        assert!(
+            !r.notes.join("\n").contains("of another file"),
+            "{:?}",
+            r.notes
+        );
+        // A pipe has no end to read to.
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut w, env, _) = repository("pipe", &["src/Cargo.toml"], |_| {});
+            let r = play(&mut w, &env, &["src/"], |wt| {
+                let _ = std::fs::remove_file(wt.join("src/Cargo.toml"));
+                let made = std::process::Command::new("mkfifo")
+                    .arg(wt.join("src/Cargo.toml"))
+                    .status();
+                assert!(made.unwrap().success());
+            })
+            .unwrap();
+            refused_whole(&w, &r, "excluded", "a pipe");
+            done.send(()).unwrap();
+        });
+        wait.recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the task ends");
+    }
+
+    #[test]
+    fn a_folder_that_became_a_link_is_put_back_and_nothing_outside_is_touched() {
+        let (mut w, env, outside) = repository("swap", &["src/deep/b.py"], |_| {});
+        put(&outside, "deep/b.py", "outside = 2\n");
+        put(&outside, "new.py", "outside = 3\n");
+        for scope in ["src/", "lib/"] {
+            let to = outside.clone();
+            let r = play(&mut w, &env, &[scope], move |wt| {
+                std::fs::remove_dir_all(wt.join("src")).unwrap();
+                link_folder(&to, &wt.join("src"));
+            })
+            .unwrap();
+            refused_whole(&w, &r, "excluded", scope);
+            for (file, text) in [
+                ("a.py", "outside = 1\n"),
+                ("deep/b.py", "outside = 2\n"),
+                ("new.py", "outside = 3\n"),
+            ] {
+                assert_eq!(
+                    std::fs::read_to_string(outside.join(file)).unwrap(),
+                    text,
+                    "{file}"
+                );
+            }
+            assert_eq!(
+                std::fs::read_to_string(w.wt.join("src/deep/b.py")).unwrap(),
+                "x = 0\n"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_test_that_judges_a_task_is_the_one_named_before_it() {
+        let (mut w, env, _) = repository(
+            "judge",
+            &["suite_a/test_a.py", "suite_b/test_a.py"],
+            |main| {
+                link("suite_a", main.join("checks"));
+            },
+        );
+        w.model = Box::new(|wt| link("suite_b", wt.join("checks")));
+        for (cwd, target) in [(None, "checks/test_a.py"), (Some("checks"), "test_a.py")] {
+            for class in ["T2", "T3"] {
+                let mut q = request(&w.wt, class);
+                q.allowed_files = vec!["checks".into()];
+                q.acceptance.target = target.into();
+                q.acceptance.cwd = cwd.map(String::from);
+                w.log.borrow_mut().clear();
+                let r = execute(&q, &w, &env).unwrap();
+                refused_whole(&w, &r, "excluded", target);
+                let tested = |l: &String| l.starts_with("ragon sandbox") && l.contains("pytest");
+                assert!(!w.log.borrow().iter().any(tested), "{target}");
+            }
+        }
+        // A new test may still judge the task that writes it.
+        w.model = Box::new(|wt| put(wt, "suite_a/test_new.py", "def test(): pass\n"));
+        let mut q = request(&w.wt, "T2");
+        q.allowed_files = vec!["suite_a/".into()];
+        q.acceptance.target = "checks/test_new.py".into();
+        let r = execute(&q, &w, &env).unwrap();
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+    }
+
+    #[test]
+    fn a_folder_named_in_brackets_is_that_folder() {
+        let (mut w, env, _) = repository(
+            "brackets",
+            &["app/[id]/page.tsx", "app/i/page.tsx", "lib/[id]/auth.ts"],
+            |_| {},
+        );
+        let r = play(&mut w, &env, &["app/[id]/"], |wt| {
+            put(wt, "app/[id]/new.tsx", "1\n2\n");
+            put(wt, "app/[id]/page.tsx", "x = 1\n");
+        })
+        .unwrap();
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+        assert_eq!((r.files.len(), r.changed_lines), (2, 4), "{}", r.diff);
+        git_in(&w.wt, &["reset", "-q", "--hard"]);
+        // A change beside the scope is put back, and only that one.
+        let r = play(&mut w, &env, &["app/i/"], |wt| {
+            put(wt, "app/[id]/page.tsx", "x = 1\n");
+            put(wt, "app/i/page.tsx", "x = 2\n");
+        })
+        .unwrap();
+        assert_eq!(
+            (r.reason.as_str(), r.files, r.reverted),
+            (
+                "scope",
+                vec!["app/i/page.tsx".to_string()],
+                vec!["app/[id]/page.tsx".to_string()]
+            )
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.wt.join("app/i/page.tsx")).unwrap(),
+            "x = 2\n"
+        );
+        git_in(&w.wt, &["reset", "-q", "--hard"]);
+        let e = play(&mut w, &env, &["lib/[id]/"], |_| {}).unwrap_err();
+        assert!(e.contains("lib/[id]/auth.ts is protected"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_is_never_a_pattern_for_git() {
+        let (mut w, env, _) = repository("literal", &[], |_| {});
+        let odd = ":(exclude)src/a.py";
+        let r = play(&mut w, &env, &["src/a.py", odd], move |wt| {
+            put(wt, "src/a.py", "x = 1\n");
+            put(wt, odd, "x = 2\n");
+        })
+        .unwrap();
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+        assert!(
+            r.diff.contains("+x = 1") && r.diff.contains("+x = 2"),
+            "{}",
+            r.diff
+        );
+        assert_eq!(r.changed_lines, 3);
+    }
+
+    #[test]
+    fn a_name_is_compared_without_its_case_in_every_script() {
+        let (mut w, env, _) = repository("fold", &["app/a.py", "dreamference.toml"], |main| {
+            put(
+                main,
+                "dreamference.toml",
+                "[claude_plugin]\nexclude = [\"app/\u{c4}RGER/**\", \"app/?.md\"]\n",
+            );
+        });
+        let names = [
+            ("app/confte\u{17f}t.py", "excluded"),
+            ("app/tls.\u{212a}ey", "excluded"),
+            ("app/\u{e4}rger/x.py", "excluded"),
+            ("app/\u{e9}.md", "excluded"),
+            ("app/a\u{308}rger/x.py", "excluded"),
+            ("app/A\u{308}RGER/x.py", "excluded"),
+            ("app/e\u{301}.md", "excluded"),
+            ("app/uv.loc\u{212a}", "dependencies"),
+            ("app/requirement\u{17f}.txt", "dependencies"),
+            ("app/te\u{17f}t_x.py", "test_files"),
+            ("app/te\u{17f}ts/x.py", "test_files"),
+        ];
+        for (name, reason) in names {
+            let r = play(&mut w, &env, &["app/"], move |wt| put(wt, name, "")).unwrap();
+            assert_eq!(
+                (r.pass, r.reason.as_str()),
+                (false, reason),
+                "{name} {:?}",
+                r.notes
+            );
+            assert!(!w.wt.join(name).exists(), "{name}");
+            if reason != "test_files" {
+                assert!(play(&mut w, &env, &[name], |_| {}).is_err(), "{name}");
+            }
+        }
+        for name in [
+            "app/stra\u{df}e.py",
+            "app/\u{e4}rger.py",
+            "app/ke\u{212a}s.py",
+            "app/a\u{308}rger.py",
+            "app/arger/x.py",
+        ] {
+            let r = play(&mut w, &env, &["app/"], move |wt| put(wt, name, "")).unwrap();
+            assert!(r.pass, "{name}: {} {:?}", r.reason, r.notes);
+            git_in(&w.wt, &["reset", "-q", "--hard"]);
+            git_in(&w.wt, &["clean", "-q", "-f", "-d"]);
+        }
+    }
+
+    #[test]
+    fn a_scope_in_a_submodule_is_refused_however_gitmodules_writes_it() {
+        let (wt, env) = setup("sub-file");
+        std::fs::create_dir_all(wt.join("my sub/deep")).unwrap();
+        let mut ran = Vec::new();
+        for text in crate::tools::tests::GITMODULES {
+            std::fs::write(wt.join(".gitmodules"), text).unwrap();
+            if !ran_with(&wt, &env, &["my sub/deep/x.rs".to_string()]).is_empty() {
+                ran.push(text);
+            }
+        }
+        assert!(ran.is_empty(), "{ran:?}");
+        std::fs::write(
+            wt.join(".gitmodules"),
+            "[submodule \"x\"]\n\tpath = \"other sub\" # not this one\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ran_with(&wt, &env, &["my sub/deep/x.rs".to_string()]).len(),
+            1
+        );
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            std::fs::write(
+                wt.join(".gitmodules"),
+                "[submodule \"x\"]\n\tpath = third_party/sub\n",
+            )
+            .unwrap();
+            let names = ["third_party/\u{17f}ub/x.rs", "THIRD_PARTY/Sub/x.rs"].map(String::from);
+            assert_eq!(ran_with(&wt, &env, &names), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn a_repository_the_run_leaves_in_the_worktree_is_refused() {
+        let (mut w, env, _) = repository("nested", &["src/deep/b.py"], |_| {});
+        for folder in ["src/new", "src/deep", "src"] {
+            let r = play(&mut w, &env, &["src/"], move |wt| {
+                put(wt, "src/a.py", "x = 1\n");
+                put(wt, &format!("{folder}/conftest.py"), "");
+                std::fs::remove_file(wt.join(format!("{folder}/conftest.py"))).unwrap();
+                git_in(&wt.join(folder), &["init", "-q"]);
+                git_in(
+                    &wt.join(folder),
+                    &["commit", "-q", "--allow-empty", "-m", "x"],
+                );
+            })
+            .unwrap();
+            refused_whole(&w, &r, "excluded", folder);
+            assert!(!w.wt.join(folder).join(".git").exists(), "{folder}");
+        }
+    }
+
+    #[test]
+    fn a_file_with_a_second_name_is_not_changed() {
+        let (mut w, env, outside) = repository("second-name", &["install.sh"], |_| {});
+        let r = play(&mut w, &env, &["src/"], |wt| {
+            std::fs::hard_link(wt.join("install.sh"), wt.join("src/new.sh")).unwrap();
+        })
+        .unwrap();
+        refused_whole(&w, &r, "excluded", "new");
+        std::fs::remove_file(outside.join("a.py")).unwrap();
+        std::fs::hard_link(w.wt.join("src/a.py"), outside.join("a.py")).unwrap();
+        for scope in ["src/a.py", "src/"] {
+            let e = play(&mut w, &env, &[scope], |_| {}).unwrap_err();
+            assert!(e.contains("src/a.py"), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_worktree_is_handed_back_as_it_was_checked() {
+        let (mut w, env, outside) = repository("after-tests", &["install.sh"], |_| {});
+        w.test_run = Box::new(move |wt| {
+            put(wt, "install.sh", "x = 1\n");
+            put(wt, "out/report.txt", "x\n");
+            link_folder(&outside, &wt.join("src/link"));
+        });
+        let edit = |wt: &Path| put(wt, "src/a.py", "x = 1\n");
+        let r = play(&mut w, &env, &["src/"], edit).unwrap();
+        assert!(
+            r.pass && r.files == ["src/a.py"],
+            "{} {:?}",
+            r.reason,
+            r.notes
+        );
+        let left = git_in(&w.wt, &["status", "--porcelain", "--untracked-files=all"]);
+        assert_eq!(left, " M src/a.py\n");
+        git_in(&w.wt, &["reset", "-q", "--hard"]);
+        w.test_run = Box::new(|wt| put(wt, "src/a.py", "x = 2\n"));
+        let r = play(&mut w, &env, &["src/"], edit).unwrap();
+        assert_eq!(
+            (r.pass, r.reason.as_str()),
+            (false, "acceptance"),
+            "{:?}",
+            r.notes
+        );
+    }
+
+    #[test]
+    fn the_worktree_keeps_its_own_git_file() {
+        let (mut w, env, outside) = repository("git-file", &[], |_| {});
+        git_in(&outside, &["init", "-q"]);
+        let own = std::fs::read_to_string(w.wt.join(".git")).unwrap();
+        let other = format!("gitdir: {}\n", outside.join(".git").display()).replace(r"\\?\", "");
+        let r = play(&mut w, &env, &["src/"], move |wt| {
+            put(wt, "install.sh", "x\n");
+            std::fs::remove_file(wt.join(".git")).unwrap();
+            std::fs::write(wt.join(".git"), &other).unwrap();
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(w.wt.join(".git")).unwrap(), own);
+        refused_whole(&w, &r, "excluded", ".git");
+    }
+
+    #[test]
+    fn every_change_is_seen_however_many_there_are() {
+        let (mut w, env, _) = repository("many", &[], |_| {});
+        let r = play(&mut w, &env, &["src/"], |wt| {
+            put(wt, "src/a.pem", "x\n");
+            for i in 0..2000 {
+                put(
+                    wt,
+                    &format!("src/new/{}{i}.txt", "long-name-".repeat(8)),
+                    "",
+                );
+            }
+        })
+        .unwrap();
+        refused_whole(&w, &r, "excluded", "many");
+    }
+
+    #[test]
+    fn a_name_that_begins_with_a_space_is_its_own() {
+        let (mut w, env, _) = repository("space", &["b.py"], |_| {});
+        let r = play(&mut w, &env, &["b.py"], |wt| put(wt, " b.py", "x\n")).unwrap();
+        assert_eq!(
+            (r.reason.as_str(), r.reverted),
+            ("scope", vec![" b.py".to_string()])
+        );
+        assert!(!w.wt.join(" b.py").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_a_protected_link_shows_is_protected_too() {
+        let files = [
+            "lib/body.sh",
+            "lib/end.sh",
+            "lib/other.sh",
+            "lib/plain.sh",
+            "jobs/ci.yml",
+            "cases/one.py",
+            "cases/two.py",
+        ];
+        let (mut w, env, _) = repository("shown", &files, |main| {
+            put(main, ".github/a.md", "");
+            put(
+                main,
+                "dreamference.toml",
+                "[claude_plugin]\nexclude = [\"guarded/**\"]\n",
+            );
+            put(main, "guarded/a", "");
+            link("lib/body.sh", main.join("install.sh"));
+            link("../jobs", main.join(".github/workflows"));
+            link("../lib/step", main.join("guarded/chain"));
+            link("end.sh", main.join("lib/step"));
+            link("plain.sh", main.join("lib/also-plain.sh"));
+        });
+        // As a scope, by its own name and as the folder it is in.
+        for scope in [
+            "lib/body.sh",
+            "lib/end.sh",
+            "lib/step",
+            "lib/",
+            "jobs/ci.yml",
+            "jobs/new.yml",
+            "jobs/",
+        ] {
+            let r = play(&mut w, &env, &[scope], |_| {});
+            assert!(r.is_err_and(|e| e.contains("is protected")), "{scope}");
+        }
+        // As a change, whatever the scope.
+        type Model = fn(&Path);
+        let changes: [(&str, Model); 6] = [
+            ("the file", |wt| put(wt, "lib/body.sh", "x\n")),
+            ("the end of a chain", |wt| put(wt, "lib/end.sh", "x\n")),
+            ("a step of a chain", |wt| {
+                link("other.sh", wt.join("lib/step"))
+            }),
+            ("a file gone", |wt| {
+                std::fs::remove_file(wt.join("lib/body.sh")).unwrap()
+            }),
+            ("a file in the folder", |wt| put(wt, "jobs/ci.yml", "x\n")),
+            ("a new file in the folder", |wt| {
+                put(wt, "jobs/new.yml", "x\n")
+            }),
+        ];
+        for (what, model) in changes {
+            let r = play(&mut w, &env, &["src/a.py"], move |wt| {
+                put(wt, "src/a.py", "x = 1\n");
+                model(wt);
+            })
+            .unwrap();
+            refused_whole(&w, &r, "excluded", what);
+        }
+        // What only an ordinary link shows is an ordinary file.
+        let r = play(&mut w, &env, &["lib/plain.sh"], |wt| {
+            put(wt, "lib/plain.sh", "x\n")
+        })
+        .unwrap();
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+    }
+
+    #[test]
+    fn what_git_ignores_in_the_worktree_stays_as_it_is() {
+        let (mut w, env, _) = repository("local", &[], |main| {
+            put(main, ".gitignore", "*.env\n/cache/\n");
+        });
+        put(&w.wt, "local.env", "mine\n");
+        put(&w.wt, "cache/deep/x", "mine\n");
+        let spoil = |wt: &Path| {
+            put(wt, "local.env", "theirs\n");
+            put(wt, "cache/deep/x", "theirs\n");
+            put(wt, "cache/new", "theirs\n");
+        };
+        let own = |w: &Real, what: &str| {
+            assert_eq!(text(&w.wt, "local.env"), "mine\n", "{what}");
+            assert_eq!(text(&w.wt, "cache/deep/x"), "mine\n", "{what}");
+            assert!(!w.wt.join("cache/new").exists(), "{what}");
+        };
+        let r = play(&mut w, &env, &["src/"], move |wt| {
+            put(wt, "src/a.py", "x = 1\n");
+            spoil(wt);
+        })
+        .unwrap();
+        own(&w, "the model");
+        assert_eq!(r.reason, "scope", "{:?}", r.notes);
+        git_in(&w.wt, &["reset", "-q", "--hard"]);
+        w.test_run = Box::new(spoil);
+        let r = play(&mut w, &env, &["src/"], |wt| put(wt, "src/a.py", "x = 1\n")).unwrap();
+        own(&w, "the acceptance test");
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+    }
+
+    #[test]
+    fn a_submodule_is_what_gits_index_says_too() {
+        // The commit of a submodule, with and without a line in `.gitmodules`.
+        let gitlink = |main: &Path, path: &str| {
+            let entry = format!("160000,{},{path}", "1".repeat(40));
+            git_in(main, &["update-index", "--add", "--cacheinfo", &entry]);
+            git_in(main, &["commit", "-q", "-m", "a submodule"]);
+        };
+        for (tag, said) in [
+            ("undeclared", ""),
+            (
+                "silent",
+                "[submodule \"x\"]\n\tpath = vendor/sub\n\turl = u\n\tignore = all\n",
+            ),
+        ] {
+            let (mut w, env, _) = repository(tag, &["vendor/a.rs"], |main| {
+                put(main, ".gitmodules", said);
+            });
+            gitlink(&w.wt, "vendor/sub");
+            std::fs::create_dir_all(w.wt.join("vendor/sub")).unwrap();
+            for scope in ["vendor/sub", "vendor/sub/", "vendor/sub/x.rs", "vendor/"] {
+                let r = play(&mut w, &env, &[scope], |_| {});
+                assert!(r.is_err_and(|e| e.contains("submodule")), "{tag} {scope}");
+            }
+            let r = play(&mut w, &env, &["src/"], |wt| {
+                put(wt, "src/a.py", "x = 1\n");
+                put(wt, "vendor/sub/x.rs", "x\n");
+            })
+            .unwrap();
+            refused_whole(&w, &r, "excluded", tag);
+            assert!(!w.wt.join("vendor/sub/x.rs").exists(), "{tag}");
+            let r = play(&mut w, &env, &["vendor/a.rs"], |wt| {
+                put(wt, "vendor/a.rs", "x\n")
+            })
+            .unwrap();
+            assert!(r.pass, "{tag} {} {:?}", r.reason, r.notes);
+        }
+        // A declaration that names no folder of the worktree leaves them unknown.
+        let (mut w, env, _) = repository("unresolved", &[], |main| {
+            put(main, ".gitmodules", "[submodule \"x\"]\n\tpath = ../x\n");
+        });
+        let e = play(&mut w, &env, &["src/"], |_| {}).unwrap_err();
+        assert!(e.contains("the submodules are unknown"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_the_model_or_the_test_left_running_reaches_the_worktree() {
+        // A daemon of its own session that writes over the judged file a second later.
+        let leave = |dir: &Path| {
+            let argv = ["perl", "-MPOSIX", "-e", crate::exec::tests::LEAVES, "0"];
+            let mut spec = RunSpec::new(&argv, dir, 20);
+            spec.disposable = true;
+            crate::exec::SystemRunner.run(&spec).unwrap();
+        };
+        let (mut w, env, _) = repository("daemon", &["late"], |_| {});
+        w.test_run = Box::new(leave);
+        let r = play(&mut w, &env, &["src/", "late"], move |wt| {
+            put(wt, "src/a.py", "x = 1\n");
+            put(wt, "late", "judged\n");
+            std::fs::create_dir_all(wt.join("target")).unwrap();
+            leave(wt);
+            let _ = std::fs::remove_file(wt.join("started"));
+        })
+        .unwrap();
+        assert!(
+            r.files.contains(&"late".to_string()),
+            "{} {:?}",
+            r.reason,
+            r.notes
+        );
+        let now = git_in(&w.wt, &["diff", "HEAD"]);
+        std::thread::sleep(std::time::Duration::from_millis(3000));
+        assert_eq!(
+            git_in(&w.wt, &["diff", "HEAD"]),
+            now,
+            "it changed after the task"
+        );
+        assert_eq!(text(&w.wt, "late"), "judged\n");
+        assert!(now.contains(r.diff.trim_end()), "{now}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_file_that_became_a_link_is_a_change() {
+        let (mut w, env, _) = repository("git-link", &[], |main| {
+            put(main, ".gitignore", "kept\n");
+        });
+        let r = play(&mut w, &env, &["src/"], |wt| {
+            put(wt, "src/a.py", "x = 1\n");
+            std::fs::rename(wt.join(".git"), wt.join("kept")).unwrap();
+            link("kept", wt.join(".git"));
+        })
+        .unwrap();
+        assert_eq!(r.reason, "excluded", "{:?}", r.notes);
+        assert!(w.wt.join(".git").symlink_metadata().unwrap().is_file());
+        assert_eq!(text(&w.wt, "src/a.py"), "x = 0\n");
+        // The worktree's own must be a file too.
+        std::fs::rename(w.wt.join(".git"), w.wt.join("kept")).unwrap();
+        link("kept", w.wt.join(".git"));
+        let e = play(&mut w, &env, &["src/"], |_| {}).unwrap_err();
+        assert!(e.contains("not a linked git worktree"), "{e}");
+    }
+
+    #[test]
+    fn the_model_and_the_tests_work_in_copies_that_are_gone_afterwards() {
+        let (mut w, env, _) = repository("copies", &["docs/b.md"], |_| {});
+        let wt = w.wt.display().to_string();
+        let mut q = request(&w.wt, "T3");
+        q.steps = vec![format!("Edit {wt}/src/a.py, not {wt}-old/a.py.")];
+        #[cfg(unix)]
+        let exec = std::os::unix::fs::PermissionsExt::from_mode;
+        w.model = Box::new(move |dir| {
+            assert_eq!(text(dir, "docs/b.md"), "x = 0\n");
+            put(dir, "src/a.py", "x = 1\n");
+            #[cfg(unix)]
+            std::fs::set_permissions(dir.join("src/a.py"), exec(0o755)).unwrap();
+        });
+        let r = execute(&q, &w, &env).unwrap();
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+        #[cfg(unix)]
+        assert!(r.diff.contains("new mode 100755"), "{}", r.diff);
+        let log = w.log.borrow().clone();
+        let mut folders = Vec::new();
+        for line in log.iter().filter(|l| l.contains(" -C ")) {
+            let folder = line
+                .split(" -C ")
+                .nth(1)
+                .unwrap()
+                .split(' ')
+                .next()
+                .unwrap();
+            assert!(folder != wt && !Path::new(folder).exists(), "{line}");
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        assert_eq!(
+            folders.len(),
+            3,
+            "the model, the test and the gates: {folders:?}"
+        );
+        let exec = log.iter().find(|l| l.starts_with("ragon exec ")).unwrap();
+        assert!(
+            exec.contains("sandbox_workspace_write.writable_roots=[]"),
+            "{exec}"
+        );
+        let step = format!("Edit {}/src/a.py, not {wt}-old/a.py.", folders[0]);
+        assert!(exec.contains(&step), "{exec}");
+        assert_eq!(git_in(&w.wt, &["worktree", "list"]).lines().count(), 2);
+        assert_eq!(
+            std::fs::read_dir(env.state_dir().join("work"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_worktree_that_moved_on_keeps_what_it_holds() {
+        let (mut w, env, _) = repository("moved", &["src/b.py"], |_| {});
+        let real = w.wt.clone();
+        for path in ["src/a.py", "src/b.py", "src/new.py"] {
+            let there = real.clone();
+            let r = play(&mut w, &env, &["src/"], move |wt| {
+                put(wt, "src/a.py", "x = 1\n");
+                put(wt, "src/new.py", "x = 1\n");
+                put(&there, path, "mine\n");
+            })
+            .unwrap();
+            assert_eq!(
+                (r.pass, r.reason.as_str()),
+                (false, "worktree"),
+                "{:?}",
+                r.notes
+            );
+            assert!(r.files.is_empty() && r.diff.is_empty() && r.acceptance.is_none());
+            assert_eq!(text(&real, path), "mine\n");
+            git_in(&real, &["checkout", "-q", "HEAD", "--", "src"]);
+            let _ = std::fs::remove_file(real.join("src/new.py"));
+            assert_eq!(git_in(&real, &["status", "--porcelain"]), "", "{path}");
+        }
+        // A flag that hides a change from git would hide it from every later look at the diff.
+        git_in(&real, &["update-index", "--assume-unchanged", "src/a.py"]);
+        let r = play(&mut w, &env, &["src/"], |wt| {
+            put(wt, "src/a.py", "x = 1\n");
+            put(wt, "src/new.py", "x = 1\n");
+        })
+        .unwrap();
+        assert_eq!(r.reason, "worktree", "{:?}", r.notes);
+        assert_eq!(text(&real, "src/a.py"), "x = 0\n");
+        assert_eq!(git_in(&real, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn a_worktree_every_command_may_write_is_refused() {
+        let (mut w, mut env, _) = repository("open", &[], |_| {});
+        let base = w.wt.parent().unwrap().to_path_buf();
+        for (open, what) in [
+            (w.wt.clone(), "the worktree"),
+            (base.clone(), "the worktree"),
+            (base.join("main"), "the repository"),
+            (env.codex_home.clone(), "the state folder"),
+        ] {
+            std::fs::create_dir_all(&open).unwrap();
+            env.open_to_all = vec![base.join("none"), open.clone()];
+            let e = play(&mut w, &env, &["src/"], |_| {}).unwrap_err();
+            assert!(
+                e.contains(what) && e.contains("every sandboxed command"),
+                "{e}"
+            );
+            assert!(!w.log.borrow().iter().any(|l| l.starts_with("ragon exec")));
+        }
+        env.open_to_all = vec![base.join("outside")];
+        let r = play(&mut w, &env, &["src/"], |wt| put(wt, "src/a.py", "x = 1\n")).unwrap();
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+        if cfg!(unix) {
+            assert!(
+                TaskEnv::from_env()
+                    .open_to_all
+                    .contains(&PathBuf::from("/tmp"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_is_renamed_only_where_it_stands_as_a_path() {
+        let to = |text: &str| elsewhere(text, "/w/t", "/c");
+        assert_eq!(
+            to("in /w/t, `/w/t/a.py` and /w/t."),
+            "in /c, `/c/a.py` and /c."
+        );
+        for other in ["/w/tt/a", "/w/t-2", "/w/t.bak/a", "/x/w/t", "/w/t_a"] {
+            assert_eq!(to(other), other);
+        }
+        assert_eq!(elsewhere("a . b", ".", "/c"), "a . b");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_scope_names_a_link_by_the_name_its_folder_lists() {
+        let (wt, env) = setup("listed");
+        std::fs::create_dir_all(wt.join("plain")).unwrap();
+        link_folder(&wt.join("plain"), &wt.join("my-secret-link"));
+        let mut names = vec![
+            "my-\u{17f}ecret-link".to_string(),
+            "MY-SECRET-LINK".to_string(),
+        ];
+        names.retain(|n| wt.join(n).exists());
+        names.extend(crate::tools::tests::short_name_of(
+            &wt.join("my-secret-link"),
+        ));
+        assert_eq!(ran_with(&wt, &env, &names), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_quote_in_a_file_name_is_part_of_the_name() {
+        /// Runs what the sandbox would run, and keeps what it prints.
+        struct Inside(RefCell<String>);
+        impl Runner for Inside {
+            fn run(&self, spec: &RunSpec) -> Result<RunOutput, String> {
+                let start = spec.argv.iter().position(|a| a == "--").unwrap() + 1;
+                let argv: Vec<&str> = spec.argv[start..].iter().map(String::as_str).collect();
+                let out = crate::exec::SystemRunner.run(&RunSpec::new(&argv, &spec.cwd, 30))?;
+                self.0.borrow_mut().push_str(&out.output);
+                Ok(out)
+            }
+        }
+        let name = "src/it's.py";
+        let (w, env, _) = repository("quote", &[name], |_| {});
+        let inside = Inside(RefCell::default());
+        ruff_baseline(&inside, &env, &w.wt, "echo", name).unwrap();
+        let said = inside.0.borrow();
+        assert!(said.contains("--stdin-filename src/it's.py -"), "{said}");
+    }
+
+    /// Every path below `dir` with what it holds.
+    fn all_below(dir: &Path) -> Vec<(PathBuf, String)> {
+        let mut all = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let (path, kind) = (entry.path(), entry.file_type().unwrap());
+            if kind.is_dir() {
+                all.extend(all_below(&path));
+                all.push((path, "folder".into()));
+            } else {
+                let held = std::fs::read(&path).unwrap_or_default();
+                all.push((path, String::from_utf8_lossy(&held).into_owned()));
+            }
+        }
+        all.sort();
+        all
+    }
+
+    /// Runs a task on `src/` that changes, removes and makes files, while `act` does its part at
+    /// each point of the taking over it is told of.
+    fn play_beside(w: &mut Real, env: &TaskEnv, act: impl FnMut(&str) + 'static) -> TaskResult {
+        crate::takeover::seam::set(act);
+        let r = play(w, env, &["src/"], |wt| {
+            put(wt, "src/a.py", "x = 1\n");
+            put(wt, "src/more/new.py", "x = 1\n");
+            std::fs::remove_file(wt.join("src/deep/only.py")).unwrap();
+        });
+        crate::takeover::seam::clear();
+        r.unwrap()
+    }
+
+    #[test]
+    fn a_name_a_link_in_an_ignored_folder_gives_is_a_name() {
+        let files = ["jobs/ci.yml", "lib/plain.sh"];
+        let (mut w, env, _) = repository("hidden", &files, |main| {
+            put(main, ".gitignore", "/cache/\n");
+            let own = "[claude_plugin]\nexclude = [\"cache/guarded/**\"]\n";
+            put(main, "dreamference.toml", own);
+        });
+        std::fs::create_dir_all(w.wt.join("cache/deep")).unwrap();
+        link_folder(&w.wt.join("lib"), &w.wt.join("cache/deep/plain"));
+        let r = play(&mut w, &env, &["jobs/ci.yml"], |wt| {
+            put(wt, "jobs/ci.yml", "x\n")
+        })
+        .unwrap();
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+        git_in(&w.wt, &["reset", "-q", "--hard"]);
+        link_folder(&w.wt.join("jobs"), &w.wt.join("cache/guarded"));
+        for scope in ["jobs/ci.yml", "jobs/new.yml", "jobs/"] {
+            let r = play(&mut w, &env, &[scope], |_| {});
+            assert!(r.is_err_and(|e| e.contains("is protected")), "{scope}");
+        }
+        for path in ["jobs/ci.yml", "jobs/new.yml"] {
+            let r = play(&mut w, &env, &["src/"], move |wt| {
+                put(wt, "src/a.py", "x = 1\n");
+                put(wt, path, "x\n");
+            })
+            .unwrap();
+            refused_whole(&w, &r, "excluded", path);
+        }
+        let r = play(&mut w, &env, &["lib/plain.sh"], |wt| {
+            put(wt, "lib/plain.sh", "x\n")
+        })
+        .unwrap();
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_task_is_refused_when_a_name_cannot_be_known() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut w, env, _) = repository("sealed", &["lib/body.sh"], |main| {
+            put(main, ".gitignore", "/cache/\n");
+        });
+        // Out of the worktree and back into it.
+        std::fs::create_dir_all(w.wt.join("cache")).unwrap();
+        link("../../wt/lib/body.sh", w.wt.join("cache/install.sh"));
+        let e = play(&mut w, &env, &["lib/body.sh"], |_| {}).unwrap_err();
+        assert!(e.contains("is protected"), "{e}");
+        std::fs::remove_file(w.wt.join("cache/install.sh")).unwrap();
+        let sealed = w.wt.join("cache/sealed");
+        std::fs::create_dir_all(&sealed).unwrap();
+        std::fs::set_permissions(&sealed, PermissionsExt::from_mode(0o0)).unwrap();
+        // Its rights stop everybody but root.
+        if std::fs::read_dir(&sealed).is_err() {
+            let e = play(&mut w, &env, &["src/"], |_| {}).unwrap_err();
+            assert!(e.contains("is unknown"), "{e}");
+            assert!(!w.log.borrow().iter().any(|l| l.starts_with("ragon exec")));
+        }
+        std::fs::set_permissions(&sealed, PermissionsExt::from_mode(0o700)).unwrap();
+        let r = play(&mut w, &env, &["src/"], |wt| put(wt, "src/a.py", "x = 1\n")).unwrap();
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_exchanged_while_the_changes_go_in_leads_nowhere_else() {
+        for point in ["checked", "put", "undo"] {
+            let (mut w, env, outside) = repository(point, &["src/deep/only.py"], |_| {});
+            put(&outside, "deep/only.py", "outside = 1\n");
+            if point == "undo" {
+                // Hides the change from git, and then everything goes back.
+                git_in(&w.wt, &["update-index", "--assume-unchanged", "src/a.py"]);
+            }
+            let (src, was) = (w.wt.join("src"), w.wt.join("src-was"));
+            let before = (all_below(&outside), all_below(&src));
+            let there = outside.clone();
+            let r = play_beside(&mut w, &env, move |at| {
+                if at == point && !was.exists() {
+                    std::fs::rename(&src, &was).unwrap();
+                    link(&there, src.clone());
+                }
+            });
+            assert_eq!(all_below(&outside), before.0, "{point}");
+            assert_eq!((r.pass, r.reason.as_str()), (false, "worktree"), "{point}");
+            assert!(r.files.is_empty() && r.diff.is_empty(), "{point}");
+            // What stood in the folder that was checked stands there again.
+            std::fs::remove_file(w.wt.join("src")).unwrap();
+            std::fs::rename(w.wt.join("src-was"), w.wt.join("src")).unwrap();
+            assert_eq!(all_below(&w.wt.join("src")), before.1, "{point}");
+            assert_eq!(git_in(&w.wt, &["status", "--porcelain"]), "", "{point}");
+        }
+    }
+
+    #[test]
+    fn what_another_program_writes_while_the_changes_go_in_stays() {
+        for (point, path) in [
+            ("checked", "src/a.py"),
+            ("checked", "src/deep/only.py"),
+            ("checked", "src/more/new.py"),
+            ("undo", "src/a.py"),
+            ("undo", "src/more/new.py"),
+        ] {
+            let tag = format!("beside-{point}-{}", path.replace('/', "-"));
+            let (mut w, env, _) = repository(&tag, &["src/deep/only.py"], |_| {});
+            if point == "undo" {
+                git_in(&w.wt, &["update-index", "--assume-unchanged", "src/a.py"]);
+            }
+            let wt = w.wt.clone();
+            let r = play_beside(&mut w, &env, move |at| {
+                if at == point {
+                    put(&wt, path, "mine\n");
+                }
+            });
+            assert_eq!(r.reason, "worktree", "{tag}: {:?}", r.notes);
+            assert_eq!(text(&w.wt, path), "mine\n", "{tag}");
+            for (other, held) in [("src/a.py", "x = 0\n"), ("src/deep/only.py", "x = 0\n")] {
+                if other != path {
+                    assert_eq!(text(&w.wt, other), held, "{tag}");
+                }
+            }
+            if path != "src/more/new.py" {
+                assert!(!w.wt.join("src/more").exists(), "{tag}");
+            }
+            // The content of before is never lost.
+            if (point, path) == ("undo", "src/a.py") {
+                let kept = all_below(&w.wt).into_iter();
+                let mut kept = kept.filter(|(p, _)| p.to_string_lossy().contains(".ragon-task-"));
+                assert!(kept.any(|(_, held)| held == "x = 0\n"), "{:?}", r.notes);
+                assert!(
+                    r.notes.join(" ").contains("is in .ragon-task-"),
+                    "{:?}",
+                    r.notes
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_set_aside_is_for_this_account_alone() {
+        let (mut w, env, _) = repository("alone", &["src/deep/only.py"], |_| {});
+        // As a folder several accounts share.
+        let_everyone_in(&w.wt);
+        #[cfg(windows)]
+        assert!(access_list(&w.wt.join("src/a.py")).contains(";;;WD)"));
+        let (wt, seen) = (w.wt.clone(), std::rc::Rc::new(RefCell::new(0)));
+        let count = seen.clone();
+        let r = play_beside(&mut w, &env, move |at| {
+            if at != "put" {
+                return;
+            }
+            let own = set_aside(&wt).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = own.metadata().unwrap().permissions().mode();
+                assert_eq!(mode & 0o077, 0);
+            }
+            #[cfg(windows)]
+            {
+                let list = access_list(&own);
+                assert!(list.starts_with("D:P"), "nothing from above: {list}");
+                assert_eq!(list.matches('(').count(), 1, "one account: {list}");
+                assert!(!list.contains(";;;WD)"), "{list}");
+                // By its full path the file is still found, and nobody may write it.
+                for entry in std::fs::read_dir(&own).unwrap() {
+                    let path = entry.unwrap().path();
+                    let how = std::fs::File::options().write(true).open(&path);
+                    assert!(how.is_err(), "{} can be written", path.display());
+                }
+            }
+            *count.borrow_mut() += 1;
+        });
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+        assert_eq!(*seen.borrow(), 1);
+        assert_eq!(set_aside(&w.wt), None);
+        assert_eq!(text(&w.wt, "src/a.py"), "x = 1\n");
+        // What goes in is no more closed than a file made there by hand.
+        #[cfg(windows)]
+        for path in ["src/a.py", "src/more/new.py"] {
+            let beside = w.wt.join(path).with_file_name("beside");
+            std::fs::write(&beside, "").unwrap();
+            assert_eq!(
+                access_list(&w.wt.join(path)),
+                access_list(&beside),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_others_may_use_takes_no_file_of_the_user() {
+        // Once when it is asked before the run, once when the changes go in.
+        for turn in [1, 2] {
+            let (mut w, env, _) =
+                repository(&format!("open-{turn}"), &["src/deep/only.py"], |_| {});
+            let before = all_below(&w.wt);
+            let (wt, mut made) = (w.wt.clone(), 0);
+            crate::takeover::seam::set(move |at| {
+                if at == "made" {
+                    made += 1;
+                    if made == turn {
+                        let_everyone_in(&set_aside(&wt).unwrap());
+                    }
+                }
+            });
+            let r = play(&mut w, &env, &["src/"], |wt| {
+                put(wt, "src/a.py", "x = 1\n");
+                std::fs::remove_file(wt.join("src/deep/only.py")).unwrap();
+            });
+            crate::takeover::seam::clear();
+            let ran = w.log.borrow().iter().any(|l| l.starts_with("ragon exec "));
+            let why = match r {
+                Err(why) => why,
+                Ok(r) => {
+                    assert!(!r.pass && r.reason == "worktree", "{turn}: {}", r.reason);
+                    r.notes.join(" ")
+                }
+            };
+            assert!(why.contains("for this account alone"), "{turn}: {why}");
+            assert_eq!(ran, turn == 2, "{turn}");
+            assert_eq!(all_below(&w.wt), before, "{turn}");
+        }
+    }
+
+    /// The task's folder takes no new entry, as a file system without links takes no link.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktree_that_takes_no_link_is_refused_before_the_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut w, env, _) = repository("no-links", &[], |_| {});
+        let wt = w.wt.clone();
+        crate::takeover::seam::set(move |at| {
+            if at == "made" {
+                let own = set_aside(&wt).unwrap();
+                std::fs::set_permissions(own, PermissionsExt::from_mode(0o500)).unwrap();
+            }
+        });
+        let r = play(&mut w, &env, &["src/"], |wt| {
+            link("a.py", wt.join("src/same"))
+        });
+        crate::takeover::seam::clear();
+        // Its rights stop everybody but root.
+        if links_are_stopped(w.wt.parent().unwrap()) {
+            let e = r.map(|r| r.reason).unwrap_err();
+            assert!(e.contains("no link can be made in the worktree"), "{e}");
+            assert!(!w.log.borrow().iter().any(|l| l.starts_with("ragon exec")));
+            assert_eq!(git_in(&w.wt, &["status", "--porcelain"]), "");
+        }
+    }
+
+    #[cfg(unix)]
+    fn links_are_stopped(dir: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let sealed = dir.join("sealed");
+        std::fs::create_dir(&sealed).unwrap();
+        std::fs::set_permissions(&sealed, PermissionsExt::from_mode(0o500)).unwrap();
+        std::os::unix::fs::symlink("nowhere", sealed.join("link")).is_err()
+    }
+
+    /// A new folder takes the list of the one above whatever its mode is.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_list_the_worktree_hands_down_is_refused_before_the_run() {
+        let (mut w, env, _) = repository("handed-down", &[], |_| {});
+        let list =
+            "everyone allow list,search,add_file,delete_child,file_inherit,directory_inherit";
+        let mut chmod = std::process::Command::new("chmod");
+        assert!(
+            chmod
+                .args(["+a", list])
+                .arg(&w.wt)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let r = play(&mut w, &env, &["src/"], |wt| put(wt, "src/a.py", "x = 1\n"));
+        let e = r.map(|r| r.reason).unwrap_err();
+        assert!(e.contains("for this account alone"), "{e}");
+        assert_eq!(set_aside(&w.wt), None);
+    }
+
+    #[test]
+    fn a_file_beside_a_change_is_not_the_tasks() {
+        let (mut w, env, _) = repository("own-name", &["src/deep/only.py"], |main| {
+            put(main, ".gitignore", "*.tmp\n");
+        });
+        let own = format!("src/.ragon-task-{}.tmp", std::process::id());
+        put(&w.wt, &own, "mine\n");
+        let r = play_beside(&mut w, &env, |_| {});
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+        assert_eq!(text(&w.wt, &own), "mine\n");
+        assert!(
+            !w.wt.join("src/deep").exists(),
+            "it went with its last file"
+        );
+        let left = all_below(&w.wt).into_iter().map(|(path, _)| path);
+        let left = left.filter(|p| p.to_string_lossy().contains(".ragon-task-"));
+        assert_eq!(left.count(), 1, "only the one that was there");
+    }
+
+    #[test]
+    fn a_failure_after_the_changes_went_in_takes_them_out_again() {
+        /// Real git, but it cannot be told of new files in the worktree.
+        struct Full(Real);
+        impl Runner for Full {
+            fn run(&self, spec: &RunSpec) -> Result<RunOutput, String> {
+                let argv = ragon_safegit::plain_argv(&spec.argv);
+                if spec.cwd == self.0.wt && argv.iter().any(|a| a == "-N") {
+                    return Err("no space left".into());
+                }
+                self.0.run(spec)
+            }
+        }
+        let (mut w, env, _) = repository("full", &["src/deep/only.py"], |_| {});
+        w.model = Box::new(|wt| {
+            put(wt, "src/a.py", "x = 1\n");
+            put(wt, "src/more/new.py", "x = 1\n");
+            std::fs::remove_file(wt.join("src/deep/only.py")).unwrap();
+        });
+        let mut q = request(&w.wt, "T3");
+        q.allowed_files = vec!["src/".into()];
+        let before = all_below(&w.wt);
+        let full = Full(w);
+        let r = execute(&q, &full, &env).unwrap();
+        assert!(!r.pass && r.files.is_empty(), "{} {:?}", r.reason, r.notes);
+        assert_eq!(all_below(&full.0.wt), before);
+        assert_eq!(git_in(&full.0.wt, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_looked_at_is_not_left_out_of_a_copy() {
+        let (mut w, env, _) = repository("unseen", &[], |_| {});
+        // No file system here has a name this long: it cannot be asked for, which is not absence.
+        let name = "n".repeat(300);
+        let blob = git_in(&w.wt, &["rev-parse", "HEAD:src/a.py"]);
+        let entry = format!("100644,{},{name}", blob.trim());
+        git_in(&w.wt, &["update-index", "--add", "--cacheinfo", &entry]);
+        git_in(&w.wt, &["commit", "-q", "-m", "a long name"]);
+        git_in(&w.wt, &["update-index", "--skip-worktree", &name]);
+        assert_eq!(git_in(&w.wt, &["status", "--porcelain"]), "");
+        let r = play(&mut w, &env, &["src/"], |wt| put(wt, "src/a.py", "x = 1\n"));
+        let e = r.map(|r| (r.pass, r.reason)).unwrap_err();
+        assert!(e.contains("cannot be copied"), "{e}");
+        // One that is not there is left out: git was told so.
+        git_in(&w.wt, &["update-index", "--force-remove", &name]);
+        git_in(&w.wt, &["commit", "-q", "-m", "without it"]);
+        git_in(
+            &w.wt,
+            &["update-index", "--skip-worktree", "tests/test_a.py"],
+        );
+        std::fs::remove_file(w.wt.join("tests/test_a.py")).unwrap();
+        put(&w.wt, "tests/test_a.py", "x = 0\n");
+        let r = play(&mut w, &env, &["src/"], |wt| put(wt, "src/a.py", "x = 1\n")).unwrap();
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_deletion_that_cannot_be_looked_at_ends_the_taking_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut w, env, _) = repository("closed", &["src/deep/only.py"], |_| {});
+        let before = all_below(&w.wt.join("src"));
+        let deep = w.wt.join("src/deep");
+        let closed = deep.clone();
+        let r = play_beside(&mut w, &env, move |at| {
+            if at == "checked" {
+                std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o0)).unwrap();
+            }
+        });
+        let root = std::fs::read_dir(&deep).is_ok();
+        std::fs::set_permissions(&deep, PermissionsExt::from_mode(0o755)).unwrap();
+        if !root {
+            assert_eq!(r.reason, "worktree", "{:?}", r.notes);
+            assert_eq!(all_below(&w.wt.join("src")), before);
+        }
+    }
+
+    #[test]
+    fn nothing_of_the_state_folder_is_touched_before_its_place_is_known() {
+        let (mut w, mut env, outside) = repository("state", &[], |_| {});
+        let state = env.state_dir();
+        // What another program left there, with a note that names a folder of its own choice.
+        let victim = outside.join("worktrees/victim");
+        put(&victim, "precious", "mine\n");
+        put(&state, "work/old/kept", "mine\n");
+        put(
+            &state,
+            "work/old/a.git-folder",
+            &victim.display().to_string(),
+        );
+        put(&state, "work/older/kept", "mine\n");
+        put(&state, "running/old.pid", "999999999");
+        put(&state, "running/note", "mine\n");
+        let before = (all_below(&env.codex_home), all_below(&outside));
+        env.open_to_all = vec![env.codex_home.clone()];
+        let e = play(&mut w, &env, &["src/"], |_| {}).unwrap_err();
+        assert!(e.contains("the state folder"), "{e}");
+        assert_eq!((all_below(&env.codex_home), all_below(&outside)), before);
+        // A folder that is not there yet is not made either.
+        let there = env.codex_home.clone();
+        env.codex_home = there.join("new/home");
+        assert!(play(&mut w, &env, &["src/"], |_| {}).is_err());
+        assert!(!there.join("new").exists());
+        // Where the place is good, a task still removes nothing but its own.
+        (env.codex_home, env.open_to_all) = (there, vec![]);
+        let r = play(&mut w, &env, &["src/"], |wt| put(wt, "src/a.py", "x = 1\n")).unwrap();
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+        assert_eq!(all_below(&outside), before.1);
+        assert_eq!(text(&state, "work/old/kept"), "mine\n");
+        assert_eq!(text(&state, "running/note"), "mine\n");
+        assert!(
+            r.notes.join(" ").contains("whose server was ended"),
+            "{:?}",
+            r.notes
+        );
+        assert_eq!(git_in(&w.wt, &["worktree", "list"]).lines().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_state_folder_is_not_followed() {
+        for name in ["work", "running"] {
+            let (mut w, env, outside) = repository(&format!("state-{name}"), &[], |_| {});
+            put(&outside, "old/kept", "mine\n");
+            let before = all_below(&outside);
+            std::fs::create_dir_all(env.state_dir()).unwrap();
+            link(&outside, env.state_dir().join(name));
+            let e = play(&mut w, &env, &["src/"], |_| {}).unwrap_err();
+            assert!(e.contains("the state folder"), "{name}: {e}");
+            assert_eq!(all_below(&outside), before, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_repository_is_the_one_the_files_of_git_name() {
+        let (mut w, mut env, _) = repository("relative", &[], |_| {});
+        let base = w.wt.parent().unwrap().to_path_buf();
+        put(&w.wt, ".git", "gitdir: ../main/.git/worktrees/wt\n");
+        env.open_to_all = vec![base.join("main")];
+        let e = play(&mut w, &env, &["src/"], |_| {})
+            .map(|r| r.reason)
+            .unwrap_err();
+        assert!(e.contains("the repository"), "{e}");
+        env.open_to_all.clear();
+        let r = play(&mut w, &env, &["src/"], |wt| put(wt, "src/a.py", "x = 1\n")).unwrap();
+        assert!(r.pass, "{} {:?}", r.reason, r.notes);
+        git_in(&w.wt, &["checkout", "-q", "HEAD", "--", "src"]);
+        // Its record names another worktree: which one is meant is unknown.
+        put(&base, "main/.git/worktrees/wt/gitdir", "/nowhere/.git\n");
+        let e = play(&mut w, &env, &["src/"], |_| {})
+            .map(|r| r.reason)
+            .unwrap_err();
+        assert!(e.contains("is unknown"), "{e}");
+        assert_eq!(
+            std::fs::read_dir(env.state_dir().join("work"))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 }
