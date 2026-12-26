@@ -271,3 +271,172 @@ def test_collection_refuses_expired_booking(rig, tmp_path):
     result = cli(["curve", *rig, "--server", "unused"])
     assert result.returncode != 0 and "outside booking" in result.stderr
     assert not (tmp_path / "out/curve").exists()
+
+
+def seat_rows(change=lambda row: row):
+    rows = []
+    for n in (1, 2, 4, 6, 8, 10):
+        for r, s, t in itertools.product((1, 2), range(10 if n == 1 else n), range(6)):
+            start = 10.0 * t
+            rows.append(
+                change(
+                    {
+                        "start": start,
+                        "first": start + 1,
+                        "end": start + 2,
+                        "input_tokens": 20,
+                        "output_tokens": 100,
+                        "phase": "measured" if t else "warm",
+                        "seat": s,
+                        "round": r,
+                        "level": n,
+                        "turn": t,
+                        "pause_s": 8 if t else 0,
+                    }
+                )
+            )
+    return rows
+
+
+def at_turn(turn, **fields):
+    def change(row):
+        hit = (row["level"], row["round"], row["seat"], row["turn"]) == (4, 2, 1, turn)
+        return {**row, **{k: row[k] + v for k, v in fields.items()}} if hit else row
+
+    return change
+
+
+def test_recorded_pause_is_checked_in_both_directions(monkeypatch):
+    monkeypatch.syspath_prepend(str(KIT))
+    import summarize
+
+    assert summarize.seats(seat_rows())["developers"] == 10
+    # The recorded pause is 10 ms longer than the gap actually left before the turn.
+    with pytest.raises(ValueError, match="recorded tool pause"):
+        summarize.seats(seat_rows(at_turn(3, pause_s=0.01)))
+    # The turn started 2 s after its recorded pause ended, beyond the 1 s allowance.
+    with pytest.raises(ValueError, match="recorded tool pause"):
+        summarize.seats(seat_rows(at_turn(3, pause_s=-2)))
+    # Within the allowance passes, and the first turn after warm-up has no upper bound.
+    summarize.seats(seat_rows(at_turn(3, pause_s=-0.9)))
+    summarize.seats(seat_rows(at_turn(1, pause_s=-5)))
+
+
+def test_table_shows_loaded_and_solo_tokens_solo_spread_and_meaning(monkeypatch):
+    monkeypatch.syspath_prepend(str(KIT))
+    import summarize
+
+    def vary(row):
+        row = at_turn(2, output_tokens=7)(row)
+        if (row["level"], row["round"], row["seat"], row["turn"]) == (1, 2, 1, 4):
+            row = {**row, "first": row["first"] + 0.5}
+        return row
+
+    result = summarize.seats(seat_rows(vary))
+    rows = result["levels"][4]["rows"]
+    assert (rows[5]["output_tokens"], rows[5]["solo_output_tokens"]) == (507, 500)
+    assert rows[5]["tokens_differ_turns"] == 1 and rows[5]["tokens_mark"] == "DIFFERS"
+    assert rows[0]["tokens_mark"] == "" and rows[0]["tokens_differ_turns"] == 0
+    assert result["solo_spread"]["wait_max_relative"] == pytest.approx(0.5)
+    assert result["solo_spread"]["pace_max_relative"] == 0
+    assert "coding-agent sessions" in result["developers_means"]
+    assert result["developers"] == 10
+
+
+def power_case(clients, monkeypatch, change=lambda streams: streams):
+    import summarize
+
+    monkeypatch.setattr(summarize, "SECONDS", 20)
+    base = 1000.0
+    rows = [
+        {
+            "index": i,
+            "mode": "one" if clients == 1 else "several",
+            "meter": "meter",
+            "model": "S3PL-00112EU",
+            "watts": 90,
+            "at": base + i,
+            "due": base + i,
+            "utc": base + i,
+        }
+        for i in range(21)
+    ]
+    streams = []
+    for seat in range(clients):
+        stream = [
+            dict(
+                seat=seat,
+                phase="warm",
+                turn=0,
+                start=base - 2,
+                first=base - 1.9,
+                end=base - 1,
+                pause_s=0,
+            )
+        ]
+        for k in range(1, 30):
+            start = stream[-1]["end"] + 0.5
+            stream.append(
+                dict(
+                    seat=seat,
+                    phase="load",
+                    turn=k % 6,
+                    start=start,
+                    first=start + 0.1,
+                    end=start + 1,
+                    pause_s=0.5,
+                )
+            )
+        streams.append(stream)
+    streams = change(streams)
+    loads = [r for stream in streams for r in stream]
+    for r in loads:
+        r.update(input_tokens=20, output_tokens=5)
+    return summarize, rows, rows[0]["mode"], loads
+
+
+def shift_after(streams, k, by):
+    for r in streams[0][k:]:
+        r["start"] += by
+        r["first"] += by
+        r["end"] += by
+    return streams
+
+
+def reorder(streams):
+    streams[0][5]["turn"] = 4
+    return streams
+
+
+DEFECTS = [
+    ("gap in replay load", lambda s: shift_after(s, 5, 2)),
+    ("gap in replay load", lambda s: shift_after(s, 5, -0.01)),
+    ("gap in replay load", reorder),
+    ("gap in replay load", lambda s: shift_after(s, 1, 5)),
+    (
+        "load was not warm at sample zero",
+        lambda s: [[{**s[0][0], "phase": "load"}, *s[0][1:]], *s[1:]],
+    ),
+    ("load ended before sample window", lambda s: [s[0][:12], *s[1:]]),
+    (
+        "load was not warm at sample zero",
+        lambda s: [[{**s[0][0], "start": 1000, "first": 1000.1, "end": 1001}, *s[0][1:]], *s[1:]],
+    ),
+    ("wrong number of active power clients", lambda s: s[:-1]),
+]
+
+
+@pytest.mark.parametrize("clients", [1, 6])
+def test_power_hour_needs_continuous_warm_complete_load(clients, monkeypatch):
+    monkeypatch.syspath_prepend(str(KIT))
+    summarize, rows, mode, loads = power_case(clients, monkeypatch)
+    assert summarize.power(rows, mode, "meter", loads)["mean_W"] == 90
+    for message, defect in DEFECTS:
+        summarize, rows, mode, loads = power_case(clients, monkeypatch, defect)
+        with pytest.raises(ValueError, match=message):
+            summarize.power(rows, mode, "meter", loads)
+    # one client too many is also the wrong number
+    summarize, rows, mode, loads = power_case(clients, monkeypatch)
+    extra = [{**r, "seat": clients} for r in loads if r["seat"] == 0]
+    with pytest.raises(ValueError, match="wrong number"):
+        summarize.power(rows, mode, "meter", [*loads, *extra])
