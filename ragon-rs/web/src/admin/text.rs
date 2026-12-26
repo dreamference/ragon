@@ -5,6 +5,7 @@ pub const BUSY: &str = "admin.busy";
 pub const NEEDS_PASSWORD: &str = "admin.needsPassword";
 pub const STEP_UP_REFUSED: &str = "admin.stepUpRefused";
 pub const STEP_UP_LOCKED: &str = "admin.stepUpLocked";
+pub const STEP_UP_REQUIRED: &str = "admin.stepUpRequired";
 pub const NODE_NAME_WRONG: &str = "admin.nodeNameWrong";
 pub const KEY_REFUSED: &str = "admin.keyRefused";
 pub const NOT_READY: &str = "admin.notReady";
@@ -38,6 +39,7 @@ pub fn english(key: &str) -> &'static str {
         BUSY => "{admin} is running {action} on {node} since {since}.",
         NEEDS_PASSWORD => "Set a password for your account first.",
         STEP_UP_REFUSED => "The password was not accepted.",
+        STEP_UP_REQUIRED => "Type your password to confirm.",
         STEP_UP_LOCKED => "Too many wrong passwords: try again in ten minutes.",
         NODE_NAME_WRONG => "Type the node's name to confirm.",
         KEY_REFUSED => "This key may not run that action here.",
