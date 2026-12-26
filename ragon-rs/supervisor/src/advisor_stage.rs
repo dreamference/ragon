@@ -45,6 +45,8 @@ pub const FRONT_PORT: u16 = 8730;
 const ENDS_WITHIN: Duration = Duration::from_secs(10);
 // Bound only delivery into the engine pipe. Generation starts after the write and can take longer.
 const INPUT_WITHIN: Duration = Duration::from_secs(10);
+// A short question may fit in an unread pipe. Give inference the same hour as the paired stage generator.
+const ANSWER_WITHIN: Duration = Duration::from_secs(3600);
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 const FAILED: i32 = 1;
 const MAX_HEAD: u64 = 16 * 1024;
@@ -130,11 +132,22 @@ impl Stage {
 enum Delivery {
     Idle,
     Writing(Instant),
-    TimedOut,
+    Awaiting(Instant),
+    TimedOut(String),
 }
 
-fn input_timeout() -> String {
-    format!("the stage engine did not read its input within {} seconds", INPUT_WITHIN.as_secs())
+impl Delivery {
+    fn timeout(&self) -> Option<String> {
+        match self {
+            Self::Writing(at) if at.elapsed() >= INPUT_WITHIN => {
+                Some(format!("the stage engine did not read its input within {} seconds", INPUT_WITHIN.as_secs()))
+            }
+            Self::Awaiting(at) if at.elapsed() >= ANSWER_WITHIN => {
+                Some(format!("the stage engine did not answer within {} seconds", ANSWER_WITHIN.as_secs()))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What the engine last said, and the answer somebody waits for.
@@ -192,8 +205,8 @@ impl Shared {
         let (send, answer): (Sender<Value>, Receiver<Value>) = channel();
         {
             let mut delivery = lock(&self.delivery);
-            if matches!(*delivery, Delivery::TimedOut) {
-                return Err(input_timeout());
+            if let Delivery::TimedOut(why) = &*delivery {
+                return Err(why.clone());
             }
             *delivery = Delivery::Writing(Instant::now());
         }
@@ -201,18 +214,26 @@ impl Shared {
         let sent = lock(&self.engine).as_mut().is_some_and(|engine| writeln!(engine, "{line}").and_then(|()| engine.flush()).is_ok());
         {
             let mut delivery = lock(&self.delivery);
-            if matches!(*delivery, Delivery::TimedOut) {
+            if let Delivery::TimedOut(why) = &*delivery {
                 lock(&self.asked).take();
-                return Err(input_timeout());
+                return Err(why.clone());
+            }
+            if !sent {
+                *delivery = Delivery::Idle;
+                lock(&self.asked).take();
+                return Err("the stage has ended".into());
+            }
+            *delivery = Delivery::Awaiting(Instant::now());
+        }
+        let answer = answer.recv();
+        {
+            let mut delivery = lock(&self.delivery);
+            if let Delivery::TimedOut(why) = &*delivery {
+                return Err(why.clone());
             }
             *delivery = Delivery::Idle;
         }
-        if !sent {
-            lock(&self.asked).take();
-            return Err("the stage has ended".into());
-        }
-        // The engine's end drops the sender, so this wait ends with it.
-        let answer = answer.recv().map_err(|_| "the stage has ended".to_string())?;
+        let answer = answer.map_err(|_| "the stage has ended".to_string())?;
         let text = |name: &str| answer.get(name).and_then(Value::as_str).map(str::to_string);
         match text("text").filter(|_| answer.get("error").is_none()) {
             Some(text) => Ok(text),
@@ -394,11 +415,11 @@ fn serve(
         }
         {
             let mut delivery = lock(&shared.delivery);
-            if matches!(*delivery, Delivery::Writing(start) if start.elapsed() >= INPUT_WITHIN) {
-                *delivery = Delivery::TimedOut;
+            if let Some(why) = delivery.timeout() {
+                *delivery = Delivery::TimedOut(why.clone());
                 drop(delivery);
-                let why = input_timeout();
                 shared.say("down", &why);
+                lock(&shared.asked).take();
                 engine.child.kill().map_err(|e| format!("{why}; could not end it: {e}"))?;
                 engine.child.wait().map_err(|e| format!("{why}; could not wait for it: {e}"))?;
                 return Err(why);
@@ -499,11 +520,20 @@ mod tests {
 
     #[test]
     fn stalled_input_ends_the_engine_and_names_the_delivery_deadline() {
-        let root = std::env::temp_dir().join(format!("advisor-input-test-{}", std::process::id()));
+        check_deadline(false);
+    }
+
+    #[test]
+    fn a_delivered_question_that_never_gets_a_reply_ends_the_engine() {
+        check_deadline(true);
+    }
+
+    fn check_deadline(await_reply: bool) {
+        let root = std::env::temp_dir().join(format!("advisor-input-test-{}-{await_reply}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(RUN)).unwrap();
         let program = root.join("stage");
-        let body = b"#!/bin/sh\necho $$ > \"$0.pid\"\necho '{\"state\":\"up\"}'\nexec cat >/dev/null\n";
+        let body = b"#!/bin/sh\necho $$ > \"$0.pid\"\necho '{\"state\":\"up\"}'\nwhile read -r line; do :; done\n";
         std::fs::write(&program, body).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let stage = Stage {
@@ -528,10 +558,17 @@ mod tests {
                 std::thread::sleep(LOOK_EVERY);
             }
             // Hold the writer so a normal question cannot be delivered. No network or model is involved.
-            let writer = lock(&shared.engine);
+            let writer = (!await_reply).then(|| lock(&shared.engine));
             let caller = scope.spawn(|| shared.ask(1, Value::Array(Vec::new()), 1));
             let start = Instant::now();
             while !service.is_finished() && start.elapsed() < Duration::from_secs(13) {
+                if await_reply {
+                    // Advance the wait for generation without holding a test process for an hour.
+                    let mut delivery = lock(&shared.delivery);
+                    if let Delivery::Awaiting(at) = &mut *delivery {
+                        *at = Instant::now() - ANSWER_WITHIN;
+                    }
+                }
                 std::thread::sleep(LOOK_EVERY);
             }
             let ended_on_its_own = service.is_finished();
@@ -543,8 +580,9 @@ mod tests {
             let caller = caller.join().unwrap();
             std::fs::remove_dir_all(&root).unwrap();
             assert!(ended_on_its_own && !alive, "engine still running after 13 seconds: exited={ended_on_its_own}, alive={alive}");
-            assert!(result.unwrap_err().contains("10 seconds"));
-            assert!(caller.unwrap_err().contains("10 seconds"));
+            let expected = if await_reply { "answer within 3600 seconds" } else { "input within 10 seconds" };
+            assert!(result.unwrap_err().contains(expected));
+            assert!(caller.unwrap_err().contains(expected));
         });
     }
 }
