@@ -494,6 +494,27 @@ mod registered {
         assert_eq!(query.status.code(), Some(1060), "the service is still registered");
     }
 
+    #[test]
+    #[ignore = "makes and removes a Windows service: needs an administrator"]
+    fn a_stop_request_is_bound_to_the_observed_service_process() {
+        use std::num::NonZeroU32;
+        use ragon_supervisor::beside::Manager;
+        use ragon_supervisor::job_service::Installed;
+
+        let setup = Setup::new("observed", |s| {
+            let _ = s.run("uninstall", false);
+        });
+        setup.ok("install", true);
+        setup.ok("start", false);
+        let pid = NonZeroU32::new(Installed.process(&setup.name).unwrap().unwrap()).unwrap();
+        let other = NonZeroU32::new(std::process::id()).unwrap();
+        assert_ne!(pid, other);
+        Installed.stop(&setup.name, other).unwrap();
+        assert_eq!(Installed.process(&setup.name).unwrap(), Some(pid.get()));
+        Installed.stop(&setup.name, pid).unwrap();
+        setup.gone();
+    }
+
     /// Gives everyone all rights to what an open handle leads to.
     fn admit_everyone(held: &std::fs::File) {
         use std::os::windows::io::AsRawHandle;
