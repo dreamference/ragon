@@ -23,6 +23,7 @@ desktop window) is run.
 """
 
 import contextlib
+import functools
 import json
 import os
 import re
@@ -96,7 +97,14 @@ def _served_model() -> str | None:
     return None if served and _gate_closed() else served
 
 
-SERVED_MODEL = _served_model()
+_SERVED: list[str | None] = []
+
+
+def served_model() -> str | None:
+    """Probes the model service once, on first use, never at import or collection."""
+    if not _SERVED:
+        _SERVED.append(_served_model())
+    return _SERVED[0]
 
 # Every test here runs the built `ragon` (and the live ones its model server): the one module that
 # opts out of the suite's offline rule (tests/conftest.py, `installed_binary`).
@@ -109,10 +117,20 @@ needs_ragon = pytest.mark.skipif(
     ANOTHER_BUILD is not None or not os.access(RAGON, os.X_OK),
     reason=ANOTHER_BUILD or f"{RAGON} is not built; run `ragon-admin codex build`",
 )
-needs_server = pytest.mark.skipif(
-    SERVED_MODEL is None,
-    reason=f"no model server answering at {VLLM_HOST}/v1/models, or the model gate is closed for a benchmark",
-)
+def needs_server(test: Callable) -> Callable:
+    """Skips the test at run time unless a model server answers (no request at collection)."""
+
+    @functools.wraps(test)
+    def run(*args: object, **kwargs: object) -> object:
+        if served_model() is None:
+            pytest.skip(
+                f"no model server answering at {VLLM_HOST}/v1/models, or the model gate is closed for a benchmark"
+            )
+        return test(*args, **kwargs)
+
+    return run
+
+
 needs_terminal = pytest.mark.skipif(pexpect is None, reason="pexpect and pyte are not installed")
 
 
@@ -516,7 +534,7 @@ def _run(name: str, case: Case, workspace: Path, codex_home: Path) -> None:
         for marker in FAILURE_MARKERS:
             assert marker not in screen, f"/{name} produced {marker!r}:\n{screen}"
         for wanted in case.expect:
-            wanted = wanted.replace("SERVED_MODEL", SERVED_MODEL or "").replace(
+            wanted = wanted.replace("SERVED_MODEL", served_model() or "").replace(
                 "WORKSPACE", str(workspace)
             )
             assert wanted in screen, f"/{name} did not show {wanted!r}:\n{screen}"
