@@ -1410,6 +1410,19 @@ jobs:
             # A name that matches nothing passes: one test must have run.
             grep -q "^test result: ok. 1 passed" drill.log
           done
+      # The rules `server sidecar firewall` makes, read back from the firewall (tracker #3263). The
+      # one drill that changes the firewall: this hosted runner is thrown away after the job.
+      - name: The sidecar firewall command makes its rules
+        shell: bash
+        env:
+          RAGON_FIREWALL_DRILL: "1"
+        run: |
+          set -euo pipefail
+          rm -f ragon-rs/Cargo.toml
+          cd ragon-rs/supervisor
+          cargo test --release --test sidecar_drills -- --exact --include-ignored --nocapture \
+            the_firewall_command_makes_the_rules_of_each_sidecar | tee firewall.log
+          grep -q "^test result: ok. 1 passed" firewall.log
 
   # The fit check for Windows (specs/DREAMFERENCE_FIT_CARD.md, row R3): scripts/fit/fit.ps1 under
   # Windows PowerShell 5.1 (powershell.exe) against each fixture case, never the runner's own
