@@ -77,7 +77,13 @@ def _steps(workflow: Path) -> list[tuple[str, dict]]:
 
 
 def _run(
-    tmp_path: Path, workflow: str, job: str, name: str, *, profile_loads: bool
+    tmp_path: Path,
+    workflow: str,
+    job: str,
+    name: str,
+    *,
+    profile_loads: bool,
+    rule: str | None = "1",
 ) -> tuple[subprocess.CompletedProcess, str]:
     """The step's own script; what would change the machine or needs the build only logs itself."""
     [script] = [
@@ -100,7 +106,10 @@ esac"""
     answer = "\n".join(
         ("Docs egress audit: pass", "Processes started: systemd-run (1), bwrap (1), ragon-docs (1)")
     )
+    # What the runner says of its rule; None is a runner that cannot be read.
+    read = "exit 255" if rule is None else f'[ "$*" = "-n {RULE}" ] && echo {rule}'
     stubs = {
+        programs / "sysctl": f"{record}\n{read}",
         programs / "bwrap": f'{record}\ntest -e "{loaded}"',
         programs / "sudo": f"""{record}
 case "$1" in
@@ -149,7 +158,12 @@ def test_the_step_lets_bubblewrap_and_nothing_else_make_a_user_namespace(
     assert f"{RULE}=0" not in log, "the step turns the rule off for the whole runner"
     assert done.returncode == 0, log + done.stderr
     # The profile is loaded and tried out before what the step is there for.
-    order = ["sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap", "bwrap --ro-bind", does]
+    order = [
+        "sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap",
+        "bwrap --ro-bind",
+        f"sysctl -n {RULE}",
+        does,
+    ]
     assert [log.index(words) for words in order] == sorted(log.index(words) for words in order)
 
 
@@ -161,6 +175,19 @@ def test_a_profile_that_does_not_load_ends_the_step(
     done, log = _run(tmp_path, workflow, job, name, profile_loads=False)
     assert done.returncode != 0
     assert does not in log
+
+
+@linux_only
+@pytest.mark.parametrize("rule", ["0", None], ids=["disabled", "unreadable"])
+@pytest.mark.parametrize(("workflow", "job", "name", "does"), STEPS)
+def test_a_runner_without_the_rule_ends_the_step(
+    tmp_path: Path, workflow: str, job: str, name: str, does: str, rule: str | None
+) -> None:
+    # The profile loads and bwrap starts on such a runner too: only the rule itself tells (#4269).
+    done, log = _run(tmp_path, workflow, job, name, profile_loads=True, rule=rule)
+    assert done.returncode != 0, log
+    assert does not in log
+    assert "::error::" in done.stdout + done.stderr
 
 
 def test_no_other_step_turns_the_rule_off_for_the_whole_runner() -> None:
