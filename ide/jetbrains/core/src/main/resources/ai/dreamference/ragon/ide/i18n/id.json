@@ -111,5 +111,22 @@
   "noAnswer": "Ragon tidak menjawab pesan",
   "tooManyRequests": "Terlalu banyak permintaan yang menunggu jawaban",
   "couldNotStart": "tidak dapat memulai {command}: {message}",
-  "frameLimit": "sebuah pesan dari Ragon terlalu besar"
+  "frameLimit": "sebuah pesan dari Ragon terlalu besar",
+  "approvalUnshown": "Kartu ini tidak dapat menampilkan seluruh permintaan, sehingga tidak dapat diterima di sini.",
+  "cardNotWhole": "Tidak ditampilkan utuh, sehingga tidak dapat diterima di sini: {fields}",
+  "cardOtherField": "Bidang lain {name}: {value}",
+  "cardCut": "… (dipotong)",
+  "cardNetworkOn": "Akses jaringan: aktif, ke host mana pun",
+  "cardNetworkOff": "Akses jaringan: nonaktif",
+  "cardMayRead": "Boleh membaca: {places}",
+  "cardMayWrite": "Boleh menulis: {places}",
+  "cardMayNotOpen": "Tidak boleh membuka: {places}",
+  "cardGlobDepth": "Jangkauan pola: {depth} tingkat folder",
+  "cardPattern": "{pattern} (pola)",
+  "placeRoot": "seluruh disk",
+  "placeMinimal": "berkas milik sistem",
+  "placeProjects": "folder proyek",
+  "placeTmpdir": "folder sementara ($TMPDIR)",
+  "cardStdin": "Jenis: masukan untuk program yang sudah berjalan",
+  "cardEnvironment": "Lingkungan: {environment}"
 }

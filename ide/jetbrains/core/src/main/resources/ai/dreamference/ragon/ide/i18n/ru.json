@@ -111,5 +111,22 @@
   "noAnswer": "Ragon не ответил на сообщение",
   "tooManyRequests": "Слишком много запросов ждут ответа",
   "couldNotStart": "не удалось запустить {command}: {message}",
-  "frameLimit": "сообщение от Ragon оказалось слишком большим"
+  "frameLimit": "сообщение от Ragon оказалось слишком большим",
+  "approvalUnshown": "Эта карточка не может показать запрос полностью, поэтому принять его здесь нельзя.",
+  "cardNotWhole": "Показано не полностью, поэтому принять здесь нельзя: {fields}",
+  "cardOtherField": "Другое поле {name}: {value}",
+  "cardCut": "… (обрезано)",
+  "cardNetworkOn": "Доступ к сети: включён, к любому узлу",
+  "cardNetworkOff": "Доступ к сети: выключен",
+  "cardMayRead": "Может читать: {places}",
+  "cardMayWrite": "Может записывать: {places}",
+  "cardMayNotOpen": "Не может открывать: {places}",
+  "cardGlobDepth": "Глубина действия шаблонов: {depth} уровней папок",
+  "cardPattern": "{pattern} (шаблон)",
+  "placeRoot": "весь диск",
+  "placeMinimal": "собственные файлы системы",
+  "placeProjects": "папки проекта",
+  "placeTmpdir": "временная папка ($TMPDIR)",
+  "cardStdin": "Тип: ввод для уже запущенной программы",
+  "cardEnvironment": "Окружение: {environment}"
 }

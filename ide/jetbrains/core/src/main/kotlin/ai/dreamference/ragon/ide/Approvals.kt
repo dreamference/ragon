@@ -73,6 +73,8 @@ data class PendingApproval(
     /** Accept waits for the change details. Unsaved edits do not set it: they are checked when Accept is pressed. */
     val acceptDisabled: Boolean = false,
     val dirtyMessage: String? = null,
+    /** What else the request asks for, and what of it the card cannot show whole. */
+    val scope: ApprovalScope = ApprovalScope(),
 )
 
 data class ApprovalIdentity(val requestId: Any, val threadId: String, val turnId: String, val itemId: String)
@@ -122,6 +124,7 @@ object ApprovalText {
                 "dirtyBuffer" -> "approvalUnsavedEdits"
                 "staleDiff" -> "staleDiff"
                 "sessionLimit" -> "sessionLimit"
+                "unshown" -> "approvalUnshown"
                 else -> "approvalRefused"
             },
         )
@@ -133,10 +136,13 @@ object ApprovalText {
     val NO_TURN_TO_UNDO get() = Messages.text("noTurnToUndo")
     val WAITING_FOR_DETAILS get() = Messages.text("waitingForDetails")
     fun cardLines(approval: PendingApproval): List<String> = buildList {
-        val command = approval.command
-        val host = approval.networkHost
+        val command = approval.command?.let(ApprovalScope::plainText)
+        val host = approval.networkHost?.let(ApprovalScope::plainLine)
         // First, so a long file list never hides what blocks Accept.
         approval.dirtyMessage?.let { add(it) }
+        if (approval.scope.unshown.isNotEmpty()) {
+            add(Messages.text("cardNotWhole", "fields" to approval.scope.unshown.joinToString()))
+        }
         when {
             approval.kind == ApprovalKind.FILE_CHANGE ->
                 add(
@@ -151,9 +157,10 @@ object ApprovalText {
             command != null -> add(Messages.text("wantsRun", "command" to command))
             else -> add(Messages.text("wantsCommand"))
         }
-        approval.cwd?.let { add(Messages.text("cardFolder", "cwd" to it)) }
-        approval.reason?.let { add(Messages.text("cardReason", "reason" to it)) }
-        approval.grantRoot?.let { add(Messages.text("cardGrant", "root" to it)) }
+        approval.cwd?.let { add(Messages.text("cardFolder", "cwd" to ApprovalScope.plainLine(it))) }
+        approval.reason?.let { add(Messages.text("cardReason", "reason" to ApprovalScope.plainLine(it))) }
+        approval.grantRoot?.let { add(Messages.text("cardGrant", "root" to ApprovalScope.plainLine(it))) }
+        addAll(approval.scope.lines)
     }
 
     val MORE_DETAILS get() = Messages.text("moreDetails")
@@ -234,7 +241,7 @@ class ApprovalCoordinator(
             else -> null
         }
         return approval.copy(files = files, revision = record?.revision, dirtyFiles = dirty.map { it.displayPath },
-            acceptDisabled = !checkable, dirtyMessage = message)
+            acceptDisabled = !checkable || approval.scope.unshown.isNotEmpty(), dirtyMessage = message)
     }
 
     // ── what the server sends ─────────────────────────────────────────────────────────────────
@@ -309,6 +316,7 @@ class ApprovalCoordinator(
                         val entry = PendingApproval(
                             ApprovalKind.FILE_CHANGE, id!!, thread, turn, item, text(params, "reason"),
                             grantRoot = text(params, "grantRoot"),
+                            scope = ApprovalScope.of(method, params),
                         )
                         pendingFiles[key(id)] = entry
                         events.add(ApprovalEvent.Pending(fileCard(entry)))
@@ -323,7 +331,8 @@ class ApprovalCoordinator(
                             ApprovalKind.COMMAND, id!!, thread, turn, item, text(params, "reason"),
                             command = text(params, "command"), cwd = text(params, "cwd"),
                             networkHost = text(network, "host"), networkProtocol = text(network, "protocol"),
-                        )
+                            scope = ApprovalScope.of(method, params),
+                        ).let { it.copy(acceptDisabled = it.scope.unshown.isNotEmpty()) }
                         pendingCommands[key(id)] = entry
                         events.add(ApprovalEvent.Pending(entry))
                     }
@@ -402,6 +411,9 @@ class ApprovalCoordinator(
             val entry = pendingFiles[k] ?: return AnswerResult.Lost("alreadyResolved")
             if (entry.threadId != target.threadId || entry.turnId != target.turnId || entry.itemId != target.itemId) {
                 return AnswerResult.Lost("identityMismatch")
+            }
+            if (entry.scope.unshown.isNotEmpty() && (decision == "accept" || decision == "acceptForSession")) {
+                return AnswerResult.Lost("unshown")
             }
             val record = recordFor(entry)
             fun cardIsStale() = card != null &&
@@ -482,6 +494,9 @@ class ApprovalCoordinator(
             val entry = pendingCommands[k] ?: return AnswerResult.Lost("alreadyResolved")
             if (entry.threadId != target.threadId || entry.turnId != target.turnId || entry.itemId != target.itemId) {
                 return AnswerResult.Lost("identityMismatch")
+            }
+            if (entry.scope.unshown.isNotEmpty() && (decision == "accept" || decision == "acceptForSession")) {
+                return AnswerResult.Lost("unshown")
             }
             pendingCommands.remove(k)
             if (!host.sendResponse(entry.requestId, decision)) {

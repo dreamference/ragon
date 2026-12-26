@@ -111,5 +111,22 @@
   "noAnswer": "Ragon không trả lời tin nhắn",
   "tooManyRequests": "Quá nhiều yêu cầu đang chờ trả lời",
   "couldNotStart": "không thể khởi động {command}: {message}",
-  "frameLimit": "một tin nhắn từ Ragon quá lớn"
+  "frameLimit": "một tin nhắn từ Ragon quá lớn",
+  "approvalUnshown": "Thẻ này không thể hiển thị toàn bộ yêu cầu nên không thể chấp nhận tại đây.",
+  "cardNotWhole": "Không hiển thị đầy đủ nên không thể chấp nhận tại đây: {fields}",
+  "cardOtherField": "Trường khác {name}: {value}",
+  "cardCut": "… (đã cắt bớt)",
+  "cardNetworkOn": "Truy cập mạng: bật, tới mọi máy chủ",
+  "cardNetworkOff": "Truy cập mạng: tắt",
+  "cardMayRead": "Được đọc: {places}",
+  "cardMayWrite": "Được ghi: {places}",
+  "cardMayNotOpen": "Không được mở: {places}",
+  "cardGlobDepth": "Mẫu áp dụng sâu tới {depth} cấp thư mục",
+  "cardPattern": "{pattern} (mẫu)",
+  "placeRoot": "toàn bộ ổ đĩa",
+  "placeMinimal": "tệp của chính hệ thống",
+  "placeProjects": "các thư mục của dự án",
+  "placeTmpdir": "thư mục tạm ($TMPDIR)",
+  "cardStdin": "Loại: đầu vào cho chương trình đang chạy",
+  "cardEnvironment": "Môi trường: {environment}"
 }

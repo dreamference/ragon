@@ -111,5 +111,22 @@
   "noAnswer": "Ragon ने संदेश का जवाब नहीं दिया",
   "tooManyRequests": "बहुत अधिक अनुरोध जवाब का इंतज़ार कर रहे हैं",
   "couldNotStart": "{command} शुरू नहीं हो सका: {message}",
-  "frameLimit": "Ragon का एक संदेश बहुत बड़ा था"
+  "frameLimit": "Ragon का एक संदेश बहुत बड़ा था",
+  "approvalUnshown": "यह कार्ड पूरा अनुरोध नहीं दिखा सकता, इसलिए इसे यहाँ स्वीकार नहीं किया जा सकता।",
+  "cardNotWhole": "पूरा नहीं दिखाया जा सका, इसलिए यहाँ स्वीकार नहीं किया जा सकता: {fields}",
+  "cardOtherField": "अन्य फ़ील्ड {name}: {value}",
+  "cardCut": "… (कटा हुआ)",
+  "cardNetworkOn": "नेटवर्क पहुँच: चालू, किसी भी होस्ट तक",
+  "cardNetworkOff": "नेटवर्क पहुँच: बंद",
+  "cardMayRead": "पढ़ सकता है: {places}",
+  "cardMayWrite": "लिख सकता है: {places}",
+  "cardMayNotOpen": "नहीं खोल सकता: {places}",
+  "cardGlobDepth": "पैटर्न की पहुँच: {depth} फ़ोल्डर गहराई तक",
+  "cardPattern": "{pattern} (पैटर्न)",
+  "placeRoot": "पूरी डिस्क",
+  "placeMinimal": "सिस्टम की अपनी फ़ाइलें",
+  "placeProjects": "प्रोजेक्ट के फ़ोल्डर",
+  "placeTmpdir": "अस्थायी फ़ोल्डर ($TMPDIR)",
+  "cardStdin": "प्रकार: पहले से चल रहे प्रोग्राम के लिए इनपुट",
+  "cardEnvironment": "परिवेश: {environment}"
 }

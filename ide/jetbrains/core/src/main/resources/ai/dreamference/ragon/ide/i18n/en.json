@@ -111,5 +111,22 @@
   "noAnswer": "Ragon did not answer the message",
   "tooManyRequests": "Too many requests are waiting for an answer",
   "couldNotStart": "could not start {command}: {message}",
-  "frameLimit": "a message from Ragon was too large"
+  "frameLimit": "a message from Ragon was too large",
+  "approvalUnshown": "This card cannot show the whole request, so it cannot be accepted here.",
+  "cardNotWhole": "Not shown whole, so it cannot be accepted here: {fields}",
+  "cardOtherField": "Other field {name}: {value}",
+  "cardCut": "… (cut)",
+  "cardNetworkOn": "Network access: on, to any host",
+  "cardNetworkOff": "Network access: off",
+  "cardMayRead": "May read: {places}",
+  "cardMayWrite": "May write: {places}",
+  "cardMayNotOpen": "May not open: {places}",
+  "cardGlobDepth": "Patterns reach: {depth} folders deep",
+  "cardPattern": "{pattern} (pattern)",
+  "placeRoot": "the whole disk",
+  "placeMinimal": "the system's own files",
+  "placeProjects": "the project's folders",
+  "placeTmpdir": "the temporary folder ($TMPDIR)",
+  "cardStdin": "Kind: input for a program that is already running",
+  "cardEnvironment": "Environment: {environment}"
 }

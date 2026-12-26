@@ -111,5 +111,22 @@
   "noAnswer": "Ragon no answer di message",
   "tooManyRequests": "Too many requests dey wait for answer",
   "couldNotStart": "e no fit start {command}: {message}",
-  "frameLimit": "one message from Ragon too big"
+  "frameLimit": "one message from Ragon too big",
+  "approvalUnshown": "Dis card no fit show di whole request, so you no fit accept am here.",
+  "cardNotWhole": "E no show complete, so you no fit accept am here: {fields}",
+  "cardOtherField": "Anoda field {name}: {value}",
+  "cardCut": "… (dem cut am)",
+  "cardNetworkOn": "Network access: e dey on, to any host",
+  "cardNetworkOff": "Network access: e dey off",
+  "cardMayRead": "E fit read: {places}",
+  "cardMayWrite": "E fit write: {places}",
+  "cardMayNotOpen": "E no fit open: {places}",
+  "cardGlobDepth": "Pattern dem reach: {depth} folder deep",
+  "cardPattern": "{pattern} (na pattern)",
+  "placeRoot": "di whole disk",
+  "placeMinimal": "di system own files",
+  "placeProjects": "di project folders",
+  "placeTmpdir": "di temporary folder ($TMPDIR)",
+  "cardStdin": "Kind: input for program wey don dey run",
+  "cardEnvironment": "Di environment: {environment}"
 }

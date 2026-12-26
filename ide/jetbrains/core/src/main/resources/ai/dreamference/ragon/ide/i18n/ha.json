@@ -111,5 +111,22 @@
   "noAnswer": "Ragon bai amsa saƙon ba",
   "tooManyRequests": "Buƙatu da yawa suna jiran amsa",
   "couldNotStart": "ba a iya fara {command} ba: {message}",
-  "frameLimit": "wani saƙo daga Ragon ya yi girma da yawa"
+  "frameLimit": "wani saƙo daga Ragon ya yi girma da yawa",
+  "approvalUnshown": "Wannan katin ba zai iya nuna duk buƙatar ba, don haka ba za a iya karɓa a nan ba.",
+  "cardNotWhole": "Ba a nuna duka ba, don haka ba za a iya karɓa a nan ba: {fields}",
+  "cardOtherField": "Wani fili {name}: {value}",
+  "cardCut": "… (an yanke)",
+  "cardNetworkOn": "Shiga hanyar sadarwa: a kunne, zuwa kowace na'ura",
+  "cardNetworkOff": "Shiga hanyar sadarwa: a kashe",
+  "cardMayRead": "Zai iya karantawa: {places}",
+  "cardMayWrite": "Zai iya rubutawa: {places}",
+  "cardMayNotOpen": "Ba zai iya buɗewa ba: {places}",
+  "cardGlobDepth": "Tsare-tsare sun kai zurfin manyan fayiloli {depth}",
+  "cardPattern": "{pattern} (tsari)",
+  "placeRoot": "dukan faifan",
+  "placeMinimal": "fayilolin tsarin kansa",
+  "placeProjects": "manyan fayilolin aikin",
+  "placeTmpdir": "babban fayil na wucin gadi ($TMPDIR)",
+  "cardStdin": "Nau'i: shigarwa ga shirin da yake gudana tuni",
+  "cardEnvironment": "Muhalli: {environment}"
 }
