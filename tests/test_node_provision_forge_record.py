@@ -820,6 +820,25 @@ def test_a_release_that_did_not_take_the_last_plan_is_an_error_until_it_does(rel
     finished(released, main)
 
 
+def test_released_mirror_retry_needs_the_records_plan(released, fleet):  # noqa: F811
+    record = make_record(released, "record")
+    peer = {"node": record, "name": "record"}
+    fleet["paired"][record] = peer
+    assert ForgeService.on(record=(record, "record")) == 0
+    released.failing_migrations = 1
+    assert provision(released) == 1
+    assert released.role(NEW) == "mirror" and NEW in released.running
+    assert released.mirrored == []
+
+    del fleet["paired"][record]
+    assert provision(released) == 1
+    assert released.mirrored == [] and released.advertised[NEW] == "mirror"
+
+    fleet["paired"][record] = peer
+    assert provision(released) == 0
+    finished(released, record)
+
+
 def test_a_release_whose_forge_is_off_is_not_turned_on(released):
     make_record(released, MAIN)
     with released.on(NEW):
