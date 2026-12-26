@@ -737,10 +737,11 @@ jobs:
         id: docs-assets
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
-          from dreamference.runner.docs_index_setup import DOCS_LIB_DIR, DOCS_MODEL_DIR
+          from dreamference.runner.docs_index_setup import DOCS_LIB_DIR, DOCS_MODEL_DIR, OCR_DIR
 
           print(f"lib-dir={DOCS_LIB_DIR}")
           print(f"model-dir={DOCS_MODEL_DIR}")
+          print(f"ocr-dir={OCR_DIR}")
           PY
       - name: Cache pinned file index assets
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -748,6 +749,7 @@ jobs:
           path: |
             ${{ steps.docs-assets.outputs.lib-dir }}
             ${{ steps.docs-assets.outputs.model-dir }}
+            ${{ steps.docs-assets.outputs.ocr-dir }}
           key: docs-assets-${{ runner.arch }}-${{ hashFiles('dreamference/runner/docs_index_setup.py') }}
       # Only the registry is cached: Codex's target directory runs to many gigabytes, past what the
       # Actions cache holds. rustup fetches the toolchain codex-rs/rust-toolchain.toml pins.
@@ -916,13 +918,20 @@ jobs:
         run: ~/.cargo/bin/cargo test --release --locked
       # Use the pinned, checksum-verified PDFium from Build ragon. That build can succeed
       # even if the runtime download fails, so verify the install stamp before testing. The
-      # model-backed retrieval cases use the release build's pinned model.
+      # model-backed retrieval cases use the release build's pinned model, and the scanned pages its
+      # pinned OCR: under the release gate the OCR test fails instead of skipping (tracker #3539).
       - name: Test the local file index
         working-directory: ragon-docs-rs
         env:
           RAGON_DOCS_MODEL_DIR: ${{ steps.docs-assets.outputs.model-dir }}
+          RAGON_DOCS_OCR_DIR: ${{ steps.docs-assets.outputs.ocr-dir }}
+          RAGON_RELEASE_GATE: "1"
         run: |
           test -s "$RAGON_DOCS_MODEL_DIR/model.onnx"
+          # Leptonica loads these two system codecs.
+          dpkg -s libgif7 libwebpmux3 >/dev/null 2>&1 || {
+            sudo apt-get update -q && sudo apt-get install -y libgif7 libwebpmux3
+          }
           RAGON_DOCS_LIB_DIR="$(python - <<'PY'
           import platform
           from pathlib import Path
@@ -936,6 +945,9 @@ jobs:
           stamp = Path(DocsIndexSetup.stamp_path(str(library)))
           if not stamp.is_file() or stamp.read_text().strip() != pin:
               raise SystemExit("Installed PDFium does not match the release pin")
+          missing = DocsIndexSetup.missing_ocr()
+          if missing:
+              raise SystemExit(f"Pinned OCR files are missing after Build ragon: {missing}")
           print(DOCS_LIB_DIR)
           PY
           )"
@@ -1373,6 +1385,37 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon" RAGON_E2E_RAGON="$bin/ragon" RAGON_REQUIRE_BUILT=1
           python -m pytest -q -rs tests/test_ragon_commands_built.py
+      # Tracker #3200: a real Firefox takes the code of `ragon browser pair`. Ubuntu's Firefox is a
+      # snap, so both programs are Mozilla's releases, pinned by SHA-256. The system libraries Firefox
+      # needs came with the sign-in step's browsers above.
+      - name: Test that ragon browser pair pairs with a real Firefox
+        timeout-minutes: 15
+        run: |
+          case "$(uname -m)" in
+            aarch64)
+              firefox_arch=linux-aarch64 driver_arch=linux-aarch64
+              firefox_sha=87a3d06b0737258f1722ec0453897a5a375ecd69f76aa0cee119e49b400dfdc4
+              driver_sha=8fd90b951422fbad5b56539fb344dff66eb3f986d615d8d6fde9f1f62dad610c ;;
+            x86_64)
+              firefox_arch=linux-x86_64 driver_arch=linux64
+              firefox_sha=59d3245692ab4522bac50a8fe06d55e5783f95fe0bae9416bc93b113d3d8bc99
+              driver_sha=e815130ea95983e162ae91843b48d3a3ce991735635fce83a647afde21e09f7e ;;
+            *) echo "::error::no Firefox pinned for $(uname -m)"; exit 1 ;;
+          esac
+          tools="$RUNNER_TEMP/real-firefox"
+          mkdir -p "$tools"
+          curl -fsSL --retry 3 -o "$tools/firefox.tar.xz" \
+            "https://archive.mozilla.org/pub/firefox/releases/153.9.0esr/$firefox_arch/en-US/firefox-153.9.0esr.tar.xz"
+          curl -fsSL --retry 3 -o "$tools/geckodriver.tar.gz" \
+            "https://github.com/mozilla/geckodriver/releases/download/v0.37.1/geckodriver-v0.37.1-$driver_arch.tar.gz"
+          printf '%s  %s\n' "$firefox_sha" "$tools/firefox.tar.xz" "$driver_sha" "$tools/geckodriver.tar.gz" \
+            | sha256sum -c
+          tar -xJf "$tools/firefox.tar.xz" -C "$tools"
+          tar -xzf "$tools/geckodriver.tar.gz" -C "$tools"
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          export PATH="$tools/firefox:$tools:$PATH" RAGON_BIN="$bin/ragon"
+          RAGON_REQUIRE_BUILT=1 RAGON_REQUIRE_FIREFOX=1 python -m pytest -q -rs \
+            tests/test_firefox_extension_idle.py::test_the_pair_command_pairs_with_a_real_firefox
       # Off unless the caller sets check_no_codex_signin: the built ragon, run under strace against a
       # loopback gate, must never read ~/.codex/auth.json and must send no usage analytics. The
       # script fails (never skips) without the binary, strace or rustc.
