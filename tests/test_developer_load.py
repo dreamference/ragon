@@ -364,28 +364,28 @@ def power_case(clients, monkeypatch, change=lambda streams: streams):
     streams = []
     for seat in range(clients):
         stream = [
-            dict(
-                seat=seat,
-                phase="warm",
-                turn=0,
-                start=base - 2,
-                first=base - 1.9,
-                end=base - 1,
-                pause_s=0,
-            )
+            {
+                "seat": seat,
+                "phase": "warm",
+                "turn": 0,
+                "start": base - 2,
+                "first": base - 1.9,
+                "end": base - 1,
+                "pause_s": 0,
+            }
         ]
         for k in range(1, 30):
             start = stream[-1]["end"] + 0.5
             stream.append(
-                dict(
-                    seat=seat,
-                    phase="load",
-                    turn=k % 6,
-                    start=start,
-                    first=start + 0.1,
-                    end=start + 1,
-                    pause_s=0.5,
-                )
+                {
+                    "seat": seat,
+                    "phase": "load",
+                    "turn": k % 6,
+                    "start": start,
+                    "first": start + 0.1,
+                    "end": start + 1,
+                    "pause_s": 0.5,
+                }
             )
         streams.append(stream)
     streams = change(streams)
