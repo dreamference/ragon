@@ -24,6 +24,7 @@ from dreamference.advisor import (
 )
 from dreamference.advisor.link_authorization import STATE_REL
 from dreamference.advisor.model_source import ModelSource
+from dreamference.advisor.service import WINDOWS_DISABLED
 from dreamference.advisor.stage_answers import StageAnswers
 from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR, StageLayout
 from dreamference.advisor.stage_record import StageRecord
@@ -192,7 +193,10 @@ class AdvisorCommand:
             args = cls._parser(env.windows, env.chain is not None).parse_args(list(argv))
             machines = cls._machines(args)
         except AdvisorUsageError:
-            print(WINDOWS_USAGE if env.windows else CHAIN_USAGE if env.chain else USAGE)
+            if env.windows and not env.windows_pair_enabled:
+                print(WINDOWS_DISABLED)
+            else:
+                print(WINDOWS_USAGE if env.windows else CHAIN_USAGE if env.chain else USAGE)
             return USAGE_EXIT
         service = AdvisorService(env.chain if machines and env.chain else env)
         handlers: dict[str, Callable[[], int]] = {

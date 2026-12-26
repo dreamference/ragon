@@ -15,6 +15,7 @@ from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.link_authorization import (
     ACCESS_STAYS,
     LEFT_OVER,
+    LOCK_NAME,
     LinkAuthorization,
 )
 from dreamference.advisor.link_binding import (
@@ -25,6 +26,7 @@ from dreamference.advisor.link_binding import (
     LinkBinding,
 )
 from dreamference.advisor.model_hash_error import ModelHashError
+from dreamference.advisor.native_node import WINDOWS_LATER
 from dreamference.advisor.optional_output import OptionalOutput
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.process_engine import LINK_PORT
@@ -40,7 +42,7 @@ from dreamference.advisor.system import TEXT_TARGET
 from dreamference.advisor.windows_pair_files import SERVES, STARTING, STOPPED, WindowsPairFiles
 from dreamference.advisor.windows_service_manager import LINK_RULE, WindowsServiceManager
 
-WINDOWS_DISABLED: Final = "Enable [features] advisor_windows_pair for Windows Advisor Preview."
+WINDOWS_DISABLED: Final = f"{WINDOWS_LATER} Nothing was changed."
 _STOP: Final = "stop"
 WINDOWS_SPLIT: Final = "24"  # the first layer of half 1 in the packed halves
 WITHOUT_ADVICE: Final = "Sessions can continue without advice."
@@ -437,7 +439,11 @@ class AdvisorService:
     def text_only(self, on: bool) -> int:
         """Switches the box to text-only (`on`) or back; records what it changed."""
         if self.env.windows:
-            self.say("The Advisor text-only setting is available on systemd hosts.")
+            self.say(
+                "The Advisor text-only setting is available on systemd hosts."
+                if self.env.windows_pair_enabled
+                else WINDOWS_DISABLED
+            )
             return 1
         with LinkAuthorization.lock(self.env.root):  # a setup or remove writes the same record
             if AdvisorState.damaged(self.env.root):
@@ -516,10 +522,13 @@ class AdvisorService:
         return whole
 
     def _not_set_up(self, missing: str = "") -> int:
+        how = "Run: ragon-admin advisor setup --half {0,1} --peer NAME"
+        if self.env.windows and not self.env.windows_pair_enabled:
+            how = WINDOWS_LATER
         self.say(
             f"Advisor (Preview): not available on this box: {missing}."
             if missing
-            else "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
+            else f"Advisor (Preview): not set up. {how}"
         )
         if self.env.chain is not None:
             self.say("With three Macs, on each of them: ragon-admin advisor setup --machines A B C")
@@ -543,6 +552,9 @@ class AdvisorService:
 
     def remove(self, purge: bool = False) -> int:
         """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
+        if self._windows_has_none():
+            self.say(WINDOWS_DISABLED)
+            return 0
         with LinkAuthorization.lock(self.env.root) as box_held:
             return self._remove(purge, box_held=box_held)
 
@@ -743,6 +755,22 @@ class AdvisorService:
             state.write(self.env.root)
             raise
 
+    def _windows_has_none(self) -> bool:
+        """Whether this is a Windows box with the preview off and nothing of an Advisor on it.
+
+        Then a stop or a removal has nothing to do, and it does not take the lock, which makes files.
+        A lock file in the profile proves nothing: every start of a model server makes it.
+
+        Raises:
+            OSError: The service manager did not answer.
+        """
+        manager = self.env.windows_service
+        if not self.env.windows or self.env.windows_pair_enabled or manager is None:
+            return False
+        if any(path.name != LOCK_NAME for path in self.env.root.glob("*")):
+            return False
+        return not manager.machine_path().exists() and not manager.exists()
+
     def windows_control(self, operation: str) -> int:
         """Run a local Windows service action, allowing stop with the preview disabled.
 
@@ -752,15 +780,23 @@ class AdvisorService:
         if manager is None or (operation != _STOP and not self.env.windows_pair_enabled):
             self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
             return 1
+        missing = (
+            "Set up the Windows Advisor stage first."
+            if self.env.windows_pair_enabled
+            else WINDOWS_DISABLED
+        )
         actions = {"start": manager.start, _STOP: manager.stop, "restart": manager.restart}
         try:
+            if self._windows_has_none():
+                self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
+                return 1
             with LinkAuthorization.lock(self.env.root):
                 stage = OwnStage(self.env.root, manager)
                 refusal = self._not_ours(stage) if stage.registered and not stage.ours() else ""
                 if not stage.registered or (
                     operation != _STOP and not refusal and not stage.state.installed
                 ):
-                    refusal = "Set up the Windows Advisor stage first."
+                    refusal = missing
                 if refusal:
                     self.say(f"{refusal} {WITHOUT_ADVICE}")
                     return 1

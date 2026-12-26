@@ -168,6 +168,55 @@ A session belongs to the pairing it started under. After this box is set up with
 - Set `advisor_stream = true` under `[features]` in the Dreamference config to see the advice as the pair hands it over, in the terminal and in the desktop and web windows of the session. Skipping the question stops the work of both boxes, and an answer that breaks off shows “the advisor did not answer”. An answer in the wrong form is asked for once more, within the same time limit, and starts on a new line. A terminal that has no room for the text for a moment gets the rest when it has; one that takes no more text by the time limit ends `ragon advise` with an error. After a skip or the time limit `ragon advise` starts no further text of the answer and ends at once with status 1; the one text that the system was already writing may still appear, whole or cut off. This holds for the last text too; a skip after it is written comes too late, and the answer counts. It is off by default, and the answer then appears when it is whole.
 - `ragon node use <node>` warns before a coding session starts on the advisor node: it slows every consult, but the session still runs.
 
+## Two Windows nodes (preview, for development)
+
+Ragon 0.9.12 has no Advisor on Windows; it comes in 0.9.13. `[features] advisor_windows_pair` stays off, and the user page names no switch. Without it every `ragon-admin advisor` command on a Windows box says that the Advisor for Windows comes in 0.9.13 and changes nothing. Only `stop`, `status` and `remove` still work on what an earlier setup left: a registered stage, the `RagonAdvisor` folder, or a file in this profile's Advisor folder other than `link.lock`. The rest of this section is with the switch on.
+
+The native Windows node includes `ragon-admin` and the runtime it needs. Setup also needs the node’s engine program, `ragon-advisor-packed.exe`. After installing the node, open a new PowerShell window as administrator on each computer.
+
+Both computers need the native Ragon node, each paired with the other. The preview is off until you switch it on in `~/.config/dreamference/config.toml` on both:
+
+```toml
+[features]
+advisor_windows_pair = true
+```
+
+### Disk space and time
+
+Setup makes each computer's half of the model on that computer. It downloads the published model from Hugging Face one file at a time, checks each file, converts it and deletes it before the next. Each computer needs:
+
+- **About 100 GB of free disk space.** Setup checks this first and stops when there is less. About 89 GB stay in use afterwards.
+- **A download of 204 GB.** Both computers download all of it, because every file holds parts of both halves. That takes about 30 minutes at 1 Gbit/s and about 5 hours at 100 Mbit/s. The conversion comes on top: about 10 seconds for each of the 33 files on a fast Linux computer, so about 6 minutes in all. Only two files were timed, and none on Windows yet.
+
+When setup is interrupted, start it again. It keeps the converted files that are complete and goes on with the next one. If a converted file is not exactly the expected one, setup stops and does not use it.
+
+### Running the pair
+
+Use the paired node names in place of `FIRST` and `SECOND`. Run these commands in order:
+
+1. On the first computer, run `ragon-admin advisor setup --half 0 --peer SECOND`. It offers its half and exits when the other computer has no offer yet.
+2. On the second computer, run `ragon-admin advisor setup --half 1 --peer FIRST`.
+3. Repeat the first command on the first computer to finish the pair.
+
+Each computer then runs its half, the program `ragon-advisor-packed.exe` of the node, as the Windows service `RagonAdvisor`, under an account of its own. The service starts only when you start it, also after a restart of the computer.
+
+On the computer with the second half (`--half 1`), setup opens TCP port 7611 in the Windows firewall, so that the other computer can reach it. The rule `Ragon-Advisor-Link` allows incoming connections to `ragon-advisor-packed.exe` only, on private and domain networks, from any address there. The two halves recognize each other by their pairing keys. Setup says this before it opens the port, and `ragon-admin advisor remove` closes it again. The first half opens nothing.
+
+`ragon-admin advisor status` has a line for each half, for example:
+
+```text
+Windows service: running.
+Stage 0 on this box: loaded, but without the other half (the link was lost).
+Stage 1 on SECOND: not connected.
+Sessions can continue without advice.
+```
+
+When the other computer is off, restarts or loses the network, the session goes on. It shows “The advisor did not answer. Continuing without advice.” each time it wanted to ask. The first half connects again by itself.
+
+With the switch off, nothing is installed, started or opened to the network, and the node refuses the other computer's requests. Switching the preview off does not stop a half that runs. To end a pair, run `ragon-admin advisor remove` on both computers. It deletes the service, its key, its firewall rule and what the node answered with. Uninstalling the node deletes the same on that computer, but not the pairing on the other one.
+
+An update of the node stops the advisor. Both halves have to run the same engine program, so update both computers and set both up again.
+
 ## The packed halves of a Windows pair
 
 The Windows engine opens packed weights (`ragon-advisor-nvfp4-i8-v2`), not the published checkpoint. The packed halves are published nowhere: setup makes this box's half with `WindowsPairSource`, which packs a file when the model store asks for it.

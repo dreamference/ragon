@@ -3543,6 +3543,8 @@ class DreamferenceCLIController:
             "advisor", help="Set up, check or remove the Advisor (two-box larger model)"
         )
         advisor_subparsers = advisor_parser.add_subparsers(dest="advisor_command")
+        # On Windows, and with the switch for three Macs on, AdvisorCommand checks the words itself.
+        advisor_strict = not advisor_chain and sys.platform != _WINDOWS
         advisor_setup_parser = advisor_subparsers.add_parser(
             "setup",
             help="Measure the link, download the model (every box keeps all its weight files), "
@@ -3553,11 +3555,11 @@ class DreamferenceCLIController:
             "--half",
             type=int,
             choices=(0, 1),
-            required=not advisor_chain,
+            required=advisor_strict,
             help="Which half of the model this box runs (0 or 1)",
         )
         advisor_setup_parser.add_argument(
-            "--peer", required=not advisor_chain, help="The other advisor box"
+            "--peer", required=advisor_strict, help="The other advisor box"
         )
         if advisor_chain:
             advisor_setup_parser.add_argument(

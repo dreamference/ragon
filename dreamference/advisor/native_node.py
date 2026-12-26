@@ -17,19 +17,25 @@ from dreamference.node.node_pairing import KEY_COMMENT
 SERVED: Final = re.compile(r'(?P<program>[^\\/" ]+?)(?:\.exe)?(?:\\")? node serve-job --key ', re.I)
 NATIVE: Final[str] = "ragon"
 WINDOWS: Final[str] = "win32"
+WINDOWS_LATER: Final[str] = "The Advisor for Windows comes in Ragon 0.9.13."
 
 
 class NativeNode:
     """Tells a box whose node program does not answer the Advisor's requests."""
 
     @staticmethod
-    def refusal(box: str) -> str:
-        """The one sentence setup prints about `box`."""
+    def refusal(box: str, platform: str = sys.platform) -> str:
+        """What setup prints about `box`; a Windows half that is being set up is told how to go on."""
+        hint = (
+            "A Windows node answers once [features] advisor_windows_pair is on there and "
+            "this setup ran there too: run it there, and then here again"
+            if platform == WINDOWS
+            else WINDOWS_LATER
+        )
         return (
             f"{box} cannot be half of an Advisor pair, because its node program (the native Windows "
             "node, or an older Ragon) does not answer the Advisor's requests; nothing was fetched or "
-            "started. A Windows node answers once [features] advisor_windows_pair is on there and "
-            "this setup ran there too: run it there, and then here again"
+            f"started. {hint}"
         )
 
     @staticmethod

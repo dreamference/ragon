@@ -65,9 +65,11 @@ try {
             throw "ragon-admin $Words returned $LASTEXITCODE ($Expected expected): $Said"
         }
     }
-    Check-Advisor @("advisor", "setup", "--half", "0", "--peer", "SECOND") 1 "Enable [features] advisor_windows_pair"
-    Check-Advisor @("advisor", "status") 3 "not set up"
-    Check-Advisor @("advisor", "remove") 0 "Advisor removed"
+    # Without the switch 0.9.12 has no Advisor on Windows; the runtime that 0.9.13 needs is checked below.
+    $Later = "The Advisor for Windows comes in Ragon 0.9.13."
+    Check-Advisor @("advisor", "setup", "--half", "0", "--peer", "SECOND") 1 $Later
+    Check-Advisor @("advisor", "status") 3 "not set up. $Later"
+    Check-Advisor @("advisor", "remove") 0 $Later
     & "$Bin\advisor-runtime\python.exe" -c "import torch; from safetensors.torch import save; from dreamference.advisor.windows_pair_storage import WindowsPairStorage; assert save(WindowsPairStorage.encode('matrix', torch.ones((1,16), dtype=torch.bfloat16)))"
     if ($LASTEXITCODE) { throw "the packaged runtime cannot convert Advisor weights" }
 } finally {

@@ -1023,7 +1023,7 @@ def test_windows_pair_requires_opt_in(env, windows_scm, setting, tmp_path, monke
     env.windows_pair_enabled = default.windows_pair_enabled
     assert default.windows
     assert run(env, "setup", "--half", "0", "--peer", "stage-b") == 1
-    assert "advisor_windows_pair" in capsys.readouterr().out
+    assert "comes in Ragon 0.9.13" in capsys.readouterr().out
     assert run(env, "start") == 1
     assert run(env, "restart") == 1
     assert windows_scm.commands == []
@@ -1924,6 +1924,99 @@ def no_box_folder(windows_box):
     folder = WindowsServiceManager.machine_path()
     shutil.rmtree(folder)
     return folder
+
+
+LATER = "The Advisor for Windows comes in Ragon 0.9.13."
+
+
+@pytest.fixture(params=[None, "", "advisor_windows_pair = false", 'advisor_windows_pair = "true"'])
+def windows_release(request, env, no_box_folder, monkeypatch, tmp_path):
+    """`ragon-admin advisor` of a Windows box without the switch; gives its exit code for some words.
+
+    The words go through the real parser and the settings file through the real reader.
+    """
+    settings = tmp_path / "ragon.toml"
+    if request.param is not None:
+        settings.write_text(f"[features]\n{request.param}\n", encoding="utf-8")
+    for module in (advisor_command, dreamference_cli_controller):
+        monkeypatch.setattr(module, "_WINDOWS", sys.platform)
+    monkeypatch.setattr(SshLinkProbe, "measure", lambda *_: pytest.fail("it asked the other box"))
+
+    def command(*words: str) -> int:
+        with pytest.raises(SystemExit) as info:
+            dreamference_cli_controller.DreamferenceCLIController.run_cli(
+                ["--config", str(settings), "advisor", *words]
+            )
+        return info.value.code
+
+    return command
+
+
+def _seen(tmp_path: Path, scm: FakeWindowsSCM) -> tuple[object, ...]:
+    """Every file of the profile and of the box, the service, the access lists and the changes asked for."""
+    files = {
+        str(path): path.read_bytes() if path.is_file() else None
+        for folder in {tmp_path, Path.home()}
+        for path in folder.rglob("*")
+    }
+    asked = [argv for argv in scm.commands if argv[1:2] != ["query"]]
+    access = {path: list(entries) for path, entries in scm.access.items()}
+    return files, (scm.image, scm.name, scm.running), access, asked
+
+
+@pytest.mark.parametrize(
+    ("words", "code"),
+    [
+        (("setup", "--half", "0", "--peer", "SECOND"), 1),
+        (("setup", "--half", "1", "--peer", "FIRST"), 1),
+        (("setup",), 2),
+        (("start",), 1),
+        (("stop",), 1),
+        (("restart",), 1),
+        (("status",), 3),
+        (("remove",), 0),
+        (("remove", "--purge"), 0),
+        (("text-only", "on"), 1),
+        (("text-only", "off"), 1),
+    ],
+    ids=lambda value: " ".join(value) if isinstance(value, tuple) else "",
+)
+def test_without_the_switch_windows_has_no_advisor_and_every_command_says_when_it_comes(
+    windows_release, windows_box, tmp_path, words, code, capsys
+):
+    """Ragon 0.9.12 has no Advisor on Windows: a command changes nothing and names 0.9.13."""
+    before = _seen(tmp_path, windows_box)
+    assert windows_release(*words) == code
+    said = "".join(capsys.readouterr())
+    assert said.count(LATER) == 1, said
+    # Nor does it send anybody to the switch, to a setup or to a removal.
+    assert not re.search(r"advisor_windows_pair|\[features\]|preview off|setup|removed", said, re.I)
+    assert _seen(tmp_path, windows_box) == before
+
+
+def _model_kept(env, scm):
+    assert run(env, "remove") == 0
+    assert model_files(env)
+
+
+def _only_the_offer(env, scm):
+    assert run(env, "remove", "--purge") == 0
+    WindowsPairFiles(env.windows_service).offer(env.keys.own_public())
+    shutil.rmtree(env.root)
+
+
+@pytest.mark.parametrize("arrange", [None, _model_kept, _only_the_offer])
+def test_without_the_switch_an_earlier_windows_setup_can_still_be_removed(
+    env, windows_box, windows_setup, arrange
+):
+    """Whoever tried the pair gets rid of all of it: the service, the model and the offer."""
+    assert run(env, *windows_setup) == 0
+    if arrange:
+        arrange(env, windows_box)
+    env.windows_pair_enabled = False
+    assert run(env, "remove", "--purge") == 0
+    assert windows_box.image is None and model_files(env) == []
+    assert _offer(windows_box) is None
 
 
 @pytest.mark.parametrize("profile", ["the same profile", "another profile"])
