@@ -345,7 +345,7 @@ class ProcessAdvisorEngine:
                     return ""
             if loading and LOADED.search(self._tail(log, logged)):
                 loading, limit, began = False, NEXT_WAIT_S + GIVE_UP_S, time.monotonic()
-                doing = f" after its load: it was still waiting for stage {half + 1}"
+                doing = f" after its load: it listens only once stage {half + 1} is there"
             if time.monotonic() - began > limit:
                 missing = self._missing(argv, half) if between else ""
                 return (
