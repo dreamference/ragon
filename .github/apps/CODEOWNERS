@@ -1187,6 +1187,9 @@
 /.github/workflows/launcher-macos.yml           @dreamference/release @dreamference/quality
 /.github/workflows/rel11-windows-sidecars.yml   @dreamference/release @dreamference/quality
 /.github/workflows/windows-sidecars.yml          @dreamference/release @dreamference/quality
+/.github/ci-requirements/windows-advisor-builder.txt @dreamference/release
+/.github/ci-requirements/windows-advisor.txt     @dreamference/release
+/scripts/package_windows_advisor.py              @dreamference/release
 /scripts/windows_sidecars.py                     @dreamference/release
 /scripts/windows/vcpkg_checkout.py                @dreamference/release @dreamference/quality
 /tests/test_vcpkg_checkout.py                     @dreamference/release @dreamference/quality
