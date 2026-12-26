@@ -332,7 +332,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         };
         let manifest = self.check(&previous, None)?;
         files::manifest(self.layout, &record.installed)?;
-        self.guard_space(0, &files::saved_paths(&self.saved(&previous.id)?)?, false)?;
+        self.guard_space(0, &self.saved_paths(&previous.id)?, false)?;
         self.host.guards()?;
         self.host.busy()?;
         Ok(Plan {
@@ -425,7 +425,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             asked_by,
         )?;
         let prepared = files::preallocate(&self.layout.reserve(), self.layout.reserve_bytes)
-            .and_then(|()| files::saved_paths(&self.saved(&now.previous.id)?))
+            .and_then(|()| self.saved_paths(&now.previous.id))
             .and_then(|paths| files::save(&self.layout.saved(&now.installed.id), &paths));
         if let Err(why) = prepared {
             return Err(self.abandon(record, &why));
@@ -499,7 +499,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 }
                 let target = target(&record);
                 let checked = self.check(&target, None);
-                if let Err(why) = checked.and_then(|_| self.saved_is_ours()) {
+                if let Err(why) = checked.and_then(|_| self.can_return_to(&target)) {
                     return self.go_back(record, &why);
                 }
                 if record.retries == 0 {
@@ -615,6 +615,10 @@ impl<H: Host + ?Sized> Engine<'_, H> {
 
     /// Start the version that was installed before, with its files outside the generations.
     fn go_back(&mut self, mut record: Record, why: &str) -> Result<Outcome> {
+        let manifest = match self.can_return_to(&record.installed) {
+            Ok(manifest) => manifest,
+            Err(error) => return self.repair(record, &format!("{why}; then {error}")),
+        };
         record.returning = true;
         record.state = State::Held;
         self.write(&record)?;
@@ -630,10 +634,6 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 &format!("{why}; then a saved file could not be restored: {error}"),
             );
         }
-        let manifest = match files::manifest(self.layout, &record.installed) {
-            Ok(manifest) => manifest,
-            Err(error) => return self.repair(record, &format!("{why}; then {error}")),
-        };
         let started = self.try_start(&record.installed.clone(), &manifest);
         if record.operation == Some(Operation::Update) {
             record.leftovers.push(target(&record).id);
@@ -653,6 +653,10 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     /// An interrupted rollback from a version that was already broken ends on its target.
     fn stay(&mut self, record: Record, why: &str) -> Result<Outcome> {
         let target = target(&record);
+        let manifest = match self.can_return_to(&target) {
+            Ok(manifest) => manifest,
+            Err(error) => return self.repair(record, &format!("{why}; then {error}")),
+        };
         if let Err(error) = self.host.stop() {
             return self.repair(
                 record,
@@ -665,7 +669,6 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 &format!("{why}; then a saved file could not be restored: {error}"),
             );
         }
-        let manifest = files::manifest(self.layout, &target)?;
         let failed = self.try_start(&target, &manifest).err();
         self.commit(record, failed)
     }
@@ -739,6 +742,19 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     fn saved(&self, id: &str) -> Result<PathBuf> {
         self.saved_is_ours()?;
         Ok(self.layout.saved(id))
+    }
+
+    /// The files that [`Engine::restore`] writes for the version `id`, when every copy of them is good.
+    fn saved_paths(&self, id: &str) -> Result<Vec<PathBuf>> {
+        files::saved_paths(&self.saved(id)?)
+    }
+
+    /// All that is read to start `version` again, with its files outside the generations. Whoever goes back
+    /// or stays asks before the stop: what runs then goes on when the answer is no.
+    fn can_return_to(&self, version: &Generation) -> Result<Manifest> {
+        self.saved_paths(&version.id)
+            .map_err(|error| format!("a saved file could not be restored: {error}"))?;
+        files::manifest(self.layout, version)
     }
 
     /// Put the copies saved for the version `id` back.

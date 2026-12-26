@@ -305,7 +305,9 @@ impl<'a> Machine<'a> {
                 (self.trusted)(folder).map_err(|why| not_taken(folder, &why))?;
             }
         }
-        ours::check(&layout.state, &self.trusted).map_err(|why| not_taken(&layout.state, &why))
+        ours::check(&layout.state, &self.trusted)
+            .and_then(|()| ours::no_other_names(&layout.state))
+            .map_err(|why| not_taken(&layout.state, &why))
     }
 
     /// What is written down about the services was written by us. Asked before it is read or added to.
@@ -745,6 +747,8 @@ impl Host for Machine<'_> {
     }
     fn guard_starts(&mut self, on: bool) -> Result<()> {
         if on {
+            self.own_services()?;
+            ours::no_other_names(&self.place.layout(self.folders).state)?;
             // The guards first: they refuse before they change anything.
             self.starts(Starts::Guard)?;
             self.with_job(|job| job.enable())?;

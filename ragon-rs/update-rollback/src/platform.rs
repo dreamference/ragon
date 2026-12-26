@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The two folders that no version before this one knows.
+#[derive(Clone, Debug)]
 pub struct Folders {
     pub generations: PathBuf,
     pub state: PathBuf,

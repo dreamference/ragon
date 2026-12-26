@@ -120,6 +120,18 @@ mod unix {
     }
 
     pub(crate) fn set_access(path: &Path, access: &str) -> io::Result<()> {
+        let (mode, owner, group) = read_access(access)?;
+        // The owner first: changing it clears the set-user-id bit.
+        std::os::unix::fs::chown(path, Some(owner), Some(group))?;
+        fs::set_permissions(path, Permissions::from_mode(mode))
+    }
+
+    /// Whether [`set_access`] understands `access`.
+    pub(crate) fn check_access(access: &str) -> io::Result<()> {
+        read_access(access).map(|_| ())
+    }
+
+    fn read_access(access: &str) -> io::Result<(u32, u32, u32)> {
         let mut parts = access.split(' ');
         let mut number = |radix| {
             parts
@@ -127,10 +139,17 @@ mod unix {
                 .and_then(|part| u32::from_str_radix(part, radix).ok())
                 .ok_or_else(|| io::Error::other("the saved access rights cannot be read"))
         };
-        let (mode, owner, group) = (number(8)?, number(10)?, number(10)?);
-        // The owner first: changing it clears the set-user-id bit.
-        std::os::unix::fs::chown(path, Some(owner), Some(group))?;
-        fs::set_permissions(path, Permissions::from_mode(mode))
+        Ok((number(8)?, number(10)?, number(10)?))
+    }
+
+    /// How many names this file has.
+    pub(crate) fn names(file: &File) -> io::Result<u64> {
+        Ok(file.metadata()?.nlink())
+    }
+
+    /// The same for the file at `path`, which need not be open to this account.
+    pub(crate) fn names_at(path: &Path) -> io::Result<u64> {
+        Ok(fs::symlink_metadata(path)?.nlink())
     }
 
     /// Readable by everybody, for a file that is new.
@@ -364,14 +383,15 @@ mod unix {
             .into())
     }
 
-    /// Only `account`, root without one, may open the lock of its service; `anybody` opens it to all.
+    /// Only `account`, root without one, may open the lock of its service; `anybody` opens it to all. The
+    /// rights are changed on the open file, whatever has its name by now.
     pub(crate) fn lock_belongs_to(
-        path: &Path,
+        lock: &File,
         account: Option<&str>,
         anybody: bool,
     ) -> io::Result<()> {
         if anybody {
-            return publish(path);
+            return lock.set_permissions(Permissions::from_mode(0o644));
         }
         if let Some(account) = account {
             let name = std::ffi::CString::new(account)?;
@@ -380,9 +400,9 @@ mod unix {
                 libc::getpwnam_r(name.as_ptr(), found, text, size, result)
             })?
             .ok_or_else(|| io::Error::other(format!("no account {account}")))?;
-            std::os::unix::fs::chown(path, Some(user.user), None)?;
+            std::os::unix::fs::fchown(lock, Some(user.user), None)?;
         }
-        fs::set_permissions(path, Permissions::from_mode(0o600))
+        lock.set_permissions(Permissions::from_mode(0o600))
     }
 
     /// The account that owns `path`.
@@ -749,14 +769,14 @@ mod windows {
     use windows_sys::Win32::Security::{
         DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetFileSecurityW,
         LookupAccountNameW, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-        SetFileSecurityW,
+        SetFileSecurityW, SetKernelObjectSecurity,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, GetDiskFreeSpaceExW,
         GetDriveTypeW, GetFileInformationByHandle, GetVolumeInformationW,
         GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, MOVEFILE_REPLACE_EXISTING,
-        MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        MOVEFILE_WRITE_THROUGH, MoveFileExW, WRITE_DAC,
     };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -891,6 +911,11 @@ mod windows {
 
     pub(crate) fn set_access(path: &Path, access: &str) -> io::Result<()> {
         set_rights(path, access, RIGHTS)
+    }
+
+    /// Whether [`set_access`] understands `access`.
+    pub(crate) fn check_access(access: &str) -> io::Result<()> {
+        with_descriptor(access, |_| 1)
     }
 
     /// Only the parts that `parts` names are changed, and nothing below a folder.
@@ -1140,22 +1165,46 @@ mod windows {
     /// An administrator owns this file, nobody else can remove it or change its rights, and it has no
     /// other name. Another account may write into it, as [`lock_belongs_to`] lets that of a service.
     pub(crate) fn is_only_its_owners(path: &Path) -> io::Result<bool> {
-        // It asks for no right to the content, so it opens also what a service holds alone.
-        let file = OpenOptions::new()
+        let file = open_to_look(path)?;
+        let access = access(path, &file.metadata()?)?;
+        Ok(names(&file)? == 1 && sddl::administrators_alone_write(&access, true))
+    }
+
+    /// It asks for no right to the content, so it opens also what a service holds alone.
+    fn open_to_look(path: &Path) -> io::Result<File> {
+        OpenOptions::new()
             .access_mode(FILE_READ_ATTRIBUTES)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
+            .open(path)
+    }
+
+    /// How many names the file at `path` has.
+    pub(crate) fn names_at(path: &Path) -> io::Result<u64> {
+        names(&open_to_look(path)?)
+    }
+
+    /// The same for an open file.
+    pub(crate) fn names(file: &File) -> io::Result<u64> {
         // SAFETY: a zeroed structure of numbers is valid, and the call fills it.
         let mut data: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: `file` owns a live handle, and `data` lives through the call.
         done(unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &raw mut data) })?;
-        let access = access(path, &file.metadata()?)?;
-        Ok(data.nNumberOfLinks == 1 && sddl::administrators_alone_write(&access, true))
+        Ok(data.nNumberOfLinks.into())
+    }
+
+    /// As [`open_to_look`], to change who may use the file too. A link is opened itself, and that is no plain
+    /// file.
+    pub(crate) fn open_for_rights(path: &Path) -> io::Result<File> {
+        OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | WRITE_DAC)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
     }
 
     /// Only `account`, the administrators and the system may open the lock of a service. `account` may
-    /// also write into it: whoever may only read a file cannot keep others from reading it.
-    pub(crate) fn lock_belongs_to(path: &Path, account: &str) -> io::Result<()> {
+    /// also write into it: whoever may only read a file cannot keep others from reading it. The rights are
+    /// changed on the open file of [`open_for_rights`], whatever has its name by now.
+    pub(crate) fn lock_belongs_to(lock: &File, account: &str) -> io::Result<()> {
         let account = match account.to_lowercase().as_str() {
             "" | "localsystem" | r"nt authority\system" => None,
             r"nt authority\localservice" => Some("LS".into()),
@@ -1164,7 +1213,16 @@ mod windows {
         };
         let account = account.map_or_else(String::new, |sid| format!("(A;;FRFW;;;{sid})"));
         let access = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA){account}");
-        set_rights(path, &access, DACL_SECURITY_INFORMATION)
+        with_descriptor(&access, |descriptor| {
+            // SAFETY: `lock` owns a live handle, and `descriptor` lives through the call.
+            unsafe {
+                SetKernelObjectSecurity(
+                    lock.as_raw_handle() as _,
+                    DACL_SECURITY_INFORMATION,
+                    descriptor,
+                )
+            }
+        })
     }
 
     fn sid_of(account: &str) -> io::Result<String> {

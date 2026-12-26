@@ -8,6 +8,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 const MANIFEST: &str = "manifest.json";
+/// Said of a file that would change under its other name too.
+pub(crate) const OTHER_NAME: &str = "is another file as well";
 /// Belongs to the updater, not to a version.
 const INSTALL_LOCK: &str = ".install.lock";
 
@@ -485,26 +487,55 @@ fn read_index(folder: &Path) -> io::Result<Vec<Saved>> {
     )?)?)
 }
 
+/// The bytes of a saved file, and who may use it.
+type Content = (Vec<u8>, String);
+
+/// The path of every saved file, and what [`restore`] writes there. Whatever is wrong with a copy is found
+/// here, before the first of them is put back.
+fn read_saved(folder: &Path) -> io::Result<Vec<(PathBuf, Option<Content>)>> {
+    let mut found = Vec::new();
+    for (number, saved) in read_index(folder)?.into_iter().enumerate() {
+        let content = match saved.file {
+            None => None,
+            Some(file) => {
+                let copy = folder.join(number.to_string());
+                let bytes = fs::read(&copy)
+                    .map_err(|error| io::Error::new(error.kind(), at(&copy, error)))?;
+                if hash(&bytes) != file.sha256 {
+                    return Err(io::Error::other(format!(
+                        "the saved copy of {} was changed",
+                        saved.path.display()
+                    )));
+                }
+                os::check_access(&file.access)?;
+                Some((bytes, file.access))
+            }
+        };
+        let is_folder = |path: &Path| fs::symlink_metadata(path).is_ok_and(|data| data.is_dir());
+        if is_folder(&saved.path) {
+            return Err(io::Error::other(at(&saved.path, "is a folder now")));
+        }
+        if content.is_some() && !saved.path.parent().is_some_and(Path::is_dir) {
+            return Err(io::Error::other(at(&saved.path, "its folder is gone")));
+        }
+        found.push((saved.path, content));
+    }
+    Ok(found)
+}
+
+/// The files that [`restore`] writes or removes. Every copy is read, so that a stop can wait for the answer.
 pub(crate) fn saved_paths(folder: &Path) -> Result<Vec<PathBuf>> {
-    let index = read_index(folder).map_err(|error| at(folder, error))?;
-    Ok(index.into_iter().map(|saved| saved.path).collect())
+    let saved = read_saved(folder).map_err(|error| at(folder, error))?;
+    Ok(saved.into_iter().map(|(path, _)| path).collect())
 }
 
 /// Put the saved copies back. Safe to repeat.
 pub(crate) fn restore(folder: &Path) -> io::Result<()> {
-    for (number, saved) in read_index(folder)?.into_iter().enumerate() {
-        let Some(file) = saved.file else {
-            remove_file(&saved.path)?;
-            continue;
-        };
-        let bytes = fs::read(folder.join(number.to_string()))?;
-        if hash(&bytes) != file.sha256 {
-            return Err(io::Error::other(format!(
-                "the saved copy of {} was changed",
-                saved.path.display()
-            )));
+    for (path, content) in read_saved(folder)? {
+        match content {
+            None => remove_file(&path)?,
+            Some((bytes, access)) => put(&path, &bytes, |new| os::set_access(new, &access))?,
         }
-        put(&saved.path, &bytes, |new| os::set_access(new, &file.access))?;
     }
     Ok(())
 }
@@ -596,18 +627,42 @@ pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// The file at `path`, made if it is not there, for whoever changes its rights so that a service may use it:
+/// a plain file, and no other one as well, whose rights would change with it. The rights are changed on the
+/// returned file: whatever gets the name meanwhile keeps its own.
+pub(crate) fn open_to_give(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    let file = open_lock(path)?;
+    // A service that runs has its lock open, and nobody else can open the content then.
+    #[cfg(windows)]
+    let file = {
+        if is_gone(path) {
+            open_lock(path)?;
+        }
+        os::open_for_rights(path)?
+    };
+    only_name(&file)?;
+    Ok(file)
+}
+
+/// Refuses all but a plain file with one name.
+pub(crate) fn only_name(file: &File) -> io::Result<()> {
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a plain file"));
+    }
+    if os::names(file)? != 1 {
+        return Err(io::Error::other(OTHER_NAME));
+    }
+    Ok(())
+}
+
 /// The lock at `path`, when whoever has it is done. After `patience` it refuses and names that program by the
 /// number of [`Lock::sign`]. The file stays as it is.
 #[cfg(target_os = "linux")]
 pub(crate) fn wait(path: &Path, patience: std::time::Duration) -> Result<Lock> {
     let file = open_lock(path).map_err(|error| at(path, error))?;
     // The number is written into it, and by another name it can be anybody's file.
-    let names = file
-        .metadata()
-        .map(|data| std::os::unix::fs::MetadataExt::nlink(&data));
-    if names.map_err(|error| at(path, error))? != 1 {
-        return Err(at(path, "is another file as well"));
-    }
+    only_name(&file).map_err(|error| at(path, error))?;
     let end = std::time::Instant::now() + patience;
     loop {
         match file.try_lock() {
@@ -817,5 +872,69 @@ mod tests {
         fs::remove_file(&path).unwrap();
         drop(lock(&path).unwrap());
         drop(lock(&path).unwrap());
+    }
+
+    /// Tracker #3867: the rights change on the file that was looked at, not on what has its name by then.
+    #[cfg(unix)]
+    #[test]
+    fn a_service_is_given_the_file_that_was_looked_at() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let (other, path) = (folder.path().join("other"), folder.path().join("x.lock"));
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        fs::write(&other, "stays").unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o640)).unwrap();
+        let file = open_to_give(&path).unwrap();
+        fs::rename(&path, folder.path().join("moved")).unwrap();
+        fs::hard_link(&other, &path).unwrap();
+        for (anybody, wanted) in [(true, 0o644), (false, 0o600)] {
+            os::lock_belongs_to(&file, None, anybody).unwrap();
+            assert_eq!(mode(&folder.path().join("moved")), wanted);
+            assert_eq!(mode(&other), 0o640);
+        }
+        // The next look finds the other name, and a link or a pipe is no plain file.
+        let why = open_to_give(&path).unwrap_err().to_string();
+        assert!(why.contains("is another file as well"), "{why}");
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        open_to_give(&path).unwrap_err();
+        assert_eq!(mode(&other), 0o640);
+        assert_eq!(fs::read_to_string(&other).unwrap(), "stays");
+    }
+
+    /// Whatever [`restore`] would refuse is found by [`saved_paths`], and before the first file is written.
+    #[test]
+    fn a_saved_copy_that_cannot_be_put_back_is_found_before_the_first_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let [first, second, saved] =
+            ["first", "below/second", "saved"].map(|x| folder.path().join(x));
+        fs::create_dir(folder.path().join("below")).unwrap();
+        fs::write(&first, "old").unwrap();
+        fs::write(&second, "old").unwrap();
+        let refused = |spoil: &dyn Fn()| {
+            save(&saved, &[first.clone(), second.clone()]).unwrap();
+            fs::write(&first, "new").unwrap();
+            spoil();
+            assert!(saved_paths(&saved).is_err() && restore(&saved).is_err());
+            assert_eq!(fs::read_to_string(&first).unwrap(), "new");
+            fs::write(&first, "old").unwrap();
+        };
+        refused(&|| fs::write(saved.join("1"), "changed").unwrap());
+        refused(&|| fs::remove_file(saved.join("1")).unwrap());
+        refused(&|| fs::write(saved.join("index.json"), "[").unwrap());
+        refused(&|| {
+            let index = saved.join("index.json");
+            let mut text: serde_json::Value =
+                serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+            text[1]["file"]["access"] = "nobody knows".into();
+            fs::write(index, text.to_string()).unwrap();
+        });
+        refused(&|| {
+            fs::remove_file(&second).unwrap();
+            fs::create_dir(&second).unwrap();
+        });
+        fs::remove_dir(&second).unwrap();
+        fs::write(&second, "old").unwrap();
+        refused(&|| fs::remove_dir_all(second.parent().unwrap()).unwrap());
     }
 }
