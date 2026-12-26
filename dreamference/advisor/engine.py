@@ -3,9 +3,11 @@
 from pathlib import Path
 from typing import Protocol
 
+from dreamference.advisor.stage_record import StageRecord
+
 
 class AdvisorEngine(Protocol):
-    """The engine of one advisor half. The real one arrives behind this seam."""
+    """The engine of one advisor stage. The real one arrives behind this seam."""
 
     def unavailable(self) -> str:
         """Why this box has no engine to run, or "" when it has one."""
@@ -17,10 +19,13 @@ class AdvisorEngine(Protocol):
         """Stops the engine and any running answer; returns once their memory is free."""
 
     def healthy(self) -> bool:
-        """Whether the pair answers: this half serves and the other one replied."""
+        """Whether the setup answers: this stage serves and the others replied."""
+
+    def stages(self) -> dict[int, StageRecord | None]:
+        """What the stage of every machine runs, by stage; None for one that does not answer."""
 
     def identity(self) -> tuple[str, str]:
-        """The engine program's digest and the layers of each half; the other box must have the same."""
+        """The engine program's digest and the layers of each stage; every machine must have the same."""
 
     def endpoint(self) -> tuple[str, str]:
         """The address the loaded half answers on and the path of its pinned CA PEM ("" when none)."""

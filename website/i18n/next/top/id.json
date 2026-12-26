@@ -1,5 +1,5 @@
 {
-  "top.tagline": "Tidak ada yang keluar dari mesin.",
+  "top.tagline": "Secara bawaan, tidak ada telemetri yang keluar dari mesin.",
   "top.nav_label": "Atas",
   "top.features": "Fitur",
   "top.menu_features": "Fitur",
@@ -18,7 +18,7 @@
   "top.benchmarks": "Tolok ukur",
   "top.community": "Komunitas",
   "top.d_terminal": "Minta perubahan di repositori Anda dan tinjau diff-nya.",
-  "top.d_web": "Ask and Work di browser, hanya di mesin ini.",
+  "top.d_web": "Ask and Work di browser: hanya di mesin ini atau, di node yang membagikannya, juga dari jaringan Anda dengan akun Ragon yang dilayani UI web ini.",
   "top.d_phone": "Ajukan pertanyaan dan dapatkan baris status dari mesin.",
   "top.d_node": "Jalankan model di DGX Spark, AMD Ryzen AI Max (Linux atau Windows 11), atau Mac Apple silicon.",
   "top.d_linux": "Terhubung dari PC Linux mana pun, atau jalankan node Linux AMD Ryzen AI Max.",

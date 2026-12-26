@@ -370,6 +370,7 @@ def test_all_launcher_test_binaries_use_the_private_home_harness():
     own_home = {
         integration / "no_codex_signin.rs": '.env("HOME", &home)',
         integration / "airgapped_sandbox_network.rs": '.env("HOME", &home)',
+        integration / "code_index_session.rs": '.env("HOME", &home)',
         integration / "sandbox_workspace_write.rs": '.env("HOME", user_home)',
     }
     for proof, sets_home in own_home.items():

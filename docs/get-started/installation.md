@@ -230,8 +230,8 @@ See [Terminal agent](../terminal/overview.md) for what it can do.
 ## 5. Optional: the web UI and desktop app
 
 ```bash
-ragon web start               # Ask and Work in a browser, on this machine only
-ragon web open                # sign this machine's browser in (a link that works once)
+ragon web start               # Ask and Work in a browser
+ragon web open                # open the page in this machine's browser, where you sign in
 ragon-admin images start      # optional: image search in Ask
 ragon-admin voice start       # optional: the microphone button (speech-to-text on the CPU)
 ```
