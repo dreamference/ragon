@@ -55,6 +55,13 @@ function Test-NodeProcesses {
         New-Item -ItemType $Kind -Path $Paths.LinkBin -Value $Bin | Out-Null
         $Exe = Join-Path $Bin "ragon.exe"
         $Linked = Join-Path $Paths.LinkBin "ragon.exe"
+        # Every program that runs is a file, and a way to the node's folder whose links do not end for the installer.
+        $Far = Join-Path $Temp "far"
+        New-Item -ItemType Directory -Path "$($Paths.Root)X", $Far, (Join-Path $Paths.Root "current/engine") | Out-Null
+        foreach ($Program in $Exe, (Join-Path $Paths.Root "current/engine/ragon-serve.exe"), "$($Paths.Root)X/ragon.exe", (Join-Path $Temp "ragon.exe"), (Join-Path $Temp "cmd.exe"), (Join-Path $Temp "other.exe")) { [IO.File]::WriteAllText($Program, "") }
+        $To = $Bin
+        foreach ($Hop in 1..17) { $To = (New-Item -ItemType $Kind -Path (Join-Path $Far "$Hop") -Value $To).FullName }
+        $Endless = Join-Path $To "ragon.exe"
         $Me = "S-1-5-21-1-2-3-1001"
         $Him = "S-1-5-21-1-2-3-1002"
         $File = Join-Path $State "server.json"
@@ -139,6 +146,10 @@ function Test-NodeProcesses {
             @("a program of the node that is not listed and is in no record", @((New-Closed 40 "RAGON.exe" 140)), "", "process 40 "),
             @("the process of the record under any name", @((New-Closed 10 "System" 110)), $Record, "process 10 "),
             @("another account with the name of the job account", @((New-Row 22 1 $Exe 122 $Him $NodeJobAccount)), $Record, "process 22 .*run by $NodeJobAccount"),
+            @("a page behind links that do not end", @((New-Row 10 5 $Endless 110)), $Record, "process 10 .*it may be one of the folder: the real place of .*its links do not end"),
+            @("a page of another account behind such links, in no record", @((New-Row 10 5 $Endless 110 $Him "other")), "", "process 10 .*run by other; it may be one of the folder"),
+            @("a page whose path is not there any more", @((New-Row 10 5 (Join-Path $Temp "unplugged/ragon.exe") 110)), $Record, "process 10 .*the real place of .*cannot be read"),
+            @("a program with another name behind such links", @((New-Row 41 5 (Join-Path $To "tool.exe") 110)), "", "process 41 .*it may be one of the folder"),
             @("a record that cannot be read", $Page, '{"pid": 10', "server.json.*process 10 "),
             @("a process that cannot be opened", @(((New-Row 10 5 $Exe 110) + @{ Closed = $true })), $Record, "process 10 .*Access is denied")
         )
@@ -197,6 +208,39 @@ function Test-NodeProcesses {
             Remove-NodeWebRecord $Seen
         }
         Check "a record that took the place of the examined one is put back" "$(Test-Path -LiteralPath $File) $(@(Get-ChildItem -LiteralPath $State -Filter 'server.json*').Count)" "True 1"
+        # And one that cannot be: the record of a server that is alive is kept, and the uninstall says where. A
+        # folder has the name meanwhile, which fails on every system, or a third server's record, which stays.
+        $Read = ${function:Get-NodeWebRecord}
+        $Second = '{"pid": 50, "port": 3101, "started": "900"}'
+        $Third = '{"pid": 60, "port": 3101, "started": "950"}'
+        # Not $Record and $File, which the installer's functions name their own.
+        $First, $Place = $Record, $File
+        foreach ($Case in @(@("nothing", { New-Item -ItemType Directory -Path $Place | Out-Null }, "could not be put back .*rename it to server.json"), @("a third record", { [IO.File]::WriteAllText($Place, $Third) }, "The later one's is there"))) {
+            foreach ($Entry in "Remove-NodeWebRecord", "Uninstall-RagonNode") {
+                Reset $Page $Record
+                $Seen = Get-NodeWebRecord $File
+                $script:Between = $Case[1]
+                $Why = & {
+                    # The second server writes between the look at the record and its move, the third after it.
+                    function Get-NodeWebRecord([string]$At) {
+                        if ($At -ne $Place) { if ($script:Between) { $Put = $script:Between; $script:Between = $null; & $Put } ; return (& $Read $At) }
+                        $Now = & $Read $At
+                        if (($W.Gone[10] -or $Entry -like "Remove-*") -and $Now -and $Now.Text -ceq $First) { [IO.File]::WriteAllText($Place, $Second) }
+                        return $Now
+                    }
+                    try { if ($Entry -like "Remove-*") { Remove-NodeWebRecord $Seen } else { Uninstall-RagonNode $Paths @{} $Hooks "" $true } } catch { $_.Exception.Message }
+                }
+                $Aside = @(Get-ChildItem -LiteralPath $State -File | Where-Object { $_.Name -like "server.json.*" -and $_.Name -ne "server.json" })
+                Check "${Entry}: a record that cannot be put back over $($Case[0]) is kept" (@($Aside | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "|") $Second
+                Check "${Entry}: and named, over $($Case[0])" "$("$Why" -match $Case[2]) $($Aside.Count -and "$Why".Contains($Aside[0].FullName))" "True True"
+                if ($Case[0] -eq "a third record") { Check "${Entry}: the third record stays" ([IO.File]::ReadAllText($File)) $Third }
+                if ($Entry -like "Uninstall-*") { Check "${Entry}: over $($Case[0]), what the page started has ended and the folder stays" "$(Events)|$(Test-Path -LiteralPath $Paths.Root)|$("$Why" -match 'was removed .*nothing else was')" "removetask Ragon web (PC u)|end 10|end 11|True|True" }
+                $Aside | Remove-Item -Force
+                if (Test-Path -LiteralPath $File -PathType Container) { [IO.Directory]::Delete($File) }
+            }
+        }
+        Reset @() $Record
+        $Seen = Get-NodeWebRecord $File
         [IO.File]::SetLastWriteTimeUtc($File, [DateTime]::UtcNow.AddHours(-1))
         Remove-NodeWebRecord $Seen
         Check "the same text written again is another record" "$(Test-Path -LiteralPath $File)" "True"
@@ -240,6 +284,26 @@ function Test-NodeProcesses {
             Check "the task that the page's start writes goes" (Events) "removetask Ragon web (PC u)"
         }
 
+        # Another volume mounted in a folder: its drive, a place of its own without one, or unknown.
+        $Mounted = Join-Path $Temp "mounted"
+        [IO.File]::WriteAllText($Mounted, "")
+        $Volume = "{0b0f6c1e-0000-0000-0000-100000000000}"
+        foreach ($Case in @(@("a drive", { [pscustomobject]@{ DeviceID = "\\?\Volume$Volume\"; DriveLetter = $Temp } }, "$($Temp.Replace('\', '/'))/ragon.exe"), @("no drive", { }, "$($Mounted.Replace('\', '/'))/ragon.exe"), @("no answer", { throw "no list" }, "error"))) {
+            $Answer = $Case[1]
+            $Place = & {
+                function Get-CimInstance { param($ClassName, $ErrorAction) & $Answer }
+                function Get-Item {
+                    param([switch]$Force, [string]$LiteralPath, $ErrorAction)
+                    if ($LiteralPath -eq $Mounted) { return [pscustomobject]@{ Attributes = [IO.FileAttributes]::ReparsePoint; Target = "Volume$Volume\" } }
+                    if ($LiteralPath -eq (Join-Path $Mounted "ragon.exe")) { return [pscustomobject]@{ Attributes = [IO.FileAttributes]::Normal; Target = $null } }
+                    Microsoft.PowerShell.Management\Get-Item @PSBoundParameters
+                }
+                try { Get-NodeRealPath (Join-Path $Mounted "ragon.exe") } catch { "error" }
+            }
+            # The drive letter stands for a folder here, whose path ends without a separator.
+            Check "a mounted volume with $($Case[0])" "$Place".Replace("\", "/").Replace("//", "/") $Case[2]
+        }
+
         # The installer's own list of processes, over a machine that is made up: a row without a creation date
         # or a program stays in it.
         $Table = @($Tree.FindAll({ param($Node) $Node -is [Management.Automation.Language.HashtableAst] -and @($Node.KeyValuePairs | Where-Object { "$($_.Item1)" -in "Processes", "RemoveTask" }).Count -eq 2 }, $true))[0]
@@ -264,6 +328,10 @@ function Test-NodeProcesses {
             Stop-It
             Check "$($Case[0]) task stays" "$(Events)|$([bool]$W.Task)" "|True"
         }
+        Reset $Page $Record
+        $W.Task = & $Task $Me "conhost.exe" "--headless `"$Endless`" web serve"
+        Throws "a task whose program may be anywhere stops the uninstall" { Uninstall-RagonNode $Paths @{} $Hooks "" $true } "the real place of .*its links do not end.*Nothing was removed"
+        Check "and nothing has ended" "$(Events)|$([bool]$W.Task)|$(Test-Path -LiteralPath $Paths.Root)" "|True|True"
 
         Reset $Page $Record
         $W.Refuse = $true
@@ -276,7 +344,7 @@ function Test-NodeProcesses {
         Check "and the folder and the record stay" "$(Events)|$(Test-Path -LiteralPath $File)|$(Test-Path -LiteralPath $Paths.Root)" "removetask Ragon web (PC u)|True|True"
     } finally {
         # The junction first: what it leads to is removed below.
-        if (Test-Path -LiteralPath $Paths.LinkBin) { [IO.Directory]::Delete($Paths.LinkBin) }
+        foreach ($Junction in @($Paths.LinkBin) + @(17..1 | ForEach-Object { Join-Path $Far "$_" })) { if (Test-Path -LiteralPath $Junction) { [IO.Directory]::Delete($Junction) } }
         Remove-Item -Recurse -Force $Temp -ErrorAction SilentlyContinue
     }
 }
