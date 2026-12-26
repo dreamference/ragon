@@ -577,7 +577,7 @@ function spawnFixture() {
 
 const cases = {
   "account/state": ({ home }) => {
-    stubRagon(home, [["login", "status", "--json"], '{"reachable":true,"signedIn":true,"user":"fixture"}']);
+    stubRagon(home, [["login", "status", "--json"], '{"reachable":true,"accounts":true,"setup":false,"signedIn":true,"apiKey":false,"primaryId":"node-1","user":"fixture"}']);
     return [{}, value(expect.objectContaining({ reachable: true, signedIn: true, user: "fixture" }))];
   },
   "account/replacePassword": () => [{ username: "fixture", password: "fixture-only", newPassword: "fixture-next" }, value(expect.objectContaining({ ok: false }))],
