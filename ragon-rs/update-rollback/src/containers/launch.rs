@@ -171,7 +171,7 @@ pub(super) fn put_back(
             }
         } else {
             may()?;
-            if let Err(why) = made.check() {
+            if let Err(why) = made.check(docker) {
                 faults.push(format!("{name} was not put back: {why}"));
                 continue;
             }
@@ -223,6 +223,7 @@ impl Made {
             create["Labels"] = json!({});
         }
         create["Labels"][LABEL] = restart.into();
+        volumes(&config["MountPoints"], &mut host);
         // Docker's own choice, which is another one for every container.
         let own = |name: &Value| {
             name.as_str()
@@ -271,7 +272,11 @@ impl Made {
     }
 
     /// Refuses, with its name, what Docker or the engine would otherwise make empty or look for elsewhere.
-    fn check(&self) -> Result<()> {
+    fn check(&self, docker: Tool) -> Result<()> {
+        for name in named_volumes(&self.create) {
+            docker(&["volume", "inspect", "--format", "{{.Name}}", &name])
+                .map_err(|why| format!("its volume {name} cannot be used: {why}"))?;
+        }
         for (from, _) in binds(&self.create) {
             fs::metadata(&from).map_err(|error| at(&from, error))?;
         }
@@ -302,6 +307,53 @@ impl Made {
         }
         docker(&["start", name]).map(|_| ())
     }
+}
+
+/// Docker gives a volume without a name one of its own, which only the mounts of the container say. Name it, or
+/// the next container gets an empty one.
+fn volumes(mounted: &Value, host: &mut Value) {
+    // Docker says a target without the slash that somebody has put at its end.
+    let same = |old: &str, target: &str| old.trim_end_matches('/') == target.trim_end_matches('/');
+    let short: Vec<String> = strings(&host["Binds"])
+        .iter()
+        .filter_map(|bind| Some(bind.split(':').nth(1)?.to_string()))
+        .collect();
+    let mut long = host["Mounts"].as_array().cloned().unwrap_or_default();
+    let mounted = mounted.as_object().into_iter().flat_map(|all| all.values());
+    for mount in mounted.filter(|mount| mount["Type"] == "volume") {
+        let part = |name: &str| mount[name].as_str().filter(|part| !part.is_empty());
+        let Some((name, target)) = part("Name").zip(part("Destination")) else {
+            continue;
+        };
+        if short.iter().any(|short| same(short, target)) {
+            continue;
+        }
+        let old = long
+            .iter_mut()
+            .find(|old| same(old["Target"].as_str().unwrap_or_default(), target));
+        match old {
+            Some(old) => old["Source"] = name.into(),
+            None => long.push(json!({"Type": "volume", "Source": name, "Target": target,
+                "ReadOnly": mount["RW"] == false})),
+        }
+    }
+    if !long.is_empty() {
+        host["Mounts"] = long.into();
+    }
+}
+
+/// The volumes that Docker keeps for the container.
+fn named_volumes(create: &Value) -> Vec<String> {
+    let host = &create["HostConfig"];
+    let short = strings(&host["Binds"]).into_iter().filter_map(|bind| {
+        let (name, _) = bind.split_once(':')?;
+        (!name.starts_with('/')).then(|| name.to_string())
+    });
+    let long = host["Mounts"].as_array().into_iter().flatten();
+    let long = long
+        .filter(|mount| mount["Type"] == "volume")
+        .filter_map(|mount| Some(mount["Source"].as_str()?.to_string()));
+    short.chain(long).collect()
 }
 
 /// The folders of this machine that the container sees, and where it sees them.
@@ -470,6 +522,25 @@ mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
     use std::thread;
+
+    #[test]
+    fn a_volume_is_named_once_however_its_target_is_written() {
+        let volume = |name: &str, target: &str| json!({"Type": "volume", "Name": name, "Destination": target, "RW": false});
+        let mounted = json!({"/a": volume("va", "/a"), "/b": volume("vb", "/b"), "/c": volume("vc", "/c"),
+            "/d": {"Type": "bind", "Name": "", "Destination": "/d"}});
+        let mut host =
+            json!({"Binds": ["va:/a/:ro"], "Mounts": [{"Type": "volume", "Target": "/b/"}]});
+        volumes(&mounted, &mut host);
+        assert_eq!(
+            host["Mounts"],
+            json!([{"Type": "volume", "Target": "/b/", "Source": "vb"},
+                {"Type": "volume", "Source": "vc", "Target": "/c", "ReadOnly": true}])
+        );
+        assert_eq!(
+            named_volumes(&json!({"HostConfig": host})),
+            ["va", "vb", "vc"]
+        );
+    }
 
     /// Answers one request, and returns it.
     fn ask(answer: &'static str) -> (Result<String>, String) {

@@ -2597,6 +2597,40 @@ fn the_undo_keeps_nothing_for_another_version() {
     assert_eq!(TAGS.with_borrow(BTreeSet::len), 0);
 }
 
+/// The server `b1` was kept for the version `old`, another one has its name now, and `old` is back.
+fn replaced_server(linux: &Linux, change_first: impl FnOnce(&Path)) -> PathBuf {
+    linux.record(State::Stable);
+    change_first(&server(linux, "b1"));
+    let old = linux.generation("old");
+    let mut machine = linux.machine();
+    machine.guard_starts(true).unwrap();
+    machine.keep_containers(&linux.layout(), &old).unwrap();
+    let folder = linux.base().join("docker/containers");
+    fs::remove_dir_all(folder.join("b1")).unwrap();
+    let other = linux.container("d1", "dreamference-vllm-8000", "no");
+    change(&other, "config.v2.json", |config| {
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
+    });
+    linux.goes_to(&old, "0.9.13");
+    folder
+}
+
+/// #2021: a volume without a name of its own comes back by the one that Docker gave it.
+#[test]
+fn a_container_that_is_made_again_has_its_anonymous_volumes() {
+    let linux = Linux::new();
+    let folder = replaced_server(&linux, |server| {
+        change(server, "config.v2.json", |config| {
+            config["Config"]["Volumes"] = serde_json::json!({"/state": {}});
+            config["MountPoints"] = serde_json::json!({
+                "/state": {"Type": "volume", "Name": "v77", "Destination": "/state", "RW": true}});
+        });
+    });
+    assert_eq!(linux.started().1, Ok(()));
+    let made = json(&folder.join("new-dreamference-vllm-8000"), "config.v2.json");
+    assert_eq!(made["MountPoints"]["/state"]["Name"], "v77");
+}
+
 /// #2023: an update writes the list only when no other run is at work on the containers.
 #[test]
 fn an_update_waits_for_a_run_that_puts_containers_back() {
