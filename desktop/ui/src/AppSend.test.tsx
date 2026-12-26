@@ -1182,6 +1182,59 @@ describe("slash commands typed into the composer", () => {
     await vi.waitFor(() => expect(requests.find((request) => request.method === "thread/read" && request.params.threadId === "thread-2")?.params).toEqual({ threadId: "thread-2", includeTurns: true }));
   });
 
+  it("/agents stops a working subagent from the panel it reopens (#3338)", async () => {
+    const { requests } = await openWorkChat({ "thread/list": { data: [CHAT, SUBAGENT], nextCursor: null } });
+    const findPanel = () => host.querySelector<HTMLElement>('.subagents[aria-label="Subagents"]');
+    await vi.waitFor(() => expect(findPanel()).not.toBeNull());
+    await act(async () => { findPanel()!.querySelector<HTMLButtonElement>('[aria-label="Hide the subagents"]')!.click(); });
+    await runSlash("agents");
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: {
+        method: "turn/started", params: { threadId: SUBAGENT.id, turn: { id: "turn-scout", items: [], status: "inProgress", error: null } },
+      } } }));
+    });
+    const stop = await vi.waitFor(() => {
+      const found = Array.from(findPanel()!.querySelectorAll<HTMLButtonElement>("button")).find((entry) => entry.textContent === "Stop");
+      expect(found).toBeDefined();
+      return found!;
+    });
+    await act(async () => { stop.click(); });
+    await vi.waitFor(() => expect(requests.filter((request) => request.method === "turn/interrupt").map((request) => request.params))
+      .toEqual([{ threadId: SUBAGENT.id, turnId: "turn-scout" }]));
+  });
+
+  it("opens the waiting chat from the strip and brings that chat's approval card into view (#3476)", async () => {
+    const OTHER = { ...CHAT, id: "thread-9", name: "The other chat", preview: "The other chat" };
+    const scrolled: string[] = [];
+    const scroll = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      if (this.classList.contains("approval")) scrolled.push(this.textContent ?? "");
+    };
+    try {
+      await openWorkChat({ "thread/list": { data: [CHAT, OTHER], nextCursor: null }, "thread/read": { thread: OTHER }, "thread/resume": { thread: CHAT } });
+      const ask = (id: number, threadId: string, command: string) => ({
+        id, method: "item/commandExecution/requestApproval",
+        params: { threadId, turnId: `turn-${id}`, itemId: `item-${id}`, command, cwd: SLASH_FOLDER },
+      });
+      await act(async () => {
+        for (const payload of [ask(901, CHAT.id, "echo mine"), ask(902, OTHER.id, "echo theirs")]) {
+          window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
+        }
+      });
+      const jump = await vi.waitFor(() => {
+        const found = host.querySelector<HTMLButtonElement>('.approval-strip-thread[title="Open The other chat and jump to its approval card"]');
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      expect(host.querySelector(".approval")?.textContent).toContain("echo mine");
+      await act(async () => { jump.click(); });
+      await vi.waitFor(() => expect(host.querySelector(".approval")?.textContent).toContain("echo theirs"));
+      await vi.waitFor(() => expect(scrolled.at(-1)).toContain("echo theirs"));
+    } finally {
+      HTMLElement.prototype.scrollIntoView = scroll;
+    }
+  });
+
   it("/agents says when the chat has started no subagents (#3338)", async () => {
     await openWorkChat();
     await runSlash("agents");

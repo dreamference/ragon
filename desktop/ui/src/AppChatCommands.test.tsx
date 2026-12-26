@@ -319,7 +319,7 @@ describe("chat commands typed into the composer", () => {
     }
   }, 20_000);
 
-  it.fails("starts Ctrl+Alt+O's chat in no project after New chat in this project (bug #3845)", async () => {
+  it("starts Ctrl+Alt+O's chat in no project after New chat in this project (bug #3845)", async () => {
     window.location.hash = "#work";
     const project = { id: "project-1", name: "Retry", position: 0, metadata: {}, sources: [{ type: "localDirectory", path: FOLDER }], roots: [{ path: FOLDER }] };
     const requests = fakeBridge({
@@ -345,5 +345,6 @@ describe("chat commands typed into the composer", () => {
     await press("Enter", composer());
     await vi.waitFor(() => expect(sent(requests, "thread/start")).toHaveLength(1));
     expect(sent(requests, "thread/start")[0].cwd).toBe("/home/user");
+    expect(sent(requests, "thread/start")[0]).not.toHaveProperty("projectId");
   });
 });

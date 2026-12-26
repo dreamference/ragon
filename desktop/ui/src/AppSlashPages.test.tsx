@@ -168,6 +168,55 @@ describe("a slash command typed into the composer", () => {
     expect(started(requests, "thread/start")[0].params).not.toHaveProperty("projectId");
   });
 
+  it("/plugins installs a plugin and, once confirmed, removes its marketplace (#3364)", async () => {
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    const detail = { summary: MARKETPLACE.plugins[0], description: "", skills: [], mcpServers: [], hooks: [], apps: [] };
+    const { requests, textarea } = await ready({
+      prefs: { welcomed: true },
+      replies: { "plugin/list": { marketplaces: [MARKETPLACE] }, "plugin/read": { plugin: detail } },
+    });
+    await act(async () => typeCommand(textarea, "/plugins"));
+    await act(async () => press(textarea, "Enter"));
+    const find = (selector: string) => host.querySelector<HTMLButtonElement>(`.extensions-page ${selector}`);
+    await vi.waitFor(() => expect(find('button[aria-label="Install widget"]')).not.toBeNull());
+
+    await act(async () => find('button[aria-label="Install widget"]')!.click());
+    await vi.waitFor(() => expect(find(".plugin-detail-card button.primary")).not.toBeNull());
+    await act(async () => find(".plugin-detail-card button.primary")!.click());
+    await vi.waitFor(() => expect(started(requests, "plugin/install").map((r) => r.params)).toEqual([{ marketplacePath: "/markets/one", pluginName: "widget" }]));
+
+    await vi.waitFor(() => expect(find('button[aria-label="Remove the marketplace alpha"]')).not.toBeNull());
+    await act(async () => find('button[aria-label="Remove the marketplace alpha"]')!.click());
+    expect(confirm).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(started(requests, "marketplace/remove").map((r) => r.params)).toEqual([{ marketplaceName: "alpha" }]));
+  });
+
+  it("/chat after New chat in this project starts in the home folder, in no project (bug #3845)", async () => {
+    window.location.hash = "#work";
+    const project = { id: "project-1", name: "Retry", position: 0, metadata: {}, sources: [{ type: "localDirectory", path: "/scratch/project" }], roots: [{ path: "/scratch/project" }] };
+    const { requests } = await ready({
+      prefs: { welcomed: true },
+      replies: { "project/list": { data: [project] }, "thread/start": { thread: { ...THREAD, cwd: HOME } } },
+    });
+    const inProject = await vi.waitFor(() => {
+      const found = host.querySelector<HTMLButtonElement>('button[aria-label="Project Retry"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await act(async () => { inProject.click(); });
+    await act(async () => { host.querySelector<HTMLButtonElement>('.menu[aria-label="Project Retry"] button')!.click(); });
+
+    await act(async () => typeCommand(composer(), "/chat"));
+    await act(async () => press(composer(), "Enter"));
+    await vi.waitFor(() => expect(host.querySelector(".work-empty p")?.textContent).toBe(HOME));
+    await act(async () => type(composer(), "where does this go?"));
+    await act(async () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!.click());
+    await vi.waitFor(() => expect(started(requests, "thread/start")).toHaveLength(1));
+    expect(started(requests, "thread/start")[0].params).toMatchObject({ cwd: HOME });
+    expect(started(requests, "thread/start")[0].params).not.toHaveProperty("projectId");
+  });
+
   it("/plugins opens the plugins: one to install, a marketplace to remove, and Add a marketplace (#3364)", async () => {
     const { requests, textarea } = await ready({ prefs: { welcomed: true }, replies: { "plugin/list": { marketplaces: [MARKETPLACE] } } });
     /** Skills and tools, once the command has opened it. */
