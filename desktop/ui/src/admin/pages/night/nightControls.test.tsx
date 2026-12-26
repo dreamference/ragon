@@ -1,0 +1,125 @@
+// @vitest-environment happy-dom
+// The hours form and the Pause and Resume button on the real Night Shift page over the app's own transport; only
+// the node is stood in for, with a schedule its own changes move.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { AdminPage } from "../../AdminShell";
+import { connectAdmin } from "../../production";
+import type { NodeInfo, Session } from "../../transport";
+import { fakeNode, PRIMARY, settled, typeInto } from "../fakeNode.testkit";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const node: NodeInfo = { id: PRIMARY, name: "Primary", state: "online" };
+const session = { reachable: true, accounts: true, local: false, signedIn: true, user: "root", role: "admin", apiKey: false } as Session;
+
+let host: HTMLDivElement;
+let root: Root;
+let schedule: { enabled: boolean; window: string; pausedUntil?: string; queue: object[]; finished: object[]; reports: string[] };
+let refuse: boolean;
+let fake: ReturnType<typeof fakeNode>;
+
+const field = () => host.querySelector<HTMLInputElement>('input[name="window"]')!;
+const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("button[data-admin-control^='night']")].map(each => each.textContent);
+/** What the page says of the shift: its first line that is not a message. */
+const state = () => [...host.querySelectorAll('section[aria-label="Night Shift"] > p:not([role])')][0]!.textContent!.trim();
+const named = (name: string) => {
+  const found = [...host.querySelectorAll("button")].filter(each => each.textContent === name);
+  expect(found, `button ${name}`).toHaveLength(1);
+  return found[0];
+};
+/** Presses a button and waits for the change it makes and for the page to read the schedule after it. */
+async function change(name: string): Promise<void> {
+  const before = fake.events.length;
+  await act(async () => named(name).click());
+  await settled(fake, before, "night.status");
+}
+
+async function show(): Promise<void> {
+  fake = fakeNode({
+    risks: { "night.status": "read", "night.enable": "change", "night.pause": "change", "night.resume": "change" },
+    read: action => action === "night.status" ? structuredClone(schedule) : undefined,
+    act(action, inputs) {
+      if (refuse) return { summary: "", ok: false };
+      if (action === "night.enable") schedule = { ...schedule, enabled: true, window: String(inputs.window) };
+      else if (action === "night.pause") schedule = { ...schedule, pausedUntil: "tomorrow 06:00" };
+      else schedule = { ...schedule, pausedUntil: undefined };
+      return { summary: "" };
+    },
+  });
+  const transport = await connectAdmin(fake.send, true);
+  await act(async () => root.render(<AdminPage area="night" {...{ node, session, transport }} openJob={() => {}} />));
+  await vi.waitFor(async () => { await act(async () => {}); expect(field()).not.toBeNull(); });
+}
+
+beforeEach(() => {
+  schedule = { enabled: false, window: "22:00-06:00", queue: [], finished: [], reports: [] };
+  refuse = false;
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+describe("the hours of the Night Shift (#3426)", () => {
+  it("turns the shift on with the hours typed, then changes them", async () => {
+    await show();
+    expect(state()).toBe("Night Shift is off.");
+    expect(field().value).toBe("22:00-06:00");
+
+    await typeInto(field(), "23:30-05:15");
+    await change("Enable with these hours");
+    expect(fake.received).toEqual([{ action: "night.enable", inputs: { window: "23:30-05:15" } }]);
+    expect(state()).toBe("Night Shift is on.");
+    expect(field().value).toBe("23:30-05:15");
+
+    await typeInto(field(), "21:00-04:00");
+    await change("Set hours");
+    expect(fake.received.slice(1)).toEqual([{ action: "night.enable", inputs: { window: "21:00-04:00" } }]);
+    expect(schedule.window).toBe("21:00-04:00");
+  });
+
+  it.each(["25:00-06:00", "22:00", ""])("sends nothing for hours that are none: %j", async hours => {
+    await show();
+    await typeInto(field(), hours);
+    await act(async () => named("Enable with these hours").click());
+    // Past the browser's own check of the field, the page still refuses them.
+    await act(async () => { field().form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(fake.received).toEqual([]);
+    expect(host.querySelector('section[aria-label="Night Shift"] [role="status"]')?.textContent).toBe("Use the form 22:00-06:00.");
+    expect(state()).toBe("Night Shift is off.");
+  });
+
+  it("says so when the node refuses, and the shift stays off", async () => {
+    refuse = true;
+    await show();
+    await act(async () => named("Enable with these hours").click());
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(host.querySelector('section[aria-label="Night Shift"] [role="status"]')?.textContent).toBe("That did not work.");
+    });
+    expect(state()).toBe("Night Shift is off.");
+  });
+});
+
+describe("Pause and Resume of the Night Shift (#3428)", () => {
+  it("pauses for a night, shows until when, and resumes", async () => {
+    schedule.enabled = true;
+    await show();
+    expect(buttons()).toEqual(["Set hours", "Pause"]);
+    await change("Pause");
+    expect(fake.received).toEqual([{ action: "night.pause", inputs: { for: "8h" } }]);
+    expect(state()).toBe("Night Shift is on. Paused until tomorrow 06:00.");
+    expect(buttons()).toEqual(["Set hours", "Resume"]);
+
+    await change("Resume");
+    expect(fake.received.slice(1)).toEqual([{ action: "night.resume", inputs: {} }]);
+    expect(state()).toBe("Night Shift is on.");
+    expect(buttons()).toEqual(["Set hours", "Pause"]);
+  });
+});
