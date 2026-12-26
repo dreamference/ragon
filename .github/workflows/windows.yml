@@ -1591,7 +1591,7 @@ jobs:
             grep -q "^test result: ok. 1 passed" drill.log
           done
           cargo test --release --test folder_drills -- --include-ignored --nocapture --test-threads=1 | tee drill.log
-          grep -q "^test result: ok. 4 passed" drill.log
+          grep -q "^test result: ok. 6 passed" drill.log
 
   # The fit check for Windows (specs/DREAMFERENCE_FIT_CARD.md, row R3): scripts/fit/fit.ps1 under
   # Windows PowerShell 5.1 (powershell.exe) against each fixture case, never the runner's own

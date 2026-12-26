@@ -366,6 +366,7 @@
 /runs/4498.sh                                 @dreamference/release
 /tests/test_workflow_concurrency.py            @dreamference/release
 /tests/test_unrun_tests_workflow.py           @dreamference/release
+/tests/test_folder_drills_count.py            @dreamference/quality
 /tests/test_amd_linux_release_check.py         @dreamference/release
 /scripts/macos/                                 @dreamference/release @dreamference/security
 /scripts/release_notes.py                       @dreamference/release
