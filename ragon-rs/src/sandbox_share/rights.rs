@@ -14,14 +14,27 @@ use std::path::Path;
 #[cfg(any(windows, test))]
 const MACHINE: [&str; 2] = ["S-1-5-32-544", "S-1-5-18"];
 
+// ACCESS_ALLOWED_ACE_TYPE and ACCESS_DENIED_ACE_TYPE share a layout.
+#[cfg(any(windows, test))]
+const ALLOW: u8 = 0;
+#[cfg(any(windows, test))]
+const DENY: u8 = 1;
+
+#[cfg(any(windows, test))]
+fn check_file_ace(kind: u8, _flags: u8) -> io::Result<()> {
+    if matches!(kind, ALLOW | DENY) {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("unsupported access entry type {kind}")))
+    }
+}
+
 /// One entry of an access list: whether it allows or denies, whom, and what.
 #[cfg(any(windows, test))]
 #[derive(Clone, Debug)]
 enum Entry {
     Allow(String, u32),
     Deny(String, u32),
-    /// Its kind: no such entry stands in a file that a setup made.
-    Other(u8),
 }
 
 /// `Err` with the reason when somebody else than `owners` owns the file, or somebody else than the
@@ -34,7 +47,6 @@ fn judge(owner: &str, entries: Option<&[Entry]>, owners: &[&str], account: &str)
     let mut denied: Vec<(&str, u32)> = Vec::new();
     for entry in entries.ok_or("it has no access list")? {
         match entry {
-            Entry::Other(kind) => return Err(format!("its access list has an entry of kind {kind}, which cannot be judged")),
             // Windows takes the entries in their order: a right that was denied is not given later.
             Entry::Deny(sid, rights) => denied.push((sid, *rights)),
             Entry::Allow(sid, _) if sid == account || MACHINE.contains(&sid.as_str()) => {}
@@ -153,11 +165,10 @@ mod windows {
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
     use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 
+    use super::ALLOW;
     use super::Entry;
+    use super::check_file_ace;
 
-    /// `ACCESS_ALLOWED_ACE_TYPE` and `ACCESS_DENIED_ACE_TYPE`, which have the same layout.
-    const ALLOW: u8 = 0;
-    const DENY: u8 = 1;
     const PROFILES: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
 
     /// A descriptor that the system allocated.
@@ -217,11 +228,9 @@ mod windows {
                 if GetAce(list, index, &mut entry) == 0 {
                     return Err(io::Error::last_os_error());
                 }
-                let kind = (*entry.cast::<ACE_HEADER>()).AceType;
-                if kind != ALLOW && kind != DENY {
-                    entries.push(Entry::Other(kind));
-                    continue;
-                }
+                let header = &*entry.cast::<ACE_HEADER>();
+                let kind = header.AceType;
+                check_file_ace(kind, header.AceFlags)?;
                 let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
                 let (sid, rights) = (text(std::ptr::addr_of_mut!((*entry).SidStart).cast())?, (*entry).Mask);
                 entries.push(if kind == ALLOW { Entry::Allow(sid, rights) } else { Entry::Deny(sid, rights) });
@@ -320,6 +329,44 @@ mod tests {
     }
 
     #[test]
+    fn only_entries_applicable_to_this_file_are_evaluated() {
+        for kind in [ALLOW, DENY] {
+            // Inheritance and propagation flags alone still describe an effective entry.
+            for flags in 0u8..=u8::MAX {
+                let effective = flags & !0x17 == 0;
+                assert_eq!(
+                    check_file_ace(kind, flags).is_ok(),
+                    effective,
+                    "kind {kind}, flags {flags:#04x}"
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_check_reads_applicability_from_the_windows_descriptor() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_GENERIC_WRITE, WRITE_DAC};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = File::options()
+            .write(true)
+            .create_new(true)
+            .access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | WRITE_DAC)
+            .open(dir.path().join("marker"))
+            .unwrap();
+        let rules = Rules::this_account();
+        let account = rules.account_of(dir.path()).unwrap();
+        for (flags, effective) in [("OI", true), ("OIIO", false)] {
+            // Only trusted principals appear on this empty file.
+            let descriptor = format!("D:P(D;{flags};FW;;;SY)(A;;FA;;;{account})(A;;FA;;;BA)");
+            windows::set_rights(&file, &descriptor).unwrap();
+            assert_eq!(rules.check(&file, &account).is_ok(), effective, "{flags}");
+        }
+    }
+
+    #[test]
     fn a_setups_own_files_pass() {
         assert_eq!(judged(MACHINE[0], &[]), Ok(()));
         assert_eq!(judged(MACHINE[1], &[]), Ok(()));
@@ -334,7 +381,7 @@ mod tests {
         assert!(judged(ALICE, &[]).is_err());
         assert!(judged(SANDBOX, &[]).is_err());
         assert!(judge(MACHINE[0], None, &MACHINE, ALICE).is_err());
-        assert!(judged(MACHINE[0], &[Entry::Other(9)]).is_err());
+        assert!(check_file_ace(9, 0).is_err());
         let (partly, someone_else) = (Entry::Deny(SANDBOX.to_string(), 1), Entry::Deny("S-1-1-0".to_string(), ALL));
         for more in [vec![allow(SANDBOX, READ)], vec![allow("S-1-1-0", 1)], vec![partly, allow(SANDBOX, READ)], vec![someone_else, allow(SANDBOX, READ)], vec![allow(SANDBOX, READ), Entry::Deny(SANDBOX.to_string(), ALL)]] {
             assert!(judged(MACHINE[0], &more).is_err(), "{more:?}");
