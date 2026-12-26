@@ -36,6 +36,27 @@ fn env() -> &'static Env {
         std::env::set_var("RAGON_CODE_INDEXERS_DIR", ragon_code::paths::indexers_dir());
         std::env::set_var("RAGON_CODE_SELF", env!("CARGO_BIN_EXE_ragon-code"));
         let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+        // Nothing of the account's own index settings, stores or caches reaches a test.
+        for (name, _) in std::env::vars_os() {
+            let text = name.to_string_lossy();
+            if (text.starts_with("RAGON_CODE_") && !text.starts_with("RAGON_CODE_TEST_"))
+                && ![
+                    "RAGON_CODE_TOOLS_DIR",
+                    "RAGON_CODE_INDEXERS_DIR",
+                    "RAGON_CODE_SELF",
+                ]
+                .contains(&text.as_ref())
+                || [
+                    "CBM_CACHE_DIR",
+                    "XDG_STATE_HOME",
+                    "XDG_CACHE_HOME",
+                    "XDG_CONFIG_HOME",
+                ]
+                .contains(&text.as_ref())
+            {
+                std::env::remove_var(&name);
+            }
+        }
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir_all(home.join(".cargo/bin")).unwrap();
@@ -1163,8 +1184,8 @@ fn non_linux_refuses_index_and_session_while_queries_pass() {
     );
 }
 
-/// `ragon-code index` as a user types it, in a home of its own: the supervisor, the systemd scope,
-/// the sandbox and the indexer are the real ones. Only the model server, which the supervisor asks
+/// `ragon-code index` as a user types it, in a home of its own and under a systemd user manager of
+/// its own: the supervisor, the systemd scope, the sandbox and the indexer are the real ones. Only the model server, which the supervisor asks
 /// whether it may start, is a stand-in on loopback.
 #[cfg(target_os = "linux")]
 struct Cli {
@@ -1176,6 +1197,7 @@ struct Cli {
     repo: PathBuf,
     model: String,
     asked: std::sync::Arc<Mutex<Vec<String>>>,
+    manager: common::PrivateUserManager,
 }
 
 #[cfg(target_os = "linux")]
@@ -1184,20 +1206,17 @@ impl Cli {
     fn new() -> Option<Cli> {
         use std::io::{Read, Write};
         let env = env();
-        let runtime = env.runtime.as_ref();
-        let systemd = runtime.is_some_and(|dir| {
-            Command::new("systemctl")
-                .args(["--user", "show-environment"])
-                .env("XDG_RUNTIME_DIR", dir)
-                .output()
-                .is_ok_and(|out| out.status.success())
-        });
-        if !systemd || !available(Path::new("/usr/bin/bwrap")) {
-            missing("bwrap or a systemd user manager");
-            return None;
-        }
         static TURN: Mutex<()> = Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let manager = env
+            .runtime
+            .as_ref()
+            .filter(|_| available(Path::new("/usr/bin/bwrap")))
+            .and_then(|runtime| common::PrivateUserManager::start(Path::new(runtime)));
+        let Some(manager) = manager else {
+            missing("bwrap or a systemd user manager");
+            return None;
+        };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let model = format!("http://{}", listener.local_addr().unwrap());
         let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
@@ -1231,6 +1250,7 @@ impl Cli {
             repo,
             model,
             asked,
+            manager,
         })
     }
 
@@ -1255,19 +1275,39 @@ impl Cli {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ragon-code"));
-        command
-            .args(args)
-            .current_dir(&self.repo)
-            .env("HOME", &self.home)
-            .env("CARGO_HOME", self.home.join(".cargo"))
-            .env("RAGON_CODE_SCRATCH_DIR", self.dir.path().join("scratch"))
-            .env("XDG_RUNTIME_DIR", env().runtime.as_ref().unwrap())
-            .env("DREAMFERENCE_VLLM_HOST", &self.model)
-            .env_remove("XDG_STATE_HOME")
-            .env_remove("DREAMFERENCE_CONFIG_PATH")
-            .env_remove("CODEX_HOME");
-        command
+        self.command_with(args, &[])
+    }
+
+    /// The command with `extra` on top of the environment it is given.
+    fn command_with(&self, args: &[&str], extra: &[(&str, PathBuf)]) -> Command {
+        let mut vars: Vec<(&str, std::ffi::OsString)> = vec![
+            ("HOME", self.home.clone().into()),
+            ("CARGO_HOME", self.home.join(".cargo").into()),
+            (
+                "RAGON_CODE_SCRATCH_DIR",
+                self.dir.path().join("scratch").into(),
+            ),
+            ("DREAMFERENCE_VLLM_HOST", self.model.clone().into()),
+        ];
+        // Read-only: the toolchain and the pinned tools that env() found.
+        for name in [
+            "PATH",
+            "RUSTUP_HOME",
+            "RAGON_CODE_TOOLS_DIR",
+            "RAGON_CODE_INDEXERS_DIR",
+            "RAGON_CODE_SELF",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                vars.push((name, value));
+            }
+        }
+        vars.extend(
+            extra
+                .iter()
+                .map(|(name, value)| (*name, value.clone().into_os_string())),
+        );
+        self.manager
+            .command(&self.repo, env!("CARGO_BIN_EXE_ragon-code"), &vars, args)
     }
 
     /// Runs a command that must succeed; its output.
@@ -1310,6 +1350,21 @@ impl Cli {
                 .iter()
                 .any(|l| l.starts_with("GET /metrics ")),
             "the model server was not asked first"
+        );
+        // Admission and the scopes were the private manager's (tracker #4086).
+        assert!(
+            self.manager.runtime().join("ragon-index").is_dir(),
+            "the run's admission locks are not in the test's own runtime directory"
+        );
+        let limit = self
+            .manager
+            .systemctl(&["show", "ragon-index.slice", "-p", "MemoryMax", "--value"])
+            .output()
+            .unwrap();
+        let limit = String::from_utf8_lossy(&limit.stdout);
+        assert!(
+            limit.trim().parse::<u64>().is_ok(),
+            "the run's slice is not the test's own manager's: MemoryMax={limit}"
         );
         out
     }
@@ -1515,6 +1570,12 @@ fn index_runs_the_executing_indexers_only_with_exact() {
     program("tools/scip-java", "scip-java");
     program("indexers/java/bin/javac", "javac");
     program("indexers/dotnet/dotnet", "dotnet");
+    // Restores succeed, so the shell goes on to `dotnet <scip-dotnet.dll> index`.
+    std::fs::write(
+        fake.join("indexers/dotnet/dotnet"),
+        "#!/bin/sh\n[ \"$1\" = restore ] && exit 0\necho \"stand-in dotnet got: $*\"\nexit 7\n",
+    )
+    .unwrap();
     program("indexers/scip-dotnet/scip-dotnet.dll", "dll");
     program(
         "rustup/toolchains/1.95.0-stand-in/bin/rust-analyzer",
@@ -1534,10 +1595,14 @@ fn index_runs_the_executing_indexers_only_with_exact() {
     git_repo(&cli.repo);
     let index = |args: &[&str]| {
         let out = cli
-            .command(args)
-            .env("RAGON_CODE_TOOLS_DIR", fake.join("tools"))
-            .env("RAGON_CODE_INDEXERS_DIR", fake.join("indexers"))
-            .env("RUSTUP_HOME", fake.join("rustup"))
+            .command_with(
+                args,
+                &[
+                    ("RAGON_CODE_TOOLS_DIR", fake.join("tools")),
+                    ("RAGON_CODE_INDEXERS_DIR", fake.join("indexers")),
+                    ("RUSTUP_HOME", fake.join("rustup")),
+                ],
+            )
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -1559,8 +1624,13 @@ fn index_runs_the_executing_indexers_only_with_exact() {
     for call in [
         "stand-in rust-analyzer got: scip ",
         "stand-in scip-java got: index ",
-        "stand-in dotnet got: ",
     ] {
         assert!(log.contains(call), "no `{call}`:\n{exact}{log}");
     }
+    // The marker of the indexer itself, not of a restore.
+    assert!(
+        log.lines().any(|l| l.contains("stand-in dotnet got: ")
+            && l.contains("/scip-dotnet/scip-dotnet.dll index ")),
+        "scip-dotnet was not run:\n{exact}{log}"
+    );
 }
