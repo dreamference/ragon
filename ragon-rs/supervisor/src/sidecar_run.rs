@@ -964,10 +964,28 @@ pub fn sidecars_dir(given: Option<&Path>) -> Option<PathBuf> {
     beside.join(sidecar::POLICY_FILE).is_file().then_some(beside)
 }
 
-/// The plans of the installed descriptors, as `server run` would make them (refusals dropped).
+/// The complete configured inventory for operations that change folders or firewall rules.
 pub fn plans(state_dir: &Path, dir: &Path) -> Result<Vec<Plan>, String> {
     let (folders, tier) = here(state_dir);
-    sidecar::load(dir, &folders.data_root.join(sidecar::SETTINGS_FILE), tier, &folders).map(|l| l.plans)
+    let settings = folders.data_root.join(sidecar::SETTINGS_FILE);
+    is_there(&settings)?;
+    sidecar::managed_plans(dir, &settings, tier, &folders)
+}
+
+/// Resolve the installation inventory once. Only an absent implicit descriptor directory
+/// means the package has no sidecars. An explicit directory always requires a valid policy.
+#[cfg(any(windows, test))]
+pub(crate) fn install_plans(
+    state: &Path,
+    given: Option<&Path>,
+    exe: &Path,
+) -> Result<Option<Vec<Plan>>, String> {
+    let beside = exe.with_file_name("sidecars");
+    let dir = given.unwrap_or(&beside);
+    if given.is_none() && !is_there(dir)? {
+        return Ok(None);
+    }
+    plans(state, dir).map(Some)
 }
 
 /// The folders and memory tier of this node: data root = the state folder's parent.
@@ -2559,13 +2577,49 @@ mod tests {
     /// a failure is one line naming the sidecar or its rule, and nothing is applied after a folder
     /// fails.
     #[test]
+    fn only_an_absent_implicit_sidecar_directory_means_no_plans() {
+        let root =
+            std::env::temp_dir().join(format!("sidecar-install-inventory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (state, exe, dir) = (
+            root.join("node"),
+            root.join("supervisor"),
+            root.join("sidecars"),
+        );
+        assert!(install_plans(&state, None, &exe).unwrap().is_none());
+        assert!(install_plans(&state, Some(&dir), &exe).is_err());
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(install_plans(&state, None, &exe).is_err());
+        std::fs::write(
+            dir.join("policy.json"),
+            include_str!("../sidecars/policy.json"),
+        )
+        .unwrap();
+        assert!(
+            install_plans(&state, None, &exe)
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn managed_plans_refuse_an_unreadable_descriptor_before_preparing_its_neighbor() {
         let root = std::env::temp_dir().join(format!("sidecar-plan-read-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let descriptors = root.join("descriptors");
         std::fs::create_dir_all(descriptors.join("unreadable.json")).unwrap();
-        std::fs::write(descriptors.join("policy.json"), include_str!("../sidecars/policy.json")).unwrap();
-        std::fs::write(descriptors.join("standin.json"), r#"{"schema":1,"id":"standin","program":"standin.exe"}"#).unwrap();
+        std::fs::write(
+            descriptors.join("policy.json"),
+            include_str!("../sidecars/policy.json"),
+        )
+        .unwrap();
+        std::fs::write(
+            descriptors.join("standin.json"),
+            r#"{"schema":1,"id":"standin","program":"standin.exe"}"#,
+        )
+        .unwrap();
         let state = root.join("node");
         let result = plans(&state, &descriptors);
         #[cfg(not(windows))]

@@ -636,25 +636,111 @@ fn make_anew(
     Ok(let_in)
 }
 
-/// Puts the new folder in the place of `folder`, which goes to `old` if there is one. When that cannot be
-/// done the old one is where it was.
+/// Open the retained object after detaching it from the live name. On Windows this pins
+/// the source against writers and refuses data streams the ordinary copier cannot represent.
+fn retained(place: &Path) -> Result<std::fs::File, String> {
+    #[cfg(windows)]
+    let file = crate::state_renewal::retained(place);
+    #[cfg(not(windows))]
+    let file = std::fs::File::open(place);
+    file.map_err(|e| told(place, e))
+}
+
+/// Compare complete byte sequences, allowing different short reads from either file.
+fn equal_bytes(left: &std::fs::File, right: &std::fs::File) -> std::io::Result<bool> {
+    use std::io::{BufRead, BufReader};
+    let (mut left, mut right) = (BufReader::new(left), BufReader::new(right));
+    loop {
+        let (a, b) = (left.fill_buf()?, right.fill_buf()?);
+        let count = a.len().min(b.len());
+        if count == 0 {
+            return Ok(a.is_empty() && b.is_empty());
+        }
+        if a[..count] != b[..count] {
+            return Ok(false);
+        }
+        left.consume(count);
+        right.consume(count);
+    }
+}
+
+/// Keep every authoritative source open through publication. A save completed before detachment
+/// is visible here even when it kept the size, timestamps, identity and permissions.
+fn verify_copy(
+    live: &Path,
+    old: &Path,
+    new: &Path,
+    expected: &[Kept],
+    on: &impl Computer,
+) -> Result<Vec<std::fs::File>, String> {
+    let mut held = Vec::new();
+    if places(old, true)?.len() != expected.len() {
+        return Err(told(live, "its contents changed during renewal"));
+    }
+    for entry in expected {
+        let rel = entry.place.strip_prefix(live).map_err(|e| told(live, e))?;
+        let source = if rel.as_os_str().is_empty() {
+            old.to_owned()
+        } else {
+            old.join(rel)
+        };
+        let target = if rel.as_os_str().is_empty() {
+            new.to_owned()
+        } else {
+            new.join(rel)
+        };
+        let guard = retained(&source)?;
+        if guard.metadata().map_err(|e| told(&source, e))?.is_dir() != entry.folder {
+            return Err(told(&entry.place, "its type changed during renewal"));
+        }
+        let (owner, list) = on.listed(&source)?;
+        if on.which(&source)? != entry.which || owner != entry.owner || list != entry.list {
+            return Err(told(
+                &entry.place,
+                "its identity or permissions changed during renewal",
+            ));
+        }
+        if !entry.folder
+            && !equal_bytes(&guard, &retained(&target)?).map_err(|e| told(&source, e))?
+        {
+            return Err(told(&entry.place, "its contents changed during renewal"));
+        }
+        held.push(guard);
+    }
+    Ok(held)
+}
+
+/// Detach into a private directory, verify the authoritative source there, then publish. If the
+/// live name has been recreated, both publication and restoration must leave that object alone.
 fn put_in_place(
     new: &Path,
-    folder: &Path,
-    old: Option<&Path>,
+    live: &Path,
+    backup: Option<&Path>,
+    expected: &[Kept],
     on: &impl Computer,
 ) -> Result<(), String> {
-    if let Some(old) = old {
-        on.rename(folder, old)
-            .map_err(|why| format!("{why}. It was left as it is. {LET_GO}"))?;
+    let Some(backup) = backup else {
+        return on.rename(new, live);
+    };
+    on.make(backup)?;
+    let old = backup.join("source");
+    if let Err(why) = on.rename(live, &old) {
+        let cleanup = on.remove_empty(backup);
+        return Err(format!(
+            "{why}. {LET_GO}{}",
+            cleanup.err().map_or_else(String::new, |e| format!("; {e}"))
+        ));
     }
-    on.rename(new, folder).map_err(|why| {
-        let back = old.map_or(Ok(()), |old| on.rename(old, folder));
-        match back {
-            Ok(()) => format!("{why}. {LET_GO}"),
-            Err(e) => format!("{why}; what was there could not be put back either: {e}"),
-        }
-    })
+    let publish = verify_copy(live, &old, new, expected, on).and_then(|_held| on.rename(new, live));
+    if let Err(why) = publish {
+        return Err(
+            match on.rename(&old, live).and_then(|()| on.remove_empty(backup)) {
+                Ok(()) => format!("{why}. {LET_GO}"),
+                Err(e) => format!("{why}; the original is in {}: {e}", backup.display()),
+            },
+        );
+    }
+    Ok(())
 }
 
 /// Makes one folder private to the service, SYSTEM and the Administrators. Closing one ends nothing that
@@ -726,7 +812,7 @@ pub fn close_private(
                 old = Some(beside(folder, "old")?);
             }
             anew = Some(on.which(&new)?);
-            put_in_place(&new, folder, old.as_deref(), on)?;
+            put_in_place(&new, folder, old.as_deref(), &kept, on)?;
             Ok(let_in)
         });
         let let_in = filled.map_err(|why| match is_there(&new) {
@@ -783,6 +869,7 @@ fn all_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
 /// what is in it: whoever could once open the folder to themselves has the old one, which is empty and
 /// goes. The things in it are not made anew here.
 pub fn renew_root(root: &Path, on: &impl Computer) -> Result<(), String> {
+    let original = on.which(root)?;
     let (owner, list) = on.listed(root)?;
     let (new, old) = (beside(root, "new")?, beside(root, "old")?);
     on.make(&new)?;
@@ -802,7 +889,13 @@ pub fn renew_root(root: &Path, on: &impl Computer) -> Result<(), String> {
         }
         admit(&new, &owner, &list, on)?;
         on.rename(root, &old)?;
-        if let Err(why) = on.rename(&new, root) {
+        let publish = retained(&old).and_then(|_guard| {
+            if !all_in(&old)?.is_empty() {
+                return Err(told(root, "its contents changed during renewal"));
+            }
+            on.rename(&new, root)
+        });
+        if let Err(why) = publish {
             return Err(match on.rename(&old, root) {
                 Ok(()) => why,
                 Err(e) => format!("{why}; the old one could not be put back either: {e}"),
@@ -811,7 +904,10 @@ pub fn renew_root(root: &Path, on: &impl Computer) -> Result<(), String> {
         Ok(anew)
     })();
     let anew = done.map_err(|why| {
-        let back = moved.iter().rev().try_for_each(|(from, to)| on.rename(to, from));
+        let back = on.which(root).and_then(|current| {
+            if current != original { return Err(told(root, "the original directory is no longer here")); }
+            moved.iter().rev().try_for_each(|(from, to)| on.rename(to, from))
+        });
         match back.and_then(|()| on.remove_empty(&new)) {
             Ok(()) => format!("{why}. {LET_GO}"),
             Err(e) => format!(
@@ -835,24 +931,28 @@ pub fn renew_root(root: &Path, on: &impl Computer) -> Result<(), String> {
 /// Makes the file `place` anew, with the owner and the list it has: whoever had the old one open has
 /// nothing that is in use. The copy lies in a folder that is closed to others until it has its list.
 fn renew_file(place: &Path, accounts: &Accounts, on: &impl Computer) -> Result<(), String> {
-    let before = (on.listed(place)?, on.which(place)?);
+    let before = kept_in(place, on)?;
+    let entry = before
+        .first()
+        .ok_or_else(|| told(place, "the retained file is absent"))?;
+    let backup = beside(place, "old")?;
     let apart = beside(place, "new")?;
     let new = apart.join(place.file_name().unwrap_or_default());
     on.make(&apart)?;
-    let ((owner, list), _) = &before;
+    let (owner, list) = (&entry.owner, &entry.list);
     let done = (|| {
         on.copy(place, &new)?;
         admit(&new, accounts.owner_of(owner), list, on)?;
         on.nobody_has_open(place, false)?;
-        if (on.listed(place)?, on.which(place)?) != before {
+        if kept_in(place, on)? != before {
             return Err(told(place, "it was changed while it was copied"));
         }
         let anew = on.which(&new)?;
-        on.rename(&new, place)?;
+        put_in_place(&new, place, Some(&backup), &before, on)?;
         if on.which(place)? != anew {
             return Err(told(place, "another file is there than the one just made"));
         }
-        Ok(())
+        gone(&backup, place, on.remove(&backup))
     })();
     let done = done.map_err(|why: String| format!("{why}. {LET_GO}"));
     match (done, on.remove(&apart)) {
@@ -963,6 +1063,7 @@ mod on_windows {
             _ => win::listed(root)?.1.entries,
         };
         let settings = root.join(SETTINGS_FILE);
+        none_was_cut_off(&settings, &trust, here)?;
         let web = crate::node_home::web_home(&state_dir);
         let of_the_settings = || {
             look(
@@ -1067,7 +1168,7 @@ mod on_windows {
         }
 
         fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
-            crate::state_renewal::rename(from, to).map_err(|e| {
+            crate::state_renewal::rename_new(from, to).map_err(|e| {
                 told(
                     from,
                     format!(
@@ -2231,7 +2332,14 @@ mod tests {
             let file = node.home.join("file");
             node.save_after_copy = Some(file.clone());
             let _result = if settings {
-                renew_file(&file, &Accounts { service: SERVICE.into(), installer: UPDATING.into() }, &node)
+                renew_file(
+                    &file,
+                    &Accounts {
+                        service: SERVICE.into(),
+                        installer: UPDATING.into(),
+                    },
+                    &node,
+                )
             } else {
                 node.prepare(Reach::Kept).map(|_| ())
             };

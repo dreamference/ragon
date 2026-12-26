@@ -1410,7 +1410,11 @@ fn a_refused_install_leaves_no_service_and_a_closed_folder_of_ones_own_works() {
     let policy = node.base.join(r"sidecars\policy.json");
     let policy_bytes = std::fs::read(&policy).unwrap();
     let identity = |path: &Path| {
-        let out = Command::new("fsutil").args(["file", "queryfileid"]).arg(path).output().unwrap();
+        let out = Command::new("fsutil")
+            .args(["file", "queryfileid"])
+            .arg(path)
+            .output()
+            .unwrap();
         assert!(out.status.success(), "{}", said(&out));
         out.stdout
     };
@@ -1446,14 +1450,14 @@ fn a_refused_install_leaves_no_service_and_a_closed_folder_of_ones_own_works() {
         node.root().join(r"web\config.toml"),
         node.root().join(r"standin\state"),
     ] {
-        std::fs::write(&place, "").unwrap();
+        std::fs::write(&place, "{}").unwrap();
         icacls(&place, &["/setowner", &format!("*{}", user.sid)]);
         node.refused(&[&user.sid, &place.display().to_string()]);
         assert_eq!(Listed::of(&place).owner, user.sid);
         std::fs::remove_file(&place).unwrap();
     }
     // Settings of the node's own that users may write: they could have been changed already.
-    std::fs::write(&settings, "").unwrap();
+    std::fs::write(&settings, "{}").unwrap();
     icacls(&settings, &["/grant", &format!("*{USERS}:M")]);
     node.refused(&[USERS, &settings.display().to_string()]);
     std::fs::remove_file(&settings).unwrap();

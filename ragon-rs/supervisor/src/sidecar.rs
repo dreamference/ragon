@@ -773,11 +773,40 @@ pub fn load_with(
     folders: &Folders,
     extra: impl FnOnce(&Policy, &Settings) -> Vec<Plan>,
 ) -> Result<Loaded, String> {
+    let (mut loaded, policy, settings) = read_plans(dir, settings_path, tier, folders)?;
+    for plan in extra(&policy, &settings) {
+        if !loaded.plans.iter().any(|p| p.id == plan.id) {
+            loaded.plans.push(plan);
+        }
+    }
+    fit_budget(&mut loaded, &policy, &settings, tier);
+    Ok(loaded)
+}
+
+/// A privileged install requires a complete inventory before it modifies any retained folder.
+/// Budget decisions still use the same policy as startup.
+pub(crate) fn managed_plans(
+    dir: &Path,
+    settings_path: &Path,
+    tier: Tier,
+    folders: &Folders,
+) -> Result<Vec<Plan>, String> {
+    let (mut loaded, policy, settings) = read_plans(dir, settings_path, tier, folders)?;
+    if !loaded.refused.is_empty() {
+        return Err(loaded.refused.join("\n"));
+    }
+    fit_budget(&mut loaded, &policy, &settings, tier);
+    Ok(loaded.plans)
+}
+
+fn read_plans(dir: &Path, settings_path: &Path, tier: Tier, folders: &Folders) -> Result<(Loaded, Policy, Settings), String> {
     let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
     let (policy, settings) = policy_and_settings(dir, settings_path)?;
     let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<Result<Vec<_>, _>>().map_err(|e| format!("{}: {e}", dir.display()))?
+        .into_iter()
         .filter(|p| p.extension().is_some_and(|x| x == "json") && p.file_name().is_some_and(|n| n != POLICY_FILE))
         .collect();
     names.sort();
@@ -808,13 +837,7 @@ pub fn load_with(
             Err(e) => loaded.refused.push(e),
         }
     }
-    for plan in extra(&policy, &settings) {
-        if !loaded.plans.iter().any(|p| p.id == plan.id) {
-            loaded.plans.push(plan);
-        }
-    }
-    fit_budget(&mut loaded, &policy, &settings, tier);
-    Ok(loaded)
+    Ok((loaded, policy, settings))
 }
 
 /// The policy in DIR and the settings file (a missing settings file is no choice at all).

@@ -62,11 +62,33 @@ pub fn none_was_cut_off(state_dir: &Path) -> Result<(), String> {
 /// Renames, and for five seconds tries again: a virus scanner opens what was just written and is gone
 /// in a moment, while a program that stays is refused.
 pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    retry_rename(|| fs::rename(from, to))
+}
+
+/// Publication and recovery both require an absent destination.
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let (from, to) = (wide(from), wide(to));
+    retry_rename(|| {
+        // SAFETY: both paths are NUL-terminated and live throughout the call.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    })
+}
+
+fn retry_rename(mut rename: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     const ERROR_SHARING_VIOLATION: i32 = 32;
     let mut tries = 25;
     loop {
-        match fs::rename(from, to) {
-            Err(e) if tries > 0 && (e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)) => {
+        match rename() {
+            Err(e)
+                if tries > 0
+                    && (e.kind() == io::ErrorKind::PermissionDenied
+                        || e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)) =>
+            {
                 tries -= 1;
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
@@ -142,6 +164,77 @@ pub(crate) fn copy_alone(from: &Path, to: &Path) -> io::Result<()> {
     let data = old.metadata()?;
     new.set_modified(data.modified()?)?;
     if data.permissions().readonly() { new.set_permissions(data.permissions()) } else { Ok(()) }
+}
+
+/// Pin the detached source while its copy is verified and published. A retained directory may
+/// itself have named data streams. A buffer too small for the stream inventory is a refusal.
+pub(crate) fn retained(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_HANDLE_EOF;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_SHARE_READ, FILE_STREAM_INFO, FileStreamInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx,
+    };
+
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let dir = file.metadata()?.is_dir();
+    if !dir {
+        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        // SAFETY: the live handle and output storage have the required types.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, info.as_mut_ptr()) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the successful call initialized the output.
+        if unsafe { info.assume_init() }.nNumberOfLinks != 1 {
+            return Err(io::Error::other(
+                "retained file has another name; the original must be kept",
+            ));
+        }
+    }
+    let mut buffer = [0u64; 64];
+    let ptr = buffer.as_mut_ptr();
+    // SAFETY: the live file handle and aligned, initialized output buffer cover the call.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as _,
+            FileStreamInfo,
+            ptr.cast(),
+            std::mem::size_of_val(&buffer) as u32,
+        )
+    };
+    if ok == 0 {
+        let error = io::Error::last_os_error();
+        if dir && error.raw_os_error() == Some(ERROR_HANDLE_EOF as i32) {
+            return Ok(file);
+        }
+        return Err(io::Error::new(
+            error.kind(),
+            format!("cannot verify data streams: {error}"),
+        ));
+    }
+    // SAFETY: FILE_STREAM_INFO fits in the buffer. Read the name from the enclosing allocation.
+    let info = unsafe { &*ptr.cast::<FILE_STREAM_INFO>() };
+    let default: Vec<u16> = "::$DATA".encode_utf16().collect();
+    let name_offset = std::mem::offset_of!(FILE_STREAM_INFO, StreamName) / 2;
+    // SAFETY: the fixed default name fits after the header inside the aligned buffer.
+    let name =
+        unsafe { std::slice::from_raw_parts(ptr.cast::<u16>().add(name_offset), default.len()) };
+    let ordinary = if dir {
+        info.StreamNameLength == 0
+    } else {
+        info.StreamNameLength as usize == default.len() * 2 && name == default
+    };
+    if info.NextEntryOffset != 0 || !ordinary {
+        return Err(io::Error::other(
+            "retained object has a named data stream; the original must be kept",
+        ));
+    }
+    Ok(file)
 }
 
 /// Makes everything in `from` anew in the folder `to`.

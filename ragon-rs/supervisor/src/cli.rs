@@ -1417,11 +1417,11 @@ fn install(opts: &Options) -> i32 {
         words.extend(run_args(opts, true));
         let command_line = windows_command_line(&words);
         let account = opts.account.clone().unwrap_or_else(|| format!(r"NT SERVICE\{}", opts.name));
-        // Descriptors that cannot be read stop the install further down.
-        let own_folders = crate::sidecar_run::sidecars_dir(opts.sidecars_dir.as_deref())
-            .and_then(|dir| crate::sidecar_run::plans(&opts.state_dir, &dir).ok())
-            .map(|plans| crate::sidecar_run::own_folders(&opts.state_dir, &plans))
-            .unwrap_or_default();
+        let plans = match crate::sidecar_run::install_plans(&opts.state_dir, opts.sidecars_dir.as_deref(), &exe) {
+            Ok(plans) => plans,
+            Err(e) => { eprintln!("server install: sidecar folders: {e}"); return 1; }
+        };
+        let own_folders = crate::sidecar_run::own_folders(&opts.state_dir, plans.as_deref().unwrap_or_default());
         if let Err(e) = crate::windows_service::install(&opts.name, &account, &command_line, &opts.state_dir, &own_folders) {
             eprintln!("server install: {e}");
             return 1;
@@ -1478,12 +1478,11 @@ fn install(opts: &Options) -> i32 {
         // The sidecars' LAN ports (a descriptor's `bind: lan`), for their own programs, Private and
         // Domain only (Q16). The service account cannot make rules, so they are made here; after a
         // port change in the settings, `server sidecar firewall` makes them again.
-        if let Some(dir) = crate::sidecar_run::sidecars_dir(opts.sidecars_dir.as_deref()) {
-            let plans = crate::sidecar_run::plans(&opts.state_dir, &dir);
+        if let Some(plans) = plans {
             // Each sidecar's own folder, private to the service (a bridge's keys live there), read
             // back after it is set. A folder that is not private stops the install: the service is
             // removed again before it ever runs, so no sidecar writes a key into an open folder.
-            match plans.as_ref().map_err(String::clone).and_then(|p| crate::sidecar_run::make_first_private_dirs(&opts.state_dir, p, &account)) {
+            match crate::sidecar_run::make_first_private_dirs(&opts.state_dir, &plans, &account) {
                 Ok(dirs) => {
                     for (d, said) in &dirs {
                         said.iter().for_each(|line| println!("{line}"));
@@ -1503,7 +1502,7 @@ fn install(opts: &Options) -> i32 {
                     return 1;
                 }
             }
-            match sidecar_rules_step(&opts.name, plans, crate::firewall::apply_sidecars) {
+            match sidecar_rules_step(&opts.name, Ok(plans), crate::firewall::apply_sidecars) {
                 Ok(lines) => {
                     for line in &lines {
                         println!("{line}");
