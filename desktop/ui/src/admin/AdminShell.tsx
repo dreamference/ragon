@@ -12,7 +12,7 @@ import { ActionForm, AdminPreview, Dialog } from "./ActionForm";
 import { CheckStatus } from "./CheckStatus";
 import { areaMenu, areas, catalogueText, checkText, en, unavailableArea, type Area } from "./english";
 import type { AdminSignInAnswer, AdminState } from "../account";
-import { AdminAnswerError, canAdmin, type AdminTransport, type IdleLockState, type NodeInfo, type Session } from "./transport";
+import { AdminAnswerError, canAdmin, madeForPrimary, primaryNow, type AdminTransport, type IdleLockState, type NodeInfo, type Session } from "./transport";
 import { NodesTable } from "./pages/nodes/table/NodesTable";
 import { PairingPanel } from "./pages/nodes/pairing/PairingPanel";
 import { JobDrawer, JobsPage, jobsSnapshotKey, restoreJobsDrawerFocus } from "./pages/jobs/JobsPage";
@@ -113,8 +113,9 @@ function PickedForms({ actions, node, session, transport, openJob, setUnread }: 
       });
     return () => { active = false; setUnread([]); };
   }, [node.id, sources, transport]);
+  const drawnFor = primaryNow(transport);
   return <>{actions.map(action => action.catalogueForm
-    ? <TypedActionCard key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }}
+    ? <TypedActionCard key={JSON.stringify([node.id, drawnFor, action.id])} {...{ action, node, session, transport, openJob }}
         picksOf={list => transport.picks(node.id, list)} />
     : <ActionForm key={JSON.stringify([node.id, drawnFor, action.id])} {...{ action, node, session, transport, openJob }} />)}</>;
 }

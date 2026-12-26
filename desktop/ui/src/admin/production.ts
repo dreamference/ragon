@@ -1388,13 +1388,15 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     picks: (node, list) => picks.get(JSON.stringify([node, list]))?.values ?? [],
     async fetchPicks(node, list) {
       known(node);
+      // The list of nodes can be read without a primary, but one read under another primary is not kept.
+      const primary = primaryList(list) ? requirePrimary() : list === "node.list" ? namedPrimary() : undefined;
       // These picks come from the selected node's backup reads. backup.list is a
       // picker identifier, and the node returns its inventory in backup.status.
       const values = list === "backup.destinations"
         ? parseNames({ summary: "", fields: object(await read(node, list, { node })) })
         : list === "backup.list"
           ? parseStatus({ summary: "", fields: object(await read(node, "backup.status", {})) })?.backups?.map(backup => backup.file) ?? []
-          : successful(await call({ type: "admin/pick", node: home(list, node), list })).items;
+          : successful(await call({ type: "admin/pick", node: home(list, node), list }, primary)).items;
       if (!Array.isArray(values) || !values.every(value => typeof value === "string")) throw new Error(en.failed);
       heldPrimary(primary);
       picks.set(JSON.stringify([node, list]), { values, ...(primary !== undefined && { primary }) });
