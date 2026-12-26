@@ -311,6 +311,9 @@ pub fn run(user_args: &[String]) -> i32 {
     code
 }
 
+#[cfg(all(test, windows))]
+mod two_accounts;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,8 +327,8 @@ mod tests {
         text.split_whitespace().map(str::to_string).collect()
     }
 
-    const FILE: &str = r#"{"version":5,"offline":{"username":"CodexSandboxOffline","password":"bmV3"},"online":{"username":"CodexSandboxOnline","password":"bmV3"}}"#;
-    const OLD: &str = r#"{"version":5,"offline":{"username":"CodexSandboxOffline","password":"b2xk"},"online":{"username":"CodexSandboxOnline","password":"b2xk"}}"#;
+    pub(super) const FILE: &str = r#"{"version":5,"offline":{"username":"CodexSandboxOffline","password":"bmV3"},"online":{"username":"CodexSandboxOnline","password":"bmV3"}}"#;
+    pub(super) const OLD: &str = r#"{"version":5,"offline":{"username":"CodexSandboxOffline","password":"b2xk"},"online":{"username":"CodexSandboxOnline","password":"b2xk"}}"#;
 
     #[test]
     fn only_an_elevated_setup_is_wrapped() {
@@ -346,7 +349,7 @@ mod tests {
         assert_eq!(codex_home_of(&args("sandbox setup"), None, default.clone()), default);
     }
 
-    fn secrets(profile: &Path, text: &str) -> PathBuf {
+    pub(super) fn secrets(profile: &Path, text: &str) -> PathBuf {
         let dir = profile.join(".ragon").join(".sandbox-secrets");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("sandbox_users.json");
@@ -378,7 +381,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    fn marker(profile: &Path, network: &str) -> PathBuf {
+    pub(super) fn marker(profile: &Path, network: &str) -> PathBuf {
         let dir = profile.join(".ragon").join(".sandbox");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("setup_marker.json");
@@ -386,7 +389,7 @@ mod tests {
         file
     }
 
-    const CLOSED: &str = r#""proxy_ports":[],"allow_local_binding":false"#;
+    pub(super) const CLOSED: &str = r#""proxy_ports":[],"allow_local_binding":false"#;
 
     /// The two accounts' network filters are the machine's, so a user whose marker still names the
     /// old ones would log on with the new password and never close them again (tracker #2833).
@@ -437,7 +440,7 @@ mod tests {
         }
     }
 
-    const OPEN: &str = r#""proxy_ports":[3128],"allow_local_binding":false"#;
+    pub(super) const OPEN: &str = r#""proxy_ports":[3128],"allow_local_binding":false"#;
 
     /// `<root>/p/bob` has just been set up, `<root>/p/alice` was before, and `<root>/elsewhere` holds
     /// files of the same names that belong to neither.
@@ -454,7 +457,7 @@ mod tests {
         (root, alice.join(".ragon"), elsewhere.join(".ragon"))
     }
 
-    fn texts(home: &Path) -> [String; 2] {
+    pub(super) fn texts(home: &Path) -> [String; 2] {
         [SECRETS_FILE, MARKER_FILE].map(|file| std::fs::read_to_string(file.iter().fold(home.to_path_buf(), |path, part| path.join(part))).unwrap())
     }
 
