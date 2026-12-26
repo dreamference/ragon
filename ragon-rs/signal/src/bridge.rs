@@ -2482,7 +2482,7 @@ mod tests {
             let Some(crate::agent::Translated::Event(event)) = read.pop() else { panic!("{method}") };
             let refused = Action::AnswerApproval { id: json!(5), result: refusal.clone() };
             let mut b = connected();
-            assert_eq!(b.on_agent(event.clone(), 0), [refused.clone()], "{method}: no turn runs");
+            assert_eq!(b.on_agent(event.clone(), 0), vec![refused.clone()], "{method}: no turn runs");
             b.on_message(msg("question", 1), 0);
             b.on_agent(AgentEvent::ThreadReady { thread: "t1".into() }, 0);
             b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
