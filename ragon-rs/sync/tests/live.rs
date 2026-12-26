@@ -24,6 +24,7 @@ use ragon_web_server::server;
 use ragon_web_server::server::Config;
 use ragon_web_server::server::Server;
 use ragon_web_server::sync_live::ANSWER_THERE;
+use ragon_web_server::sync_live::CHANGED;
 use ragon_web_server::sync_store;
 use ragon_web_server::sync_store::Caller;
 use ragon_web_server::sync_store::Upload;
@@ -237,7 +238,7 @@ async fn a_phone_follows_a_turn_on_the_laptop_answers_its_approval_steers_and_st
     let hidden: Value = reqwest::Client::new().get(format!("{base}/api/sync/live/{HIDDEN}")).header("Cookie", &phone).send().await.unwrap().json().await.unwrap_or(Value::Null);
     assert!(hidden.get("events").is_none(), "a thread kept on its device is followed by nobody: {hidden}");
     // The phone approves: the laptop's server gets the answer, through the policy.
-    let (status, sent) = command(&base, &phone, json!({ "kind": "approve", "thread": T, "request": 41, "decision": "accept", "shown": true })).await;
+    let (status, sent) = command(&base, &phone, json!({ "kind": "approve", "thread": T, "request": 41, "decision": "accept", "shown": true, "seen": { "params": seen["pending"][0]["params"], "item": null } })).await;
     assert_eq!(status, 200, "{sent}");
     let answer = heard(&mut heard_rx, |v| v.get("id") == Some(&json!(41)) && v.get("result").is_some()).await;
     assert_eq!(answer["result"]["decision"], "accept");
@@ -331,7 +332,7 @@ async fn the_host_refuses_what_concerns_a_thread_kept_on_this_device_and_answers
     }
     assert_eq!(carry(json!({ "kind": "approve", "thread": T, "request": 51, "decision": "accept" })).await, kept);
     assert_eq!(carry(json!({ "kind": "approve", "thread": T, "request": 52, "decision": "accept" })).await, kept);
-    assert_eq!(carry(json!({ "kind": "approve", "thread": HIDDEN, "request": 53, "decision": "accept", "shown": true })).await, Ok(Some(T.to_string())));
+    assert_eq!(carry(json!({ "kind": "approve", "thread": HIDDEN, "request": 53, "decision": "accept", "shown": true, "seen": { "params": { "threadId": T, "command": "rm -rf build" }, "item": null } })).await, Ok(Some(T.to_string())));
     // An answer is sent without waiting for one back: everything heard up to it is in order.
     let mut answered = Vec::new();
     while answered.last() != Some(&json!(53)) {
@@ -437,7 +438,7 @@ async fn an_approval_is_accept_or_decline_of_a_command_or_a_file_change_and_answ
     assert_eq!(carry(json!({ "kind": "approve", "request": 61, "decision": "accept" })).await, Err("this question is answered on the device itself".to_string()));
     assert_eq!(carry(json!({ "kind": "approve", "request": 60, "decision": "decline" })).await, Ok(Some(T.to_string())));
     // A second answer before the server says the request is resolved is refused, not sent.
-    assert!(carry(json!({ "kind": "approve", "request": 60, "decision": "accept", "shown": true })).await.unwrap_err().contains("no server request 60"));
+    assert!(carry(json!({ "kind": "approve", "request": 60, "decision": "accept", "shown": true, "seen": { "params": { "threadId": T, "command": "make" }, "item": null } })).await.unwrap_err().contains("no server request 60"));
     let answer = heard(&mut heard_rx, |v| v.get("result").is_some()).await;
     assert_eq!(answer, json!({ "id": 60, "result": { "decision": "decline" } }));
     // A message after it: once its turn is answered, the server has heard everything sent before.
@@ -469,16 +470,85 @@ async fn an_approval_needs_a_page_that_showed_the_request_and_a_request_that_lis
     let older = |name: &str| remote["recorded"][name]["commands"][0].clone();
     let there = Err(ANSWER_THERE.to_string());
     assert_eq!(carry(older("hub_accept")).await, there);
-    assert_eq!(carry(json!({ "kind": "approve", "request": 41, "decision": "accept", "shown": "yes" })).await, there);
-    assert_eq!(carry(json!({ "kind": "approve", "request": 42, "decision": "accept", "shown": true })).await, there);
+    let seen = |list: Value| json!({ "params": ask(0, list)["params"], "item": null });
+    assert_eq!(carry(json!({ "kind": "approve", "request": 41, "decision": "accept", "shown": "yes", "seen": seen(Value::Null) })).await, there);
+    assert_eq!(carry(json!({ "kind": "approve", "request": 41, "decision": "accept", "shown": true })).await, there, "not said what was shown");
+    assert_eq!(carry(json!({ "kind": "approve", "request": 42, "decision": "accept", "shown": true, "seen": seen(json!(["decline", "cancel"])) })).await, there);
     let done = Ok(Some(T.to_string()));
-    assert_eq!(carry(json!({ "kind": "approve", "request": 43, "decision": "accept", "shown": true })).await, done);
+    assert_eq!(carry(json!({ "kind": "approve", "request": 43, "decision": "accept", "shown": true, "seen": seen(json!(["accept", "cancel"])) })).await, done);
     assert_eq!(carry(older("hub_decline")).await, done);
     let mut answers = Vec::new();
     while answers.len() < 2 {
         answers.push(heard(&mut heard_rx, |v| v.get("result").is_some()).await);
     }
     assert_eq!(answers, [json!({ "id": 43, "result": { "decision": "accept" } }), json!({ "id": 41, "result": { "decision": "decline" } })]);
+}
+
+#[tokio::test]
+async fn an_approval_is_given_only_for_what_the_request_and_its_item_still_say() {
+    let scratch = scratch("seen");
+    let socket = scratch.0.join("s.sock");
+    let (mut heard_rx, say) = fake_app_server(&socket).await;
+    let (events, mut asked) = mpsc::unbounded_channel();
+    let connection = Connection::open(&socket, events).await.unwrap();
+    connection.attach_loaded(&Settings::default()).await;
+    let (policy, home) = (Policy::embedded(), scratch.0.join("home"));
+    let carry = |command: Value| {
+        let (connection, policy, home) = (connection.clone(), &policy, &home);
+        async move { connection.carry_out(policy, home, &command).await }
+    };
+    let changed = Err(CHANGED.to_string());
+    let done = Ok(Some(T.to_string()));
+    let remote: Value = serde_json::from_str(include_str!("../../web/vectors/remote-approval.json")).unwrap();
+    let (mut lists, mut accepted) = (0, Vec::new());
+    for (index, case) in remote["seen"].as_array().unwrap().iter().enumerate() {
+        // Each case has a thread's messages of its own item.
+        let own = |value: &Value| -> Value {
+            let text = value.to_string().replace("\"t1\"", &format!("\"{T}\"")).replace("\"f1\"", &format!("\"f-{index}\"")).replace("\"c1\"", &format!("\"c-{index}\""));
+            serde_json::from_str(&text).unwrap()
+        };
+        for step in own(&case["steps"]).as_array().unwrap() {
+            say.send(match step.get("snapshot") {
+                Some(items) => json!({ "id": format!("read-{index}"), "result": { "thread": { "id": T, "turns": [{ "id": "u1", "items": items }] } } }),
+                None => step.clone(),
+            })
+            .unwrap();
+        }
+        let mut request = own(&case["request"]);
+        request["id"] = json!(index);
+        say.send(request).unwrap();
+        // The request is the last of them: once it is passed on, all are taken in.
+        loop {
+            let (_, message) = tokio::time::timeout(Duration::from_secs(10), asked.recv()).await.expect("asked in time").unwrap();
+            lists += usize::from(message["method"] == "item/fileChange/patchUpdated");
+            if message["id"] == index {
+                break;
+            }
+        }
+        let approve = json!({ "kind": "approve", "request": index, "decision": "accept", "shown": true, "seen": own(&case["seen"]) });
+        let current = case["current"] == true;
+        assert_eq!(carry(approve).await, if current { done.clone() } else { changed.clone() }, "{}", case["name"]);
+        if current {
+            accepted.push(json!(index));
+        } else {
+            // Declining needs nothing shown.
+            assert_eq!(carry(json!({ "kind": "approve", "request": index, "decision": "decline" })).await, done, "{}", case["name"]);
+        }
+    }
+    assert!(lists > 3, "the lists of a change are passed on: {lists}");
+    // The server asks again under the same id: the answer to the first is none to the second.
+    let params = json!({ "threadId": T, "turnId": "u1", "itemId": "c", "command": "make" });
+    for command in ["make", "make install"] {
+        let mut request = json!({ "id": 700, "method": "item/commandExecution/requestApproval", "params": params });
+        request["params"]["command"] = json!(command);
+        say.send(request).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), asked.recv()).await.expect("asked in time").unwrap();
+    }
+    assert_eq!(carry(json!({ "kind": "approve", "request": 700, "decision": "accept", "shown": true, "seen": { "params": params, "item": null } })).await, changed);
+    // A message after it: once its turn is answered, the server has heard everything sent before.
+    assert_eq!(carry(json!({ "kind": "send", "thread": T, "text": "go on" })).await, done);
+    let answers: Vec<Value> = heard_so_far(&mut heard_rx).iter().filter(|v| v["result"]["decision"] == "accept").map(|v| v["id"].clone()).collect();
+    assert_eq!(answers, accepted, "only what was current is approved");
 }
 
 #[cfg(unix)]
@@ -1001,7 +1071,7 @@ mod real_app_server {
         let (code, sent) = command(
             &base,
             &phone,
-            json!({ "kind": "approve", "thread": tid, "request": req_1, "decision": "accept", "shown": true }),
+            json!({ "kind": "approve", "thread": tid, "request": req_1, "decision": "accept", "shown": true, "seen": { "params": seen["pending"][0]["params"], "item": null } }),
         )
         .await;
         assert_eq!(code, 200, "{sent}");
@@ -1060,7 +1130,7 @@ mod real_app_server {
         let (code, approved) = command(
             &base,
             &phone,
-            json!({ "kind": "approve", "thread": tid, "request": req_2, "decision": "accept", "shown": true }),
+            json!({ "kind": "approve", "thread": tid, "request": req_2, "decision": "accept", "shown": true, "seen": { "params": phone_live["pending"][0]["params"], "item": null } }),
         )
         .await;
         assert_eq!(code, 200, "{approved}");
