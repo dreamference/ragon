@@ -388,6 +388,9 @@ pub trait Computer {
     fn give(&self, place: &Path) -> Result<(), String>;
     /// Makes the folder itself, where there is none, and has it be the Administrators' and private.
     fn close(&self, folder: &Path) -> Result<(), String>;
+    /// Refuses a place that another program has open so that it could still change or delete it, and with
+    /// `readers` one that a program has open to read. Closing a place ends no such handle.
+    fn nobody_has_open(&self, place: &Path, readers: bool) -> Result<(), String>;
 }
 
 /// Refuses, before anything is changed, what the closing leaves as it is and the look afterwards refuses:
@@ -670,6 +673,10 @@ mod on_windows {
                 icacls(folder, &["/remove:g", &format!("*{installer}")])?;
             }
             give(folder)
+        }
+
+        fn nobody_has_open(&self, place: &Path, readers: bool) -> Result<(), String> {
+            win::nobody_has_open(place, readers)
         }
     }
 
@@ -1210,6 +1217,9 @@ mod tests {
         kept: std::cell::RefCell<std::collections::HashMap<PathBuf, (String, List)>>,
         /// Its owner and list cannot be read.
         unread: Option<PathBuf>,
+        /// What a program holds open, whether to change it (else to read it), and whether it did so only
+        /// while the folder was being closed.
+        held: Vec<(PathBuf, bool, bool)>,
         /// Every change that was made to a place.
         done: std::cell::RefCell<Vec<PathBuf>>,
     }
@@ -1247,6 +1257,7 @@ mod tests {
                 home,
                 kept: std::cell::RefCell::new(kept),
                 unread: None,
+                held: Vec::new(),
                 done: Default::default(),
             }
         }
@@ -1296,6 +1307,31 @@ mod tests {
 
         /// What an install (`Reach::All`) or `server sidecar prepare`, which every update runs, does.
         fn prepare(&self, reach: Reach) -> Result<Vec<String>, String> {
+            let state = match reach {
+                Reach::Kept => "stopped",
+                Reach::Itself => "running",
+                Reach::All => return self.steps(1, |_| Ok(Some("stopped")), |_, _| Ok(()), true),
+            };
+            self.prepare_by(1, |_| Ok(Some(state)), |_, _| Ok(()))
+        }
+
+        /// The preparation of an update, of `plans` sidecars, with what is said of the service's state.
+        fn prepare_by(
+            &self,
+            plans: usize,
+            state: impl Fn(&str) -> Result<Option<&'static str>, String>,
+            apply: impl FnOnce(&str, &[crate::firewall::SidecarRule]) -> Result<(), String>,
+        ) -> Result<Vec<String>, String> {
+            self.steps(plans, state, apply, false)
+        }
+
+        fn steps(
+            &self,
+            plans: usize,
+            state_of: impl Fn(&str) -> Result<Option<&'static str>, String>,
+            apply: impl FnOnce(&str, &[crate::firewall::SidecarRule]) -> Result<(), String>,
+            install: bool,
+        ) -> Result<Vec<String>, String> {
             use crate::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
             let state = self.base.join("node");
             let folders = Folders {
@@ -1307,23 +1343,27 @@ mod tests {
             let text = r#"{"schema": 1, "id": "standin", "program": "standin.exe"}"#;
             let plan = Descriptor::parse(text, "standin").unwrap();
             let plan = plan.plan(&policy, &Settings::default(), Tier::Large, &folders);
+            let plans = vec![plan.unwrap(); plans];
             let accounts = Accounts {
                 service: SERVICE.into(),
                 installer: UPDATING.into(),
             };
+            let close = |dir: &Path, _: &str, reach| {
+                assert_eq!(dir, self.home);
+                close_private(dir, &accounts, reach, self)
+            };
+            let account = |name: &str| Ok(Some(format!(r"NT SERVICE\{name}")));
             crate::sidecar_run::prepare_step(
                 "ragon-node",
                 &state,
-                Ok(vec![plan.unwrap()]),
-                |name| Ok(Some(format!(r"NT SERVICE\{name}"))),
-                |state, plans, account| {
-                    let close = |dir: &Path, _: &str, reach| {
-                        assert_eq!(dir, self.home);
-                        close_private(dir, &accounts, reach, self)
-                    };
+                Ok(plans),
+                account,
+                state_of,
+                |state, plans, account, reach| {
+                    let reach = if install { Reach::All } else { reach };
                     crate::sidecar_run::private_dirs(state, plans, account, reach, close)
                 },
-                |_, _| Ok(()),
+                apply,
             )
         }
 
@@ -1408,6 +1448,18 @@ mod tests {
             list.entries.extend(own);
             kept.insert(folder.into(), (SID_ADMINISTRATORS.to_string(), list));
             Ok(())
+        }
+
+        /// As Windows has it: the handle stays whatever is done to the list, and shows to who asks.
+        fn nobody_has_open(&self, place: &Path, readers: bool) -> Result<(), String> {
+            let closing = !self.done.borrow().is_empty();
+            let shows = |(held, changes, late): &&(PathBuf, bool, bool)| {
+                held == place && (*changes || readers) && (closing || !late)
+            };
+            match self.held.iter().find(shows) {
+                Some(_) => Err(told(place, "another program has it open")),
+                None => Ok(()),
+            }
         }
     }
 
@@ -1542,9 +1594,11 @@ mod tests {
         let running = crate::sidecar_run::reach_of_update;
         for state in [
             Some("running"),
-            Some("start pending"),
-            Some("stop pending"),
-            None,
+            Some("start_pending"),
+            Some("stop_pending"),
+            Some("continue_pending"),
+            Some("pause_pending"),
+            Some("paused"),
         ] {
             let node = Drawn::new("rule-running");
             let (home, file) = (node.home.clone(), node.home.join("file"));
@@ -1606,5 +1660,149 @@ mod tests {
                 [SID_SYSTEM, SID_ADMINISTRATORS, SERVICE]
             );
         }
+    }
+
+    /// Each place in the folder, and the folder.
+    const EACH: [&str; 4] = ["", "file", "sub", "sub/deep"];
+
+    fn at(node: &Drawn, place: &str) -> PathBuf {
+        let parts = place.split('/').filter(|part| !part.is_empty());
+        parts.fold(node.home.clone(), |at, part| at.join(part))
+    }
+
+    #[test]
+    fn rule_what_a_program_has_open_to_change_is_refused_and_nothing_is_changed() {
+        for reach in BOTH {
+            for place in EACH {
+                let mut node = Drawn::new("rule-held");
+                let place = at(&node, place);
+                node.held.push((place.clone(), true, false));
+                node.refuses(reach(), &["has it open", &place.display().to_string()]);
+                // The program is closed: the same step goes through.
+                node.held.clear();
+                node.prepare(reach()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn rule_what_is_opened_to_change_it_until_it_is_closed_is_refused_after_the_closing() {
+        for reach in BOTH {
+            for place in EACH {
+                let mut node = Drawn::new("rule-late");
+                let place = at(&node, place);
+                node.held.push((place.clone(), true, true));
+                let why = node.prepare(reach()).expect_err("accepted");
+                let says = ["has it open", &place.display().to_string()];
+                assert!(says.iter().all(|word| why.contains(word)), "{why}");
+            }
+        }
+    }
+
+    #[test]
+    fn rule_what_others_could_read_is_refused_while_a_program_has_it_open_to_read() {
+        for reach in BOTH {
+            for place in EACH {
+                let mut node = Drawn::new("rule-reader");
+                let place = at(&node, place);
+                node.held.push((place.clone(), false, false));
+                // Nobody else could read it: that is a virus scanner's or an administrator's own.
+                node.prepare(reach()).unwrap();
+                node.done.borrow_mut().clear();
+                let flags = if place == node.home { INHERITED } else { 0 };
+                node.lets(&place, false, entry(flags, SOMEBODY, READ));
+                node.refuses(reach(), &["has it open", &place.display().to_string()]);
+            }
+        }
+    }
+
+    #[test]
+    fn rule_who_may_change_the_list_or_the_owner_is_refused_unless_an_administrator() {
+        const LIST: u32 = 0x0004_0000;
+        const OWNER: u32 = 0x0008_0000;
+        for reach in BOTH {
+            for place in EACH {
+                for right in [LIST, OWNER, 0x1000_0000, FULL] {
+                    for (who, says) in [(SOMEBODY, "may have it open"), (UNKNOWN, "not known")] {
+                        let node = Drawn::new("rule-list");
+                        let place = at(&node, place);
+                        let flags = if place == node.home { INHERITED } else { 0 };
+                        let node = node.lets(&place, false, entry(flags, who, READ | right));
+                        // An install says of a file that others may change it, and asks no further.
+                        let says = if reach() == Reach::All { who } else { says };
+                        node.refuses(reach(), &[who, says, &place.display().to_string()]);
+                    }
+                }
+            }
+        }
+        // An administrator may do so anyway, and who is only named for what is made in it may not.
+        let node = Drawn::new("rule-list");
+        let sub = node.home.join("sub");
+        let node = node.lets(&sub, false, entry(3, PRIOR, FULL));
+        let node = node.lets(&sub, false, entry(3 | 8, SOMEBODY, FULL));
+        node.prepare(stopped()).unwrap();
+        assert_eq!(node.who(&sub), [SID_SYSTEM, SID_ADMINISTRATORS, SERVICE]);
+    }
+
+    #[test]
+    fn rule_beside_a_running_service_nothing_is_said_of_what_is_open() {
+        let mut node = Drawn::new("rule-beside");
+        for place in EACH {
+            node.held.push((at(&node, place), true, false));
+        }
+        node.prepare(Reach::Itself).unwrap();
+    }
+
+    /// The preparation with a service of whose state `state` tells: what was done to the folders and
+    /// whether the firewall's rules were made.
+    fn by_state(
+        name: &str,
+        plans: usize,
+        state: impl Fn() -> Result<Option<&'static str>, String>,
+    ) -> (Result<Vec<String>, String>, Vec<PathBuf>, bool) {
+        let node = Drawn::new(name);
+        let ruled = Cell::new(false);
+        let done = node.prepare_by(
+            plans,
+            |_| state(),
+            |_, _| {
+                ruled.set(true);
+                Ok(())
+            },
+        );
+        let changed = node.done.borrow().clone();
+        (done, changed, ruled.get())
+    }
+
+    #[test]
+    fn rule_a_service_state_that_is_absent_unknown_or_unreadable_is_refused_before_anything() {
+        let unread = || Err("QueryServiceStatusEx: Access is denied.".to_string());
+        let states: [(&dyn Fn() -> Result<Option<&'static str>, String>, &str); 4] = [
+            (&|| Ok(None), "is not installed"),
+            (&|| Ok(Some("unknown")), "\"unknown\""),
+            (&|| Ok(Some("")), "is in a state"),
+            (&unread, "Access is denied"),
+        ];
+        for (state, says) in states {
+            // Also with no sidecar at all: the rules of the firewall are made then too.
+            for plans in [1, 0] {
+                let (done, changed, ruled) = by_state("rule-state", plans, state);
+                let why = done.expect_err("accepted");
+                assert!(why.contains(says) && why.contains("ragon-node"), "{why}");
+                assert!(changed.is_empty() && !ruled, "{why}");
+            }
+        }
+    }
+
+    #[test]
+    fn rule_a_service_state_that_is_lost_on_the_way_makes_no_rule() {
+        let asked = Cell::new(0);
+        let state = || {
+            asked.set(asked.get() + 1);
+            Ok((asked.get() == 1).then_some("stopped"))
+        };
+        let (done, changed, ruled) = by_state("rule-lost", 1, state);
+        assert!(done.unwrap_err().contains("is not installed"));
+        assert!(changed.is_empty() && !ruled);
     }
 }

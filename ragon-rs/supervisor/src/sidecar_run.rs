@@ -637,6 +637,11 @@ pub(crate) mod win {
         access_beside(path, FILE_SHARE_READ, true).map(|(access, _)| access)
     }
 
+    /// Not asked yet.
+    pub fn nobody_has_open(_path: &std::path::Path, _readers: bool) -> Result<(), String> {
+        Ok(())
+    }
+
     use crate::kept_rights::List;
 
     /// [`access`] beside such other handles as `share` admits.
@@ -1228,14 +1233,6 @@ fn within<'a>(folder: &Path, seen: &'a [Seen]) -> std::collections::BTreeMap<&'a
     seen.iter().map(|(place, _, content)| (place.strip_prefix(folder).unwrap_or(place), *content)).collect()
 }
 
-/// Makes each installed sidecar's own folder (`{data_dir}`: `ProgramData\Ragon\<id>`) private to
-/// the service's account, SYSTEM and Administrators (a bridge keeps its keys there); switched-off
-/// ones too, so one switched on later finds its folder ready. Run by the elevated install; returns
-/// the folders made.
-pub fn make_private_dirs(state_dir: &Path, plans: &[Plan], account: &str) -> Result<Vec<PathBuf>, String> {
-    private_dirs(state_dir, plans, account, Reach::Itself, private_dir)
-}
-
 /// How far an update closes a sidecar's folder while the service is in `state`: all that is in it once
 /// the service is stopped, whose it is too. In every other state it may be at work in there, and could
 /// put another file in the place of one that was just looked at.
@@ -1244,15 +1241,10 @@ pub(crate) fn reach_of_update(state: Option<&str>) -> Reach {
     if state == Some("stopped") { Reach::Kept } else { Reach::Itself }
 }
 
-/// [`make_private_dirs`] as an update has it, by what the service `name` does at the moment.
-#[cfg(windows)]
-fn make_updated_private_dirs(name: &str, state_dir: &Path, plans: &[Plan], account: &str) -> Result<Vec<PathBuf>, String> {
-    let service = crate::windows_service::query(name).map_err(|e| e.to_string())?;
-    let reach = reach_of_update(service.map(|service| service.state));
-    private_dirs(state_dir, plans, account, reach, private_dir)
-}
-
-/// [`make_private_dirs`] before the service ever ran: what an existing folder holds is looked at too.
+/// Makes each sidecar's own folder (`{data_dir}`: `ProgramData\Ragon\<id>`) private to the service's
+/// account, SYSTEM and Administrators (a bridge keeps its keys there); switched-off ones too, so one
+/// switched on later finds its folder ready. Run by the elevated install, before the service ever ran:
+/// what an existing folder holds is looked at too. Returns the folders made.
 pub fn make_first_private_dirs(
     state_dir: &Path,
     plans: &[Plan],
@@ -1628,7 +1620,7 @@ pub fn one_line(text: &str) -> String {
 
 /// `server sidecar prepare`: for every sidecar the descriptors describe (switched off ones too), its
 /// own folder made private to the installed service's account and read back (`dirs`,
-/// [`make_private_dirs`] on a node), then the sidecar firewall rules made afresh as `server sidecar
+/// [`private_dirs`] as far as the service's `state` allows, [`reach_of_update`]), then the sidecar firewall rules made afresh as `server sidecar
 /// firewall` makes them (`apply`, [`crate::firewall::apply_sidecars`], which reads every rule back
 /// by its name after the run). `account` is the installed service's account, `None` when it is not
 /// installed. Returns the lines to print; an error is one line naming the sidecar (or the rule,
@@ -1639,7 +1631,8 @@ pub fn prepare_step(
     state_dir: &Path,
     plans: Result<Vec<Plan>, String>,
     account: impl FnOnce(&str) -> Result<Option<String>, String>,
-    dirs: impl Fn(&Path, &[Plan], &str) -> Result<Vec<PathBuf>, String>,
+    state: impl Fn(&str) -> Result<Option<&'static str>, String>,
+    dirs: impl Fn(&Path, &[Plan], &str, Reach) -> Result<Vec<PathBuf>, String>,
     apply: impl FnOnce(&str, &[crate::firewall::SidecarRule]) -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
     let plans = plans.map_err(|e| one_line(&format!("sidecar descriptors: {e}")))?;
@@ -1650,7 +1643,8 @@ pub fn prepare_step(
     };
     let mut lines = Vec::new();
     for plan in &plans {
-        let made = dirs(state_dir, std::slice::from_ref(plan), &account).map_err(|e| one_line(&format!("sidecar {}: its folder: {e}", plan.id)))?;
+        let reach = reach_of_update(state(name).map_err(|e| one_line(&e))?);
+        let made = dirs(state_dir, std::slice::from_ref(plan), &account, reach).map_err(|e| one_line(&format!("sidecar {}: its folder: {e}", plan.id)))?;
         lines.extend(made.iter().map(|d| format!("sidecar folder: {} (SYSTEM, Administrators, {account}; checked)", d.display())));
     }
     let rules = firewall_rules(&plans);
@@ -1670,13 +1664,16 @@ fn prepare_cli(name: &str, state_dir: &Path, dir: Option<&Path>) -> i32 {
         state_dir,
         plans(state_dir, &dir),
         |n| crate::windows_service::account(n).map_err(|e| e.to_string()),
-        |state_dir, plans, account| make_updated_private_dirs(name, state_dir, plans, account),
+        |n| Ok(crate::windows_service::query(n).map_err(|e| e.to_string())?.map(|service| service.state)),
+        |state_dir, plans, account, reach| private_dirs(state_dir, plans, account, reach, private_dir),
         |name, rules| crate::firewall::apply_doors(name).and_then(|()| crate::firewall::apply_sidecars(name, rules)),
     );
     // The Linux and Mac nodes keep their own folders and firewall: the folders are made, the rules
     // shown, not made.
     #[cfg(not(windows))]
-    let done = prepare_step(name, state_dir, plans(state_dir, &dir), |_| Ok(Some("the service's account".into())), make_private_dirs, |_, _| Ok(()))
+    let at_reach = |state_dir: &Path, plans: &[Plan], account: &str, reach| private_dirs(state_dir, plans, account, reach, private_dir);
+    #[cfg(not(windows))]
+    let done = prepare_step(name, state_dir, plans(state_dir, &dir), |_| Ok(Some("the service's account".into())), |_| Ok(Some("running")), at_reach, |_, _| Ok(()))
         .map(|lines| lines.into_iter().map(|l| l.strip_prefix("firewall: ").map_or(l.clone(), |r| format!("would make {r}"))).collect::<Vec<_>>());
     match done {
         Ok(lines) => {
@@ -2512,12 +2509,13 @@ mod tests {
         assert!(!plans[0].enabled, "netbird-server ships off and is still prepared");
         let state = Path::new("/d/node");
         let asked = std::cell::RefCell::new(Vec::new());
-        let dirs = |_: &Path, p: &[Plan], account: &str| -> Result<Vec<PathBuf>, String> {
+        let dirs = |_: &Path, p: &[Plan], account: &str, _: Reach| -> Result<Vec<PathBuf>, String> {
             asked.borrow_mut().push(format!("{} {account}", p[0].id));
             Ok(vec![PathBuf::from(format!("/d/{}", p[0].id))])
         };
+        let running = |_: &str| -> Result<Option<&'static str>, String> { Ok(Some("running")) };
         let mut applied = Vec::new();
-        let lines = prepare_step("ragon-node", state, Ok(plans.clone()), |n| Ok(Some(format!(r"NT SERVICE\{n}"))), dirs, |service, rules| {
+        let lines = prepare_step("ragon-node", state, Ok(plans.clone()), |n| Ok(Some(format!(r"NT SERVICE\{n}"))), running, dirs, |service, rules| {
             applied = rules.iter().map(|r| format!("{service} {} {}", r.id, r.port_name)).collect();
             Ok(())
         })
@@ -2528,31 +2526,31 @@ mod tests {
         assert!(lines[2].starts_with("firewall: Ragon-Node-ragon-node-SC-netbird-server-block-inbound.* ("), "{lines:?}");
         assert_eq!(lines.len(), 4);
         // The account as the service's configuration holds it.
-        let local = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(Some("LocalSystem".into())), dirs, |_, _| Ok(())).unwrap();
+        let local = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(Some("LocalSystem".into())), running, dirs, |_, _| Ok(())).unwrap();
         assert!(local[0].ends_with(r"(SYSTEM, Administrators, NT AUTHORITY\SYSTEM; checked)"), "{local:?}");
         let no_apply = |_: &str, _: &[crate::firewall::SidecarRule]| -> Result<(), String> { panic!("no rule may be made") };
         // Not installed: nothing is made.
         asked.borrow_mut().clear();
-        let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(None), dirs, no_apply).unwrap_err();
+        let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(None), running, dirs, no_apply).unwrap_err();
         assert!(err.starts_with("service ragon-node is not installed: ") && err.contains("-Role node`"), "{err}");
-        let named = prepare_step("my-node", state, Ok(plans.clone()), |_| Ok(None), dirs, no_apply).unwrap_err();
+        let named = prepare_step("my-node", state, Ok(plans.clone()), |_| Ok(None), running, dirs, no_apply).unwrap_err();
         assert!(named.contains("`ragon server install --name my-node -- <engine> [args...]`"), "{named}");
         assert!(asked.borrow().is_empty());
-        let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Err("OpenService ragon-node:\r\n Access is denied.".into()), dirs, no_apply).unwrap_err();
+        let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Err("OpenService ragon-node:\r\n Access is denied.".into()), running, dirs, no_apply).unwrap_err();
         assert_eq!(err, "service ragon-node: its account cannot be read: OpenService ragon-node: Access is denied.");
         // A folder that is not private: named by its sidecar, and no rule is made.
-        let open = |_: &Path, p: &[Plan], _: &str| -> Result<Vec<PathBuf>, String> {
+        let open = |_: &Path, p: &[Plan], _: &str, _: Reach| -> Result<Vec<PathBuf>, String> {
             if p[0].id == "standin" { Err("C:\\ProgramData\\Ragon\\standin: not private:\n  it also admits S-1-1-0".into()) } else { Ok(Vec::new()) }
         };
-        let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(Some("x".into())), open, no_apply).unwrap_err();
+        let err = prepare_step("ragon-node", state, Ok(plans.clone()), |_| Ok(Some("x".into())), running, open, no_apply).unwrap_err();
         assert_eq!(err, r"sidecar standin: its folder: C:\ProgramData\Ragon\standin: not private: it also admits S-1-1-0");
         // A rule that cannot be made: one line, the rule's name holding the sidecar's id.
         let refused = |_: &str, _: &[crate::firewall::SidecarRule]| -> Result<(), String> {
             Err("firewall rules: powershell exit code: 1: rule Ragon-Node-ragon-node-SC-netbird-server-block-inbound.0a1b2c3d not made:\r\n Access is denied.\r\n".into())
         };
-        let err = prepare_step("ragon-node", state, Ok(plans), |_| Ok(Some("x".into())), dirs, refused).unwrap_err();
+        let err = prepare_step("ragon-node", state, Ok(plans), |_| Ok(Some("x".into())), running, dirs, refused).unwrap_err();
         assert!(!err.contains(['\n', '\r']) && err.starts_with("sidecar firewall rules: ") && err.contains("SC-netbird-server-block-inbound") && err.ends_with("Access is denied."), "{err}");
-        let err = prepare_step("ragon-node", state, Err("policy.json: no budget".into()), |_| panic!("not asked"), dirs, no_apply).unwrap_err();
+        let err = prepare_step("ragon-node", state, Err("policy.json: no budget".into()), |_| panic!("not asked"), running, dirs, no_apply).unwrap_err();
         assert_eq!(err, "sidecar descriptors: policy.json: no budget");
     }
 
@@ -2628,11 +2626,13 @@ mod tests {
             .unwrap()];
         let me = std::env::var("USERNAME").unwrap();
         let account = |_: &str| -> Result<Option<String>, String> { Ok(Some(me.clone())) };
-        let lines = prepare_step(&service, &state, Ok(plans.clone()), account, make_private_dirs, crate::firewall::apply_sidecars).unwrap();
+        let running = |_: &str| -> Result<Option<&'static str>, String> { Ok(Some("running")) };
+        let dirs = |state: &Path, plans: &[Plan], account: &str, reach| private_dirs(state, plans, account, reach, private_dir);
+        let lines = prepare_step(&service, &state, Ok(plans.clone()), account, running, dirs, crate::firewall::apply_sidecars).unwrap();
         assert_eq!(lines.len(), 3, "{lines:?}");
         let everyone = std::process::Command::new("icacls").args([dir.join("netbird-server").display().to_string(), "/grant".into(), "*S-1-1-0:(R)".into()]).output().unwrap();
         assert!(everyone.status.success());
-        let err = prepare_step(&service, &state, Ok(plans), account, make_private_dirs, crate::firewall::apply_sidecars).unwrap_err();
+        let err = prepare_step(&service, &state, Ok(plans), account, running, dirs, crate::firewall::apply_sidecars).unwrap_err();
         assert!(err.starts_with("sidecar netbird-server: its folder: ") && err.contains("S-1-1-0") && !err.contains('\n'), "{err}");
         crate::firewall::apply_sidecars(&service, &[]).unwrap();
         crate::firewall::remove(&service).unwrap();
