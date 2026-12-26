@@ -148,13 +148,15 @@ pub fn fix_user_bus(cmd: &mut Command) {
     let _ = cmd;
 }
 
-/// Windows has no process groups to kill: a Job Object holds a command and all it starts. Closing it
-/// ends nothing, so what a finished command left running stays, as on Linux and macOS.
+/// Windows has no process groups to kill: a Job Object holds a command and all it starts, whatever
+/// becomes of their parents. The command is started suspended and runs only once the job holds it.
+/// Closing the job ends nothing, so what a finished command left running stays, as on Linux and macOS.
 #[cfg(windows)]
 mod job {
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
-    use std::process::Child;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -164,28 +166,47 @@ mod job {
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
-    pub struct Job(*mut c_void);
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtResumeProcess(process: *mut c_void) -> i32;
+    }
+
+    pub struct Job {
+        handle: *mut c_void,
+        leader: i32,
+    }
+
+    /// To be called before `command` is started.
+    pub fn prepare(command: &mut Command) {
+        command.creation_flags(0x4 /* CREATE_SUSPENDED */);
+    }
 
     impl Job {
-        /// `None` when Windows refuses; the timeout then ends the command alone.
-        pub fn around(child: &Child) -> Option<Self> {
+        /// `child` was started after [`prepare`] and runs from here on. After an error it has not run.
+        pub fn around(child: &Child) -> Result<Self, String> {
+            let refused = |what: &str| format!("Windows does not {what} ({}), so a time limit could not end every program of the command", std::io::Error::last_os_error());
             // SAFETY: an unnamed job with default attributes; the child's handle lives as long as `child`.
             unsafe {
                 let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
                 if handle.is_null() {
-                    return None;
+                    return Err(refused("make a job for the command"));
                 }
-                let job = Self(handle);
-                (AssignProcessToJobObject(handle, child.as_raw_handle()) != 0).then_some(job)
+                let job = Self { handle, leader: child.id() as i32 };
+                if AssignProcessToJobObject(handle, child.as_raw_handle()) == 0 {
+                    return Err(refused("put the command in its job"));
+                }
+                match NtResumeProcess(child.as_raw_handle()) {
+                    0.. => Ok(job),
+                    status => Err(format!("Windows does not start the command in its job (status {status:#x})")),
+                }
             }
         }
 
-        /// Ends every process in the job.
-        pub fn end(&self) {
+        /// Ends every process in the job; returns the command's number when Windows refuses.
+        pub fn end(&mut self) -> Vec<i32> {
             // SAFETY: the handle is this job's own and still open.
-            unsafe {
-                TerminateJobObject(self.0, 1);
-            }
+            let ended = unsafe { TerminateJobObject(self.handle, 1) } != 0;
+            if ended { Vec::new() } else { vec![self.leader] }
         }
     }
 
@@ -193,26 +214,26 @@ mod job {
         fn drop(&mut self) {
             // SAFETY: the handle is this job's own, closed once.
             unsafe {
-                CloseHandle(self.0);
+                CloseHandle(self.handle);
             }
         }
     }
 }
 
-/// A command and every program it started, also one that left its process group and one whose parent
-/// has ended.
+/// A command and every program it started, also one that left its process group or its session and
+/// one whose parent has ended.
 ///
 /// Linux: the command is the parent of every program below it that loses its own
 /// (`PR_SET_CHILD_SUBREAPER`), so while it runs all of them are its descendants.
 ///
-/// macOS has nothing like it. The command leads a session, which also holds what made a group of its
-/// own, and the programs are looked for every [`SAMPLE`]: one seen once stays known, by its number and
-/// its start. One that began a session of its own and lost its parent between two looks is not found;
-/// [`NOT_ALL`] says so.
+/// macOS: the command answers for itself, and every program it starts, at any remove, names it as the
+/// process that answers for it, whatever happens to its parent, group or session. A command for which
+/// macOS does not say so is refused: it is stopped until that is known, so nothing of it has run.
 #[cfg(unix)]
 mod tree {
     use std::collections::BTreeMap;
-    use std::os::unix::process::CommandExt;
+    use std::process::Child;
+    #[cfg(target_os = "linux")]
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -221,121 +242,151 @@ mod tree {
     #[cfg(not(target_os = "linux"))]
     const SIGSTOP: i32 = 17;
     const SIGKILL: i32 = 9;
-    /// How often a Mac's programs are looked for while the command runs.
-    const SAMPLE: Duration = Duration::from_millis(200);
     /// How long programs that keep starting others are followed at the end.
     const CHASE: Duration = Duration::from_secs(2);
-    /// Said with a time limit where the system cannot name every program of the command.
-    pub const NOT_ALL: &str = if cfg!(target_os = "linux") {
-        ""
-    } else {
-        "\nragon: the time limit ended the command. A program that it had started in a session of its own may still run; macOS does not say whose it is.\n"
-    };
 
     unsafe extern "C" {
         fn kill(pid: i32, signal: i32) -> i32;
         #[cfg(target_os = "linux")]
         fn prctl(option: i32, ...) -> i32;
         #[cfg(not(target_os = "linux"))]
-        fn setsid() -> i32;
-        #[cfg(not(target_os = "linux"))]
         fn getsid(pid: i32) -> i32;
     }
 
-    /// To be called before `command` is started.
-    pub fn prepare(command: &mut Command) {
-        #[cfg(target_os = "linux")]
+    /// To be called last before `command` is started.
+    #[cfg(target_os = "linux")]
+    pub fn prepare(command: &mut Command) -> Result<(), String> {
+        use std::os::unix::process::CommandExt;
+        if !std::path::Path::new("/proc/self/stat").exists() {
+            return Err("without /proc a time limit could not end every program of the command".to_string());
+        }
         command.process_group(0);
-        // SAFETY: between fork and exec; each makes one system call and allocates nothing.
+        // SAFETY: between fork and exec; one system call that allocates nothing.
         unsafe {
-            command.pre_exec(|| {
-                #[cfg(target_os = "linux")]
-                let done = prctl(36 /* PR_SET_CHILD_SUBREAPER, kept over exec */, 1usize, 0usize, 0usize, 0usize) == 0;
-                // The session's leader leads a process group of the same number.
-                #[cfg(not(target_os = "linux"))]
-                let done = setsid() != -1;
-                if done { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+            command.pre_exec(|| match prctl(36 /* PR_SET_CHILD_SUBREAPER, kept over exec */, 1usize, 0usize, 0usize, 0usize) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
             });
         }
+        Ok(())
     }
+
+    #[cfg(not(target_os = "linux"))]
+    pub use mac::prepare;
 
     struct Process {
         pid: i32,
         parent: i32,
+        /// With the number, what names one process and no later one.
         started: u64,
     }
 
+    #[derive(Debug)]
     pub struct Tree {
         leader: i32,
         /// Start by number, of every program found so far.
         seen: BTreeMap<i32, u64>,
-        looked: Instant,
+        #[cfg(not(target_os = "linux"))]
+        answers: mac::Answers,
+        #[cfg(not(target_os = "linux"))]
+        started: u64,
     }
 
     impl Tree {
-        /// `leader` was started after [`prepare`].
-        pub fn of(leader: &std::process::Child) -> Self {
-            Self { leader: leader.id() as i32, seen: BTreeMap::new(), looked: Instant::now() }
+        /// `leader` was started after [`prepare`]. An error means that it has been ended before it ran.
+        #[cfg(target_os = "linux")]
+        pub fn of(leader: &Child) -> Result<Self, String> {
+            Ok(Self { leader: leader.id() as i32, seen: BTreeMap::new() })
         }
 
-        /// To be called again and again while the command runs.
-        pub fn watch(&mut self) {
-            if !cfg!(target_os = "linux") && self.looked.elapsed() >= SAMPLE {
-                self.look();
-                self.looked = Instant::now();
+        /// `leader` was started after [`prepare`]. An error means that it has been ended before it ran.
+        #[cfg(not(target_os = "linux"))]
+        pub fn of(leader: &Child) -> Result<Self, String> {
+            const SIGCONT: i32 = 19;
+            let leader = leader.id() as i32;
+            let answers = mac::answers()?;
+            let own = table().into_iter().find(|one| one.pid == leader);
+            match own {
+                // SAFETY: a plain question about a number.
+                Some(own) if unsafe { answers(leader) } == leader => {
+                    signal(leader, SIGCONT);
+                    Ok(Self { leader, seen: BTreeMap::new(), answers, started: own.started })
+                }
+                _ => {
+                    signal(leader, SIGKILL);
+                    Err("macOS does not say which programs are the command's, so a time limit could not end them all".to_string())
+                }
             }
         }
 
-        /// Adds the programs that run now; returns those that are new. The leader is not among them.
-        fn look(&mut self) -> Vec<i32> {
-            let table = table();
-            let is_seen = |seen: &BTreeMap<i32, u64>, one: &Process| seen.get(&one.pid) == Some(&one.started);
-            let mut own: Vec<i32> = table.iter().filter(|one| is_seen(&self.seen, one)).map(|one| one.pid).collect();
-            own.push(self.leader);
-            let mut new = Vec::new();
-            let mut add = |one: &Process, seen: &mut BTreeMap<i32, u64>| {
-                let is_new = one.pid != self.leader && !is_seen(seen, one);
-                if is_new {
-                    seen.insert(one.pid, one.started);
-                    new.push(one.pid);
-                }
-                is_new
-            };
-            #[cfg(not(target_os = "linux"))]
-            for one in &table {
-                // SAFETY: a plain system call.
-                if unsafe { getsid(one.pid) } == self.leader && add(one, &mut self.seen) {
-                    own.push(one.pid);
-                }
+        #[cfg(target_os = "linux")]
+        fn is_marked(&self, _: &Process) -> bool {
+            false
+        }
+
+        /// Whether macOS names the command as the one that answers for `one`, or `one` is in its
+        /// session. What an earlier command of the same number left had started before this one.
+        #[cfg(not(target_os = "linux"))]
+        fn is_marked(&self, one: &Process) -> bool {
+            // SAFETY: plain questions about a number.
+            one.started > self.started && unsafe { (self.answers)(one.pid) == self.leader || getsid(one.pid) == self.leader }
+        }
+
+        fn is_seen(&self, one: &Process) -> bool {
+            self.seen.get(&one.pid) == Some(&one.started)
+        }
+
+        /// The command's programs that run now, without the command itself.
+        fn look(&mut self) -> Vec<Process> {
+            let (mut own, mut rest): (Vec<Process>, Vec<Process>) = table()
+                .into_iter()
+                .filter(|one| one.pid != self.leader)
+                .partition(|one| self.is_seen(one) || self.is_marked(one));
+            let mut parents: Vec<i32> = own.iter().map(|one| one.pid).collect();
+            parents.push(self.leader);
+            while let Some(parent) = parents.pop() {
+                let (children, others) = rest.into_iter().partition(|one| one.parent == parent);
+                rest = others;
+                parents.extend(children.iter().map(|one: &Process| one.pid));
+                own.extend(children);
             }
-            while let Some(parent) = own.pop() {
-                for one in table.iter().filter(|one| one.parent == parent) {
-                    if add(one, &mut self.seen) {
-                        own.push(one.pid);
+            own
+        }
+
+        /// Ends the command and its programs; returns those that still run. The command has not been
+        /// waited for, so its number is still its own.
+        pub fn end(&mut self) -> Vec<i32> {
+            // Stopped first: none starts another, or loses its parent, while they are looked for.
+            signal(self.leader, SIGSTOP);
+            signal(-self.leader, SIGSTOP);
+            // A look at a moment when a program loses its parent can miss it: the next one finds it.
+            let (until, mut quiet) = (Instant::now() + CHASE, 0);
+            while quiet < 2 && Instant::now() < until {
+                quiet += 1;
+                for one in self.look() {
+                    if !self.is_seen(&one) {
+                        self.seen.insert(one.pid, one.started);
+                        signal(one.pid, SIGSTOP);
+                        quiet = 0;
                     }
                 }
             }
-            new
-        }
-
-        /// Ends the command and its programs. The command has not been waited for, so its number is
-        /// still its own.
-        pub fn end(&mut self) {
-            // Stopped first: none starts another, or loses its parent, while they are looked for.
-            signal(-self.leader, SIGSTOP);
+            // The command last: as long as it is there, its programs can be told from others.
             let until = Instant::now() + CHASE;
-            loop {
-                let new = self.look();
-                new.iter().for_each(|pid| signal(*pid, SIGSTOP));
-                if new.is_empty() || Instant::now() >= until {
-                    break;
+            let left = loop {
+                let left = self.look();
+                for one in &left {
+                    self.seen.insert(one.pid, one.started);
+                    signal(one.pid, SIGKILL);
                 }
-            }
-            let running = table();
-            for one in running.iter().filter(|one| self.seen.get(&one.pid) == Some(&one.started)) {
-                signal(one.pid, SIGKILL);
-            }
+                if left.is_empty() || Instant::now() >= until {
+                    break left;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
             signal(-self.leader, SIGKILL);
+            signal(self.leader, SIGKILL);
+            left.iter().map(|one| one.pid).collect()
         }
     }
 
@@ -368,53 +419,176 @@ mod tree {
     /// Every process of this user but those that have ended and wait for their parent.
     #[cfg(not(target_os = "linux"))]
     fn table() -> Vec<Process> {
-        /// `struct proc_bsdinfo` of `<sys/proc_info.h>`.
-        #[repr(C)]
-        #[derive(Default)]
-        struct BsdInfo {
-            flags: u32,
-            status: u32,
-            exit_status: u32,
-            pid: u32,
-            parent: u32,
-            ids: [u32; 7],
-            names: [[u8; 16]; 3],
-            files: u32,
-            group: u32,
-            job: u32,
-            terminal: u32,
-            terminal_group: u32,
-            nice: i32,
-            started_s: u64,
-            started_us: u64,
-        }
-        const SIZE: i32 = size_of::<BsdInfo>() as i32;
-        const _: () = assert!(SIZE == 136);
-        const PROC_PIDTBSDINFO: i32 = 3;
-        const SZOMB: u32 = 5;
+        mac::table()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    mod mac {
+        use std::ffi::{CStr, CString, c_char, c_void};
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        use std::os::unix::process::CommandExt;
+        use std::process::Command;
+
+        use super::Process;
+
+        /// Which process answers for this one: itself, or the one it has that from.
+        pub type Answers = unsafe extern "C" fn(i32) -> i32;
+        type SetDisclaim = unsafe extern "C" fn(*mut *mut c_void, i32) -> i32;
+
         unsafe extern "C" {
-            fn proc_listallpids(buffer: *mut std::ffi::c_void, bytes: i32) -> i32;
-            fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut std::ffi::c_void, bytes: i32) -> i32;
+            fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+            fn setsid() -> i32;
+            fn posix_spawnattr_init(attributes: *mut *mut c_void) -> i32;
+            fn posix_spawnattr_setflags(attributes: *mut *mut c_void, flags: i16) -> i32;
+            fn posix_spawnp(
+                pid: *mut i32,
+                file: *const c_char,
+                actions: *const c_void,
+                attributes: *const *mut c_void,
+                argv: *const *const c_char,
+                envp: *const *const c_char,
+            ) -> i32;
+            fn proc_listallpids(buffer: *mut c_void, bytes: i32) -> i32;
+            fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, bytes: i32) -> i32;
         }
-        // SAFETY: asked without a buffer it only counts.
-        let count = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
-        let mut pids = vec![0i32; usize::try_from(count).unwrap_or(0) + 256];
-        // SAFETY: the buffer is as large as stated.
-        let count = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * 4) as i32) };
-        pids.truncate(usize::try_from(count).unwrap_or(0));
-        pids.into_iter()
-            .filter(|pid| *pid > 0)
-            .filter_map(|pid| {
-                let mut info = BsdInfo::default();
-                // SAFETY: the buffer is as large as stated.
-                let filled = unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), SIZE) };
-                (filled == SIZE && info.status != SZOMB).then(|| Process {
-                    pid,
-                    parent: info.parent as i32,
-                    started: info.started_s * 1_000_000 + info.started_us,
+
+        /// Not in a header of the system, so looked for: a macOS without it refuses the command.
+        fn find(name: &CStr) -> Result<*mut c_void, String> {
+            const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+            // SAFETY: a lookup by name.
+            let found = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
+            if found.is_null() {
+                return Err(format!("this macOS has no {}, so a time limit could not end every program of the command", name.to_string_lossy()));
+            }
+            Ok(found)
+        }
+
+        pub fn answers() -> Result<Answers, String> {
+            let found = find(c"responsibility_get_pid_responsible_for_pid")?;
+            // SAFETY: that function's own signature.
+            Ok(unsafe { std::mem::transmute::<*mut c_void, Answers>(found) })
+        }
+
+        /// The program that takes the place of the forked child. The lists point into the strings.
+        struct Image {
+            _strings: Vec<CString>,
+            argv: Vec<*const c_char>,
+            envp: Vec<*const c_char>,
+            attributes: *mut c_void,
+        }
+
+        // SAFETY: nothing changes it once it is made.
+        unsafe impl Send for Image {}
+        // SAFETY: as above.
+        unsafe impl Sync for Image {}
+
+        impl Image {
+            /// Returns only when the program could not be started.
+            fn start(&self) -> std::io::Error {
+                // SAFETY: both lists end with a null and outlive the call, which replaces this process.
+                let error = unsafe {
+                    posix_spawnp(std::ptr::null_mut(), self.argv[0], std::ptr::null(), &self.attributes, self.argv.as_ptr(), self.envp.as_ptr())
+                };
+                std::io::Error::from_raw_os_error(error)
+            }
+        }
+
+        /// To be called last before `command` is started: the command then leads a session, answers for
+        /// itself and is stopped before its first instruction, until [`super::Tree::of`].
+        pub fn prepare(command: &mut Command) -> Result<(), String> {
+            const SETEXEC: i16 = 0x40;
+            const START_SUSPENDED: i16 = 0x80;
+            answers()?;
+            let found = find(c"responsibility_spawnattrs_setdisclaim")?;
+            // SAFETY: that function's own signature.
+            let set_disclaim = unsafe { std::mem::transmute::<*mut c_void, SetDisclaim>(found) };
+            let mut attributes = std::ptr::null_mut();
+            // SAFETY: the attributes are made by the first call and used by the next ones.
+            let failed = unsafe {
+                posix_spawnattr_init(&mut attributes) != 0
+                    || posix_spawnattr_setflags(&mut attributes, SETEXEC | START_SUSPENDED) != 0
+                    || set_disclaim(&mut attributes, 1) != 0
+            };
+            if failed {
+                return Err("macOS does not let the command answer for its programs, so a time limit could not end them all".to_string());
+            }
+            let mut env: std::collections::BTreeMap<_, _> = std::env::vars_os().collect();
+            for (name, value) in command.get_envs() {
+                match value {
+                    Some(value) => env.insert(name.to_owned(), value.to_owned()),
+                    None => env.remove(name),
+                };
+            }
+            let words = std::iter::once(command.get_program()).chain(command.get_args()).map(|word| word.as_bytes().to_vec());
+            let count = 1 + command.get_args().count();
+            let pairs = env.into_iter().map(|(name, value)| [name.into_vec(), value.into_vec()].join(&b'='));
+            let strings: Vec<CString> =
+                words.chain(pairs).map(CString::new).collect::<Result<_, _>>().map_err(|_| "a word of the command holds a null byte".to_string())?;
+            let list = |strings: &[CString]| strings.iter().map(|one| one.as_ptr()).chain([std::ptr::null()]).collect::<Vec<_>>();
+            let image = Image { argv: list(&strings[..count]), envp: list(&strings[count..]), _strings: strings, attributes };
+            // SAFETY: between fork and exec; everything it needs was made before the fork.
+            unsafe {
+                command.pre_exec(move || {
+                    // The session's leader leads a process group of the same number.
+                    if setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Err(image.start())
+                });
+            }
+            Ok(())
+        }
+
+        /// `proc_pidinfo` with `flavor`; `None` when the process has ended or is another user's.
+        fn ask<T: Default>(pid: i32, flavor: i32) -> Option<T> {
+            let mut info = T::default();
+            let size = size_of::<T>() as i32;
+            // SAFETY: the buffer is as large as stated, and `T` is made of plain numbers.
+            let filled = unsafe { proc_pidinfo(pid, flavor, 0, (&raw mut info).cast(), size) };
+            (filled == size).then_some(info)
+        }
+
+        pub fn table() -> Vec<Process> {
+            /// `struct proc_bsdinfo` of `<sys/proc_info.h>`.
+            #[repr(C)]
+            #[derive(Default)]
+            struct BsdInfo {
+                flags: u32,
+                status: u32,
+                exit_status: u32,
+                pid: u32,
+                parent: u32,
+                rest: [u32; 29],
+            }
+            const _: () = assert!(size_of::<BsdInfo>() == 136);
+            const PROC_PIDTBSDINFO: i32 = 3;
+            const SZOMB: u32 = 5;
+            /// `struct proc_uniqidentifierinfo` of XNU: the number counts every process since the start.
+            #[repr(C)]
+            #[derive(Default)]
+            struct Unique {
+                image: [u64; 2],
+                number: u64,
+                parent: u64,
+                rest: [u64; 3],
+            }
+            const _: () = assert!(size_of::<Unique>() == 56);
+            const PROC_PIDUNIQIDENTIFIERINFO: i32 = 17;
+            // SAFETY: asked without a buffer it only counts.
+            let count = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
+            let mut pids = vec![0i32; usize::try_from(count).unwrap_or(0) + 256];
+            // SAFETY: the buffer is as large as stated.
+            let count = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * 4) as i32) };
+            pids.truncate(usize::try_from(count).unwrap_or(0));
+            pids.into_iter()
+                .filter(|pid| *pid > 0)
+                .filter_map(|pid| {
+                    let info: BsdInfo = ask(pid, PROC_PIDTBSDINFO)?;
+                    let unique: Unique = ask(pid, PROC_PIDUNIQIDENTIFIERINFO)?;
+                    (info.status != SZOMB).then_some(Process { pid, parent: info.parent as i32, started: unique.number })
                 })
-            })
-            .collect()
+                .collect()
+        }
     }
 }
 
@@ -434,14 +608,23 @@ impl Runner for SystemRunner {
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
+        // What a time limit could not end is not started.
+        let refused = |why: String| format!("{program} was not started: {why}");
         #[cfg(unix)]
-        tree::prepare(&mut cmd);
+        tree::prepare(&mut cmd).map_err(refused)?;
+        #[cfg(windows)]
+        job::prepare(&mut cmd);
         let started = Instant::now();
         let mut child = cmd.spawn().map_err(|e| format!("cannot run {program}: {e}"))?;
         #[cfg(unix)]
-        let mut tree = tree::Tree::of(&child);
+        let held = tree::Tree::of(&child);
         #[cfg(windows)]
-        let job = job::Job::around(&child);
+        let held = job::Job::around(&child);
+        let mut held = held.map_err(|why| {
+            let _ = child.kill();
+            let _ = child.wait();
+            refused(why)
+        })?;
         let tail = Arc::new(Mutex::new(Vec::new()));
         let readers: Vec<_> = [
             child.stdout.take().map(|s| drain(s, tail.clone())),
@@ -451,17 +634,13 @@ impl Runner for SystemRunner {
         .flatten()
         .collect();
         let deadline = started + Duration::from_secs(spec.timeout_s);
+        let mut left = Vec::new();
         let (exit, timed_out) = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break (status.code(), false),
                 Ok(None) if Instant::now() >= deadline => {
                     // Before the wait, which frees the number that names the group.
-                    #[cfg(unix)]
-                    tree.end();
-                    #[cfg(windows)]
-                    if let Some(job) = &job {
-                        job.end();
-                    }
+                    left = held.end();
                     let _ = child.kill();
                     match child.wait().ok().and_then(|status| status.code()) {
                         // It ended by itself at that very moment; what it left is no longer its own.
@@ -470,11 +649,7 @@ impl Runner for SystemRunner {
                         _ => break (None, true),
                     }
                 }
-                Ok(None) => {
-                    #[cfg(unix)]
-                    tree.watch();
-                    std::thread::sleep(Duration::from_millis(20));
-                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
                 Err(e) => return Err(format!("{program}: {e}")),
             }
         };
@@ -483,11 +658,15 @@ impl Runner for SystemRunner {
             std::thread::sleep(Duration::from_millis(10));
         }
         let bytes = tail.lock().map(|b| b.clone()).unwrap_or_default();
-        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut output = String::from_utf8_lossy(&bytes).into_owned();
-        #[cfg(unix)]
-        if timed_out {
-            output.push_str(tree::NOT_ALL);
+        if timed_out && !left.is_empty() {
+            output.push_str(&format!("\nragon: the time limit could not end these programs of the command; they still run: {left:?}\n"));
+        }
+        if cfg!(target_os = "macos") && exit != Some(0) && !timed_out && asks_for_folder(&spec.cwd, &output) {
+            output.push_str(&format!(
+                "\nragon: macOS keeps {} from {program} until you allow it (System Settings, Privacy & Security, Files and Folders)\n",
+                spec.cwd.display()
+            ));
         }
         Ok(RunOutput {
             exit,
@@ -496,6 +675,15 @@ impl Runner for SystemRunner {
             elapsed_s: started.elapsed().as_secs(),
         })
     }
+}
+
+/// Whether a command failed for want of the permission macOS gives by folder: a delegated command
+/// answers for itself, so what the user allowed the terminal does not count for it.
+fn asks_for_folder(cwd: &Path, output: &str) -> bool {
+    let guarded = ["Documents", "Desktop", "Downloads", "Library"];
+    let in_home = ragon_airgapped::home_dir().and_then(|home| cwd.strip_prefix(home).ok().map(Path::to_path_buf));
+    let is_guarded = cwd.starts_with("/Volumes") || in_home.is_some_and(|rest| guarded.iter().any(|folder| rest.starts_with(folder)));
+    is_guarded && output.contains("Operation not permitted")
 }
 
 /// The last `lines` lines of `text`, at most `max_chars` characters; the flag says it was cut.
@@ -1040,6 +1228,18 @@ mod tests {
             let _ = Command::new("kill").args(["-KILL", pid]).status();
         }
         assert!(left.is_empty(), "still running: {left:?}");
+    }
+
+    /// A Mac says whose a program is only for a command that answers for itself: one that does not is
+    /// refused, and has not run.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_command_that_does_not_answer_for_its_programs_is_refused() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let refused = tree::Tree::of(&child).err();
+        let ended = child.wait().unwrap();
+        assert!(!ended.success(), "it was ended, not waited for");
+        assert!(refused.is_some_and(|why| why.contains("macOS does not say")));
     }
 
     /// The middle program ends at once; what it started writes a line every second.
