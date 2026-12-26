@@ -280,7 +280,9 @@ def test_answers_of_two_runs_in_one_file_are_refused(files, mixed: str, field: s
 
 
 @pytest.mark.parametrize("name", ["out", "reference"])
-@pytest.mark.parametrize("fault", ["twice", "no run", "no index", "no record", "edited"])
+@pytest.mark.parametrize(
+    "fault", ["twice", "no run", "no index", "no record", "other record", "edited"]
+)
 def test_a_file_that_does_not_prove_its_origin_is_refused(files, name: str, fault: str) -> None:
     _write(files["out"], _again(_rows(files["reference"])))
     rows = _rows(files[name])
@@ -295,6 +297,8 @@ def test_a_file_that_does_not_prove_its_origin_is_refused(files, name: str, faul
         _record(files, each, WEIGHTS)
     if fault == "no record":
         files[name].with_name(files[name].name + ".record.json").unlink()
+    elif fault == "other record":
+        files[name].with_name(files[name].name + ".record.json").write_text("[]")
     elif fault == "edited":
         rows[5]["decode_ms"] = 7.5
         _write(files[name], rows)
@@ -303,6 +307,7 @@ def test_a_file_that_does_not_prove_its_origin_is_refused(files, name: str, faul
         "no run": "q-02 high does not name the run that gave it",
         "no index": "q-02 high does not name the run that gave it",
         "no record": "what it was made with is unknown",
+        "other record": "list indices must be integers",
         "edited": "was changed by something else than its own run",
     }
     assert _refused(_compare(files), said[fault])
