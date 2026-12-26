@@ -511,7 +511,7 @@ async fn the_apps_session_opens_runs_only_with_scheduled_view_on() {
     std::fs::write(scratch.dir.join("config.toml"), "[features]\nscheduled_view = true\n").unwrap();
     std::fs::create_dir_all(&server.config.codex_home).unwrap();
     let config = server.config.codex_home.join("config.toml");
-    for off in [None, Some(""), Some("[features]\nscheduled_view = false\n"), Some("[features]\nscheduled_view = \"true\"\n"), Some("[features\nscheduled_view = true\n")] {
+    for off in [None, Some(""), Some("[features]\nscheduled_view = false\n"), Some("[features]\nscheduled_view = \"true\"\n"), Some("[features]\nscheduled_view = 7\n"), Some("[features\nscheduled_view = true\n")] {
         if let Some(text) = off {
             std::fs::write(&config, text).unwrap();
         }

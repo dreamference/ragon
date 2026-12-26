@@ -83,7 +83,7 @@ def test_the_docs_show_install_commands():
     assert "docs/get-started/installation.md" in {page for page, *_rest in _install_lines()}
 
 
-def test_a_wrong_install_flag_in_the_docs_is_caught(tmp_path, monkeypatch):
+def test_a_wrong_install_flag_in_the_docs_is_caught(tmp_path, monkeypatch, real_bash):
     copy = tmp_path / "updating.md"
     text = (DOCS / "get-started" / "updating.md").read_text(encoding="utf-8")
     assert "bash -s -- --role node\n" in text
@@ -91,7 +91,7 @@ def test_a_wrong_install_flag_in_the_docs_is_caught(tmp_path, monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "README", copy)
     (wrong,) = (item for item in _install_lines() if "--no-such-flag" in item[3])
     with pytest.raises(AssertionError, match="no-such-flag"):
-        test_documented_install_line_is_accepted_by_install_sh(tmp_path, *wrong)
+        test_documented_install_line_is_accepted_by_install_sh(tmp_path, *wrong, real_bash)
 
 
 @pytest.mark.parametrize(
@@ -99,9 +99,11 @@ def test_a_wrong_install_flag_in_the_docs_is_caught(tmp_path, monkeypatch):
     _install_lines(),
     ids=lambda v: v if isinstance(v, str) and len(v) < 60 else None,
 )
-def test_documented_install_line_is_accepted_by_install_sh(tmp_path, page, line, env, args):
+def test_documented_install_line_is_accepted_by_install_sh(
+    tmp_path, page, line, env, args, real_bash
+):
     proc = subprocess.run(
-        ["bash", str(ROOT / "install.sh"), *args, "--help"],
+        [real_bash, str(ROOT / "install.sh"), *args, "--help"],
         capture_output=True,
         text=True,
         encoding="utf-8",

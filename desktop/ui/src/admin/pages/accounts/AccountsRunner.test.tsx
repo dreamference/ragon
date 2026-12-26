@@ -4,8 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { confirm, press, type, until } from "../../pageControls";
-import { findPython, startPythonAdmin, type PythonAdmin } from "../../pythonAdmin";
+import { confirm, press, type, until } from "../../pageControls.testkit";
+import { findPython, startPythonAdmin, type PythonAdmin } from "../../pythonAdmin.testkit";
 import type { NodeInfo, Session } from "../../transport";
 import { AccountsPage } from "./AccountsPage";
 
@@ -38,11 +38,11 @@ describe.skipIf(!python)("accounts page controls change the person's account", (
     await act(async () => root.render(<AccountsPage node={node} session={session} transport={admin.transport}
       openJob={() => {}} initialSelectedUser="ana" />));
     await until(() => host.querySelector('[data-admin-control="accounts.person-keys"]'), "ana's details");
-  });
+  }, 60_000);
   afterEach(async () => {
     await act(async () => root.unmount());
     document.body.innerHTML = "";
-    admin.stop();
+    await admin.stop();
   });
 
   const settled = () => until(() => !host.querySelector("dialog form"), "the change");

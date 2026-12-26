@@ -2,8 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { confirm, press, type, until } from "../../pageControls";
-import { findPython, startPythonAdmin, type PythonAdmin } from "../../pythonAdmin";
+import { confirm, press, type, until } from "../../pageControls.testkit";
+import { findPython, startPythonAdmin, type PythonAdmin } from "../../pythonAdmin.testkit";
 import { mockPrimary, type Action, type AdminTransport, type NodeInfo, type Result, type Session } from "../../transport";
 import { SigninSection } from "./SigninPage";
 
@@ -88,11 +88,11 @@ describe.skipIf(!python)("sign-in page controls change the node's accounts", () 
     await act(async () => root.render(<SigninSection node={node} session={{ accounts: true, role: "admin" } as unknown as Session}
       transport={admin.transport} openJob={() => {}} />));
     await until(() => host.querySelector("section"), "the sign-in page");
-  });
+  }, 60_000);
   afterEach(async () => {
     await act(async () => root.unmount());
     document.body.innerHTML = "";
-    admin.stop();
+    await admin.stop();
   });
 
   it("gives a linked person a temporary password that signs them in once", async () => {

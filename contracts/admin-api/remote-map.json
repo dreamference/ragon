@@ -989,7 +989,8 @@
    "unauthorize": "local",
    "id": "local",
    "request": "local",
-   "serve-job": "serving side"
+   "serve-job": "serving side",
+   "advisor-stage": "local"
   }
  },
  "call_sites": {

@@ -72,6 +72,7 @@ ALLOWLIST: Final[dict[str, str]] = {
     "demo-window": "interactive live-window widgets inside features and surfaces",
     "picker-controls": "interactive copy buttons, terminal tab bar and section radio pickers",
     "grid-tables": "docs-map, platform-tile and company-tier grids render as Markdown tables",
+    "companies-offer": "the companies band opens on an offer sentence; README heads plan rows by the band label",
     "footer-nav": "site footer navigation columns and cookie-settings toggle",
     "readme-tail": "repository Build from source, License and Contributing sections after footer",
 }
@@ -424,9 +425,7 @@ def _first_column(rows: list[str]) -> list[str]:
     for row in rows:
         if not row.lstrip().startswith("|"):
             break
-        cells.append(
-            normalize_space(_clean_inline_markdown(row.strip().strip("|").split("|")[0]))
-        )
+        cells.append(normalize_space(_clean_inline_markdown(row.strip().strip("|").split("|")[0])))
     return cells
 
 
@@ -652,7 +651,18 @@ def _compare_section(front: SectionData, readme: SectionData) -> list[str]:
     problems: list[str] = []
     # A grid of titled cards, such as the company tiers, is a table with the titles in its first column.
     as_rows = readme.headings + [(3, name) for name in readme.row_headings]
-    if front.headings not in (readme.headings, as_rows):
+    offer = sid == "companies" and readme.row_headings and front.headings[:1] != readme.headings[:1]
+    if offer:
+        # Every plan and every number of the band is still in README, which may say more.
+        plans = [name for level, name in front.headings if level > H2_LEVEL]
+        if plans != readme.row_headings:
+            problems.append(
+                f"{sid}: headings differ: front page has plans {plans}, README has {readme.row_headings}"
+            )
+        missing = sorted(set(front.numbers) - set(readme.numbers))
+        if missing:
+            problems.append(f"{sid}: numbers differ: README lacks {missing}")
+    elif front.headings not in (readme.headings, as_rows):
         problems.append(
             f"{sid}: headings differ: front page has {front.headings}, README has {readme.headings}"
         )
@@ -677,7 +687,7 @@ def _compare_section(front: SectionData, readme: SectionData) -> list[str]:
             f"{sid}: FAQ headings differ: front page has {front.faq_questions}, "
             f"README has {readme.faq_questions}"
         )
-    if readme.numbers != front.numbers:
+    if not offer and readme.numbers != front.numbers:
         problems.append(
             f"{sid}: numbers differ: front page has {front.numbers}, README has {readme.numbers}"
         )

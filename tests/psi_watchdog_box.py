@@ -120,10 +120,10 @@ def _verify_kill(
         f"(tripped={watchdog.tripped}, killed={watchdog.killed}, spawns={spawns})"
     )
     assert signals == (pids if direct else set()), signals
-    # After direct SIGKILLs, the watchdog may use the CLI to clear the restart policy.
+    # After direct SIGKILLs, the watchdog may use the CLI to clear the restart policy, more than once.
     update = ["docker", "update", "--restart=no", watchdog._container_id]
-    allowed_updates = [(update, frozenset(pids))]
-    assert not spawns or (direct and spawns == allowed_updates), spawns
+    allowed_update = (update, frozenset(pids))
+    assert all(direct and spawn == allowed_update for spawn in spawns), spawns
     # Docker may already have removed the empty scope.
     with contextlib.suppress(FileNotFoundError):
         assert not (cgroup / "cgroup.procs").read_text().strip(), "cgroup still populated"

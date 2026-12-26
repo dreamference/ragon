@@ -31,7 +31,14 @@ from dreamference.node.unpaired_node import UnpairedNode
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
-from tests.test_node_report import Engine, _free_port, _raw
+from tests.test_node_report import (  # noqa: F401 - `started` is a fixture
+    Engine,
+    _free_port,
+    _raw,
+    end_process,
+    left_running,
+    started,
+)
 
 PRIMARY = "0f0e0d0c-1111-4222-8333-444455556666"
 REPOSITORY = pathlib.Path(__file__).resolve().parents[1]
@@ -76,10 +83,14 @@ class Gate:
         command += ["--listen", f"127.0.0.1:{self.port}", "--state", str(folder)]
         command += ["--upstream", f"127.0.0.1:{self.engine.port}"]
         self.process = subprocess.Popen(command, cwd=folder)
-        deadline = time.time() + 20
-        while not self.is_open():
-            assert self.process.poll() is None and time.time() < deadline
-            time.sleep(0.05)
+        try:
+            deadline = time.time() + 20
+            while not self.is_open():
+                assert self.process.poll() is None and time.time() < deadline
+                time.sleep(0.05)
+        except BaseException:  # the fixture gets no gate to close (#2979)
+            self.close()
+            raise
 
     def is_open(self):
         with socket.socket() as probe:
@@ -95,9 +106,10 @@ class Gate:
         return int(top.split()[1]), rest
 
     def close(self):
-        self.process.terminate()
-        self.process.wait(10)
-        self.engine.stop()
+        try:
+            end_process(self.process)
+        finally:
+            self.engine.stop()
 
 
 @pytest.fixture
@@ -343,3 +355,40 @@ def test_only_the_primary_that_came_with_its_key_ends_the_waiting(monkeypatch, c
     assert NodeSettings.pinned_primary() == PRIMARY and not NodeSettings.unpaired()
     assert NodeSettings.pairing() not in ("", pairing)  # the id the primary has in its record
     assert json.loads(capsys.readouterr().out)["node"] == NodeIdentity.read()
+
+
+def test_a_gate_that_never_opens_its_port_is_stopped(tmp_path, monkeypatch, started):  # noqa: F811 - the fixture
+    """#2979: the fixture gets no gate to close."""
+
+    def never(self):
+        raise AssertionError("the port never opened")
+
+    monkeypatch.setattr(Gate, "is_open", never)
+    (tmp_path / "model_gate_service.py").write_text("import time\ntime.sleep(60)\n")
+    with pytest.raises(AssertionError, match="never opened"):
+        Gate(tmp_path)
+    assert left_running(started) == [False]
+
+
+def test_closing_a_gate_that_will_not_end_kills_it_and_stops_the_engine(
+    tmp_path,
+    monkeypatch,
+    started,  # noqa: F811 - the fixture
+):
+    (tmp_path / "model_gate_service.py").write_text("import time\ntime.sleep(60)\n")
+    monkeypatch.setattr(Gate, "is_open", lambda self: True)
+    made = Gate(tmp_path)
+    stopped, stop = [], made.engine.stop
+    monkeypatch.setattr(made.engine, "stop", lambda: stopped.append(1) or stop())
+    wait = made.process.wait
+
+    def stuck(timeout=None):
+        if timeout:
+            raise subprocess.TimeoutExpired("gate", timeout)
+        return wait()
+
+    monkeypatch.setattr(made.process, "terminate", lambda: None)
+    monkeypatch.setattr(made.process, "wait", stuck)
+    made.close()
+    assert left_running(started) == [False]
+    assert stopped == [1]

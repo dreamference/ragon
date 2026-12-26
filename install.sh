@@ -1843,39 +1843,38 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         say "⚠️  Release $TAG has no SHA256SUMS, so $wheel is installed without a checksum check."
     fi
 
-    existing_admin=0
-    if [ -x "$VENV_DIR/bin/ragon-admin" ]; then
-        existing_admin=1
-    fi
-    # An install of this release that stopped halfway leaves `ragon-admin` too, but no earlier set-up.
-    UNFINISHED="$VENV_DIR/first-install-unfinished"
-    set_up_before="$existing_admin"
-    if [ -e "$UNFINISHED" ]; then set_up_before=0; fi
-    # Every path of the virtualenv's folder and the folder itself, or nothing when there is none.
-    venv_paths() {
-        if [ -e "$VENV_DIR" ]; then find "$VENV_DIR" -print0 | LC_ALL=C sort -z; fi
+    # Whether the virtualenv's own python and pip run: a python3 the system replaced, or an install
+    # killed while pip was put in, leaves a folder that only looks like one.
+    venv_whole() {
+        [ -x "$VENV_DIR/bin/python" ] && "$VENV_DIR/bin/python" -m pip --version > /dev/null 2>&1 < /dev/null
     }
-    # `python3 -m venv`; when it fails, what it made goes and what was there before stays. The mark
-    # is written first, so that a folder left by a killed install is known as ours by the next.
+    # Whether this system's python3 can make a virtualenv, tried in this run's own folder: one that
+    # cannot never touches $VENV_DIR, so nothing has to be taken away from there again.
+    venv_works() {
+        rm -rf "$WORK/venv.try"
+        python3 -m venv "$WORK/venv.try" >> "$WORK/venv.log" 2>&1 || return 1
+        rm -rf "$WORK/venv.try"
+    }
+    # `python3 -m venv` in a new folder or our own. It keeps links to a python that is gone, and then
+    # fails on them, so those go first. What a failure leaves stays: the next run makes it whole.
     make_venv() {
-        local path
-        venv_paths > "$WORK/venv.before" 2>> "$WORK/venv.log" \
-            || fail "cannot read every folder in $VENV_DIR, so no virtualenv was made there."
-        if mkdir -p "$VENV_DIR" 2>> "$WORK/venv.log" \
-            && { [ "$existing_admin" = 1 ] || : >> "$UNFINISHED"; } 2>> "$WORK/venv.log" \
-            && python3 -m venv "$VENV_DIR" >> "$WORK/venv.log" 2>&1; then
-            return 0
-        fi
-        venv_paths > "$WORK/venv.after" 2>> "$WORK/venv.log" || true
-        LC_ALL=C comm -z -13 "$WORK/venv.before" "$WORK/venv.after" | LC_ALL=C sort -rz \
-            | while IFS= read -r -d '' path; do
-                if [ -d "$path" ] && [ ! -L "$path" ]; then rmdir "$path"; else rm -f "$path"; fi
-            done 2>> "$WORK/venv.log" || true
-        return 1
+        local link
+        for link in "$VENV_DIR"/bin/python*; do
+            if [ -L "$link" ] && [ ! -e "$link" ]; then rm -f "$link"; fi
+        done
+        python3 -m venv "$VENV_DIR" >> "$WORK/venv.log" 2>&1
     }
-    if [ ! -x "$VENV_DIR/bin/python" ]; then
+    # The downloads took a while: whose folder it is comes before anything in it runs, and again under
+    # the lock below.
+    venv_still_ours() {
+        refusal="$(venv_refusal "$VENV_DIR")"
+        [ -z "$refusal" ] \
+            || fail "cannot put the node's virtualenv in $VENV_DIR: $refusal. Nothing was put there; set RAGON_VENV to a new or empty folder, and run this again."
+    }
+    venv_still_ours
+    if ! venv_whole; then
         say "🐍 Creating $VENV_DIR ..."
-        if ! make_venv; then
+        if ! venv_works; then
             # DGX OS ships python3 without venv's ensurepip (python3-venv): measured on a fresh
             # GX10. It is installed here rather than left as a next step.
             if [ "$NODE_ROOT" = 0 ] && [ "$(id -u)" != 0 ]; then
@@ -1886,12 +1885,33 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             $SUDO env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y python3-venv \
                 >> "$WORK/venv.log" 2>&1 < /dev/null \
                 || fail "could not install python3-venv: $(tail -n 2 "$WORK/venv.log" | tr '\n' ' ')"
-            make_venv \
+            venv_works \
                 || fail "python3 could not create a virtualenv even with python3-venv: $(tail -n 2 "$WORK/venv.log" | tr '\n' ' ')"
             step done "python3-venv installed (this system's python3 lacked it)"
         fi
     fi
+    # One install at a time in the folder, held on the folder itself until pip is done; and what it
+    # holds is looked at again.
+    mkdir -p "$VENV_DIR" 2>> "$WORK/venv.log" && { exec 6< "$VENV_DIR"; } 2>> "$WORK/venv.log" \
+        || fail "cannot make or read $VENV_DIR: $(tail -n 1 "$WORK/venv.log")"
+    if command -v flock > /dev/null 2>&1; then
+        flock -n 6 || fail "another install is at work in $VENV_DIR. Run this again when it is done."
+    fi
+    venv_still_ours
+    existing_admin=0
+    if [ -x "$VENV_DIR/bin/ragon-admin" ]; then
+        existing_admin=1
+    fi
+    # An install of this release that stopped halfway leaves `ragon-admin` too, but no earlier set-up.
+    UNFINISHED="$VENV_DIR/first-install-unfinished"
+    set_up_before="$existing_admin"
+    if [ -e "$UNFINISHED" ]; then set_up_before=0; fi
+    # The mark comes first, so that a folder left by a killed install is known as ours by the next.
     if [ "$existing_admin" = 0 ]; then : > "$UNFINISHED"; fi
+    if ! venv_whole; then
+        make_venv \
+            || fail "python3 could not create a virtualenv in $VENV_DIR: $(tail -n 2 "$WORK/venv.log" | tr '\n' ' ')"
+    fi
     say "📦 Installing ragon-admin and what it depends on (about 6 GB with PyTorch; a few minutes) ..."
     pip_index=()
     if [ -n "$FROM" ] && [ -d "$FROM/wheelhouse" ]; then
@@ -1904,6 +1924,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # pip keeps an installed version it is given again, and a bundle of a checkout (node provision)
     # carries the release's version number: the wheel itself is put in place, its dependencies not.
     "$VENV_DIR/bin/python" -m pip install --quiet --force-reinstall --no-deps ${pip_index[@]+"${pip_index[@]}"} "$WORK/$wheel"
+    exec 6<&-
     link "$VENV_DIR/bin/ragon-admin" ragon-admin
     say "✅ Installed ragon-admin $TAG in $VENV_DIR"
     step done "ragon-admin $TAG installed in $VENV_DIR"

@@ -581,6 +581,9 @@ pub const GROUP_QUEUE_PER_THREAD: usize = 8;
 /// Answers-only turns running at once on the node (GR-9); GR-11 adds the per-user and per-group rates.
 pub const ANSWERS_RUNNING_MAX: usize = 4;
 pub const GROUP_QUEUE_PER_SENDER: usize = 2;
+/// How long the pushes leave a primary that did not answer alone: the hub's other work waits
+/// behind each question.
+const PRIMARY_SILENCE: Duration = Duration::from_secs(30);
 
 /// When no repository can take a phone's Night Shift task.
 pub const NO_NIGHT_REPOS: &str = "Night Shift has no repository to queue in from the phone yet. Queue one task from a checkout on the node (`ragon`, then /night add), or list it as night_repos = [\"~/path/to/repo\"] under [chat] in ~/.config/dreamference/config.toml.";
@@ -961,6 +964,11 @@ pub struct Hub {
     owner: Option<Box<dyn Fn() -> Option<String> + Send + Sync>>,
     /// Binding keys `ragon web` refused with 403, and when: their chats are told once a day.
     refused: HashMap<String, Instant>,
+    /// Binding keys of the owner that the primary said still stand, at the last time it was asked:
+    /// `bindings.json` alone does not learn of a binding revoked on the Account page.
+    confirmed: HashSet<String>,
+    /// When the primary last left a push's question about a binding unanswered.
+    primary_silent: Option<Instant>,
     threads: Threads,
     adapters: HashMap<String, mpsc::UnboundedSender<Outbound>>,
     turns: HashMap<String, Turn>,
@@ -1158,6 +1166,8 @@ impl Hub {
             factory: None,
             owner: None,
             refused: HashMap::new(),
+            confirmed: HashSet::new(),
+            primary_silent: None,
             threads,
             adapters: HashMap::new(),
             turns: HashMap::new(),
@@ -1216,6 +1226,59 @@ impl Hub {
         }
         let Some(owner) = self.owner.as_ref().and_then(|owner| owner()) else { return false };
         crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)).is_some_and(|binding| binding.username == owner)
+    }
+
+    /// Asks the primary whether the binding of `key` still stands; `None` when it did not say.
+    async fn binding_stands(&mut self, key: &str) -> Option<bool> {
+        let dir = self.config.dir.clone();
+        let home = dir.parent().and_then(std::path::Path::parent).map(std::path::Path::to_path_buf).unwrap_or_default();
+        let stands = match crate::bindings::Primary::load(&dir, &home) {
+            Some(primary) => primary.stands(key).await,
+            None => None,
+        };
+        if stands == Some(true) {
+            self.confirmed.insert(key.to_string());
+        } else {
+            self.confirmed.remove(key);
+        }
+        stands
+    }
+
+    /// Asks again whether the owner's binding of `sender` stands, before [`Hub::is_owner`] is read
+    /// for what `sender` just did. Anyone else has nothing to ask about.
+    async fn confirm_owner(&mut self, chat: &str, sender: &str) {
+        if self.factory.is_none() {
+            return;
+        }
+        let Some(binding) = crate::bindings::Bindings::load(&self.config.dir).get(adapter_of(chat), sender).cloned() else { return };
+        if self.owner.as_ref().and_then(|owner| owner()).is_some_and(|owner| binding.username == owner) {
+            self.binding_stands(&binding.key).await;
+        }
+    }
+
+    /// The chats of `chats` the owner's link may push to: bound to the owner, by a binding that
+    /// still stands. `None` when the primary did not say, so the push waits for a later look.
+    async fn owner_chats(&mut self, chats: Vec<String>) -> Option<Vec<String>> {
+        let mut kept = Vec::new();
+        for chat in chats {
+            if !self.owner_bound(&chat) {
+                continue;
+            }
+            if self.factory.is_some() {
+                if self.primary_silent.is_some_and(|at| at.elapsed() < PRIMARY_SILENCE) {
+                    return None;
+                }
+                let key = crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(&chat)).map(|binding| binding.key.clone());
+                let Some(key) = key else { continue };
+                let stands = self.binding_stands(&key).await;
+                self.primary_silent = stands.is_none().then(Instant::now);
+                if !stands? {
+                    continue;
+                }
+            }
+            kept.push(chat);
+        }
+        Some(kept)
     }
 
     /// Enables account-bound pairing requests over the accounts proxy, independently of Ask.
@@ -1488,6 +1551,7 @@ impl Hub {
                 if !Groups::load(&self.config.dir).is_allowed(&chat) {
                     return;
                 }
+                self.confirm_owner(&chat, &sender).await;
                 if self.group_role(&chat, &sender) == Role::Member {
                     self.stop(&chat).await;
                 } else {
@@ -1495,6 +1559,7 @@ impl Hub {
                 }
             }
             Inbound::GroupAnswer { chat, sender, approval, choice } if self.config.messenger_groups => {
+                self.confirm_owner(&chat, &sender).await;
                 self.group_answer(&chat, &sender, &approval, choice);
             }
             Inbound::Group { chat, sender, tagged, text } if self.config.messenger_groups => {
@@ -1546,6 +1611,7 @@ impl Hub {
         if !tagged || text.is_empty() {
             return;
         }
+        self.confirm_owner(chat, sender).await;
         // A typed yes or no while the group's task asks (GR-7).
         if self.group_text_answer(chat, sender, text) {
             return;
@@ -1729,10 +1795,12 @@ impl Hub {
     }
 
     /// Whether `sender` is the owner: the identity a pairing bound on this messenger, and, with
-    /// accounts on, bound to the account that owns this home.
+    /// accounts on, bound to the account that owns this home by a binding the primary said still
+    /// stands ([`Hub::confirm_owner`], asked first): one revoked, or not confirmed, is no owner's.
     fn is_owner(&self, chat: &str, sender: &str) -> bool {
         let Some(binding) = crate::bindings::Bindings::load(&self.config.dir).get(adapter_of(chat), sender).cloned() else { return false };
-        self.factory.is_none() || self.owner.as_ref().and_then(|owner| owner()).is_some_and(|owner| binding.username == owner)
+        self.factory.is_none()
+            || (self.confirmed.contains(&binding.key) && self.owner.as_ref().and_then(|owner| owner()).is_some_and(|owner| binding.username == owner))
     }
 
     /// The role of `sender` in `chat` now (GR-2, GR-10).
@@ -2247,7 +2315,7 @@ impl Hub {
             self.notice(chat, "Say the task after the command: /desk make a one-page summary of notes.docx");
             return;
         }
-        if self.chat_refused(chat) || !self.owner_bound(chat) {
+        if self.chat_refused(chat) || self.owner_chats(vec![chat.to_string()]).await.is_none_or(|chats| chats.is_empty()) {
             self.notice(chat, "Desk work from the phone is for the owner of this machine's account.");
             return;
         }
@@ -2472,6 +2540,11 @@ impl Hub {
             return;
         }
         if let Some(id) = event.get("id").cloned() {
+            // A group's task asks only while its sender still may.
+            let turn = params.get("threadId").and_then(Value::as_str).and_then(|thread| self.turns.get(thread));
+            if let Some((chat, sender)) = turn.and_then(|turn| Some((turn.chat.clone(), turn.sender.clone()?))) {
+                self.confirm_owner(&chat, &sender).await;
+            }
             self.server_request(id, &method, params);
             return;
         }
@@ -2890,12 +2963,12 @@ impl Hub {
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.night_report_to.iter().any(|m| m == adapter_of(key)))
                 .filter(|key| pushable(adapter_of(key)))
-                .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
             keys.dedup();
             keys
         };
+        let Some(targets) = self.owner_chats(if reports.is_empty() { Vec::new() } else { targets }).await else { return };
         for report in &reports {
             let (Some(name), Some(text)) = (report.get("name").and_then(Value::as_str), report.get("text").and_then(Value::as_str)) else { continue };
             for chat in &targets {
@@ -2939,12 +3012,12 @@ impl Hub {
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.automation_report_to.iter().any(|m| m == adapter_of(key)))
                 .filter(|key| pushable(adapter_of(key)))
-                .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
             keys.dedup();
             keys
         };
+        let Some(targets) = self.owner_chats(if reports.is_empty() { Vec::new() } else { targets }).await else { return };
         let mut next_seen = after;
         for report in &reports {
             let Some(markdown) = auto_report_text(report) else { continue };
@@ -2985,13 +3058,14 @@ impl Hub {
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.sync_notices_to.iter().any(|m| m == adapter_of(key)))
                 .filter(|key| pushable(adapter_of(key)))
-                .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
             keys.dedup();
             keys
         };
-        for notice in value.get("notices").and_then(Value::as_array).cloned().unwrap_or_default() {
+        let notices = value.get("notices").and_then(Value::as_array).cloned().unwrap_or_default();
+        let Some(targets) = self.owner_chats(if notices.is_empty() { Vec::new() } else { targets }).await else { return };
+        for notice in notices {
             let (Some(seq), Some(text)) = (notice.get("seq").and_then(Value::as_u64), notice.get("text").and_then(Value::as_str)) else { continue };
             for chat in &targets {
                 if off_node(adapter_of(chat)) && self.airgapped {
@@ -3029,6 +3103,10 @@ impl Hub {
             (items, server_seq.unwrap_or(seen))
         };
 
+        let mut chats: Vec<String> = list.iter().filter_map(RepoNotice::parse).map(|notice| notice.chat_key).collect();
+        chats.sort();
+        chats.dedup();
+        let Some(owners) = self.owner_chats(chats).await else { return };
         for raw in &list {
             if let Some(item_seq) = raw.get("seq").and_then(Value::as_u64) {
                 highest = highest.max(item_seq);
@@ -3051,7 +3129,7 @@ impl Hub {
             }
             // The owner's link sees every chat's notices: only the owner's chats get theirs, and a
             // group is told of its checkout by its own task's answer.
-            if !self.owner_bound(&notice.chat_key) || Groups::load(&self.config.dir).is_allowed(&notice.chat_key) {
+            if !owners.contains(&notice.chat_key) || Groups::load(&self.config.dir).is_allowed(&notice.chat_key) {
                 continue;
             }
             let chat = notice.chat_key.clone();
@@ -3332,7 +3410,10 @@ impl Hub {
                 continue;
             };
             let chat = format!("telegram:{user}");
-            if !self.owner_bound(&chat) {
+            if self.seen_pairs.contains(id) {
+                continue;
+            }
+            if self.owner_chats(vec![chat.clone()]).await.is_none_or(|chats| chats.is_empty()) {
                 continue;
             }
             if !self.seen_pairs.insert(id.to_string()) {
@@ -3470,6 +3551,7 @@ impl Hub {
             if !Groups::load(&self.config.dir).is_allowed(&group) {
                 continue;
             }
+            self.confirm_owner(&group, &sender).await;
             let role = self.group_role(&group, &sender);
             if role != Role::Member {
                 continue;

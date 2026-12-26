@@ -196,7 +196,28 @@ for (const host of ["web", "electron"]) {
       assert.equal(await page.getByText("sample-invite-value").count(), 0);
       await page.setViewportSize({ width: 390, height: 800 });
       await page.getByRole("navigation", { name: "Areas" }).waitFor({ state: "detached" });
+      // The Areas drawer: the search keeps only the matching links (3606); Escape closes it (3609).
       await button("Areas").click();
+      const areasDrawer = page.getByRole("dialog", { name: "Areas" });
+      const areaLinks = () => areasDrawer.getByRole("link").allTextContents();
+      const everyArea = await areaLinks();
+      const search = areasDrawer.getByLabel("Search areas");
+      const noMatch = areasDrawer.getByText("No matching areas.");
+      await search.fill("jobs");
+      assert.deepEqual(await areaLinks(), ["Jobs"]);
+      assert.equal(await noMatch.count(), 0);
+      await search.fill("no such area");
+      assert.deepEqual(await areaLinks(), []);
+      await noMatch.waitFor();
+      await search.fill("");
+      assert.deepEqual(await areaLinks(), everyArea);
+      await search.fill("jobs");
+      await search.press("Escape");
+      await areasDrawer.waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-admin-control")), "areas-open");
+      // Opened again, the search is empty.
+      await button("Areas").click();
+      assert.deepEqual(await areaLinks(), everyArea);
       await link("Server").click();
       await page.getByLabel("Server port").fill("9000");
       await button("Stop server").locator("xpath=ancestor::section").getByText("Show command").click();

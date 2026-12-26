@@ -7,6 +7,7 @@
   "hero.requirements": "మీ కంప్యూటర్‌లో Ragon నడుస్తుందో లేదో చూడండి",
   "hero.intro": "Ragon మీ స్వంత మెషీన్‌లోనే AI ని నడుపుతుంది, క్లౌడ్ ఖాతా అవసరం లేదు.",
   "hero.github": "GitHub",
+  "hero.whitepaper": "వైట్‌పేపర్ చదవండి",
   "hero.label": "వెంటనే ఉపయోగించగల లోకల్ AI ఇంజిన్. Claude మరియు Codex లతో పూర్తిగా అనుకూలం.",
   "hero.platforms": "పూర్తిగా మీ స్వంత DGX Spark, Apple silicon Mac లేదా AMD Ryzen AI Max PC పై నడుస్తుంది."
 }

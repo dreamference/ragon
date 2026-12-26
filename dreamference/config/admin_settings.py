@@ -37,8 +37,9 @@ SECTIONS: Final[dict[str, tuple[Field, ...]]] = {
             "num_scheduler_steps",
             "int:1..64",
             8,
-            "Scheduler steps per engine round.",
+            "Refused: no engine takes it.",
             True,
+            refused="No engine Ragon starts takes a scheduler-step count, so it cannot be set.",
         ),
         Field(
             "enablePrefixCaching",
@@ -180,6 +181,7 @@ class AdminSettings:
                 "restart": f.restart,
             }
             for f in SECTIONS[section]
+            if not f.refused
         ]
         raw = path.read_text(encoding="utf-8")[:_MAX_BYTES] if path.is_file() else ""
         lines = [
@@ -220,7 +222,7 @@ class AdminSettings:
         for name, value in values.items():
             if name not in by_name:
                 return {"error": ENGLISH["unknownField"], "field": name}
-            why = cls.why_not(by_name[name], value)
+            why = by_name[name].refused or cls.why_not(by_name[name], value)
             if why:
                 return {"error": why, "field": name}
         if not values:

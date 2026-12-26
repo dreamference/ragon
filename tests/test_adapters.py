@@ -1499,3 +1499,33 @@ def test_adapter_command_list_says_no_adapters_are_catalogued_yet(monkeypatch, c
     out = capsys.readouterr().out
     assert "No adapters installed." in out
     assert "This release catalogues no adapters yet." in out
+
+
+def test_a_flipped_byte_in_an_installed_snapshot_fails_adapter_verify_with_the_file_named(
+    keys, remote, catalogued, tmp_path, monkeypatch, capsys
+):
+    """`ragon-admin adapter verify` on the node: a byte flipped after the install exits 1 and names the file."""
+    import uuid
+
+    from dreamference.node.node_identity import NodeIdentity
+
+    source, _ = remote
+    catalogued(make_adapter(source, keys))
+    entry = AdapterInstaller.install("rust", None, served(base_snapshot()))
+    weights = AdapterInstaller.folder_of(entry) / "adapter_model.safetensors"
+    weights.write_bytes(bytes(b ^ (i == 0) for i, b in enumerate(weights.read_bytes())))
+    node = uuid.uuid4()
+    identity = tmp_path / "node-id"
+    identity.write_text(str(node), encoding="utf-8")
+    monkeypatch.setattr(NodeIdentity, "path", classmethod(lambda cls: identity))
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: node))
+    monkeypatch.setattr(
+        AdapterVerifier,
+        "served_base",
+        classmethod(lambda cls, host, model: served(base_snapshot())),
+    )
+    with pytest.raises(SystemExit) as stopped:
+        DreamferenceCLIController.run_cli(["adapter", "verify"])
+    assert stopped.value.code == 1
+    out = capsys.readouterr().out
+    assert "rust" in out and "adapter_model.safetensors" in out

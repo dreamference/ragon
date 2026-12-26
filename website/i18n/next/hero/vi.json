@@ -7,6 +7,7 @@
   "hero.requirements": "Kiểm tra xem máy tính của bạn có chạy được Ragon không",
   "hero.intro": "Ragon chạy AI ngay trên máy của bạn, không cần tài khoản đám mây.",
   "hero.github": "GitHub",
+  "hero.whitepaper": "Đọc sách trắng",
   "hero.label": "Engine AI chạy cục bộ, dùng ngay không cần lắp ráp. Tương thích hoàn toàn với Claude và Codex.",
   "hero.platforms": "Chạy hoàn toàn trên DGX Spark, máy Mac Apple silicon hoặc PC AMD Ryzen AI Max của bạn."
 }

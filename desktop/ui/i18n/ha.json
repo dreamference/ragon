@@ -2117,5 +2117,6 @@
   "admin.messageLog.messageLogText.older": "Tsofaffin saƙonni",
   "admin.messageLog.messageLogText.newer": "Sababbin saƙonni",
   "admin.messageLog.messageLogText.loading": "Ana karanta rajistar saƙonni…",
-  "admin.messageLog.messageLogText.failed": "Ba a iya karanta rajistar saƙonni ba."
+  "admin.messageLog.messageLogText.failed": "Ba a iya karanta rajistar saƙonni ba.",
+  "admin.shell.en.browserOnlyAdmin": "Ana buɗe Gudanarwar wannan kullin a cikin burauza a kan kullin da kansa."
 }

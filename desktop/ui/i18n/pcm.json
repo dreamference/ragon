@@ -2117,5 +2117,6 @@
   "admin.messageLog.messageLogText.older": "Messages wey old pass",
   "admin.messageLog.messageLogText.newer": "Messages wey new pass",
   "admin.messageLog.messageLogText.loading": "We dey read the messages…",
-  "admin.messageLog.messageLogText.failed": "We no fit read the messages."
+  "admin.messageLog.messageLogText.failed": "We no fit read the messages.",
+  "admin.shell.en.browserOnlyAdmin": "Dem dey open Admin of this node inside browser for the node itself."
 }

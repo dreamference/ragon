@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -336,6 +337,7 @@ def test_a_file_that_ends_its_pytest_costs_neither_the_others_nor_the_count(tmp_
         "test_a_killed.py": "import os\n\ndef test_hangs():\n    os._exit(1)\n",
         "test_b_red.py": "def test_red():\n    assert 0\n\ndef test_green():\n    pass\n",
         "test_c_empty.py": "",
+        "test_c_skipped.py": "import pytest\n\npytest.skip('elsewhere', allow_module_level=True)\n",
         "test_d_green.py": "def test_one():\n    pass\n\ndef test_two():\n    pass\n",
     }.items():
         (work / "tests" / name).write_text(text, encoding="utf-8")
@@ -344,11 +346,23 @@ def test_a_file_that_ends_its_pytest_costs_neither_the_others_nor_the_count(tmp_
     result = _run_suite_step(work, runner_temp, c_temp, summary, files)
     assert result.returncode == 1, result.stdout + result.stderr
     total = (
-        "TOTAL 3 passed, 1 failed, 0 errors, 0 skipped; 4 files, 2 red, 1 of them without a count"
+        "TOTAL 3 passed, 1 failed, 0 errors, 1 skipped; 5 files, 3 red, 1 of them without a count"
     )
     for told in (result.stdout, summary.read_text(encoding="utf-8")):
         assert "UNFINISHED tests/test_a_killed.py (exit 1)" in told
         assert "FAILED tests/test_b_red.py::test_red" in told
+        # A file in which nothing ran and nothing was skipped proves nothing (#2832).
+        assert "RED tests/test_c_empty.py (exit 5)" in told
+        assert "RED tests/test_c_skipped.py" not in told
         assert total in told
     # No part may be empty and green.
     assert _run_suite_step(work, runner_temp, c_temp, summary, []).returncode == 1
+
+
+def test_the_launcher_tests_job_installs_what_the_pairing_test_starts(tmp_path: Path) -> None:
+    """ragon-rs/tests/pairing_live.rs starts the accounts service, which needs argon2 (#2950)."""
+    steps = _jobs()["launcher-tests"]["steps"]
+    install = next(s for s in steps if s.get("name") == "Install the builder")["run"]
+    assert "-r .github/ci-requirements/launcher-tests.txt" in install
+    pinned = (ROOT / ".github/ci-requirements/launcher-tests.txt").read_text(encoding="utf-8")
+    assert re.search(r"(?m)^argon2[-_]cffi==", pinned)
