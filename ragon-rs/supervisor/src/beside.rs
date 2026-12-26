@@ -419,7 +419,13 @@ impl<H: Opened> Held<H> {
         if let Some(pid) = NonZeroU32::new(seen) {
             if self.own(manager).is_err() {
                 let created = self.created.ok_or_else(|| waits(format!("{name}: worker creation time unknown; process left alone")))?;
-                manager.stop_worker(seen, created)?;
+                if let Err(e) = manager.stop_worker(seen, created) {
+                    if e.kind() == io::ErrorKind::NotFound {
+                        self.seen = None;
+                        return Err(waits(format!("{name}: {e}")));
+                    }
+                    return Err(e);
+                }
                 self.seen = None;
                 return Ok(true);
             }
@@ -619,9 +625,9 @@ pub(crate) mod tests {
         }
         fn stop_worker(&self, pid: u32, created: u64) -> io::Result<()> {
             let name = self.running.borrow().iter().find(|(_, value)| **value == pid).map(|(name, _)| name.clone());
-            let Some(name) = name else { return Ok(()) };
+            let Some(name) = name else { return Err(io::Error::new(io::ErrorKind::NotFound, "observed worker PID has gone; other processes left alone")) };
             if self.created(pid)? != created {
-                return Err(waits("worker creation time changed; process left alone".into()));
+                return Err(io::Error::new(io::ErrorKind::NotFound, "worker creation time changed; process left alone"));
             }
             if self.no_stop.get() { return Err(io::Error::other("process did not stop")); }
             self.did("end process", &name);
@@ -972,7 +978,9 @@ pub(crate) mod tests {
             set(&stand, Work::Night, Foreign);
             stand.run("ragon-node-night");
             stand.take();
-            assert!(!end(&mut held, &stand).unwrap(), "{what}");
+            let ended = end(&mut held, &stand);
+            if what == "start" { assert!(!ended.unwrap()); }
+            else { assert!(ended.unwrap_err().to_string().contains("PID has gone"), "{what}"); }
             assert!(stand.take().is_empty(), "{what}");
         }
     }
@@ -994,8 +1002,10 @@ pub(crate) mod tests {
                     set(&stand, work, Foreign);
                     stand.take();
                     let ended = end(&mut worker, &stand);
-                    if pending && what != "start" {
-                        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                    if what != "start" {
+                        let why = ended.unwrap_err();
+                        assert_eq!(why.kind(), io::ErrorKind::WouldBlock);
+                        if !pending { assert!(why.to_string().contains("PID has gone")); }
                     } else {
                         assert!(!ended.unwrap());
                     }

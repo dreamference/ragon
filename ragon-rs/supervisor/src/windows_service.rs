@@ -69,8 +69,8 @@ pub(super) fn worker_process(pid: u32, expected: Option<u64>) -> io::Result<u64>
     let raw = unsafe { OpenProcess(rights, 0, pid) };
     if raw == 0 {
         let e = io::Error::last_os_error();
-        if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) && let Some(time) = expected {
-            return Ok(time); // This PID has already exited.
+        if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) && expected.is_some() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "observed worker PID has gone; other processes left alone"));
         }
         return Err(e);
     }
@@ -82,7 +82,7 @@ pub(super) fn worker_process(pid: u32, expected: Option<u64>) -> io::Result<u64>
     }
     let time = (u64::from(born.dwHighDateTime) << 32) | u64::from(born.dwLowDateTime);
     if let Some(expected) = expected {
-        if expected != time { return Err(io::Error::other("worker creation time changed; process left alone")); }
+        if expected != time { return Err(io::Error::new(io::ErrorKind::NotFound, "worker creation time changed; process left alone")); }
         if unsafe { TerminateProcess(handle.as_raw_handle() as HANDLE, 0) } == 0 { return Err(last_error("stop observed worker")); }
     }
     Ok(time)
@@ -676,6 +676,19 @@ pub fn run_as_service(name: &str, body: Body) -> io::Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_matching_creation_time_can_end_the_observed_process() {
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "set /p waiting="])
+            .stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let pid = child.id();
+        let created = worker_process(pid, None).unwrap();
+        assert!(worker_process(pid, Some(created ^ 1)).is_err());
+        assert!(child.try_wait().unwrap().is_none());
+        worker_process(pid, Some(created)).unwrap();
+        child.wait().unwrap();
+    }
 
     #[test]
     fn a_stop_refused_while_the_service_is_stopping_or_starting_is_waited_for() {
