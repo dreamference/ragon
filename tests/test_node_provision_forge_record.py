@@ -954,3 +954,44 @@ def test_a_later_change_by_an_older_ragon_is_not_settled(released):
     assert ForgeService.on(record=(OLD_ID, "said")) == 0
     ForgeSettings.update_state(record_node="b" * 32)
     assert ForgeService.record_arguments() == ["--record", "unknown"]
+
+
+def test_a_settled_decision_reads_one_role_snapshot(lan, monkeypatch):
+    record = make_record(lan, "record")
+    assert ForgeService.on(record=(record, "record")) == 0
+    state_file = ForgeSettings.state_path()
+    reads = []
+    read_text = Path.read_text
+
+    def counted(path, *args, **kwargs):
+        if path == state_file:
+            reads.append(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted)
+    assert ForgeService.record_arguments() == ["--record", record, "--record-name", "record"]
+    assert reads == [state_file]
+
+
+def test_an_unreadable_local_decision_waits_without_discovery(lan, monkeypatch):
+    make_record(lan, MAIN)
+    ForgeSettings.state_path().write_text("{")
+    browses = []
+    monkeypatch.setattr(
+        NodeBrowser, "browse_service", classmethod(lambda cls, kind: browses.append(kind) or [])
+    )
+    assert ForgeService.record_arguments() == ["--record", "unknown"]
+    assert browses == []
+
+
+def test_a_confirmed_record_uses_the_name_kept_at_confirmation(released, monkeypatch):
+    inherited(released, answers=plan_of(OLD_ID))
+    answer = NodePairing.run
+
+    def reply(cls, *args, **kwargs):
+        result = answer(*args, **kwargs)
+        ForgeSettings.update_state(record_name="renamed")
+        return result
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(reply))
+    assert ForgeService.record_arguments() == ["--record", OLD_ID, "--record-name", "renamed"]
