@@ -57,8 +57,8 @@ SITE_PAGES: Final[tuple[tuple[str, str, str], ...]] = (
     ("render_companies", "companies/", "Ragon for companies"),
     ("render_privacy", "privacy/", "Privacy"),
 )
-# The front page's sections that state facts. The others are headlines ("Nothing leaves the machine"),
-# comparisons and samples, which leave their exceptions out; so does the privacy page's section on the program.
+# The front page's sections that state facts. The others are headlines ("No telemetry leaves the machine"),
+# comparisons and samples, which leave their exceptions out.
 # The plans are taken from the companies page, which has them in full.
 FRONT_SECTIONS: Final[frozenset[str]] = frozenset({"fit", "benchmarks", "platforms", "faq"})
 # The companies page's opening (what is free, what is paid) and its plan cards are one passage.
