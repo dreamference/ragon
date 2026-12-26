@@ -521,3 +521,16 @@ def test_the_page_keeps_the_promote_result_and_disables_its_forms(tmp_path):
 @pytest.mark.parametrize("port", ["²", "٣", "\uff18\uff10\uff18\uff10"])
 def test_a_primary_url_with_a_non_ascii_port_is_refused_not_a_crash(port):
     assert parse_primary_url(f"https://primary.lan:{port}") is None
+
+
+def test_the_module_is_imported_on_its_own():
+    """In a fresh interpreter: here `ragon-admin` is loaded, which hides a circle (tracker #2405)."""
+    done = subprocess.run(
+        [sys.executable, "-c", "import dreamference.node.emergency"],
+        cwd=Path(emergency_module.__file__).parents[2],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
