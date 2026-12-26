@@ -41,11 +41,10 @@
   "approvalDirty": "Simpan atau kembalikan {file} terlebih dahulu",
   "approvalGone": "Diff ini tidak memiliki perubahan yang menunggu jawaban, atau perubahannya tidak lagi seperti yang ditampilkan. Jawab di panel Ragon.",
   "approvalNotOffered": "Permintaan ini tidak menawarkan jawaban ini, sehingga tidak dapat diberikan di sini.",
-  "approvalWhole": "Terima seluruh permintaan?",
+  "approvalUnshown": "Kartu ini tidak dapat menampilkan seluruh permintaan, sehingga tidak dapat diterima di sini.",
+  "approvalPartial": "Diff ini tidak menampilkan seluruh permintaan, sehingga tidak dapat diterima di sini. Jawab di panel Ragon.",
   "approvalAccept": "Terima",
   "approvalDecline": "Tolak",
-  "approvalAlso": "Juga mengubah berkas yang tidak ditampilkan oleh diff ini: {files}",
-  "approvalGrant": "Juga mengizinkan penulisan di {folder} untuk sisa sesi.",
   "dirtyLanded": "Ragon mengubah {files} di disk. Suntingan Anda yang belum disimpan masih ada di editor; menyimpannya akan menggantikan perubahan tersebut.",
   "dirtyCompare": "Bandingkan",
   "dirtyCompareTitle": "{file} (di disk ↔ suntingan Anda yang belum disimpan)"

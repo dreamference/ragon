@@ -41,11 +41,10 @@
   "approvalDirty": "Önce {file} dosyasını kaydedin veya değişikliklerini geri alın",
   "approvalGone": "Bu diff'te yanıt bekleyen bir değişiklik yok ya da değişiklik artık gösterildiği gibi değil. Ragon panelinde yanıt verin.",
   "approvalNotOffered": "Bu istek bu yanıtı sunmuyor, bu yüzden burada verilemez.",
-  "approvalWhole": "İsteğin tamamı kabul edilsin mi?",
+  "approvalUnshown": "Bu kart isteğin tamamını gösteremiyor, bu yüzden burada kabul edilemez.",
+  "approvalPartial": "Bu diff isteğin tamamını göstermiyor, bu yüzden burada kabul edilemez. Ragon panelinde yanıt verin.",
   "approvalAccept": "Kabul et",
   "approvalDecline": "Reddet",
-  "approvalAlso": "Bu diff'in göstermediği dosyaları da değiştiriyor: {files}",
-  "approvalGrant": "Oturumun geri kalanında {folder} içinde yazmaya da izin veriyor.",
   "dirtyLanded": "Ragon diskte {files} üzerinde değişiklik yaptı. Kaydedilmemiş düzenlemeleriniz hâlâ düzenleyicide; onları kaydederseniz bu değişikliğin yerini alırlar.",
   "dirtyCompare": "Karşılaştır",
   "dirtyCompareTitle": "{file} (diskteki ↔ kaydedilmemiş düzenlemeleriniz)"

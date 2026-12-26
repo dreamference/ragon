@@ -28,6 +28,10 @@ const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.
 const preloadSource = readFileSync(new URL("../media/preload.js", import.meta.url), "utf8");
 const subscriptions: { dispose(): void }[] = [];
 const context = { extensionUri: new Uri("/ext"), subscriptions } as never;
+/** The shared cases (ragon-rs/web/vectors); the copy stands in on a line that does not have them yet. */
+const SHARED_CASES = new URL("../../../ragon-rs/web/vectors/approval-scope.json", import.meta.url);
+const APPROVAL_CASES = JSON.parse(readFileSync(
+  fs.existsSync(SHARED_CASES) ? SHARED_CASES : new URL("../test/vectors/approval-scope.json", import.meta.url), "utf8")).cases as unknown[];
 const SENTINEL = "s3ntinel-ide-PW-91a4";
 
 const SIGNED_OUT = {
@@ -1095,9 +1099,11 @@ describe("native IDE diffs and undo", () => {
         const save = open();
         await expect(reply(fixture, "accept", index)).rejects.toThrow(fillText(STRINGS.approvalDirty, { file }));
         save();
-        await reply(fixture, "accept", index);
+        // A change the panel never got is guarded, and then not accepted either.
+        if (changes) await reply(fixture, "accept", index);
+        else await expect(reply(fixture, "accept", index)).rejects.toThrow(STRINGS.approvalUnshown);
       }
-      expect(answers(fixture.child).map(({ id }) => id)).toEqual([0, 1, 2, 3]);
+      expect(answers(fixture.child).map(({ id }) => id)).toEqual([0, 1, 2]);
     }));
 
     test("the diff answers the request it shows, and closes; the panel's later answer is refused", () => surface(async (fixture) => {
@@ -1170,29 +1176,200 @@ describe("native IDE diffs and undo", () => {
       expect(answers(fixture.child)).toHaveLength(1);
     }));
 
-    test("one file's diff asks before it accepts the request's other files or a write grant", () => surface(async (fixture) => {
-      local(fixture, "file.txt");
-      local(fixture, "hidden.txt");
-      fixture.start();
-      fixture.item([update("file.txt"), update("hidden.txt")], false);
-      ask(fixture, 7, { grantRoot: "/granted" });
-      registered.quickPick = 1;
-      await run(OPEN_DIFF_COMMAND);
-      registered.confirm = false;
-      await run(ACCEPT_DIFF_COMMAND);
-      expect(registered.warnings).toEqual([STRINGS.approvalWhole]);
-      expect(answers(fixture.child)).toEqual([]);
-      registered.confirm = true;
-      // The change is replaced while the question is open.
-      registered.beforeConfirm = async () => {
-        registered.beforeConfirm = undefined;
-        fixture.item([update("file.txt", "before", "different"), update("hidden.txt")], false);
+    /** Opens the first diff offered and presses its Accept, by the button above it or from the palette on the active tab. */
+    async function pressAccept(byAddress: boolean) {
+      registered.warnings.length = 0;
+      await run(ACCEPT_DIFF_COMMAND, ...(byAddress ? [registered.tabs.at(-1)!.input.modified] : []));
+      return [...registered.warnings];
+    }
+    const patched = (fixture: ReturnType<typeof withSurface>, changes: unknown, itemId = "patch") =>
+      fixture.emit("item/fileChange/patchUpdated", { threadId: "thread", turnId: "turn", itemId, changes });
+
+    describe("the cases every approval card is held to", () => {
+      type Case = { name: string; method: string; params: Record<string, unknown>; changes?: unknown[]; approve: boolean; shown: { unshown: string[] } };
+      const cases = (APPROVAL_CASES as Case[]).filter(({ method }) => method === "item/fileChange/requestApproval");
+      /** The case's list with a diff in each entry that has room for one, so that only what the case is about is wrong. */
+      const filled = (changes: unknown[]) => changes.map((entry) => {
+        if (typeof entry !== "object" || entry === null) return entry;
+        const type = (entry as { kind?: { type?: string } }).kind?.type;
+        return { ...entry, diff: type === "add" ? "after\n" : type === "delete" ? "before\n" : update("x").diff };
+      });
+      const reason = ({ approve, shown }: Case) =>
+        approve ? null : shown.unshown.some((field) => field !== "availableDecisions") ? STRINGS.approvalUnshown : STRINGS.approvalNotOffered;
+      const setUp = (fixture: ReturnType<typeof withSurface>) => {
+        fs.mkdirSync(path.join(fixture.root, "src"));
+        for (const name of ["open.txt", "b.ts", "c.ts", "d.ts"]) local(fixture, name);
+        fixture.start();
       };
-      await run(ACCEPT_DIFF_COMMAND);
-      expect(registered.warnings.at(-1)).toBe(STRINGS.approvalGone);
+      const here = (params: Record<string, unknown>) => ({ ...params, threadId: "thread", turnId: "turn" });
+
+      test("there are cases of both kinds", () => {
+        expect(cases.filter(({ approve }) => approve).length).toBeGreaterThan(2);
+        expect(cases.filter(({ approve }) => !approve).length).toBeGreaterThan(20);
+      });
+
+      test.each(cases.map((entry) => [entry.name, entry] as const))("panel: %s", (_name, entry) => surface(async (fixture) => {
+        setUp(fixture);
+        if (entry.changes) patched(fixture, filled(entry.changes), "i1");
+        ask(fixture, 7, here(entry.params), "i1");
+        const refused = reason(entry);
+        if (refused) {
+          await expect(reply(fixture, "accept")).rejects.toThrow(refused);
+          await expect(reply(fixture, "acceptForSession")).rejects.toThrow(refused);
+          expect(answers(fixture.child)).toEqual([]);
+        }
+        const last = refused ? "decline" : "accept";
+        await reply(fixture, last);
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: last } }]);
+      }));
+
+      // The case comes while a good diff of the same item is open, and that diff's own file stays in the list.
+      describe.each([["title bar", false], ["diff", true]] as const)("%s", (_place, byAddress) => {
+        test.each(cases.map((entry) => [entry.name, entry] as const))("%s", (_name, entry) => surface(async (fixture) => {
+          setUp(fixture);
+          patched(fixture, [update("open.txt")], "i1");
+          ask(fixture, 1, {}, "i1");
+          await run(OPEN_DIFF_COMMAND);
+          expect(offered()).toEqual([[registered.tabs[0].input.modified!.toString()], true]);
+          expect(await pressAccept(byAddress)).toEqual([]);
+          expect(answers(fixture.child)).toEqual([{ id: 1, result: { decision: "accept" } }]);
+
+          ask(fixture, 7, { ...here(entry.params), itemId: entry.changes ? "i1" : "i2" });
+          await run(OPEN_DIFF_COMMAND);
+          const listAtFault = entry.approve || entry.shown.unshown.includes("files");
+          if (entry.changes && listAtFault) {
+            patched(fixture, entry.changes.length ? [update("open.txt"), ...filled(entry.changes)] : [], "i1");
+          }
+          expect(offered()).toEqual([[], false]);
+          // Without a list there is no diff of the change; with a good one this diff shows one file of it.
+          const none = !entry.changes?.length;
+          expect(await pressAccept(byAddress)).toEqual([none ? STRINGS.approvalGone : reason(entry) ?? STRINGS.approvalPartial]);
+          expect(answers(fixture.child)).toHaveLength(1);
+        }));
+      });
+    });
+
+    test.each([
+      ["a command", { command: "ls" }], ["a folder", { cwd: "/work" }], ["a kind", { kind: "command" }],
+      ["an approval id", { approvalId: "a1" }], ["an environment", { environmentId: "local" }],
+      ["a host", { networkApprovalContext: { host: "files.example", protocol: "https" } }],
+      ["permissions", { additionalPermissions: { network: { enabled: true } } }],
+      ["command actions", { commandActions: [] }], ["a rule", { proposedExecpolicyAmendment: ["ls"] }],
+      ["a reason that is no text", { reason: { text: "x" } }], ["a folder to write in that is no text", { grantRoot: ["/srv"] }],
+      ["a folder to write in that is blank", { grantRoot: " " }],
+    ])("a file change with what only another request has, or cannot be read, is not accepted: %s", (_name, extra) => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture, 7, extra);
+      await run(OPEN_DIFF_COMMAND);
+      expect(offered()).toEqual([[], false]);
+      for (const byAddress of [true, false]) expect(await pressAccept(byAddress)).toEqual([STRINGS.approvalUnshown]);
+      await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalUnshown);
       expect(answers(fixture.child)).toEqual([]);
-      await run(ACCEPT_DIFF_COMMAND);
+      await run(DECLINE_DIFF_COMMAND);
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
+    }));
+
+    test.each(["threadId", "turnId", "itemId"])("a request that does not name its %s is refused, not accepted, in the panel", (field) =>
+      surface(async (fixture) => {
+        local(fixture, "file.txt");
+        fixture.start();
+        fixture.item([update("file.txt")], false);
+        ask(fixture, 7, { [field]: undefined });
+        await run(OPEN_DIFF_COMMAND);
+        expect(await pressAccept(true)).toEqual([STRINGS.approvalGone]);
+        await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalUnshown);
+        expect(answers(fixture.child)).toEqual([]);
+        await reply(fixture, "decline");
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
+        expect(pendingKey()).toBe(false);
+      }));
+
+    test.each<[string, object[], object]>([
+      ["one file of several", [update("file.txt"), update("other.txt")], {}],
+      ["a file and one outside the workspace", [update("file.txt"), update("/elsewhere/other.txt")], {}],
+      ["the same file twice", [update("file.txt"), update("file.txt")], {}],
+      ["a reason", [update("file.txt")], { reason: "to save" }],
+      ["a folder to write in", [update("file.txt")], { grantRoot: "/granted" }],
+      ["a deletion", [{ path: "file.txt", kind: { type: "delete" }, diff: "before\n" }], {}],
+      ["a move", [{ ...update("file.txt"), kind: { type: "update", move_path: "new.txt" } }], {}],
+      ["a move in the older spelling", [{ ...update("file.txt"), kind: { type: "update", movePath: "new.txt" } }], {}],
+      ["a new file with nothing in it", [{ path: "new.txt", kind: { type: "add" }, diff: "" }], {}],
+    ])("a diff that does not show the whole request has no Accept, and the panel has: %s", (_name, changes, extra) =>
+      surface(async (fixture) => {
+        local(fixture, "file.txt");
+        local(fixture, "other.txt");
+        fixture.start();
+        fixture.item(changes, false);
+        ask(fixture, 7, extra);
+        const modified = await openOne();
+        expect(modified).toBeDefined();
+        expect(offered()).toEqual([[], false]);
+        for (const args of [[modified], []]) {
+          registered.warnings.length = 0;
+          await run(ACCEPT_DIFF_COMMAND, ...args);
+          expect(registered.warnings).toEqual([STRINGS.approvalPartial]);
+        }
+        expect(answers(fixture.child)).toEqual([]);
+        await reply(fixture, "accept");
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+      }));
+
+    /** Opens the diff of one file, the last one offered. */
+    async function openOne() {
+      const pick = vi.spyOn(window, "showQuickPick").mockImplementation(async (items: readonly unknown[]) => items.at(-1) as never);
+      try {
+        await run(OPEN_DIFF_COMMAND);
+      } finally {
+        pick.mockRestore();
+      }
+      return registered.tabs.at(-1)?.input.modified;
+    }
+
+    test("a diff that showed the whole request loses its Accept when the change grows, and gets it back", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      local(fixture, "other.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      const right = registered.tabs[0].input.modified!.toString();
+      expect(offered()).toEqual([[right], true]);
+      patched(fixture, [update("file.txt"), update("other.txt")]);
+      expect(offered()).toEqual([[], false]);
+      expect(await pressAccept(true)).toEqual([STRINGS.approvalPartial]);
+      patched(fixture, [update("file.txt")]);
+      expect(offered()).toEqual([[right], true]);
+      expect(await pressAccept(true)).toEqual([]);
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+    }));
+
+    test("a newer message about the change that names no turn takes Accept away until the change comes again", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      fixture.emit("item/fileChange/patchUpdated", { threadId: "thread", itemId: "patch", changes: [update("other.txt")] });
+      expect(offered()).toEqual([[], false]);
+      expect(await pressAccept(true)).toEqual([STRINGS.approvalUnshown]);
+      await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalUnshown);
+      patched(fixture, [update("file.txt")]);
+      await reply(fixture, "accept");
+      expect(answers(fixture.child)).toHaveLength(1);
+    }));
+
+    test("a move with two different targets is not accepted, one named twice is", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      const move = (move_path: string, movePath: string) => [{ ...update("file.txt"), kind: { type: "update", move_path, movePath } }];
+      fixture.item(move("a.txt", "b.txt"), false);
+      ask(fixture);
+      await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalUnshown);
+      fixture.item(move("a.txt", "a.txt"), false);
+      await reply(fixture, "accept");
+      expect(answers(fixture.child)).toHaveLength(1);
     }));
 
     test("a restarted child's request with the same id is not answered by the old diff", () => surface(async (fixture) => {

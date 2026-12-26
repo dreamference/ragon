@@ -41,11 +41,10 @@
   "approvalDirty": "Primeiro salve ou reverta {file}",
   "approvalGone": "Este diff não tem alteração aguardando resposta, ou a alteração não é mais a mostrada. Responda no painel do Ragon.",
   "approvalNotOffered": "Este pedido não oferece esta resposta, por isso ela não pode ser dada aqui.",
-  "approvalWhole": "Aceitar o pedido inteiro?",
+  "approvalUnshown": "Este cartão não consegue mostrar o pedido inteiro, por isso não pode ser aceito aqui.",
+  "approvalPartial": "Este diff não mostra o pedido inteiro, por isso ele não pode ser aceito aqui. Responda no painel do Ragon.",
   "approvalAccept": "Aceitar",
   "approvalDecline": "Recusar",
-  "approvalAlso": "Também altera arquivos que este diff não mostra: {files}",
-  "approvalGrant": "Também permite gravar em {folder} pelo restante da sessão.",
   "dirtyLanded": "O Ragon alterou {files} no disco. Suas edições não salvas ainda estão no editor; salvá-las substitui essa alteração.",
   "dirtyCompare": "Comparar",
   "dirtyCompareTitle": "{file} (no disco ↔ suas edições não salvas)"
