@@ -542,9 +542,17 @@ def test_a_command_s_status_is_not_written_as_the_number_of_a_stream() -> None:
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
 @pytest.mark.parametrize(
     ("written", "read"),
-    [("0\r\n", "0"), ("1\r\n", "1"), ("-1\r\n", "-1"), ("", "error"), ("ECHO is off.\r\n", "error")],
+    [
+        ("0\r\n", "0"),
+        ("1\r\n", "1"),
+        ("-1\r\n", "-1"),
+        ("", "error"),
+        ("ECHO is off.\r\n", "error"),
+    ],
 )
-def test_the_native_proof_reads_only_a_whole_status(tmp_path: Path, written: str, read: str) -> None:
+def test_the_native_proof_reads_only_a_whole_status(
+    tmp_path: Path, written: str, read: str
+) -> None:
     """tests/windows/web-page-native.ps1 runs a command as another account by a task; the task is stood in for."""
     pwsh = _find_pwsh()
     assert pwsh is not None
@@ -573,7 +581,16 @@ try { $Said = Invoke-As A Limited "x"; $Said.Code } catch { "error: $($_.Excepti
         encoding="utf-8",
     )
     native = ROOT / "tests" / "windows" / "web-page-native.ps1"
-    command = [pwsh, "-NoProfile", "-File", str(probe), "-Native", str(native), "-Work", str(tmp_path)]
+    command = [
+        pwsh,
+        "-NoProfile",
+        "-File",
+        str(probe),
+        "-Native",
+        str(native),
+        "-Work",
+        str(tmp_path),
+    ]
     done = subprocess.run(command, capture_output=True, text=True, timeout=120)
     said = done.stdout.strip()
     assert done.returncode == 0, done.stdout + done.stderr
