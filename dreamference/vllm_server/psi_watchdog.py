@@ -120,6 +120,7 @@ RESTART_POLICY_LIMIT_S: Final[float] = 10.0
 REPLY_CHUNK: Final[int] = 65536
 DOCKER_KILL_ACTION: Final[str] = "kill?signal=SIGKILL"
 DOCKER_NOT_RUNNING: Final[str] = "false"
+DOCKER_RUNNING: Final[str] = "true"
 # How long the reports wait for the `docker kill` fallback to end before they go out without its
 # result, and how long the watchdog then waits for all of them together.
 REPORT_HOLD_S: Final[float] = 5.0
@@ -270,6 +271,9 @@ class MemoryPressureWatchdog:
         # The guarded container's full ID, the only target there is. Set once, on the sampler's thread
         # and by a healthy sample, so that it cannot change during a trip.
         self._container_id: str | None = None
+        self._seen_running = (
+            False  # Whether Docker said after the kill that the container still runs.
+        )
         self._refused = False  # Whether this stall has its line that nothing was stopped.
         self._notes: dict[str, UnwaitedThread] = {}  # The last thread that wrote a note, by log.
         self._name_checked = False  # Whether the file's thread has seen to the line about the name.
@@ -688,11 +692,15 @@ class MemoryPressureWatchdog:
                 self._on_trip(reason, pressure, held_for_s)
             return
         # Never claim a kill that did not happen: it sends the operator looking for a different
-        # cause while the host freezes.
+        # cause while the host freezes. Nor that it still runs, when Docker did not say so: a request
+        # without an answer may have stopped it.
+        state = "Whether the container still runs is not known."
+        if self._seen_running:
+            state = "The container is still running."
         sys.stdout.write(
             f"\n🛑 Memory stalled {pressure:.0f}% of the last {held_for_s:.0f}s ({reason}) "
-            f"and every path to kill '{self.container_name}' failed.\n"
-            f"   The container is still running and the host is still at risk. Kill it now:\n"
+            f"and no path to kill '{self.container_name}' reported success.\n"
+            f"   {state} The host is still at risk. Kill it now:\n"
             f"     docker kill {self._container_id or self.container_name}\n"
             "\n"
         )
@@ -990,7 +998,9 @@ class MemoryPressureWatchdog:
         """Checks the same container on the same socket after a kill request got no answer."""
         host = f"unix://{self._docker_socket_path()}"
         question = ("inspect", "--format", "{{.State.Running}}", self._target())
-        return self._ask_docker("--host", host, *question) == DOCKER_NOT_RUNNING
+        answer = self._ask_docker("--host", host, *question)
+        self._seen_running = answer == DOCKER_RUNNING
+        return answer == DOCKER_NOT_RUNNING
 
 
 def main(argv: list[str] | None = None) -> int:
