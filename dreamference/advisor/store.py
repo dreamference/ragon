@@ -9,17 +9,19 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Final
 
-from dreamference.advisor.making_source import MakingSource
+from dreamference.advisor.known_folder import KnownFolder
 from dreamference.advisor.manifest_entry import ManifestEntry
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.model_source import ModelSource
-from dreamference.link_or_copy import is_link
 
 GB: Final[float] = 1e9
 WEIGHTS: Final[str] = "*.safetensors"
 MARKER: Final[str] = ".setup-running."  # a file of the Advisor's folder while a setup fetches
 CHANGED: Final[str] = (
     "the model files were deleted or changed while this setup ran; run the setup again"
+)
+KEPT: Final[str] = (
+    "{folder} is not the folder any more that this setup used, so the setup deleted nothing in it."
 )
 
 
@@ -37,7 +39,10 @@ class ModelStore:
         self._trusted = manifest_sha256
         self._verified: dict[Path, tuple[int, int, int]] = {}  # each file as its hash was checked
         self._marker: Path | None = None
-        self._last: tuple[Path, tuple[int, int, int]] | None = None  # the file read or stored last
+        self._folder: KnownFolder | None = None  # `dir` as this setup found or made it
+        self._within: list[KnownFolder] = []  # from the folder of the current download up to `dir`
+        self._own: tuple[str, int] | None = None  # the file of that download: its name and number
+        self._say: Callable[[str], None] = lambda line: None
 
     @staticmethod
     def manifest_digest(entries: list[ManifestEntry]) -> str:
@@ -83,12 +88,11 @@ class ModelStore:
         return stat.st_ino, stat.st_size, stat.st_mtime_ns
 
     def _verify(self, entry: ManifestEntry) -> bool:
-        """Whether the file is here with its hash; remembers it as it was read."""
+        """Whether the file is here with its hash; remembers how it was, not that it may go."""
         path = self._path(entry)
         if not path.is_file():
             return False
         mark = self._mark(path)
-        self._last = path, mark
         whole = self._sha256(path) == entry.sha256
         self._go_on()
         if not whole:
@@ -101,11 +105,13 @@ class ModelStore:
         return all(self._verify(entry) for entry in self.wanted(source, half))
 
     def intact(self) -> bool:
-        """Whether every file the last `fetch` verified is still that very file.
+        """Whether every file the last `fetch` verified is still that very file, in that folder.
 
         The fetch takes hours and holds no lock, so a purge can run beside it. This reads no
         contents, so it is cheap enough to ask under the lock, just before the start.
         """
+        if self._folder and not self._folder.same():
+            return False
         try:
             return all(self._mark(path) == mark for path, mark in self._verified.items())
         except OSError:
@@ -117,8 +123,9 @@ class ModelStore:
 
         The two share no lock. The marker is a closed file, which every system deletes, and a purge
         deletes it before it reads the model folder. So a file stored before that is seen by the
-        purge, and one stored after it finds no marker and is deleted here. It lies beside the model
-        folder, which may be read-only or a link to a folder with files of others.
+        purge, and one stored after it finds no marker and is deleted here (`KnownFolder` has the
+        rule). It lies beside the model folder, which may be read-only or a link to a folder with
+        files of others.
 
         Raises:
             RuntimeError: The model was purged meanwhile.
@@ -126,25 +133,34 @@ class ModelStore:
         self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd, name = tempfile.mkstemp(prefix=MARKER, suffix=".tmp", dir=self._root)
         os.close(fd)
-        self._marker, self._last = Path(name), None
+        self._marker = Path(name)
+        self._folder, self._own, self._within = None, None, []
         try:
+            self._folder = KnownFolder(self.dir) if self.dir.is_dir() else None
             yield
         except BaseException as error:
             if self._purged() and isinstance(error, Exception):
                 raise RuntimeError(CHANGED) from error
             raise
-        if self._purged():
-            raise RuntimeError(CHANGED)
+        else:
+            if self._purged():
+                raise RuntimeError(CHANGED)
+        finally:
+            for folder in (self._folder, *self._within):
+                if folder:
+                    folder.close()
 
     def _go_on(self) -> None:
-        if self._marker is not None and not self._marker.exists():
+        if self._marker is None:
+            return
+        if not self._marker.exists() or (self._folder and not self._folder.same()):
             raise RuntimeError(CHANGED)
 
     def _purged(self) -> bool:
-        """Ends the watch; after a purge it deletes what this program held open, and says True.
+        """Ends the watch; after a purge it deletes what this setup left there, and says True.
 
-        Another setup may have begun since, so that is the one file that is still the same, and
-        folders only while they are empty. A purge deletes nothing behind a link, nor does this.
+        That is the file that it stored last, which the purge may have missed, and the folders of
+        that file while they are empty. A purge deletes nothing behind a link, nor does this.
         """
         assert self._marker is not None
         marker, self._marker = self._marker, None
@@ -154,18 +170,39 @@ class ModelStore:
             pass
         else:
             return False
-        if is_link(self.dir):
+        folder = self._folder
+        if folder is None:
             return True
-        with suppress(OSError):
-            if self._last and self._mark(self._last[0]) == self._last[1]:
-                self._last[0].unlink()
-        folders = [self.dir]
-        with suppress(OSError):  # the purge may still be deleting them
-            folders += [path for path in self.dir.rglob("*") if path.is_dir()]
-        for folder in sorted(folders, reverse=True):
+        if not folder.same():
+            if folder.linked or os.path.lexists(self.dir):
+                self._say(KEPT.format(folder=self.dir))
+        elif not folder.linked:
             with suppress(OSError):
-                folder.rmdir()
+                if self._own:
+                    self._within[0].delete(*self._own)
+            for within in self._within:
+                with suppress(OSError):
+                    within.delete_if_empty()
         return True
+
+    def _enter(self, parent: Path) -> KnownFolder:
+        """Makes the folder of a download, inside the model folder that this setup knows."""
+        self._go_on()
+        for known in self._within:
+            known.close()
+        self._within, self._own = [], None
+        top = self.dir.resolve()
+        top.parent.mkdir(parents=True, exist_ok=True)
+        for path in reversed(
+            [path for path in (parent, *parent.parents) if path.is_relative_to(top)]
+        ):
+            path.mkdir(exist_ok=True)
+            self._within.insert(0, KnownFolder(path))
+            self._folder = self._folder or KnownFolder(self.dir)
+            self._go_on()
+        if not self._within:  # `dir` leads elsewhere since `parent` was looked up
+            raise RuntimeError(CHANGED)
+        return self._within[0]
 
     def _need_space(self, size: int) -> None:
         folder = next(path for path in (self.dir, *self.dir.parents) if path.is_dir())
@@ -183,10 +220,11 @@ class ModelStore:
 
     def _download(self, source: ModelSource, entry: ManifestEntry, path: Path) -> None:
         """Writes one file through a temporary name; a wrong hash keeps nothing."""
-        path.parent.mkdir(parents=True, exist_ok=True)
+        folder = self._enter(path.parent)
         # mkstemp: an unpredictable name, created exclusively with mode 0600 (never a planted link).
         fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".part", dir=path.parent)
         tmp = Path(name)
+        number = tmp.lstat().st_ino
         digest = hashlib.sha256()
         try:
             with os.fdopen(fd, "wb") as out:
@@ -199,15 +237,17 @@ class ModelStore:
             # A purge beside this download: Windows leaves the open file and its folder, and the
             # file must not be added to what the purge could not delete (#3866). `_go_on` is asked
             # again once the file has its name: a purge that began before that may have missed it.
+            self._go_on()
             if not self.intact():
                 raise RuntimeError(CHANGED)
             mark = self._mark(tmp)
             tmp.replace(path)
-            self._last = path, mark
+            self._own = path.name, number
             self._go_on()
-            self._verified[path] = mark
+            self._own, self._verified[path] = None, mark
         finally:
-            tmp.unlink(missing_ok=True)
+            if not folder.delete(tmp.name, number):
+                self._say(KEPT.format(folder=folder.path))
 
     def fetch(
         self, source: ModelSource, half: int, say: Callable[[str], None] = lambda line: None
@@ -226,6 +266,7 @@ class ModelStore:
             RuntimeError: The disk has no room for the download (nothing was fetched), or the model
                 was purged or files verified before were deleted meanwhile.
         """
+        self._say = say
         with self._watched():
             return self._fetch(source, half, say)
 
