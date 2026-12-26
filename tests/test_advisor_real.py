@@ -1702,6 +1702,8 @@ else:
         prefix = ["\ninternal {scratch}\n", "</think>", "\n\nadvice"]
         tokenizer.add_tokens(["<think>", *prefix])
         first = [tokenizer.token_to_id(piece) for piece in prefix]
+        if thinking == "unclosed":
+            first = first[:1]
     ids = [*first, 2]
     if stop:
         tokenizer.add_special_tokens([stop])
@@ -1723,7 +1725,7 @@ else:
         thread.start()
         connection = HTTPConnection("localhost", server.port, timeout=5)
 
-        def ask(stream, content="hi"):
+        def ask(stream, content="hi", status=200):
             connection.request(
                 "POST",
                 "/v1/chat/completions",
@@ -1731,7 +1733,7 @@ else:
                 {"Content-Type": "application/json"},
             )
             response = connection.getresponse()
-            assert response.status == 200
+            assert response.status == status
             return response
 
         try:
@@ -1835,3 +1837,17 @@ def test_advisor_token_stream_keeps_only_the_answer(streaming_pair):
 
     with ask(False) as response:
         assert json.load(response)["choices"][0]["message"]["content"].strip() == "advice given"
+
+
+@pytest.mark.parametrize("streaming_pair", [("unclosed", None)], indirect=True)
+@pytest.mark.parametrize("stream", [False, True])
+def test_finished_stage_with_unclosed_reasoning_reports_only_its_reason(streaming_pair, stream):
+    ask, _, _ = streaming_pair
+    expected = {"error": "incomplete advisor reasoning span", "reason": "incomplete_reasoning"}
+    with ask(stream, "legacy", status=200 if stream else 503) as response:
+        if stream:
+            event = response.read().decode().strip()
+            assert event.startswith("data: ")
+            assert json.loads(event[6:]) == expected
+        else:
+            assert json.load(response) == expected
