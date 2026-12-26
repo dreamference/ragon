@@ -455,10 +455,13 @@ export const worktrees = {
   branches: (root: string) => send<{ current: string | null; branches: string[] }>({ type: "git/branches", root }),
 };
 
+export interface CutOffHandoff { id: string; text: string }
+
 export const chatHandoff = {
   enabled: () => send<boolean>({ type: "handoff/enabled" }).catch(() => false),
-  /** What to say about handoffs the app's last run did not finish; each is told once. */
-  interrupted: () => send<string[] | null>({ type: "handoff/interrupted" }),
+  /** What to say about handoffs the app did not finish because it was closed; each is told until it is dismissed. */
+  interrupted: () => send<CutOffHandoff[] | null>({ type: "handoff/interrupted" }),
+  dismiss: (id: string) => send<void>({ type: "handoff/dismiss", id }),
   send: (thread: string, cwd: string) => send<{ archived: boolean } | null>({ type: "handoff/send", thread, cwd }),
   receive: () => send<string | null>({ type: "handoff/receive" }),
 };

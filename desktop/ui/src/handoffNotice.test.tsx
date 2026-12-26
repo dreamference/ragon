@@ -13,6 +13,7 @@ vi.hoisted(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 });
 
+import { dismiss, interrupted } from "../../electron/src/handoff";
 import { App } from "./App";
 
 let host: HTMLDivElement;
@@ -92,11 +93,6 @@ it("keeps the line until the person dismisses it, however long and whatever else
 });
 
 it("tells it again in a window that is opened again, until it is dismissed: with the records the app keeps on disk", async () => {
-  // The main process's own store. By a name the type check does not follow: that code is the other package's.
-  const store = "../../electron/src/handoff";
-  const { dismiss, interrupted } = await import(/* @vite-ignore */ store) as {
-    dismiss: (home: string, id: string) => Promise<void>; interrupted: (home: string) => Promise<unknown>;
-  };
   const home = mkdtempSync(join(tmpdir(), "ragon-handoff-notice-"));
   const lines = ["If your pending changes are missing in /work, they are in its Git stash \"one\".", "All of them are in /other/chat.ragon-handoff."];
   lines.forEach((line, index) => {
