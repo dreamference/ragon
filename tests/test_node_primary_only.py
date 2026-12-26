@@ -841,7 +841,8 @@ def test_a_promoted_node_drops_its_old_pairing(machine, added, monkeypatch, way,
             assert path.read_text().strip() != "old-pairing"
         else:
             assert not path.exists(), path.name
-    assert NodeSettings.read_value("unpaired") is None
+    # The mark may stay: a primary is no waiting node, and one that loses its role waits again, closed.
+    assert not NodeSettings.unpaired()
     assert NodeSettings.read_value("ports_closed") is not True
     assert not json.loads((machine.state / "node.json").read_text()).get("secondary")
 
