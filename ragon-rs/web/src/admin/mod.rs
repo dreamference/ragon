@@ -102,7 +102,7 @@ pub use seams::Runner;
 pub use seams::StepUp;
 pub use seams::StepUpFail;
 
-use crate::policy::{AdminCatalogue, AdminLists};
+use crate::policy::AdminLists;
 use crate::server::Server;
 use crate::server::header_str;
 use crate::web_login;
@@ -185,12 +185,15 @@ fn picker_choice_ok(value: &str) -> bool {
 /// The node's own lists for the picked values of a request that carry a `/`: the catalogue passes
 /// such a value only when its list holds exactly it. Every other value needs no list here (the
 /// node checks it), and a list that does not come leaves the value refused.
-async fn lists_for_slashes(catalogue: &AdminCatalogue, parts: &Parts, node: &str, action: &str, inputs: &Value, caller: &Caller) -> AdminLists {
+async fn lists_for_slashes(server: &Server, node: &str, action: &str, inputs_value: &Value, caller: &Caller, headers: &HeaderMap, named_route: bool) -> Result<AdminLists, ()> {
+    let catalogue = &server.policy.admin_actions;
+    let parts = server.admin.parts();
     let mut lists = AdminLists::new();
-    let (Some(entry), Some(inputs)) = (catalogue.actions().get(action), inputs.as_object()) else { return lists };
+    let (Some(entry), Some(inputs)) = (catalogue.actions().get(action), inputs_value.as_object()) else { return Ok(lists) };
     if !parts.fleet.nodes().iter().any(|known| known.id == node) {
-        return lists;
+        return Ok(lists);
     }
+    let mut sources = std::collections::BTreeSet::new();
     for (field, value) in inputs {
         let slashed = |item: &Value| item.as_str().is_some_and(|text| text.contains('/'));
         if !slashed(value) && !value.as_array().is_some_and(|items| items.iter().any(slashed)) {
@@ -199,15 +202,28 @@ async fn lists_for_slashes(catalogue: &AdminCatalogue, parts: &Parts, node: &str
         let kind = entry["inputs"][field].as_str().unwrap_or_default().trim_end_matches('?');
         let Some(list) = kind.strip_prefix("list:").unwrap_or(kind).strip_prefix("pick:") else { continue };
         // The web server answers these itself, and no value of theirs has a `/`.
-        if matches!(list, "node.list" | "cert.list" | "admin.keys") || is_accounts_pick(list) || lists.contains_key(list) {
+        if matches!(list, "node.list" | "cert.list" | "admin.keys") || is_accounts_pick(list) {
             continue;
         }
+        sources.insert(list);
+    }
+    if !sources.is_empty() && caller.key.is_some() {
+        let effective = resolve(server, caller, action, inputs_value);
+        key_confirmation(server, caller, headers, named_route, action, inputs_value, &effective).ok_or(())?;
+        let record = live_key_record(&parts, caller).ok_or(())?;
+        let primary = authoritative_primary(parts.fleet.as_ref());
+        let visible = |op: &registry::Operation| discovery::permitted(server, caller, Some(&record), op, node, primary.as_deref());
+        if !sources.iter().all(|list| discovery::picker_permitted(list, visible)) {
+            return Err(());
+        }
+    }
+    for list in sources {
         let admin = (caller.user_id.clone(), caller.username.clone());
         if let Ok(Some(items)) = parts.runner.read_choices(node.to_string(), list.to_string(), admin).await {
             lists.insert(list.to_string(), items.into_iter().filter(|item| picker_choice_ok(item)).collect());
         }
     }
-    lists
+    Ok(lists)
 }
 
 fn valid_pick_item(value: &str) -> bool {
@@ -1432,19 +1448,7 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         server.admin.write(&caller, Record { node: "-", action: audit_action, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
         failure(status, key, json!({}))
     };
-    let key_record = if v1_path.is_some() {
-        caller.key.as_ref().and_then(|name| {
-            server
-                .admin
-                .parts()
-                .keys
-                .list(&caller.user_id)
-                .into_iter()
-                .find(|r| r.name == *name && crate::auth::same_secret(&r.key_hash, &caller.key_hash))
-        })
-    } else {
-        None
-    };
+    let key_record = v1_path.and_then(|_| live_key_record(&server.admin.parts(), &caller));
     if v1_path.is_some() && caller.key.is_some() && key_record.is_none() {
         return not_found();
     }
@@ -3204,6 +3208,31 @@ pub(crate) fn needs_step_up(action: &str, risk: &str, reach: Reach) -> bool {
     is_destructive(action, risk) || (risk == "risky" && reach == Reach::Overlay)
 }
 
+fn live_key_record(parts: &Parts, caller: &Caller) -> Option<KeyRecord> {
+    let name = caller.key.as_deref()?;
+    parts.keys.list(&caller.user_id).into_iter()
+        .find(|r| r.name == name && crate::auth::same_secret(&r.key_hash, &caller.key_hash))
+}
+
+/// None refuses the action. An admin-scope key can supply confirmation for a destructive action.
+fn key_confirmation(server: &Server, caller: &Caller, headers: &HeaderMap, named_route: bool, action: &str, inputs: &Value, effective: &crate::policy::AdminEffective) -> Option<bool> {
+    let Some(key) = caller.key.as_deref() else { return Some(false) };
+    let catalogue = &server.policy.admin_actions;
+    let parts = server.admin.parts();
+    let step_up = needs_step_up(action, &effective.risk, caller.reach);
+    if catalogue.refuses_keys(action, inputs) {
+        return None;
+    }
+    if let Some(scope) = named_route.then(|| parts.keys.scoped_grant(key, &caller.user_id, &caller.key_hash, action)).flatten() {
+        let confirmed = scope == registry::Scope::Admin && is_destructive(action, &effective.risk);
+        return (keys::scoped_action(catalogue, action, scope)
+            && (scope != registry::Scope::Read || (effective.risk == "read" && !effective.long && !effective.cuts))
+            && (!step_up || confirmed) && effective.root == "none").then_some(confirmed);
+    }
+    (!step_up && catalogue.key_may_hold(action) && own_origin(server, headers)
+        && parts.keys.allows(key, &caller.user_id, &caller.key_hash, action)).then_some(false)
+}
+
 /// `admin/run` and v1 named catalogue operations.
 async fn run(
     server: &Arc<Server>,
@@ -3263,7 +3292,10 @@ async fn run(
     }
     message.insert("type".to_string(), json!("admin/run"));
     let named = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or_default();
-    let lists = lists_for_slashes(catalogue, &parts, named("node"), named("action"), body.get("inputs").unwrap_or(&Value::Null), caller).await;
+    let Ok(lists) = lists_for_slashes(server, named("node"), named("action"), body.get("inputs").unwrap_or(&Value::Null), caller, headers, submission.is_some()).await else {
+        admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: "refused: key".into(), job: None });
+        return failure(StatusCode::FORBIDDEN, text::KEY_REFUSED, json!({}));
+    };
     if let Err(why) = catalogue.vet_message(&Value::Object(message), &lists) {
         return bad("admin/run", "invalid_message", &why);
     }
@@ -3383,25 +3415,10 @@ async fn run(
     }
     let destructive = is_destructive(&action, &risk);
     let needs_step_up = needs_step_up(&action, &risk, caller.reach);
-    let mut confirmed_key = false;
-    if let Some(key) = caller.key.as_deref() {
-        let scoped = submission.and_then(|_| parts.keys.scoped_grant(key, &caller.user_id, &caller.key_hash, &action));
-        let permitted = if let Some(scope) = scoped {
-            confirmed_key = scope == registry::Scope::Admin && destructive;
-            keys::scoped_action(catalogue, &action, scope)
-                && (scope != registry::Scope::Read || (risk == "read" && !effective.long && !effective.cuts))
-                && (!needs_step_up || confirmed_key)
-                && effective.root == "none"
-        } else {
-            !needs_step_up
-                && catalogue.key_may_hold(&action)
-                && own_origin(server, headers)
-                && parts.keys.allows(key, &caller.user_id, &caller.key_hash, &action)
-        };
-        if !permitted || catalogue.refuses_keys(&action, &inputs) {
-            return refuse_with_selected(selected_owned.as_deref(), StatusCode::FORBIDDEN, text::KEY_REFUSED, "key", json!({}));
-        }
-    }
+    // Recheck the live grant after any asynchronous inventory read.
+    let Some(confirmed_key) = key_confirmation(server, caller, headers, submission.is_some(), &action, &inputs, &effective) else {
+        return refuse_with_selected(selected_owned.as_deref(), StatusCode::FORBIDDEN, text::KEY_REFUSED, "key", json!({}));
+    };
     if submission.is_some() && action == "admin.key.mint" {
         let scope = inputs.get("scope").and_then(|v| serde_json::from_value(v.clone()).ok());
         let actions = inputs["actions"].as_array();

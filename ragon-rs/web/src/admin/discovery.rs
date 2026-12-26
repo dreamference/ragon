@@ -41,6 +41,14 @@ pub(super) fn permitted(
     record.permits(&server.policy.admin_actions, op)
 }
 
+/// A list uses the grant of the action that supplies its rows.
+pub(super) fn picker_permitted(list: &str, visible: impl Fn(&Operation) -> bool) -> bool {
+    let source = if super::is_accounts_pick(list) {
+        match list { "node.user.invites" | "node.group.list" => list, _ => "node.user.list" }
+    } else if super::swe_bench_pick_field(list).is_some() { "swe-bench.status" } else { list };
+    OPERATIONS.iter().any(|op| op.id == source && visible(op))
+}
+
 pub(super) fn paginate(uri: &Uri, actor: &str, path: &str, rows: Vec<Value>, now: u64) -> Option<Value> {
     page(uri, actor, path, rows, now)
 }
@@ -151,14 +159,8 @@ pub(super) async fn read(
                 }
                 "choices" => {
                     let Some(list) = params.list else { return super::not_found() };
-                    if key.is_some() {
-                        // Require the grant for the source read as well as policy use of this list.
-                        let source = if super::is_accounts_pick(list) {
-                            match list { "node.user.invites" | "node.group.list" => list, _ => "node.user.list" }
-                        } else if super::swe_bench_pick_field(list).is_some() { "swe-bench.status" } else { list };
-                        if !OPERATIONS.iter().any(|action| action.id==source && visible(action,node)) {
-                            return refuse(StatusCode::FORBIDDEN, "scope_refused");
-                        }
+                    if key.is_some() && !picker_permitted(list, |action| visible(action, node)) {
+                        return refuse(StatusCode::FORBIDDEN, "scope_refused");
                     }
                     let response = super::pick(server,caller,headers,Picker {node:node.into(),list:list.into()}).await;
                     if !response.status().is_success() { return response; }

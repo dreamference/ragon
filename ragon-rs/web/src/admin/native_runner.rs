@@ -527,16 +527,20 @@ fn default_lists(home: &Path) -> AdminLists {
         "cert.list".into(),
         vec!["web".into(), "forge".into(), "accounts".into()],
     );
-    if let Ok(models) = list_local_models(home)
-        && !models.is_empty()
-    {
-        lists.insert("model.list".into(), models);
-    }
     let backups = list_backup_files(home);
     lists.insert("backup.list".into(), backups);
     let dests = list_backup_destinations(home);
     lists.insert("backup.destinations".into(), dests);
     lists
+}
+
+/// A model pick requires a complete inventory, even when the name contains no slash.
+fn action_lists(home: &Path, entry: &Value) -> Result<AdminLists, String> {
+    let mut lists = default_lists(home);
+    if entry["inputs"].as_object().is_some_and(|fields| fields.values().any(|kind| kind == "pick:model.list")) {
+        lists.insert("model.list".into(), list_local_models(home)?);
+    }
+    Ok(lists)
 }
 
 fn run_action(home: &Path, request: &Value, show_only: bool) -> Value {
@@ -559,7 +563,10 @@ fn run_action(home: &Path, request: &Value, show_only: bool) -> Value {
     let Some(entry) = cat.actions().get(action) else {
         return refused(UNKNOWN_ACTION_MSG, "unknown_action");
     };
-    let lists = default_lists(home);
+    let lists = match action_lists(home, entry) {
+        Ok(lists) => lists,
+        Err(why) => return refused(&why, "unreadable"),
+    };
     if let Err(err) = cat.vet_inputs(action, &inputs, &lists) {
         return refused(&err, "inputs");
     }
@@ -825,18 +832,16 @@ fn choices_op(home: &Path, request: &Value) -> Value {
     else {
         return refused(BAD_REQUEST_MSG, "request");
     };
-    if list_name == "model.list"
-        && let Err(why) = list_local_models(home)
-    {
-        return refused(&why, "unreadable");
-    }
-    let lists = default_lists(home);
-    let key = if list_name == "labs.switches" {
-        "labs.list"
-    } else {
-        list_name
+    let values = match list_name {
+        "model.list" => match list_local_models(home) {
+            Ok(models) => models,
+            Err(why) => return refused(&why, "unreadable"),
+        },
+        name => {
+            let key = if name == "labs.switches" { "labs.list" } else { name };
+            default_lists(home).remove(key).unwrap_or_default()
+        }
     };
-    let values = lists.get(key).cloned().unwrap_or_default();
     let items: Vec<Value> = values
         .into_iter()
         .map(|v| json!({ "id": v, "label": v }))
@@ -879,13 +884,14 @@ fn configured_model(home: &Path) -> Option<String> {
 /// The models on the disk and in the settings; a folder that is not there has none, and one that
 /// cannot be read is an error for the page.
 fn list_local_models(home: &Path) -> Result<Vec<String>, String> {
-    use std::io::ErrorKind::{NotADirectory, NotFound};
+    use std::io::ErrorKind::NotFound;
     let mut set = BTreeSet::new();
     for folder in [".local/share/dreamference/models", ".cache/huggingface/hub"] {
         let unread = |why: std::io::Error| format!("Could not read the model folder ~/{folder}: {why}.");
-        let entries = match std::fs::read_dir(home.join(folder)) {
+        let path = home.join(folder);
+        let entries = match std::fs::read_dir(&path) {
             Ok(entries) => entries,
-            Err(why) if matches!(why.kind(), NotFound | NotADirectory) => continue,
+            Err(why) if why.kind() == NotFound && path.symlink_metadata().is_err_and(|e| e.kind() == NotFound) => continue,
             Err(why) => return Err(unread(why)),
         };
         for entry in entries {
@@ -1232,6 +1238,51 @@ fn action_sidecar_status(home: &Path, action: &str) -> Value {
     ok_answer(format!("Sidecar {id} status."), card)
 }
 
+/// The setter replaces a regular file by renaming a sibling. Check the target and the
+/// directory in which it must create that sibling (or the first missing directory).
+fn policy_writable(path: &Path) -> bool {
+    use std::io::ErrorKind::NotFound;
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() && !meta.permissions().readonly() => {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).write(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_READ_DATA};
+                options.access_mode(DELETE | FILE_READ_DATA);
+            }
+            if options.open(path).is_err() {
+                return false;
+            }
+        }
+        Err(why) if why.kind() == NotFound => {}
+        _ => return false,
+    }
+    for dir in path.ancestors().skip(1) {
+        match dir.metadata() {
+            Err(why) if why.kind() == NotFound && dir.symlink_metadata().is_err_and(|e| e.kind() == NotFound) => continue,
+            Ok(meta) if meta.is_dir() => {
+                #[cfg(unix)]
+                {
+                    use rustix::fs::{accessat, Access, AtFlags, CWD};
+                    return accessat(CWD, dir, Access::WRITE_OK | Access::EXEC_OK, AtFlags::EACCESS).is_ok();
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    use windows_sys::Win32::Storage::FileSystem::{FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS};
+                    let access = if Some(dir) == path.parent() { FILE_ADD_FILE } else { FILE_ADD_SUBDIRECTORY };
+                    return std::fs::OpenOptions::new().access_mode(access)
+                        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir).is_ok();
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn action_airgap_status(home: &Path) -> Value {
     air_gap_status(home, telemetry_export::not_confirmed)
 }
@@ -1264,7 +1315,7 @@ fn air_gap_status(home: &Path, not_confirmed: impl Fn(&Path) -> Option<String>) 
             "configured": configured,
             "tier": if env_held { "env" } else { "user" },
             "overrideTier": if env_held { Value::String("env".into()) } else { Value::Null },
-            "writable": true,
+            "writable": policy_writable(&user_config_path(home)),
             "lastAudit": null,
             "items": items,
         }),
@@ -1510,8 +1561,7 @@ fn action_model_list(home: &Path) -> Value {
 
 fn action_main_model_set(home: &Path, inputs: &Value) -> Value {
     let Some(model) = inputs
-        .get("model")
-        .or_else(|| inputs.get("name"))
+        .get("modelName")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     else {
@@ -2580,7 +2630,10 @@ fn job_start_op(home: &Path, request: &Value) -> Value {
     let Some(entry) = cat.actions().get(action) else {
         return refused(UNKNOWN_ACTION_MSG, "unknown_action");
     };
-    let lists = default_lists(home);
+    let lists = match action_lists(home, entry) {
+        Ok(lists) => lists,
+        Err(why) => return refused(&why, "unreadable"),
+    };
     if let Err(err) = cat.vet_inputs(action, inputs, &lists) {
         return refused(&err, "inputs");
     }

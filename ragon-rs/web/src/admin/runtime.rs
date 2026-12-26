@@ -2245,11 +2245,10 @@ esac
             assert!(body["error"].as_str().is_some_and(|text| !text.is_empty()) && body.get("items").is_none(), "{list}: {body}");
         }
         // A picked value with a `/` is one the member itself offered, or it is refused.
-        let parts = server.admin.parts();
         let catalogue = &server.policy.admin_actions;
         let lists = async |node: &str| {
             let inputs = json!({ "modelName": "org/there" });
-            super::super::lists_for_slashes(catalogue, &parts, node, "main-model.set", &inputs, &caller).await
+            super::super::lists_for_slashes(&server, node, "main-model.set", &inputs, &caller, &headers, false).await.unwrap()
         };
         let inputs = json!({ "modelName": "org/there" });
         assert!(catalogue.vet_inputs("main-model.set", &inputs, &lists(member).await).is_ok());
