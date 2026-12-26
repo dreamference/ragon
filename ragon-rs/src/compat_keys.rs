@@ -178,7 +178,7 @@ fn help_lines() -> Vec<String> {
         "  Ctrl+O transcript ([ to scrollback, v to the editor) · \\ then Enter, or Ctrl+J, for a newline".to_string(),
         "  Shift+Tab approval mode · Ctrl+C twice or Ctrl+D twice to exit".to_string(),
         format!(
-            "  Claude Code names: {} · /memory /config /doctor /help /rewind /add-dir /effort",
+            "  Claude Code names: {} · /memory /config /doctor /help /rewind /add-dir /effort /reload-skills",
             RENAMED.iter().map(|(claude, codex)| format!("/{claude} (/{codex})")).collect::<Vec<_>>().join(" ")
         ),
         "  `ragon compat doctor` lists what the mode reads and what differs.".to_string(),
@@ -350,7 +350,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #3825"]
     fn the_help_names_reload_skills() {
         let listed = help_names();
         assert!(served("reload-skills"));
