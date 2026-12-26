@@ -1188,6 +1188,71 @@ def test_two_starts_of_one_gate_take_turns(verified, ordinary_account, monkeypat
     assert published().is_file()
 
 
+def test_two_starts_take_turns_where_links_work_too(verified, monkeypatch):
+    """#2016: the second start no longer finds the first one's links half made."""
+    if sys.platform == "win32":
+        pytest.skip("it needs the right to make symbolic links")
+    install()
+    first_links, go_on = threading.Event(), threading.Event()
+    real, results = os.symlink, {}
+
+    def symlink(*args, **kwargs):
+        if threading.current_thread().name == "first":
+            first_links.set()
+            assert go_on.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(os, "symlink", symlink)
+
+    def run():
+        results[threading.current_thread().name] = start()
+
+    first, second = (threading.Thread(target=run, name=name) for name in ("first", "second"))
+    first.start()
+    try:
+        assert first_links.wait(10)
+        second.start()
+        second.join(0.5)
+    finally:
+        go_on.set()
+        first.join(10)
+        second.join(10)
+    assert results == {"first": True, "second": True}
+    assert (AdapterServing.gate_dir() / LIST_FILE).is_file()
+
+
+def test_a_start_that_fails_before_the_lock_leaves_the_other_starts_list(
+    verified, ordinary_account, monkeypatch
+):
+    """#2016: the list another start published while this one came to the lock stays."""
+    install()
+    real_open, real_exists = pathlib.Path.open, pathlib.Path.exists
+    second = []
+
+    def the_other_start_wins():
+        if not second:
+            second.append(None)
+            second[0] = start()
+
+    def exists(path, *args, **kwargs):
+        found = real_exists(path, *args, **kwargs)
+        if path.name == "adapter-library.lock" and not second:
+            the_other_start_wins()
+        return found
+
+    def opening(path, *args, **kwargs):
+        if path.name == "adapter-library.lock":
+            if second != [None]:  # not the other start's own open
+                the_other_start_wins()
+                refused(errno.ENOSPC)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "exists", exists)
+    monkeypatch.setattr(pathlib.Path, "open", opening)
+    assert start() is False
+    assert second == [True] and published().is_file()
+
+
 def test_two_gates_on_one_hub_have_a_library_each(
     verified, ordinary_account, monkeypatch, tmp_path
 ):
@@ -1206,7 +1271,7 @@ def test_where_links_work_the_hub_is_the_library_as_before(verified, monkeypatch
     hub = ModelDownloader.get_hf_cache_dir()
     assert start() is True
     listing, line = (AdapterServing.gate_dir() / LIST_FILE).read_bytes(), launch_line()
-    assert {path.name for path in AdapterServing.gate_dir().iterdir()} == {LIST_FILE, KEY_FILE}
+    assert {path.name for path in AdapterServing.gate_dir().iterdir()} == {LIST_FILE, KEY_FILE, "adapter-library.lock"}
     # The same on Windows once the right is there; a library of an earlier start goes.
     monkeypatch.setattr(adapter_serving, "WINDOWS_OS", os.name)
     (own_folder() / "earlier" / "lora.rust").mkdir(parents=True)

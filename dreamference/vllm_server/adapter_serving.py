@@ -15,6 +15,8 @@ import os
 import secrets
 import shutil
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, ClassVar, Final
 
@@ -259,6 +261,19 @@ class AdapterServing:
         return ["-v", f"{library}:{CONTAINER_OWN_LIBRARY}:ro"] if library else []
 
     @classmethod
+    @contextmanager
+    def _locked(cls) -> Iterator[None]:
+        """Holds this gate's adapter lock: one start at a time writes its library and list."""
+        cls.gate_dir().mkdir(parents=True, exist_ok=True)
+        path = cls.gate_dir() / f"{OWN_LIBRARY}.lock"
+        with path.open("a+", encoding="utf-8") as handle:
+            cls._wait_for(handle)
+            try:
+                yield
+            finally:
+                FileLock.unlock(handle)
+
+    @classmethod
     def sweep_libraries(cls, keep: object = None) -> None:
         """Removes libraries no engine reads any more: earlier starts' and unfinished ones.
 
@@ -272,15 +287,11 @@ class AdapterServing:
         if not root.is_dir():
             return
         try:
-            with (cls.gate_dir() / f"{OWN_LIBRARY}.lock").open("a+", encoding="utf-8") as handle:
-                cls._wait_for(handle)
-                try:
-                    kept = (cls.listed_library(), keep)
-                    for folder in root.iterdir():
-                        if folder not in kept:
-                            shutil.rmtree(folder, ignore_errors=True)
-                finally:
-                    FileLock.unlock(handle)
+            with cls._locked():
+                kept = (cls.listed_library(), keep)
+                for folder in root.iterdir():
+                    if folder not in kept:
+                        shutil.rmtree(folder, ignore_errors=True)
         except OSError:
             return
 
@@ -325,29 +336,20 @@ class AdapterServing:
             Path: The library the gate's list now names.
 
         Raises:
-            OSError: They cannot be served; neither this library nor the gate's list is left.
+            OSError: They cannot be served; this library is not left.
         """
         root = cls.gate_dir() / OWN_LIBRARY
-        root.parent.mkdir(parents=True, exist_ok=True)
-        lock = root.with_suffix(".lock")
-        if not lock.exists():
-            cls.clear()  # no start holds it, and it may be impossible to make
-        with lock.open("a+", encoding="utf-8") as handle:
-            cls._wait_for(handle)
-            token = secrets.token_hex(8)
-            unfinished, folder = root / f".{token}.part", root / token
-            try:
-                for entry in adapters:
-                    cls._copy_files(entry, unfinished / cls.library_name(entry))
-                unfinished.replace(folder)
-                cls._publish_ragon(model_key, adapters, token)
-            except OSError:
-                shutil.rmtree(unfinished, ignore_errors=True)
-                shutil.rmtree(folder, ignore_errors=True)
-                cls.clear()
-                raise
-            finally:
-                FileLock.unlock(handle)
+        token = secrets.token_hex(8)
+        unfinished, folder = root / f".{token}.part", root / token
+        try:
+            for entry in adapters:
+                cls._copy_files(entry, unfinished / cls.library_name(entry))
+            unfinished.replace(folder)
+            cls._publish_ragon(model_key, adapters, token)
+        except OSError:
+            shutil.rmtree(unfinished, ignore_errors=True)
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
         return folder
 
     @staticmethod
@@ -515,20 +517,23 @@ class AdapterServing:
         recipe = ModelMatrixRegistry.get_launch_overrides(model_key, engine)
         if adapters and cls.ragon_serves(recipe):
             # No patch of an image's Python: the engine serves adapters itself.
-            refused, library = False, None
+            library = None
             try:
-                refused = cls._links_refused()
-                if refused:
-                    library = cls._fill_own_library(model_key, adapters)
-                else:
-                    cls.link_library(adapters)
+                # Nothing is cleared or published without the lock: what another start has just
+                # published is its own.
+                with cls._locked():
+                    try:
+                        if cls._links_refused():
+                            library = cls._fill_own_library(model_key, adapters)
+                        else:
+                            cls.link_library(adapters)
+                            cls._publish_ragon(model_key, adapters)
+                    except OSError:
+                        cls.clear()  # this start's engine serves the base alone
+                        raise
             except OSError as error:
                 say(f"⚠️  Adapters are not served at this start: {error}.")
-                if not refused:  # done under the lock: by now the list may be another start's
-                    cls.clear()
                 return False
-            if not refused:
-                cls._publish_ragon(model_key, adapters)
             say(
                 f"🧩 Adapters served behind the gate: {', '.join(str(e['name']) for e in adapters)}"
             )
