@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -161,15 +162,35 @@ class AnswerRecord:
     def open(self) -> None:
         """Compares this block with the ones before it; the first one writes the record.
 
+        A stop can leave one answer that the record does not count yet. Nothing proves which weights gave
+        it, so it is cut off and asked again.
+
         Raises:
             ValueError: The answers that are there were given to other questions or by other weights.
         """
-        if read_answers(self.answers):
-            self.check()
+        if self.answers.exists() and self.answers.stat().st_size:
+            if more := self._not_counted():
+                os.truncate(self.answers, self.answers.stat().st_size - len(more))
+                print(
+                    f"{self.answers}: its record does not count the last answer, so it is asked again."
+                )
+            read_answers(self.answers)
         self.write()
 
     def check(self) -> None:
-        """Compares the record on the disk with the answers, the questions and the weights.
+        """Compares the record on the disk with all the answers, the questions and the weights.
+
+        Raises:
+            ValueError: There is no record, it is of something else, or it does not count every answer.
+        """
+        if self._not_counted():
+            raise ValueError(
+                f"{self.answers} ends with an answer that its record does not count: "
+                "the command that asked it makes it again"
+            )
+
+    def _not_counted(self) -> bytes:
+        """The one last line that the record does not count; empty when it counts them all.
 
         Raises:
             ValueError: There is no record, or it is of something else.
@@ -194,9 +215,12 @@ class AnswerRecord:
         # The program writes an answer before its count is written here, so a stop can leave one more.
         lines = self.answers.read_bytes().splitlines(keepends=True)
         count = kept["answers"]["count"]
-        digest = hashlib.sha256(b"".join(lines[:count])).hexdigest()
-        if digest != kept["answers"]["sha256"] or not 0 <= len(lines) - count <= 1:
+        if (
+            count not in (len(lines), len(lines) - 1)
+            or hashlib.sha256(b"".join(lines[:count])).hexdigest() != kept["answers"]["sha256"]
+        ):
             raise ValueError(f"{self.answers} was changed by something else than its own run")
+        return b"".join(lines[count:])
 
     def write(self) -> None:
         """Writes the record, with the answers that are there now."""
