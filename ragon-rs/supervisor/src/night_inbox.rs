@@ -325,6 +325,11 @@ mod tests {
         let mut reads = right.clone();
         reads[4].2 = 0x0012_00A9;
         assert_eq!(calls(ADMINISTRATORS, true, &reads), grants);
+        for (index, wrong) in [(0, M), (1, M), (2, FULL), (4, FULL)] {
+            let mut altered = right.clone();
+            altered[index].2 = wrong;
+            assert_eq!(calls(ADMINISTRATORS, true, &altered), grants, "grant {index}");
+        }
         // The list of an earlier version (inherited), another owner, another account, an entry that denies.
         assert_eq!(calls(ADMINISTRATORS, false, &right), all);
         assert_eq!(calls("S-job", true, &right), all);

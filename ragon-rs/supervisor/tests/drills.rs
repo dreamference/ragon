@@ -872,7 +872,12 @@ mod registered {
         let night = format!("{}-night", setup.name);
         let made = String::from_utf8_lossy(&sc(&["qc", &night]).stdout).to_string();
         // It came after the node; its entry was lost; the list is an earlier version's, inherited.
-        for (round, broken) in [None, Some(vec!["/remove:g", JOB]), Some(vec!["/reset"])].into_iter().enumerate() {
+        for (round, broken) in [
+            None, Some(vec!["/remove:g", JOB]), Some(vec!["/reset"]),
+            Some(vec!["/grant:r", "*S-1-5-18:(OI)(CI)M"]),
+            Some(vec!["/grant:r", &format!("{JOB}:(OI)(CI)F")]),
+            Some(vec!["/grant:r", &format!("{JOB}:M")]),
+        ].into_iter().enumerate() {
             if let Some(args) = broken {
                 icacls(&args);
             }
