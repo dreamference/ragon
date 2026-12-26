@@ -2568,6 +2568,15 @@ function Get-RaisedStep($Values) {
     return "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Command))
 }
 
+# Runs the step and gives its exit code; with -Prompt Windows asks for Administrator rights first. The
+# tests start the step with this function too, so they start it as the installer does.
+function Invoke-RaisedStep([string]$Shell, [string]$Arguments, [switch]$Prompt) {
+    if ($Prompt) {
+        return (Start-Process -FilePath $Shell -ArgumentList $Arguments -Verb RunAs -Wait -PassThru -WindowStyle Hidden).ExitCode
+    }
+    return (Start-Process -FilePath $Shell -ArgumentList $Arguments -Wait -PassThru -NoNewWindow).ExitCode
+}
+
 $Ragon = Join-Path $InstallDir "ragon.exe"
 if ($NoSandbox) {
     Say ""
@@ -2615,12 +2624,12 @@ if ($NoSandbox) {
     $Arguments = Get-RaisedStep $Values
     $Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
     $NoDesktop = $false
-    $Run = $null
+    $Exit = $null
     Say ""
     try {
         if ($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
             Say "Setting up the Windows sandbox and the firewall rule (already running as Administrator)..."
-            $Run = Start-Process -FilePath $Shell -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
+            $Exit = Invoke-RaisedStep $Shell $Arguments
         } elseif (-not [Environment]::UserInteractive) {
             # Over SSH, or from a service, the session has no desktop (session 0, a window station
             # that is not visible): Windows cannot show the Administrator prompt there, and the
@@ -2630,14 +2639,14 @@ if ($NoSandbox) {
         } else {
             Say "Windows will ask once for Administrator rights: to set up the sandbox that runs the agent's"
             Say "commands, to let ragon find nodes on Private networks, and to run the egress audit."
-            $Run = Start-Process -FilePath $Shell -ArgumentList $Arguments -Verb RunAs -Wait -PassThru -WindowStyle Hidden
+            $Exit = Invoke-RaisedStep $Shell $Arguments -Prompt
         }
     } catch {
         Say "The Administrator prompt was declined or failed ($($_.Exception.Message))."
     }
     $Lines = @()
     if (Test-Path -LiteralPath $Log) { $Lines = @(Get-Content -LiteralPath $Log -Encoding UTF8) }
-    if ($Run -and $Run.ExitCode -eq 5) {
+    if ($Exit -eq 5) {
         Say "The folder $(Split-Path -Parent (Split-Path -Parent $Log)) is not as this installer makes it: another account may"
         Say "change it, or its rights cannot be read. So nothing of this install was run as Administrator, and the"
         Say "firewall was left as it was. Look whose it is, and move it away. Then: Run install.ps1 again."
