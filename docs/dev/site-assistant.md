@@ -31,9 +31,10 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
 4. **What a visitor reads is passages of the pages, word for word, under their titles.** The model chooses them
    by number. It is offered every passage on prices, privacy and hardware (`CORE_DOCS` and the site's pages in
    `retrieval.py`; they stand first, so the model server reads them once) and the 12 the search finds. It names
-   up to six likely ones, then up to three of those that answer, or `NONE`, and then writes for each one alone
-   the answer it finds in it, or `Answer: none`. That line only decides whether the passage is shown and is then
-   dropped. A reply in any other form counts as `NONE`. The two rules below apply in code, whatever the model
+   up to six likely ones, then up to three of those that answer, or `NONE`, and is then asked about each one
+   alone, under its number. The passage is shown only when that reply is, as a whole, one of the written forms of
+   yes with the same number (`YES` in `service.py`: `yes [2]`, with a capital letter or a full stop). Every other
+   reply counts as not known; there is no list of the ways to be unsure. The two rules below apply in code, whatever the model
    says. **Nothing it writes is shown**, on any subject: the
    service holds no text of the model that could be cut, wrong or in the wrong language. Sentences of the pages
    that say more than is true, or read as if they did, are listed with their tracker issues (`BLANKET`), and the
@@ -42,8 +43,11 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
    not shown. The visitor gets the passage from the page in their language. Where the site has none, the
    English passage is shown with a line that says so (`languages.py`). The same goes for a section whose
    translation states another figure than the English page: `figures.py` reads each price as a value, in the
-   language's own way of writing numbers, with its currency, its plan and its period (month or year), and
-   compares paragraph by paragraph. A new language needs its words for month and year there.
+   language's own way of writing numbers, with its currency, its plan, its period (month or year) and whether it
+   is the lowest price, and compares paragraph by paragraph. It reads a price only in the phrases the pages use
+   (`PRICES`). A sign, a unit or another word at a price makes it unread, and the English text is shown. So a new
+   language, or new words around a price on the companies page, need their line there; the tests say which one is
+   missing. Every other figure is compared with its sign and its unit.
 6. `NONE` becomes the panel's "don't know, ask here" line with links to the likely pages. A reply the model did
    not finish (`finish_reason` other than `stop`) is dropped. One time limit (60 seconds) covers all calls; a
    `wait` event before each call, which the panel ignores, keeps it from giving up.
