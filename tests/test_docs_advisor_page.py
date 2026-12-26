@@ -144,3 +144,19 @@ def test_the_disk_space_of_a_windows_half_is_what_the_pins_need() -> None:
     assert f"at most {pins.largest_file / 1e9:.1f} GB" in dev
     assert "A download of 204 GB" in dev and "204.5 GB in 33 weight files" in dev
     assert len(pins.first_files) == 33
+
+
+def test_the_setup_page_promises_an_earlier_setup_back_only_where_setup_restores_it() -> None:
+    """#4052: after a failed step Linux and macOS put an earlier setup back; Windows does not."""
+    dev = (REPO / "docs" / "dev" / "advisor.md").read_text(encoding="utf-8")
+    service = (REPO / "dreamference" / "advisor" / "service.py").read_text(encoding="utf-8")
+    [setup] = [line for line in dev.splitlines() if line.startswith("Setup reports success only")]
+    unix, windows = service.split("    def _windows_setup(")
+
+    assert "self._undo(" in unix and "self._undo(" not in windows
+    promises = [part for part in re.split(r"(?<=[.:]) ", setup) if "put back" in part]
+    assert promises == [
+        "On Linux and macOS the boot target, the pairing files and an earlier setup are then put back."
+    ]
+    assert "On Windows an earlier setup is not: " in setup
+    assert "nothing is set up on that box until a setup succeeds" in setup
