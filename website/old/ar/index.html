@@ -375,7 +375,7 @@ Networked git commands: none</pre></div>
 <details><summary>ماذا أحتاج غير الجهاز؟</summary>
 <p>على DGX Spark: نظام DGX OS 7 أو Ubuntu 24.04، وDocker مع NVIDIA Container Toolkit، وPython 3 وGit. على Linux بمعالج AMD Ryzen AI Max يلزم Ubuntu 24.04 مع تخصيص ذاكرة الرسوميات في البرنامج الثابت وDocker؛ وعلى أجهزة Apple silicon يلزم macOS 27.2 أو أحدث؛ وعلى Windows 11 بمعالج AMD Ryzen AI Max يلزم PowerShell. يخبرك الأمر <code>ragon-admin host check</code> بما ينقص.</p></details>
 <details><summary>هل يصل أي شيء إلى الإنترنت؟</summary>
-<p>فقط ما تطلبه أنت أو الوكيل، مثل بحث على الويب عبر SearXNG على جهازك، وتنزيلات المرة الأولى. و<code>/airgapped on</code> يوقف ذلك كله.</p></details>
+<p>فقط ما تطلبه أنت أو الوكيل، مثل بحث على الويب عبر SearXNG على جهازك، وتنزيلات المرة الأولى. مع <code>/airgapped on</code> لا تصل أوامر المساعد المعزولة إلى الشبكة، ويتوقف البحث على الويب وجلب الصفحات. لكنه لا يوقف كل شيء: <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">اطّلع على ما لا يشمله العزل عن الشبكة</a>.</p></details>
 <details><summary>أي نموذج يشغّل؟</summary>
 <p>النموذج Qwen3.8-27B عبر محرّكنا ragon-serve مع مساعد تخمين صغير اسمه drafter (بصيغة NVFP4 على DGX Spark؛ وعبر HIP على AMD Ryzen AI Max، وعبر Metal مع إسقاطات Q4 والمحرك العصبي افتراضياً على Apple silicon؛ ويبقى SGLang بديلاً احتياطياً على DGX Spark). ذاكرة KV المقسّمة والتفرّع الحقيقي والمخرجات المهيكلة مدمجة، ويبقى --auto-prefix متوقفاً افتراضياً.</p></details>
 </div>

@@ -13,7 +13,9 @@ Run with `RAGON_BIN` naming a built `ragon`; `RAGON_RELEASE_GATE=1` turns a miss
 failure.
 """
 
+import contextlib
 import hashlib
+import importlib
 import json
 import os
 import select
@@ -27,6 +29,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -140,9 +143,21 @@ class SlowPair(Pair):
                 return
 
 
+def terminal_module(name: str) -> ModuleType:
+    """`pexpect` or `pyte`: a missing one skips, or fails under the release gate."""
+    try:
+        return importlib.import_module(name)
+    except ImportError as error:
+        if os.environ.get("RAGON_RELEASE_GATE") == "1":
+            pytest.fail(f"{name} is missing: {error}")
+        pytest.skip(f"{name} is missing: {error}")
+
+
 @pytest.fixture
 def base() -> Iterator[Path]:
     """A home that is not under /tmp, where the app-server refuses to create its helpers."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX only: the scratch home, the PATH and the sockets of these tests")
     if not RAGON.is_file():
         message = f"no built ragon at {RAGON}"
         if os.environ.get("RAGON_RELEASE_GATE") == "1":
@@ -595,3 +610,59 @@ def test_an_answer_written_before_the_skip_or_the_time_limit_counts(
         assert asked.end() == (0, "")
         asked.skip.write_text("")
         assert asked.rest() == b""
+
+
+def test_the_terminal_session_shows_the_arriving_advice_in_its_status_line(base: Path) -> None:
+    pexpect, pyte = terminal_module("pexpect"), terminal_module("pyte")
+    model = serve(Model, bodies=[])
+    shown = threading.Event()
+    pair = serve(Pair, asked=[], shown=shown, stopped=threading.Event(), hold=False)
+    home, work, config = base / "home", base / "work", base / "dreamference.toml"
+    home.mkdir()
+    changed_repository(work)
+    set_up(base / "setup", f"http://127.0.0.1:{pair.server_address[1]}")
+    config.write_text("[features]\nadvisor_stream = true\n")
+    (home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": "sk-test-seeded"}))
+    (home / "config.toml").write_text(
+        f'model_provider = "openai-custom"\n\n[projects."{work}"]\ntrust_level = "trusted"\n'
+    )
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(home),
+        "CODEX_HOME": str(home),
+        "TERM": "xterm-256color",
+        "RAGON_ADVISOR_STATE_DIR": str(base / "setup"),
+        "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{model.server_address[1]}",
+        "DREAMFERENCE_CONFIG_PATH": str(config),
+        "DREAMFERENCE_RAGON_GMAIL": "false",
+    }
+    screen = pyte.Screen(220, 60)
+    terminal = pyte.ByteStream(screen)
+    child = pexpect.spawn(str(RAGON), [], cwd=str(work), env=env, dimensions=(60, 220))
+
+    def text() -> str:
+        return "\n".join(line.rstrip() for line in screen.display)
+
+    def wait_for(needle: str, seconds: float) -> bool:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            with contextlib.suppress(pexpect.TIMEOUT):
+                terminal.feed(child.read_nonblocking(65536, timeout=0.2))
+            if needle in text():
+                return True
+        return False
+
+    try:
+        assert wait_for("\u203a", 120), text()
+        wait_for("never shown", 3)  # feature flags load just after the composer appears
+        child.send("Add the flag.")
+        wait_for("never shown", 1)
+        child.send("\r")
+        # The pair holds the rest of its answer until `shown`, so only the first words can be on screen.
+        assert wait_for(ADVICE[:9], WAIT_S - 10), text()
+        assert ADVICE not in text(), text()
+    finally:
+        shown.set()
+        child.terminate(force=True)
+        model.shutdown()
+        pair.shutdown()

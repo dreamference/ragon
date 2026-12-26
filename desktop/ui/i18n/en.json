@@ -2121,5 +2121,6 @@
   "admin.messageLog.messageLogText.older": "Older messages",
   "admin.messageLog.messageLogText.newer": "Newer messages",
   "admin.messageLog.messageLogText.loading": "Reading the message log…",
-  "admin.messageLog.messageLogText.failed": "The message log could not be read."
+  "admin.messageLog.messageLogText.failed": "The message log could not be read.",
+  "admin.shell.en.browserOnlyAdmin": "Admin of this node is opened in the browser on the node itself."
 }

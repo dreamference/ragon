@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.node import NodeJobSender, NodePairing
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -258,3 +259,75 @@ def test_node_cancel_stops_a_running_job_and_logs_replay_its_output(node_over_ss
     capfd.readouterr()
     assert NodeJobSender.logs(job_id) == 7
     assert capfd.readouterr().out == "ready-to-cancel\nstop-received\n"
+
+
+def _node_run(tmp_path, *argv):
+    with pytest.raises(SystemExit) as info:
+        DreamferenceCLIController.run_cli(
+            ["--config", str(tmp_path / "d.toml"), "node", "run", *argv]
+        )
+    return info.value.code
+
+
+@pytest.mark.loopback_ssh
+@pytest.mark.parametrize("options_are", ["after the name", "before the name"])
+def test_node_run_options_reach_the_job_on_the_node(
+    node_over_ssh_stand_in, tmp_path, monkeypatch, capfd, options_are
+):
+    repo, _git, server_home = node_over_ssh_stand_in
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "weights.txt").write_text("bound-on-the-node\n")
+    config = server_home / ".config" / "dreamference" / "config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(f'[node]\nbindable = ["{shared}"]\n')
+    monkeypatch.chdir(repo)
+    setup = 'echo built-by-setup > "$RAGON_ENV/made"'
+    test = "echo ran-the-test; exit 5"
+    options = [
+        *("--memory", "3G", "--time", "7m", "--test", test, "--setup", setup),
+        *("--out", "results", "--bind", str(shared)),
+    ]
+    command = [
+        "--",
+        "sh",
+        "-c",
+        'mkdir results; cat "$RAGON_ENV/made" "$0" > results/seen.txt',
+        str(shared / "weights.txt"),
+    ]
+    argv = (
+        ["member-1", *options, *command]
+        if options_are == "after the name"
+        else [*options, "member-1", *command]
+    )
+
+    code = _node_run(tmp_path, *argv)
+
+    shown = capfd.readouterr().out
+    assert code == 5, shown
+    assert "ran-the-test" in shown
+    (path,) = (server_home / ".ragon" / "jobs").glob("*/record.json")
+    record = json.loads(path.read_text())
+    assert (record["memory"], record["memory_bytes"]) == ("3G", 3 * 1024**3), record
+    assert (record["time"], record["time_s"]) == ("7m", 7 * 60), record
+    assert (record["test"], record["setup"], record["out"]) == (test, setup, "results")
+    assert record["binds"] == [os.path.realpath(shared)]
+    seen = NodeJobSender.received_dir(path.parent.name) / "results" / "seen.txt"
+    assert seen.read_text() == "built-by-setup\nbound-on-the-node\n", shown
+
+
+@pytest.mark.loopback_ssh
+@pytest.mark.parametrize("options_are", ["after the name", "before the name"])
+def test_node_run_gpu_reaches_the_node_which_refuses_it(
+    node_over_ssh_stand_in, tmp_path, monkeypatch, capfd, options_are
+):
+    repo, _git, server_home = node_over_ssh_stand_in
+    monkeypatch.chdir(repo)
+    argv = ["member-1", "--gpu"] if options_are == "after the name" else ["--gpu", "member-1"]
+
+    code = _node_run(tmp_path, *argv, "--", "true")
+
+    shown = capfd.readouterr()
+    assert code != 0, shown.out
+    assert "GPU jobs are not allowed on a node" in shown.out + shown.err
+    assert not list((server_home / ".ragon" / "jobs").glob("*/record.json"))

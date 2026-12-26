@@ -7,9 +7,12 @@ import os
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
+import time
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -787,6 +790,13 @@ TO_THE_PRIMARY = [
     "Admin is pressed",
     "Admin shows the primary",
 ]
+TO_THE_BROWSER = [
+    *STARTED,
+    "the account state is shown",
+    "the Admin button is there",
+    "Admin is pressed",
+    "Admin says it is opened in the browser on the node",
+]
 NO_TARGET = (
     "Error: \x1b[2mexpect(\x1b[22m\x1b[31mlocator\x1b[39m\x1b[2m).\x1b[22mtoHaveValue\x1b[2m(\x1b[22m"
     "\x1b[32mexpected\x1b[39m\x1b[2m)\x1b[22m failed\n\n"
@@ -799,6 +809,13 @@ NO_BUTTON = (
     "\x1b[2m)\x1b[22m failed\n\nLocator: getByRole('button', { name: 'Admin', exact: true })\n"
     "Expected: visible\nTimeout: 60000ms\nError: element(s) not found\n\nCall log:\n  - waiting for it"
 )
+NO_SENTENCE = (
+    "Error: \x1b[2mexpect(\x1b[22m\x1b[31mlocator\x1b[39m\x1b[2m).\x1b[22mtoHaveText\x1b[2m(\x1b[22m"
+    "\x1b[32mexpected\x1b[39m\x1b[2m)\x1b[22m failed\n\n"
+    "Locator: locator('[data-admin-state=\"browser-only\"]')\n"
+    'Expected: \x1b[32m"Admin of this node is opened in the browser on the node itself."\x1b[39m\n'
+    "Timeout: 30000ms\nError: element(s) not found\n\nCall log:\n  - waiting for locator"
+)
 TIME_LIMIT = "\x1b[31mTest timeout of 240000ms exceeded.\x1b[39m"
 
 
@@ -806,6 +823,8 @@ def _report(case: str, steps: list[str], *errors: str, status: str = "failed") -
     """Playwright's JSON report of one Admin case that stopped in the last of STEPS."""
     done: list[dict] = [{"title": title, "duration": 900} for title in steps]
     if NO_TARGET in errors:
+        done[-1]["duration"] = 30_010
+    if NO_SENTENCE in errors:
         done[-1]["duration"] = 30_010
     if NO_BUTTON in errors:
         done[-1]["duration"] = 60_010
@@ -864,6 +883,52 @@ def _admin_case(tmp_path: Path, case: str, report: dict | str | None, ended: int
     return done.returncode, done.stdout
 
 
+def _node_info(gate: subprocess.Popen, port: int) -> dict | None:
+    """What the gate says of its node, or None when it ended or said nothing for 30 s."""
+    deadline = time.monotonic() + 30
+    while gate.poll() is None and time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/ragon/v1/info", timeout=5) as r:
+                return json.load(r)
+        except OSError:
+            time.sleep(0.1)
+    return None
+
+
+@linux_only
+@pytest.mark.parametrize("kind", ["accounts", "local"])
+def test_the_disposable_primary_of_an_admin_case_starts(tmp_path: Path, kind: str) -> None:
+    """The primary the script writes is one the gate's own service starts from, with nothing missing."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHONPATH": str(ROOT)}
+    helper = MACHINE.with_name("release_check_primary.py")
+    made = subprocess.run(
+        [sys.executable, str(helper), kind, str(tmp_path / "creds")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert made.returncode == 0, made.stderr
+    state = tmp_path / ".local" / "state" / "dreamference" / "model-gate"
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    # As the machine script starts it: isolated, so only what was copied beside the service is there.
+    command = [sys.executable, "-I", str(state / "model_gate_service.py")]
+    command += ["--listen", f"127.0.0.1:{port}", "--upstream", "127.0.0.1:9", "--state", str(state)]
+    log = tmp_path / "gate.log"
+    with log.open("w") as out:
+        gate = subprocess.Popen(command, env=env, stdout=out, stderr=subprocess.STDOUT)
+    try:
+        info = _node_info(gate, port)
+        assert info is not None, log.read_text()[-2000:]
+        assert info["accounts"] is (kind == "accounts")
+    finally:
+        gate.kill()
+        gate.wait()
+
+
 @linux_only
 def test_an_admin_case_fails_only_at_its_last_check_and_names_the_error(tmp_path: Path) -> None:
     code, out = _admin_case(tmp_path, "company", _report("company", TO_THE_PRIMARY, NO_TARGET), 1)
@@ -875,10 +940,23 @@ def test_an_admin_case_fails_only_at_its_last_check_and_names_the_error(tmp_path
     assert code == 10, out
     assert "FAIL at the step 'the Admin button is there': admin-entry.e2e.ts:122: " in out
     assert "name: 'Admin'" in out and "element(s) not found" in out
+    # the last check of local is the app's sentence about the browser (#845, #3818)
+    silent = _report("local", TO_THE_BROWSER, NO_SENTENCE)
+    code, out = _admin_case(tmp_path, "local", silent, 1)
+    assert code == 10, out
+    step = "Admin says it is opened in the browser on the node"
+    assert f"FAIL at the step '{step}': admin-entry.e2e.ts:122: " in out
+    assert "browser-only" in out and "element(s) not found" in out
     # a pass is a pass of both the test and the run
     whole = _report("company", TO_THE_PRIMARY, status="passed")
     assert _admin_case(tmp_path, "company", whole, 0)[0] == 0
     assert _admin_case(tmp_path, "company", whole, 1)[0] == 3
+    # a node without accounts passes by the app's sentence, not by a target node (#845)
+    browser = _report("local", TO_THE_BROWSER, status="passed")
+    assert _admin_case(tmp_path, "local", browser, 0)[0] == 0
+    assert (
+        _admin_case(tmp_path, "local", _report("local", TO_THE_PRIMARY, status="passed"), 0)[0] == 3
+    )
 
 
 def _closed_while_waiting(note: str, waited: int) -> dict:
@@ -886,6 +964,11 @@ def _closed_while_waiting(note: str, waited: int) -> dict:
     report = _report("company", TO_THE_PRIMARY, NO_TARGET + note)
     result = report["suites"][0]["specs"][0]["tests"][0]["results"][0]
     result["steps"][-1]["duration"] = waited
+    return report
+
+
+def _short_wait(report: dict) -> dict:
+    report["suites"][0]["specs"][0]["tests"][0]["results"][0]["steps"][-1]["duration"] = 1012
     return report
 
 
@@ -996,6 +1079,11 @@ NOT_RUN: dict[str, tuple[str, dict | str | None]] = {
         ),
     ),
     "local with company's error": ("local", _report("local", TO_THE_PRIMARY, NO_TARGET)),
+    "the sentence not waited for": (
+        "local",
+        _short_wait(_report("local", TO_THE_BROWSER, NO_SENTENCE)),
+    ),
+    "company at local's last step": ("company", _report("company", TO_THE_BROWSER, NO_SENTENCE)),
 }
 
 
@@ -1033,7 +1121,9 @@ def test_the_known_failure_counts_only_when_the_test_runner_ended_by_itself(
 def test_the_verdict_reads_the_steps_the_case_names() -> None:
     e2e = ROOT / "desktop" / "electron" / "e2e" / "admin-entry.e2e.ts"
     named = re.findall(r'test\.step\("([^"]+)"', e2e.read_text(encoding="utf-8"))
-    assert set(named) == {*TO_THE_PRIMARY, *TO_THE_BUTTON} and len(named) == len(set(named))
+    assert set(named) == {*TO_THE_PRIMARY, *TO_THE_BUTTON, *TO_THE_BROWSER} and len(named) == len(
+        set(named)
+    )
     reader = MACHINE.with_name("release_check_admin_verdict.py").read_text(encoding="utf-8")
     assert all(f'"{name}"' in reader for name in named)
 

@@ -271,6 +271,17 @@ def _no_boot_target_switch(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_raised_watermark(tmp_path_factory, monkeypatch):
+    # An advisor stage's start ends a raise of the kernel's low watermark by filling the file cache.
+    # What this machine's kernel holds back must not decide a test, nor be changed by one.
+    from dreamference.advisor import start_memory
+
+    nowhere = tmp_path_factory.mktemp("zones")
+    monkeypatch.setattr(start_memory, "ZONEINFO", nowhere / "none")
+    monkeypatch.setattr(start_memory, "RESERVE_RATIO", nowhere / "ratio", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_wifi_reading(monkeypatch):
     # Whether this machine is on Wi-Fi with power saving on must not decide a test (`host check`,
     # `host setup`, `node enable` and `node prepare` all read it), and the reading is a real
@@ -298,6 +309,21 @@ def _no_host_strix_sysfs(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(gpu_platform, "DRM_ROOT", empty / "drm")
     monkeypatch.setattr(gpu_platform, "DEVICE_ROOT", empty / "dev")
     monkeypatch.delenv(gpu_platform.PLATFORM_ENV, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_advisor_machine_folder(tmp_path_factory, monkeypatch):
+    # Every unpairing on Windows takes the lock of the box in the Windows folder: a test run by an
+    # administrator would make that folder, and would wait for a command that runs there.
+    from dreamference.advisor.windows_service_manager import WindowsServiceManager
+
+    made = []
+
+    def folder():
+        made[:] = made or [tmp_path_factory.mktemp("advisor-machine-folder")]
+        return made[0]
+
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(folder))
 
 
 @pytest.fixture(autouse=True)
@@ -4017,6 +4043,8 @@ def _bash_and_python3_on_path() -> None:
             os.environ["PATH"] = f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}"
             _WINDOWS_PROGRAMS["/bin/sh"] = str(root / "bin" / "sh.exe")
             _WINDOWS_PROGRAMS["/bin/bash"] = str(root / "bin" / "bash.exe")
+            # A bare `bash` reaches System32's WSL stub first, which starts no script (#3713, #3752).
+            _WINDOWS_PROGRAMS["bash"] = str(root / "bin" / "bash.exe")
             break
     folder = _PYTHON3_FOLDER = tempfile.mkdtemp(prefix="ragon-python3-")
     openssl = root / "usr" / "bin" / "openssl.exe" if git else None
@@ -4034,6 +4062,18 @@ def _bash_and_python3_on_path() -> None:
         f'#!/bin/bash\nset -o pipefail\n"{interpreter}" "$@" | tr -d "\\r"\n', newline="\n"
     )
     os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ['PATH']}"
+
+
+@pytest.fixture
+def real_bash() -> str:
+    """A bash that runs scripts: the PATH's on Linux and macOS, Git's on Windows, else a skip.
+
+    System32's `bash.exe` is the WSL launcher stub, never a shell, so it does not count.
+    """
+    found = _WINDOWS_PROGRAMS.get("bash") if sys.platform == "win32" else shutil.which("bash")
+    if not found:
+        pytest.skip("needs a real bash (Git for Windows' bash.exe; System32's is the WSL stub)")
+    return found
 
 
 def _localhost_is_ipv4_first() -> None:

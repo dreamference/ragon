@@ -28,6 +28,12 @@ except ImportError:
 
 
 @pytest.fixture(autouse=True)
+def _no_node_of_this_machine(monkeypatch, tmp_path):
+    """A node installed here is not the test's: Windows looks for one in `%ProgramData%` (#3479)."""
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "ProgramData"))
+
+
+@pytest.fixture(autouse=True)
 def _no_wired_steps_leak(monkeypatch):
     """`wire_here` registers into a class attribute; each test starts with none registered."""
     from dreamference.node.move_primary import MovePrimary
@@ -446,6 +452,33 @@ def test_planned_and_unwired_actions_are_greyed(monkeypatch):
     assert out["greyed"] is True and "SINGLE_ENDPOINT" in out["reason"]
     out = run(monkeypatch, "admin.key.list", {}, platform="linux", airgapped=False)
     assert out["greyed"] is True
+
+
+@pytest.mark.parametrize(
+    ("route", "action", "inputs", "forge_command", "extra"),
+    [
+        ("forge:backup", "forge.backup", {}, "backup", {}),
+        ("forge:restore", "forge.restore", {"check": True}, "restore", {"check": True}),
+        ("forge:restore", "forge.restore", {"check": False}, "restore", {"check": False}),
+    ],
+)
+def test_the_forge_backup_and_restore_routes_reach_their_command(
+    monkeypatch, route, action, inputs, forge_command, extra
+):
+    """The forge:backup and forge:restore routes (#3328, #3333) are not greyed and reach their command."""
+    rest = json.loads(
+        (Path(__file__).resolve().parents[1] / "ragon-rs/web/admin-rest.json").read_text()
+    )
+    routes = [r for r in rest if r["id"] == action]
+    assert [r["path"] for r in routes] == [f"/nodes/{{nodeId}}/{route}"]
+    reached: list[argparse.Namespace] = []
+    monkeypatch.setattr(AdminRunner, "_call_command", lambda ns: reached.append(ns))
+    out = AdminRunner.run({"action": action, "inputs": inputs}, platform="linux", airgapped=False)
+    assert out["ok"] is True and not out.get("greyed") and not out.get("refused"), out
+    assert len(reached) == 1
+    assert (reached[0].command, reached[0].forge_command) == ("forge", forge_command)
+    for field, value in extra.items():
+        assert getattr(reached[0], field) is value
 
 
 def test_refusals_name_no_value(monkeypatch):

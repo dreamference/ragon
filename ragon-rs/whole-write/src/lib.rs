@@ -1,5 +1,5 @@
 //! Writes a file so that a write that fails, on a full disk for example, leaves the text it had
-//! (patch 0070, tracker #2060).
+//! (patch 0070, tracker #2060), and copies one the same way (patch 0077, tracker #2635).
 //!
 //! The file is written in place, never replaced by a sibling: a link stays a link, and hard links,
 //! mode, owner and extended attributes stay as they are, also in a folder or a sandbox where no
@@ -82,6 +82,106 @@ pub fn overwrite(
     })
 }
 
+/// The most old text that [`copy`] keeps in memory to put it back.
+const MOST_KEPT: usize = 64 * 1024 * 1024;
+
+/// `std::fs::copy` that leaves the text of a file already at `target` when the copy fails, and no
+/// half of a new file. A file with more than [`MOST_KEPT`] bytes to write over is safe from a full
+/// disk too, unless its file system needs new space to write over old bytes; the error then says
+/// that the file is damaged.
+pub fn copy(source: &Path, target: &Path) -> io::Result<()> {
+    copy_with(source, target, cfg!(windows))
+}
+
+/// `marked`: with the mark of a file from the internet. The tests ask for it everywhere: where a
+/// file has no streams, a file beside it with the stream's name stands in.
+fn copy_with(source: &Path, target: &Path, marked: bool) -> io::Result<()> {
+    match std::fs::metadata(target) {
+        Ok(found) if found.is_file() => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let copied = std::fs::copy(source, target);
+            // A link to a file that was not there yet stays; half of a new file is no file.
+            if copied.is_err() && std::fs::symlink_metadata(target).is_ok_and(|now| now.is_file()) {
+                let _ = std::fs::remove_file(target);
+            }
+            return copied.map(|_| ());
+        }
+        // A device or a pipe has no text to keep; for the rest the copy gives the error.
+        _ => return std::fs::copy(source, target).map(|_| ()),
+    }
+
+    let mut from = File::open(source)?;
+    let open = |read| OpenOptions::new().read(read).write(true).open(target);
+    let (mut file, readable) = match open(true) {
+        Ok(file) => (file, true),
+        Err(_) => (open(false)?, false),
+    };
+    let before = file.metadata()?;
+    let permissions = from.metadata()?.permissions();
+    // The mark goes first: when it cannot be written nothing else has changed, and text from the
+    // internet is never there without it. A read-only file would not take it any more.
+    let mark = if marked { read_mark(source)? } else { None };
+    let old_mark = mark.as_ref().map(|_| read_mark(target));
+    if let Some(mark) = &mark {
+        write(&mark_of(target), mark)?;
+    }
+    // As `std::fs::copy`: the copy gets the source's permissions, and has them before its text.
+    let copied = file
+        .set_permissions(permissions)
+        .map_err(|error| Failure {
+            error,
+            state: State::Whole,
+        })
+        .and_then(|()| replace_from(&mut file, before.len(), readable, &mut from, MOST_KEPT));
+    if let Err(failure) = &copied {
+        let _ = file.set_permissions(before.permissions());
+        // A damaged file may hold new text and keeps the new mark. So does a file whose old mark
+        // cannot be read or put back: a mark too many does no harm.
+        if matches!(failure.state, State::Whole) {
+            let _ = match old_mark {
+                Some(Ok(Some(old))) => write(&mark_of(target), &old),
+                Some(Ok(None)) => std::fs::remove_file(mark_of(target)),
+                Some(Err(_)) | None => Ok(()),
+            };
+        }
+    }
+    copied.map_err(|failure| {
+        let folders = [
+            target.parent().map(Path::to_path_buf),
+            Some(std::env::temp_dir()),
+        ];
+        failure.explain(target, |old| {
+            folders
+                .iter()
+                .flatten()
+                .find_map(|folder| keep(folder, old))
+        })
+    })
+}
+
+/// Where Windows keeps the mark of a file from the internet. `CopyFileExW`, which `std::fs::copy`
+/// calls, copies it too.
+fn mark_of(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(":Zone.Identifier");
+    PathBuf::from(name)
+}
+
+/// The mark of the file at `path`; none too on a file system without streams.
+fn read_mark(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    use io::ErrorKind::InvalidFilename;
+    use io::ErrorKind::InvalidInput;
+    use io::ErrorKind::NotFound;
+    use io::ErrorKind::Unsupported;
+    match std::fs::read(mark_of(path)) {
+        Ok(mark) => Ok(Some(mark)),
+        Err(error) => match error.kind() {
+            NotFound | InvalidFilename | InvalidInput | Unsupported => Ok(None),
+            _ => Err(error),
+        },
+    }
+}
+
 /// What a file can do here; a stand-in in the tests fails on demand.
 trait Content: Read + Write + Seek {
     fn set_length(&mut self, length: u64) -> io::Result<()>;
@@ -102,7 +202,7 @@ struct Failure {
 enum State {
     /// The file is as it was.
     Whole,
-    /// It is not; this is the text it had, unless it could not be read.
+    /// It is not; this is the text it had, unless it could not be read or was too long to keep.
     Damaged(Option<Vec<u8>>),
 }
 
@@ -136,15 +236,104 @@ fn replace(
     let Err(error) = written else {
         return Ok(());
     };
-
     let grown = new.len() as u64 > length;
+    Err(put_back(file, length, grown, readable, old, over, error))
+}
+
+/// As [`replace`], with the new text read from `source` piece by piece.
+fn replace_from(
+    file: &mut impl Content,
+    length: u64,
+    mut readable: bool,
+    source: &mut (impl Read + Seek),
+    most_kept: usize,
+) -> Result<(), Failure> {
+    let mut piece = vec![0; 64 * 1024];
+    let mut old = Vec::new();
+    let mut end = length;
+    let mut over = 0;
+    let written = (|| {
+        // What goes behind the old text needs new space, so it goes first.
+        source.seek(SeekFrom::Start(length))?;
+        loop {
+            let count = fill(source, &mut piece)?;
+            if count == 0 {
+                break;
+            }
+            let mut done = 0;
+            let piece_written = write_at(file, end, &piece[..count], &mut done);
+            end += done as u64;
+            piece_written?;
+        }
+        source.seek(SeekFrom::Start(0))?;
+        let mut at = 0;
+        while at < length {
+            let most =
+                usize::try_from(length - at).map_or(piece.len(), |left| left.min(piece.len()));
+            let count = fill(source, &mut piece[..most])?;
+            if count == 0 {
+                break;
+            }
+            readable = readable && old.len() + count <= most_kept;
+            if readable {
+                file.seek(SeekFrom::Start(at))?;
+                let kept = old.len();
+                old.resize(kept + count, 0);
+                if let Err(error) = file.read_exact(&mut old[kept..]) {
+                    old.truncate(kept);
+                    return Err(error);
+                }
+            }
+            let mut done = 0;
+            let piece_written = write_at(file, at, &piece[..count], &mut done);
+            over += done;
+            piece_written?;
+            at += count as u64;
+        }
+        file.set_length(if end > length { end } else { at })
+    })();
+    let Err(error) = written else {
+        return Ok(());
+    };
+    let grown = end > length;
+    Err(put_back(file, length, grown, readable, old, over, error))
+}
+
+/// Reads until `into` is full or the text ends.
+fn fill(source: &mut impl Read, into: &mut [u8]) -> io::Result<usize> {
+    let mut count = 0;
+    while count < into.len() {
+        match source.read(&mut into[count..]) {
+            Ok(0) => break,
+            Ok(more) => count += more,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(count)
+}
+
+/// After a write that failed: the file gets its `length` and the first `over` bytes of `old` again.
+/// `old` is the start of the old text, as far as it may be written over, when it is `readable`.
+fn put_back(
+    file: &mut impl Content,
+    length: u64,
+    grown: bool,
+    readable: bool,
+    mut old: Vec<u8>,
+    over: usize,
+    error: io::Error,
+) -> Failure {
     let shortened = if grown {
         file.set_length(length)
     } else {
         Ok(())
     };
     if over == 0 && shortened.is_ok() {
-        return Err(whole(error));
+        return Failure {
+            error,
+            state: State::Whole,
+        };
     }
     let state = if !readable {
         State::Damaged(None)
@@ -152,15 +341,16 @@ fn replace(
         State::Whole
     } else {
         // Behind the part that was written over, the file still holds its own text.
-        let rest = file.seek(SeekFrom::Start(shared as u64)).and_then(|_| {
+        let known = old.len() as u64;
+        let rest = file.seek(SeekFrom::Start(known)).and_then(|_| {
             Read::by_ref(file)
-                .take(length - shared as u64)
+                .take(length - known)
                 .read_to_end(&mut old)
         });
         let all = rest.is_ok() && old.len() as u64 == length;
         State::Damaged(all.then_some(old))
     };
-    Err(Failure { error, state })
+    Failure { error, state }
 }
 
 /// `write_all` from `start` on that counts in `done` what it has written.
@@ -189,7 +379,7 @@ impl Failure {
         let kept = match old.as_deref().map(keep) {
             Some(Some(copy)) => format!("the text it had is in {}", copy.display()),
             Some(None) => "the text it had could not be saved anywhere else".to_string(),
-            None => "the text it had could not be read".to_string(),
+            None => "the text it had could not be read or kept".to_string(),
         };
         let (error, path) = (&self.error, path.display());
         io::Error::new(
@@ -363,7 +553,7 @@ mod tests {
                 .to_string()
         };
         assert!(message(true, |_| None).ends_with("could not be saved anywhere else"));
-        assert!(message(false, |_| panic!("not read")).ends_with("could not be read"));
+        assert!(message(false, |_| panic!("not read")).ends_with("could not be read or kept"));
     }
 
     #[test]
@@ -412,5 +602,181 @@ mod tests {
         let mut seen = String::new();
         reader.read_to_string(&mut seen).unwrap();
         assert_eq!(seen, "new");
+    }
+
+    impl Disk {
+        fn copy(&mut self, new: &str, most_kept: usize) -> Result<(), Failure> {
+            let length = self.text.get_ref().len() as u64;
+            replace_from(self, length, true, &mut io::Cursor::new(new), most_kept)
+        }
+    }
+
+    #[test]
+    fn a_copy_that_fails_at_any_byte_leaves_the_old_text() {
+        for new in ["", "short", "just as long", "a text that is longer"] {
+            for writes in 0..new.len() {
+                let mut disk = Disk::new(OLD, writes, 1);
+                let failure = disk.copy(new, MOST_KEPT).unwrap_err();
+                assert_eq!(disk.text(), OLD, "{new:?} fails after {writes} bytes");
+                assert!(matches!(failure.state, State::Whole));
+            }
+            let mut disk = Disk::new(OLD, usize::MAX, 0);
+            assert!(disk.copy(new, MOST_KEPT).is_ok());
+            assert_eq!(disk.text(), new);
+        }
+    }
+
+    #[test]
+    fn a_copy_over_more_than_is_kept_is_safe_from_a_full_disk_and_else_says_so() {
+        let longer = "a text that is longer";
+        for writes in 0..longer.len() - OLD.len() {
+            let mut disk = Disk::new(OLD, writes, 9);
+            assert!(matches!(
+                disk.copy(longer, 4).unwrap_err().state,
+                State::Whole
+            ));
+            assert_eq!(disk.text(), OLD);
+        }
+        let failure = Disk::new(OLD, 3, 1).copy("just as long", 4).unwrap_err();
+        assert!(matches!(failure.state, State::Damaged(None)));
+    }
+
+    #[test]
+    fn a_long_file_is_copied_whole_over_a_shorter_and_a_longer_one_and_over_itself() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("source");
+        let text: Vec<u8> = (0..200_000_u32).map(|n| (n % 251) as u8).collect();
+        std::fs::write(&source, &text).unwrap();
+        for length in [0, 70_000, 200_000, 300_000] {
+            let target = folder.path().join("target");
+            std::fs::write(&target, vec![b'x'; length]).unwrap();
+            copy(&source, &target).unwrap();
+            assert!(
+                std::fs::read(&target).unwrap() == text,
+                "over {length} bytes"
+            );
+        }
+        copy(&source, &source).unwrap();
+        assert!(std::fs::read(&source).unwrap() == text);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_keeps_the_link_and_takes_the_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let [source, target, link] =
+            ["source", "target", "link"].map(|name| folder.path().join(name));
+        std::fs::write(&source, "new").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o750)).unwrap();
+        std::fs::write(&target, OLD).unwrap();
+        std::os::unix::fs::symlink("target", &link).unwrap();
+        copy(&source, &link).unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+    }
+
+    const MARK: &str = "[ZoneTransfer]";
+
+    /// A read-only file from the internet, an ordinary file to copy it over, and their marks.
+    fn from_the_internet(folder: &Path) -> [PathBuf; 4] {
+        let paths = [
+            "source",
+            "target",
+            "source:Zone.Identifier",
+            "target:Zone.Identifier",
+        ]
+        .map(|name| folder.join(name));
+        std::fs::write(&paths[0], "new").unwrap();
+        std::fs::write(&paths[2], MARK).unwrap();
+        std::fs::write(&paths[1], OLD).unwrap();
+        let mut permissions = std::fs::metadata(&paths[0]).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&paths[0], permissions).unwrap();
+        paths
+    }
+
+    fn is_read_only(path: &Path) -> bool {
+        std::fs::metadata(path).unwrap().permissions().readonly()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_takes_the_mark_of_a_file_from_the_internet() {
+        let folder = tempfile::tempdir().unwrap();
+        let [source, target] = ["source", "target"].map(|name| folder.path().join(name));
+        std::fs::write(&source, "new").unwrap();
+        std::fs::write(folder.path().join("source:Zone.Identifier"), MARK).unwrap();
+        std::fs::write(&target, OLD).unwrap();
+        copy(&source, &target).unwrap();
+        let mark = std::fs::read_to_string(folder.path().join("target:Zone.Identifier")).unwrap();
+        assert_eq!(mark, MARK);
+    }
+
+    #[test]
+    fn a_copy_takes_the_mark_of_a_read_only_file_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let [source, target, _, target_mark] = from_the_internet(folder.path());
+        copy_with(&source, &target, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&target_mark).unwrap(), MARK);
+        assert!(is_read_only(&target));
+    }
+
+    #[test]
+    fn a_copy_whose_mark_cannot_be_written_leaves_the_target_as_it_was() {
+        let folder = tempfile::tempdir().unwrap();
+        let [source, target, _, target_mark] = from_the_internet(folder.path());
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::write(&target_mark, "old mark").unwrap();
+            // Nobody else may open the mark while this is open; the text of the file is free.
+            let mut options = OpenOptions::new();
+            options.read(true).share_mode(0).open(&target_mark).unwrap()
+        };
+        #[cfg(not(windows))]
+        std::fs::create_dir(&target_mark).unwrap();
+
+        assert!(copy_with(&source, &target, true).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), OLD);
+        assert!(!is_read_only(&target));
+        #[cfg(windows)]
+        {
+            drop(held);
+            assert_eq!(std::fs::read_to_string(&target_mark).unwrap(), "old mark");
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_copy_that_fails_after_the_mark_puts_the_old_mark_back() {
+        for old_mark in [None, Some("old mark")] {
+            let folder = tempfile::tempdir().unwrap();
+            let [source, target, _, target_mark] = from_the_internet(folder.path());
+            if let Some(old_mark) = old_mark {
+                std::fs::write(&target_mark, old_mark).unwrap();
+            }
+            // A source that opens but cannot be read.
+            #[cfg(windows)]
+            let locked = File::open(&source).unwrap();
+            #[cfg(windows)]
+            locked.lock().unwrap();
+            #[cfg(target_os = "linux")]
+            {
+                std::fs::remove_file(&source).unwrap();
+                std::os::unix::fs::symlink("/proc/self/mem", &source).unwrap();
+            }
+
+            assert!(copy_with(&source, &target, true).is_err());
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), OLD);
+            assert!(!is_read_only(&target));
+            let mark = std::fs::read_to_string(&target_mark).ok();
+            assert_eq!(mark.as_deref(), old_mark);
+        }
     }
 }

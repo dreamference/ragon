@@ -131,7 +131,7 @@ Launch the local model server optimized for DGX Spark unified memory.
 
 | Option | Description |
 |---|---|
-| `--model` | Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, llama-3.3-70b) |
+| `--model` | Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, qwen3.8-flash-next-nvfp4-mtp) |
 | `--port` | Port for the model server's /v1 API. |
 | `--engine` | Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model; SGLang with `sglang`). One of: `ragon`, `sglang`. |
 | `--no-gate` | Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests. |
@@ -141,7 +141,7 @@ Launch the local model server optimized for DGX Spark unified memory.
 | `--draft-model` | Speculative decoding draft model (e.g. qwen2.5-coder-1.5b) |
 | `--num-speculative-tokens` | Number of speculative tokens to propose. |
 | `--hf-token` | HuggingFace API access token. |
-| `--num-scheduler-steps` | Multi-step scheduling iterations per step. |
+| `--num-scheduler-steps` | Refused: no engine Ragon starts takes a scheduler-step count. |
 | `--attention-backend` | Attention backend (FLASHINFER, FLASH_ATTN, auto) |
 | `--kv-cache-dtype` | KV cache precision (auto, fp8) |
 | `--api-key` | API key for the model server's /v1 API (optional; not set by default) |
@@ -1066,13 +1066,13 @@ Advertise the node and publish the web UI and web search to the local network.
 
 | Option | Description |
 |---|---|
-| `--no-web` | Keep the web UI on this machine; clients get ragon and web search only. |
+| `--no-web` | Close the web UI's port 3100 to the network, but not port 443, where an installed Linux node serves it after a sign-in. |
 | `--yes` | Never wait for input: root through `sudo -n` only, with no terminal needed (what install.sh runs) |
 | `--no-forge` | Do not set up the node's forge (Forgejo); `forge on` does it later. |
 
 #### `ragon-admin node disable`
 
-Stop advertising and put the web UI and web search back on this machine only.
+Stop advertising and close web search and the web UI's port 3100 to the network, but not port 443.
 
 #### `ragon-admin node status`
 

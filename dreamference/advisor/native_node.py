@@ -1,8 +1,9 @@
 """The check that both boxes of a pair run a node program which answers the Advisor's requests.
 
-The halves ask each other over the pair's ssh (`NodeAdvisorServe`). `ragon-admin` answers; the native
-node program of the launcher (`ragon node serve-job`, the Windows node) answers only its own requests
-and refuses these. A setup with such a box would download the model and then never be healthy.
+The halves ask each other over the pair's ssh (`NodeAdvisorServe`). `ragon-admin` answers. The native
+node program of the launcher (`ragon node serve-job`) answers on Windows, once a setup there offers a
+half (`WindowsPairFiles`), and refuses otherwise. A setup with a box that refuses would download the
+model and then never be healthy.
 """
 
 import re
@@ -26,19 +27,23 @@ class NativeNode:
         """The one sentence setup prints about `box`."""
         return (
             f"{box} cannot be half of an Advisor pair, because its node program (the native Windows "
-            "node, or an older Ragon) does not answer the Advisor's requests; nothing was changed"
+            "node, or an older Ragon) does not answer the Advisor's requests; nothing was fetched or "
+            "started. A Windows node answers once [features] advisor_windows_pair is on there and "
+            "this setup ran there too: run it there, and then here again"
         )
 
     @staticmethod
     def here(platform: str = sys.platform) -> bool:
-        """Whether this box's own node is the native one, read from the keys it lets in.
+        """Whether this box's own node is one that never answers, read from the keys it lets in.
 
-        A Windows box that lets no paired key in counts as one: its product node is the native one.
+        On Windows it answers: the setup itself makes the offer.
         """
+        if platform == WINDOWS:
+            return False
         try:
             lines = Path("~/.ssh/authorized_keys").expanduser().read_text("utf-8").splitlines()
         except OSError:
             lines = []
         found = [SERVED.search(line) for line in lines if line.rstrip().endswith(KEY_COMMENT)]
         programs = {match["program"].lower() for match in found if match}
-        return NATIVE in programs or (platform == WINDOWS and not programs)
+        return NATIVE in programs

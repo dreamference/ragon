@@ -159,6 +159,43 @@ def _free_port():
     return port
 
 
+def end_process(process, wait_s=10):
+    """Ends a process of a test, by force if it does not end when asked; what its pipes held."""
+    process.terminate()
+    try:
+        return process.communicate(timeout=wait_s)
+    except subprocess.TimeoutExpired:  # a gate that will not end must not outlive the run
+        process.kill()
+        return process.communicate()
+
+
+def spied_processes(monkeypatch):
+    """Every process started from here on."""
+    made, real = [], subprocess.Popen
+
+    def spied(*args, **kwargs):  # a function: the run's guards may have wrapped `Popen` in one
+        made.append(real(*args, **kwargs))
+        return made[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", spied)
+    return made
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """The processes a test starts; the ones it leaves behind are killed after it."""
+    made = spied_processes(monkeypatch)
+    yield made
+    for process in made:
+        process.kill()
+        process.wait()
+
+
+def left_running(started, script="model_gate_service"):
+    """Of the started processes that name `script`: whether each still runs."""
+    return [p.poll() is None for p in started if script in " ".join(map(str, p.args))]
+
+
 class Rig:
     """One node (gate and engine) and its primary."""
 
@@ -182,15 +219,24 @@ class Rig:
             command = [self.node.program, str(self.node.kept), "doors", *ports]
             command += [__version__, "org/model@abc123"]
         self.process = subprocess.Popen(command, cwd=self.folder)
-        self.until(lambda: self.is_open(self.port))
+        self.opened()
+
+    def opened(self):
+        """Waits for the gate's port; a start that fails leaves neither gate nor engine (#2979)."""
+        try:
+            self.until(lambda: self.is_open(self.port))
+        except BaseException:
+            self.close()
+            raise
 
     def stop(self):
-        self.process.terminate()
-        self.process.wait(10)
+        end_process(self.process)
 
     def close(self):
-        self.stop()
-        self.engine.stop()
+        try:
+            self.stop()
+        finally:
+            self.engine.stop()
 
     def until(self, done):
         deadline = time.time() + 20
@@ -604,3 +650,37 @@ def test_the_gate_container_gets_the_link_and_the_certificates_folder():
     inside = command[command.index("--cluster-tls") + 1]
     assert f"{ClusterTls.directory()}:{inside}:ro" in command
     assert ModelGate.link_port(60000) == 49800
+
+
+def test_a_gate_that_never_opens_its_port_is_stopped_with_its_engine(
+    nodes,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    started,
+):
+    """#2979: a rig that fails while it starts returns nothing that a fixture could close."""
+    stopped, stop = [], Engine.stop
+    monkeypatch.setattr(Engine, "stop", lambda self: stopped.append(self) or stop(self))
+
+    def never(port):
+        raise AssertionError("the port never opened")
+
+    monkeypatch.setattr(Rig, "is_open", staticmethod(never))
+    folder = tmp_path / "gate"
+    folder.mkdir()
+    (folder / "model_gate_service.py").write_text("import time\ntime.sleep(60)\n")
+    node = nodes[NODE]
+    with pytest.raises(AssertionError, match="never opened"):
+        Rig(node, folder)
+    assert left_running(started) == [False]
+    assert len(stopped) == 1
+
+
+def test_a_process_that_ignores_the_request_to_end_is_killed(started):
+    code = "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    code += "print(flush=True)\ntime.sleep(60)\n"
+    process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+    process.stdout.readline()
+    end_process(process, 0.2)
+    process.stdout.close()
+    assert process.poll() is not None

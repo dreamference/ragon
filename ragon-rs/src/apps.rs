@@ -134,7 +134,10 @@ async fn desk_send_allowed(
     desk_send_allowed_with_env(command, args, home, unattended_env).await
 }
 
-async fn desk_send_allowed_with_env(
+/// The rule itself. Public for Codex's CLI tests alone, which ask it about the real parser
+/// (codex-tests/, tracker #2562).
+#[doc(hidden)]
+pub async fn desk_send_allowed_with_env(
     command: &clap::Command,
     args: &[std::ffi::OsString],
     home: &std::path::Path,

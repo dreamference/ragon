@@ -427,6 +427,31 @@ describe("the production transport and AskActionPort adapter", () => {
     expect(seen[7]).not.toHaveProperty("undo");
   });
 
+  // Tracker #3761: what runs is what the node reviewed for this card, never a request the port holds no review for.
+  it("refuses to run a ticket it did not review, or cancelled since, and sends nothing", async () => {
+    const { seen, transport } = await connect(message => {
+      if (message.type === "admin/v1/askReview") return { status: 200, body: review({ action: "chat.stop", inputs: {}, risk: "change", stepUp: false, confirm: { kind: "node", phrase: "studio" }, undo: null }) };
+      if (message.type === "admin/v1/askCancel") return { status: 200, body: { ok: true, cancelled: true, state: "cancelled" } };
+      if (message.type === "admin/stepUp") return { status: 200, body: { token: "bound-step-token" } };
+      return { status: 200, body: { ok: true, result: { ok: true, summary: "Stopped." } } };
+    });
+    const request = { node: NODE, action: "chat.stop", inputs: {} };
+    const unreviewed = { message: "That review is no longer active on the node. Nothing ran.", refused: "ask_unknown" };
+    const port = createAskActionPort(transport);
+    for (const proof of [undefined, "my-pw"]) {
+      await expect(port.execute(request, { ticket: TICKET }, "studio", proof)).rejects.toMatchObject(unreviewed);
+    }
+    expect(seen).toEqual([]);
+    const ticket = await port.review(request, "Stop chat.");
+    if ("refused" in ticket) throw new Error("expected ticket");
+    // Reviewed on this port only: another one, as after a new connection, holds nothing for the ticket.
+    await expect(createAskActionPort(transport).execute(request, ticket, "studio")).rejects.toMatchObject(unreviewed);
+    expect(await port.execute(request, ticket, "studio")).toEqual({ summary: "Stopped." });
+    await port.cancel(ticket);
+    await expect(port.execute(request, ticket, "studio")).rejects.toMatchObject(unreviewed);
+    expect(seen.map(message => message.type)).toEqual(["admin/v1/askReview", "admin/run", "admin/v1/askCancel"]);
+  });
+
   it("posts askReview and askCancel to the official v1 assistant REST routes in the browser", async () => {
     const calls: { url: string; init: RequestInit }[] = [];
     vi.stubGlobal("localStorage", { getItem: () => "jwt-token" });

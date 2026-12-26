@@ -19,6 +19,9 @@ pub struct Setup {
     /// address or CA), copied from elsewhere, or left over after the pairing keys changed does not
     /// verify. It covers both boxes' keys, so another peer at the same address is another identity.
     pub pair: Option<String>,
+    /// The advisor is the chain of Macs (`[features] advisor_mac_chain`): the setup recorded the
+    /// machines of its stages. A pair records only its peer.
+    pub chain: bool,
 }
 
 /// The folder of `state.json`: `RAGON_ADVISOR_STATE_DIR`, else `~/.local/share/dreamference/advisor`
@@ -71,7 +74,8 @@ pub fn read(dir: &Path) -> Setup {
     let text_of = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     let (peer, url, ca_file) = (text_of("peer"), text_of("url"), text_of("ca_file"));
     let pair = if peer.is_empty() { None } else { bound(dir, &peer, &url, &ca_file) };
-    Setup { installed: data.get("installed").and_then(Value::as_bool) == Some(true), url, ca_file, pair }
+    let chain = data.get("machines").and_then(Value::as_array).is_some_and(|machines| !machines.is_empty());
+    Setup { installed: data.get("installed").and_then(Value::as_bool) == Some(true), url, ca_file, pair, chain }
 }
 
 /// The variables the launcher exports for a session: none unless the advisor is set up and has an
@@ -90,4 +94,10 @@ pub fn exports(setup: &Setup) -> Vec<(&'static str, String)> {
 
 /// The variables a session never inherits: the launcher removes each one before it sets [`exports`].
 /// `RAGON_ADVISOR_PAIRED` is only removed: `RAGON_ADVISOR_PAIR` says which pairing a session has.
-pub const ALL: [&str; 4] = ["RAGON_ADVISOR_URL", "RAGON_ADVISOR_CA", "RAGON_ADVISOR_PAIR", "RAGON_ADVISOR_PAIRED"];
+/// [`DOOR`] and [`DOOR_NODE`] are set for a session whose cluster has an advisor, and none is set up here.
+pub const ALL: [&str; 6] = ["RAGON_ADVISOR_URL", "RAGON_ADVISOR_CA", "RAGON_ADVISOR_PAIR", "RAGON_ADVISOR_PAIRED", DOOR, DOOR_NODE];
+
+/// The gate of the cluster's primary, for a session that asks the cluster's advisor there.
+pub const DOOR: &str = "RAGON_ADVISOR_DOOR";
+/// The id of that primary, whose pinned CA the gate has to show.
+pub const DOOR_NODE: &str = "RAGON_ADVISOR_DOOR_NODE";
