@@ -556,8 +556,8 @@ class AdapterTrainGenerate:
     def rollout_messages(cls, path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """A session rollout as the chat messages and template arguments the server rendered.
 
-        Mirrors `parse_responses_request` in ragon-serve: the base instructions and every
-        developer message become one leading system message, a custom tool call is the
+        Mirrors `parse_responses_request` in ragon-serve: the base instructions and the
+        leading developer messages become one system message (later ones stay in place), a custom tool call is the
         one-parameter function call it was offered as, the items of one assistant turn are merged,
         and tool outputs are tool messages. Arguments are objects, as the template iterates them.
 
@@ -708,7 +708,9 @@ class AdapterTrainGenerate:
 
     @classmethod
     def one_system(cls, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Joins every system chunk into one leading system message, blank-line separated.
+        """Joins the leading system chunks into one system message, blank-line separated.
+
+        A system message after the first non-system one stays where it came, as the server keeps it.
 
         Args:
             messages: The merged messages.
@@ -717,12 +719,9 @@ class AdapterTrainGenerate:
             list[dict[str, Any]]: The messages the template is given.
         """
         chunks: list[str] = []
-        others: list[dict[str, Any]] = []
-        for message in messages:
-            if message["role"] != SYSTEM:
-                others.append(message)
-                continue
-            content = message.get("content")
+        index = 0
+        while index < len(messages) and messages[index]["role"] == SYSTEM:
+            content = messages[index].get("content")
             if isinstance(content, str):
                 chunks.append(content)
             elif isinstance(content, list):
@@ -731,7 +730,9 @@ class AdapterTrainGenerate:
                     for part in content
                     if isinstance(part, dict) and isinstance(part.get("text"), str)
                 ]
-        return ([{"role": "system", "content": "\n\n".join(chunks)}] if chunks else []) + others
+            index += 1
+        head = [{"role": "system", "content": "\n\n".join(chunks)}] if chunks else []
+        return head + messages[index:]
 
     @classmethod
     def render(
