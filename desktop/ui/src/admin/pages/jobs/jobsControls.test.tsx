@@ -107,12 +107,14 @@ describe("the Jobs page's controls in the Admin shell", () => {
   it("shows the jobs in the state that is chosen, and says when none is", async () => {
     await open();
     expect(rows()).toEqual([RUNNING, DONE, FAILED]);
+    sent.length = 0;
     await choose("jobs-filter-state", "active");
     expect(rows()).toEqual([RUNNING]);
     await choose("jobs-filter-state", "completed");
     expect(rows()).toEqual([DONE, FAILED]);
     await choose("jobs-filter-state", "all");
     expect(rows()).toEqual([RUNNING, DONE, FAILED]);
+    expect(asked("admin/v1/operations")).toEqual([]); // the filter narrows what was already read
 
     operations = operations.filter(item => item.id !== RUNNING);
     await act(async () => root.unmount());
@@ -125,11 +127,15 @@ describe("the Jobs page's controls in the Admin shell", () => {
   it("adds the other nodes' jobs for the whole fleet and takes them away again for one node", async () => {
     await open();
     const nodesShown = () => [...document.body.querySelectorAll("tr[data-job-id]")].map(row => row.children[1].textContent);
+    // The app's one look at the primary as it connects, then the page reads every node as it opens.
+    expect(asked("admin/v1/operations").map(message => message.node)).toEqual(["primary", "primary", "second"]);
+    sent.length = 0;
     await choose("jobs-scope", "fleet");
     expect(rows()).toEqual([RUNNING, OTHER, DONE, FAILED]);
     expect(nodesShown()).toEqual(["Primary", "Second", "Primary", "Primary"]);
     await choose("jobs-scope", "node");
     expect(rows()).toEqual([RUNNING, DONE, FAILED]);
+    expect(asked("admin/v1/operations")).toEqual([]); // neither change of scope reads anything again
   });
 
   it("reads the jobs of every node again on Refresh and shows what changed", async () => {
