@@ -315,14 +315,23 @@ def _no_host_strix_sysfs(tmp_path_factory, monkeypatch):
 def _no_real_advisor_machine_folder(tmp_path_factory, monkeypatch):
     # Every unpairing on Windows takes the lock of the box in the Windows folder: a test run by an
     # administrator would make that folder, and would wait for a command that runs there.
-    from types import SimpleNamespace
+    import subprocess
 
     from dreamference.advisor import native_model_server
     from dreamference.advisor.windows_service_manager import WindowsServiceManager
 
-    # Ordinary tests have no native supervisor or shared daemon folder. The native lifecycle
-    # fixture supplies a platform, a disposable machine folder, and the supervisor process.
-    monkeypatch.setattr(native_model_server, "sys", SimpleNamespace(platform="linux"))
+    native = native_model_server.NativeModelServer
+    original = native._command
+
+    def stopped(operation):
+        assert operation == "status", f"unexpected native model server {operation}"
+        report = "service_state: stopped\nsupervisor: stopped\nprobe: no answer\n"
+        return subprocess.CompletedProcess([], 3, report, "")
+
+    monkeypatch.setattr(native, "_command", staticmethod(stopped))
+    missing = Path.home() / "absent-test-node"
+    monkeypatch.setattr(native_model_server, "MAC_NODE", missing)
+    monkeypatch.setattr(native_model_server, "MAC_HOLD", missing / "advisor-half")
 
     above = []
 
@@ -336,6 +345,7 @@ def _no_real_advisor_machine_folder(tmp_path_factory, monkeypatch):
 
     monkeypatch.setattr(WindowsServiceManager, "machine_path", staticmethod(path))
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(folder))
+    return original
 
 
 @pytest.fixture(autouse=True)
