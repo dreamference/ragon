@@ -5081,6 +5081,21 @@ def test_native_server_and_stage_never_hold_the_model_together(native_stage):
     assert not native_stage.hold.is_symlink()
 
 
+@pytest.mark.parametrize("wipe", [False, True], ids=["unpair", "wipe"])
+def test_ending_a_native_pair_releases_its_stage_before_restoration(native_stage, wipe):
+    assert native_stage.setup() == 0
+    root = native_stage.env.root
+    peer = AdvisorState.read(root).peer
+    with LinkAuthorization.interval(
+        root, peer, lambda stage: {stage.state.peer}, end=True, wipe=wipe
+    ):
+        pass
+    assert native_stage.scm is None or native_stage.scm.image is None
+    assert AdvisorState.read(root).half is None and not native_stage.hold.is_symlink()
+    assert native_stage.running is not wipe
+    assert native_stage.actions == (["stop", "stage"] if wipe else ["stop", "stage", "start"])
+
+
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_native_server_returns_when_stage_load_fails(native_stage, interrupt):
     native_stage.failure = KeyboardInterrupt() if interrupt else OSError("stage did not start")
