@@ -1,0 +1,200 @@
+"""The faults that the first review of the packed pair's quality run found, each once: none may end in PASS or start a half."""
+
+import hashlib
+import json
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from test_advisor_quality_run import (  # noqa: F401 - copy and whole are fixtures
+    GATE,
+    NIGHT,
+    Kit,
+    copy,
+    dump,
+    last,
+    pytestmark,
+    records,
+    spark,
+    text,
+    whole,
+)
+
+
+def added(kit: Kit, change: Callable[[list[dict]], list[dict]]) -> tuple[int, str]:
+    """The night's verdict when 385 answers are recorded and the rest comes in a later file that `change` made."""
+    refs = kit.home / "refs/night.jsonl"
+    lines = records.rows(refs)
+    dump(refs, lines[:385])
+    (kit.home / "refs/more").mkdir(exist_ok=True)
+    dump(kit.home / "refs/more/later.jsonl", change(lines[375:]))
+    kit.reseal()
+    return kit("verdict", "night")
+
+
+def _cut_stop(lines: list[dict]) -> list[dict]:
+    lines[-1] |= {k: lines[-1][k][:-1] for k in ("ids", "digests", "gaps")}
+    return lines
+
+
+ROWS: dict[str, tuple[Callable[[list[dict]], list[dict]], str]] = {
+    "a question of no set": (
+        lambda a: [*a, spark("foreign high", text("B"))],
+        "foreign high: not a question of this set",
+    ),
+    "a second row of another program before the good one": (
+        lambda a: [*a[:50], a[50] | {"run": {"build": "foreign"}}, *a[50:]],
+        "another program or other options",
+    ),
+    "the same row twice": (lambda a: [*a, a[-1]], "is there twice"),
+    "a stop without its stop token": (_cut_stop, "the end 'stop' after"),
+    "a digest too few": (
+        lambda a: [*a[:-1], a[-1] | {"digests": a[-1]["digests"][:-1]}],
+        "not one digest for each token",
+    ),
+    "a limit that was not reached": (
+        lambda a: [*a[:-1], a[-1] | {"end": "max_new"}],
+        "the end 'max_new' after",
+    ),
+    "a gap too few": (lambda a: [*a[:-1], a[-1] | {"gaps": []}], "not one gap for each token"),
+    "a row that is no answer": (lambda a: [*a, {"error": "x"}], "cannot be read"),
+}
+
+
+@pytest.mark.parametrize("name", ROWS)
+def test_every_row_of_a_later_reference_is_checked(copy: Kit, name: str) -> None:  # noqa: F811
+    change, words = ROWS[name]
+    code, said = added(copy, change)
+    assert (code, last(said)) == (1, "FAIL"), said
+    assert words in said
+
+
+def test_a_missing_reference_row_keeps_the_night_open(copy: Kit) -> None:  # noqa: F811
+    code, said = added(copy, lambda lines: lines[:-1])
+    assert (code, last(said)) == (2, "OPEN"), said
+
+
+@pytest.mark.parametrize("field", ["max_new", "tokens"])
+def test_the_question_that_was_sent_is_the_sealed_one(tmp_path: Path, field: str) -> None:
+    kit = Kit(tmp_path).make().started()
+    path = tmp_path / "box0/night.jsonl"
+    other = {"max_new": 64, "tokens": [1, 2]}[field]
+    dump(path, [row | {field: other} for row in records.rows(path)])
+    kit("block", "gate-1", "gate")
+    kit("block", "night-1", "night")
+    kit("pack", "after")
+    code, said = kit("verdict", "night")
+    assert (code, last(said)) == (1, "FAIL"), said
+    assert f"{NIGHT[0]}: not the sealed question" in said
+
+
+def unusable(row: str) -> Callable[[list[dict]], list[dict]]:
+    return lambda lines: [lines[0], *({**line, "row": row} for line in lines[1:])]
+
+
+@pytest.mark.parametrize("stage", [0, 1])
+@pytest.mark.parametrize(
+    "row", ['"d","nan","nan","nan"', '"d","1","inf","1"', '"d"," "," "," "', '"d","1","-1","1"']
+)
+def test_samples_without_a_number_are_no_samples(copy: Kit, stage: int, row: str) -> None:  # noqa: F811
+    copy.edit("night-1", stage, "memory.jsonl", unusable(row))
+    code, said = copy("verdict", "night")
+    assert (code, last(said)) == (2, "OPEN"), said
+    assert f"night-1: stage {stage}: the memory samples do not reach" in said
+
+
+def test_another_block_does_not_lend_its_memory_samples(tmp_path: Path) -> None:
+    kit = Kit(tmp_path).make().started()
+    kit.act(0, lost_at=2)
+    kit.good("block", "gate-1", "gate")
+    kit.act(0)
+    kit.good("block", "gate-2", "gate")
+    kit.good("pack", "after")
+    kit.edit("gate-2", 0, "memory.jsonl", unusable('"d","","",""'))
+    code, said = kit("verdict", "gate")
+    assert (code, last(said)) == (2, "OPEN"), said
+    assert "gate-2: stage 0: the memory samples do not reach" in said
+
+
+def test_a_torn_ledger_is_named_and_its_whole_lines_stand(copy: Kit) -> None:  # noqa: F811
+    path = copy.home / "records/ledger.jsonl"
+    good = path.read_bytes()
+    path.write_bytes(good + b'{"what":')
+    code, said = copy("verdict", "night")
+    assert (code, last(said)) == (2, "OPEN"), said
+    assert "the last line of ledger.jsonl is cut" in said
+    code, said = copy("mend")
+    assert code == 0, said
+    assert path.read_bytes() == good
+    assert (copy.home / "records/ledger.torn").read_bytes() == b'{"what":\n'
+    assert last(copy("verdict", "night")[1]) == "PASS"
+
+
+def test_a_ledger_with_a_damaged_line_inside_is_a_fault(copy: Kit) -> None:  # noqa: F811
+    path = copy.home / "records/ledger.jsonl"
+    first, rest = path.read_text().split("\n", 1)
+    path.write_text(first[:9] + "\n" + rest)
+    code, said = copy("verdict", "night")
+    assert (code, last(said)) == (1, "FAIL"), said
+    assert "ledger.jsonl: line 1 cannot be read" in said
+
+
+@pytest.mark.parametrize("stage", [0, 1])
+def test_a_bad_pack_reading_starts_neither_half(tmp_path: Path, stage: int) -> None:
+    kit = Kit(tmp_path).make()
+    kit.good("ship")
+    (tmp_path / f"box{stage}/pack/stage-{stage}.bin").write_text("wrong")
+    first = kit("pack", "before")
+    code, said = kit("block", "gate-1", "gate")
+    assert not list(tmp_path.glob("box*/records/gate-1/*/program.log")), said
+    assert (first[0], code) == (1, 1), said
+    assert f"stage {stage} is not the pack: ['stage-{stage}.bin']" in first[1]
+
+
+@pytest.mark.parametrize("slow", ["scp", "ssh run"])
+def test_a_slow_link_starts_no_half_after_its_time(tmp_path: Path, slow: str) -> None:
+    """The hold has 3 seconds for work; the way to the boxes takes longer."""
+    kit = Kit(tmp_path).make().started()
+    kit.facts(hold_s=183.5, last_question_s=0.1)
+    kit.good("ship")
+    program = tmp_path / "bin" / slow.split()[0]
+    words = program.read_text().splitlines()
+    wait = "import sys, time\n" + ("if 'run' in sys.argv:\n    " if "run" in slow else "") + "time.sleep(5)"
+    program.write_text("\n".join([words[0], wait, *words[1:]]))
+    began = time.monotonic()
+    said = kit("block", "gate-1", "gate")[1]
+    assert not list(tmp_path.glob("box*/records/gate-1/*/program.log")), said
+    assert time.monotonic() - began < 60
+    assert not list(tmp_path.glob("box*/lane")), "a lock was left"
+
+
+def test_both_verdicts_are_of_one_program(tmp_path: Path) -> None:
+    kit = Kit(tmp_path).make().started()
+    kit.good("block", "gate-1", "gate")
+    kit.good("pack", "after-gate")
+    assert last(kit.good("verdict", "gate")) == "PASS"
+    for stage in (0, 1):
+        engine = tmp_path / f"box{stage}/engine"
+        engine.write_text(engine.read_text() + "\n# built again\n")
+    boxes = json.loads((kit.home / "boxes.json").read_text())
+    kit.write("boxes.json", boxes | {"program": hashlib.sha256(engine.read_bytes()).hexdigest()})
+    kit.good("ship")
+    kit("block", "night-1", "night")
+    kit("pack", "after-night")
+    code, said = kit("verdict", "night")
+    assert (code, last(said)) == (1, "FAIL"), said
+    assert "the gate does not pass with this program" in said
+
+
+def test_a_night_without_its_gate_is_open(tmp_path: Path) -> None:
+    kit = Kit(tmp_path).make().started()
+    kit.good("block", "night-1", "night")
+    kit.good("pack", "after")
+    code, said = kit("verdict", "night")
+    assert (code, last(said)) == (2, "OPEN"), said
+    assert f"answers so far: {{}}, {verdict_each()} wanted" in said
+
+
+def verdict_each() -> dict[str, int]:
+    return {effort: sum(name.endswith(effort) for name in GATE) for effort in ("low", "high")}
