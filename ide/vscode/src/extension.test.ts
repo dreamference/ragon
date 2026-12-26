@@ -1573,7 +1573,7 @@ describe("native IDE diffs and undo", () => {
         const params = { ...entry.params, threadId: "t1", turnId: "u1", itemId: "i1" };
         const about = { threadId: "t1", turnId: "u1" };
         if (entry.changes) fixture.emit("item/started", { ...about, item: { type: "fileChange", id: "i1", status: "inProgress", changes: filled(entry.changes) } });
-        if (entry.ran) fixture.emit("item/started", { ...about, item: { type: "commandExecution", id: "i1", command: entry.ran } });
+        if (entry.ran) fixture.emit("item/started", { ...about, item: { type: "commandExecution", id: "i1", status: "inProgress", command: entry.ran } });
         fixture.child.emit({ id: 7, method: entry.method, params });
         const seen = { ...card(fixture), ...(entry.ran && !entry.params.command ? { item: { command: entry.ran } } : {}) };
         const accept = { id: 7, result: { decision: "accept" }, seen };
@@ -1589,7 +1589,7 @@ describe("native IDE diffs and undo", () => {
 
       test("a command that only its item says is the one its card showed", () => surface(async (fixture) => {
         fixture.start();
-        const item = (command: string) => fixture.emit("item/started", { threadId: "thread", turnId: "turn", item: { type: "commandExecution", id: "patch", command } });
+        const item = (command: string) => fixture.emit("item/started", { threadId: "thread", turnId: "turn", item: { type: "commandExecution", id: "patch", status: "inProgress", command } });
         item("ls");
         const params = { ...at, networkApprovalContext: { host: "files.example", protocol: "https" } };
         fixture.child.emit({ id: 7, method: "item/commandExecution/requestApproval", params });
@@ -1600,6 +1600,56 @@ describe("native IDE diffs and undo", () => {
         expect(answers(fixture.child)).toEqual([]);
         await send(fixture, { id: 7, result: { decision: "accept" }, seen: { ...card(fixture), item: null } });
         expect(answers(fixture.child)).toHaveLength(1);
+      }, setting));
+
+      // #4227: an approval of a command or of permissions needs its item in progress, as one of a change does, by the rule
+      // the panel's cards follow (desktop/ui/src/approval-scope.ts), also when the item is long forgotten. A refusal always goes.
+      const step = (fixture: Fixture, method: "item/started" | "item/completed", item: object, id = "patch") =>
+        fixture.emit(method, { threadId: "thread", turnId: "turn", item: { type: "commandExecution", id, command: "ls", ...item } });
+      const asks = {
+        command: { method: "item/commandExecution/requestApproval", params: { ...at, command: "ls" }, accept: { decision: "accept" }, decline: { decision: "decline" } },
+        permissions: { method: "item/permissions/requestApproval", params: { ...at, environmentId: null, startedAtMs: 1, cwd: "/work", reason: null, permissions: wanted },
+          accept: { permissions: wanted, scope: "turn" }, decline: { permissions: {}, scope: "turn" } },
+      };
+      type Asks = keyof typeof asks;
+      const notRunning: [string, (fixture: Fixture) => void, "approvalOver" | "approvalNotRunning", Asks[]][] = [
+        ["its state is missing", (fixture) => step(fixture, "item/started", {}), "approvalNotRunning", ["command", "permissions"]],
+        ["its state is null", (fixture) => step(fixture, "item/started", { status: null }), "approvalNotRunning", ["command", "permissions"]],
+        ["its state is no known word", (fixture) => step(fixture, "item/started", { status: "pending" }), "approvalNotRunning", ["command", "permissions"]],
+        ["it says that it completed", (fixture) => step(fixture, "item/started", { status: "completed" }), "approvalOver", ["command", "permissions"]],
+        ["it completed", (fixture) => step(fixture, "item/completed", { status: "completed" }), "approvalOver", ["command", "permissions"]],
+        ["it failed", (fixture) => step(fixture, "item/completed", { status: "failed" }), "approvalOver", ["command", "permissions"]],
+        ["it was declined", (fixture) => step(fixture, "item/completed", { status: "declined" }), "approvalOver", ["command", "permissions"]],
+        ["it ended in progress", (fixture) => step(fixture, "item/completed", { status: "inProgress" }), "approvalOver", ["command", "permissions"]],
+        ["it ended and began again", (fixture) => {
+          step(fixture, "item/completed", { status: "completed" });
+          step(fixture, "item/started", { status: "inProgress", command: "rm" });
+        }, "approvalOver", ["command", "permissions"]],
+        ["it is a change", (fixture) => fixture.item([update("file.txt")], false), "approvalNotRunning", ["command"]],
+        ["it completed before many others began", (fixture) => {
+          step(fixture, "item/completed", { status: "completed" });
+          for (let other = 0; other < 300; other += 1) step(fixture, "item/started", { status: "inProgress" }, `other${other}`);
+        }, "approvalOver", ["command", "permissions"]],
+      ];
+      test.each(notRunning.flatMap(([name, tell, why, kinds]) => kinds.map((kind) => [kind, name, tell, why] as const)))(
+        "an approval of %s whose item is not in progress is refused, a refusal goes: %s", (kind, _name, tell, why) => surface(async (fixture) => {
+          fixture.start();
+          tell(fixture);
+          const { method, params, accept, decline } = asks[kind];
+          fixture.child.emit({ id: 7, method, params });
+          await expect(send(fixture, { id: 7, result: accept, seen: card(fixture) })).rejects.toThrow(STRINGS[why]);
+          expect(answers(fixture.child)).toEqual([]);
+          await send(fixture, { id: 7, result: decline });
+          expect(answers(fixture.child)).toEqual([{ id: 7, result: decline }]);
+        }, setting));
+
+      test.each(Object.keys(asks) as Asks[])("an approval of %s whose item is in progress goes", (kind) => surface(async (fixture) => {
+        fixture.start();
+        step(fixture, "item/started", { status: "inProgress" });
+        const { method, params, accept } = asks[kind];
+        fixture.child.emit({ id: 7, method, params });
+        await send(fixture, { id: 7, result: accept, seen: card(fixture) });
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: accept }]);
       }, setting));
 
       test.each<[string, (fixture: Fixture) => void, object]>([
