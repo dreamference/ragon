@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Which folder a chat of Work is in, through the whole window: the repository a turn is undone in (tracker #2804), the group
 // of a worktree chat started from a Windows link (#2944), the view saved for a folder (#2803, #2808) and a permanent
-// worktree after a restart (#4000). `git/*` and `worktree/*` are answered by the real code on real folders
+// worktree after a restart (#4000), and the branches and environments offered for a new chat (#4359). `git/*` and `worktree/*` are answered by the real code on real folders
 // (desktopMain.testkit.ts); the app-server is somewhere else, so it is a stand-in that records what it is asked.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -244,6 +244,106 @@ describe("a chat started from a Windows link with forward slashes (#2944)", { ti
     await fromLink("local", "\\\\server\\share\\app", "//server/share/app", "");
     expect(started).toEqual(["\\\\server\\share\\app"]);
     expect(groups()).toEqual(["\\\\server\\share\\app"]);
+  });
+});
+
+describe("the branches and environments of the folder a new chat starts in (#4359)", { timeout: 60_000 }, () => {
+  const file = ".ragon/environment.toml";
+  const environment = (name: string) => ({ found: [{ file, folder: ".ragon", name, setup: `echo ${name}`, actions: [{ name: `Run ${name}`, icon: "play", script: `echo ${name}` }] }], problems: [] });
+  const asked = (type: string, key: string, folder: string) => sent.some((message) => message.type === type && message[key] === folder);
+  const environments = () => host.querySelector<HTMLSelectElement>('select[aria-label="Local environment"]');
+  const send = async (text: string) => {
+    const area = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(host.querySelector('.composer button[aria-label="Send"]'), "Send");
+    await until(() => requests.some((request) => request.method === "turn/start"), "the message is sent");
+  };
+
+  /** Two projects; the first one's environment is chosen for a new worktree chat, then the second project is. */
+  async function switched(second: Main): Promise<{ first: string; other: string }> {
+    const first = repository(path.join(dir, "first"));
+    const other = repository(path.join(dir, "other"));
+    await open({
+      chats: [thread("thread-0", first), thread("thread-1", other)],
+      desktop: { "ragon-worktree-mode": "worktree", "git-worktree-root": path.join(dir, "checkouts") },
+      main: (message) => {
+        if (message.type === "task/run") return null;
+        if (message.type === "env/list" && message.project === first) return environment("First");
+        return message.cwd === other || message.project === other ? second(message) : undefined;
+      },
+    });
+    await until(() => groups().length === 2, "both projects");
+    await click(host.querySelector(".new-thread-button"), "New chat");
+    await click(titled(".project h2", first), "the first project");
+    await until(environments, "the first project's environments");
+    await act(async () => {
+      environments()!.value = file;
+      environments()!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(environments()!.value).toBe(file);
+    await click(titled(".project h2", other), "the second project");
+    return { first, other };
+  }
+
+  it("are not the previous folder's while the new one is asked", async () => {
+    const { other } = await switched((message) => (message.type === "git/enclosing" ? new Promise(() => {}) : undefined));
+    await until(() => asked("git/enclosing", "cwd", other), "the second project is asked for its repository");
+    expect(environments()).toBeNull();
+    expect(host.querySelector('select[aria-label="Base branch"]')).toBeNull();
+  });
+
+  it("are not the previous folder's when the new one's repository cannot be looked up, and its own environments are still read", async () => {
+    let refused = false;
+    const { other } = await switched((message) => {
+      if (message.type !== "git/enclosing") return undefined;
+      refused = true;
+      throw new Error("the folder did not answer within 10 s");
+    });
+    await until(() => refused, "the look-up is refused");
+    await until(() => asked("env/list", "project", other), "the second project's environments are read");
+    await send("in the second project");
+    expect(sent.filter((message) => message.type === "worktree/create").map((message) => message.sourceCwd)).toEqual([other]);
+    expect(sent.filter((message) => message.type === "task/run")).toEqual([]);
+  });
+
+  it("start unchosen in the new folder, also when it has an environment of the same file name", async () => {
+    await switched((message) => (message.type === "env/list" ? environment("Other") : undefined));
+    await until(() => environments()?.textContent?.includes("Other"), "the second project's environments");
+    expect(environments()!.value).toBe("");
+    await send("in the second project");
+    expect(sent.filter((message) => message.type === "task/run")).toEqual([]);
+  });
+
+  it("stay chosen while the folder stays the same", async () => {
+    const { first } = await switched(() => undefined);
+    await click(titled(".project h2", first), "the first project");
+    await until(environments, "the first project's environments");
+    await act(async () => {
+      environments()!.value = file;
+      environments()!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click(titled(".project h2", first), "the first project again");
+    expect(environments()!.value).toBe(file);
+    await send("in the first project");
+    await until(() => sent.some((message) => message.type === "task/run"), "its setup runs");
+    expect(sent.filter((message) => message.type === "task/run").map((message) => [message.project, message.file])).toEqual([[first, file]]);
+  });
+
+  it("offers no action of the previous chat's project while the shown one's environments are read", async () => {
+    const first = repository(path.join(dir, "first"));
+    const other = repository(path.join(dir, "other"));
+    await open({
+      chats: [thread("thread-0", first), thread("thread-1", other)], target: thread("thread-0", first),
+      main: (message) => (message.type !== "env/list" ? undefined : message.project === first ? environment("First") : new Promise(() => {})),
+    });
+    const action = () => [...host.querySelectorAll("button[title]")].find((button) => button.getAttribute("title")!.startsWith("Run First"));
+    await until(action, "the first project's action");
+    await click([...host.querySelectorAll(".project .thread")].find((row) => row.textContent?.includes("thread-1")), "the other project's chat");
+    await until(() => asked("env/list", "project", other), "the other project's environments are asked for");
+    expect(action()).toBeUndefined();
   });
 });
 
