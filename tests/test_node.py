@@ -18,6 +18,7 @@ import pytest
 
 from dreamference.chat.searxng_sidecar import SearxngSidecar
 from dreamference.chat.sidecar_network import SidecarNetwork
+from dreamference.git_bash import GitBash
 from dreamference.node import (
     NodeAdvertiser,
     NodeBrowser,
@@ -2686,6 +2687,33 @@ def test_a_failed_setup_fails_the_job_and_a_missing_module_is_called_an_environm
     assert NodeJob.execute(bare["id"]) == 1
     record = NodeJob.read(bare["id"])
     assert "environment failure" in record["note"] and record["environment"].startswith("none")
+
+
+def test_a_jobs_own_commands_start_gits_bash(job_node, monkeypatch):
+    """#3873: a bare `bash` is the WSL launcher stub on Windows; set-up, command and test take Git's."""
+    from dreamference.node import NodeJob
+
+    started = []
+
+    def run(cls, argv, sink, tree):
+        started.append(argv)
+        return 0
+
+    monkeypatch.setattr(GitBash, "executable", classmethod(lambda cls: "/git/bin/bash"))
+    monkeypatch.setattr(NodeJob, "sandbox_command", classmethod(lambda cls, tree, c, *a, **k: c))
+    monkeypatch.setattr(NodeJob, "_run", classmethod(run))
+    job = NodeJob.submit(
+        job_request(
+            id="20151002-1304-eee",
+            commit=job_node["commit"],
+            command=["bash", "-c", "true"],
+            setup="true",
+            test="true",
+        ),
+        "/x",
+    )
+    NodeJob.execute(job["id"])
+    assert [argv[0] for argv in started] == ["/git/bin/bash"] * 3
 
 
 def test_a_setup_cannot_make_the_node_write_through_a_link_it_left(job_node, tmp_path):
