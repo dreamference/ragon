@@ -17,7 +17,7 @@ If your node already serves the page to other devices, use `ragon web open` by i
 
 ## Open it from a phone or another computer
 
-Follow [Connect from another computer](../nodes/connect.md) to share the web UI on a trusted local network. In the other device's browser, open the node's network address on port 3100 and sign in with the same account. If the service uses a custom port, `ragon web status` shows it. To connect from elsewhere, use [Away from home](../nodes/remote.md). Dictation in another device's browser needs HTTPS and microphone permission.
+Follow [Connect from another computer](../nodes/connect.md) to share the web UI on a trusted local network. In the other device's browser, open the node's network address on port 3100, or `https://ragon.local` on a DGX Spark or Linux node where the installer opened it, and sign in with the same account. If the service uses a custom port, `ragon web status` shows it. To connect from elsewhere, use [Away from home](../nodes/remote.md). Dictation in another device's browser needs HTTPS and microphone permission.
 
 Phone messengers have their own setup. For answers inside Signal or another chat app, see [Phone messengers](messengers/overview.md).
 
