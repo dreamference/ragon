@@ -99,7 +99,9 @@ export function holdTurn(modelUrl: string, chat: SeededChat): Promise<void> {
 
 /** A second `ragon app-server` in the app's home, as the editor starts one beside the window; resolves, once it has answered, to what ends it. */
 export function startServerBeside(home: string, modelUrl: string): Promise<() => void> {
-  const ragon = path.join(path.dirname(packagedExe()), "resources", "ragon");
+  const dir = path.dirname(packagedExe());
+  const resources = process.platform === "darwin" ? path.join(dir, "..", "Resources") : path.join(dir, "resources");
+  const ragon = path.join(resources, process.platform === "win32" ? "ragon.exe" : "ragon");
   const env = { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), ...appEnv(modelUrl) };
   const server = spawn(ragon, ["-c", "features.code_mode_host=true", "app-server"], { cwd: home, env, stdio: ["pipe", "pipe", "ignore"] });
   return new Promise((resolve, reject) => {

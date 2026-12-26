@@ -196,7 +196,7 @@ describe.skipIf(!ragon)("the browser mention with several app-servers in one hom
       let ended = () => {};
       const end = new Promise<void>((done) => { ended = done; });
       const child = new ChildProcess(
-        { file: "unshare", args: [...NAMESPACE, ragon!, ...flags, "app-server"], env: { ...process.env, RAGON_APP_SERVER_INSTANCE: instance } },
+        { file: "unshare", args: [...NAMESPACE, ragon!, ...flags, "app-server"], env: { ...process.env, CODEX_RAGON_APP_SERVER_INSTANCE: instance } },
         {
           line: (line) => {
             if (line.startsWith("{") && (JSON.parse(line) as Answer).id === 1) resolve(async () => { child.stop(); await end; });

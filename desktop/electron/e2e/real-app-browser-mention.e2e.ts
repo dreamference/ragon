@@ -23,6 +23,7 @@ const browserMention = (enabled: boolean, beside = false) => async () => {
       fs.writeFileSync(path.join(home, ".ragon", "config.toml"), `[features]\nbrowser_use = false\nbrowser_composer = ${enabled}\n`);
     }, (home) => ["--work", "--cwd", home]);
     const { page } = app;
+    const available = enabled && process.platform !== "win32";
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
     // The request that carries this message, and whether it offers the browser's tools.
     const offersBrowser = async (message: string): Promise<boolean> => {
@@ -40,16 +41,20 @@ const browserMention = (enabled: boolean, beside = false) => async () => {
     expect(await offersBrowser("Say pong without a browser."), "a chat that does not name the browser").toBe(false);
     if (beside) endBeside = await startServerBeside(app.home, node.url);
     await composer.fill("@Browser open the page.");
-    await expect(tooLate).toHaveCount(enabled ? 1 : 0);
+    await expect(tooLate).toHaveCount(available ? 1 : 0);
 
     await composer.fill("");
     await page.getByRole("button", { name: "New chat", exact: true }).first().click();
     await expect(page.getByText("pong", { exact: true })).toHaveCount(0);
     await composer.fill("@Browser open the page.");
-    await expect(willTurnOn).toHaveCount(enabled ? 1 : 0);
-    expect(await offersBrowser("@Browser say pong."), "a new chat that names the browser").toBe(enabled);
+    await expect(willTurnOn).toHaveCount(available ? 1 : 0);
+    expect(await offersBrowser("@Browser say pong."), "a new chat that names the browser").toBe(available);
     await composer.fill("@Browser once more.");
-    await expect(isOn).toHaveCount(enabled ? 1 : 0);
+    await expect(isOn).toHaveCount(available ? 1 : 0);
+    if (process.platform === "win32") {
+      const dir = path.join(app.home, ".ragon", "browser");
+      expect(fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => name.startsWith("app-server.")) : []).toEqual([]);
+    }
   } finally {
     endBeside();
     await closeDriven(app);

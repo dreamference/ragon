@@ -148,7 +148,7 @@ export class AppServer {
     this.heartbeatTurns = new HeartbeatTurns();
     this.instanceName = randomBytes(16).toString("hex");
     const child = new ChildProcess(
-      { file: ragon, args: [...flags, "app-server"], env: { ...env, RAGON_APP_SERVER_INSTANCE: this.instanceName } },
+      { file: ragon, args: [...flags, "app-server"], env: { ...env, CODEX_RAGON_APP_SERVER_INSTANCE: this.instanceName } },
       {
         line: (line) => {
           if (this.generation === generation) this.incoming(line);
