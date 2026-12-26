@@ -162,15 +162,20 @@ fn restart(service: &dyn Opened, expected: &Registration, prepare: &dyn Fn() -> 
 /// # Errors
 /// `pid` may still run. `WouldBlock`: the service's process is not known, and nothing was sent.
 pub fn stop_process(service: &dyn Opened, pid: NonZeroU32, prepare: &dyn Fn() -> io::Result<()>) -> io::Result<Ended> {
-    stop_checked(service, pid, prepare, &|| Ok(()))
+    stop_checked(service, pid, prepare, &|_| Ok(()))
 }
 
-fn stop_checked(service: &dyn Opened, pid: NonZeroU32, prepare: &dyn Fn() -> io::Result<()>, own: &dyn Fn() -> io::Result<()>) -> io::Result<Ended> {
+fn stop_checked(service: &dyn Opened, pid: NonZeroU32, prepare: &dyn Fn() -> io::Result<()>, own: &dyn Fn(&Registration) -> io::Result<()>) -> io::Result<Ended> {
     let pid = pid.get();
     // The process that took the stop, once it is sent; zero when none was named.
     let mut took = None;
-    // An unreadable registration must not prevent a stop. It does prevent recovery.
-    let registration = read_registration(service);
+    // The snapshot used to authorize recovery must itself belong to this node.
+    let checked = || {
+        let registration = read_registration(service)?;
+        own(&registration)?;
+        Ok(registration)
+    };
+    let registration = checked();
     let pending = |newer, registration: io::Result<Registration>| match registration {
         Ok(expected) => Ended::Stopping(newer, expected),
         Err(e) => Ended::Newer(newer, Err(e)),
@@ -184,7 +189,7 @@ fn stop_checked(service: &dyn Opened, pid: NonZeroU32, prepare: &dyn Fn() -> io:
         match (took, now.process()) {
             (None, Some(0)) if now.state != "stop_pending" => return Err(waits("service process is pending".into())),
             (None, Some(process)) if process == pid => {
-                own()?;
+                checked()?;
                 took = service.stop()?.map(|status| status.process().unwrap_or_default());
             }
             (_, Some(0)) => {}
@@ -353,8 +358,7 @@ impl<H: Opened> Held<H> {
         }
     }
 
-    fn check_open(&self, service: &H) -> io::Result<()> {
-        let registration = service.registration()?;
+    fn check_registration(&self, registration: &Registration) -> io::Result<()> {
         if is_ours(self.work, &self.service, &self.program, &self.rescue, &registration.line, &registration.account) {
             Ok(())
         } else {
@@ -413,6 +417,20 @@ impl<H: Opened> Held<H> {
         Err(io::Error::new(io::ErrorKind::Interrupted, format!("{}: {said}", self.name())))
     }
 
+    fn stop_original(&mut self, manager: &impl Manager, pid: u32) -> io::Result<bool> {
+        let name = self.name();
+        let created = self.created.ok_or_else(|| waits(format!("{name}: worker creation time unknown; process left alone")))?;
+        if let Err(e) = manager.stop_worker(pid, created) {
+            if e.kind() == io::ErrorKind::NotFound {
+                self.seen = None;
+                return Err(waits(format!("{name}: {e}")));
+            }
+            return Err(e);
+        }
+        self.seen = None;
+        Ok(true)
+    }
+
     /// Keep the observation on errors so the next poll can retry. A pending start is
     /// neither permission to stop another process nor proof that the worker is gone.
     fn stop_seen(&mut self, manager: &impl Manager<Service = H>, recover: &dyn Fn() -> io::Result<()>) -> io::Result<bool> {
@@ -420,24 +438,18 @@ impl<H: Opened> Held<H> {
         let name = self.name();
         if let Some(pid) = NonZeroU32::new(seen) {
             if self.own(manager).is_err() {
-                let created = self.created.ok_or_else(|| waits(format!("{name}: worker creation time unknown; process left alone")))?;
-                if let Err(e) = manager.stop_worker(seen, created) {
-                    if e.kind() == io::ErrorKind::NotFound {
-                        self.seen = None;
-                        return Err(waits(format!("{name}: {e}")));
-                    }
-                    return Err(e);
-                }
-                self.seen = None;
-                return Ok(true);
+                return self.stop_original(manager, seen);
             }
             let Some(service) = manager.open(&name)? else {
                 self.seen = None;
                 return Ok(true);
             };
-            let own = || self.check_open(&service);
-            let prepare = || { own()?; recover() };
-            let ended = stop_checked(&service, pid, &prepare, &own)?;
+            let ended = match stop_checked(&service, pid, recover, &|found| self.check_registration(found)) {
+                Err(_) if service.registration().and_then(|found| self.check_registration(&found)).is_err() => {
+                    return self.stop_original(manager, seen);
+                }
+                result => result?,
+            };
             // The worker is gone. What else the stop did is said, never taken for its end alone.
             self.seen = None;
             let said = match ended {
@@ -472,9 +484,9 @@ impl<H: Opened> Held<H> {
             return Err(waits(format!("{name} is still occupied")));
         }
         let service = manager.open(&name)?.ok_or_else(|| waits(missing(self.work, &self.service)))?;
-        self.check_open(&service)?;
+        self.check_registration(&service.registration()?)?;
         prepare()?;
-        self.check_open(&service)?;
+        self.check_registration(&service.registration()?)?;
         service.start()?;
         // It may be running even if the first observation fails.
         self.created = None;
@@ -1139,6 +1151,30 @@ pub(crate) mod tests {
             let result = worker.stop(&stand, &|| Ok(()));
             assert_eq!(stand.take(), ["stop ragon-node-night"]);
             assert!(result.unwrap_err().to_string().contains("not known which worker"));
+        }
+    }
+
+    #[test]
+    fn changing_ownership_during_recovery_preparation_prevents_the_start() {
+        for deferred in [false, true] {
+            let stand = machine(Plain);
+            set(&stand, Work::Jobs, Guarded);
+            let mut worker = held(Work::Jobs);
+            worker.start(&stand, &|| Ok(()), || Ok(())).unwrap();
+            stand.take();
+            stand.replace_at_control.set(true);
+            let change = || { set(&stand, Work::Jobs, Foreign); Ok(()) };
+            let error = if deferred {
+                stand.no_stop.set(true);
+                worker.stop(&stand, &|| Ok(())).unwrap_err();
+                stand.running.borrow_mut().clear();
+                worker.runs(&stand, &change, false).unwrap_err()
+            } else {
+                worker.stop(&stand, &change).unwrap_err()
+            };
+            assert!(error.to_string().contains("registration changed"));
+            assert_eq!(stand.take(), ["stop ragon-node-jobs"]);
+            assert!(!stand.running.borrow().contains_key("ragon-node-jobs"));
         }
     }
 
