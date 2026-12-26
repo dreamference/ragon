@@ -11,7 +11,7 @@ ragon web start
 ragon web open
 ```
 
-Sign in with your Ragon account. If you have no account yet, run `ragon login` on the node first. Choose **Ask** for a question or **Work** for a project. The default local port is 3100. Use `ragon web status` to see where the service is running and `ragon web stop` to stop it.
+The page opens only for the one account that this `ragon web` serves, with its username and password or, where the administrator has set it up, with [company sign-in](../nodes/enterprise-sign-in.md); another account is refused. If you have no account yet, run `ragon login` on the node first. Choose **Ask** for a question or **Work** for a project. The default local port is 3100. Use `ragon web status` to see where the service is running and `ragon web stop` to stop it.
 
 If your node already serves the page to other devices, use `ragon web open` by itself to keep its existing network settings.
 

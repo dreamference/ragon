@@ -18,7 +18,7 @@
   "top.benchmarks": "Leistungstests",
   "top.community": "Gemeinschaft",
   "top.d_terminal": "Bitten Sie um eine Änderung in Ihrem Repository und prüfen Sie den Diff.",
-  "top.d_web": "Ask and Work im Browser, nur auf diesem Rechner.",
+  "top.d_web": "Ask and Work im Browser: nur auf diesem Rechner oder, auf einem freigegebenen Node, auch aus Ihrem Netzwerk mit dem Ragon-Konto, für das diese Web-Oberfläche läuft.",
   "top.d_phone": "Stellen Sie eine Frage und erhalten Sie eine Statuszeile vom Rechner.",
   "top.d_node": "Modell auf DGX Spark, AMD Ryzen AI Max (Linux oder Windows 11) oder Apple-Silicon-Mac ausführen.",
   "top.d_linux": "Von jedem Linux-PC verbinden oder einen Linux-Node mit AMD Ryzen AI Max betreiben.",

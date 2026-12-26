@@ -18,7 +18,7 @@
   "top.benchmarks": "बेंचमार्क",
   "top.community": "समुदाय",
   "top.d_terminal": "तुमच्या रिपॉझिटरीत बदल मागा आणि डिफ तपासा.",
-  "top.d_web": "ब्राउझरमध्ये Ask and Work, फक्त याच मशीनवर.",
+  "top.d_web": "ब्राउझरमध्ये Ask and Work: फक्त याच मशीनवर, किंवा ते शेअर करणाऱ्या नोडवर तुमच्या नेटवर्कमधूनही, हे वेब UI ज्या Ragon खात्यासाठी चालते त्या खात्याने.",
   "top.d_phone": "प्रश्न विचारा आणि मशीनकडून स्टेटस ओळ मिळवा.",
   "top.d_node": "मॉडेल DGX Spark, AMD Ryzen AI Max (Linux किंवा Windows 11) किंवा Apple silicon Mac वर चालवा.",
   "top.d_linux": "कोणत्याही Linux पीसीवरून जोडा, किंवा Linux AMD Ryzen AI Max नोड चालवा.",
