@@ -315,15 +315,38 @@ def _no_host_strix_sysfs(tmp_path_factory, monkeypatch):
 def _no_real_advisor_machine_folder(tmp_path_factory, monkeypatch):
     # Every unpairing on Windows takes the lock of the box in the Windows folder: a test run by an
     # administrator would make that folder, and would wait for a command that runs there.
+    import subprocess
+
+    from dreamference.advisor import native_model_server
     from dreamference.advisor.windows_service_manager import WindowsServiceManager
 
-    made = []
+    native = native_model_server.NativeModelServer
+    original = native._command
+
+    def stopped(operation):
+        assert operation == "status", f"unexpected native model server {operation}"
+        report = "service_state: stopped\nsupervisor: stopped\nprobe: no answer\n"
+        return subprocess.CompletedProcess([], 3, report, "")
+
+    if native.here():
+        monkeypatch.setattr(native, "_command", staticmethod(stopped))
+    missing = Path.home() / "absent-test-node"
+    monkeypatch.setattr(native_model_server, "MAC_NODE", missing)
+    monkeypatch.setattr(native_model_server, "MAC_HOLD", missing / "advisor-half")
+
+    above = []
+
+    def path():
+        above[:] = above or [tmp_path_factory.mktemp("advisor-machine-folder")]
+        return above[0] / "RagonAdvisor"
 
     def folder():
-        made[:] = made or [tmp_path_factory.mktemp("advisor-machine-folder")]
-        return made[0]
+        path().mkdir(exist_ok=True)
+        return path()
 
+    monkeypatch.setattr(WindowsServiceManager, "machine_path", staticmethod(path))
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(folder))
+    return original
 
 
 @pytest.fixture(autouse=True)
@@ -523,6 +546,23 @@ def airgap_off(monkeypatch):
     from dreamference.node.node_job import NodeJob
 
     monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
+
+
+@pytest.fixture(autouse=True)
+def _no_model_server_of_this_machine(monkeypatch):
+    # A half's setup refuses beside a model server, and the machine that runs the suite may well
+    # serve one: a test sees only the servers of its own stand-in.
+    import subprocess
+
+    original = subprocess.run
+
+    def run(*args, **kwargs):
+        argv = args[0] if args else kwargs.get("args")
+        if _asks_for_model_servers(argv):
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
 
 
 @pytest.fixture(autouse=True)
@@ -3028,6 +3068,11 @@ NETWORK_CHANGING_WORDS: tuple = (
 def _changes_network(argv) -> bool:
     words = [str(w) for w in argv[1:]] if isinstance(argv, (list, tuple)) else str(argv).split()[1:]
     return any(word in NETWORK_CHANGING_WORDS for word in words)
+
+
+def _asks_for_model_servers(argv) -> bool:
+    words = [str(w) for w in argv] if isinstance(argv, (list, tuple)) else []
+    return words[:2] == ["docker", "ps"] and any("name=^dreamference-vllm-" in w for w in words)
 
 
 def _changes_something(argv) -> bool:

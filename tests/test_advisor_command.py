@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -29,11 +30,14 @@ from dreamference.advisor import (
     ManifestEntry,
     StubAdvisorEngine,
     link_authorization,
+    serve_only,
     windows_access_list,
 )
+from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAuthorization
 from dreamference.advisor.link_binding import LINK_FILES, NEXT_NAME, PEERS_NAME, LinkBinding
 from dreamference.advisor.own_stage import OwnStage
+from dreamference.advisor.serve_only import AdvisorServeOnly
 from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.ssh_link_keys import SshLinkKeys
@@ -42,6 +46,7 @@ from dreamference.advisor.ssh_reply import SshReply
 from dreamference.advisor.stage_stop_error import StageStopError
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.systemd_host import SystemdHost
+from dreamference.advisor.windows_pair_files import WindowsPairFiles
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import advisor_command, dreamference_cli_controller
 from dreamference.cli.advisor_command import AdvisorCommand
@@ -55,6 +60,8 @@ from dreamference.node.node_remove import DATA_FOLDERS, NodeRemove
 from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.removed_nodes import MAX_REASON, RemovedNodes
+from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
 # The forced command of a box whose node answers the Advisor. A line that names no program is read as
 # the native Windows node on Windows, and every setup is then refused there (`NativeNode.here`).
@@ -455,18 +462,21 @@ def test_ad1_f5_a_bad_previous_target_is_dropped_and_never_reaches_the_host(tmp_
     env.root.mkdir(parents=True)
     (env.root / "state.json").write_text(json.dumps({"installed": True, "previous_target": bad}))
     assert AdvisorState.read(env.root).previous_target is None
-    assert run(env, "text-only", "off") == 0
+    # A value of another type is no record of ours: then nothing is written over it.
+    assert run(env, "text-only", "off") == (0 if isinstance(bad, str) else 1)
     assert env.system.sets == []
 
 
 def test_ad1_f5_a_bad_peer_is_dropped_and_the_real_host_refuses_a_bad_target(tmp_path):
     root = tmp_path / "a"
     root.mkdir()
-    (root / "state.json").write_text(json.dumps({"installed": True, "peer": "--peer=evil;rm"}))
+    (root / "state.json").write_text(
+        json.dumps({"installed": True, "half": 1, "peer": "--peer=evil;rm"})
+    )
     assert AdvisorState.read(root).peer == ""
     with pytest.raises(ValueError):
         SystemdHost().set_default_target("--root=/tmp/x")
-    AdvisorState(installed=True, previous_target=DESKTOP, peer="spark-1").write(root)
+    AdvisorState(installed=True, half=1, previous_target=DESKTOP, peer="spark-1").write(root)
     assert AdvisorState.read(root).previous_target == DESKTOP
     # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
     if os.name == "posix":
@@ -877,6 +887,11 @@ class FakeWindowsSCM:
         self.owner = "own"
         self.port: str | None = None
         self.says: str | None = None  # the stage's health instead of the one that serves
+        self.process, self.created = 4000, 134_000_000_000_000_001  # of the service's last start
+        self.reuses = False  # whether the next start gets the last one's process id again
+        self.speaks = True  # whether a start says at once how the stage is
+        self.clock = 900_000  # milliseconds since the machine started
+        self.corrected = 0  # seconds by which somebody has set the wall clock since
 
     @property
     def grants(self) -> set[str]:
@@ -954,12 +969,31 @@ class FakeWindowsSCM:
             assert command == "query"
         return ""
 
-    def tell(self, state: str, why: str = "") -> None:
-        """What the service leaves for `status` and the other box."""
-        path = WindowsServiceManager.machine_path() / "pair" / "state.json"
+    def tell(self, state: str, why: str = "", **other: object) -> None:
+        """What the service leaves for `status` and the other box; `other` is what it says otherwise."""
+        machine = WindowsServiceManager.machine_path()
+        path = machine / "pair" / "state.json"
         assert path.exists(), "the service may make no file there"
         assert self.opened.get(str(path)) == [f"*{self.SID}:(R,W)"], "it may not write there"
-        path.write_text(json.dumps({"state": state, "why": why}))
+        assert self.image is not None
+        started = json.loads((machine / "link" / "stage.json").read_text("utf-8"))
+        said = {name: started[name] for name in ("build", "manifest", "split")}
+        said |= {"half": int("--stage 1" in self.image), "state": state, "why": why}
+        said |= {"start": self.start, "at": self.clock}
+        path.write_text(json.dumps(said | other))
+
+    @property
+    def start(self) -> str:
+        """What Windows says of the running service's process: no other start has the same two."""
+        return f"{self.process} {self.created}"
+
+    def begin(self) -> None:
+        """Starts the service anew, as somebody else may do while a command runs."""
+        self.process += not self.reuses
+        self.created += 10_000_000
+        self.running = True
+        if self.speaks:
+            self.tell(self.says or ("up" if "--stage 0" in self.image else "listening"))
 
     def _powershell(self, args):
         script = args[-1]
@@ -977,9 +1011,11 @@ class FakeWindowsSCM:
         if "Get-ItemProperty" in script:  # one line for each property that was asked for
             asked = {"-Name ImagePath": self.image, ").DisplayName": self.name}
             return "".join(f"{value}\r\n" for name, value in asked.items() if name in script)
-        if "Start-Service" in script:
-            self.running = True
-            self.tell(self.says or ("up" if "--stage 0" in self.image else "listening"))
+        if "Win32_Service" in script:
+            assert "StartTime" in script
+            return f"{self.start}\r\n" if self.running else ""
+        if "Start-Service" in script and not self.running:
+            self.begin()
         if "Stop-Service" in script:
             self.running = False
         return "Running\n" if self.running else "Stopped\n"
@@ -1014,6 +1050,9 @@ def windows_scm(env, monkeypatch, tmp_path):
         (node / name).write_bytes(name.encode())
         (node / name).chmod(0o755)
     monkeypatch.setattr(subprocess, "run", scm.run)
+    monkeypatch.setattr(WindowsServiceManager, "since_boot", staticmethod(lambda: scm.clock))
+    wall = time.time
+    monkeypatch.setattr(time, "time", lambda: wall() + scm.corrected)
     return scm
 
 
@@ -1030,7 +1069,7 @@ def test_windows_pair_requires_opt_in(env, windows_scm, setting, tmp_path, monke
     env.windows_pair_enabled = default.windows_pair_enabled
     assert default.windows
     assert run(env, "setup", "--half", "0", "--peer", "stage-b") == 1
-    assert "advisor_windows_pair" in capsys.readouterr().out
+    assert "comes in Ragon 0.9.13" in capsys.readouterr().out
     assert run(env, "start") == 1
     assert run(env, "restart") == 1
     assert windows_scm.commands == []
@@ -1092,7 +1131,7 @@ def test_windows_start_failure_preserves_registration_and_recovers(
     assert sum(argv[1] == "create" for argv in windows_scm.commands) == 1
     assert run(env, "status") == 0
 
-    windows_scm.fail = "Get-Service"
+    windows_scm.fail = "Win32_Service"
     assert run(env, "status") == 1
     assert "Sessions can continue without advice." in capsys.readouterr().out
 
@@ -1769,6 +1808,544 @@ def test_windows_setup_that_refuses_leaves_the_box_folder_as_it_is(
     assert box.exists() == there and windows_scm.access == before
 
 
+# -- a Windows half and the model server of its machine -------------------------------------------------
+
+
+@pytest.fixture
+def windows_box(env, windows_scm, monkeypatch):
+    """The Windows box as all three modules see it, with the production opener of its folder.
+
+    `docker` is not there: `windows_scm` fails on every program that a Windows setup does not run.
+    """
+    env.root = AdvisorServeOnly.home()
+    monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: True))
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", MACHINE_FOLDER)
+    monkeypatch.setattr(serve_only, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
+    return windows_scm
+
+
+def _admits_a_server() -> bool:
+    """Whether a model server may start here now."""
+    with contextlib.suppress(SystemExit), AdvisorServeOnly.admission():
+        return True
+    return False
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["the folder is there", "it is not"])
+def test_a_server_start_beside_a_windows_half_leaves_the_box_folder_as_it_is(
+    env, windows_box, windows_setup, there, capsys
+):
+    """The half is on this profile's record, so the refusal needs no lock of the box."""
+    assert run(env, *windows_setup) == 0
+    box = WindowsServiceManager.machine_path()
+    windows_box.access[str(box)] = [PLAIN_READ, *INHERITED]
+    if not there:
+        shutil.rmtree(box)
+    windows_box._forget_deleted()
+    before = {path: list(entries) for path, entries in windows_box.access.items()}
+    capsys.readouterr()
+    assert not _admits_a_server()
+    assert "ragon-admin advisor remove" in capsys.readouterr().out
+    assert box.exists() == there and windows_box.access == before
+
+
+def test_server_start_in_another_windows_profile_refuses_without_touching_the_box(
+    env, windows_box, windows_setup, tmp_path, monkeypatch
+):
+    assert run(env, *windows_setup) == 0
+    other = tmp_path / "other-profile"
+    monkeypatch.setattr(AdvisorServeOnly, "home", staticmethod(lambda: other))
+    box = WindowsServiceManager.machine_path()
+    windows_box.access[str(box)] = [PLAIN_READ, *INHERITED]
+    before = list(windows_box.access[str(box)])
+    assert not _admits_a_server()
+    assert windows_box.running and windows_box.access[str(box)] == before
+    assert not other.exists()
+
+
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
+@pytest.mark.parametrize("late", [False, True], ids=["before the lock", "after the download"])
+def test_a_windows_setup_that_is_refused_keeps_no_model_server_off(
+    env, windows_box, native_stage, late
+):
+    """Both identity checks precede any native server stop."""
+    peers = iter(["node-a", "node-a", "node-b"] if late else [])
+
+    def peer_id(peer):
+        if (node := next(peers, None)) is None:
+            raise RuntimeError("no such node")
+        return node
+
+    env.peer_id = peer_id
+    assert native_stage.setup() == 1
+    assert native_stage.running and native_stage.actions == []
+    assert (env.source.served != []) == late and next(peers, None) is None
+    assert windows_box.image is None and AdvisorState.read(env.root) == AdvisorState()
+    assert _admits_a_server()
+
+
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
+def test_a_windows_setup_cut_off_after_registration_restores_the_model_server(
+    windows_box, native_stage
+):
+    windows_box.fail = "Start-Service"
+    assert native_stage.setup() == 1
+    assert windows_box.image is None and _admits_a_server()
+    assert native_stage.running and native_stage.actions == ["stop", "stage", "start"]
+    assert native_stage.remove() == 0
+    assert native_stage.actions.count("start") == 1
+
+
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
+def test_a_windows_removal_starts_the_model_server_only_once_the_service_is_gone(
+    env, windows_box, native_stage
+):
+    assert native_stage.setup() == 0
+    windows_box.fail = "delete"
+    assert native_stage.remove() == 1
+    assert windows_box.image is not None and not _admits_a_server()
+    assert native_stage.actions == ["stop", "stage"] and not native_stage.running
+    assert AdvisorState.read(env.root).services_off == ["native-model-server"]
+    windows_box.fail = None
+    assert native_stage.remove() == 0
+    assert native_stage.running and native_stage.actions == ["stop", "stage", "start"]
+    assert not AdvisorState.read(env.root).services_off
+    assert native_stage.remove() == 0
+    assert native_stage.actions.count("start") == 1
+
+
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
+def test_windows_removal_restores_a_recorded_server_with_the_preview_off(native_stage):
+    env = native_stage.env
+    env.windows_pair_enabled = False
+    native_stage.running = False
+    AdvisorState(services_off=["native-model-server"]).write(env.root)
+
+    assert native_stage.remove() == 0
+    assert native_stage.running and native_stage.actions == ["start"]
+    assert not AdvisorState.read(env.root).services_off
+    assert native_stage.remove() == 0
+    assert native_stage.actions == ["start"]
+
+
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
+@pytest.mark.parametrize("operation", ["start", "restart"])
+def test_windows_release_refusal_precedes_the_live_model_check(native_stage, operation, capsys):
+    native_stage.env.windows_pair_enabled = False
+    assert run(native_stage.env, operation) == 1
+    assert LATER in capsys.readouterr().out
+    assert native_stage.running and native_stage.actions == []
+
+
+def test_a_windows_setup_a_server_and_a_removal_take_the_locks_in_one_order(
+    env, windows_box, windows_setup, monkeypatch
+):
+    """The box, the profile's gate, the profile: in another order two of them could wait for each other."""
+    order = [
+        str(WindowsServiceManager.machine_path() / link_authorization.BOX_LOCK_NAME),
+        str(Path.home() / link_authorization.GATE_REL),
+        str(env.root / link_authorization.LOCK_NAME),
+    ]
+    Path(order[0]).touch()  # an earlier setup made it
+    taken = []
+    take = LinkAuthorization._take
+
+    def noted(handle, wait_s):
+        assert LinkAuthorization._names() == {*order[: order.index(handle.name)]}
+        taken.append(handle.name)
+        take(handle, wait_s)
+
+    monkeypatch.setattr(LinkAuthorization, "_take", noted)
+    ended = []
+    commands = [
+        lambda: _admits_a_server(),
+        lambda: VLLMServerManager._end_gate(8000, ended.append),
+        lambda: run(env, *windows_setup) == 0,
+        lambda: VLLMServerManager._end_gate(8000, ended.append),
+        lambda: run(env, "remove") == 0,
+    ]
+    monkeypatch.setattr(ModelGate, "stop_accounts", lambda: None)
+    monkeypatch.setattr(ModelGate, "stop_web", lambda: None)
+    for command in commands:
+        taken.clear()
+        assert command() in (True, None)
+        assert taken and taken == order * (len(taken) // len(order))
+    assert ended == [8000]  # the gate of the half stays
+
+
+def test_a_server_start_refuses_while_a_windows_setup_still_holds_the_box(
+    env, windows_box, monkeypatch
+):
+    """A short try is short for every lock, so the start sees the half that was recorded meanwhile."""
+    ready, recorded, done = (threading.Event() for _ in range(3))
+
+    def setup() -> None:
+        with LinkAuthorization.lock(env.root, installing=True):
+            ready.set()
+            recorded.wait(30)
+            AdvisorState(half=0, peer="stage-peer").write(env.root)
+            done.wait(10)
+
+    holder = threading.Thread(target=setup)
+    holder.start()
+    assert ready.wait(30)
+    threading.Timer(0.5, recorded.set).start()
+    admitted = _admits_a_server()
+    held = holder.is_alive()
+    done.set()
+    holder.join(30)
+    assert not admitted and held
+
+
+@pytest.fixture
+def no_box_folder(windows_box):
+    """The box's Advisor folder, which no setup has made yet."""
+    folder = WindowsServiceManager.machine_path()
+    shutil.rmtree(folder)
+    return folder
+
+
+LATER = "The Advisor for Windows comes in Ragon 0.9.13."
+
+
+@pytest.fixture(params=[None, "", "advisor_windows_pair = false", 'advisor_windows_pair = "true"'])
+def windows_release(request, env, no_box_folder, monkeypatch, tmp_path, capsys):
+    """`ragon-admin advisor` of a Windows box without the switch; gives its exit code and its output.
+
+    The words go through the real parser and the settings file through the real reader.
+    """
+    settings = tmp_path / "ragon.toml"
+    if request.param is not None:
+        settings.write_text(f"[features]\n{request.param}\n", encoding="utf-8")
+    for module in (advisor_command, dreamference_cli_controller):
+        monkeypatch.setattr(module, "_WINDOWS", sys.platform)
+    monkeypatch.setattr(SshLinkProbe, "measure", lambda *_: pytest.fail("it asked the other box"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    run_cli = dreamference_cli_controller.DreamferenceCLIController.run_cli
+
+    def command(*words: str, start=run_cli, before: tuple[str, ...] = ()) -> tuple[int, str]:
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as info:
+            start(["--config", str(settings), *before, "advisor", *words])
+        return info.value.code, "".join(capsys.readouterr())
+
+    return command
+
+
+@pytest.fixture
+def seen(windows_box, tmp_path):
+    """Every file of the profile and of the box, the service, the access lists and the changes asked for."""
+    scm = windows_box
+
+    def look() -> tuple[object, ...]:
+        scm._forget_deleted()
+        files = {
+            str(path): path.read_bytes() if path.is_file() else None
+            for folder in {tmp_path, Path.home()}
+            for path in folder.rglob("*")
+        }
+        asked = [argv for argv in scm.commands if argv[1:2] != ["query"]]
+        access = {path: list(entries) for path, entries in scm.access.items()}
+        return files, (scm.image, scm.name, scm.running), access, asked
+
+    return look
+
+
+@pytest.mark.parametrize("folder", ["no machine folder", "an empty one", "one with its lock"])
+@pytest.mark.parametrize(
+    ("words", "code"),
+    [
+        (("setup", "--half", "0", "--peer", "SECOND"), 1),
+        (("setup", "--half", "1", "--peer", "FIRST"), 1),
+        (("setup",), 2),
+        (("start",), 1),
+        (("stop",), 1),
+        (("restart",), 1),
+        (("status",), 3),
+        (("remove",), 0),
+        (("remove", "--purge"), 0),
+        (("text-only", "on"), 1),
+        (("text-only", "off"), 1),
+    ],
+    ids=lambda value: " ".join(value) if isinstance(value, tuple) else "",
+)
+def test_without_the_switch_windows_has_no_advisor_and_every_command_says_when_it_comes(
+    windows_release, seen, no_box_folder, words, code, folder
+):
+    """Ragon 0.9.12 has no Advisor on Windows: a command changes nothing and names 0.9.13.
+
+    The machine folder outlives every removal, so by itself it is no setup.
+    """
+    if folder != "no machine folder":
+        no_box_folder.mkdir()
+    if folder == "one with its lock":
+        (no_box_folder / link_authorization.BOX_LOCK_NAME).touch()
+    before = seen()
+    exit_code, said = windows_release(*words)
+    assert exit_code == code
+    assert said.count(LATER) == 1, said
+    # Nor does it send anybody to the switch, to a setup or to a removal.
+    assert not re.search(r"advisor_windows_pair|\[features\]|preview off|setup|removed", said, re.I)
+    assert seen() == before
+
+
+CLEAN_UP = [("stop",), ("remove",), ("remove", "--purge")]
+
+
+@pytest.mark.parametrize("folder", ["no machine folder", "an empty one"])
+@pytest.mark.parametrize("words", CLEAN_UP, ids=" ".join)
+def test_without_the_switch_the_console_entry_leaves_an_unused_windows_machine_as_it_is(
+    windows_release, seen, no_box_folder, words, folder
+):
+    """The installed program keeps a log of every run; a clean-up with nothing to do makes none."""
+    if folder == "an empty one":
+        no_box_folder.mkdir()
+    before = seen()
+    code, said = windows_release(*words, start=dreamference_cli_controller.main)
+    assert code == (words == ("stop",)) and said.count(LATER) == 1, said
+    assert seen() == before
+
+
+@pytest.mark.parametrize("words", [("status",), *CLEAN_UP], ids=" ".join)
+def test_without_the_switch_every_other_run_of_the_console_entry_is_logged(
+    env, windows_release, windows_setup, tmp_path, words
+):
+    assert run(env, *windows_setup) == 0
+    code, _ = windows_release(*words, start=dreamference_cli_controller.main)
+    assert code == 0 and (tmp_path / "state/dreamference/logs/admin.log").is_file()
+
+
+@pytest.mark.parametrize("words", CLEAN_UP, ids=" ".join)
+def test_without_the_switch_a_removed_windows_setup_leaves_nothing_to_clean_up(
+    env, windows_release, seen, windows_setup, words
+):
+    """What stays is the locks and a record that names no setup."""
+    assert run(env, *windows_setup) == 0
+    assert run(env, "remove", "--purge") == 0
+    before = seen()
+    code, said = windows_release(*words, start=dreamference_cli_controller.main)
+    assert code == (words == ("stop",))
+    assert said.count(LATER) == 1 and "removed" not in said, said
+    assert seen() == before
+
+
+@pytest.mark.parametrize("words", CLEAN_UP, ids=" ".join)
+def test_without_the_switch_a_person_who_may_not_look_into_the_machine_folder_is_told_so(
+    windows_release, seen, no_box_folder, monkeypatch, words
+):
+    """Only an administrator can see whether an offer is left there; nothing is written meanwhile."""
+    no_box_folder.mkdir()
+    before = seen()
+    is_dir = Path.is_dir
+
+    def denied(path, **how):
+        if path.parent == no_box_folder:
+            raise PermissionError(errno.EACCES, "Access is denied", str(path))
+        return is_dir(path, **how)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "is_dir", denied)
+        code, said = windows_release(*words, start=dreamference_cli_controller.main)
+    assert code == 1
+    assert said.count(LATER) == 1 and link_authorization.NOT_ALLOWED in said, said
+    assert seen() == before
+
+
+VERBS = ("setup", "start", "stop", "restart", "status", "remove", "text-only")
+SHORT = [("-h",), ("--he",), ("setup", "--he"), ("remove", "--he")]
+ASKED_HOW = [((), 1), (("--help",), 0), *(((verb, "--help"), 0) for verb in VERBS)]
+ASKED_HOW += [(words, 0) for words in SHORT]
+MISTYPED = [("begin",), ("setup", "--half", "2"), ("setup", "--h"), ("text-only",)]
+UNKNOWN = [
+    *(("--all",), ("--all", "remove"), ("setup", "--machines", "a", "b", "c"), ("status", "now")),
+    *((verb, "--all") for verb in VERBS if verb != "text-only"),
+    ("text-only", "on", "--all"),
+]
+
+
+@pytest.mark.parametrize(
+    ("words", "code"),
+    [*ASKED_HOW, *((words, 2) for words in MISTYPED)],
+    ids=lambda value: " ".join(value) or "alone" if isinstance(value, tuple) else "",
+)
+def test_without_the_switch_the_help_on_windows_says_when_the_advisor_comes(
+    windows_release, seen, words, code
+):
+    before = seen()
+    exit_code, said = windows_release(*words)
+    assert exit_code == code
+    assert said.count(LATER) == 1, said
+    assert not re.search(r"advisor_windows_pair|\[features\]", said), said
+    assert seen() == before
+
+
+@pytest.mark.parametrize("words", UNKNOWN, ids=" ".join)
+def test_without_the_switch_an_unknown_option_of_the_advisor_says_when_it_comes(
+    windows_release, seen, words
+):
+    before = seen()
+    code, said = windows_release(*words)
+    assert code == 2 and said.count(LATER) == 1, said
+    assert "ragon-admin: error: unrecognized arguments: " in said, said
+    assert seen() == before
+
+
+def test_without_the_switch_an_unknown_option_before_the_advisor_says_when_it_comes(
+    windows_release,
+):
+    code, said = windows_release("remove", before=("--all",))
+    assert code == 2 and said.count(LATER) == 1, said
+    assert "error: unrecognized arguments: --all" in said
+
+
+@pytest.mark.parametrize(
+    "spelling", ["--config FILE", "--config=FILE", "--conf FILE", "--c FILE", "--co=FILE"]
+)
+@pytest.mark.parametrize("words", [("setup", "--help"), ("remove", "--all"), ()], ids=" ".join)
+@pytest.mark.parametrize("preview", [True, False])
+def test_the_help_on_windows_follows_the_settings_file_that_the_command_uses(
+    monkeypatch, tmp_path, capsys, spelling, words, preview
+):
+    """Another file, and one that is named after the subcommand, where no such option is, say the opposite."""
+    files = {name: tmp_path / f"{name}.toml" for name in ("used", "other")}
+    for name, path in files.items():
+        switch = str(preview == (name == "used")).lower()
+        path.write_text(f"[features]\nadvisor_windows_pair = {switch}\n", encoding="utf-8")
+    monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(files["other"]))
+    for module in (advisor_command, dreamference_cli_controller):
+        monkeypatch.setattr(module, "_WINDOWS", sys.platform)
+    controller = dreamference_cli_controller.DreamferenceCLIController
+    named = spelling.replace("FILE", str(files["used"])).split(" ")
+    assert controller.build_parser().parse_args([*named, "advisor"]).config == str(files["used"])
+    after = ["--config", str(files["other"])] if words else []
+    for argv in ([*named, "advisor", *words], [*named, "advisor", *words[:1], *after, *words[1:]]):
+        with pytest.raises(SystemExit):
+            controller.run_cli(argv)
+        assert (LATER in "".join(capsys.readouterr())) == (not preview), argv
+
+
+@pytest.mark.parametrize("words", [["remove", "--all"], ["--all"]], ids=" ".join)
+def test_an_unknown_option_of_the_advisor_is_elsewhere_refused_as_it_was(tmp_path, words, capsys):
+    controller = dreamference_cli_controller.DreamferenceCLIController
+    with pytest.raises(SystemExit) as info:
+        controller.run_cli(["--config", str(tmp_path / "none.toml"), "advisor", *words])
+    said = f"{controller.build_parser().format_usage()}ragon-admin: error: unrecognized arguments: "
+    assert info.value.code == 2 and capsys.readouterr().err == f"{said}--all\n"
+
+
+@pytest.mark.parametrize("system", ["another system", "Windows with the switch"])
+@pytest.mark.parametrize("words", [(), ("--help",), ("setup", "--help")], ids=repr)
+def test_the_help_of_the_advisor_is_otherwise_as_it_was(
+    monkeypatch, tmp_path, system, words, capsys
+):
+    settings = tmp_path / "ragon.toml"
+    settings.write_text("[features]\n", encoding="utf-8")
+    if system == "Windows with the switch":
+        settings.write_text("[features]\nadvisor_windows_pair = true\n", encoding="utf-8")
+        for module in (advisor_command, dreamference_cli_controller):
+            monkeypatch.setattr(module, "_WINDOWS", sys.platform)
+    controller = dreamference_cli_controller.DreamferenceCLIController
+    parser = controller.build_parser().command_groups["advisor"][0]
+    if words[:1] == ("setup",):
+        parser = parser._subparsers._group_actions[0].choices["setup"]
+    with pytest.raises(SystemExit):
+        controller.run_cli(["--config", str(settings), "advisor", *words])
+    said = capsys.readouterr().out
+    assert said == parser.format_help() and LATER not in said
+
+
+def _registered(env):
+    assert run(env, "setup", "--half", "0", "--peer", "stage-peer") == 0
+
+
+def _model_kept(env):
+    _registered(env)
+    assert run(env, "remove") == 0
+    assert model_files(env)
+
+
+def _only_the_offer(env):
+    WindowsPairFiles(env.windows_service).offer(env.keys.own_public())
+
+
+@pytest.mark.parametrize("arrange", [_registered, _model_kept, _only_the_offer])
+@pytest.mark.parametrize("words", CLEAN_UP, ids=" ".join)
+def test_without_the_switch_an_earlier_windows_setup_can_still_be_stopped_and_removed(
+    env, windows_release, windows_box, seen, arrange, words
+):
+    """Whoever tried the pair gets rid of all of it: the service, the model and the offer."""
+    arrange(env)
+    kept, before = model_files(env), seen()
+    code, said = windows_release(*words)
+    after = seen()
+    assert not windows_box.running and _offer(windows_box) is None
+    assert model_files(env) == ([] if "--purge" in words else kept)
+    if words != ("stop",):
+        assert code == 0 and "Advisor removed" in said and windows_box.image is None
+    elif arrange is _model_kept:  # a model that nothing runs has nothing to stop
+        assert code == 1 and LATER in said and after == before
+    else:
+        assert code == 0 and "stop complete" in said and after[1][:2] == before[1][:2]
+
+
+@pytest.mark.parametrize("profile", ["the same profile", "another profile"])
+def test_a_server_start_sees_a_first_windows_setup_that_began_after_its_look(
+    env, no_box_folder, monkeypatch, tmp_path, profile, capsys
+):
+    """The start finds no lock of the box, and before it has its own locks a setup makes and takes one."""
+    ready, done = threading.Event(), threading.Event()
+    own_gate, other = LinkAuthorization._gate, tmp_path / "other profile"
+    other.mkdir()
+    same = profile == "the same profile"
+
+    def setup() -> None:
+        with LinkAuthorization.lock(env.root if same else other, installing=True):
+            ready.set()
+            done.wait(60)
+
+    holder = threading.Thread(target=setup)
+
+    def gate():
+        if threading.current_thread() is holder:
+            return own_gate() if same else (other / "gate").open("a+b")
+        if not ready.is_set():
+            assert not no_box_folder.exists()
+            holder.start()
+            assert ready.wait(30)
+        return own_gate()
+
+    monkeypatch.setattr(LinkAuthorization, "_gate", staticmethod(gate))
+    monkeypatch.setattr(serve_only, "ADMISSION_WAIT_S", 0.0)
+    try:
+        assert not _admits_a_server()
+        assert link_authorization.BUSY in capsys.readouterr().out
+    finally:
+        done.set()
+        if holder.ident:
+            holder.join(30)
+    assert _admits_a_server()
+
+
+def test_a_first_windows_setup_waits_for_a_server_start_that_made_no_box_folder(env, no_box_folder):
+    refused = []
+
+    def setup() -> None:
+        try:
+            with LinkAuthorization.lock(env.root, installing=True, wait_s=0.2):
+                refused.append("")
+        except StageStopError as error:
+            refused.append(str(error))
+
+    with AdvisorServeOnly.admission():
+        assert not no_box_folder.exists()
+        for _ in range(2):  # the first of them has made the folder, and the next finds it
+            holder = threading.Thread(target=setup)
+            holder.start()
+            holder.join(30)
+    setup()
+    assert refused == [link_authorization.BUSY, link_authorization.BUSY, ""]
+
+
 @LONE
 def test_windows_lone_entry_outlives_a_setup_with_another_model_folder(
     env, windows_scm, windows_setup, lone
@@ -2017,6 +2594,8 @@ HEALTH = [
     (0, "loading", "", "loading the model", "not connected", 1),
     (0, "stopped", "the engine ended with exit code 75", "not running (the engine", "", 1),
     (1, "listening", "", "ready, and waiting for stage 0", "status` there says how it is", 0),
+    (1, "up", "", "ready, and connected to the other half", "status` there says how it is", 0),
+    (1, "down", "it ended", "ready, and waiting for stage 0 (it ended)", "", 0),
     (1, "loading", "", "loading the model", "", 1),
 ]
 
@@ -2035,14 +2614,214 @@ def test_windows_status_has_a_line_for_each_stage(env, windows_scm, case, capsys
     assert ("Sessions can continue without advice." in lines) == (code == 1)
 
 
-def test_windows_status_believes_no_health_that_nobody_renews(
-    env, windows_scm, windows_setup, capsys
+SERVING = {0: "up", 1: "down"}
+STARTING = "starting"
+SILENT = "not known (it has said nothing for 10 seconds)"
+ANOTHER = "not known (it runs another half, program, model or split than setup recorded)"
+UNREADABLE = "not known (what it says of itself could not be read)"
+# What a heartbeat says otherwise than the one of the installed half, from this start of its service.
+FOREIGN = {
+    "too old": (lambda scm: {"at": scm.clock - 10_001}, SILENT),
+    "of another boot": (lambda scm: {"at": scm.clock + 1}, SILENT),
+    "without a time": (lambda scm: {"at": None}, SILENT),
+    "of another process": (lambda scm: {"start": f"{scm.process - 1} {scm.created}"}, STARTING),
+    "of the id's last owner": (lambda scm: {"start": f"{scm.process} {scm.created - 1}"}, STARTING),
+    "without a start": (lambda scm: {"start": None}, STARTING),
+    "of another program": (lambda scm: {"build": "0" * 64}, ANOTHER),
+    "of another model": (lambda scm: {"manifest": "0" * 64}, ANOTHER),
+    "of another split": (lambda scm: {"split": "7"}, ANOTHER),
+}
+
+
+def _own_line(half: int, out: str) -> str:
+    (line,) = [each for each in out.splitlines() if each.startswith(f"Stage {half} on this box: ")]
+    return line
+
+
+@pytest.fixture(params=[0, 1])
+def half(request, env, windows_scm, capsys):
+    """An installed half whose stage serves."""
+    assert run(env, "setup", "--half", str(request.param), "--peer", "stage-peer") == 0
+    windows_scm.tell(SERVING[request.param])
+    assert run(env, "status") == 0
+    capsys.readouterr()
+    return request.param
+
+
+@pytest.mark.parametrize("kind", FOREIGN)
+def test_windows_status_believes_only_this_start_of_the_installed_half(
+    env, windows_scm, half, kind, capsys
 ):
-    assert run(env, *windows_setup) == 0
-    state = WindowsServiceManager.machine_folder() / "pair" / "state.json"
-    os.utime(state, (time.time() - 60, time.time() - 60))
+    other, words = FOREIGN[kind]
+    windows_scm.tell(SERVING[half], **other(windows_scm))
     assert run(env, "status") == 1
-    assert "Stage 0 on this box: not running." in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert _own_line(half, out) == f"Stage {half} on this box: {words}."
+    assert "Windows service: running." in out and "Sessions can continue without advice." in out
+
+
+@pytest.mark.parametrize("typed", [int, bool])
+def test_windows_status_believes_no_health_of_the_other_half(env, windows_scm, half, typed, capsys):
+    """`true` equals 1 in Python and names no half."""
+    windows_scm.tell(SERVING[half], half=1 - half if typed is int else bool(half))
+    assert run(env, "status") == 1
+    assert _own_line(half, capsys.readouterr().out) == f"Stage {half} on this box: {ANOTHER}."
+
+
+@pytest.fixture(params=[False, True], ids=["another id", "the same id"])
+def ids(request, half, windows_scm):
+    """The process ids of the starts after the one that set the half up."""
+    windows_scm.reuses = request.param
+
+
+@pytest.mark.usefixtures("ids")
+@pytest.mark.parametrize("by", ["restart", "an equal setup"])
+def test_windows_status_believes_no_health_from_before_a_restart(
+    env, windows_scm, half, by, capsys
+):
+    """The service runs again and has said nothing yet: what is there is seconds old and complete."""
+    path = WindowsServiceManager.machine_path() / "pair" / "state.json"
+    before = path.read_text("utf-8")
+    windows_scm.speaks = False
+    if by == "restart":
+        assert run(env, "restart") == 0
+    else:
+        assert run(env, "remove") == 0
+        assert run(env, "setup", "--half", str(half), "--peer", "stage-peer") == 0
+        path.write_text(before)
+    assert path.read_text("utf-8") == before
+    capsys.readouterr()
+    assert run(env, "status") == 1
+    assert _own_line(half, capsys.readouterr().out) == f"Stage {half} on this box: starting."
+    windows_scm.tell(SERVING[half])
+    assert run(env, "status") == 0
+
+
+@pytest.mark.usefixtures("ids")
+@pytest.mark.parametrize("before", [True, False], ids=["before the reading", "after it"])
+@pytest.mark.parametrize("then", ["serves", "is silent", "is stopped", "starts once more"])
+def test_windows_status_begins_again_when_the_service_starts_meanwhile(
+    env, windows_scm, before, then, monkeypatch, capsys
+):
+    """What the service manager said, and what the file says, must be of one and the same start."""
+    half = AdvisorState.read(env.root).half
+    left = [2 if then == "starts once more" else 1]
+    windows_scm.speaks = then in ("serves", "starts once more")
+    windows_scm.says = SERVING[half]
+
+    def meanwhile() -> None:
+        if left[0]:
+            left[0] -= 1
+            windows_scm.running = False
+            if then != "is stopped":
+                windows_scm.begin()
+
+    record, health = InstalledStage.record, WindowsPairFiles.health
+
+    def checked(stage):
+        if before:
+            meanwhile()
+        return record(stage)
+
+    def read(*args):
+        said = health(*args)
+        if not before:
+            meanwhile()
+        return said
+
+    monkeypatch.setattr(InstalledStage, "record", checked)
+    monkeypatch.setattr(WindowsPairFiles, "health", read)
+    assert run(env, "status") == (0 if then == "serves" else 1)
+    out = capsys.readouterr().out
+    if then == "starts once more":
+        assert "The Windows Advisor stage was restarted or replaced meanwhile. Ask again." in out
+        assert "on this box" not in out
+        return
+    words = {"is silent": "starting", "is stopped": "not running"}
+    assert then == "serves" or _own_line(half, out) == f"Stage {half} on this box: {words[then]}."
+
+
+@pytest.mark.parametrize("corrected", [-3600, -30, 30, 3600])
+def test_windows_status_does_not_go_by_the_wall_clock(env, windows_scm, half, corrected, capsys):
+    """A correction neither ends a health that the service renews nor renews one that it let expire."""
+    windows_scm.corrected = corrected
+    assert run(env, "status") == 0
+    windows_scm.tell(SERVING[half])
+    windows_scm.clock += 10_000
+    assert run(env, "status") == 0
+    windows_scm.clock += 20_000
+    windows_scm.corrected += 30
+    assert run(env, "status") == 1
+    windows_scm.corrected -= 30
+    capsys.readouterr()
+    assert run(env, "status") == 1
+    assert _own_line(half, capsys.readouterr().out) == f"Stage {half} on this box: {SILENT}."
+
+
+def test_windows_status_reads_the_clock_after_the_health(env, windows_scm, half, monkeypatch):
+    """A health that the service writes between the two would else be of the future."""
+
+    def since_boot() -> int:
+        now = windows_scm.clock
+        windows_scm.clock += 500
+        windows_scm.tell(SERVING[half])
+        return now
+
+    monkeypatch.setattr(WindowsServiceManager, "since_boot", staticmethod(since_boot))
+    assert run(env, "status") == 0
+
+
+@pytest.mark.parametrize(
+    ("text", "words"),
+    [
+        ("", STARTING),  # as setup makes it
+        ('{"state": "up", "why": ""}', STARTING),
+        ("{", UNREADABLE),
+        ("[]", UNREADABLE),
+        ("1", UNREADABLE),
+        (b"\xff", UNREADABLE),
+        (None, UNREADABLE),
+    ],
+)
+def test_windows_status_believes_no_health_it_cannot_read(
+    env, windows_scm, half, text, words, capsys
+):
+    path = WindowsServiceManager.machine_path() / "pair" / "state.json"
+    if text is None:
+        path.unlink()
+    else:
+        path.write_bytes(text if isinstance(text, bytes) else text.encode())
+    assert run(env, "status") == 1
+    assert _own_line(half, capsys.readouterr().out) == f"Stage {half} on this box: {words}."
+
+
+def test_windows_status_says_so_when_the_service_does_not_run(env, windows_scm, half, capsys):
+    """The last health is seconds old and says that the stage serves."""
+    windows_scm.running = False
+    assert run(env, "status") == 1
+    out = capsys.readouterr().out
+    assert "Windows service: unavailable." in out
+    assert _own_line(half, out) == f"Stage {half} on this box: not running."
+
+
+@pytest.mark.parametrize("answer", ["4001", "4001 x", "Running", "0"])
+def test_windows_status_refuses_an_answer_that_names_no_start(
+    env, windows_scm, half, answer, monkeypatch, capsys
+):
+    monkeypatch.setattr(FakeWindowsSCM, "start", answer)
+    assert run(env, "status") == 1
+    out = capsys.readouterr().out
+    assert "Could not read the start of Windows service RagonAdvisor." in out
+    assert "on this box" not in out
+
+
+def test_windows_status_reads_a_half_written_health_again(env, windows_scm, half, monkeypatch):
+    """The service writes over the file, so a reading may meet two of its texts in one."""
+    path = WindowsServiceManager.machine_path() / "pair" / "state.json"
+    whole = path.read_text("utf-8")
+    path.write_text(whole + '"}')
+    monkeypatch.setattr(time, "sleep", lambda _s: path.write_text(whole))
+    assert run(env, "status") == 0
 
 
 @pytest.mark.parametrize("owner", ["link", "other"])
@@ -2461,7 +3240,7 @@ def test_status_does_not_join_two_registrations(
 ):
     """The id was read of one service and its health of the next."""
     assert run(env, *windows_setup) == 0
-    healthy, left = WindowsServiceManager.healthy, [changes]
+    running_start, left = WindowsServiceManager.running_start, [changes]
 
     def replaced(manager):
         if left[0]:
@@ -2471,9 +3250,9 @@ def test_status_does_not_join_two_registrations(
                 state = AdvisorState.read(env.root)
                 state.setup_id = str(left[0]) * 32
                 state.write(env.root)
-        return healthy(manager)
+        return running_start(manager)
 
-    monkeypatch.setattr(WindowsServiceManager, "healthy", replaced)
+    monkeypatch.setattr(WindowsServiceManager, "running_start", replaced)
     capsys.readouterr()
     assert run(env, "status") == 1
     out = capsys.readouterr().out
@@ -2634,6 +3413,8 @@ def test_a_user_who_is_no_administrator_is_refused_only_while_a_stage_is_registe
         raise PermissionError("access is denied")
 
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(denied))
+    lock = WindowsServiceManager.machine_path() / link_authorization.BOX_LOCK_NAME
+    lock.chmod(0)  # nor is the file in it theirs to open
     asked = []
     monkeypatch.setattr(
         NodePairing,
@@ -3043,6 +3824,8 @@ class Watch:
         return (0, b"ssh-ed25519 AAAApeer\n") if keep else (limit, b"")
 
     def _run(self, args, **options):
+        if args[0] == "docker":
+            return subprocess.CompletedProcess(args, 0, "", "")  # no model server runs
         if args[0] != "ssh":
             return self.scm.run(args, **options)
         self._ask(args[-1].split()[0])
@@ -3813,7 +4596,7 @@ def test_only_a_missing_right_lets_a_command_go_on_without_the_lock_of_the_box(
     def fails():
         raise error
 
-    monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(fails))
+    monkeypatch.setattr(WindowsServiceManager, "machine_path", staticmethod(fails))
     with pytest.raises(StageStopError, match="Could not take the lock"):
         LinkAuthorization._box(needed=False)
 
@@ -4150,13 +4933,16 @@ class Box:
     def __init__(self, env, scm, saved: Path) -> None:
         self.root, self.scm, self.saved, self.home = env.root, scm, saved, Path.home()
         self.copy, self.clear = shutil.copytree, shutil.rmtree
-        self.copy(self.home, saved)
+        self.machine = WindowsServiceManager.machine_path()
+        self.copy(self.home, saved / "home")
+        self.copy(self.machine, saved / "machine")
         self.service = (scm.image, scm.name, scm.running)
         self.access = {path: list(entries) for path, entries in scm.access.items()}
 
     def restore(self) -> None:
-        self.clear(self.home)
-        self.copy(self.saved, self.home)
+        for folder, saved in ((self.home, "home"), (self.machine, "machine")):
+            self.clear(folder)
+            self.copy(self.saved / saved, folder)
         self.scm.image, self.scm.name, self.scm.running = self.service
         self.scm.access = {path: list(entries) for path, entries in self.access.items()}
 
@@ -4270,3 +5056,455 @@ def test_no_pairing_touches_what_a_cut_off_request_left(
         assert run(env, "remove") == 0
         assert box.scm.image is None and not OwnStage(env.root).left_over()
     assert 1 < number < 199
+
+
+class NativeStage:
+    """A native supervisor and stage process boundary driven by the real command."""
+
+    def __init__(self, env, argv, platform, hold, scm):
+        self.env, self.argv, self.platform, self.hold = env, argv, platform, hold
+        self.running, self.busy, self.unknown = True, False, False
+        self.answers = True
+        self.idle_service = "stopped"
+        self.actions = []
+        self.failure = self.stop_failure = self.start_failure = None
+        self.scm = scm
+        self.original_run = subprocess.run
+
+    def setup(self):
+        return run(self.env, *self.argv)
+
+    def remove(self):
+        return run(self.env, "remove")
+
+    def command(self, words, *args, **kwargs):
+        if list(words[1:2]) != ["server"]:
+            return self.original_run(words, *args, **kwargs)
+        operation = words[2]
+        if operation == "status":
+            state = "running" if self.running else "stopped"
+            service = "running" if self.running else self.idle_service
+            if self.unknown:
+                service = "unknown"
+            supervisor = "absent" if self.unknown else state
+            healthy = self.running and self.answers and not self.unknown
+            probe = "ok" if healthy else "no answer"
+            report = f"service_state: {service}\nsupervisor: {supervisor}\nprobe: {probe}\n"
+            return subprocess.CompletedProcess(words, 0 if healthy else 3, report, "")
+        self.actions.append(operation)
+        if operation == "stop":
+            assert AdvisorState.read(self.env.root).services_off
+            if self.stop_failure:
+                error, self.stop_failure = self.stop_failure, None
+                raise error
+            self.running = self.busy
+        else:
+            assert operation == "start" and AdvisorState.read(self.env.root).half is None
+            assert self.scm is None or self.scm.image is None, "the stage service still exists"
+            if self.start_failure:
+                return subprocess.CompletedProcess(words, 1, "", self.start_failure)
+            self.running = True
+        return subprocess.CompletedProcess(words, 0, "", "")
+
+    def load(self, original, *args):
+        self.actions.append("stage")
+        assert not self.running, "the stage loaded beside the native server"
+        if self.platform == "darwin":
+            assert self.hold.readlink() == self.env.root.resolve()
+        if self.failure:
+            raise self.failure
+        return original(*args)
+
+
+@pytest.fixture(params=["win32", "darwin"])
+def native_stage(env, request, monkeypatch, tmp_path, _no_real_advisor_machine_folder):
+    from dreamference.advisor import native_model_server
+
+    platform = request.param
+    scm = None
+    if platform == "win32":
+        scm = request.getfixturevalue("windows_scm")
+        stage, method = env.windows_service, "start"
+        argv = request.getfixturevalue("windows_setup")
+    else:
+        stage, method = env.engine, "load"
+        argv = ("setup", "--half", "0", "--peer", "stage-peer", "--keep-desktop")
+    node = tmp_path / "system-node"
+    node.mkdir()
+    native = NativeStage(env, argv, platform, tmp_path / "advisor-half", scm)
+    monkeypatch.setattr(native_model_server, "MAC_NODE", node)
+    monkeypatch.setattr(native_model_server, "MAC_HOLD", native.hold)
+    platform_view = SimpleNamespace(platform=platform, stderr=sys.stderr)
+    monkeypatch.setattr(native_model_server, "sys", platform_view)
+    monkeypatch.setattr(serve_only, "sys", platform_view)
+    monkeypatch.setattr(
+        native_model_server.NativeModelServer,
+        "_command",
+        staticmethod(_no_real_advisor_machine_folder),
+    )
+    load = getattr(stage, method)
+    monkeypatch.setattr(stage, method, lambda *args: native.load(load, *args))
+    monkeypatch.setattr(subprocess, "run", native.command)
+    return native
+
+
+def test_native_server_and_stage_never_hold_the_model_together(native_stage):
+    assert native_stage.setup() == 0
+    assert native_stage.actions == ["stop", "stage"]
+    assert native_stage.remove() == 0
+    assert native_stage.running and native_stage.actions[-1] == "start"
+    assert not native_stage.hold.is_symlink()
+
+
+@pytest.mark.parametrize("wipe", [False, True], ids=["unpair", "wipe"])
+def test_ending_a_native_pair_releases_its_stage_before_restoration(native_stage, wipe):
+    assert native_stage.setup() == 0
+    root = native_stage.env.root
+    peer = AdvisorState.read(root).peer
+    with LinkAuthorization.interval(
+        root, peer, lambda stage: {stage.state.peer}, end=True, wipe=wipe
+    ):
+        pass
+    assert native_stage.scm is None or native_stage.scm.image is None
+    assert AdvisorState.read(root).half is None and not native_stage.hold.is_symlink()
+    assert native_stage.running is not wipe
+    assert native_stage.actions == (["stop", "stage"] if wipe else ["stop", "stage", "start"])
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_native_server_returns_when_stage_load_fails(native_stage, interrupt):
+    native_stage.failure = KeyboardInterrupt() if interrupt else OSError("stage did not start")
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt):
+            native_stage.setup()
+    else:
+        assert native_stage.setup() == 1
+    assert native_stage.running and native_stage.actions == ["stop", "stage", "start"]
+    assert not AdvisorState.read(native_stage.env.root).services_off
+
+
+def test_native_server_returns_when_termination_cuts_off_setup(native_stage, monkeypatch):
+    def terminate(*args):
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler), "setup has no termination handler"
+        handler(signal.SIGTERM, None)
+
+    monkeypatch.setattr(native_stage, "load", terminate)
+    with pytest.raises(SystemExit) as ended:
+        native_stage.setup()
+    assert ended.value.code == 128 + signal.SIGTERM
+    assert native_stage.running and native_stage.actions == ["stop", "start"]
+
+
+@pytest.mark.parametrize("obstacle", ["busy", "unknown"])
+def test_native_stage_refuses_an_unconfirmed_stop(native_stage, obstacle):
+    setattr(native_stage, obstacle, True)
+    assert native_stage.setup() == 1
+    assert native_stage.running and "stage" not in native_stage.actions
+
+
+def test_native_server_stays_stopped_if_setup_found_it_stopped(native_stage):
+    native_stage.running = False
+    assert native_stage.setup() == native_stage.remove() == 0
+    assert native_stage.actions == ["stage"] and not native_stage.running
+    assert not native_stage.hold.is_symlink()
+
+
+def test_native_server_restart_failure_survives_a_removal_retry(native_stage):
+    assert native_stage.setup() == 0
+    native_stage.start_failure = "restart refused"
+    assert native_stage.remove() == 0
+    assert not native_stage.running and AdvisorState.read(native_stage.env.root).services_off
+    native_stage.start_failure = None
+    assert native_stage.remove() == 0
+    assert native_stage.running and not AdvisorState.read(native_stage.env.root).services_off
+
+
+def test_native_server_stop_cut_off_finishes_before_restart(native_stage):
+    native_stage.stop_failure = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        native_stage.setup()
+    assert native_stage.actions == ["stop", "stop", "start"] and native_stage.running
+
+
+def test_native_server_waits_for_a_stage_that_failed_to_unload(native_stage, monkeypatch):
+    setup = native_stage
+    owner, stop = (
+        (setup.env.windows_service, "stop") if setup.env.windows else (setup.env.engine, "unload")
+    )
+    original = getattr(owner, stop)
+
+    def cannot_stop(*args):
+        if "stage" in setup.actions:
+            raise OSError("stage still holds memory")
+        return original(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, stop, cannot_stop)
+        setup.failure = OSError("stage did not start")
+        assert setup.setup() == 1
+        assert not setup.running and AdvisorState.read(setup.env.root).services_off
+    assert setup.remove() == 0 and setup.running
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+@pytest.mark.parametrize("failure", ["two-interrupts", "timeout", "error"])
+def test_mac_restores_a_server_still_stopping(native_stage, monkeypatch, capsys, failure):
+    pending_reads = None
+    errors = {
+        "two-interrupts": [KeyboardInterrupt(), KeyboardInterrupt()],
+        "timeout": [subprocess.TimeoutExpired("ragon", 90)],
+        "error": [OSError("stop failed after shutdown began")],
+    }[failure]
+
+    def command(words, *args, **kwargs):
+        nonlocal pending_reads
+        if list(words[1:3]) == ["server", "stop"]:
+            native_stage.actions.append("stop")
+            pending_reads = 3
+            if errors:
+                raise errors.pop(0)
+        if list(words[1:3]) == ["server", "status"] and pending_reads is not None:
+            if pending_reads == 0:
+                native_stage.running = False
+                pending_reads = None
+            else:
+                pending_reads -= 1
+        if list(words[1:3]) == ["server", "start"]:
+            assert not native_stage.running, "the previous supervisor is still stopping"
+        return native_stage.command(words, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", command)
+    if failure == "two-interrupts":
+        with pytest.raises(KeyboardInterrupt):
+            native_stage.setup()
+    else:
+        assert native_stage.setup() == 1
+    if pending_reads is not None:
+        native_stage.running = False  # the accepted stop finishes after setup returned
+    output = capsys.readouterr().out
+    if not native_stage.running:
+        assert "native-model-server" in AdvisorState.read(native_stage.env.root).services_off
+        assert "Started again: the model server" not in output
+        assert "advisor remove" in output
+    assert native_stage.remove() == 0
+    assert native_stage.running and not AdvisorState.read(native_stage.env.root).services_off
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+def test_mac_setup_and_status_name_the_stopped_server(native_stage, capsys):
+    assert native_stage.setup() == 0
+    setup = capsys.readouterr().out
+    assert run(native_stage.env, "status") == 0
+    status = capsys.readouterr().out
+    assert not native_stage.running
+    for output in (setup, status):
+        off = next(
+            line.lower().split("off here:", 1)[1]
+            for line in output.splitlines()
+            if "off here:" in line.lower()
+        )
+        assert "the model server" in off
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+def test_mac_keeps_a_pending_stop_across_removal_attempts(native_stage, monkeypatch, capsys):
+    from dreamference.advisor import native_model_server
+
+    monkeypatch.setattr(native_model_server, "STOP_WAIT_S", 0)
+    native_stage.busy = True
+    assert native_stage.setup() == 1
+    assert native_stage.remove() == 0
+    state = AdvisorState.read(native_stage.env.root)
+    assert state.services_off == state.stopping == ["native-model-server"]
+    assert native_stage.hold.is_symlink() and "start" not in native_stage.actions
+    output = capsys.readouterr().out
+    assert "Started again: the model server" not in output
+    assert "ragon server stop" in output and "ragon-admin advisor remove" in output
+    native_stage.running = False
+    assert native_stage.remove() == 0
+    state = AdvisorState.read(native_stage.env.root)
+    assert not state.services_off and not state.stopping and not native_stage.hold.is_symlink()
+    assert native_stage.running and native_stage.actions.count("start") == 1
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+@pytest.mark.parametrize("operation", ["remove", "rollback", "already started"])
+def test_mac_acknowledges_a_supervisor_loading_its_model(native_stage, capsys, operation):
+    native_stage.answers = False
+    if operation == "rollback":
+        native_stage.failure = OSError("stage load failed")
+        assert native_stage.setup() == 1
+    else:
+        assert native_stage.setup() == 0
+        if operation == "already started":
+            native_stage.start_failure = "start refused"
+            assert native_stage.remove() == 0
+            assert "Could not start the model server" in capsys.readouterr().out
+            native_stage.running = True  # another caller has since started it
+        capsys.readouterr()
+        assert native_stage.remove() == 0
+    output = capsys.readouterr().out.lower()
+    assert "model server is starting" in output and "could not start" not in output
+    assert native_stage.running and native_stage.actions.count("start") == 1
+    assert not AdvisorState.read(native_stage.env.root).services_off
+    assert not native_stage.hold.is_symlink()
+    native_stage.answers = True
+    assert run(native_stage.env, "status") == 3
+    assert "nobody saw it run again" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+def test_mac_keeps_the_hold_if_it_cannot_record_the_stop(native_stage, monkeypatch):
+    from dreamference.advisor import native_model_server
+
+    monkeypatch.setattr(native_model_server, "STOP_WAIT_S", 0)
+    native_stage.busy = True
+    assert native_stage.setup() == 1
+    native_stage.running = False
+    write = AdvisorState.write
+
+    def full_disk(state, root):
+        if state.services_off and not state.stopping:
+            raise OSError("no space to record the confirmed stop")
+        write(state, root)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AdvisorState, "write", full_disk)
+        assert native_stage.remove() == 0
+    assert native_stage.hold.is_symlink() and "start" not in native_stage.actions
+    assert AdvisorState.read(native_stage.env.root).stopping == ["native-model-server"]
+    assert native_stage.remove() == 0
+    assert native_stage.running and not AdvisorState.read(native_stage.env.root).services_off
+
+
+@pytest.fixture(
+    params=["running", "stopping", "advisor stopped", "user stopped", "reboot", "debt", "cold"]
+)
+def mac_lifecycle(native_stage, monkeypatch, capsys, request):
+    from dreamference.advisor import native_model_server
+
+    initial, stage = request.param, native_stage
+    monkeypatch.setattr(native_model_server, "STOP_WAIT_S", 0)
+    if initial in {"advisor stopped", "reboot", "debt"}:
+        assert stage.setup() == 0
+    if initial == "reboot":
+        stage.idle_service = "waiting"
+    elif initial == "debt":
+        stage.start_failure = "start refused"
+        assert stage.remove() == 0
+        stage.start_failure = None
+    elif initial == "stopping":
+        stage.busy = True
+        assert stage.setup() == 1
+    elif initial == "user stopped":
+        stage.running = False
+    elif initial == "cold":
+        stage.answers = False
+
+    stage.actions.clear()
+    capsys.readouterr()
+    return initial, stage
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+def test_mac_native_status(mac_lifecycle, capsys):
+    initial, stage = mac_lifecycle
+    before = AdvisorState.read(stage.env.root)
+    was_running = stage.running
+    was_held = stage.hold.is_symlink()
+    installed = initial in {"advisor stopped", "reboot"}
+    assert run(stage.env, "status") == (0 if installed else 3)
+    output = capsys.readouterr().out.lower()
+    if installed:
+        assert any(
+            "the model server" in line for line in output.splitlines() if "off here:" in line
+        )
+    elif before.services_off:
+        assert "the model server" in output and "advisor remove" in output
+    else:
+        assert "not set up" in output
+    assert AdvisorState.read(stage.env.root) == before and not stage.actions
+    assert stage.running == was_running and stage.hold.is_symlink() == was_held
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+def test_mac_native_setup(mac_lifecycle, capsys):
+    initial, stage = mac_lifecycle
+    was_running = stage.running
+    assert stage.setup() == int(initial == "stopping")
+    state = AdvisorState.read(stage.env.root)
+    assert bool(state.services_off) == (initial != "user stopped")
+    assert bool(state.stopping) == (initial == "stopping")
+    assert stage.hold.is_symlink()
+    if initial == "stopping":
+        assert stage.running and "stage" not in stage.actions
+        assert "has not stopped" in capsys.readouterr().out
+    else:
+        assert not stage.running and state.installed
+        assert stage.actions == (["stop", "stage"] if was_running else ["stage"])
+        assert "the model server" in capsys.readouterr().out.lower()
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+def test_mac_native_remove(mac_lifecycle, capsys):
+    initial, stage = mac_lifecycle
+    before = AdvisorState.read(stage.env.root)
+    assert stage.remove() == 0
+    output = capsys.readouterr().out.lower()
+    state = AdvisorState.read(stage.env.root)
+    assert "advisor removed" in output and not state.installed
+    if initial == "stopping":
+        assert state.services_off and state.stopping and stage.hold.is_symlink()
+        assert not stage.actions and "ragon server stop" in output
+    else:
+        assert not state.services_off and not state.stopping and not stage.hold.is_symlink()
+        assert stage.running == (initial != "user stopped")
+        assert stage.actions == (["start"] if before.services_off else [])
+        if before.services_off:
+            assert "started again: the model server" in output
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+@pytest.mark.parametrize("command", ["remove", "setup"])
+def test_mac_reboot_completes_an_interrupted_stop(native_stage, monkeypatch, capsys, command):
+    from dreamference.advisor import native_model_server
+
+    monkeypatch.setattr(native_model_server, "STOP_WAIT_S", 0)
+    native_stage.busy = True
+    assert native_stage.setup() == 1
+    native_stage.running = native_stage.busy = False
+    native_stage.idle_service = "waiting"
+    if command == "setup":
+        assert native_stage.setup() == 0
+        state = AdvisorState.read(native_stage.env.root)
+        assert not state.stopping and state.services_off == ["native-model-server"]
+        assert state.installed and not native_stage.running and native_stage.hold.is_symlink()
+    capsys.readouterr()
+    assert native_stage.remove() == 0
+    state = AdvisorState.read(native_stage.env.root)
+    assert native_stage.running and not state.stopping and not state.services_off
+    assert not native_stage.hold.is_symlink() and native_stage.actions.count("start") == 1
+    assert "Started again: the model server" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+@pytest.mark.parametrize(
+    ("service", "supervisor", "probe"),
+    [("running", "absent", "no answer"), ("waiting", "stale", "ok"), ("unknown", "absent", "ok")],
+)
+def test_mac_restore_requires_evidence_of_a_supervisor(
+    native_stage, monkeypatch, capsys, service, supervisor, probe
+):
+    assert native_stage.setup() == 0
+
+    def command(words, *args, **kwargs):
+        if words[1:3] == ["server", "status"] and native_stage.running:
+            report = f"service_state: {service}\nsupervisor: {supervisor}\nprobe: {probe}\n"
+            return subprocess.CompletedProcess(words, 3, report, "")
+        return native_stage.command(words, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", command)
+    assert native_stage.remove() == 0
+    assert "Could not start the model server" in capsys.readouterr().out
+    assert AdvisorState.read(native_stage.env.root).services_off

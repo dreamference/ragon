@@ -28,7 +28,6 @@ import json
 import os
 import platform
 import secrets
-import shutil
 import socket
 import stat
 import subprocess
@@ -131,12 +130,10 @@ def _gate_down(host: str, node_id: str) -> bool:
 
 
 def _admin_argv(*args: str) -> list[str]:
-    """`ragon-admin <args>`: the user's install (as `ragon web` runs it), else the one on PATH."""
-    installed = Path("~/.local/bin/ragon-admin").expanduser()
-    program = (
-        str(installed) if installed.exists() else (shutil.which("ragon-admin") or "ragon-admin")
-    )
-    return [program, *args]
+    """`ragon-admin <args>` by the path of this node's own program: PATH may not name it."""
+    from dreamference.node.node_serve import NodeServe
+
+    return [NodeServe.admin_executable(), *args]
 
 
 def _spawn_detached(argv: list[str]) -> None:
@@ -165,6 +162,15 @@ def restart_argv(port: int) -> list[str]:
     program = _admin_argv()[0]
     script = '"$0" server stop --port "$1"; exec "$0" server start --port "$1"'
     return ["/bin/sh", "-c", script, program, str(port)]
+
+
+def start_server(port: int) -> None:
+    """Runs `server start --port P` on its own, with its output in RESTART_LOG.
+
+    Raises:
+        OSError: The command did not start.
+    """
+    _spawn_detached(_admin_argv("server", "start", "--port", str(port)))
 
 
 def _model_port() -> int:
@@ -454,6 +460,7 @@ class Emergency:
         primary, address = self._primary()
         port = self.model_port()
         secondary = bool(primary)
+        half = self._half_refusal()
         greyed = (
             self._greyed() if secondary else {"reason": MESSAGES["not_secondary"], "command": None}
         )
@@ -461,6 +468,8 @@ class Emergency:
             verb: {"available": greyed is None, **(greyed or {"reason": None, "command": None})}
             for verb in ("restart", "promote")
         }
+        if greyed is None and half:
+            actions["restart"] = {"available": False, "reason": half, "command": None}
         return {
             "ok": True,
             "node": self.own_id() or None,
@@ -486,9 +495,16 @@ class Emergency:
         greyed = self._greyed()
         return None if greyed is None else greyed["reason"]
 
+    @staticmethod
+    def _half_refusal() -> str | None:
+        """Why the model server of an advisor machine is not started, or None on another machine."""
+        from dreamference.advisor.serve_only import NO_SERVER, AdvisorServeOnly
+
+        return NO_SERVER if AdvisorServeOnly.on() else None
+
     def restart(self, code: str) -> dict[str, Any]:
         """Restart the model server with its configured options, after a valid code."""
-        refused = self._refusal() or self._code_refusal(code)
+        refused = self._refusal() or self._half_refusal() or self._code_refusal(code)
         if refused:
             return {"ok": False, "error": refused}
         port = self.model_port()

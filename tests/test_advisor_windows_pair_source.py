@@ -3,6 +3,7 @@
 import hashlib
 import json
 import shutil
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 from types import SimpleNamespace
@@ -254,6 +255,23 @@ def test_a_computer_that_packs_other_bytes_is_refused_at_the_first_file(pair, mo
     assert pair.checkpoint.weights() == ["part-0.safetensors"]
     assert not [name for name in held(pair) if name.startswith("stage-")]
     assert pair.scm.image is None
+
+
+def test_a_computer_that_cannot_pack_is_refused_before_any_download(pair, monkeypatch, capsys):
+    """Trackers #3150 and #3659: no packed half is published, so without PyTorch there is none."""
+    monkeypatch.setitem(sys.modules, "torch", None)
+    assert setup(pair) == 1
+    said = capsys.readouterr().out
+    assert "PyTorch does not load" in said and "no packed half is published" in said
+    assert "Nothing was switched" in said
+    assert pair.checkpoint.served == [] and held(pair) == {}
+    assert pair.scm.image is None
+
+
+def test_a_half_that_is_already_packed_needs_no_pytorch(pair, monkeypatch):
+    assert setup(pair) == 0
+    monkeypatch.setitem(sys.modules, "torch", None)
+    assert setup(pair) == 0
 
 
 def test_a_checkpoint_that_is_not_the_pinned_one_is_not_packed(pair, capsys):

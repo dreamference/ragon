@@ -51,6 +51,8 @@ def parts(tmp_path) -> dict[str, Path]:
         "ragon-image-search.exe",
         "ragon-forge.exe",
         ws.GPU_LIBRARY,
+        "ragon-admin.exe",
+        "advisor-runtime/python312.dll",
     )
     siglip = _put(tmp_path / "siglip", *(file["name"] for file in ws.siglip_files()))
     notices = _put(tmp_path / "licences", *(file["name"] for file in ws.NOTICES))
@@ -112,6 +114,13 @@ def test_a_part_without_a_file_the_node_needs_is_refused(parts, part, name):
     with pytest.raises(SystemExit) as refused:
         ws.assemble(**parts)
     assert Path(name).name in str(refused.value)
+
+
+@pytest.mark.parametrize("missing", ["ragon-admin.exe", "advisor-runtime/python312.dll"])
+def test_node_package_refuses_a_missing_advisor_command_or_runtime(parts, missing):
+    (parts["programs"] / missing).unlink()
+    with pytest.raises(SystemExit, match=re.escape(missing)):
+        ws.assemble(**parts)
 
 
 def test_two_parts_with_the_same_file_are_refused(parts):

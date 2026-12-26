@@ -15,6 +15,7 @@ from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.link_authorization import (
     ACCESS_STAYS,
     LEFT_OVER,
+    NOT_ALLOWED,
     LinkAuthorization,
 )
 from dreamference.advisor.link_binding import (
@@ -25,20 +26,24 @@ from dreamference.advisor.link_binding import (
     LinkBinding,
 )
 from dreamference.advisor.model_hash_error import ModelHashError
+from dreamference.advisor.native_model_server import NATIVE_SERVER, NativeModelServer
+from dreamference.advisor.native_node import WINDOWS_LATER
+from dreamference.advisor.optional_output import OptionalOutput
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.process_engine import LINK_PORT
 from dreamference.advisor.registered_stage import RegisteredStage
-from dreamference.advisor.serve_only import RECORD_HERE, AdvisorServeOnly
+from dreamference.advisor.serve_only import RECORD_HERE, UNREADABLE, AdvisorServeOnly
+from dreamference.advisor.setup_signals import SetupSignals
 from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.stage_layout import PAIR
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.state import PEER_RE, AdvisorState
 from dreamference.advisor.store import CHANGED, ModelStore
 from dreamference.advisor.system import TEXT_TARGET
-from dreamference.advisor.windows_pair_files import SERVES, WindowsPairFiles
+from dreamference.advisor.windows_pair_files import SERVES, STARTING, STOPPED, WindowsPairFiles
 from dreamference.advisor.windows_service_manager import LINK_RULE, WindowsServiceManager
 
-WINDOWS_DISABLED: Final = "Enable [features] advisor_windows_pair for Windows Advisor Preview."
+WINDOWS_DISABLED: Final = f"{WINDOWS_LATER} Nothing was changed."
 _STOP: Final = "stop"
 WINDOWS_SPLIT: Final = "24"  # the first layer of half 1 in the packed halves
 WITHOUT_ADVICE: Final = "Sessions can continue without advice."
@@ -68,7 +73,27 @@ CHAIN_OFF: Final = (
     f"no session asks it. To free its memory: {REMOVE_HINT}"
 )
 KEYS_FAILED: Final = "❌ The pair link keys could not be set up: {error}. Nothing was switched."
-READINGS: Final = 2  # a service that was replaced during a reading is read once more
+ENGINE_STAYS: Final = (
+    "❌ Not everything could be put back: {problem}. The setup stays on record, and what it stopped stays "
+    f"off, because the memory is not free. Run: {REMOVE_HINT}"
+)
+WAITING: Final = (
+    "An earlier setup stopped {services}, and nobody saw it run again since. "
+    f"`{REMOVE_HINT}` starts it again."
+)
+LOST: Final = (
+    "The record of the earlier setup cannot be read, so what it stopped is not known. Once this machine "
+    "has no half of the advisor model, `ragon-admin server start` starts the model server and "
+    "`ragon-admin forge on` the code forge, if it had one."
+)
+LOST_DESKTOP: Final = (
+    "A desktop that it turned off comes back with `sudo systemctl set-default graphical.target`."
+)
+CUT_OFF: Final = (
+    f"A setup was cut off here, or one still runs. If none runs, `{REMOVE_HINT}` starts again what it "
+    "stopped."
+)
+READINGS: Final = 2  # a service that was restarted or replaced during a reading is read once more
 STEP_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
 
 
@@ -172,6 +197,7 @@ class AdvisorService:
         with LinkAuthorization.lock(self.env.root):
             if not self._unchanged():
                 return 1
+            self._say_lost()
             state = AdvisorState.read(self.env.root)
             chain = machines if layout.stages > PAIR.stages else None
             state.begin_setup(half, peer["name"], peer["node"], link, chain)
@@ -265,13 +291,18 @@ class AdvisorService:
         state.installed = False  # until this half listens
         state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
         state.build, state.split = self.env.engine.identity()
-        try:
-            self._bring_up(state, own, [each["key"] for each in machines], keep_desktop)
-        except BaseException as error:
-            self._undo(before, error, state.services_off)
-            if isinstance(error, STEP_ERRORS):
-                return 1
-            raise
+        with SetupSignals() as signals:
+            try:
+                try:
+                    self._bring_up(state, own, [each["key"] for each in machines], keep_desktop)
+                finally:
+                    signals.hold_off()
+            except BaseException as error:
+                with OptionalOutput.of_this_program():
+                    self._undo(before, error, state)
+                if isinstance(error, STEP_ERRORS):
+                    return 1
+                raise
         done = f"set up ({self.env.layout.called(state.half)}, link {state.link})"
         if state.machines:
             return self._chain_set_up(state, done)
@@ -327,27 +358,44 @@ class AdvisorService:
             self._text_only(state, on=True)
         state.write(root)  # the engine reads the peer from here
         AdvisorServeOnly(root, self.say).turn_off(state)  # the model needs their memory
-        self.say(
-            f"Starting {self.env.layout.called(half)}; loading the model can take some minutes."
-        )
-        engine.load(self.store.dir, half)
+        self._load(half)
         state.url, state.ca_file = engine.endpoint()
         LinkBinding.write(root, state.peer, state.url, state.ca_file)
         state.installed = True
         state.write(root)
 
-    def _undo(self, before: SetupSnapshot, error: BaseException, off: list[str]) -> None:
-        """Puts this box back as it was before a setup that failed, an earlier engine included."""
+    def _load(self, half: int) -> None:
+        """Loads this machine's part of the model, unless a model server holds the memory.
+
+        Raises:
+            RuntimeError: A model server still runs, or nobody can tell.
+        """
+        AdvisorServeOnly(self.env.root, self.say).refuse_beside_a_server()
+        self.say(
+            f"Starting {self.env.layout.called(half)}; loading the model can take some minutes."
+        )
+        self.env.engine.load(self.store.dir, half)
+
+    def _undo(self, before: SetupSnapshot, error: BaseException, failed: AdvisorState) -> None:
+        """Puts this box back as it was before a setup that failed, an earlier engine included.
+
+        An engine that does not stop still holds the memory, so then nothing else is put back: the
+        record stays for `advisor remove`, and keeps every model server off until that worked.
+        """
         self.say(f"❌ Advisor setup failed: {str(error) or type(error).__name__}.")
+        try:
+            self.env.engine.unload()
+        except STEP_ERRORS as problem:
+            self.say(ENGINE_STAYS.format(problem=problem))
+            return
         steps: list[Callable[[], None]] = [
-            self.env.engine.unload,
-            before.restore_files,
+            lambda: before.restore_files(failed),
             lambda: before.restore_target(self.env.system),
-            lambda: self._services_again(off),
+            AdvisorServeOnly(self.env.root, self.say).turn_on_again,
         ]
         half = before.state.half
         if before.state.installed and half is not None:
-            steps.append(lambda: self.env.engine.load(self.store.dir, half))
+            steps.append(lambda: self._load(half))
         clean = True
         for step in steps:
             try:
@@ -360,14 +408,6 @@ class AdvisorService:
                 "The boot target, the pairing files and any earlier setup are as they were before. "
                 "The downloaded model is kept."
             )
-
-    def _services_again(self, off: list[str]) -> None:
-        """Starts what a failed setup stopped; with an earlier setup put back it stays off, on record."""
-        state = AdvisorState.read(self.env.root)
-        if state.services_off != off:
-            state.services_off = off
-            state.write(self.env.root)
-        AdvisorServeOnly(self.env.root, self.say).turn_on_again()
 
     def _text_only(self, state: AdvisorState, on: bool) -> None:
         system = self.env.system
@@ -400,9 +440,16 @@ class AdvisorService:
     def text_only(self, on: bool) -> int:
         """Switches the box to text-only (`on`) or back; records what it changed."""
         if self.env.windows:
-            self.say("The Advisor text-only setting is available on systemd hosts.")
+            self.say(
+                "The Advisor text-only setting is available on systemd hosts."
+                if self.env.windows_pair_enabled
+                else WINDOWS_DISABLED
+            )
             return 1
         with LinkAuthorization.lock(self.env.root):  # a setup or remove writes the same record
+            if AdvisorState.damaged(self.env.root):
+                self.say(f"❌ {UNREADABLE}")
+                return 1
             state = AdvisorState.read(self.env.root)
             self._text_only(state, on=on)
             state.write(self.env.root)
@@ -476,21 +523,39 @@ class AdvisorService:
         return whole
 
     def _not_set_up(self, missing: str = "") -> int:
+        how = "Run: ragon-admin advisor setup --half {0,1} --peer NAME"
+        if self.env.windows and not self.env.windows_pair_enabled:
+            how = WINDOWS_LATER
         self.say(
             f"Advisor (Preview): not available on this box: {missing}."
             if missing
-            else "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
+            else f"Advisor (Preview): not set up. {how}"
         )
         if self.env.chain is not None:
             self.say("With three Macs, on each of them: ragon-admin advisor setup --machines A B C")
         if self.store.present():
             self.say("model: present (kept from an earlier setup)")
+        if not self.env.windows:
+            self._say_unfinished()
         if OwnStage(self.env.root, self.env.windows_service).left_over():
             self.say(LEFT_OVER)
         return 3
 
+    def _say_unfinished(self) -> None:
+        """Says what a setup or a removal that was cut off left behind, and what ends it."""
+        others = AdvisorServeOnly(self.env.root)
+        if AdvisorState.damaged(self.env.root):
+            self.say(UNREADABLE)
+        elif others.on(self.env.root):
+            self.say(CUT_OFF)
+        elif services := others.waiting():
+            self.say(WAITING.format(services=services))
+
     def remove(self, purge: bool = False) -> int:
         """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
+        if self.windows_has_none():
+            self.say(WINDOWS_DISABLED)
+            return 0
         with LinkAuthorization.lock(self.env.root) as box_held:
             return self._remove(purge, box_held=box_held)
 
@@ -498,10 +563,18 @@ class AdvisorService:
         state = AdvisorState.read(self.env.root)
         if self.env.windows:
             return self._windows_remove(state, purge, box_held=box_held)
+        self._say_lost()
         self.env.engine.unload()
         if state.previous_target:
             self._text_only(state, on=False)
         return self._forget(state, purge)
+
+    def _say_lost(self) -> None:
+        """Before a record that cannot be read is replaced: says what nobody can put back from it."""
+        if AdvisorState.damaged(self.env.root):
+            self.say(f"⚠️  {LOST}")
+            if self.env.layout.text_only:
+                self.say(LOST_DESKTOP)
 
     def _forget(self, state: AdvisorState, purge: bool) -> int:
         """Records that nothing is set up here; deletes the model with `purge`.
@@ -557,14 +630,37 @@ class AdvisorService:
                 state.files = self.store.inventory()
                 state.manifest = self.env.stage_manifest or self.env.manifest_sha256 or ""
                 self._register_windows_stage(manager, state, peer_key, registered)
-                if self.windows_control("start"):
-                    return 1
+                self._start_windows_stage(state, registered)
         except (RuntimeError, OSError, ValueError) as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
         self.say(PREVIEW_NOTE)
         return 0
+
+    def _start_windows_stage(self, state: AdvisorState, registered: bool) -> None:
+        """Stop the native model before starting the stage registered under the box lock."""
+        others = AdvisorServeOnly(self.env.root, self.say)
+        checked = False
+        with SetupSignals() as signals:
+            try:
+                if NativeModelServer.here():
+                    others.turn_off(state)
+                    others.refuse_beside_a_server()
+                checked = True
+                if self.windows_control("start"):
+                    raise OSError("The Windows Advisor stage did not start.")
+            except BaseException:
+                signals.hold_off()
+                undo = not checked or NATIVE_SERVER in state.services_off
+                if undo and not registered:
+                    self._undo_new_windows_stage(state)
+                raise
+
+    def _undo_new_windows_stage(self, state: AdvisorState) -> None:
+        """Remove the new stage before its displaced model server can restart."""
+        with OptionalOutput.of_this_program():
+            self._windows_remove(state, False, box_held=True)
 
     def _windows_manager(self, peer: str) -> WindowsServiceManager:
         """The service manager, once all that needs no look at the box allows a setup.
@@ -683,10 +779,46 @@ class AdvisorService:
             state.write(self.env.root)
             raise
 
+    def windows_has_none(self, *, stopping: bool = False) -> bool:
+        """Whether this is a Windows box with the preview off and nothing here to stop or to remove.
+
+        Then the command does not take the lock, which makes files. The box's folder, a lock file and a
+        record that names no setup prove nothing: they outlive a removal.
+
+        Args:
+            stopping: Only a registered stage and an open offer count, for a stop ends nothing else.
+
+        Raises:
+            OSError: The service manager did not answer, or only an administrator can tell.
+        """
+        manager = self.env.windows_service
+        if not self.env.windows or self.env.windows_pair_enabled or manager is None:
+            return False
+        if manager.exists() or (not stopping and self._profile_has_parts()):
+            return False
+        try:
+            return not (manager.offers() if stopping else manager.has_folders())
+        except PermissionError as error:
+            raise OSError(f"{WINDOWS_LATER} {NOT_ALLOWED}") from error
+
+    def _profile_has_parts(self) -> bool:
+        """Whether this profile keeps something of a setup that a removal ends or deletes."""
+        root = self.env.root
+        state = AdvisorState.read(root)
+        return (
+            AdvisorState.damaged(root)
+            or state.installed
+            or state.half is not None
+            or bool(state.setup_id or state.services_off)
+            or any((root / name).exists() for name in LINK_FILES)
+            or self.store.present()
+        )
+
     def windows_control(self, operation: str) -> int:
         """Run a local Windows service action, allowing stop with the preview disabled.
 
-        A start offers the half to the paired peer; a stop with the preview disabled ends the offer.
+        A start offers the half to the paired peer; a stop with the preview disabled ends the offer,
+        also one that has no stage.
         """
         manager = self.env.windows_service
         if manager is None or (operation != _STOP and not self.env.windows_pair_enabled):
@@ -694,19 +826,26 @@ class AdvisorService:
             return 1
         actions = {"start": manager.start, _STOP: manager.stop, "restart": manager.restart}
         try:
+            if self.windows_has_none(stopping=True):
+                self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
+                return 1
             with LinkAuthorization.lock(self.env.root):
                 stage = OwnStage(self.env.root, manager)
+                only_offer = not self.env.windows_pair_enabled and not stage.registered
                 refusal = self._not_ours(stage) if stage.registered and not stage.ours() else ""
-                if not stage.registered or (
+                if (not stage.registered and not only_offer) or (
                     operation != _STOP and not refusal and not stage.state.installed
                 ):
                     refusal = "Set up the Windows Advisor stage first."
                 if refusal:
                     self.say(f"{refusal} {WITHOUT_ADVICE}")
                     return 1
+                if operation != _STOP and NativeModelServer.here():
+                    AdvisorServeOnly(self.env.root, self.say).refuse_beside_a_server()
                 if operation != _STOP:
                     self._offer_to_peer(manager)
-                actions[operation]()
+                if not only_offer:
+                    actions[operation]()
                 if not self.env.windows_pair_enabled:
                     manager.withdraw()
         except OSError as error:
@@ -756,15 +895,23 @@ class AdvisorService:
                 if not stage.ours():
                     self.say(f"{self._not_ours(stage)} {WITHOUT_ADVICE}")
                     return 1
-                running = manager.healthy()
+                start = manager.running_start()
                 whole = InstalledStage(self.env.root, stage.state.program).record()
-                if OwnStage(self.env.root, manager).registered == stage.registered:
-                    said = WindowsPairFiles(manager).health() if running else ("", "")
-                    return self._say_windows(stage.state, running, said, whole is not None)
+                pair = WindowsPairFiles(manager)
+                said = pair.health(stage.state, start) if start else (STOPPED, "")
+                # What was read is of one setup and one start only if both are still the same.
+                if (
+                    OwnStage(self.env.root, manager).registered == stage.registered
+                    and manager.running_start() == start
+                ):
+                    return self._say_windows(stage.state, start != "", said, whole is not None)
         except OSError as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
-        self.say(f"The Windows Advisor stage was replaced meanwhile. Ask again. {WITHOUT_ADVICE}")
+        self.say(
+            f"The Windows Advisor stage was restarted or replaced meanwhile. Ask again. "
+            f"{WITHOUT_ADVICE}"
+        )
         return 1
 
     def _say_windows(
@@ -775,7 +922,7 @@ class AdvisorService:
             self.say(f"Advisor (Preview): stage {state.half}, peer {state.peer}, link {state.link}")
         self.say(f"Windows service: {'running' if running else 'unavailable'}.")
         half, (health, why) = state.half or 0, said
-        serves = health == SERVES[half]
+        serves = health in SERVES[half]
         self.say(f"Stage {half} on this box: {self._health(health, why, half)}.")
         if half == 0:
             other = "connected" if serves else "not connected"
@@ -796,12 +943,15 @@ class AdvisorService:
         words = {
             "up": "ready, and connected to the other half",
             "listening": "ready, and waiting for stage 0",
-            "down": "loaded, but without the other half",
+            "down": "loaded, but without the other half"
+            if half == 0
+            else "ready, and waiting for stage 0",
             "loaded": "loaded, and connecting to the other half",
             "loading": "loading the model",
-            "starting": "starting",
+            STARTING: "starting",
+            STOPPED: "not running",
         }
-        text = words.get(health, "not running")
+        text = words.get(health, "not known")
         return f"{text} ({why})" if why else text
 
     def _windows_remove(self, state: AdvisorState, purge: bool, *, box_held: bool) -> int:

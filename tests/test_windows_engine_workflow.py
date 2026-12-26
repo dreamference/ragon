@@ -300,17 +300,22 @@ class Runner:
     def stage(self, name: str, data: bytes) -> None:
         (self.staged / name).write_bytes(data)
 
-    def run(self, version: str, pinned: str) -> tuple[int, str]:
-        files = {
+    def hashes(self) -> dict[str, str]:
+        return {
             path.name: hashlib.sha256(path.read_bytes()).hexdigest()
             for path in self.staged.iterdir()
         }
+
+    def run(
+        self, version: str, pinned: str, files: dict[str, str] | None = None
+    ) -> tuple[int, str]:
+        """Args: files: What the pin names; what is staged now when None."""
         pin = {
             "version": pinned,
             "engine_commit": "0" * 40,
             "input_dir": str(self.staged),
             "proven_zip_sha256": "0" * 64,
-            "files": files,
+            "files": self.hashes() if files is None else files,
         }
         (self.folder / ".github" / PIN.name).write_text(json.dumps(pin), encoding="utf-8")
         temp = self.folder / "temp"
@@ -332,6 +337,10 @@ class Runner:
         path = self.folder / "dist" / f"ragon-engine-{version}-windows-gfx1151.zip"
         with zipfile.ZipFile(path) as opened:
             return set(opened.namelist())
+
+
+def no_archive(folder: Path) -> bool:
+    return not (folder / "dist").exists() and not list(folder.rglob("*.zip"))
 
 
 @needs_pwsh
@@ -372,6 +381,68 @@ def test_a_dll_that_only_the_advisors_program_loads_must_be_staged(tmp_path):
     (runner.staged / "crypto.dll").unlink()
     code, said = runner.run("0.9.12", "0.9.12")
     assert code != 0 and "crypto.dll (imported by link.dll)" in said, said
+
+
+@needs_pwsh
+@pytest.mark.parametrize("name", [ADVISOR, "link.dll"])
+def test_a_staged_file_that_is_not_the_pinned_one_stops_the_build(tmp_path, name):
+    """Tracker #3152: the Advisor's program and its DLLs are held to the pin like the engine."""
+    runner = Runner(tmp_path)
+    files = runner.hashes()
+    runner.stage(name, (runner.staged / name).read_bytes() + b"other")
+    code, said = runner.run("0.9.12", "0.9.12", files)
+    assert code != 0 and f"::error::{name} is " in said and f"the pin is {files[name]}" in said, (
+        said
+    )
+    assert not (tmp_path / "dist").exists()
+
+
+@needs_pwsh
+@pytest.mark.parametrize("version", ["0.9.12", "0.9.12-rc.1", "0.9.12-dev.7"])
+@pytest.mark.parametrize("missing", [[ADVISOR], ["link.dll"], [ADVISOR, "link.dll", "crypto.dll"]])
+def test_pinned_files_that_are_not_staged_are_named_and_stop_the_build(tmp_path, missing, version):
+    """Tracker #3152: a file count alone does not say that the Advisor's program is the one missing."""
+    runner = Runner(tmp_path)
+    files = runner.hashes()
+    for name in missing:
+        (runner.staged / name).unlink()
+    code, said = runner.run(version, "0.9.12", files)
+    error = next(line for line in said.splitlines() if line.startswith("::error::"))
+    assert code != 0 and "which the pin names" in error, said
+    assert {name for name in files if name in error} == set(missing), said
+    assert no_archive(tmp_path)
+
+
+@needs_pwsh
+def test_a_missing_program_is_named_also_when_another_staged_file_is_the_wrong_one(tmp_path):
+    runner = Runner(tmp_path)
+    files = runner.hashes()
+    (runner.staged / ADVISOR).unlink()
+    runner.stage("engine.dll", program("other.dll"))
+    code, said = runner.run("0.9.12", "0.9.12", files)
+    assert code != 0 and ADVISOR in said, said
+    assert no_archive(tmp_path)
+
+
+@needs_pwsh
+@pytest.mark.parametrize("version", ["0.9.12", "0.9.12-rc.1"])
+def test_a_release_on_the_pin_of_an_engine_before_the_advisor_names_both_faults(tmp_path, version):
+    """Tracker #3152: the new version number alone would not make this pin a complete one."""
+    runner = Runner(tmp_path)
+    for name in (ADVISOR, "link.dll", "crypto.dll"):
+        (runner.staged / name).unlink()
+    code, said = runner.run(version, "0.9.11")
+    assert code != 0 and "pins the engine of 0.9.11, not 0.9.12" in said, said
+    assert f"does not name {ADVISOR}" in said, said
+    assert no_archive(tmp_path)
+
+
+@needs_pwsh
+def test_a_pin_of_another_release_that_names_the_program_is_refused_for_its_version(tmp_path):
+    code, said = Runner(tmp_path).run("0.9.13", "0.9.12")
+    assert code != 0 and "pins the engine of 0.9.12, not 0.9.13" in said, said
+    assert "does not name" not in said, said
+    assert no_archive(tmp_path)
 
 
 @needs_pwsh

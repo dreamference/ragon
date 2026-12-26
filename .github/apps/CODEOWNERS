@@ -1222,6 +1222,9 @@
 /.github/workflows/launcher-macos.yml           @dreamference/release @dreamference/quality
 /.github/workflows/rel11-windows-sidecars.yml   @dreamference/release @dreamference/quality
 /.github/workflows/windows-sidecars.yml          @dreamference/release @dreamference/quality
+/.github/ci-requirements/windows-advisor-builder.txt @dreamference/release
+/.github/ci-requirements/windows-advisor.txt     @dreamference/release
+/scripts/package_windows_advisor.py              @dreamference/release
 /scripts/windows_sidecars.py                     @dreamference/release
 /scripts/windows/vcpkg_checkout.py                @dreamference/release @dreamference/quality
 /tests/test_vcpkg_checkout.py                     @dreamference/release @dreamference/quality
@@ -1444,6 +1447,7 @@
 /tests/test_model_gate_control_content_length.py @dreamference/models @dreamference/nodes
 /tests/test_advisor_serve_only.py               @dreamference/nodes
 /tests/test_advisor_start_memory.py             @dreamference/nodes
+/dreamference/advisor/native_model_server.py    @dreamference/nodes
 /dreamference/advisor/serve_only.py              @dreamference/nodes
 /tests/test_advisor_command.py                  @dreamference/nodes
 /tests/test_advisor_link_nan.py                  @dreamference/nodes

@@ -173,6 +173,13 @@ jobs:
         with:
           pattern: windows-sidecars-part-*
           path: parts
+      - name: Build the node's ragon-admin and private runtime
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --require-hashes --only-binary=:all: -r .github/ci-requirements/windows-advisor-builder.txt
+          python scripts/package_windows_advisor.py advisor
+          Move-Item advisor/* parts/windows-sidecars-part-programs/ship/
       - name: Pack
         shell: pwsh
         env:

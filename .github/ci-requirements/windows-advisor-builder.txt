@@ -1,0 +1,1 @@
+installer==1.1.0 --hash=sha256:f55f5728ff61d3dd54dbc5a397cf3f7307cb64b180c20b72afbebf01c9e2c8a0
