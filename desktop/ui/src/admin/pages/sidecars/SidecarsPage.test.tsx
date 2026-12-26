@@ -71,3 +71,28 @@ describe("Sidecars air gap OFF (x2-secrev-1696)", () => {
     expect(sent[0].token).toBe("tok:secret");
   });
 });
+
+describe("Sidecars air gap set but not confirmed (#1700)", () => {
+  it("says why and offers to turn it off as well as on", async () => {
+    const why = "Air-gap is set to on for this node, but not confirmed: an environment value keeps the export on.";
+    const mock = mockPrimary({ sidecars: { primary: { airgapped: false, lastAudit: null } } });
+    const read = mock.read.bind(mock);
+    mock.read = (async (nodeId: string, action: string, args: Record<string, unknown>) => {
+      const answer = await read(nodeId, action as never, args as never);
+      return action === "airgap.status"
+        ? { ...(answer as object), level: "off", configured: "on", unconfirmed: why }
+        : answer;
+    }) as typeof mock.read;
+    const node = mock.nodes.find(item => item.id === mock.primary)!;
+    await act(async () => root.render(h(SidecarsPage, { node, session: admin, transport: mock, openJob: () => {} })));
+    await settle();
+    expect(host.textContent).toContain(why);
+    const labels = [...host.querySelectorAll("button")].map(item => item.textContent);
+    expect(labels).toContain(text.airgapTurnOn);
+    const off = [...host.querySelectorAll("button")].find(item => item.textContent === text.airgapTurnOff)!;
+    expect(off).toBeTruthy();
+    await act(async () => off.click());
+    // The same confirmation as any switching off: password and node name.
+    expect(host.querySelector('[data-testid="confirm-node-name"]')).toBeTruthy();
+  });
+});

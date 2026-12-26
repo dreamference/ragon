@@ -202,6 +202,7 @@ export function SidecarsPage({ node, session, transport, openJob, openArea }: {
         <dd>{snapshot ? formatAuditSummary(snapshot.lastAudit) : text.unavailable}</dd>
       </dl>
       {overrideText && <p role="status">{overrideText}</p>}
+      {snapshot?.unconfirmed && <p role="status">{snapshot.unconfirmed}</p>}
       {snapshot && !snapshot.configWritable && <p role="status">{text.airgapUnwritable}</p>}
       {airgapSet ? <>
         <button
@@ -216,6 +217,14 @@ export function SidecarsPage({ node, session, transport, openJob, openArea }: {
         >
           {airgapped ? text.airgapTurnOff : text.airgapTurnOn}
         </button>
+        {/* Set to on but not confirmed: the setting can also be taken back. */}
+        {snapshot?.unconfirmed && <button
+          type="button"
+          disabled={Boolean(busyKey) || !snapshot.configWritable}
+          onClick={() => triggerAction(airgapSet, { level: "off" }, { labelOverride: text.airgapTurnOff })}
+        >
+          {text.airgapTurnOff}
+        </button>}
         <details>
           <summary>{en.command}</summary>
           <code>{airgapSet.command({ level: nextAirgapLevel })}</code>

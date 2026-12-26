@@ -1239,13 +1239,13 @@ fn air_gap_status(home: &Path, not_confirmed: impl Fn(&Path) -> Option<String>) 
     .into_iter()
     .map(|id| sidecar_card(home, id))
     .collect();
-    ok_answer(
-        if let Some(why) = open {
-            format!("Air-gap is set to on for this node, but not confirmed: {why}.")
-        } else if level == "on" {
-            "Air-gap is on for this node.".to_string()
-        } else {
-            "Air-gap is off for this node.".to_string()
+    let unconfirmed =
+        open.map(|why| format!("Air-gap is set to on for this node, but not confirmed: {why}."));
+    let mut answer = ok_answer(
+        match &unconfirmed {
+            Some(sentence) => sentence.clone(),
+            None if level == "on" => "Air-gap is on for this node.".to_string(),
+            None => "Air-gap is off for this node.".to_string(),
         },
         json!({
             "node": read_node_id(home),
@@ -1254,10 +1254,16 @@ fn air_gap_status(home: &Path, not_confirmed: impl Fn(&Path) -> Option<String>) 
             "tier": if env_held { "env" } else { "user" },
             "overrideTier": if env_held { Value::String("env".into()) } else { Value::Null },
             "writable": true,
+            // The name the sidecars page reads (`sanitize_admin_sidecar_response`).
+            "configWritable": true,
             "lastAudit": null,
             "items": items,
         }),
-    )
+    );
+    if let Some(sentence) = unconfirmed {
+        answer["fields"]["unconfirmed"] = Value::String(sentence);
+    }
+    answer
 }
 
 /// Admin does not answer "off" while a file that it does not write keeps the air gap on.
@@ -2991,7 +2997,14 @@ mod tests {
             status["summary"],
             "Air-gap is set to on for this node, but not confirmed: an environment value keeps the export on."
         );
+        // What the sidecars page gets of it: why, and a button that can be pressed (#1700).
+        let mut wire = json!({ "ok": true, "result": air_gap_status(home.path(), |_| why()) });
+        crate::sidecars::sanitize_admin_sidecar_response("airgap.status", &mut wire);
+        let fields = &wire["result"]["fields"];
+        assert_eq!(fields["configWritable"], true, "{wire}");
+        assert_eq!(fields["unconfirmed"], wire["result"]["summary"], "{wire}");
         let status = air_gap_status(home.path(), |_| None);
+        assert!(status["fields"].get("unconfirmed").is_none(), "{status}");
         assert_eq!((&status["fields"]["level"], &status["summary"]), (&json!("on"), &json!("Air-gap is on for this node.")));
         assert_eq!(set_air_gap(home.path(), &json!({ "level": "off" }), |_| Ok(()), |_| Ok(()))["ok"], true);
         assert_eq!(air_gap_status(home.path(), |_| why())["summary"], "Air-gap is off for this node.");

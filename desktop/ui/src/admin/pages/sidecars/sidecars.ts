@@ -57,6 +57,8 @@ export interface AirgapSnapshot {
   configWritable: boolean;
   lastAudit: LastEgressAudit | null;
   items: SidecarCardData[];
+  /** The node's sentence on why an air gap that is set to on is not confirmed. */
+  unconfirmed?: string;
 }
 
 export interface MockSidecarNode {
@@ -445,6 +447,8 @@ export function parseAirgapSnapshot(fields: unknown): AirgapSnapshot | null {
     configWritable,
     lastAudit: parseLastAudit(obj.lastAudit),
     items,
+    ...(level === "off" && configured === "on" && typeof obj.unconfirmed === "string"
+      && { unconfirmed: obj.unconfirmed }),
   };
 }
 

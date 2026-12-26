@@ -334,6 +334,11 @@ pub fn sanitize_admin_sidecar_response(action: &str, response: &mut serde_json::
                 .get("configWritable")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
+            let unconfirmed = fields
+                .get("unconfirmed")
+                .and_then(serde_json::Value::as_str)
+                .filter(|val| val.len() <= 500)
+                .map(str::to_string);
             let last_audit = sanitize_last_audit(fields.get("lastAudit"));
             let items: Vec<serde_json::Value> = fields
                 .get("items")
@@ -349,6 +354,9 @@ pub fn sanitize_admin_sidecar_response(action: &str, response: &mut serde_json::
                 "lastAudit": last_audit,
                 "items": items,
             });
+            if let Some(sentence) = unconfirmed {
+                fields["unconfirmed"] = serde_json::Value::String(sentence);
+            }
         }
         "searxng.status" | "google.status" | "images.status" | "voice.status" | "desktop.status" => {
             *fields = sanitize_sidecar_card(fields).unwrap_or_else(|| serde_json::json!({}));
