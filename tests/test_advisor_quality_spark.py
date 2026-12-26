@@ -378,6 +378,33 @@ def test_one_hold_gives_every_answer_and_the_night_reads_them(pair: Spark) -> No
     assert pair("add")[0] == 0 and records.broken_seal(pair.home) is None
 
 
+def test_ship_leaves_a_busy_box_unchanged(pair: Spark) -> None:
+    program = pair.root / "spark0/quality/ragon-glm53-pair"
+    before = program.read_bytes()
+    source = pair.home / "spark/ragon-glm53-pair"
+    source.write_bytes(before + b"\n# new build\n")
+    pair.reseal()
+    with (pair.root / "spark0/.ling-gpu.lock").open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        code, said = pair("ship")
+    assert code != 0, said
+    assert program.read_bytes() == before
+
+
+def test_resume_keeps_rows_written_while_waiting_for_the_lock(pair: Spark) -> None:
+    pair.times(lock_s=[30, 30])
+    assert pair("ship")[0] == 0
+    row = pair.rows[ITEMS[0].split()[0]]
+    with (pair.root / "spark0/.ling-gpu.lock").open("a") as writer:
+        fcntl.flock(writer, fcntl.LOCK_EX)
+        driver = pair.start("run", booked(60))
+        until(lambda: len(pair.processes("spark_box.py", "hold")) >= 2, 20)
+        dump(pair.root / "spark0/quality/answers.jsonl", [row])
+    assert driver.wait(90) == 0, (pair.root / "said").read_text()
+    assert row["prompt_id"] in pair.kept()
+    assert row["prompt_id"] not in pair.asked()
+
+
 def test_every_answer_is_here_before_the_next_one_ends(pair: Spark) -> None:
     pair.act(slow={ITEMS[30].split()[0]: 100})
     driver = pair.start("run", booked(60))
