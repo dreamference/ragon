@@ -628,18 +628,7 @@ pub fn take_requests(places: &Places, job: std::io::Result<Option<String>>) -> R
     if left.iter().any(|name| name.is_empty() || name.starts_with(NOT_YET)) {
         return Err(lines.join("; "));
     }
-    // A successful drain authorizes the installer to remove this folder. Inspect every
-    // remaining entry, including ones the worker ignored, and refuse uncertain ownership.
-    let owners = places.writers.requests();
-    let remaining_are_foreign = || {
-        for entry in std::fs::read_dir(&places.inbox)? {
-            if !night_inbox::foreign(&entry?.path(), &owners)? {
-                return Err(std::io::Error::other("a request still waits in the night inbox"));
-            }
-        }
-        directory.check_location()
-    };
-    remaining_are_foreign().map_err(|error| error.to_string())?;
+    directory.drained(&places.writers.requests()).map_err(|error| error.to_string())?;
     Ok(lines)
 }
 
