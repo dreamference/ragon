@@ -925,9 +925,36 @@ jobs:
         run: ~/.cargo/bin/cargo test --release --locked
       # Symbol, text and graph queries through the router, the index and submodules (tracker #134).
       # Windows runs only the library's tests.
+      # Tracker #4083: the index tests run the pinned graph and exact indexers, in bubblewrap, in
+      # scopes of a systemd user manager. On Linux all of it is installed here, and
+      # RAGON_REQUIRE_INDEXERS turns a tool that is still missing into a failure, never a skip.
+      - name: Install the code indexers and their sandbox
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
+          # Ubuntu 24.04 blocks unprivileged user namespaces unless an AppArmor profile grants userns.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          ~/.cargo/bin/rustup toolchain install 1.95.0 --profile minimal --component rust-analyzer
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
+          echo "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          sudo unzip -q -o "$RUNNER_TEMP/gradle.zip" -d /opt
+          # The runner images give their JDK 17 this name on arm64 too (tracker #4141).
+          export JAVA_HOME="${JAVA_HOME_17_X64:?the runner image names no JDK 17}"
+          "$JAVA_HOME/bin/java" -version
+          PATH="/opt/gradle-8.10.2/bin:$PATH" ragon-admin code setup
       - name: Test the code index router
         working-directory: ragon-code-rs
-        run: ~/.cargo/bin/cargo test --release --locked
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo loginctl enable-linger "$(id -un)"
+            sudo systemctl start "user@$(id -u).service"
+            export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+            export RAGON_REQUIRE_INDEXERS=1
+          fi
+          ~/.cargo/bin/cargo test --release --locked
       # Use the pinned, checksum-verified PDFium from Build ragon. That build can succeed
       # even if the runtime download fails, so verify the install stamp before testing. The
       # model-backed retrieval cases use the release build's pinned model.
@@ -954,6 +981,9 @@ jobs:
           PY
           )"
           export RAGON_DOCS_LIB_DIR
+          # Ignored elsewhere because it needs PDFium.
+          ~/.cargo/bin/cargo test --release --locked --test index -- --exact --ignored \
+            the_ocr_page_cap_leaves_the_later_pages_of_a_long_scan_unread
           ~/.cargo/bin/cargo test --release --locked
       # The file index never sends file contents off the machine: the built ragon-docs indexes and
       # searches a fixture under real strace, and the audit fails on any connect or send to a
@@ -983,6 +1013,8 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           # The binary the build above made, not any other: it must exist and be executable.
           test -x "$bin/ragon-docs"
+          # The tests' memory inputs (the `test-host` feature) are not in the program that ships.
+          ! grep -aq RAGON_DOCS_TEST_MEM "$bin/ragon-docs" || { echo "ragon-docs was built with test-host" >&2; exit 1; }
           # Exit 0 only when the fixture was indexed and found in traced worker scopes with no destination.
           ragon-admin audit egress --docs --ragon-docs-bin "$bin/ragon-docs" | tee "$audit_out"
           grep -Fq 'Docs egress audit: pass' "$audit_out"

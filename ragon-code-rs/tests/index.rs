@@ -17,6 +17,8 @@ use ragon_code::paths::Repo;
 struct Env {
     _dir: tempfile::TempDir,
     home: PathBuf,
+    /// The machine's own runtime directory, where the user's systemd is reached.
+    runtime: Option<std::ffi::OsString>,
 }
 
 /// Points HOME, CARGO_HOME, scratch and runtime at temporary directories, once for this test
@@ -32,7 +34,33 @@ fn env() -> &'static Env {
         );
         std::env::set_var("RAGON_CODE_TOOLS_DIR", ragon_code::paths::install_bin_dir());
         std::env::set_var("RAGON_CODE_INDEXERS_DIR", ragon_code::paths::indexers_dir());
-        std::env::set_var("RAGON_CODE_SELF", env!("CARGO_BIN_EXE_ragon-code"));
+        // The real path, as the program finds itself: bwrap cannot bind one that goes through a link.
+        std::env::set_var(
+            "RAGON_CODE_SELF",
+            std::fs::canonicalize(env!("CARGO_BIN_EXE_ragon-code")).unwrap(),
+        );
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+        // Nothing of the account's own index settings, stores or caches reaches a test.
+        for (name, _) in std::env::vars_os() {
+            let text = name.to_string_lossy();
+            if (text.starts_with("RAGON_CODE_") && !text.starts_with("RAGON_CODE_TEST_"))
+                && ![
+                    "RAGON_CODE_TOOLS_DIR",
+                    "RAGON_CODE_INDEXERS_DIR",
+                    "RAGON_CODE_SELF",
+                ]
+                .contains(&text.as_ref())
+                || [
+                    "CBM_CACHE_DIR",
+                    "XDG_STATE_HOME",
+                    "XDG_CACHE_HOME",
+                    "XDG_CONFIG_HOME",
+                ]
+                .contains(&text.as_ref())
+            {
+                std::env::remove_var(&name);
+            }
+        }
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir_all(home.join(".cargo/bin")).unwrap();
@@ -47,8 +75,22 @@ fn env() -> &'static Env {
         std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
         std::env::set_var("XDG_RUNTIME_DIR", dir.path().join("run"));
         std::env::remove_var("CODEX_HOME");
-        Env { _dir: dir, home }
+        Env {
+            _dir: dir,
+            home,
+            runtime,
+        }
     })
+}
+
+/// A test whose real tool is not there is skipped, and fails where `RAGON_REQUIRE_INDEXERS` says
+/// the tools were installed for it.
+fn missing(what: &str) {
+    assert!(
+        std::env::var_os("RAGON_REQUIRE_INDEXERS").is_none(),
+        "{what} is not installed, and RAGON_REQUIRE_INDEXERS is set"
+    );
+    eprintln!("skipped: {what} not installed");
 }
 
 fn available(path: &Path) -> bool {
@@ -232,11 +274,11 @@ fn the_sandbox_holds_against_a_hostile_build_script() {
     let env = env();
     let tools = plan::Tools::find();
     let (Some(_), Some(_)) = (tools.rust_analyzer.as_ref(), tools.scip.as_ref()) else {
-        eprintln!("skipped: rust-analyzer or scip not installed");
+        missing("rust-analyzer or scip");
         return;
     };
     if !available(Path::new("/usr/bin/bwrap")) {
-        eprintln!("skipped: no bwrap");
+        missing("bwrap");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -347,7 +389,7 @@ fn scip_python_runs_nothing_from_the_repository() {
     let _env = env();
     let tools = plan::Tools::find();
     let (Some(_), Some(_)) = (tools.scip_python.as_ref(), tools.scip.as_ref()) else {
-        eprintln!("skipped: scip-python or scip not installed");
+        missing("scip-python or scip");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -426,7 +468,7 @@ fn a_python_file_at_the_root_gets_an_exact_index_of_its_own() {
     let _env = env();
     let tools = plan::Tools::find();
     let (Some(_), Some(_)) = (tools.scip_python.as_ref(), tools.scip.as_ref()) else {
-        eprintln!("skipped: scip-python or scip not installed");
+        missing("scip-python or scip");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -505,11 +547,11 @@ fn rust_in_a_submodule_is_indexed_from_a_scratch_copy_and_the_checkout_is_untouc
     let _env = env();
     let tools = plan::Tools::find();
     let (Some(_), Some(_)) = (tools.rust_analyzer.as_ref(), tools.scip.as_ref()) else {
-        eprintln!("skipped: rust-analyzer or scip not installed");
+        missing("rust-analyzer or scip");
         return;
     };
     if !available(Path::new("/usr/bin/bwrap")) {
-        eprintln!("skipped: no bwrap");
+        missing("bwrap");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -632,7 +674,7 @@ fn scip_typescript_writes_nothing_into_the_tree_and_runs_nothing_from_it() {
     let _env = env();
     let tools = plan::Tools::find();
     let (Some(_), Some(_)) = (tools.scip_typescript.as_ref(), tools.scip.as_ref()) else {
-        eprintln!("skipped: scip-typescript or scip not installed");
+        missing("scip-typescript or scip");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -707,7 +749,7 @@ fn go_tools() -> Option<plan::Tools> {
 fn scip_go_indexes_offline_and_refuses_a_toolchain_download() {
     let _env = env();
     let Some(tools) = go_tools() else {
-        eprintln!("skipped: scip-go or a Go toolchain not installed");
+        missing("scip-go or a Go toolchain");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -792,7 +834,7 @@ fn scip_java_builds_a_gradle_project_offline_in_a_copy() {
         .any(|home| home.join("bin/gradle").is_file())
         || Path::new("/usr/bin/gradle").is_file();
     if tools.scip_java.is_none() || tools.scip.is_none() || !gradle {
-        eprintln!("skipped: scip-java, a JDK 17 or Gradle not installed");
+        missing("scip-java, a JDK 17 or Gradle");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -856,11 +898,12 @@ fn scip_java_builds_a_gradle_project_offline_in_a_copy() {
 }
 
 #[test]
+#[ignore = "bug #3966"]
 fn scip_dotnet_restores_and_indexes_offline_in_a_copy() {
     let _env = env();
     let tools = plan::Tools::find();
     if tools.scip_dotnet.is_none() || tools.scip.is_none() {
-        eprintln!("skipped: scip-dotnet or a .NET SDK not installed");
+        missing("scip-dotnet or a .NET SDK");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -1142,5 +1185,456 @@ fn non_linux_refuses_index_and_session_while_queries_pass() {
         status_out.contains("universal: codebase-memory")
             && !status_out.contains("`ragon-code index`"),
         "{status_out}"
+    );
+}
+
+/// `ragon-code index` as a user types it, in a home of its own and under a systemd user manager of
+/// its own: the supervisor, the systemd scope, the sandbox and the indexer are the real ones. Only the model server, which the supervisor asks
+/// whether it may start, is a stand-in on loopback.
+#[cfg(target_os = "linux")]
+struct Cli {
+    /// Command-level runs take turns: one executing run at a time is the product's own rule, and a
+    /// run is admitted against the memory the others were promised.
+    _turn: std::sync::MutexGuard<'static, ()>,
+    dir: tempfile::TempDir,
+    home: PathBuf,
+    repo: PathBuf,
+    model: String,
+    asked: std::sync::Arc<Mutex<Vec<String>>>,
+    manager: common::PrivateUserManager,
+}
+
+#[cfg(target_os = "linux")]
+impl Cli {
+    /// None, having said why, on a machine that cannot start an index run.
+    fn new() -> Option<Cli> {
+        use std::io::{Read, Write};
+        let env = env();
+        static TURN: Mutex<()> = Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let manager = env
+            .runtime
+            .as_ref()
+            .filter(|_| available(Path::new("/usr/bin/bwrap")))
+            .and_then(|runtime| common::PrivateUserManager::start(Path::new(runtime)));
+        let Some(manager) = manager else {
+            missing("bwrap or a systemd user manager");
+            return None;
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let model = format!("http://{}", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = [0u8; 1024];
+                let n = stream.read(&mut request).unwrap_or(0);
+                let line = String::from_utf8_lossy(&request[..n]);
+                seen.lock()
+                    .unwrap()
+                    .push(line.lines().next().unwrap_or("").to_string());
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(home.join(".cargo/bin")).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        if let Some((_, _, toolchain_bin)) = plan::Tools::find().rust_analyzer {
+            std::os::unix::fs::symlink(toolchain_bin.join("cargo"), home.join(".cargo/bin/cargo"))
+                .unwrap();
+        }
+        Some(Cli {
+            _turn: turn,
+            dir,
+            home,
+            repo,
+            model,
+            asked,
+            manager,
+        })
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+        let path = self.repo.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    /// Marks the repository trusted, in the user's own configuration.
+    fn trust(&self) {
+        let codex_home = self.home.join(".ragon");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        std::fs::write(
+            codex_home.join("config.toml"),
+            format!(
+                "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+                self.repo.canonicalize().unwrap().display()
+            ),
+        )
+        .unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        self.command_with(args, &[])
+    }
+
+    /// The command with `extra` on top of the environment it is given.
+    fn command_with(&self, args: &[&str], extra: &[(&str, PathBuf)]) -> Command {
+        let mut vars: Vec<(&str, std::ffi::OsString)> = vec![
+            ("HOME", self.home.clone().into()),
+            ("CARGO_HOME", self.home.join(".cargo").into()),
+            (
+                "RAGON_CODE_SCRATCH_DIR",
+                self.dir.path().join("scratch").into(),
+            ),
+            ("DREAMFERENCE_VLLM_HOST", self.model.clone().into()),
+        ];
+        // Read-only: the toolchain and the pinned tools that env() found.
+        for name in [
+            "PATH",
+            "RUSTUP_HOME",
+            "RAGON_CODE_TOOLS_DIR",
+            "RAGON_CODE_INDEXERS_DIR",
+            "RAGON_CODE_SELF",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                vars.push((name, value));
+            }
+        }
+        vars.extend(
+            extra
+                .iter()
+                .map(|(name, value)| (*name, value.clone().into_os_string())),
+        );
+        self.manager
+            .command(&self.repo, env!("CARGO_BIN_EXE_ragon-code"), &vars, args)
+    }
+
+    /// Runs a command that must succeed; its output.
+    fn run(&self, args: &[&str]) -> String {
+        let out = self.command(args).output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{args:?}: {text}{}", self.log());
+        text
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(
+            self.home
+                .join(".local/state/dreamference/logs/code-index.log"),
+        )
+        .unwrap_or_default()
+    }
+
+    /// Commits the tree and runs `ragon-code index <extra> --wait`; the run of `indexer` must end
+    /// well.
+    fn index(&self, extra: &[&str], indexer: &str) -> String {
+        git_repo(&self.repo);
+        let mut args = vec!["index", "--wait"];
+        args.extend(extra);
+        let out = self.run(&args);
+        assert!(
+            out.lines()
+                .any(|l| l.contains(indexer) && l.ends_with(": ok")),
+            "no {indexer} run ended well:\n{out}{}",
+            self.log()
+        );
+        assert!(
+            self.asked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.starts_with("GET /metrics ")),
+            "the model server was not asked first"
+        );
+        // Admission and the scopes were the private manager's (tracker #4086).
+        assert!(
+            self.manager.runtime().join("ragon-index").is_dir(),
+            "the run's admission locks are not in the test's own runtime directory"
+        );
+        let limit = self
+            .manager
+            .systemctl(&["show", "ragon-index.slice", "-p", "MemoryMax", "--value"])
+            .output()
+            .unwrap();
+        let limit = String::from_utf8_lossy(&limit.stdout);
+        assert!(
+            limit.trim().parse::<u64>().is_ok(),
+            "the run's slice is not the test's own manager's: MemoryMax={limit}"
+        );
+        out
+    }
+
+    /// `ragon-code <query> <name>` has the row `row` (`<tag> <path>:<line>`).
+    fn answers(&self, query: &str, name: &str, row: &str) {
+        let out = self.run(&[query, name]);
+        assert!(
+            out.lines()
+                .any(|l| l == row || l.starts_with(&format!("{row} "))),
+            "no `{row}` in `{query} {name}`:\n{out}"
+        );
+    }
+}
+
+/// The whole-repository graph is built by the real codebase-memory, and answers come from the store
+/// it wrote (tracker #3436). C has no exact indexer here, so nothing else can answer.
+#[test]
+#[cfg(target_os = "linux")]
+fn index_builds_the_graph_that_def_and_search_answer_from() {
+    let _env = env();
+    if plan::Tools::find().codebase_memory.is_none() {
+        missing("codebase-memory");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    cli.write(
+        "geom.c",
+        "int square(int x) {\n    return x * x;\n}\n\nint area(int r) {\n    return 3 * square(r);\n}\n",
+    );
+    cli.index(&[], "codebase-memory");
+    cli.answers("def", "square", "heuristic geom.c:1");
+    cli.answers("callers", "square", "heuristic geom.c:6");
+    cli.answers("search", "area", "geom.c:5");
+}
+
+/// The real scip-python, from the command to an exact answer (tracker #3439).
+#[test]
+#[cfg(target_os = "linux")]
+fn index_gives_exact_python_answers() {
+    let _env = env();
+    let tools = plan::Tools::find();
+    if tools.scip_python.is_none() || tools.scip.is_none() {
+        missing("scip-python or scip");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    cli.write("pkg/__init__.py", "def area(r):\n    return 3 * r * r\n");
+    cli.write(
+        "main.py",
+        "from pkg import area\n\n\ndef report(r):\n    return area(r)\n",
+    );
+    cli.index(&[], "scip-python");
+    cli.answers("def", "area", "exact pkg/__init__.py:1");
+    cli.answers("refs", "area", "exact main.py:5");
+}
+
+/// The real scip-typescript, from the command to an exact answer (tracker #3443).
+#[test]
+#[cfg(target_os = "linux")]
+fn index_gives_exact_typescript_answers() {
+    let _env = env();
+    let tools = plan::Tools::find();
+    if tools.scip_typescript.is_none() || tools.scip.is_none() {
+        missing("scip-typescript or scip");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    cli.write(
+        "web/package.json",
+        "{\"name\":\"web\",\"version\":\"1.0.0\"}\n",
+    );
+    cli.write(
+        "web/math.ts",
+        "export function add(a: number, b: number): number {\n  return a + b;\n}\n",
+    );
+    cli.write(
+        "web/index.ts",
+        "import { add } from './math';\n\nexport const three = add(1, 2);\n",
+    );
+    cli.index(&[], "scip-typescript");
+    cli.answers("def", "add", "exact web/math.ts:1");
+    cli.answers("refs", "add", "exact web/index.ts:3");
+}
+
+/// The real rust-analyzer runs only with `--exact` in a trusted repository, and its answers are
+/// exact (tracker #3446, and the Rust part of #3615).
+#[test]
+#[cfg(target_os = "linux")]
+fn index_exact_gives_exact_rust_answers() {
+    let _env = env();
+    let tools = plan::Tools::find();
+    if tools.rust_analyzer.is_none() || tools.scip.is_none() {
+        missing("rust-analyzer or scip");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    cli.write(
+        "Cargo.toml",
+        "[package]\nname = \"geo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    cli.write(
+        "Cargo.lock",
+        "version = 3\n\n[[package]]\nname = \"geo\"\nversion = \"0.1.0\"\n",
+    );
+    cli.write(
+        "src/lib.rs",
+        "pub fn square(x: f64) -> f64 {\n    x * x\n}\n\npub fn area(r: f64) -> f64 {\n    3.0 * square(r)\n}\n",
+    );
+    cli.trust();
+    cli.index(&["--exact"], "rust-analyzer");
+    cli.answers("def", "square", "exact src/lib.rs:1");
+    cli.answers("refs", "square", "exact src/lib.rs:6");
+}
+
+/// The real scip-go, which runs on an explicit `index` (tracker #3452).
+#[test]
+#[cfg(target_os = "linux")]
+fn index_gives_exact_go_answers() {
+    let _env = env();
+    let tools = plan::Tools::find();
+    if tools.scip_go.is_none() || tools.scip.is_none() {
+        missing("scip-go or a Go toolchain");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    copy_dir(&common::fixture_dir().join("langs/gogeom"), &cli.repo);
+    cli.index(&[], "scip-go");
+    cli.answers("def", "MakeDisk", "exact shapes/shapes.go:24");
+}
+
+/// The real scip-java, on `index --exact` in a trusted repository (tracker #3457).
+#[test]
+#[cfg(target_os = "linux")]
+fn index_exact_gives_exact_java_answers() {
+    let _env = env();
+    let tools = plan::Tools::find();
+    if tools.scip_java.is_none() || tools.scip.is_none() {
+        missing("scip-java or a JDK 17");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    copy_dir(
+        &common::fixture_dir().join("langs/javageom"),
+        &cli.repo.join("jvm"),
+    );
+    cli.trust();
+    cli.index(&["--exact"], "scip-java");
+    cli.answers(
+        "def",
+        "makeDisk",
+        "exact jvm/src/main/java/geom/Disk.java:12",
+    );
+    cli.answers(
+        "refs",
+        "makeDisk",
+        "exact jvm/src/main/java/geom/Report.java:8",
+    );
+}
+
+/// The real scip-dotnet, on `index --exact` in a trusted repository (tracker #3460).
+#[test]
+#[ignore = "bug #3966"]
+#[cfg(target_os = "linux")]
+fn index_exact_gives_exact_dotnet_answers() {
+    let _env = env();
+    let tools = plan::Tools::find();
+    if tools.scip_dotnet.is_none() || tools.scip.is_none() {
+        missing("scip-dotnet or a .NET SDK");
+        return;
+    }
+    let Some(cli) = Cli::new() else { return };
+    copy_dir(
+        &common::fixture_dir().join("langs/dotnetgeom"),
+        &cli.repo.join("net"),
+    );
+    cli.trust();
+    cli.index(&["--exact"], "scip-dotnet");
+    cli.answers("def", "MakeDisk", "exact net/Shapes.cs:37");
+    cli.answers("refs", "MakeDisk", "exact net/Program.cs:7");
+}
+
+/// `index --exact` starts the three indexers that run the project's build, and `index` alone starts
+/// none of them (tracker #3615). The indexers are stand-ins that say how they were called.
+#[test]
+#[cfg(target_os = "linux")]
+fn index_runs_the_executing_indexers_only_with_exact() {
+    use std::os::unix::fs::PermissionsExt;
+    let _env = env();
+    let Some(cli) = Cli::new() else { return };
+    let fake = cli.dir.path().join("fake");
+    let program = |rel: &str, name: &str| {
+        let path = fake.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\necho \"stand-in {name} got: $*\"\nexit 7\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    program("tools/scip", "scip");
+    program("tools/scip-java", "scip-java");
+    program("indexers/java/bin/javac", "javac");
+    program("indexers/dotnet/dotnet", "dotnet");
+    // Restores succeed, so the shell goes on to `dotnet <scip-dotnet.dll> index`.
+    std::fs::write(
+        fake.join("indexers/dotnet/dotnet"),
+        "#!/bin/sh\n[ \"$1\" = restore ] && exit 0\necho \"stand-in dotnet got: $*\"\nexit 7\n",
+    )
+    .unwrap();
+    program("indexers/scip-dotnet/scip-dotnet.dll", "dll");
+    program(
+        "rustup/toolchains/1.95.0-stand-in/bin/rust-analyzer",
+        "rust-analyzer",
+    );
+    program("rustup/toolchains/1.95.0-stand-in/bin/cargo", "cargo");
+    cli.write(
+        "rs/Cargo.toml",
+        "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+    );
+    cli.write("rs/src/lib.rs", "pub fn f() {}\n");
+    cli.write("jvm/build.gradle", "apply plugin: 'java'\n");
+    cli.write("jvm/src/main/java/A.java", "class A {}\n");
+    cli.write("net/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />\n");
+    cli.write("net/A.cs", "class A {}\n");
+    cli.trust();
+    git_repo(&cli.repo);
+    let index = |args: &[&str]| {
+        let out = cli
+            .command_with(
+                args,
+                &[
+                    ("RAGON_CODE_TOOLS_DIR", fake.join("tools")),
+                    ("RAGON_CODE_INDEXERS_DIR", fake.join("indexers")),
+                    ("RUSTUP_HOME", fake.join("rustup")),
+                ],
+            )
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        text
+    };
+    let plain = index(&["index", "--wait"]);
+    assert!(
+        !cli.log().contains("stand-in"),
+        "`index` without --exact ran an executing indexer:\n{plain}{}",
+        cli.log()
+    );
+    let exact = index(&["index", "--exact", "--wait"]);
+    let log = cli.log();
+    for call in [
+        "stand-in rust-analyzer got: scip ",
+        "stand-in scip-java got: index ",
+    ] {
+        assert!(log.contains(call), "no `{call}`:\n{exact}{log}");
+    }
+    // The marker of the indexer itself, not of a restore.
+    assert!(
+        log.lines().any(|l| l.contains("stand-in dotnet got: ")
+            && l.contains("/scip-dotnet/scip-dotnet.dll index ")),
+        "scip-dotnet was not run:\n{exact}{log}"
     );
 }

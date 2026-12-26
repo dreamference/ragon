@@ -15,3 +15,5 @@
 4063 tests/test_cli_controller_server_start.py::test_server_start_gives_the_engine_the_drafter_that_init_saved
 4075 desktop/ui/src/AppChatNavigation.test.tsx::lists the question the words were said in, and not a Work chat (#3118, bug #4075)
 3846 ragon-rs/monitor/tests/commands.rs::doctor_fails_and_names_a_notify_command_that_does_not_exist
+3966 ragon-code-rs/tests/index.rs::scip_dotnet_restores_and_indexes_offline_in_a_copy
+3966 ragon-code-rs/tests/index.rs::index_exact_gives_exact_dotnet_answers
