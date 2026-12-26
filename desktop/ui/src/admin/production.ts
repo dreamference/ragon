@@ -51,6 +51,7 @@ import {
   registerKeysHelp,
 } from "./pages/keys/keys";
 import { tagActions } from "./pages/dashboard/tagActions";
+import { serverActions } from "./pages/server/serverActions";
 import { jobsText } from "./pages/jobs/english";
 import {
   humanActionLabel,
@@ -767,7 +768,7 @@ function onceValues(request: Request, raw: unknown): Record<string, string> | un
 
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
-  [summary, ...groupActions, ...backupActions, ...accountsActions, ...signinActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...mountedActions, usage, ...settingsActions, ...nodePages];
+  [summary, ...groupActions, ...backupActions, ...accountsActions, ...signinActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...mountedActions, ...serverActions, usage, ...settingsActions, ...nodePages];
 // The API chooses what is offered. Input types and conditional risk come from the same
 // release catalogue as the transport validators, never from a generated command line.
 const families: Readonly<Record<string, Area>> = {
