@@ -80,6 +80,7 @@ class ClusterUpgrade:
     @classmethod
     def decide(cls) -> int:
         """Settles this machine's role; returns 0, or `NO_DOOR` when it is to open none."""
+        from dreamference.node.cluster_tls import PAIRED_FILE, ClusterTls
         from dreamference.node.node_primary_only import CLOSED, NodePrimaryOnly
 
         if not NodeSettings.readable():
@@ -88,7 +89,10 @@ class ClusterUpgrade:
         if cls._waits() or NodeSettings.pinned_primary():
             return NO_DOOR
         # One that an earlier build paired and left open is still the primary of its own people.
-        left_open = NodeSettings.read_value(CLOSED) is not True
+        left_open = (
+            NodeSettings.read_value(CLOSED) is not True
+            and not (ClusterTls.directory() / PAIRED_FILE).is_file()
+        )
         if NodePrimaryOnly.on() and not (left_open and cls._has_people()):
             return NO_DOOR
         if NodeSettings.primary_unchosen():
