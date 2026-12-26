@@ -29,14 +29,26 @@ export function folderViewKey(named: string): string {
   return spelled.replace(/[\\/]+$/, "");
 }
 
+/** Whether a Windows folder name is an 8.3 short name (`DOCUME~1`, `PROGRA~1.TXT`): up to six characters, `~`, digits, an optional short extension. */
+const shortSegment = (segment: string) => /^[^~\\/]{1,6}~\d+(\.[^.\\/]{0,3})?$/.test(segment);
+
 /**
- * The saved names that differ from `cwd` in case only, on Windows. Most folders there do not tell names apart by case, but one
- * can be set to (tracker #2803), so only the main process can say whether such a name is this folder (`sameFolders`).
+ * The saved names that may be `cwd` under another spelling, on Windows: those that differ in case only, and, when either name
+ * has an 8.3 short segment, those with the same number of segments. Most folders there do not tell names apart by case, but one
+ * can be set to (tracker #2803), and only the disk knows what a short name stands for (tracker #2561), so only the main process
+ * can say whether such a name is this folder (`sameFolders`).
  */
 export function otherSpellings(cwd: string, saved: Record<string, unknown>): string[] {
   const key = folderViewKey(cwd);
   if (!isWindowsPath(key)) return [];
-  return Object.keys(saved).filter((name) => folderViewKey(name) !== key && folderViewKey(name).toLowerCase() === key.toLowerCase());
+  const parts = key.split("\\");
+  return Object.keys(saved).filter((name) => {
+    const other = folderViewKey(name);
+    if (other === key || !isWindowsPath(other)) return false;
+    if (other.toLowerCase() === key.toLowerCase()) return true;
+    const names = other.split("\\");
+    return names.length === parts.length && (parts.some(shortSegment) || names.some(shortSegment));
+  });
 }
 
 /** The saved choice for `cwd`: under its own name, else under another spelling of it or one of `same`, the names known to be this folder. */
