@@ -6,7 +6,7 @@ import path from "node:path";
 import * as vscode from "vscode";
 import { shownChanges, type ShownChange } from "../../../desktop/shared/shown-changes";
 import { FILE_CHANGE, fileNamed, offeredFileAnswers, REFUSING, wholeFileRequest } from "./answers";
-import { diffPathKey, type DiffDocuments, type ShownProposal } from "./diff";
+import { diffPathKey, type DiffDocuments, type DiffSystem, type ShownProposal } from "./diff";
 import { fillText } from "./strings";
 
 export const ACCEPT_DIFF_COMMAND = "ragon.acceptDiff";
@@ -69,30 +69,35 @@ function turnOf(params: Record<string, unknown>): string | null {
 }
 
 /** The file a path names after links, also for a file that is not there yet. */
-function canonicalFile(file: string): string {
-  let dir = path.resolve(file);
+function canonicalFile(on: DiffSystem, file: string): string {
+  let dir = on.path.resolve(file);
   let rest = "";
   for (;;) {
     try {
-      return diffPathKey(path.join(fs.realpathSync.native(dir), rest));
+      return diffPathKey(on.path.join(on.realpath(dir), rest));
     } catch {
-      const parent = path.dirname(dir);
-      if (parent === dir) return diffPathKey(path.resolve(file));
-      rest = path.join(path.basename(dir), rest);
+      const parent = on.path.dirname(dir);
+      if (parent === dir) return diffPathKey(on.path.resolve(file));
+      rest = on.path.join(on.path.basename(dir), rest);
       dir = parent;
     }
   }
 }
 
+/** The server a Windows path starts on, or null. */
+function serverOf(file: string): string | null {
+  return /^\\\\([^\\]+)/.exec(file)?.[1].toLowerCase() ?? null;
+}
+
 /** Every file open with unsaved edits: text files, and the notebooks and custom editors only their tabs know. */
-function dirtyFiles(): Map<string, vscode.Uri> {
+function dirtyFiles(on: DiffSystem): Map<string, vscode.Uri> {
   const uris = vscode.workspace.textDocuments.filter((doc) => doc.isDirty && !doc.isClosed).map((doc) => doc.uri);
   for (const tab of vscode.window.tabGroups.all.flatMap((group) => group.tabs)) {
     const input = tab.input as { uri?: vscode.Uri; modified?: vscode.Uri } | undefined;
     const uri = input?.uri ?? input?.modified;
     if (tab.isDirty && uri) uris.push(uri);
   }
-  return new Map(uris.filter((uri) => uri.scheme === "file").map((uri) => [canonicalFile(uri.fsPath), uri]));
+  return new Map(uris.filter((uri) => uri.scheme === "file").map((uri) => [canonicalFile(on, uri.fsPath), uri]));
 }
 
 /** What the changes of an item touch, or null when the host cannot tell. */
@@ -122,8 +127,8 @@ export class ApprovalSession {
     private readonly send: (answer: { id: RequestId; result: { decision: string }; seen: { method: string; params: unknown; arrival: unknown; item: { changes: ShownChange[] } | null } }) => Promise<void>,
     private readonly documents: DiffDocuments,
     private readonly changed: () => void,
-    /** The child's paths are Windows paths. */
-    private readonly windows: boolean,
+    /** The system of the child's paths and of the files they name. */
+    private readonly on: DiffSystem,
   ) {}
 
   get waiting(): boolean {
@@ -173,7 +178,7 @@ export class ApprovalSession {
     if (typeof id !== "string") return;
     const key = itemKey(turn, id);
     const raw = patch ? params.changes : item?.changes;
-    const changes = parseChanges(raw, this.placeOf(params.threadId), this.windows);
+    const changes = parseChanges(raw, this.placeOf(params.threadId), this.on.windows);
     const digest = createHash("sha256").update(JSON.stringify(raw) ?? "").digest("hex");
     if (this.items.get(key)?.digest !== digest) this.outdate(key);
     this.items.delete(key);
@@ -195,7 +200,7 @@ export class ApprovalSession {
       params,
       arrival,
       item,
-      whole: wholeFileRequest(params, typeof params.threadId === "string" ? this.placeOf(params.threadId) : null, this.windows),
+      whole: wholeFileRequest(params, typeof params.threadId === "string" ? this.placeOf(params.threadId) : null, this.on.windows),
       more: Boolean(params.reason) || Boolean(params.grantRoot),
       offered: offeredFileAnswers(params.availableDecisions),
       stale: item === null || !this.items.has(item),
@@ -261,9 +266,10 @@ export class ApprovalSession {
   /** Whether `shown` is all the request asks for: one answer covers the whole of it, also what this diff leaves out. */
   private showsAll(shown: ShownProposal, request: Pending): boolean {
     const changes = (request.item !== null && this.items.get(request.item)?.changes) || [];
-    const seen = new Set(shown.files.map(canonicalFile));
+    // Both lists are named by `fileNamed`, so the same file has the same name in them.
+    const seen = new Set(shown.files.map(diffPathKey));
     return !request.more && changes.length > 0 && changes.length === shown.files.length && changes.length === seen.size &&
-      changes.every(({ source, plain }) => plain && seen.has(canonicalFile(source)));
+      changes.every(({ source, plain }) => plain && seen.has(diffPathKey(source)));
   }
 
   /** Whether the title bar of `shown` offers Accept. Unsaved edits do not hide it: pressing it names the file to save. */
@@ -317,12 +323,21 @@ export class ApprovalSession {
     this.changed();
   }
 
-  /** The unsaved files among the item's own; every unsaved file when the item's files are not known. */
-  private dirtyIn(item: string | null): vscode.Uri[] {
-    const dirty = dirtyFiles();
+  /**
+   * The unsaved files among the item's own; every unsaved file when the item's files are not known. The disk is asked
+   * only to compare with an unsaved file, and never on a server that just the child names: that can take long, and the
+   * server learns of it. A file there is not known, until the change has `landed` on it.
+   */
+  private dirtyIn(item: string | null, landed = false): vscode.Uri[] {
+    const dirty = dirtyFiles(this.on);
+    if (!dirty.size) return [];
     const changes = item === null ? null : this.items.get(item)?.changes;
     if (!changes) return [...dirty.values()];
-    const files = new Set(changes.flatMap(({ source, target }) => [canonicalFile(source), canonicalFile(target)]));
+    const named = changes.flatMap(({ source, target }) => [source, target]);
+    const open = [...dirty.keys(), ...(vscode.workspace.workspaceFolders ?? []).map(({ uri }) => uri.fsPath)];
+    const servers = new Set([null, ...open.map(serverOf)]);
+    if (!landed && !named.every((file) => servers.has(serverOf(file)))) return [...dirty.values()];
+    const files = new Set(named.map((file) => canonicalFile(this.on, file)));
     return [...dirty].filter(([file]) => files.has(file)).map(([, uri]) => uri);
   }
 
@@ -333,7 +348,7 @@ export class ApprovalSession {
 
   /** A change landed on a file with unsaved edits: the editor keeps them, and the user hears of it. */
   private async warnLanded(item: string): Promise<void> {
-    const dirty = this.dirtyIn(item);
+    const dirty = this.dirtyIn(item, true);
     if (!dirty.length) return;
     const names = dirty.map((uri) => vscode.workspace.asRelativePath(uri));
     const choice = await vscode.window.showWarningMessage(

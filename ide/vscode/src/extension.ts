@@ -40,7 +40,7 @@ export const ACCOUNT_UPDATED_FRAME = {
 export interface ExtensionOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
-  /** The paths and files native diffs read; those of `platform` unless said otherwise. */
+  /** The paths and files native diffs and the guard for unsaved edits read; those of `platform` unless said otherwise. */
   diffSystem?: DiffSystem;
   locale?: () => string;
   executableSetting?: () => string | undefined;
@@ -173,14 +173,15 @@ function attachSurface(
   const cwd = workspaceFolder();
   const isEditorRoot = () => cwd !== null && (vscode.workspace.workspaceFolders ?? [])
     .some((folder) => folder.uri.scheme === "file" && diffPathKey(folder.uri.fsPath) === diffPathKey(cwd));
+  const system = options.diffSystem ?? diffSystem(platform);
   const diffs = documents && cwd && isEditorRoot()
-    ? new DiffSession(cwd, isEditorRoot, (thread) => filter.placeOf(thread), documents, options.diffSystem ?? diffSystem(platform))
+    ? new DiffSession(cwd, isEditorRoot, (thread) => filter.placeOf(thread), documents, system)
     : null;
   // The guard for unsaved edits holds also where no native diff can be shown.
   const approvals = documents
     ? new ApprovalSession((thread) => filter.placeOf(thread), (answer) => server.send(answer), documents, () => {
         approvalsWaiting(documents);
-      }, platform === "win32")
+      }, system)
     : null;
   if (approvals) waitingSessions.add(approvals);
   if (diffs) {
