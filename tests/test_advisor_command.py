@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,7 +36,7 @@ from dreamference.advisor.ssh_link_keys import SshLinkKeys
 from dreamference.advisor.ssh_link_probe import SshLinkProbe
 from dreamference.advisor.ssh_reply import SshReply
 from dreamference.advisor.stage_stop_error import StageStopError
-from dreamference.advisor.store import ModelStore
+from dreamference.advisor.store import CHANGED, ModelStore
 from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import advisor_command, dreamference_cli_controller
@@ -511,6 +512,25 @@ def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_pl
     # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
     if os.name == "posix":
         assert set(seen) == {0o600}
+
+
+def test_nothing_is_added_to_a_store_purged_during_a_download(tmp_path):
+    """#3866: Windows deletes no open file, so a purge leaves the partial one, and its folder."""
+    store = ModelStore(tmp_path, pinned())
+    source = FakeSource()
+    opened = source.open
+
+    def purged_midway(name):
+        if source.served:
+            for path in store.dir.rglob("*"):
+                if path.is_file() and path.suffix != ".part":
+                    path.unlink()
+        return opened(name)
+
+    source.open = purged_midway
+    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
+        store.fetch(source, 0)
+    assert [path for path in store.dir.rglob("*") if path.is_file()] == []
 
 
 # ---- the link files, the recorded endpoint and its binding ---------------------------------
