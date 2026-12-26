@@ -1148,19 +1148,24 @@ async fn fetch_installed_release(
         verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true).await?;
     let ragon = (ragon_asset, installed_name("ragon"));
     let binaries = fetch_binaries(&assets, &download, &sums, &sums_asset, &target, tag, ragon, host_asset).await?;
+    let signed = sums_named_once(release_signature::SUMS_ASSET, &all_sums)?;
 
     let mut found = Release::new(version);
     for (name, bytes) in &binaries {
         found.add_bytes(&format!("client/{name}"), bytes);
     }
     // A mirror is the asset itself, so its digest is in the signed list.
-    if let Some(sum) = parse_sums(&String::from_utf8_lossy(&all_sums)).get(PLUGIN_MIRROR_ASSET) {
+    if let Some(sum) = signed.get(PLUGIN_MIRROR_ASSET) {
         found.add(PLUGIN_MIRROR_ASSET, sum);
         found.add(&format!("node-{PLUGIN_MIRROR_ASSET}"), sum);
     }
-    // Its installer signs nothing and changes no file. A Mac app has a seal of its own instead.
-    if cfg!(windows) && installed.app.as_ref().is_some_and(|app| app.exists()) {
-        add_app_files(&mut found, version, std::env::consts::ARCH, &download, &all_sums).await?;
+    // No installer signs the app again or changes a file of it.
+    if installed.app.as_ref().is_some_and(|app| app.exists()) {
+        if cfg!(windows) {
+            add_app_files(&mut found, version, std::env::consts::ARCH, &download, &signed).await?;
+        } else if cfg!(target_os = "macos") {
+            add_mac_app(&mut found, version, std::env::consts::ARCH, &download, &signed, &run_tool).await?;
+        }
     }
     if installed.node.is_some() {
         // As an update puts the release into a copy of the installed node.
@@ -1186,6 +1191,33 @@ async fn fetch_installed_release(
     Ok(found)
 }
 
+/// The checksums of `list`, called `asset`. A list that says two things of one file says nothing of it, and a
+/// map would keep the later one without a word.
+fn sums_named_once(asset: &str, list: &[u8]) -> anyhow::Result<HashMap<String, String>> {
+    let text = String::from_utf8_lossy(list);
+    let mut seen = std::collections::HashSet::new();
+    for name in text.lines().filter_map(|line| line.split_whitespace().nth(1)) {
+        if !seen.insert(name.trim_start_matches('*')) {
+            bail!("{asset} names {name} twice");
+        }
+    }
+    Ok(parse_sums(&text))
+}
+
+/// The asset `name` of the release, if it is the one that the signed sums name.
+async fn signed_asset<F, Fut>(name: &str, download: &F, signed: &HashMap<String, String>) -> anyhow::Result<Vec<u8>>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    let expected = signed.get(name).with_context(|| format!("SHA256SUMS has no checksum for {name}"))?;
+    let bytes = download(name.to_string()).await?;
+    if hex_sha256(&bytes) != *expected {
+        bail!("{name} does not match its checksum in SHA256SUMS");
+    }
+    Ok(bytes)
+}
+
 /// The release's list of the files in its Windows app (release/windows-app-files.ps1), for an
 /// architecture as `std::env::consts` names it.
 fn app_files_asset(version: &str, arch: &str) -> String {
@@ -1193,31 +1225,70 @@ fn app_files_asset(version: &str, arch: &str) -> String {
     format!("ragon-desktop-{version}-windows-{arch}.files")
 }
 
-/// Adds the files of the Windows app to `found`, from the list that the signed sums cover.
+/// Adds the files of the Windows app to `found`, from the list that the signed sums cover. Whether the list
+/// has what every app has is for `Release` to say.
 async fn add_app_files<F, Fut>(
     found: &mut Release,
     version: &str,
     arch: &str,
     download: &F,
-    all_sums: &[u8],
+    signed: &HashMap<String, String>,
 ) -> anyhow::Result<()>
 where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
 {
     let asset = app_files_asset(version, arch);
-    let mut sums = parse_sums(&String::from_utf8_lossy(all_sums));
-    let expected = sums.remove(&asset).with_context(|| format!("SHA256SUMS has no checksum for {asset}"))?;
-    let list = download(asset.clone()).await?;
-    if hex_sha256(&list) != expected {
-        bail!("{asset} does not match its checksum in SHA256SUMS");
-    }
-    for line in String::from_utf8(list)?.lines() {
+    let list = String::from_utf8(signed_asset(&asset, download, signed).await?)?;
+    let mut seen = std::collections::HashSet::new();
+    for line in list.lines() {
         // Not `parse_sums`: the name of a file may have a space.
-        let (digest, name) = line.split_once("  ").with_context(|| format!("{asset} has the line {line:?}"))?;
+        let (digest, name) = line
+            .split_once("  ")
+            .filter(|(digest, name)| {
+                let is_inside = |part: &str| !matches!(part, "" | "." | "..") && !part.contains(['\\', ':']);
+                digest.len() == 64
+                    && digest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                    && name.split('/').all(is_inside)
+            })
+            .with_context(|| format!("{asset} has the line {line:?}"))?;
+        // Windows takes `Ragon.exe` and `ragon.exe` for one file.
+        if !seen.insert(name.to_lowercase()) {
+            bail!("{asset} names {name} twice");
+        }
         found.add(&format!("app/{name}"), digest);
     }
     Ok(())
+}
+
+/// Adds the files of the Mac app to `found`, from the disk image that the signed sums cover: the updater
+/// and a person copy the app out of it as it is. The app's own seal shows only that it is whole, and
+/// anybody can seal another one (tracker #1858).
+async fn add_mac_app<F, Fut>(
+    found: &mut Release,
+    version: &str,
+    arch: &str,
+    download: &F,
+    signed: &HashMap<String, String>,
+    run: &dyn Fn(&str, &[&OsStr]) -> anyhow::Result<()>,
+) -> anyhow::Result<()>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    let of_this_mac = |name: &&str| {
+        desktop_app_asset([*name], "macos", arch).is_some() && desktop_app_version(name) == Some(version)
+    };
+    let images: Vec<&str> = signed.keys().map(String::as_str).filter(of_this_mac).collect();
+    let [image] = images[..] else {
+        bail!("SHA256SUMS names {} disk images with the desktop app of {version} for this Mac", images.len());
+    };
+    let work = tempfile::Builder::new().prefix("ragon-release-app-").tempdir()?;
+    let dmg = work.path().join("Ragon.dmg");
+    std::fs::write(&dmg, signed_asset(image, download, signed).await?)?;
+    let app = work.path().join("Ragon.app");
+    install_app_from_dmg(&dmg, work.path(), &app, run)?;
+    found.add_folder("app", &app).map_err(anyhow::Error::msg)
 }
 
 /// Brings the installation to the latest release and returns that version, or `None` if nothing was due.
@@ -4982,38 +5053,142 @@ mod tests {
         }
     }
 
+    /// The answer of `load`, a loader of the app's files, for a release that carries `assets`.
+    fn loaded(
+        assets: &[(&str, &[u8])],
+        sums: &str,
+        load: impl AsyncFnOnce(
+            &mut super::Release,
+            &dyn Fn(String) -> futures::future::BoxFuture<'static, anyhow::Result<Vec<u8>>>,
+            &std::collections::HashMap<String, String>,
+        ) -> anyhow::Result<()>,
+    ) -> Result<super::Release, String> {
+        let assets: std::collections::HashMap<String, Vec<u8>> =
+            assets.iter().map(|(name, bytes)| ((*name).to_string(), bytes.to_vec())).collect();
+        let download = |name: String| -> futures::future::BoxFuture<'static, anyhow::Result<Vec<u8>>> {
+            let bytes = assets.get(&name).cloned();
+            Box::pin(async move { bytes.ok_or_else(|| anyhow::anyhow!("release v0.9.12 has no {name}")) })
+        };
+        let mut found = super::Release::new("0.9.12");
+        let added = super::sums_named_once("SHA256SUMS", sums.as_bytes())
+            .and_then(|signed| futures::executor::block_on(load(&mut found, &download, &signed)));
+        added.map(|()| found).map_err(|error| format!("{error:#}"))
+    }
+
     /// Tracker #1979: the measure for the programs of an installed Windows app.
     #[test]
     fn the_windows_app_is_compared_with_the_list_in_the_signed_sums() {
-        use std::collections::HashMap;
         assert_eq!(super::app_files_asset("0.9.12-rc.1", "aarch64"), "ragon-desktop-0.9.12-rc.1-windows-arm64.files");
         let asset = super::app_files_asset("0.9.12", "x86_64");
         let digest = |text: &str| super::hex_sha256(text.as_bytes());
         let list = format!("{}  Ragon.exe\n{}  resources/a name.dll\n", digest("app"), digest("library"));
-        let sums = format!("{}  {asset}\n", digest(&list));
+        let signed = |list: &str| format!("{}  {asset}\n", digest(list));
         let fetch = |carried: Option<&str>, sums: &str| {
-            let assets: HashMap<String, Vec<u8>> =
-                carried.map(|list| (asset.clone(), list.as_bytes().to_vec())).into_iter().collect();
-            let download = |name: String| {
-                let bytes = assets.get(&name).cloned();
-                async move { bytes.ok_or_else(|| anyhow::anyhow!("release v0.9.12 has no {name}")) }
-            };
-            let mut found = super::Release::new("0.9.12");
-            let added = super::add_app_files(&mut found, "0.9.12", "x86_64", &download, sums.as_bytes());
-            futures::executor::block_on(added).map(|()| found).map_err(|error| format!("{error:#}"))
+            let assets: Vec<(&str, &[u8])> = carried.map(|list| (&*asset, list.as_bytes())).into_iter().collect();
+            loaded(&assets, sums, async |found, download, signed| {
+                super::add_app_files(found, "0.9.12", "x86_64", &download, signed).await
+            })
         };
         let mut expected = super::Release::new("0.9.12");
         expected.add_bytes("app/Ragon.exe", b"app");
         expected.add_bytes("app/resources/a name.dll", b"library");
-        assert_eq!(fetch(Some(&list), &sums), Ok(expected));
+        assert_eq!(fetch(Some(&list), &signed(&list)), Ok(expected));
         for (carried, sums, why) in [
-            (None, &*sums, "has no ragon-desktop"),
+            (None, &*signed(&list), "has no ragon-desktop"),
             (Some(&*list), "", "no checksum"),
-            (Some("other"), &sums, "does not match"),
-            (Some("other"), &format!("{}  {asset}\n", digest("other")), "has the line"),
+            (Some("other"), &signed(&list), "does not match"),
+            (Some(&list), &format!("{}{}", signed("other"), signed(&list)), "twice"),
         ] {
             let error = fetch(carried, sums).unwrap_err();
             assert!(error.contains(why), "{error}");
+        }
+        // Signed all the same, and no list of the files of one app.
+        let one = digest("app");
+        for (list, why) in [
+            ("other".to_string(), "has the line"),
+            (format!("{one} Ragon.exe\n"), "has the line"),
+            (format!("{}  Ragon.exe\n", &one[..63]), "has the line"),
+            (format!("{}  Ragon.exe\n", one.to_uppercase()), "has the line"),
+            (format!("{one}  \n"), "has the line"),
+            (format!("{one}  ../Ragon.exe\n"), "has the line"),
+            (format!("{one}  /Ragon.exe\n"), "has the line"),
+            (format!("{one}  resources\\ragon.exe\n"), "has the line"),
+            (format!("{one}  C:/Ragon.exe\n"), "has the line"),
+            (format!("{one}  Ragon.exe\n{}  Ragon.exe\n", digest("older")), "twice"),
+            (format!("{one}  Ragon.exe\n{one}  ragon.EXE\n"), "twice"),
+        ] {
+            let error = fetch(Some(&list), &signed(&list)).unwrap_err();
+            assert!(error.contains(why), "{list:?}: {error}");
+        }
+        // On a Mac the comparison asks for the seal and for the files of a Mac app.
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Ragon");
+        let files = [("Ragon.exe", "MZ app"), ("resources/ragon.exe", "MZ launcher"), ("resources/app.version", "0.9.12\n")];
+        std::fs::create_dir_all(app.join("resources")).unwrap();
+        for (name, text) in files.into_iter().chain([("Uninstall Ragon.exe", "MZ")]) {
+            std::fs::write(app.join(name), text).unwrap();
+        }
+        let folders = ragon_update_rollback::Folders {
+            generations: dir.path().join("generations"),
+            state: dir.path().join("state"),
+        };
+        let installed = super::Installed { app: Some(app.clone()), ..Default::default() };
+        let layout = ragon_update_rollback::Layout::unix(&folders, &installed);
+        let answer = |files: &[(&str, &str)]| {
+            let list: String = files.iter().map(|(name, text)| format!("{}  {name}\n", digest(text))).collect();
+            fetch(Some(&list), &signed(&list))?.check_old(&layout)
+        };
+        assert_eq!(answer(&files), Ok(()));
+        // A signed list without one of them says nothing of that one, installed or not.
+        for lacks in 0..files.len() {
+            let listed: Vec<_> = files.iter().copied().filter(|file| *file != files[lacks]).collect();
+            let why = answer(&listed).unwrap_err();
+            assert!(why.contains(files[lacks].0) && why.contains("does not say"), "{why}");
+            std::fs::write(app.join("Ragon.exe"), "MZ of another version").unwrap();
+            answer(&listed).unwrap_err();
+            std::fs::write(app.join("Ragon.exe"), "MZ app").unwrap();
+        }
+        let why = answer(&files[2..]).unwrap_err();
+        assert!(why.contains("Ragon.exe is not among them"), "{why}");
+    }
+
+    /// Tracker #1858: the measure for the desktop app of a Mac is the app in the disk image of the release.
+    #[test]
+    fn the_mac_app_is_compared_with_the_disk_image_in_the_signed_sums() {
+        let digest = |bytes: &str| super::hex_sha256(bytes.as_bytes());
+        let line = |name: &str| format!("{}  {name}\n", digest("the image"));
+        let calls = std::sync::Mutex::new(Vec::new());
+        let fetch = |carried: &[(&str, &str)], sums: &str, ditto_fails: bool| {
+            calls.lock().unwrap().clear();
+            let assets: Vec<(&str, &[u8])> = carried.iter().map(|(name, bytes)| (*name, bytes.as_bytes())).collect();
+            loaded(&assets, sums, async |found, download, signed| {
+                let run = fake_tools(&calls, ditto_fails);
+                super::add_mac_app(found, "0.9.12", "aarch64", &download, signed, &run).await
+            })
+        };
+        let (image, other) = ("Ragon-0.9.12-arm64.dmg", "Ragon-0.9.12-arm64-preview.dmg");
+        let mut expected = super::Release::new("0.9.12");
+        expected.add_bytes("app/Contents/Info.plist", b"new");
+        for image in [image, other] {
+            // Neither the app for another Mac nor one of another version is the measure.
+            let sums = ["Ragon-0.9.12-x64.dmg", "Ragon-0.9.11-arm64.dmg", image].map(line).concat();
+            assert_eq!(fetch(&[(image, "the image")], &sums, false), Ok(expected.clone()));
+            assert!(calls.lock().unwrap().iter().any(|call| call.starts_with("hdiutil detach")));
+        }
+        for (carried, sums, ditto_fails, why) in [
+            (&[(image, "the image")][..], line("Ragon-0.9.11-arm64.dmg"), false, "names 0 disk images"),
+            (&[(image, "the image")], line(image) + &line(other), false, "names 2 disk images"),
+            (&[(image, "the image")], line(image) + &line(image), false, "twice"),
+            (&[], line(image), false, "has no Ragon-0.9.12"),
+            (&[(image, "another")], line(image), false, "does not match its checksum"),
+            (&[(image, "the image")], line(image), true, "No space left"),
+        ] {
+            let error = fetch(carried, &sums, ditto_fails).unwrap_err();
+            assert!(error.contains(why), "{error}");
+            assert_eq!(calls.lock().unwrap().is_empty(), !ditto_fails, "nothing is mounted: {why}");
         }
     }
 }
