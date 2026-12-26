@@ -21,7 +21,7 @@ import { Composer, PermissionPicker, permissionText, type ComposerAttachment } f
 import { advisorLine } from "./advisor";
 import { PromptHistory, browserMentioned, browserState, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
-import { changeDiff, revertQuestion, underDirectory } from "./diff";
+import { changeDiff, changeOperation, revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
 import { deskViewField, folderViewMode, withFolderView } from "./desk";
@@ -4959,15 +4959,15 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
     case "fileChange": {
       const at = (path: string) => resolvedPath(files?.cwd, path);
       // In Ask, a file the answer made is a card, as the compared app shows what it made (§4.1); edits stay diffs.
-      const made = files?.ask ? item.changes.filter((change) => change.kind.type === "add") : [];
-      const edited = files?.ask ? item.changes.filter((change) => change.kind.type !== "add") : item.changes;
+      const made = files?.ask ? item.changes.filter((change) => changeOperation(change) === "add") : [];
+      const edited = files?.ask ? item.changes.filter((change) => changeOperation(change) !== "add") : item.changes;
       return (
         <div className={`item files status-${item.status}`}>
           {made.map((change) => <MadeFile key={change.path} path={change.path} diff={changeDiff(change)} onOpen={() => files?.open(at(change.path), null)} />)}
           {edited.map((change) => (
             <details key={change.path}>
-              <summary><Icon name="fileDiff" size={14} />{change.kind.type === "add" ? "Added" : change.kind.type === "delete" ? "Deleted" : "Edited"} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={changeDiff(change)} />
-                {files && change.kind.type !== "delete" ? (
+              <summary><Icon name="fileDiff" size={14} />{{ add: "Added", delete: "Deleted", update: "Edited", unknown: "Changed" }[changeOperation(change)]} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={changeDiff(change)} />
+                {files && changeOperation(change) !== "delete" ? (
                   <button className="icon open-file" title="Open in a tab" aria-label={`Open ${change.path} in a tab`}
                     onClick={(event) => { event.preventDefault(); files.open(at(change.path), null); }}><Icon name="file" size={14} /></button>
                 ) : null}

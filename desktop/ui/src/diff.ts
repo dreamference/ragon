@@ -275,12 +275,22 @@ export interface RevertedTurn {
 }
 
 /**
+ * What a `fileChange` entry did to its file. An entry may name no operation, or one this version does not
+ * know: it is "unknown", never taken for an edit, and never the end of the window (tracker #3967).
+ */
+export function changeOperation(change: { kind?: { type?: string } | null }): "add" | "delete" | "update" | "unknown" {
+  const type = change.kind?.type;
+  return type === "add" || type === "delete" || type === "update" ? type : "unknown";
+}
+
+/**
  * A `fileChange` item's change as diff lines. The server sends a unified diff only for an edited file; for a
  * file it added or deleted, `diff` is the file's whole text, where a list's "- " is not a line taken away.
  */
-export function changeDiff(change: { kind: { type: string }; diff: string }): string {
-  const sign = change.kind.type === "add" ? "+" : change.kind.type === "delete" ? "-" : "";
-  if (!sign || !change.diff) return change.diff;
+export function changeDiff(change: { kind?: { type?: string } | null; diff?: string }): string {
+  const operation = changeOperation(change);
+  const sign = operation === "add" ? "+" : operation === "delete" ? "-" : "";
+  if (!sign || !change.diff) return change.diff ?? "";
   return change.diff.replace(/\n$/, "").split("\n").map((line) => sign + line).join("\n");
 }
 
