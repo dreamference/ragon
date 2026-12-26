@@ -251,7 +251,7 @@ mod tests {
             std::fs::write(&file, format!(r#"[{{"id":"voice","port":{port},"state":"stopped","reason":"port taken"}}]"#)).unwrap();
             let accepts = fake_ragon(&dir, 0, None);
             assert_eq!(running_addr(&accepts, &dir, "voice", Duration::from_millis(700)).await, None);
-            assert_eq!(std::fs::read_to_string(dir.join("asked")).unwrap(), "server sidecar start voice\n");
+            assert_eq!(std::fs::read_to_string(dir.join("asked")).unwrap(), format!("server sidecar start voice --state-dir {}\n", dir.display()));
             // The supervisor refuses: none.
             assert_eq!(running_addr(&fake_ragon(&dir, 1, None), &dir, "voice", Duration::from_secs(1)).await, None);
             // It runs, at the port the state names then (moved by the settings): that address.

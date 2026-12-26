@@ -30,6 +30,8 @@ use tower::ServiceExt;
 const CHILD_HOME: &str = "RAGON_WEB_PRIMARY_TEST_HOME";
 const CHILD_ARGS: &str = "RAGON_WEB_PRIMARY_TEST_ARGS";
 const CHILD_PAGES: &str = "RAGON_WEB_PRIMARY_TEST_PAGES";
+const CHILD_RAGON: &str = "RAGON_WEB_PRIMARY_TEST_RAGON";
+const RAGON_ARGS: &str = "RAGON_WEB_PRIMARY_TEST_RAGON_ARGS";
 const PRIMARY_ID: &str = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
 const SERVE_ATTEMPTS: usize = 8;
 
@@ -70,13 +72,45 @@ fn node_child() {
     let environment = cli::Environment {
         codex_home: home.join(".ragon"),
         home: home.clone(),
-        ragon: home.join("no-ragon"),
+        ragon: std::env::var_os(CHILD_RAGON).map_or_else(|| home.join("no-ragon"), PathBuf::from),
         child_env: Vec::new(),
     };
     let args: Vec<String> = args.split(' ').map(str::to_string).collect();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     let code = runtime.block_on(cli::run_cli(&args, environment));
     std::process::exit(code);
+}
+
+/// `ragon <RAGON_ARGS>`, of which only `server` is here. Does nothing unless the variable is set.
+#[test]
+fn ragon_child() {
+    let Ok(args) = std::env::var(RAGON_ARGS) else { return };
+    let args: Vec<String> = args.split(' ').map(str::to_string).collect();
+    assert_eq!(args[0], "server");
+    std::process::exit(ragon_supervisor::cli::run(&args[1..]));
+}
+
+/// A `ragon` program that runs [`ragon_child`] on a machine whose data of all users is in `common`.
+fn ragon_in(dir: &Path, common: &Path) -> PathBuf {
+    let (exe, common) = (std::env::current_exe().unwrap(), common.display());
+    let child = format!("\"{}\" ragon_child --exact --nocapture --test-threads 1", exe.display());
+    let (name, text) = if cfg!(windows) {
+        ("ragon.cmd", format!("@echo off\r\nif \"%1\"==\"--probe\" exit /b 0\r\nset \"ProgramData={common}\"\r\nset \"{RAGON_ARGS}=%*\"\r\n{child}\r\n"))
+    } else {
+        ("ragon", format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\nexport XDG_STATE_HOME='{common}' {RAGON_ARGS}=\"$*\"\nexec {child}\n"))
+    };
+    std::fs::create_dir_all(dir).unwrap();
+    let program = dir.join(name);
+    std::fs::write(&program, text).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // A program just written cannot start while a child of another test still holds it open.
+    let started = Instant::now();
+    while let Err(error) = Command::new(&program).arg("--probe").status() {
+        assert!(started.elapsed() < Duration::from_secs(10), "{error}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    program
 }
 
 struct Node {
@@ -980,6 +1014,61 @@ fn a_server_finds_the_sidecars_of_the_service_that_started_it() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Tracker #2182: the server left the request to start its voice with the service in the usual folder and
+/// waited for the one that started it. The service that started it gets the request, and no other one.
+#[test]
+fn a_stopped_voice_is_started_by_the_service_that_started_the_server() {
+    use ragon_supervisor::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
+    use ragon_supervisor::sidecar_run::{STATE, base_env, take_requests};
+    let dir = scratch("stopped-voices");
+    let policy = Policy::parse(include_str!("../../supervisor/sidecars/policy.json"), "policy").unwrap();
+    let ragon = ragon_in(&dir.join("bin"), &dir);
+    let root = dir.join(if cfg!(windows) { "Ragon" } else { "ragon" });
+    let services = ["node", "two"];
+    for service in services {
+        let voices = services.map(|service| {
+            let own = root.join(service);
+            std::fs::create_dir_all(&own).unwrap();
+            let port = voice_that_says(service);
+            let card = move |state: &str| format!(r#"[{{"id":"voice","state":"{state}","port":{port}}}]"#);
+            std::fs::write(own.join(STATE), card("stopped")).unwrap();
+            (service, own, card("running"))
+        });
+        let own = root.join(service);
+        let folders = Folders { install: PathBuf::new(), data_root: root.clone(), state: own };
+        let plan = Descriptor::process("web", &["ragon".into()]).unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders);
+        let mut node = Node::new(&dir, &format!("web-{service}"), None);
+        node.given = base_env(&plan.unwrap());
+        node.given.push((CHILD_RAGON.into(), ragon.display().to_string()));
+        node.serve("");
+        let code = auth::issue_login_code(&auth::state_dir(&node.home.join(".ragon"))).unwrap();
+        let signed_in = request(node.port, "GET", &format!("/login?code={code}&bridge=1"));
+        let cookie = signed_in.header("set-cookie").expect("a session").split(';').next().unwrap().to_string();
+        // Both supervisors run, and each starts what it is asked for.
+        let (answered, done) = std::sync::mpsc::channel::<()>();
+        let supervisors = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            loop {
+                let last = done.recv_timeout(Duration::from_millis(50)).is_ok();
+                for (service, own, running) in &voices {
+                    for (start, id) in take_requests(own) {
+                        std::fs::write(own.join(STATE), running).unwrap();
+                        asked.push((*service, start, id));
+                    }
+                }
+                if last {
+                    return asked;
+                }
+            }
+        });
+        let answer = record(node.port, &cookie);
+        answered.send(()).unwrap();
+        assert_eq!(supervisors.join().unwrap(), [(service, true, "voice".to_string())], "{service} started the server: {answer}");
+        assert!(answer.contains(&format!(r#""text":"{service}""#)), "{service} started the server: {answer}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

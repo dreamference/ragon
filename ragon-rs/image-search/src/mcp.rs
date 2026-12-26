@@ -404,6 +404,84 @@ mod tests {
         server.join().unwrap();
     }
 
+    /// A `ragon` that knows `server sidecar start <id> [--state-dir D]` alone: it leaves the request in D,
+    /// and in `usual` when no folder is named, as the real one does (supervisor `sidecar_run::request_cli`).
+    fn ragon_with(dir: &std::path::Path, usual: &std::path::Path) -> PathBuf {
+        let usual = usual.display();
+        let (name, text) = if cfg!(windows) {
+            ("ragon.cmd", format!("@echo off\r\nif \"%1\"==\"--probe\" exit /b 0\r\nif not \"%1 %2 %3\"==\"server sidecar start\" exit /b 2\r\nset \"dir={usual}\"\r\nif \"%5\"==\"--state-dir\" set \"dir=%~6\"\r\ntype nul > \"%dir%\\sidecar-start-%4\"\r\n"))
+        } else {
+            ("ragon", format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n[ \"$1 $2 $3\" = 'server sidecar start' ] || exit 2\ndir='{usual}'\n[ \"$5\" = --state-dir ] && dir=$6\n: > \"$dir/sidecar-start-$4\"\n"))
+        };
+        let program = dir.join(name);
+        std::fs::write(&program, text).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // A program just written cannot start while a child of another test still holds it open.
+        let started = Instant::now();
+        while let Err(error) = Command::new(&program).arg("--probe").status() {
+            assert!(started.elapsed() < Duration::from_secs(10), "{error}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        program
+    }
+
+    /// Tracker #2182: the request went to the service in the usual folder while the state was read in the
+    /// folder of the selected one. A port of the user's own changes where it is searched, not who starts it.
+    #[test]
+    fn a_stopped_sidecar_is_started_by_the_service_whose_state_is_read() {
+        use std::{fs, io::{BufReader, Read}, net::TcpListener};
+        for fixed_port in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let [usual, own, home] = ["node", "two", "image-search"].map(|name| tmp.path().join(name));
+            for dir in [&usual, &own, &home] {
+                fs::create_dir(dir).unwrap();
+            }
+            fs::write(home.join("secret"), "test-secret").unwrap();
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let card = |state: &str| json!([{"id": SIDECAR_ID, "state": state, "port": port}]).to_string();
+            for dir in [&usual, &own] {
+                fs::write(dir.join(crate::config::STATE_FILE), card("stopped")).unwrap();
+            }
+            let mut env = std::collections::BTreeMap::from([
+                (crate::config::NODE_DIR_ENV.to_owned(), tmp.path().to_str().unwrap().to_owned()),
+                (crate::config::STATE_DIR_ENV.to_owned(), own.to_str().unwrap().to_owned()),
+            ]);
+            if fixed_port {
+                env.insert(crate::config::PORT_ENV.to_owned(), port.to_string());
+            }
+            let live = Live::from_env(ragon_with(tmp.path(), &usual), &env, None);
+            let request = format!("sidecar-start-{SIDECAR_ID}");
+            let deadline = Instant::now() + Duration::from_secs(8);
+            // The supervisor of the selected service, and then its sidecar until it has answered one search.
+            let (asked, state, running) = (own.join(&request), own.join(crate::config::STATE_FILE), card("running"));
+            std::thread::spawn(move || {
+                while !asked.exists() {
+                    if Instant::now() > deadline {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                fs::write(state, running).unwrap();
+                for stream in listener.incoming() {
+                    let mut stream = stream.unwrap();
+                    let mut reader = BufReader::new(&stream);
+                    let Ok(head) = crate::http::read_head(&mut reader) else { continue };
+                    let mut body = vec![0; head.header("Content-Length").and_then(|n| n.parse().ok()).unwrap_or(0)];
+                    let _ = reader.read_exact(&mut body);
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                    if head.path() == "/search" {
+                        return;
+                    }
+                }
+            });
+            let (status, reply) = live.search_when_ready(&json!({"queries": ["cats"]}), deadline, || live.start_sidecar(deadline));
+            let left = [&usual, &own].map(|dir| dir.join(&request).exists());
+            assert_eq!((left, status), ([false, true], 200), "fixed port {fixed_port}: {reply}");
+        }
+    }
+
     #[test]
     fn acknowledged_start_has_a_deadline() {
         let tmp = tempfile::tempdir().unwrap();
