@@ -2802,6 +2802,8 @@ class VLLMServerManager:
                     f"   Lower this model's gpu_memory_utilization before retrying.\n"
                 )
 
+            # Before the guard reads it: the old engine's record must be out of the way.
+            recorded = recorded or self._late_record(container_name)
             self.watchdog = MemoryPressureWatchdog(container_name, on_trip=_report)
             if not self.watchdog.start():
                 self.watchdog = None
@@ -2812,11 +2814,8 @@ class VLLMServerManager:
                 self.watchdog.stop()
                 self.watchdog = None
                 self.psi_guard_running = True
-            # PSI may have been unreadable before and not now; the old engine is gone by then.
-            if (self.watchdog is not None or self.psi_guard_running) and (
-                recorded or self._late_record(container_name)
-            ):
-                cmd[2:2] = ContainerRecord.args(container_name)
+            if self.watchdog is not None or self.psi_guard_running:
+                cmd[2:2] = self._record_args(container_name, recorded)
 
         if background:
             if cmd and cmd[0] == DOCKER_BINARY:
@@ -2864,17 +2863,27 @@ class VLLMServerManager:
 
     @staticmethod
     def _late_record(container_name: str) -> bool:
-        """Clears the way for the record after the old engine went; False, with a line, if it cannot."""
+        """Clears the way for a record once the old engine is gone, if that can be done.
+
+        PSI could not be read before that, so this start did not insist on a record. It may be
+        readable when the guard starts a moment later.
+        """
         try:
             ContainerRecord.prepare(container_name)
             ContainerRecord.set_aside(container_name)
-        except OSError as error:
-            _say(
-                f"⚠️  The memory guard will not know this engine, so the load is unguarded: {error}"
-            )
+        except OSError:
             return False
         ContainerRecord.drop_aside(container_name)
         return True
+
+    @staticmethod
+    def _record_args(container_name: str, recorded: bool) -> list[str]:
+        """What `docker run` needs to write the record; nothing, but a line, if there can be none."""
+        if recorded:
+            return ContainerRecord.args(container_name)
+        folder = ContainerRecord.path(container_name).parent
+        _say(f"⚠️  {folder} cannot be used, so the memory guard cannot stop this engine.")
+        return []
 
     @staticmethod
     def _prepare_record(container_name: str) -> bool:
