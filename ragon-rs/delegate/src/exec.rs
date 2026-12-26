@@ -940,16 +940,16 @@ mod tests {
         assert!(waited < Duration::from_secs(15), "waited {waited:?}");
     }
 
-    /// Runs a command whose program starts another and ends after `middle_s`, within the time limit;
-    /// the other one first leaves with `leave` and, once it has another parent, writes its number
-    /// to `left.pid`. The command itself then does `rest`.
+    /// Runs a command whose program starts another and ends at once; the other one first leaves with
+    /// `leave` and, once it has another parent, closes the command's pipes and writes its number to
+    /// `left.pid`. The command itself then does `rest`.
     #[cfg(unix)]
-    fn run_orphaning(name: &str, leave: &str, middle_s: f32, rest: &str) -> (RunOutput, String) {
+    fn run_orphaning(name: &str, leave: &str, rest: &str) -> (RunOutput, String) {
         let dir = std::env::temp_dir().join(format!("ragon-exec-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let program = format!(
-            r#"use POSIX; my $middle = $$; if (fork) {{ select undef, undef, undef, {middle_s}; exit }} {leave};
+            r#"use POSIX; my $middle = $$; _exit(0) if fork; {leave};
             select undef, undef, undef, 0.01 while getppid == $middle;
             open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null";
             open F, ">", "left.tmp"; print F $$; close F; rename "left.tmp", "left.pid"; sleep 60"#
@@ -975,7 +975,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_timeout_ends_a_program_that_left_the_group_and_lost_its_parent_before() {
-        let (ran, pid) = run_orphaning("orphan-group", "setpgrp(0, 0)", 0.0, "sleep 60");
+        let (ran, pid) = run_orphaning("orphan-group", "setpgrp(0, 0)", "sleep 60");
         let ended = ends_soon(&pid);
         assert!(ran.timed_out);
         assert!(ended, "the program with another parent and a group of its own still runs");
@@ -984,25 +984,85 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_timeout_ends_a_program_that_left_the_session_and_lost_its_parent_before() {
-        // A Mac tells whose it was only while its parent lives.
-        let middle_s = if cfg!(target_os = "macos") { 1.0 } else { 0.0 };
-        let (ran, pid) = run_orphaning("orphan-session", "setsid()", middle_s, "sleep 60");
+        let (ran, pid) = run_orphaning("orphan-session", "setsid()", "sleep 60");
         let ended = ends_soon(&pid);
         assert!(ran.timed_out);
         assert!(ended, "the program with another parent and a session of its own still runs");
-        assert_eq!(ran.output.contains("may still run"), cfg!(target_os = "macos"), "{}", ran.output);
+        assert!(!ran.output.contains("still run"), "{}", ran.output);
     }
 
     #[cfg(unix)]
     #[test]
     fn the_timeout_of_one_command_leaves_what_another_left_running() {
-        let (ended, left) = run_orphaning("other-ended", "setsid()", 0.0, "echo done");
+        let (ended, left) = run_orphaning("other-ended", "setsid()", "echo done");
         assert_eq!((ended.exit, ended.timed_out), (Some(0), false));
-        let (late, pid) = run_orphaning("other-late", "setpgrp(0, 0)", 0.0, "sleep 60");
+        let (late, pid) = run_orphaning("other-late", "setpgrp(0, 0)", "sleep 60");
         let left_runs = alive(&left);
         let _ = Command::new("kill").args(["-KILL", &left]).status();
         assert!(late.timed_out);
         assert!(ends_soon(&pid));
         assert!(left_runs, "the limit of one command ended what another had left");
+    }
+
+    /// The first one starts a second in a session of its own, which starts the third in another; the
+    /// first two end at once.
+    #[cfg(unix)]
+    #[test]
+    fn the_timeout_ends_a_program_that_left_two_sessions() {
+        let leave = r#"setsid(); _exit(0) if fork; setsid()"#;
+        let (ran, pid) = run_orphaning("orphan-twice", leave, "sleep 60");
+        let ended = ends_soon(&pid);
+        assert!(ran.timed_out);
+        assert!(ended, "the program two sessions away still runs");
+    }
+
+    /// Programs that start until the very end, each in a session of its own and without its parent.
+    #[cfg(unix)]
+    #[test]
+    fn the_timeout_ends_programs_that_start_while_they_are_looked_for() {
+        let dir = std::env::temp_dir().join(format!("ragon-exec-breeds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let breeds = r#"use POSIX; open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null"; $SIG{CHLD} = "IGNORE";
+            for (1 .. 400) { if (!fork) { setsid(); _exit(0) if fork; open F, ">>", "pids"; syswrite F, "$$\n"; close F; sleep 60; _exit(0) }
+            select undef, undef, undef, 0.01 } sleep 60"#;
+        let ran = SystemRunner.run(&RunSpec::new(&["perl", "-e", breeds], &dir, 2)).unwrap();
+        let pids = std::fs::read_to_string(dir.join("pids")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(ran.timed_out);
+        assert!(pids.lines().count() > 20, "{pids}");
+        let until = Instant::now() + Duration::from_secs(5);
+        while pids.lines().any(alive) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let left: Vec<&str> = pids.lines().filter(|pid| alive(pid)).collect();
+        for pid in &left {
+            let _ = Command::new("kill").args(["-KILL", pid]).status();
+        }
+        assert!(left.is_empty(), "still running: {left:?}");
+    }
+
+    /// The middle program ends at once; what it started writes a line every second.
+    #[cfg(windows)]
+    #[test]
+    fn the_timeout_ends_a_program_whose_parent_has_ended_on_windows() {
+        let dir = std::env::temp_dir().join(format!("ragon-exec-orphan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("late.cmd"), "@ping -n 61 127.0.0.1 > beats.txt\r\n").unwrap();
+        std::fs::write(dir.join("middle.cmd"), "@start \"\" /b cmd /d /c late.cmd\r\n@exit\r\n").unwrap();
+        let line = "start \"\" /b cmd /d /c middle.cmd & ping -n 61 127.0.0.1 > nul";
+        std::fs::write(dir.join("all.cmd"), format!("@{line}\r\n")).unwrap();
+        let ran = SystemRunner.run(&RunSpec::new(&["cmd", "/d", "/c", "all.cmd"], &dir, 5)).unwrap();
+        assert!(ran.timed_out);
+        // An open file cannot be removed on Windows, so this also says that its writer has ended.
+        let until = Instant::now() + Duration::from_secs(5);
+        let beats = dir.join("beats.txt");
+        assert!(beats.exists(), "the late program never ran");
+        while std::fs::remove_file(&beats).is_err() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!beats.exists(), "the program whose parent had ended still runs");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
