@@ -129,7 +129,7 @@ SCOPES: Final[tuple[re.Pattern[str], ...]] = tuple(
         r"macs?|macbooks?|imac|macos|apple|m[1-9]",
         r"windows|win ?1[01]|powershell",
         r"amd|ryzen|strix|radeon",
-        r"away|travel\w*|abroad|on the road|remote(?:ly)?|far away|another site|"
+        r"away|travel\w*|abroad|on the road|remote(?:ly)?(?! editor)|far away|another site|"
         r"from (?:outside|anywhere|home|work|the office)|"
         r"outside (?:the|our|my) (?:office|house|building|network)|overlay|"
         r"netbird|relay|vpn",
@@ -161,11 +161,6 @@ BLANKET: Final[dict[str, int]] = {
     "With /airgapped on, all of it is off": 3267,
     "/airgapped on turns all of it off": 3267,
     "sends nothing to us or to anyone else": 3628,
-    "Ragon sends nothing:": 3628,
-    "Nothing leaves the machine. The app has": 3628,
-    "Nothing leaves your machine. The summaries": 3628,
-    "Nothing leaves the machine: the shared store": 3628,
-    "Nothing is sent anywhere": 3628,
 }
 MAIL_LINK: Final[str] = "companies-mail"
 SKIPPED_TAGS: Final[frozenset[str]] = frozenset(

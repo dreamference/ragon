@@ -472,17 +472,18 @@ def test_a_passage_brings_what_belongs_to_it(site: SiteIndex) -> None:
         return site.core[_number(site, title, part) - 1].text
 
     # A table row names its columns; a condition of the whole table stands with every row.
-    assert "What is sent: The search query; To: Public search engines" in text(
-        "What reaches the network", "The agent searches the web"
+    assert (
+        "Where the request goes: Your node's search service queries public search engines"
+        in text("What reaches the network", "Ask Ragon to search the web")
     )
     saml = text("What each plan includes", "SAML")
     assert "A row marked with a release is planned and not in Ragon yet." in saml
     assert re.search(r"SAML sign-in.* from \d+\.\d+\.\d+", saml)
-    assert "The web page still asks for" in text("What each plan includes", "OpenID Connect")
+    assert "the terminal and the web page" in text("What each plan includes", "OpenID Connect")
     # The exceptions and the conditions of a section are in it, not beside it.
-    assert "MCP servers you configured" in text("Air-gapped sessions", "no search, no page fetch")
-    whole = text("What reaches the network", "Apart from these")
-    assert all(name in whole for name in ("Telegram", "Google", "ragon update", "Matrix"))
+    assert "MCP servers you configured" in text("Air-gapped sessions", "Web search, page fetch")
+    whole = text("What reaches the network", "Treat mail as untrusted input")
+    assert all(name in whole for name in ("Telegram", "Google", "model registries", "Signal"))
     billing = text("How is it billed?", "")
     assert "does not include taxes" in billing and "a later term may differ" in billing
     assert "business hours" in text("Reply times", "Severity: 1").lower()
@@ -502,7 +503,7 @@ def test_a_sentence_that_says_more_than_is_true_is_never_shown(
 ) -> None:
     # tracker #3267, #3628
     blanket = dict(retrieval.BLANKET)
-    assert "Ragon sends nothing:" in blanket
+    assert "sends nothing to us or to anyone else" in blanket
     for said in blanket:
         assert not any(said in passage.text for passage in site.passages), said
     monkeypatch.setattr(retrieval, "BLANKET", {})
@@ -538,7 +539,7 @@ def test_the_pages_on_the_three_kinds_are_always_offered(site: SiteIndex, tmp_pa
         "Ubuntu 24.04",
         "macOS 27.2",
         "tok/s measured",
-        "What is sent: The search query",
+        "queries public search engines",
         "We have not measured how many users",
         "Ragon by Dreamference",
         "ragon audit egress",
@@ -549,7 +550,7 @@ def test_the_pages_on_the_three_kinds_are_always_offered(site: SiteIndex, tmp_pa
 @pytest.mark.parametrize(
     ("question", "expected"),
     [
-        ("How do I check on my mac what goes out?", "No egress audit"),
+        ("How do I check on my mac what goes out?", "no machine-checked proof"),
         ("can our staff log in with microsoft entra", "tenant-specific issuer"),
         ("I forgot my password, how is it reset?", "one-time password"),
         ("How do I install Ragon on a DGX Spark?", "--role node"),
@@ -570,9 +571,9 @@ def test_a_new_row_of_the_privacy_table_is_offered(tmp_path: Path) -> None:
     root = _copy(tmp_path)
     page = root / "docs" / "reference" / "privacy.md"
     text = page.read_text(encoding="utf-8")
-    page.write_text(text.replace("|---|---|---|\n", "|---|---|---|\n| Zzz | Qqq | Vvv |\n", 1))
+    page.write_text(text.replace("|---|---|\n", "|---|---|\n| Zzz | Qqq |\n", 1))
     given = _offered(SiteIndex.from_repository(root), "What leaves?", tmp_path)
-    assert "When: Zzz; What is sent: Qqq; To: Vvv" in given
+    assert "When you…: Zzz; Where the request goes: Qqq" in given
 
 
 def test_the_passages_follow_the_builders_values(
@@ -712,7 +713,7 @@ def test_a_sentence_on_the_air_gap_or_on_32_gb_comes_with_its_condition(
     for part in (
         "Use /airgapped on when nothing may leave the machine",
         "Turn on /airgapped on",
-        "nothing at all while the air gap is on",
+        "network access for sandboxed commands",
         "Physical 32 GB machines are refused",
         "physical 32 GB machines are refused",
         "Machines with 32 GiB of memory are client-only",
@@ -841,26 +842,28 @@ def test_the_example_of_an_option_is_no_answer(site: SiteIndex) -> None:
     assert [one for one in site.passages if "Option: --port" in one.text]
 
 
-def test_a_passage_on_company_sign_in_says_where_it_does_not_work(
-    site: SiteIndex, tmp_path: Path
-) -> None:
+def test_a_passage_on_company_sign_in_says_where_it_works(site: SiteIndex, tmp_path: Path) -> None:
     for title, part in (
         ("What each plan includes", "SAML"),
         ("Entra ID and Okta", "Okta"),
         ("The modes", "Company sign-in is offered"),
     ):
         text = _alone(site, site.core[_number(site, title, part) - 1], tmp_path)
-        assert "The web page still asks for a Ragon user name and password" in text
+        assert "in the desktop app, the terminal and the web page" in text
 
 
 def test_a_passage_on_what_stays_comes_with_what_goes_out(site: SiteIndex, tmp_path: Path) -> None:
     says = re.compile(r"telemetry|processed there|stays? on your own", re.IGNORECASE)
     passages = [one for one in site.core if says.search(one.text)]
-    assert len(passages) >= 3
+    # The website's "sends nothing" is in BLANKET, so it is no passage.
+    assert {one.title for one in passages} == {"Ragon for companies: What each plan includes"}
     for one in passages:
         text = _alone(site, one, tmp_path)
-        assert "What is sent: The search query; To: Public search engines" in text, one.title
-        assert "Telegram" in text and "Hugging Face" in text, one.title
+        assert (
+            "Where the request goes: Your node's search service queries public search engines"
+            in text
+        ), one.title
+        assert "Telegram" in text and "model registries" in text, one.title
 
 
 def test_users_who_are_not_billed_are_not_a_promise_of_speed(
@@ -888,8 +891,10 @@ def test_the_text_on_this_website_is_no_answer_about_the_program(
 
 
 def test_the_table_of_downloads_is_shown_whole(site: SiteIndex, tmp_path: Path) -> None:
-    text = _alone(site, site.core[_number(site, "What reaches the network", "PyPI") - 1], tmp_path)
-    for part in ("Downloading a model", "Installing or starting services", "ragon update"):
+    text = _alone(
+        site, site.core[_number(site, "What reaches the network", "model registries") - 1], tmp_path
+    )
+    for part in ("Install, update or download a model", "Add a plugin", "Connect company sign-in"):
         assert part in text
 
 
@@ -944,18 +949,15 @@ def test_the_tables_of_the_pages_keep_what_belongs_to_them(site: SiteIndex) -> N
 
     for text in holding("/docs/extend/skills/", "ragon skill list"):
         assert "Where: ragon skill" not in text and "Where: Command" not in text
-    assert (
-        "Command: ragon skill list; What it does: "
-        in holding("/docs/extend/skills/", "ragon skill list")[0]
-    )
+    assert holding("/docs/extend/skills/", "Command: ragon skill list; What it does: ")
     for text in holding("/docs/reference/admin-rest-browser/", "Operation: DELETE /"):
         assert "DELETE operations carry no body:" in text
-    for text in holding("/docs/nodes/mac/", "†; "):
+    for text in holding("/docs/nodes/mac-speed/", "†; "):
         assert "† Rows measured on build" in text
     for text in holding("/docs/apps/messengers/overview/", "Messenger: Telegram"):
-        assert "Matrix, Telegram and Discord are previews" in text
-    for text in holding("/docs/reference/privacy/", "Apart from these"):
-        assert "When: The agent searches the web" in text and "When: Matrix" in text
+        assert "Each messenger is off until you set it up." in text
+    for text in holding("/docs/reference/privacy/", "Treat mail as untrusted input"):
+        assert "When you…: Ask Ragon to search" in text and "When you…: Use a paired" in text
     for text in holding("/en/companies/#features", "A row marked with a release"):
         assert "Feature: " in text
 
@@ -1109,7 +1111,7 @@ def test_a_passage_is_shown_from_the_page_in_the_visitors_language(
 def test_a_passage_the_site_has_in_english_only_says_so(site: SiteIndex, tmp_path: Path) -> None:
     import languages
 
-    number = _number(site, "What reaches the network", "The agent searches the web")
+    number = _number(site, "What reaches the network", "Ask Ragon to search the web")
     passage = site.core[number - 1]
     for code in CODES:
         if code == "en":
@@ -1276,8 +1278,15 @@ def test_the_buyers_questions_cover_every_subject() -> None:
                 "Not everything on your local network is encrypted",
                 "By default it asks for no sign-in and no API key",
                 "a prompt without a Ragon sign-in or API key is refused",
-                "anyone on your network can search through it, with no sign-in",
-                "another account is refused",
+                "if the part that checks sign-ins cannot start, the model server does not start",
+                "anyone on your network can search through a DGX Spark or Linux node, with no sign-in",
+                "with its username and password or, where the administrator has set it up, with "
+                "company sign-in",
+                "Another account is refused",
+                # The exception of a cluster's nodes, and of those from an earlier version.
+                "its model answers only the node itself and the cluster's primary",
+                "so does the web search of a DGX Spark or Linux node",
+                "A node that joined with an earlier version stays open until",
             ),
         ),
         (
