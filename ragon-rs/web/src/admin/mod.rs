@@ -737,8 +737,8 @@ pub(super) struct Caller {
     key_hash: String,
     client: &'static str,
     reach: Reach,
-    /// Whether the request's own connection was TLS.
-    tls: bool,
+    /// Whether the socket peer can speak for a proxy on this node.
+    loopback_peer: bool,
     /// Accounts are off: the node's own session, confirmed by the node's name.
     owner: bool,
     /// The screened words when the Ask Ragon box prepared the request (§18.2).
@@ -1251,7 +1251,7 @@ impl Admin {
 async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &str) -> Result<Caller, Response> {
     let refused = |caller: Option<(&str, &str, Option<&str>)>, why: &str| {
         if let Some((user_id, username, key)) = caller {
-            let who = Caller { user_id: user_id.to_string(), username: username.to_string(), key: key.map(str::to_string), key_hash: String::new(), client: client_kind(headers, key.is_some()), reach, tls: false, owner: false, ask: None };
+            let who = Caller { user_id: user_id.to_string(), username: username.to_string(), key: key.map(str::to_string), key_hash: String::new(), client: client_kind(headers, key.is_some()), reach, loopback_peer: false, owner: false, ask: None };
             server.admin.write(&who, Record { node: "-", action: path, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
         }
         not_found()
@@ -1268,7 +1268,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
         // No users and no roles: only someone at the node itself, with the node's own session.
         // The owner token file is no credential: a sandboxed command can read it.
         if reach == Reach::Node && server.owner_session(headers) {
-            return Ok(Caller { user_id: "owner".to_string(), username: "owner".to_string(), key: None, key_hash: String::new(), client: client_kind(headers, false), reach, tls: false, owner: true, ask: None });
+            return Ok(Caller { user_id: "owner".to_string(), username: "owner".to_string(), key: None, key_hash: String::new(), client: client_kind(headers, false), reach, loopback_peer: false, owner: true, ask: None });
         }
         return Err(refused(None, "accounts off"));
     }
@@ -1309,7 +1309,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
     let key = profile.key_name.is_some();
     server.admin.parts().step_up.note_password(&profile.user_id, profile.has_password);
     let key_hash = if key { crate::auth::sha256_hex(token) } else { String::new() };
-    Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, key_hash, client: client_kind(headers, key), reach, tls: false, owner: false, ask: None })
+    Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, key_hash, client: client_kind(headers, key), reach, loopback_peer: false, owner: false, ask: None })
 }
 
 /// The credential a rate-limit bucket belongs to: a key's hash, or the hash of the session's bearer token
@@ -1426,7 +1426,7 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         return not_found();
     }
     let caller = match admit(&server, &head.headers, reach, audit_action).await {
-        Ok(caller) => Caller { tls: head.extensions.get::<crate::tls::Encrypted>().is_some_and(|connection| connection.0), ..caller },
+        Ok(caller) => Caller { loopback_peer: peer.is_some_and(|ip| ip.to_canonical().is_loopback()), ..caller },
         Err(hidden) => return hidden,
     };
     let (method, headers) = (head.method.clone(), head.headers.clone());
@@ -3587,7 +3587,7 @@ async fn run(
     let shown_link = shows_link(&action, &inputs) && (submission.is_none() || caller.key.is_none());
     let front = server.public_host(header_str(headers, header::HOST));
     let public = caller.reach == Reach::Public;
-    let proxied = if caller.tls { None } else { server.proxied_over_https(headers) };
+    let proxied = server.proxied_over_https(headers, caller.loopback_peer);
     let link_base = invite_base_origin(headers, public, front, proxied, server.lan_https());
     if shown_link && link_base.is_none() {
         let key = if !public && proxied == Some(false) { text::NO_LINK_PROXY } else { server.no_lan_https() };

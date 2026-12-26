@@ -860,27 +860,26 @@ impl Server {
             .map_or_else(unknown, |client| client.to_string())
     }
 
-    /// Whether nobody between the browser and this server could read the request: it came over TLS,
-    /// from this machine itself, or through a proxy on this machine that says the browser's side was
-    /// HTTPS. What another machine writes into its headers counts for nothing.
+    /// A proxy on this machine reports the browser's protocol. For a direct request the
+    /// connection itself must be local or encrypted. TLS on the public listener ends at the node.
     pub(crate) fn private_way(&self, extensions: &axum::http::Extensions, headers: &HeaderMap) -> bool {
-        if extensions.get::<crate::public::FromPublic>().is_some() || extensions.get::<crate::tls::Encrypted>().is_some_and(|connection| connection.0) {
+        if extensions.get::<crate::public::FromPublic>().is_some() {
             return true;
         }
-        let peer = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip().to_canonical());
-        peer.is_some_and(|peer| peer.is_loopback()) && self.proxied_over_https(headers).unwrap_or(true)
+        let loopback = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().is_some_and(|info| info.0.ip().to_canonical().is_loopback());
+        self.proxied_over_https(headers, loopback).unwrap_or_else(|| loopback || extensions.get::<crate::tls::Encrypted>().is_some_and(|connection| connection.0))
     }
 
     /// Whether the proxy in front says that this request came to it over HTTPS (the last
     /// `X-Forwarded-Proto`); None without a proxy. A protocol that is missing or unreadable is a no: a
     /// name set for the front says how it is meant to be reached, not how this request came.
-    pub(crate) fn proxied_over_https(&self, headers: &HeaderMap) -> Option<bool> {
+    pub(crate) fn proxied_over_https(&self, headers: &HeaderMap, loopback_peer: bool) -> Option<bool> {
         let said = headers.get_all("x-forwarded-proto").iter().next_back();
         if said.is_none() && !self.through_proxy(headers) {
             return None;
         }
         let last = said.and_then(|value| value.to_str().ok()).and_then(|value| value.rsplit(',').next()).map(str::trim);
-        Some(last.is_some_and(|protocol| protocol.eq_ignore_ascii_case("https")))
+        Some(loopback_peer && last.is_some_and(|protocol| protocol.eq_ignore_ascii_case("https")))
     }
 
     /// The HTTPS address of this server for other machines, with a name that its certificate covers and
