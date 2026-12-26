@@ -130,14 +130,15 @@ impl Units<'_> {
             files::atomic_write(&saved, guard.text.as_bytes())
                 .map_err(|error| at(&saved, error))?;
             let lock = lock_file(&self.layout.state, &guard.label);
-            files::open_lock(&lock).map_err(|error| at(&lock, error))?;
             // Only the account of the service may take its lock.
             let (account, anybody) = match &guard.folder.runs {
                 Runs::System => (guard.account.as_deref(), false),
                 Runs::Account(account) => (Some(account.name.as_str()), false),
                 Runs::Anybody => (None, true),
             };
-            os::lock_belongs_to(&lock, account, anybody).map_err(|error| at(&lock, error))?;
+            files::open_to_give(&lock)
+                .and_then(|file| os::lock_belongs_to(&file, account, anybody))
+                .map_err(|error| at(&lock, error))?;
             let path = guard.folder.drop_in(&guard.unit);
             guard.folder.with_rights(|| {
                 let folder = path.parent().unwrap_or(&guard.folder.drop_ins);
