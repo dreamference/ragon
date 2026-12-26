@@ -155,7 +155,7 @@ fn ask(method: &'static str, path: String, body: Option<Value>) -> Plan {
 pub fn plan(cmd: &str, args: &str, user: Option<&str>) -> Plan {
     let words: Vec<&str> = args.split_whitespace().collect();
     match (cmd, words.as_slice()) {
-        ("users" | "password", [CUT]) => Plan::Say(vec![strings::fmt(Key::TypeWholeLine, &[&cmd])]),
+        ("users" | "password", [CUT]) => Plan::Say(vec![strings::fmt(Key::TypeWholeLine, &[cmd])]),
         // Another blank would belong to one of the two passwords, and nothing says to which.
         ("password", [current, new]) if args.trim_start().chars().filter(|c| c.is_whitespace()).count() == 1 => ask("POST", "/ragon/v1/users/me/password".into(), Some(json!({"current": current, "new": new}))),
         ("password", _) => usage("/password <current> <new>  (no other blanks; an empty password: ragon login)"),
