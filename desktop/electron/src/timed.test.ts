@@ -138,6 +138,22 @@ describe("a time limit on a call through a shell", () => {
     expect(killTree).not.toHaveBeenCalled();
   });
 
+  it("leaves a program alone that a run in time started", async () => {
+    // Started by Node, which hands it none of the outputs: through cmd.exe it would hold them past the limit.
+    const start = `const child = require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });
+      child.unref(); process.stdout.write(String(child.pid));`;
+    const { error, pid } = await new Promise<{ error: Error | null; pid: number }>((resolve) =>
+      execTimed(process.execPath, ["-e", start], { timeout: 20_000, shell: false, windowsHide: true }, (failed, stdout) => resolve({ error: failed, pid: Number(stdout) })));
+    try {
+      expect(error).toBeNull();
+      expect(pid).toBeGreaterThan(0);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(running(pid)).toBe(true);
+    } finally {
+      if (pid && running(pid)) process.kill(pid, "SIGKILL");
+    }
+  }, 30_000);
+
   it("is what every call with a shell and a time limit uses", () => {
     const offenders: string[] = [];
     for (const folder of ["desktop/electron/src", "desktop/shared", "ide/vscode/src"]) {
@@ -309,17 +325,6 @@ describe.runIf(process.platform === "win32")("the time limit of a call to a real
       fs.rmSync(link, { force: true });
     }
   }, 70_000);
-
-  it("leaves a program alone that a run in time started", async () => {
-    const hang = hanging().replace(/\.cmd$/, ".js");
-    const ragon = path.join(dir, "leaves.cmd");
-    fs.writeFileSync(ragon, `@start "" /b "${process.execPath}" "${hang}" >nul 2>&1 <nul\r\n@ping -n 4 127.0.0.1 >nul\r\n@exit /b 0\r\n`);
-    expect(await within(40_000, timed(command(ragon, []), 30_000))).toBe("success");
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    const pid = childPid();
-    expect(pid).toBeGreaterThan(0);
-    expect(running(pid)).toBe(true);
-  }, 60_000);
 
   it("gives the program its arguments, folder, environment and input, and its answer back", async () => {
     dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon timed é-")));
