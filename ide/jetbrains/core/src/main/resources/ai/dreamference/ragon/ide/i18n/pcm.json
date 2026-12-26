@@ -17,7 +17,6 @@
   "accept": "Agree",
   "decline": "Refuse",
   "openDiff": "Show diff",
-  "wantsChange": "Ragon wan change {files}",
   "wantsChangeFiles": "Ragon wan change di files",
   "wantsRun": "Ragon wan run {command}",
   "diffNow": "Di now",
@@ -128,5 +127,10 @@
   "placeProjects": "di project folders",
   "placeTmpdir": "di temporary folder ($TMPDIR)",
   "cardStdin": "Kind: input for program wey don dey run",
-  "cardEnvironment": "Di environment: {environment}"
+  "cardEnvironment": "Di environment: {environment}",
+  "cardCreate": "Make new: {file}",
+  "cardDelete": "Comot: {file}",
+  "cardChange": "Change am: {file}",
+  "cardMove": "Move am from: {from}\nMove am go: {to}",
+  "approvalNotOffered": "Dis request no give chance to agree one time, so you no fit accept am here."
 }

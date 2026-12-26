@@ -17,7 +17,6 @@
   "accept": "Принять",
   "decline": "Отклонить",
   "openDiff": "Открыть diff",
-  "wantsChange": "Ragon хочет изменить {files}",
   "wantsChangeFiles": "Ragon хочет изменить файлы",
   "wantsRun": "Ragon хочет запустить {command}",
   "diffNow": "Текущее",
@@ -128,5 +127,10 @@
   "placeProjects": "папки проекта",
   "placeTmpdir": "временная папка ($TMPDIR)",
   "cardStdin": "Тип: ввод для уже запущенной программы",
-  "cardEnvironment": "Окружение: {environment}"
+  "cardEnvironment": "Окружение: {environment}",
+  "cardCreate": "Создать: {file}",
+  "cardDelete": "Удалить: {file}",
+  "cardChange": "Изменить: {file}",
+  "cardMove": "Переместить из: {from}\nПереместить в: {to}",
+  "approvalNotOffered": "Этот запрос не предлагает однократного принятия, поэтому принять его здесь нельзя."
 }

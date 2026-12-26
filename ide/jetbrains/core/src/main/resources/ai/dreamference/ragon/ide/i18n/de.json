@@ -17,7 +17,6 @@
   "accept": "Annehmen",
   "decline": "Ablehnen",
   "openDiff": "Diff öffnen",
-  "wantsChange": "Ragon möchte {files} ändern",
   "wantsChangeFiles": "Ragon möchte Dateien ändern",
   "wantsRun": "Ragon möchte {command} ausführen",
   "diffNow": "Jetzt",
@@ -128,5 +127,10 @@
   "placeProjects": "die Ordner des Projekts",
   "placeTmpdir": "der temporäre Ordner ($TMPDIR)",
   "cardStdin": "Art: Eingabe für ein bereits laufendes Programm",
-  "cardEnvironment": "Umgebung: {environment}"
+  "cardEnvironment": "Umgebung: {environment}",
+  "cardCreate": "Erstellen: {file}",
+  "cardDelete": "Löschen: {file}",
+  "cardChange": "Ändern: {file}",
+  "cardMove": "Verschieben von: {from}\nVerschieben nach: {to}",
+  "approvalNotOffered": "Diese Anfrage bietet kein einmaliges Annehmen an und kann hier deshalb nicht angenommen werden."
 }

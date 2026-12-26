@@ -17,7 +17,6 @@
   "accept": "Terima",
   "decline": "Tolak",
   "openDiff": "Buka diff",
-  "wantsChange": "Ragon ingin mengubah {files}",
   "wantsChangeFiles": "Ragon ingin mengubah file",
   "wantsRun": "Ragon ingin menjalankan {command}",
   "diffNow": "Sekarang",
@@ -128,5 +127,10 @@
   "placeProjects": "folder proyek",
   "placeTmpdir": "folder sementara ($TMPDIR)",
   "cardStdin": "Jenis: masukan untuk program yang sudah berjalan",
-  "cardEnvironment": "Lingkungan: {environment}"
+  "cardEnvironment": "Lingkungan: {environment}",
+  "cardCreate": "Buat: {file}",
+  "cardDelete": "Hapus: {file}",
+  "cardChange": "Ubah: {file}",
+  "cardMove": "Pindahkan dari: {from}\nPindahkan ke: {to}",
+  "approvalNotOffered": "Permintaan ini tidak menawarkan penerimaan satu kali, sehingga tidak dapat diterima di sini."
 }

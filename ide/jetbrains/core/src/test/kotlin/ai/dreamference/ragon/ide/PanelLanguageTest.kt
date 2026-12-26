@@ -7,9 +7,12 @@ import kotlin.test.assertEquals
 class PanelLanguageTest {
     @Test(groups = ["germanMessages"])
     fun theApprovalCardIsGerman() {
-        val file = PendingApproval(ApprovalKind.FILE_CHANGE, 1, "t", "u", "i", reason = "R", files = listOf("a.txt"), grantRoot = "/g")
+        val file = PendingApproval(ApprovalKind.FILE_CHANGE, 1, "t", "u", "i", reason = "R", files = listOf("a.txt"),
+            operations = listOf(FileUpdateChange("a.txt", PatchKind.Update("b.txt"), "")).map { change -> ApprovalText.operation(change) { it } },
+            grantRoot = "/g")
         assertEquals(
-            listOf("Ragon möchte a.txt ändern", "Grund: R", "Schreibzugriff gewähren auf: /g"), ApprovalText.cardLines(file),
+            listOf("Ragon möchte Dateien ändern", "Verschieben von: a.txt\nVerschieben nach: b.txt", "Grund: R", "Schreibzugriff gewähren auf: /g"),
+            ApprovalText.cardLines(file),
         )
         val command = PendingApproval(ApprovalKind.COMMAND, 1, "t", "u", "i", reason = null, command = "ls {cwd}", cwd = "/w")
         assertEquals(listOf("Ragon möchte ls {cwd} ausführen", "Arbeitsordner: /w"), ApprovalText.cardLines(command))

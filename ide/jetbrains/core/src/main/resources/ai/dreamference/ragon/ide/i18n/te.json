@@ -17,7 +17,6 @@
   "accept": "అంగీకరించు",
   "decline": "తిరస్కరించు",
   "openDiff": "డిఫ్ తెరువు",
-  "wantsChange": "Ragon {files} ను మార్చాలనుకుంటోంది",
   "wantsChangeFiles": "Ragon ఫైళ్లను మార్చాలనుకుంటోంది",
   "wantsRun": "Ragon {command} ను రన్ చేయాలనుకుంటోంది",
   "diffNow": "ఇప్పుడు",
@@ -128,5 +127,10 @@
   "placeProjects": "ప్రాజెక్ట్ ఫోల్డర్లు",
   "placeTmpdir": "తాత్కాలిక ఫోల్డర్ ($TMPDIR)",
   "cardStdin": "రకం: ఇప్పటికే నడుస్తున్న ప్రోగ్రామ్‌కు ఇన్‌పుట్",
-  "cardEnvironment": "ఎన్విరాన్‌మెంట్: {environment}"
+  "cardEnvironment": "ఎన్విరాన్‌మెంట్: {environment}",
+  "cardCreate": "సృష్టించడం: {file}",
+  "cardDelete": "తొలగించడం: {file}",
+  "cardChange": "మార్చడం: {file}",
+  "cardMove": "ఇక్కడి నుండి తరలించడం: {from}\nఇక్కడికి తరలించడం: {to}",
+  "approvalNotOffered": "ఈ అభ్యర్థన ఒక్కసారి మాత్రమే అంగీకరించే అవకాశం ఇవ్వదు, కాబట్టి దీన్ని ఇక్కడ అంగీకరించలేరు."
 }

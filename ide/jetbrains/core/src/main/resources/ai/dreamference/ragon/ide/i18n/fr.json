@@ -17,7 +17,6 @@
   "accept": "Accepter",
   "decline": "Refuser",
   "openDiff": "Ouvrir le diff",
-  "wantsChange": "Ragon veut modifier {files}",
   "wantsChangeFiles": "Ragon veut modifier des fichiers",
   "wantsRun": "Ragon veut exécuter {command}",
   "diffNow": "Actuel",
@@ -128,5 +127,10 @@
   "placeProjects": "les dossiers du projet",
   "placeTmpdir": "le dossier temporaire ($TMPDIR)",
   "cardStdin": "Type : saisie pour un programme déjà en cours d'exécution",
-  "cardEnvironment": "Environnement : {environment}"
+  "cardEnvironment": "Environnement : {environment}",
+  "cardCreate": "Créer : {file}",
+  "cardDelete": "Supprimer : {file}",
+  "cardChange": "Modifier : {file}",
+  "cardMove": "Déplacer de : {from}\nDéplacer vers : {to}",
+  "approvalNotOffered": "Cette demande ne propose pas d'être acceptée une seule fois, elle ne peut donc pas être acceptée ici."
 }

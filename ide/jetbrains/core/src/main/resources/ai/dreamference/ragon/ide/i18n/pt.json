@@ -17,7 +17,6 @@
   "accept": "Aceitar",
   "decline": "Recusar",
   "openDiff": "Abrir diff",
-  "wantsChange": "O Ragon quer alterar {files}",
   "wantsChangeFiles": "O Ragon quer alterar arquivos",
   "wantsRun": "O Ragon quer executar {command}",
   "diffNow": "Agora",
@@ -128,5 +127,10 @@
   "placeProjects": "as pastas do projeto",
   "placeTmpdir": "a pasta temporária ($TMPDIR)",
   "cardStdin": "Tipo: entrada para um programa que já está em execução",
-  "cardEnvironment": "Ambiente: {environment}"
+  "cardEnvironment": "Ambiente: {environment}",
+  "cardCreate": "Criar: {file}",
+  "cardDelete": "Excluir: {file}",
+  "cardChange": "Alterar: {file}",
+  "cardMove": "Mover de: {from}\nMover para: {to}",
+  "approvalNotOffered": "Este pedido não oferece a opção de aceitar uma única vez, por isso não pode ser aceito aqui."
 }

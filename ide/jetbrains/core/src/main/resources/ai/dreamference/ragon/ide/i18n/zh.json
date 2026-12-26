@@ -17,7 +17,6 @@
   "accept": "接受",
   "decline": "拒绝",
   "openDiff": "打开差异",
-  "wantsChange": "Ragon 想要更改 {files}",
   "wantsChangeFiles": "Ragon 想要更改文件",
   "wantsRun": "Ragon 想要运行 {command}",
   "diffNow": "当前",
@@ -128,5 +127,10 @@
   "placeProjects": "项目的文件夹",
   "placeTmpdir": "临时文件夹（$TMPDIR）",
   "cardStdin": "类型：向正在运行的程序输入",
-  "cardEnvironment": "环境：{environment}"
+  "cardEnvironment": "环境：{environment}",
+  "cardCreate": "创建：{file}",
+  "cardDelete": "删除：{file}",
+  "cardChange": "更改：{file}",
+  "cardMove": "移动自：{from}\n移动到：{to}",
+  "approvalNotOffered": "此请求不提供“仅接受一次”的选项，因此无法在此接受。"
 }

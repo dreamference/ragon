@@ -50,7 +50,7 @@ class ApprovalAnswerTest {
 
         fun answer(card: PendingApproval, decision: String): AnswerResult =
             if (card.kind == ApprovalKind.FILE_CHANGE) c.answerFileChange(card, decision)
-            else c.answerCommand(ApprovalIdentity(card.requestId, card.threadId, card.turnId, card.itemId), decision)
+            else c.answerCommand(card, decision)
     }
 
     private fun onEdt(block: () -> Unit) {
@@ -79,14 +79,11 @@ class ApprovalAnswerTest {
     private fun change(path: Any?, kind: Any?, vararg more: Pair<String, Any?>) = mapOf("path" to path, "kind" to kind, "diff" to diff) + more
     private fun update(vararg more: Pair<String, Any?>) = mapOf<String, Any?>("type" to "update") + more
 
-    /** The plugin has long read an operation that is one word; the other cards have no older form of it. */
-    private val olderForm = setOf("an operation that is only a word", "a known operation beside an operation that is only a word")
-
     /** A copy of the cases the other cards are held to (ragon-rs/web/vectors/approval-scope.json). */
     @Test fun theSharedCases() = onEdt {
         val file = Json.asObject(Json.parse(javaClass.getResource("/approval-scope.json")!!.readText()))!!
         val cases = (file["cases"] as List<*>).map { Json.asObject(it)!! }
-        assertTrue(cases.size >= 70 && olderForm.all { name -> cases.any { it["name"] == name } })
+        assertTrue(cases.size >= 70)
         for (case in cases) {
             val name = case["name"] as String
             // The project is the whole disk here: a place outside the project is refused by a rule of the plugin's own.
@@ -94,12 +91,12 @@ class ApprovalAnswerTest {
             case["ran"]?.let { rig.ran(it) }
             if ("changes" in case) rig.changes(case["changes"])
             rig.ask(case["method"] as String, Json.asObject(case["params"])!!)
-            val text = assertAccepts(case["approve"] == true || name in olderForm, rig, name)
+            val text = assertAccepts(case["approve"] == true, rig, name)
             val shown = Json.asObject(case["shown"])!!
             val words = listOf(shown["command"], shown["reason"]) + (shown["lines"] as List<*>).map { (it as List<*>)[1] }
             for (word in words) assertTrue(word as String in text, "$name: $word in $text")
             for (line in shown["files"] as List<*>) for (part in operation(line as String)) assertTrue(part in text.lines(), "$name: $part in $text")
-            for (field in shown["unshown"] as List<*>) if (name !in olderForm) {
+            for (field in shown["unshown"] as List<*>) {
                 val said = if (field == "files") ApprovalText.WAITING_FOR_DETAILS else field as String
                 assertTrue(said in text, "$name: $said in $text")
             }
@@ -145,7 +142,8 @@ class ApprovalAnswerTest {
             "two targets" to change("b.txt", update("move_path" to "c.txt", "movePath" to "d.txt")),
             "a target that is no text" to change("b.txt", update("move_path" to 7)),
             "an operation that is not known" to change("b.txt", mapOf("type" to "link")),
-            "a word that is not known" to change("b.txt", "link"),
+            // The shared cases refuse an operation that is one word, and no server of this plugin has sent one.
+            "an operation that is only a word" to change("b.txt", "update"),
         )
         for ((name, entry) in bad) for (list in listOf(listOf(entry), listOf(good, entry), listOf(entry, good))) {
             val first = Rig()
@@ -178,8 +176,7 @@ class ApprovalAnswerTest {
     }
 
     @Test fun theOlderFormsOfAnOperationStayReadable() = onEdt {
-        for ((kind, lines) in listOf<Pair<Any?, String>>(
-            "add" to "Create: a.txt", "delete" to "Delete: a.txt", "update" to "Change: a.txt",
+        for ((kind, lines) in listOf(
             mapOf("type" to "add", "move_path" to null) to "Create: a.txt",
             update("movePath" to "b.txt") to "Move from: a.txt\nMove to: b.txt",
             update("movePath" to "b.txt", "move_path" to "b.txt") to "Move from: a.txt\nMove to: b.txt",
@@ -240,6 +237,7 @@ class ApprovalAnswerTest {
             rig.changes(listOf(change("a.txt", update())))
             rig.ask(fileChange, params)
             val preview = rig.c.preview("t1", "i1")!!
+            assertFalse(preview.acceptOffered, "$params")
             assertTrue(rig.c.answerFromDiff(preview, "accept") is AnswerResult.Lost, "$params")
             assertTrue(rig.c.answerFromDiff("t1", "i1", "accept", 7, rig.c.revisionOf("t1", "i1")!!) is AnswerResult.Lost, "$params")
             assertEquals(emptyList(), rig.sent, "$params")
@@ -324,5 +322,33 @@ class ApprovalAnswerTest {
             rig.ask(method, mapOf("command" to "ls").filter { method == command } + (field to " "))
             assertTrue(field in assertAccepts(false, rig, field))
         }
+    }
+
+    @Test fun aDiffNamesTheOperationAndAcceptsWhatItShows() {
+        val rig = Rig()
+        rig.changes(listOf(change("a.txt", update("move_path" to "b.txt"))))
+        rig.ask(fileChange, mapOf("availableDecisions" to listOf("accept", "decline")))
+        val preview = rig.c.preview("t1", "i1")!!
+        assertEquals("Move from: a.txt\nMove to: b.txt", (preview.view as ApprovalCoordinator.DiffView.Files).files.single().operation)
+        assertTrue(preview.acceptOffered)
+        assertTrue(rig.c.answerFromDiff(preview, "accept") is AnswerResult.Won)
+    }
+
+    @Test fun manyCommandsNeverStopApprovalsAndAForgottenOneIsNotShownAsAHost() = onEdt {
+        fun long(): Rig = Rig().also { rig ->
+            for (n in 0..5000) rig.item(mapOf("type" to "commandExecution", "id" to "c$n", "command" to "run $n"))
+        }
+        val plain = long()
+        plain.ask(command, mapOf("command" to "ls"))
+        assertAccepts(true, plain, "a command of its own")
+        val last = long()
+        last.ask(command, mapOf("itemId" to "c5000", "networkApprovalContext" to host))
+        assertTrue("Command: run 5000" in assertAccepts(true, last, "the newest"))
+        val first = long()
+        first.ask(command, mapOf("itemId" to "c0", "networkApprovalContext" to host))
+        assertAccepts(false, first, "one whose text is no longer held")
+        val unknown = long()
+        unknown.ask(command, mapOf("itemId" to "network#1", "networkApprovalContext" to host))
+        assertAccepts(true, unknown, "a host with no item")
     }
 }

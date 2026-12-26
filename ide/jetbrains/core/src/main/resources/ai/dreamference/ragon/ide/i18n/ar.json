@@ -17,7 +17,6 @@
   "accept": "قبول",
   "decline": "رفض",
   "openDiff": "فتح الفرق",
-  "wantsChange": "يريد Ragon تغيير {files}",
   "wantsChangeFiles": "يريد Ragon تغيير الملفات",
   "wantsRun": "يريد Ragon تشغيل {command}",
   "diffNow": "الحالي",
@@ -128,5 +127,10 @@
   "placeProjects": "مجلدات المشروع",
   "placeTmpdir": "المجلد المؤقت ($TMPDIR)",
   "cardStdin": "النوع: إدخال لبرنامج قيد التشغيل بالفعل",
-  "cardEnvironment": "البيئة: {environment}"
+  "cardEnvironment": "البيئة: {environment}",
+  "cardCreate": "إنشاء: {file}",
+  "cardDelete": "حذف: {file}",
+  "cardChange": "تغيير: {file}",
+  "cardMove": "نقل من: {from}\nنقل إلى: {to}",
+  "approvalNotOffered": "لا يتيح هذا الطلب القبول لمرة واحدة، لذا لا يمكن قبوله هنا."
 }

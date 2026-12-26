@@ -127,9 +127,7 @@ class RagonProjectService(private val project: Project) : Disposable {
         if (coordinator !== approvals) return M.text("staleSession")
         val result = when (approval.kind) {
             ApprovalKind.FILE_CHANGE -> coordinator.answerFileChange(approval, decision)
-            ApprovalKind.COMMAND -> coordinator.answerCommand(
-                ApprovalIdentity(approval.requestId, approval.threadId, approval.turnId, approval.itemId), decision,
-            )
+            ApprovalKind.COMMAND -> coordinator.answerCommand(approval, decision)
         }
         return when (result) {
             is AnswerResult.Won -> null

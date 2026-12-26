@@ -17,7 +17,6 @@
   "accept": "Aceptar",
   "decline": "Rechazar",
   "openDiff": "Abrir diferencias",
-  "wantsChange": "Ragon quiere cambiar {files}",
   "wantsChangeFiles": "Ragon quiere cambiar archivos",
   "wantsRun": "Ragon quiere ejecutar {command}",
   "diffNow": "Ahora",
@@ -128,5 +127,10 @@
   "placeProjects": "las carpetas del proyecto",
   "placeTmpdir": "la carpeta temporal ($TMPDIR)",
   "cardStdin": "Tipo: entrada para un programa que ya se está ejecutando",
-  "cardEnvironment": "Entorno: {environment}"
+  "cardEnvironment": "Entorno: {environment}",
+  "cardCreate": "Crear: {file}",
+  "cardDelete": "Eliminar: {file}",
+  "cardChange": "Cambiar: {file}",
+  "cardMove": "Mover desde: {from}\nMover a: {to}",
+  "approvalNotOffered": "Esta solicitud no ofrece aceptarla una sola vez, así que no se puede aceptar aquí."
 }

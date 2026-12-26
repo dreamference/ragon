@@ -143,25 +143,30 @@ object DiffOpener {
         for (f in files) {
             val type = FileTypeManager.getInstance().getFileTypeByFileName(f.displayPath)
             val request = SimpleDiffRequest(
-                f.displayPath,
+                // While it waits for an answer the window says what happens to the file, a move with both names.
+                if (waiting) f.operation.replace("\n", ", ") else f.displayPath,
                 factory.create(project, f.left, type),
                 factory.create(project, f.right, type),
                 M.text(if (waiting) "diffNow" else "diffBefore"),
                 M.text(if (waiting) "diffProposed" else "diffNow"),
             )
             if (waiting) {
-                fun approvalAction(label: String, decision: String) = object : AnAction(label) {
+                fun approvalAction(label: String, decision: String, offered: Boolean) = object : AnAction(label) {
                     override fun getActionUpdateThread() = ActionUpdateThread.BGT
                     override fun update(e: AnActionEvent) {
-                        e.presentation.isEnabledAndVisible = isCurrent()
+                        e.presentation.isVisible = isCurrent()
+                        e.presentation.isEnabled = offered && isCurrent()
                     }
                     override fun actionPerformed(e: AnActionEvent) {
-                        if (isCurrent()) accept(decision, preview)
+                        if (offered && isCurrent()) accept(decision, preview)
                     }
                 }
                 request.putUserData(
                     DiffUserDataKeys.CONTEXT_ACTIONS,
-                    listOf(approvalAction(M.text("accept"), "accept"), approvalAction(M.text("decline"), "decline")),
+                    listOf(
+                        approvalAction(M.text("accept"), "accept", preview.acceptOffered),
+                        approvalAction(M.text("decline"), "decline", true),
+                    ),
                 )
             }
             DiffManager.getInstance().showDiff(project, request)
