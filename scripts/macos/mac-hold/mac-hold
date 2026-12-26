@@ -31,12 +31,16 @@
 # Under a timing hold `run` exports RUN2_LOCKED=1 so run2.sh does not try to take the lock again.
 # Exit codes: 0 ok, 2 usage, 75 refused/busy.
 #
-# Overrides for tests: MAC_HOLD_DIR (state, default ~/.mac-hold), MAC_HOLD_LEGACY (default ~/ragon-gpu.lock),
+# Overrides for tests: MAC_HOLD_DIR (state, default ~/.mac-hold of the account, not of $HOME), MAC_HOLD_LEGACY (default ~/ragon-gpu.lock),
 # MAC_HOLD_PROCS (egrep pattern of engine/build processes), MAC_HOLD_WAITERS (egrep pattern of legacy
 # waiters), MAC_HOLD_MARKER_TTL (s, default 21600).
 set -u
-D=${MAC_HOLD_DIR:-$HOME/.mac-hold}
-L=${MAC_HOLD_LEGACY:-$HOME/ragon-gpu.lock}
+# The account's own home, not $HOME: a job that exports its own HOME must take the hold where every other job
+# sees it. MAC_HOLD_REAL_HOME overrides it for tests.
+REAL_HOME=${MAC_HOLD_REAL_HOME:-$(eval echo "~$(id -un)" 2>/dev/null)}
+[ -d "${REAL_HOME:-}" ] || REAL_HOME=$HOME
+D=${MAC_HOLD_DIR:-$REAL_HOME/.mac-hold}
+L=${MAC_HOLD_LEGACY:-$REAL_HOME/ragon-gpu.lock}
 PROCS=${MAC_HOLD_PROCS:-'ragon-serve|ragon-metal-run|llama-server|mlx_lm|mlx_vlm|engine/splash|launcher.py serve|cmake --build|ninja|cargo (build|test)|xcodebuild'}
 MARKER_TTL=${MAC_HOLD_MARKER_TTL:-21600}
 WAITERS=${MAC_HOLD_WAITERS:-'guard.sh|run2.sh|chain.sh|lockf .*ragon-gpu.lock'}
