@@ -3,7 +3,8 @@
     python tests/forge_sidecar_live.py --stage DIR [--platform windows] [--http PORT --ssh PORT]
 
 DIR is what `forge/windows/forgejo/stage.sh` lays out: `ragon-forge` and `forge/forgejo` (with
-`.exe` on Windows). Without --http and --ssh it listens on free ports. The forge gets a fresh data folder and an empty browse result, as on the first
+`.exe` on Windows). Without --http and --ssh it listens on free ports. The forge gets a
+fresh data folder and an empty browse result, as on the first
 node of a network. Every forge case of tests/test_sidecar_conformance.py runs with
 RAGON_SIDECAR_LIVE, then the listener check and the SSH greeting. The run fails unless each of
 them ran and passed: a skipped or missing case is a failure (tracker issue 1020, row 275).
