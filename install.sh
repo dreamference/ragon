@@ -389,19 +389,23 @@ probe() { "$@" 2>/dev/null || true; }
 RECORD_HEADER="ragon-install-record	1"
 record_bytes() { od -An -v -tx1 | tr -d ' \n'; }
 is_record() {
-    [ -f "$1" ] && [ ! -L "$1" ] \
-        && [ "$(probe head -c $((${#RECORD_HEADER} + 1)) "$1" | record_bytes)" = "$(printf '%s\n' "$RECORD_HEADER" | record_bytes)" ]
+    local record="$1"
+    shift
+    [ -f "$record" ] && [ ! -L "$record" ] \
+        && [ "$(probe "$@" head -c $((${#RECORD_HEADER} + 1)) "$record" | record_bytes)" = "$(printf '%s\n' "$RECORD_HEADER" | record_bytes)" ]
 }
 # record_lines: what the record $1 has so far, or the header when there is none. A line that a stopped run cut
 # short is left out, so the next one does not run into it.
 record_lines() {
-    if [ ! -e "$1" ]; then printf '%s\n' "$RECORD_HEADER"
-    elif [ "$(tail -c 1 "$1" | record_bytes)" = 0a ]; then cat "$1"
-    else LC_ALL=C sed '$d' "$1"; fi
+    local record="$1"
+    shift
+    if [ ! -e "$record" ]; then printf '%s\n' "$RECORD_HEADER"
+    elif [ "$("$@" tail -c 1 "$record" | record_bytes)" = 0a ]; then "$@" cat "$record"
+    else LC_ALL=C "$@" sed '$d' "$record"; fi
 }
 # record_put <record> [sudo]: puts its input in place as the record, whole or not at all, through a new file
 # whose name nothing has: the folder may be shared. The same as `PUT` in ragon-rs/src/install_record.rs.
-RECORD_PUT='new="$(mktemp "$1.XXXXXX")" || exit 1; if [ -f "$1" ]; then cp -p "$1" "$new"; else chmod 0644 "$new"; fi && cat > "$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }'
+RECORD_PUT='new="$(mktemp "$1.XXXXXX")" || exit 1; cat > "$new" && if [ -f "$1" ] && [ ! -L "$1" ]; then set -- "$1" $(stat -c "%u:%g %a" "$1" 2>/dev/null || stat -f "%u:%g %Lp" "$1") && chown "$2" "$new" && chmod "$3" "$new"; else chmod 0644 "$new"; fi && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }'
 record_put() {
     local record="$1"
     shift
@@ -752,12 +756,12 @@ mac_record_begin() {
     if mac_absent "$MAC_RECORD"; then
         # A node of a release that kept no record: the uninstaller leaves and names what that release made.
         if ! mac_absent "$MAC_PREFIX/engine" || ! mac_absent "$MAC_PREFIX/bin/ragon"; then older=1; fi
-    elif ! is_record "$MAC_RECORD"; then
+    elif ! is_record "$MAC_RECORD" $SUDO; then
         say "⚠️  $MAC_RECORD is not an install record of this version's; it stays as it is. Look whose it is, and move it away before you run this again."
         return 1
     fi
     # Not through a file of the user's: `ragon uninstall --node` removes what root's record names.
-    lines="$(record_lines "$MAC_RECORD")" \
+    lines="$(record_lines "$MAC_RECORD" $SUDO)" \
         && printf '%s\n' "$lines" | record_put "$MAC_RECORD" $SUDO 2>> "$LOG" || return 1
     MAC_RECORDED=1
     if [ "$older" = 1 ]; then mac_note older - "$MAC_PREFIX" || return 1; fi
