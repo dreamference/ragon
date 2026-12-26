@@ -839,6 +839,7 @@
   "admin.nodes.moveText.lost": "{from} no responde desde hace cinco minutos; el movimiento seguía en curso cuando respondió por última vez. Abre el modo Administración en {to} para ver cómo terminó, o en {from} si sigue siendo el nodo principal.",
   "admin.nodes.moveText.jobEnded": "El trabajo del movimiento terminó ({state}) sin respuesta.",
   "admin.nodes.moveText.failed": "El nodo principal no aceptó la solicitud.",
+  "admin.nodes.moveText.copyFailed": "Error al copiar. La línea está seleccionada; cópiala a mano.",
   "admin.placement.placementText.admin.placement.recent": "Dónde fueron los trabajos recientes",
   "admin.placement.placementText.admin.placement.accepts": "Acepta sesiones",
   "admin.placement.placementText.admin.placement.reserved": "Reservado para",

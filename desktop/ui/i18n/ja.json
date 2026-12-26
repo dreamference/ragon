@@ -839,6 +839,7 @@
   "admin.nodes.moveText.lost": "{from} が5分間応答していません。最後の応答時点で移動はまだ実行中でした。結果を確認するには、{to} で管理モードを開きます。{from} がまだプライマリーの場合は、そちらで確認してください。",
   "admin.nodes.moveText.jobEnded": "移動のジョブが応答なく終了しました ({state})。",
   "admin.nodes.moveText.failed": "プライマリがリクエストを受け付けませんでした。",
+  "admin.nodes.moveText.copyFailed": "コピーに失敗しました。行は選択されています。手動でコピーしてください。",
   "admin.placement.placementText.admin.placement.recent": "最近のタスクの割り当て先",
   "admin.placement.placementText.admin.placement.accepts": "セッションを受け付けます",
   "admin.placement.placementText.admin.placement.reserved": "予約先",

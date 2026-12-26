@@ -839,6 +839,7 @@
   "admin.nodes.moveText.lost": "{from} não responde há cinco minutos; a transferência ainda estava em andamento quando ele respondeu pela última vez. Abra o modo de administração em {to} para ver como terminou, ou em {from} se ele ainda é o primário.",
   "admin.nodes.moveText.jobEnded": "O trabalho da transferência terminou ({state}) sem resposta.",
   "admin.nodes.moveText.failed": "O primário não aceitou a solicitação.",
+  "admin.nodes.moveText.copyFailed": "Falha ao copiar. A linha está selecionada; copie-a manualmente.",
   "admin.placement.placementText.admin.placement.recent": "Para onde as tarefas recentes foram",
   "admin.placement.placementText.admin.placement.accepts": "Aceita sessões",
   "admin.placement.placementText.admin.placement.reserved": "Reservado para",

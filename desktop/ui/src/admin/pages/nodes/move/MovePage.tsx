@@ -1,10 +1,23 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { attemptNamedCopy, type CopyOutcome } from "../../../ActionForm";
 import { askAnchor } from "../../../ask/anchors";
+import { en } from "../../../english";
 import type { NodeInfo } from "../../../transport";
 import { choose, confirm, follow, followDelay, moveRequest, start, stepLines, type MoveState, type MoveTransport } from "./moveFlow";
 import { moveText as t } from "./text";
 
-/** The view of one wizard page, with no hooks: the page and the tests share it. */
+/** One step to do by hand: its line and a Copy button that says whether the line was copied. */
+function ManualStep({ line }: { line: string }) {
+  const [outcome, setOutcome] = useState<CopyOutcome>();
+  const code = useRef<HTMLElement>(null);
+  return <li><code ref={code}>{line}</code>{" "}
+    <button type="button" onClick={() => void attemptNamedCopy(line, undefined, code.current).then(setOutcome)}>{t.copy}</button>
+    {outcome === "copied" && <>{" "}<span role="status">{en.copied}</span></>}
+    {outcome === "failed" && <p role="alert">{t.copyFailed}</p>}
+  </li>;
+}
+
+/** The view of one wizard page, with no hooks of its own: the page and the tests share it. */
 export function MoveBody({ state, primary, accounts = true, name = id => id, onPick, onStart, onBack, onProof }: {
   state: MoveState; primary: string; accounts?: boolean; name?(id: string): string; onPick(target: string): void; onStart(): void; onBack(): void; onProof(password: string): void;
 }) {
@@ -34,8 +47,7 @@ export function MoveBody({ state, primary, accounts = true, name = id => id, onP
     {state.phase === "moved" && <p role="status">{state.line}</p>}
     {(state.phase === "rolled-back" || state.phase === "manual") && <>
       <p role="alert">{state.line}</p>
-      {state.phase === "manual" && <ul>{state.manual.map(line => <li key={line}><code>{line}</code>{" "}
-        <button type="button" onClick={() => void navigator.clipboard?.writeText(line)}>{t.copy}</button></li>)}</ul>}
+      {state.phase === "manual" && <ul>{state.manual.map(line => <ManualStep key={line} line={line} />)}</ul>}
       <ul>{stepLines(state.steps).map((line, i) => <li key={i}>{line}</li>)}</ul>
     </>}
     {(state.phase === "failed" || state.phase === "lost") && <p role="alert">{state.line}</p>}
