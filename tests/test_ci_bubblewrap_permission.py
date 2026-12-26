@@ -44,29 +44,60 @@ STEPS = [
     ),
 ]
 
-# These still turn the rule off: the tests from here on also start `unshare` or Chromium, or run on an
-# image that has a profile for bwrap of its own. Take a line out with its step's repair; add none.
-STILL_OFF = {
-    ("release-build.yml", "test", "Install the programs the remote tests run"),
-    ("release-build.yml", "ragon", "Enable bubblewrap for sandbox tests"),
-    ("release-build.yml", "ragon", "Workspace-write sandbox against the built ragon"),
-    ("release-build.yml", "ragon", "Check /airgapped on cuts network in the Linux sandbox"),
+# Steps that ask scripts/ci/userns_profiles.sh: workflow, job, step, the programs that get a profile,
+# and the words of the command the step is there for (None: the step only prepares later ones).
+SHARED = [
+    (
+        "release-build.yml",
+        "test",
+        "Install the programs the remote tests run",
+        ("bwrap", "unshare"),
+        None,
+    ),
+    (
+        "release-build.yml",
+        "ragon",
+        "Enable bubblewrap for sandbox tests",
+        ("bwrap", "unshare"),
+        None,
+    ),
+    (
+        "release-build.yml",
+        "ragon",
+        "Workspace-write sandbox against the built ragon",
+        ("bwrap",),
+        "cargo test --release -p ragon-launcher --test sandbox_workspace_write",
+    ),
+    (
+        "release-build.yml",
+        "ragon",
+        "Check /airgapped on cuts network in the Linux sandbox",
+        ("bwrap",),
+        "post_build_airgapped_sandbox_network.sh",
+    ),
     (
         "release-build.yml",
         "ragon",
         "Check /airgapped on masks host control sockets in the sandbox",
+        ("bwrap",),
+        "post_build_sandbox_host_sockets.sh",
     ),
     (
         "unrun-tests.yml",
         "built-ragon",
         "a-cli-01 Codex suite on the patched tree (ragon-admin codex test)",
+        ("bwrap", "unshare"),
+        "ragon-admin codex test",
     ),
     (
         "unrun-tests.yml",
         "built-ragon",
         "b-node-04 ragon-admin node run through serve-job (tracker 35)",
+        ("bwrap",),
+        "python -m pytest tests/test_node_run_through_serve_job.py",
     ),
-}
+]
+SCRIPT = "scripts/ci/userns_profiles.sh"
 
 linux_only = pytest.mark.skipif(sys.platform != "linux", reason="the steps run on Linux only")
 
@@ -92,11 +123,18 @@ def _run(
         if of == job and step.get("name") == name
     ]
     programs, work, home = tmp_path / "programs", tmp_path / "work", tmp_path / "home"
-    log, profile, loaded = (tmp_path / part for part in ("log", "profile", "loaded"))
-    for folder in (programs, work / "scripts", home):
-        folder.mkdir(parents=True)
+    log, apparmor, loaded = (tmp_path / part for part in ("log", "apparmor.d", "loaded"))
+    export = home / ".cache/dreamference/ragon-codex/src/codex-rs"
+    folders = (programs, work / "scripts/ci", work / "scripts/qa", home / ".cargo/bin", export)
+    for folder in (*folders, apparmor, loaded):
+        folder.mkdir(parents=True, exist_ok=True)
+    if (ROOT / SCRIPT).exists():
+        (work / SCRIPT).write_text((ROOT / SCRIPT).read_text(encoding="utf-8"), encoding="utf-8")
     record = f'echo "$(basename "$0") $*" >>"{log}"'
-    load = f'grep -q "^profile ragon-bwrap /usr/bin/bwrap " "{profile}" && touch "{loaded}"'
+    load = (
+        'n="$(basename "$3")"; n="${n#ragon-}"; '
+        f'grep -q "^profile ragon-$n /usr/bin/$n " "{apparmor}/ragon-$n" && touch "{loaded}/$n"'
+    )
     python = f"""{record}
 case "$*" in
     *CodexBrandedBuilder.*|*"CodexBrandedBuilder as B; print"*) echo "{programs}/ragon" ;;
@@ -110,10 +148,11 @@ esac"""
     read = "exit 255" if rule is None else f'[ "$*" = "-n {RULE}" ] && echo {rule}'
     stubs = {
         programs / "sysctl": f"{record}\n{read}",
-        programs / "bwrap": f'{record}\ntest -e "{loaded}"',
+        programs / "bwrap": f'{record}\ntest -e "{loaded}/bwrap"',
+        programs / "unshare": f'{record}\ntest -e "{loaded}/unshare"',
         programs / "sudo": f"""{record}
 case "$1" in
-    tee) cat >"{profile}" ;;
+    tee) cat >"{apparmor}/$(basename "$2")" ;;
     apparmor_parser) {load if profile_loads else "exit 1"} ;;
 esac""",
         programs / "python": python,
@@ -127,6 +166,9 @@ while [ "$1" != -o ]; do shift; done
 echo '1 execve("/usr/bin/bwrap", ["bwrap"], 0x0) = 0' >"$2"
 bwrap traced""",
         work / "scripts" / "ci_egress_audit.sh": f"{record}\nbwrap a-test",
+        work / "scripts/qa/post_build_airgapped_sandbox_network.sh": record,
+        work / "scripts/qa/post_build_sandbox_host_sockets.sh": record,
+        home / ".cargo/bin/cargo": f"{record}\nbwrap a-test",
     }
     for path, body in stubs.items():
         path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
@@ -139,6 +181,7 @@ bwrap traced""",
             "HOME": str(home),
             "RAGON_BIN": str(programs),
             "RUNNER_TEMP": str(tmp_path),
+            "APPARMOR_DIR": str(apparmor),
         },
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -190,11 +233,71 @@ def test_a_runner_without_the_rule_ends_the_step(
     assert "::error::" in done.stdout + done.stderr
 
 
-def test_no_other_step_turns_the_rule_off_for_the_whole_runner() -> None:
+@linux_only
+@pytest.mark.parametrize("case", SHARED)
+def test_the_shared_step_gives_each_of_its_programs_a_profile_and_reads_the_rule(
+    tmp_path: Path, case: tuple
+) -> None:
+    workflow, job, name, programs, does = case
+    done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
+    assert f"{RULE}=0" not in log, "the step turns the rule off for the whole runner"
+    assert done.returncode == 0, log + done.stdout + done.stderr
+    loaded = [line.split("/")[-1] for line in log.splitlines() if "apparmor_parser" in line]
+    assert loaded == [f"ragon-{program}" for program in programs]
+    order = [f"sudo apparmor_parser -r {tmp_path}/apparmor.d/ragon-{programs[-1]}"]
+    order += [f"sysctl -n {RULE}"] + ([does] if does else [])
+    assert [log.index(words) for words in order] == sorted(log.index(words) for words in order)
+
+
+@linux_only
+@pytest.mark.parametrize("case", SHARED)
+def test_a_shared_step_whose_profile_does_not_load_ends(tmp_path: Path, case: tuple) -> None:
+    workflow, job, name, _, does = case
+    done, log = _run(tmp_path, workflow, job, name, profile_loads=False)
+    assert done.returncode != 0, log
+    assert does is None or does not in log
+
+
+@linux_only
+@pytest.mark.parametrize("rule", ["0", None], ids=["disabled", "unreadable"])
+@pytest.mark.parametrize("case", SHARED)
+def test_a_shared_step_on_a_runner_without_the_rule_ends(
+    tmp_path: Path, case: tuple, rule: str | None
+) -> None:
+    workflow, job, name, _, does = case
+    done, log = _run(tmp_path, workflow, job, name, profile_loads=True, rule=rule)
+    assert done.returncode != 0, log
+    assert does is None or does not in log
+    assert "::error::" in done.stdout + done.stderr
+
+
+@linux_only
+@pytest.mark.parametrize("case", SHARED)
+def test_a_program_the_image_has_a_profile_for_gets_no_second_one(
+    tmp_path: Path, case: tuple
+) -> None:
+    workflow, job, name, _, does = case
+    # AppArmor attaches neither of two profiles for one path (Ubuntu 26.04 brings one for bwrap).
+    apparmor, loaded = tmp_path / "apparmor.d", tmp_path / "loaded"
+    for folder in (apparmor, loaded):
+        folder.mkdir()
+    (apparmor / "bwrap-userns-restrict").write_text(
+        "profile bwrap /usr/bin/bwrap flags=(attach_disconnected) {\n}\n", encoding="utf-8"
+    )
+    (loaded / "bwrap").touch()
+    # The real folder has subfolders too.
+    (apparmor / "abstractions").mkdir()
+    done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
+    assert done.returncode == 0, log + done.stdout + done.stderr
+    assert "ragon-bwrap" not in log
+    assert does is None or does in log
+
+
+def test_no_step_turns_the_rule_off_for_the_whole_runner() -> None:
     off = {
         (path.name, job, step.get("name"))
         for path in sorted(WORKFLOWS.glob("*.y*ml"))
         for job, step in _steps(path)
         if f"{RULE}=0" in step.get("run", "")
     }
-    assert off == STILL_OFF
+    assert off == set()
