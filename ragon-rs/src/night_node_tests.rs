@@ -749,3 +749,84 @@ fn a_node_of_a_primary_takes_no_new_task_and_answers_for_the_ones_it_holds() {
     assert_eq!(ask(&places, "night-submit", &held).0, 0);
     assert_eq!(ask(&places, "night-status", ID).1["status"], "queued");
 }
+
+// -- whose files the service takes (tracker #4139) -----------------------------------------------
+
+/// What `import` says of a drop it leaves alone.
+#[cfg(unix)]
+fn left(places: &Places, name: &str) {
+    let lines = import(places);
+    assert!(places.inbox.join(name).symlink_metadata().is_ok(), "{name} was moved or removed: {lines:?}");
+    assert_eq!(lines.len(), 1, "one line for {name}: {lines:?}");
+    assert!(lines[0].contains("not taken"), "{lines:?}");
+}
+
+/// A link to a file, and a second name for it.
+#[cfg(unix)]
+const SECOND_NAMES: [fn(&Path, &Path) -> std::io::Result<()>; 2] =
+    [|file, name| std::os::unix::fs::symlink(file, name), |file, name| std::fs::hard_link(file, name)];
+
+#[cfg(unix)]
+#[test]
+fn a_request_that_is_a_link_or_has_two_names_is_left_alone() {
+    let (root, places, base) = node("names");
+    std::fs::create_dir_all(&places.inbox).unwrap();
+    let elsewhere = root.path().join("elsewhere");
+    std::fs::write(&elsewhere, request(ID, &base, "t").to_string()).unwrap();
+    let submit = format!("{ID}.submit.json");
+    for make in SECOND_NAMES {
+        make(&elsewhere, &places.inbox.join(&submit)).unwrap();
+        left(&places, &submit);
+        assert!(places.remote_task(ID).is_none(), "the request was taken");
+        std::fs::remove_file(places.inbox.join(&submit)).unwrap();
+    }
+    // The task itself is taken, and then neither a cancel nor a fetched of that kind changes it.
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    assert_eq!(import(&places), [format!("{ID}: queued")]);
+    for kind in ["cancel", "fetched"] {
+        let name = format!("{ID}.{kind}");
+        for make in SECOND_NAMES {
+            make(&elsewhere, &places.inbox.join(&name)).unwrap();
+            left(&places, &name);
+            std::fs::remove_file(places.inbox.join(&name)).unwrap();
+        }
+    }
+    let task = places.remote_task(ID).unwrap();
+    assert_eq!((night::text(&task, "status").as_str(), task["fetched"].is_null()), ("queued", true));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_folder_that_is_a_link_is_not_read() {
+    let (root, places, base) = node("folder");
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    let elsewhere = root.path().join("elsewhere");
+    std::fs::rename(&places.inbox, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &places.inbox).unwrap();
+    let lines = import(&places);
+    assert!(places.remote_task(ID).is_none(), "taken through a link: {lines:?}");
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tick_that_is_a_link_or_has_two_names_starts_no_run() {
+    let (root, places, base) = node("tick");
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    import(&places);
+    std::fs::write(&places.config, "[night]\nwindow = \"00:00-23:59\"\n").unwrap();
+    let timer = places.queue.join(TIMER);
+    std::fs::create_dir(&timer).unwrap();
+    let elsewhere = root.path().join("elsewhere");
+    for make in SECOND_NAMES {
+        std::fs::write(&elsewhere, "kept").unwrap();
+        make(&elsewhere, &timer.join(PULSE)).unwrap();
+        assert!(!timer_due(&places, Local::now()).is_ok_and(|due| due), "a run was started");
+        assert!(timer.join(PULSE).symlink_metadata().is_ok(), "it was removed");
+        // The next tick is a file of its own again, and nothing is written through the old one.
+        scheduled_tick(&places).unwrap();
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "kept");
+        timer_due(&places, Local::now()).unwrap();
+        assert!(!timer.join(PULSE).exists());
+    }
+}
