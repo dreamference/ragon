@@ -180,7 +180,7 @@ describe("SyncedView", () => {
   }
   const RUN = "item/commandExecution/requestApproval";
   const CHANGE = "item/fileChange/requestApproval";
-  const files = { type: "fileChange", changes: [{ path: "src/a.ts", kind: { type: "update", move_path: "/srv/a.ts" }, diff: "" }] };
+  const files = { type: "fileChange", status: "inProgress", changes: [{ path: "src/a.ts", kind: { type: "update", move_path: "/srv/a.ts" }, diff: "" }] };
   const permissions = { network: { enabled: true }, fileSystem: { read: ["/srv/in"], write: ["/srv/out"] } };
 
   it.each([
@@ -214,13 +214,13 @@ describe("SyncedView", () => {
 
   const card = () => host.querySelector(".approval")!;
   const ids = { threadId: "t1", turnId: "u", itemId: "i1", startedAtMs: 1 };
-  const changes = (...entries: unknown[]) => ({ type: "fileChange", changes: entries });
+  const changes = (...entries: unknown[]) => ({ type: "fileChange", status: "inProgress", changes: entries });
   const added = { path: "src/a.ts", kind: { type: "add" }, diff: "" };
   const sentAnswers = () => calls.filter((call) => call.url === "/api/sync/commands").map((call) => JSON.parse(String(call.init!.body)));
   /** The card offers no Approve, says where to answer, and still sends a refusal. */
-  async function onlyDeclines(words: string) {
+  async function onlyDeclines(words: string, elsewhere = true) {
     expect(card().textContent).toContain(words);
-    expect(card().textContent).toContain("Answer this on");
+    if (elsewhere) expect(card().textContent).toContain("Answer this on");
     expect(buttons("Approve")).toEqual([]);
     await act(async () => { buttons("Decline")[0].click(); });
     expect(sentAnswers()).toEqual([expect.objectContaining({ kind: "approve", decision: "decline" })]);
@@ -295,11 +295,13 @@ describe("SyncedView", () => {
     };
   }
 
+  /** Why the card of a shared case offers no approval. */
+  const why = (entry: object) => ({ over: "already over", unreadable: "did not say that this step is in progress" })[(entry as { state?: string }).state ?? ""] ?? "cannot show";
   const told = vectors.newest.filter(({ steps }) => !steps.some((step) => "snapshot" in step));
-  it.each(told.map((entry) => [entry.name, entry] as const))("shows and answers the newest message of the item: %s", async (_name, { steps, request, files, command, approve }) => {
+  it.each(told.map((entry) => [entry.name, entry] as const))("shows and answers the newest message of the item: %s", async (_name, { steps, request, files, command, approve, ...rest }) => {
     await following({ ...request, id: "now" }, [...steps, { ...request, id: "now" }]);
     for (const words of [...files, command]) expect(card().textContent).toContain(words);
-    if (!approve) return onlyDeclines("cannot show");
+    if (!approve) return onlyDeclines(why(rest), !("state" in rest));
     for (const other of ["Create a.ts", "Delete b.ts"]) if (!(files as string[]).includes(other)) expect(card().textContent).not.toContain(other);
     await act(async () => { buttons("Approve")[0].click(); });
     expect(sentAnswers()).toEqual([expect.objectContaining({ request: "now", decision: "accept", shown: true, seen: expect.objectContaining({ method: request.method, params: request.params }) })]);

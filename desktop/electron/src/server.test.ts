@@ -125,6 +125,14 @@ setTimeout(() => {}, 60000);
         if (passes) accepted.push({ id, result: { decision: "accept" } });
         if ((order as { waits?: boolean }).waits === false) expect(told.slice(from), name).toContainEqual({ method: "serverRequest/resolved", params: { threadId: "t1", requestId: id } });
       }
+      // A grant with a word of refusal beside it is not a refusal: the server would read the grant alone.
+      const permissions = { network: { enabled: true } };
+      await say("permissions", [{ id: 90, method: "item/permissions/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "p", permissions } }]);
+      for (const decision of ["decline", "cancel", "abort", "denied"]) {
+        await expect(server.send({ id: 90, result: { decision, permissions } }), decision).rejects.toThrow("this answer does not fit the request that waits");
+      }
+      await server.send({ id: 90, result: { permissions: {}, scope: "turn" } });
+      accepted.push({ id: 90, result: { permissions: {}, scope: "turn" } });
       await say("end", []);
       expect(accepted.length).toBeGreaterThan(5);
       expect(heard()).toEqual(accepted);

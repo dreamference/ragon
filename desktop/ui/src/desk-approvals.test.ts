@@ -290,5 +290,7 @@ describe("a command line cannot make the card say less than it does", () => {
     // Nor does the plain card take a change whose files are not known.
     expect(plainCard("item/fileChange/requestApproval", { grantRoot: "/srv" }, ROOT, ["a.ts"])).toBeNull();
     expect(plainCard("item/fileChange/requestApproval", {}, ROOT, ["a.ts"], false, { item: { files: [] } })).toBeNull();
+    // Nor one whose step is not in progress: the developer card says why it offers no Allow.
+    for (const state of ["over", "unreadable"]) expect(plainCard("item/commandExecution/requestApproval", { command: "ls", cwd: ROOT }, ROOT, [], false, { item: { files: [], state } as never })).toBeNull();
   });
 });

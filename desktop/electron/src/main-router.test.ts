@@ -1432,7 +1432,7 @@ it("writes a vetted approval reply and updates the pet", async () => {
   const about = { threadId: thread, turnId: "turn-1", itemId: "f1" };
   const change = { path: "a.ts", kind: { type: "add" } };
   const request = { id: 42, method: "item/fileChange/requestApproval", params: about };
-  child.stdout.write(JSON.stringify({ method: "item/started", params: { threadId: thread, turnId: "turn-1", item: { type: "fileChange", id: "f1", changes: [{ ...change, diff: "" }] } } }) + "\n");
+  child.stdout.write(JSON.stringify({ method: "item/started", params: { threadId: thread, turnId: "turn-1", item: { type: "fileChange", id: "f1", status: "inProgress", changes: [{ ...change, diff: "" }] } } }) + "\n");
   child.stdout.write(JSON.stringify(request) + "\n");
   expect(f.deliver).toHaveBeenCalledWith({ channel: "work://message", payload: request });
   f.hub.incoming(request);

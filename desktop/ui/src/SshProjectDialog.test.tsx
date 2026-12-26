@@ -181,7 +181,10 @@ it("approves only a request that takes it", async () => {
   expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: "accept" } });
 });
 
-it.each(vectors.newest.map((entry) => [entry.name, entry] as const))("shows and answers the newest message of the item: %s", async (_name, { steps, request, files, command, approve }) => {
+/** Why the card of a shared case offers no approval. */
+const why = (entry: object) => ({ over: "already over", unreadable: "did not say that this step is in progress" })[(entry as { state?: string }).state ?? ""] ?? "cannot show";
+
+it.each(vectors.newest.map((entry) => [entry.name, entry] as const))("shows and answers the newest message of the item: %s", async (_name, { steps, request, files, command, approve, ...rest }) => {
   // This dialog reads a chat once, as it opens it: a snapshot after other messages is answered to a chat that is already open.
   const opened = steps.findIndex((entry) => "snapshot" in entry);
   if (opened >= 0) chat = { ...CHAT, turns: [{ id: "u1", items: (steps[opened] as { snapshot: unknown[] }).snapshot }] };
@@ -198,6 +201,7 @@ it.each(vectors.newest.map((entry) => [entry.name, entry] as const))("shows and 
   await push({ ...request, id: 7 });
   for (const words of [...files, command]) expect(card().textContent).toContain(words);
   expect(button("Approve once").disabled).toBe(!approve);
+  if (!approve) expect(card().textContent).toContain(why(rest));
   for (const other of ["Create a.ts", "Delete b.ts"]) if (!(files as string[]).includes(other)) expect(card().textContent).not.toContain(other);
   await press(approve ? "Approve once" : "Decline");
   expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: approve ? "accept" : "decline" } });

@@ -244,6 +244,8 @@ describe("the approval card", () => {
     expect(answerOf("many")!.result).toEqual({ decision: "accept" });
   });
 
+  /** Why the card of a shared case offers no approval. */
+  const why = (entry: object) => ({ over: "already over", unreadable: "did not say that this step is in progress" })[(entry as { state?: string }).state ?? ""] ?? "cannot show";
   /** A message of the shared cases, about this window's thread and turn. */
   const here = <T,>(message: T): T => JSON.parse(JSON.stringify(message).replaceAll('"t1"', '"thread-1"').replaceAll('"u1"', '"turn-1"')) as T;
   type Step = { snapshot?: unknown[] } & Record<string, unknown>;
@@ -261,12 +263,15 @@ describe("the approval card", () => {
   }
 
   describe.each(VIEWS)("the %s card shows and answers the newest message of the item", (_view, features, views) => {
-    it.each(vectors.newest.map((entry) => [entry.name, entry] as const))("%s", async (_name, { steps, request, files, command, approve }) => {
+    it.each(vectors.newest.map((entry) => [entry.name, entry] as const))("%s", async (_name, { steps, request, files, command, approve, ...rest }) => {
       await openTask(features, views);
       for (const message of steps as unknown as Step[]) await step(message);
       await receive({ ...here(request), id: "now" });
       for (const words of [...files, command]) expect(card().textContent).toContain(words);
-      if (!approve) return onlyRefuses("now", "Deny");
+      if (!approve) {
+        expect(card().textContent).toContain(why(rest));
+        return onlyRefuses("now", "Deny");
+      }
       for (const other of ["Create a.ts", "Delete b.ts"]) if (!(files as string[]).includes(other)) expect(card().textContent).not.toContain(other);
       await press(approving()[0]!);
       expect(answerOf("now")!.result).toEqual({ decision: "accept" });

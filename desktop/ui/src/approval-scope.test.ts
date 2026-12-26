@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import answers from "../../../ragon-rs/web/vectors/approval-answers.json";
 import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
 import remote from "../../../ragon-rs/web/vectors/remote-approval.json";
 import { approvalScope, Asked, askedItem, isApproval, mayAnswer, mayAnswerFrom, same } from "./approval-scope";
@@ -17,7 +18,7 @@ describe("the scope of an approval", () => {
   // The phone page's own list is held to the same cases (ragon-rs/web/tests/phone_page.mjs).
   for (const { name, method, params, approve, shown, ...item } of vectors.cases as { name: string; method: string; params: Record<string, unknown>; approve: boolean; ran?: string; changes?: unknown[]; shown: { files: string[] } & Record<string, unknown> }[]) {
     it(name, () => {
-      const asked = item.changes ? { type: "fileChange", id: "i1", changes: item.changes } : { type: "commandExecution", id: "i1", command: item.ran ?? "" };
+      const asked = item.changes ? { type: "fileChange", id: "i1", status: "inProgress", changes: item.changes } : { type: "commandExecution", id: "i1", status: "inProgress", command: item.ran ?? "" };
       const { threadId, turnId } = params;
       const known = askedItem(after([...[{ type: "agentMessage", id: "i0" }, asked].map((told) => ({ method: "item/started", params: { threadId, turnId, item: told } })), { id: 1, method, params }]).seen(1));
       const { lines, ...scope } = approvalScope(method, params, known);
@@ -91,6 +92,7 @@ describe("what an item said when its approval was asked", () => {
     const request = rest.request as Request;
     const item = askedItem(after([...steps, { ...request, id: 1 }]).seen(1));
     expect({ files: item.files, command: approvalScope(request.method, request.params, item).command }).toEqual({ files, command });
+    expect((item as { state?: string }).state).toBe((rest as { state?: string }).state);
     expect(mayAnswer(request.method, request.params, item, ACCEPT)).toBe(approve);
     expect(mayAnswer(request.method, request.params, item, { decision: "decline" })).toBe(true);
     // The same messages, all but the first after the request.
@@ -101,7 +103,7 @@ describe("what an item said when its approval was asked", () => {
   });
 
   it("is not that of another item, whatever its id", () => {
-    const told = { method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "fileChange", id: "__proto__", changes: [{ path: "a.ts", kind: { type: "add" }, diff: "" }] } } };
+    const told = { method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "fileChange", id: "__proto__", status: "inProgress", changes: [{ path: "a.ts", kind: { type: "add" }, diff: "" }] } } };
     const files = (itemId: unknown) => askedItem(after([told, { id: 1, method: "item/fileChange/requestApproval", params: { threadId: "t1", turnId: "u1", itemId } }]).seen(1)).files;
     expect(files("__proto__")).toEqual(["Create a.ts"]);
     for (const itemId of ["constructor", "", null, undefined, 7]) expect(files(itemId)).toEqual([]);
@@ -119,7 +121,7 @@ describe("what an item said when its approval was asked", () => {
   });
 
   it("is kept for a request however many items come after, and only so many without one", () => {
-    const told = (id: string) => ({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "commandExecution", id, command: "ls" } } });
+    const told = (id: string) => ({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "commandExecution", id, status: "inProgress", command: "ls" } } });
     const request = (id: string) => ({ id, method: "item/commandExecution/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: id } });
     const asked = after([told("a"), request("a"), told("b"), ...Array.from({ length: 300 }, (_, index) => told(`other-${index}`)), request("b")]);
     expect([asked.seen("a")!.item, asked.seen("b")!.item]).toEqual([{ command: "ls" }, null]);
@@ -137,7 +139,7 @@ describe("what an item said when its approval was asked", () => {
 describe("the last check before an answer is sent", () => {
   // Every component that sends answers is held to the same cases.
   it.each(vectors.orders.map((entry) => [entry.name, entry] as const))("%s", (_name, order) => {
-    const { before, files, approve, seen, after: later, passes, waits } = order as typeof order & { waits?: boolean };
+    const { before, files, approve, seen, after: later, passes, waits, declines } = order as typeof order & { waits?: boolean };
     const asked = after(before);
     expect(asked.seen(7)).toEqual(seen);
     const item = askedItem(asked.seen(7));
@@ -146,8 +148,8 @@ describe("the last check before an answer is sent", () => {
     if (approve) expect(asked.refusal(answer(ACCEPT))).toBeNull();
     const ended = (later as unknown[]).flatMap((message) => asked.take(message));
     expect(asked.refusal(answer(ACCEPT)) === null).toBe(passes);
-    // A refusal needs nothing shown.
-    for (const result of [{ decision: "decline" }, { decision: "cancel" }]) expect(asked.refusal({ id: 7, result })).toBeNull();
+    // A refusal needs nothing shown, only a request that waits and that takes it.
+    for (const result of [{ decision: "decline" }, { decision: "cancel" }]) expect(asked.refusal({ id: 7, result }) === null).toBe(declines);
     if (waits === false) expect(same(asked.seen(7), seen)).toBe(false);
     // Whatever waits under the id by now, it is not told yes by a card that does not say what it showed.
     expect(asked.refusal({ id: 7, result: ACCEPT })).not.toBeNull();
@@ -188,6 +190,83 @@ describe("the last check before an answer is sent", () => {
     expect([1, 2, 3].map((id) => asked.seen(id) !== null)).toEqual([true, false, true]);
     // A command of the same item asked under its own approval id is another question.
     expect(asked.take({ id: 4, method: "item/commandExecution/requestApproval", params: { ...request(4, "").params, approvalId: "part-2" } })).toEqual([]);
+  });
+});
+
+describe("an answer is read by the method of the request that waits", () => {
+  type Row = { method: string; approval: boolean; fields: string[]; refuses: Record<string, unknown>[]; grants?: Record<string, unknown> };
+  const rows = answers.methods as Row[], approvals = rows.filter((row) => row.approval);
+  const params = { threadId: "t1", turnId: "u1", itemId: "i1", command: "ls", permissions: { network: { enabled: true } } };
+  const started = { method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "fileChange", id: "i1", status: "inProgress", changes: [{ path: "a.ts", kind: { type: "add" }, diff: "" }] } } };
+  /** A connection on which such a request waits under id 7. */
+  const waitingFor = (method: string) => after([started, { id: 7, method, params }]);
+  /** Whether the answer is sent, first without what a card showed, then with what one shows now. */
+  const sent = (asked: Asked, answer: object) => [{ id: 7, ...answer }, { id: 7, ...answer, seen: asked.seen(7) }].map((message) => asked.refusal(message) === null);
+  /** Whether an answer passes where nothing at all can be approved: a refusal, and nothing else. */
+  const refusal = (method: string, answer: object) => mayAnswer(method, params, { files: [], ended: true }, answer, false);
+  const words = [...rows.flatMap((row) => row.refuses), ...answers.never] as Record<string, unknown>[];
+
+  it("knows the approvals of the table, and no other method", () => {
+    expect(rows.map((row) => [row.method, isApproval(row.method)])).toEqual(rows.map((row) => [row.method, row.approval]));
+    expect(approvals).toHaveLength(5);
+  });
+
+  it.each(approvals.map((row) => [row.method, row] as const))("%s", (method, { fields, refuses, grants }) => {
+    const asked = waitingFor(method);
+    for (const answer of words) {
+      const refused = refuses.some((own) => same(own, answer)), name = JSON.stringify(answer);
+      expect(refusal(method, answer), name).toBe(refused);
+      expect(sent(asked, { result: answer })[0], name).toBe(refused);
+      // One that is another method's never goes out, whatever was shown.
+      if (refused || !Object.keys(answer).every((field) => fields.includes(field))) expect(sent(asked, { result: answer }), name).toEqual([refused, refused]);
+    }
+    expect(sent(asked, { result: grants })).toEqual([false, true]);
+  });
+
+  it.each(approvals.map((row) => [row.method, row] as const))("takes no word of refusal beside what another method's answer holds: %s", (method, { fields, refuses, grants }) => {
+    const asked = waitingFor(method);
+    const foreign = rows.flatMap((row) => [row.grants ?? {}, ...row.refuses, ...row.fields.map((field) => ({ [field]: null }))]).flatMap((answer) => Object.entries(answer)).filter(([field]) => !fields.includes(field));
+    expect(foreign.length).toBeGreaterThan(5);
+    for (const own of [...refuses, grants!]) {
+      for (const [field, value] of foreign) {
+        const answer = { ...own, [field]: value };
+        expect(refusal(method, answer), JSON.stringify(answer)).toBe(false);
+        expect(sent(asked, { result: answer }), JSON.stringify(answer)).toEqual([false, false]);
+      }
+    }
+  });
+
+  it("does not take a grant of permissions for a refusal because it says decline", () => {
+    const asked = waitingFor("item/permissions/requestApproval");
+    for (const decision of ["decline", "cancel", "abort", "denied", { denied: { rejection: "no" } }]) {
+      const answer = { decision, permissions: { network: { enabled: true } } };
+      expect(refusal("item/permissions/requestApproval", answer)).toBe(false);
+      expect(sent(asked, { result: answer }), JSON.stringify(decision)).toEqual([false, false]);
+    }
+  });
+
+  it.each(["item/other/requestApproval", "item/tool/requestUserInput", "toString", ""])("sends no word of refusal to a request of a kind it does not know: %j", (method) => {
+    const asked = waitingFor(method);
+    for (const answer of words) {
+      expect(refusal(method, answer), JSON.stringify(answer)).toBe(false);
+      // An answer with neither is another question's, which this does not hold to anything.
+      if ("decision" in answer || "permissions" in answer) expect(sent(asked, { result: answer })[0], JSON.stringify(answer)).toBe(answer.decision === null || answer.permissions === null);
+    }
+  });
+
+  it("sends no word of refusal where no request waits, or one came without a method", () => {
+    for (const asked of [after([]), after([started, { id: 7, params }])]) {
+      for (const { refuses } of approvals) for (const answer of refuses) expect(sent(asked, { result: answer }), JSON.stringify(answer)).toEqual([false, false]);
+    }
+    expect(mayAnswer(undefined as unknown as string, params, {}, { decision: "decline" })).toBe(false);
+  });
+
+  it("does not take a grant for a refusal because an error is beside it", () => {
+    for (const { method, grants } of approvals) {
+      const asked = waitingFor(method);
+      expect(sent(asked, { error: { code: 1 }, result: grants })[0], method).toBe(false);
+      expect(sent(asked, { error: { code: 1 } }), method).toEqual([true, true]);
+    }
   });
 });
 
