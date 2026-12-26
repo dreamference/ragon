@@ -431,9 +431,14 @@ impl Made {
         if found.id != self.id {
             let started = found.config.state.started_at.clone();
             let count = self.tries;
-            notes
-                .tries
-                .insert(found.id.clone(), Tries { started, count });
+            notes.tries.insert(
+                found.id.clone(),
+                Tries {
+                    started,
+                    count,
+                    begun: false,
+                },
+            );
         }
         found.start(data, state, docker, &restart, notes)
     }
