@@ -2132,3 +2132,280 @@ def test_a_key_that_cannot_be_read_is_not_replaced(verified, ordinary_account, m
         spoil(patch, path, "denied")
         assert start() is False
     assert path.read_text(encoding="utf-8").strip() == key == AdapterServing.engine_key()
+
+
+# -- what a start prepared is its own, and the machine's one engine key ---------------------------
+
+
+ENGINES = ["ragon", SGLANG]
+
+
+def version(name, commit, content):
+    """An installed version of an adapter, told apart from another by its weights."""
+    entry = install(name, commit=commit)
+    (AdapterInstaller.folder_of(entry) / "adapter_model.safetensors").write_bytes(content)
+    return entry
+
+
+def given(command):
+    """The adapters on an engine's launch line, each with the weights the engine finds there."""
+    if "--lora-paths" not in command:
+        return {}
+    rest = command[command.index("--lora-paths") + 1 :]
+    named = rest[: next(at for at, part in enumerate(rest) if part.startswith("--"))]
+    mounts = {}
+    for at, part in enumerate(command):
+        if part == "-v":
+            host, inside = command[at + 1].removesuffix(":ro").rsplit(":", 1)
+            mounts[inside] = pathlib.Path(host)
+    library = f"{flag(command, '--lora-library')}/" if "--lora-library" in command else ""
+    found = {}
+    for name, path in (pair.split("=", 1) for part in named for pair in part.split(",")):
+        inside = f"{library}{path}/adapter_model.safetensors"
+        root = max((at for at in mounts if inside.startswith(f"{at}/")), key=len)
+        weights = mounts[root] / inside.removeprefix(f"{root}/")
+        found[name] = weights.read_bytes() if weights.is_file() else None
+    return found
+
+
+@pytest.fixture
+def server(monkeypatch, engines, verified):
+    """`server start` on either engine, without docker or the image's own files."""
+    monkeypatch.setattr(SGLangRuntimePatcher, "mount_args", classmethod(lambda _cls, _patches: []))
+    mgr, gates = quiet_server(monkeypatch, engines)
+
+    def run(engine, port=8000):
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=port, engine=engine, background=False)
+        return engines[f"dreamference-vllm-{port}"]
+
+    return types.SimpleNamespace(start=run, gates=gates)
+
+
+def between(monkeypatch, meanwhile):
+    """Has something happen once, after a start prepared and before its launch line is built."""
+    real, waiting = AdapterServing.prepare, [meanwhile]
+
+    def preparing(_cls, *args, **kwargs):
+        answer = real(*args, **kwargs)
+        if waiting:
+            waiting.pop()()
+        return answer
+
+    monkeypatch.setattr(AdapterServing, "prepare", classmethod(preparing))
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize(
+    ("first", "second", "library"),
+    [
+        ("ragon", "ragon", "the hub"),
+        ("ragon", "ragon", "the gate's own"),
+        (SGLANG, SGLANG, "the hub"),
+        ("ragon", SGLANG, "the gate's own"),
+        (SGLANG, "ragon", "the gate's own"),
+    ],
+)
+def test_two_starts_on_one_port_each_launch_what_they_prepared(
+    request, monkeypatch, server, first, second, library
+):
+    """#4214: the names on a launch line and the files behind them are one start's."""
+    if library == "the gate's own":
+        request.getfixturevalue("ordinary_account")
+    elif sys.platform == "win32" and first == "ragon":
+        pytest.skip("it needs the right to make symbolic links")
+    version("rust", "2" * 40, b"the first start's")
+    seen = []
+
+    def another_start():
+        version("rust", "3" * 40, b"the second start's")
+        version("cpp", "4" * 40, b"cpp")
+        seen.append(given(server.start(second)))
+
+    between(monkeypatch, another_start)
+    seen.append(given(server.start(first)))
+    assert seen == [
+        {"rust": b"the second start's", "cpp": b"cpp"},
+        {"rust": b"the first start's"},
+    ]
+
+
+@pytest.mark.usefixtures("airgap_off", "ordinary_account")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("other", ["another set", "the base alone"])
+def test_the_gate_lists_what_the_engine_behind_it_was_given(
+    monkeypatch, server, gate_of, engine, other
+):
+    """#4233: another start on the port wrote or withdrew the list before this engine ran."""
+    entry = version("rust", "2" * 40, b"the first start's")
+
+    def another_start():
+        if other == "another set":
+            version("rust", "3" * 40, b"the second start's")
+            version("cpp", "4" * 40, b"cpp")
+            server.start(engine)
+            return
+        with monkeypatch.context() as patch:
+            patch.setattr(AdapterServing, "launch_adapters", classmethod(lambda _cls, _model: []))
+            assert given(server.start(engine)) == {}
+
+    between(monkeypatch, another_start)
+    assert given(server.start(engine)) == {"rust": b"the first start's"}
+    listing = gate_of(server.gates[-1])()
+    assert listing is not None, "the engine wants its key and its gate knows of none"
+    paths = {name: adapter["path"] for name, adapter in listing["adapters"].items()}
+    assert paths == {"rust": AdapterServing.container_path(entry)}
+
+
+@pytest.mark.usefixtures("airgap_off", "ordinary_account")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_an_adapter_removed_while_a_start_runs_stays_off_its_list(
+    monkeypatch, server, gate_of, engine
+):
+    """A start puts its own list back, but not an adapter that was taken off it."""
+    install()
+    install("cpp", commit="4" * 40)
+    between(monkeypatch, lambda: AdapterServing.withdraw("rust"))
+    server.start(engine)
+    assert list(gate_of(server.gates[-1])()["adapters"]) == ["cpp"]
+
+
+def content(path):
+    """A file's bytes, past what `spoil` denies the product."""
+    with os.fdopen(os.open(path, os.O_RDONLY), "rb") as handle:
+        return handle.read()
+
+
+@pytest.mark.usefixtures("airgap_off", "ordinary_account")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("how", UNKNOWN)
+def test_a_start_with_adapters_keeps_a_list_it_cannot_read(
+    monkeypatch, capsys, server, engine, how
+):
+    """#4213: what the list names is not known, so nothing is written in its place."""
+    install()
+    server.start(engine)
+    with monkeypatch.context() as patch:
+        spoil(patch, gate_list(), how)
+        before = content(gate_list())
+        libraries = {path.name for path in own_folder().glob("*")}
+        capsys.readouterr()
+        command = server.start(engine)
+        said = capsys.readouterr().out
+    assert content(gate_list()) == before, "the list was replaced"
+    assert {path.name for path in own_folder().glob("*")} == libraries
+    assert given(command) == {} and "--api-key" not in command
+    assert "--base-only" in server.gates[-1]
+    assert gate_list().name in said.replace("\n", "")
+
+
+@pytest.mark.usefixtures("airgap_off", "ordinary_account")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", ["the list", "the key"])
+def test_a_link_that_leads_nowhere_is_not_an_absent_file(server, tmp_path, engine, name):
+    """#4213, #4217: the drive it leads to may only be away."""
+    if sys.platform == "win32":
+        pytest.skip("it needs the right to make symbolic links")
+    install()
+    path = gate_list() if name == "the list" else AdapterServing.gate_dir() / KEY_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.check_call(["ln", "-s", str(tmp_path / "away"), str(path)])  # `run` is stood in for
+    assert path.is_symlink()
+    assert given(server.start(engine)) == {}
+    assert path.readlink() == tmp_path / "away" and not (tmp_path / "away").exists()
+
+
+@pytest.mark.usefixtures("airgap_off", "ordinary_account")
+@pytest.mark.parametrize("found", ["no key", "an empty file"])
+@pytest.mark.parametrize("first", ENGINES)
+@pytest.mark.parametrize("second", ENGINES)
+def test_two_first_starts_and_their_gates_use_one_key(monkeypatch, server, first, second, found):
+    """#4217: the first start is held where it has drawn a key and not yet written it."""
+    install()
+    path = AdapterServing.gate_dir() / KEY_FILE
+    if found == "an empty file":
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    drawn, go_on = threading.Event(), threading.Event()
+    real = adapter_serving.secrets.token_hex
+
+    def token_hex(size):
+        token = real(size)
+        if size > 8 and threading.current_thread().name == "first":
+            drawn.set()
+            assert go_on.wait(10)
+        return token
+
+    monkeypatch.setattr(adapter_serving.secrets, "token_hex", token_hex)
+    commands = in_threads(
+        lambda: server.start(first, 8000), lambda: server.start(second, 8010), drawn, go_on
+    )
+    used = {name: flag(command, "--api-key") for name, command in commands.items()}
+    held = ModelGateAdapters(str(AdapterServing.gate_dir()), ("127.0.0.1", 0)).key()
+    assert held and used == {"first": held, "second": held}
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.usefixtures("airgap_off", "ordinary_account")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("broken", [b"\xff\xfe\x00", b"two\nlines\n"])
+def test_a_broken_key_is_not_replaced_and_not_used(server, engine, broken):
+    """#4217: an engine may still run with what it was."""
+    install()
+    path = AdapterServing.gate_dir() / KEY_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(broken)
+    command = server.start(engine)
+    assert given(command) == {} and "--api-key" not in command
+    assert path.read_bytes() == broken
+
+
+def test_a_gate_whose_key_is_not_text_goes_on_without_one(tmp_path):
+    """#4217: the engine then refuses it; the gate itself does not end the request."""
+    (tmp_path / KEY_FILE).write_bytes(b"\xff\xfe\x00")
+    assert ModelGateAdapters(str(tmp_path), ("127.0.0.1", 0)).key() is None
+
+
+@pytest.mark.usefixtures("airgap_off", "ordinary_account")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("now", [None, "another"])
+def test_a_start_whose_key_changed_before_its_launch_line_is_refused(
+    monkeypatch, server, engines, engine, now
+):
+    """#4217: its gate would send the engine a key that is not the engine's."""
+    install()
+    path = AdapterServing.gate_dir() / KEY_FILE
+
+    def change():
+        path.unlink()
+        if now:
+            path.write_text(now, encoding="utf-8")
+
+    between(monkeypatch, change)
+    with pytest.raises(OSError, match=KEY_FILE):
+        server.start(engine)
+    assert not engines and not server.gates
+    assert (path.read_text(encoding="utf-8") if path.exists() else None) == now
+
+
+@pytest.mark.usefixtures("airgap_off", "ordinary_account")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_start_says_when_the_installed_set_cannot_be_read(capsys, server, engine):
+    """#4208: it serves the base alone, which is not the same as nothing installed."""
+    install()
+    AdapterStore.path().write_text('{"adapters": {"ru', encoding="utf-8")
+    assert given(server.start(engine)) == {}
+    assert "installed.json" in capsys.readouterr().out.replace("\n", "")
+    assert AdapterStore.path().read_text(encoding="utf-8") == '{"adapters": {"ru'
+
+
+def test_a_patched_file_is_staged_under_a_name_of_its_own(image_file):
+    """Two first starts patch one file; neither writes into the other's staging file."""
+    patch = patch_for(ORIGINAL)
+    target = SGLangRuntimePatcher.host_dir() / SGLangRuntimePatcher.file_name(patch)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    theirs = target.with_name(f".{target.name}.tmp")
+    theirs.write_bytes(b"half of it")
+    assert SGLangRuntimePatcher.prepare("image", [patch]) is None
+    assert theirs.read_bytes() == b"half of it"
+    assert {path.name for path in target.parent.iterdir()} == {target.name, theirs.name}
