@@ -196,7 +196,7 @@ Indexes the workspace, the current directory unless `--dir` is given, with Pytho
 
 ```bash
 ragon-admin server start [--model MODEL] [--port 8000] [--engine ragon|sglang] [--quantization Q] [--draft-model D] [--num-speculative-tokens N]
-  [--hf-token T] [--num-scheduler-steps N] [--attention-backend B] [--kv-cache-dtype D] [--api-key K]
+  [--hf-token T] [--attention-backend B] [--kv-cache-dtype D] [--api-key K]
   [--enable-auto-tool-choice] [--tool-call-parser P] [--reasoning-parser P] [--moe-backend B]
   [--max-num-batched-tokens N] [--guided-decoding-backend B] [--tensorize/--no-tensorize]
   [--docker-image IMG] [--diffusion-model M] [--diffusion-port 8001] [--no-diffusion] [--no-gate]
@@ -618,7 +618,6 @@ agent_runner = "codex"
 num_speculative_tokens = 8
 enable_prefix_caching = true
 enable_chunked_prefill = true
-num_scheduler_steps = 8
 attention_backend = "auto"
 # kv_cache_dtype unset = use the model recipe's value
 # server_engine unset = use the model's default ("sglang"; "ragon" opts into ragon-serve)
@@ -701,7 +700,6 @@ The table lists what a user sets. Left out on purpose are the variables one comp
 **Tuning keys** (config file or CLI only, no environment variable):
 - `enable_prefix_caching`;
 - `enable_chunked_prefill`;
-- `num_scheduler_steps`;
 - `attention_backend`;
 - `kv_cache_dtype` (default: unset, so the model recipe decides);
 - `tool_call_parser` (default `hermes`, overridden by the recipe);

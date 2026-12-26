@@ -672,18 +672,28 @@ fn end_windows_server(state: &Path) -> Result<bool, String> {
 /// `CODEX_HOME`: it belongs to the user's own `.ragon`, and only that home may take it away.
 const FOREIGN_HOME: &str = "CODEX_HOME names another folder than your own .ragon";
 
-/// Stops the server of one home on Windows or macOS. `own`: the home is the user's own `.ragon`; any
-/// other leaves the start at the sign-in alone. On macOS that is the only server there is to stop.
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code, reason = "Windows and macOS only; tested everywhere"))]
+/// The refusal of `ragon web start` for a home that is not the user's own: the one agent (macOS) or
+/// unit (Linux) carries no `CODEX_HOME`, so it would restart the user's own server and serve nothing
+/// of the folder named. Windows starts that home's server beside the task.
+fn start_refusal(system: &str, own: bool) -> Option<String> {
+    (!own && system != "windows").then(|| {
+        format!(
+            "Nothing was started: {FOREIGN_HOME}, and the server that starts in the background belongs to your own. Run `ragon web serve --port <port>` to serve that folder, or `ragon web start` without CODEX_HOME for your own."
+        )
+    })
+}
+
+/// Stops the server of one home. `own`: the home is the user's own `.ragon`; any other leaves the
+/// start at the sign-in alone. On macOS and Linux that is the only server there is to stop.
 fn stop_server(
     system: &str,
     own: bool,
     remove_sign_in: impl FnOnce() -> Result<bool, String>,
     end_server: impl FnOnce() -> Result<bool, String>,
 ) -> Result<(), String> {
-    if !own && system == "macos" {
+    if !own && system != "windows" {
         return Err(format!(
-            "Nothing was stopped: {FOREIGN_HOME}, and the server that starts at your sign-in belongs to your own. Run `ragon web stop` without CODEX_HOME to stop that one."
+            "Nothing was stopped: {FOREIGN_HOME}, and the server that starts in the background belongs to your own. Run `ragon web stop` without CODEX_HOME to stop that one."
         ));
     }
     // The start at the sign-in first: it would start the server again.
@@ -814,19 +824,22 @@ fn stop(environment: &Environment) -> i32 {
     #[cfg(windows)]
     let result = stop_windows(environment);
     #[cfg(not(windows))]
-    let result = if cfg!(target_os = "macos") {
+    let result = {
         let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
-        let target = format!("{}/{LAUNCHD_LABEL}", launchd_domain());
-        stop_server("macos", own, || launchctl(&["bootout", &target]).map(|()| true), || Ok(false))
-    } else {
-        let stopped = systemctl(&["stop", UNIT_NAME]);
-        // A server that had already failed stays "failed" after a stop, and the node monitor would
-        // take it for one to repair.
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "reset-failed", UNIT_NAME])
-            .stderr(std::process::Stdio::null())
-            .status();
-        stopped
+        let service = || {
+            if cfg!(target_os = "macos") {
+                return launchctl(&["bootout", &format!("{}/{LAUNCHD_LABEL}", launchd_domain())]).map(|()| true);
+            }
+            let stopped = systemctl(&["stop", UNIT_NAME]);
+            // A server that had already failed stays "failed" after a stop, and the node monitor would
+            // take it for one to repair.
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "reset-failed", UNIT_NAME])
+                .stderr(std::process::Stdio::null())
+                .status();
+            stopped.map(|()| true)
+        };
+        stop_server(std::env::consts::OS, own, service, || Ok(false))
     };
     match result {
         Ok(()) => {
@@ -1670,10 +1683,20 @@ fn spawn_gated_scheduler(
     GatedScheduler { stop_tx, task }
 }
 
+/// Whether a failed bind means that the port is not to be had. Windows answers "access denied"
+/// (WSAEACCES) for a port that a program holds for itself alone or that the system has reserved.
+fn port_is_held(failed: std::io::ErrorKind, windows: bool) -> bool {
+    failed == std::io::ErrorKind::AddrInUse || (windows && failed == std::io::ErrorKind::PermissionDenied)
+}
+
 /// Whether a program other than this user's running server listens on `port` here. launchd would start
 /// the new server over and over, and the caller be told that it runs.
-fn taken_by_another(state: &Path, port: u16) -> bool {
-    let busy = std::net::TcpListener::bind(("127.0.0.1", port)).is_err_and(|err| err.kind() == std::io::ErrorKind::AddrInUse);
+///
+/// Asked for the addresses the server will bind ([`bind`]): with `lan` the wildcard too, which a
+/// program on one other address of this machine keeps from it.
+fn taken_by_another(state: &Path, port: u16, lan: bool) -> bool {
+    let held = |address: [u8; 4]| std::net::TcpListener::bind(SocketAddr::from((address, port))).is_err_and(|err| port_is_held(err.kind(), cfg!(windows)));
+    let busy = held([127, 0, 0, 1]) || (lan && held([0, 0, 0, 0]));
     busy && !(running_port(state) == port && probe(state, port).is_some())
 }
 
@@ -1691,7 +1714,12 @@ fn start(args: &[String], environment: &Environment) -> i32 {
         eprintln!("{}", lan_refusal(cfg!(windows)));
         return 1;
     }
-    if !cfg!(target_os = "linux") && taken_by_another(&environment.state_dir(), port) {
+    let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
+    if let Some(refused) = start_refusal(std::env::consts::OS, own) {
+        eprintln!("{refused}");
+        return 1;
+    }
+    if !cfg!(target_os = "linux") && taken_by_another(&environment.state_dir(), port, lan) {
         eprintln!(
             "Port {port} is taken by another program (a node's own page has {DEFAULT_PORT}). Choose another: `ragon web start --port {}`.",
             port.checked_add(1).unwrap_or(DEFAULT_PORT)
@@ -2366,12 +2394,79 @@ mod tests {
         let told_as_free = (0..10).any(|_| {
             let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = held.local_addr().unwrap().port();
-            assert!(taken_by_another(&state, port));
+            assert!(taken_by_another(&state, port, false));
+            assert!(taken_by_another(&state, port, true));
             drop(held);
-            !taken_by_another(&state, port)
+            !taken_by_another(&state, port, false) && !taken_by_another(&state, port, true)
         });
         assert!(told_as_free);
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// Bug #2663: `--lan` binds every address, so a program on any of them keeps the port. macOS lets
+    /// the loopback alone be bound beside a wildcard; Linux has the whole 127/8 to hold one of.
+    #[test]
+    fn a_port_held_on_another_address_is_taken_for_the_lan() {
+        let state = scratch("port-taken-lan");
+        let other = if cfg!(target_os = "linux") { "127.0.0.2:0" } else { "0.0.0.0:0" };
+        let held = std::net::TcpListener::bind(other).unwrap();
+        assert!(taken_by_another(&state, held.local_addr().unwrap().port(), true));
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// Bug #2663: Windows says "access denied" for a port held for one program alone or reserved; on
+    /// Unix the same word means a port below 1024, which no program needs to hold.
+    #[test]
+    fn a_denied_port_is_taken_on_windows_only() {
+        use std::io::ErrorKind;
+        assert!(port_is_held(ErrorKind::PermissionDenied, true) && !port_is_held(ErrorKind::PermissionDenied, false));
+        assert!(port_is_held(ErrorKind::AddrInUse, true) && port_is_held(ErrorKind::AddrInUse, false));
+        assert!(!port_is_held(ErrorKind::AddrNotAvailable, true));
+    }
+
+    /// Bug #2662: `ragon web start` and `stop` with another `CODEX_HOME` leave the user's own agent or
+    /// unit alone. The real commands, in a child process whose only `launchctl` and `systemctl` are
+    /// stand-ins that write down what they were asked.
+    #[cfg(unix)]
+    #[test]
+    fn start_and_stop_with_another_codex_home_leave_the_users_own_server_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "RAGON_WEB_START_TEST_CHILD";
+        if let Some(home) = std::env::var_os(CHILD).map(PathBuf::from) {
+            let environment = |codex_home: PathBuf| Environment { codex_home, home: home.clone(), ragon: home.join("bin/ragon"), child_env: Vec::new() };
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+            let args = ["--port".to_string(), port];
+            let asked = || std::fs::read_to_string(home.join("asked")).unwrap_or_default();
+            let own = environment(home.join(".ragon"));
+            assert_eq!(start(&args, &own), 0);
+            let (before, service) = (asked(), if cfg!(target_os = "macos") { launchd_plist_path(&home) } else { home.join(".config/systemd/user").join(UNIT_NAME) });
+            let written = std::fs::read(&service).unwrap();
+            assert!(before.contains("bootstrap") || before.contains("restart"), "{before}");
+
+            let other = environment(home.join("other"));
+            assert_eq!(start(&["--port".to_string(), "1".to_string()], &other), 1, "started: {}", asked());
+            assert_eq!(stop(&other), 1, "stopped: {}", asked());
+            assert_eq!((asked(), std::fs::read(&service).unwrap()), (before, written));
+            assert_eq!(stop(&own), 0);
+            return;
+        }
+        let home = scratch("start-other-home");
+        for folder in ["bin", ".ragon", "other"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        for tool in ["launchctl", "systemctl"] {
+            let path = home.join("bin").join(tool);
+            std::fs::write(&path, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", home.join("asked").display())).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["cli::tests::start_and_stop_with_another_codex_home_leave_the_users_own_server_alone", "--exact", "--nocapture"])
+            .env(CHILD, &home)
+            .env("PATH", home.join("bin"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// The answer of `stop` or of an uninstall, and the operations it did, in their order.
@@ -2401,10 +2496,12 @@ mod tests {
         }
         assert_eq!(stop("windows", false, true), (Ok(()), vec!["server ended"]));
         assert_eq!(stop("windows", false, false), (Err("The Ragon web server is not running.".to_string()), vec!["server ended"]));
-        // The agent is the only server macOS starts, and it is the user's own.
-        let (answer, did) = stop("macos", false, true);
-        assert!(answer.unwrap_err().contains("CODEX_HOME names another folder than your own .ragon"));
-        assert!(did.is_empty(), "{did:?}");
+        // The agent or unit is the only server macOS and Linux start, and it is the user's own.
+        for system in ["macos", "linux"] {
+            let (answer, did) = stop(system, false, true);
+            assert!(answer.unwrap_err().contains("CODEX_HOME names another folder than your own .ragon"), "{system}");
+            assert!(did.is_empty(), "{system}: {did:?}");
+        }
     }
 
     #[test]
