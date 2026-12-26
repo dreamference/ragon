@@ -46,11 +46,32 @@ export interface Asked {
 /** Why an answer is not sent, by the text the user gets; null when it is. */
 export type Refused = "approvalReplaced" | "approvalUnshown" | "approvalNotOffered" | null;
 
-/** The file a path of a request names, from the folder of its thread; null when the host cannot tell. */
+/** A Windows path that says itself where it starts: at the root of a drive, or on a share of a server. */
+const STARTS = /^(?:[a-z]:[\\/]|[\\/]{2}(?!\.+[\\/])[^\\/?]+[\\/](?!\.+(?:[\\/]|$))[^\\/?]+)/i;
+/** What else begins like a share or a device: `\\?\`, `\\.\`, `\??\`, a server without a share. */
+const DEVICE = /^[\\/](?:[\\/]|\?\?[\\/])/;
+
+/** Whether one name of a Windows path is not the name of a file as it is written: a device, a stream, or a name Windows shortens. */
+export const windowsAlias = (name: string): boolean =>
+  /[:<>|?*"]|[. ]$|^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name);
+
+/** The one Windows file a path names. `isAbsolute` is no test for it: it takes a path without its drive, which Node then finds by the folder of the process. */
+function windowsFile(file: string, folder: string | null): string | null {
+  if (!STARTS.test(file)) {
+    if (DEVICE.test(file) || folder === null || !STARTS.test(folder)) return null;
+    // `C:a.txt` starts in a folder of that drive; only the thread's own is known. `C:` alone is read in two ways.
+    if (/^[a-z]:/i.test(file) && (file.length === 2 || file.slice(0, 2).toLowerCase() !== folder.slice(0, 2).toLowerCase())) return null;
+  }
+  const named = STARTS.test(file) ? path.win32.resolve(file) : path.win32.resolve(folder!, file);
+  return named.slice(path.win32.parse(named).root.length).split("\\").some(windowsAlias) ? null : named;
+}
+
+/** The one file (or folder) a path of a request names, from the folder of its thread; null when that is not certain. */
 export function fileNamed(file: string, folder: string | null, windows: boolean): string | null {
-  const paths = windows ? path.win32 : path.posix;
-  if (file === "" || file.includes("\0") || !(paths.isAbsolute(file) || (folder !== null && paths.isAbsolute(folder)))) return null;
-  return paths.resolve(folder ?? "", file);
+  if (file === "" || file.includes("\0")) return null;
+  if (windows) return windowsFile(file, folder);
+  if (path.posix.isAbsolute(file)) return path.posix.resolve(file);
+  return folder !== null && path.posix.isAbsolute(folder) ? path.posix.resolve(folder, file) : null;
 }
 
 /** Whether the host can name every file of a list. */
@@ -65,9 +86,13 @@ export const REFUSING = ["decline", "cancel"];
 const COMMON = ["threadId", "turnId", "itemId", "startedAtMs", "reason"];
 const LEGACY = ["conversationId", "callId", "reason"];
 
-/** Whether every field of a file change request is known and can be read. */
-export function wholeFileRequest(params: Json): boolean {
-  return only(params, [...COMMON, "grantRoot", "availableDecisions"]) && textOrNone(params.reason) && (absent(params.grantRoot) || named(params.grantRoot));
+/** Whether the folder a request wants to write in, if any, is one the host can name. */
+const knownRoot = (root: unknown, folder: string | null, windows: boolean): boolean =>
+  absent(root) || (named(root) && fileNamed(root, folder, windows) !== null);
+
+/** Whether every field of a file change request is known and can be read. `folder`: its thread's. */
+export function wholeFileRequest(params: Json, folder: string | null, windows: boolean): boolean {
+  return only(params, [...COMMON, "grantRoot", "availableDecisions"]) && textOrNone(params.reason) && knownRoot(params.grantRoot, folder, windows);
 }
 
 /**
@@ -197,7 +222,7 @@ const decidesOlder = (whole: Form["whole"]): Form => ({
 const FORMS = new Map<string, Form>([
   ["item/commandExecution/requestApproval", decides(wholeCommandRequest, offersCommand)],
   [FILE_CHANGE, decides(
-    (params, { evidence }) => wholeFileRequest(params) && (evidence === null || (evidence !== undefined && "changes" in evidence && evidence.resolved)),
+    (params, { evidence, folder, windows }) => wholeFileRequest(params, folder, windows) && (evidence === null || (evidence !== undefined && "changes" in evidence && evidence.resolved)),
     (params, decision) => offeredFileAnswers(params.availableDecisions).includes(decision as string),
   )],
   ["item/permissions/requestApproval", {
@@ -215,7 +240,7 @@ const FORMS = new Map<string, Form>([
     texts(params.command) && named(params.command.join(" ")))],
   ["applyPatchApproval", decidesOlder((params, { folder, windows }) => {
     const changes = olderChanges(params.fileChanges);
-    return only(params, [...LEGACY, "fileChanges", "grantRoot"]) && textOrNone(params.reason) && (absent(params.grantRoot) || named(params.grantRoot)) &&
+    return only(params, [...LEGACY, "fileChanges", "grantRoot"]) && textOrNone(params.reason) && knownRoot(params.grantRoot, folder, windows) &&
       changes !== null && resolvesAll(changes, folder, windows);
   })],
   ["mcpServer/elicitation/request", {

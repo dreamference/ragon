@@ -8,6 +8,7 @@ import { codexHome } from "../../../desktop/electron/src/bridge";
 import { parseToml } from "../../../desktop/electron/src/toml";
 import { applyForwardChange, applyReverseChange, fullTextRange, moveTargetOf, type FileUpdateChange } from "./diff-patch";
 import { fillText, stringsFor, type Strings } from "./strings";
+import { windowsAlias } from "./answers";
 import type { ApprovalSession } from "./approvals";
 
 export const BEFORE_SCHEME = "ragon-before";
@@ -125,8 +126,7 @@ function resolveFile(root: string, cwd: string, raw: string): string | null {
   if (parts.some((part) => part === ".." || /^\.git[. ]*$/i.test(part))) return null;
   if (process.platform === "win32") {
     const tail = raw.slice(path.parse(raw).root.length);
-    if (raw.startsWith("\\\\") || tail.split(/[\\/]/).some((part) =>
-      /[:<>|?*"]|[. ]$|^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))) return null;
+    if (raw.startsWith("\\\\") || tail.split(/[\\/]/).some(windowsAlias)) return null;
   }
   const file = diffPathKey(path.resolve(cwd, raw));
   return relativeInside(root, file) && !file.split(path.sep).some((part) => /^\.git[. ]*$/i.test(part)) ? file : null;
