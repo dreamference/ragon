@@ -1443,10 +1443,12 @@ export function machineRequirements(ragon: () => string | null, env: NodeJS.Proc
       // It exits with 1 when it reports an issue: only what it printed tells an answer from none.
       execFile(run.file, run.args, { env: { ...env, CODEX_HOME: codexHome }, timeout: 10_000, shell: run.shell, windowsHide: true }, (_error, stdout) => {
         try {
-          const { issues } = JSON.parse(String(stdout)) as { issues: string[] };
-          // Files that cannot be read come first (doctor.rs), in the words `ragon web` uses.
-          const first = issues.at(0) ?? "";
-          resolve(first.includes(" could not be read, so what it can restrict is off: ") && !first.startsWith("invalid automation ") ? first : null);
+          const report = JSON.parse(String(stdout)) as { automations_enabled: unknown; issues: string[] };
+          if (typeof report.automations_enabled !== "boolean") return resolve(undefined);
+          // A file that cannot be read turns automations off and is the first issue, in the words `ragon web`
+          // uses; off without one, the first issue is that a file says so (doctor.rs).
+          const first = report.issues.at(0) ?? "";
+          resolve(!report.automations_enabled && first.includes(" could not be read, so what it can restrict is off: ") ? first : null);
         } catch {
           resolve(undefined);
         }
