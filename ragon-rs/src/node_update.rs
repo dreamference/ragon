@@ -20,6 +20,7 @@
 //! host that records; [`CommandHost`] is the real one and drives the node's own `ragon server`.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 
@@ -143,13 +144,23 @@ pub trait NodeHost {
     }
     /// The update is over, however it ended: starts those pages again, or says that they are stopped.
     fn start_pages(&self, _pages: &[Page]) {}
-    /// Whether this box's half of an Advisor pair runs; asked before the stop, which ends it too.
-    fn advisor_running(&self) -> bool {
-        false
+    /// The state of the service of this box's half of an Advisor pair, as the service manager names
+    /// it (`running`, `start_pending`, ...); `absent` when there is none. The stop ends it too.
+    fn advisor_state(&self) -> anyhow::Result<&'static str> {
+        Ok("absent")
     }
-    /// The update did not happen: the Advisor runs again as before.
+    /// Asks the service manager to start it. That it was asked says nothing of how it went:
+    /// [`advisor_back`] reads the state after it.
     fn start_advisor(&self) -> anyhow::Result<()> {
         Ok(())
+    }
+    /// Waits between two looks at a state (a hook so tests do not).
+    fn pause(&self, time: Duration) {
+        std::thread::sleep(time);
+    }
+    /// A line for the person beside the outcome.
+    fn tell(&self, line: &str) {
+        eprintln!("{line}");
     }
     /// Starts the service from `current` and returns once it is healthy; an error when it is not
     /// within the limit.
@@ -256,24 +267,25 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
         }
     }
     refuse_busy(host)?;
-    let advisor = host.advisor_running();
+    // Before anything stops: afterwards nobody can tell a stopped Advisor from one the update stopped.
+    let advisor = host
+        .advisor_state()
+        .context("could not tell whether the Advisor runs; nothing was changed. Look with `sc.exe query RagonAdvisor` from an elevated shell, then update again")?;
+    let advisor = !matches!(advisor, "absent" | "stopped" | "stop_pending");
     let mut pages = Vec::new();
-    let mut new_in_place = false;
-    let outcome = swap_stopped(install, host, new_tag, &mut pages, &mut new_in_place);
+    let mut tree = Tree::Old;
+    let outcome = swap_stopped(install, host, new_tag, &mut pages, &mut tree);
     host.start_pages(&pages);
     if !advisor {
         return outcome;
     }
-    // The two halves of a pair run one engine program, which setup compares: a box whose new version
-    // is in place keeps its half stopped until the other box has it too.
-    if new_in_place || matches!(outcome, Ok(Outcome::Updated)) {
-        eprintln!("The Advisor was stopped for the update. Update the other box too, then run `ragon-admin advisor setup` again on both.");
+    // The two halves of a pair run one engine program, which setup compares: only a completed update
+    // sends the person to the other box, and only the old version's half is started again.
+    if matches!(outcome, Ok(Outcome::Updated)) {
+        host.tell("The Advisor was stopped for the update. Update the other box too, then run `ragon-admin advisor setup` again on both.");
         return outcome;
     }
-    let said = match host.start_advisor() {
-        Ok(()) => "the Advisor was started again".to_string(),
-        Err(e) => format!("the Advisor stays stopped ({e:#}): start it with `sc.exe start RagonAdvisor` from an elevated shell"),
-    };
+    let said = after_failure(install, host, tree);
     match outcome {
         Ok(Outcome::RolledBack { reason, restarted }) => Ok(Outcome::RolledBack { reason: format!("{reason}; {said}"), restarted }),
         Err(e) => Err(anyhow::anyhow!("{e:#}; {said}")),
@@ -281,14 +293,84 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
     }
 }
 
+/// Which version's folder is `current` when a swap is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tree {
+    Old,
+    New,
+    None,
+}
+
+const START_ADVISOR: &str = "`sc.exe start RagonAdvisor` from an elevated shell";
+
+/// What becomes of an Advisor that ran before an update that failed, as the end of the update's
+/// message: started again beside the old version, or how the person gets there.
+fn after_failure(install: &NodeInstall, host: &dyn NodeHost, tree: Tree) -> String {
+    let (current, previous) = (install.current(), install.previous());
+    let (current, previous) = (current.display(), previous.display());
+    match tree {
+        Tree::Old => match advisor_back(host) {
+            Ok(()) => "the Advisor was started again".to_string(),
+            Err(AdvisorDown::Stopped(why)) => format!("the Advisor is stopped ({why}): start it with {START_ADVISOR}"),
+            Err(AdvisorDown::Unknown(why)) => format!(
+                "whether the Advisor runs could not be read ({why}): look with `sc.exe query RagonAdvisor`, and when it is stopped start it with {START_ADVISOR}"
+            ),
+        },
+        Tree::New => format!(
+            "the Advisor stays stopped. First put the old version back, from an elevated shell: `ragon server stop`, rename {current} to {} and {previous} to {current}, `ragon server start`. Then start the Advisor with {START_ADVISOR}",
+            install.root.join("failed").display()
+        ),
+        Tree::None => format!(
+            "the Advisor stays stopped. First put the old version back, from an elevated shell: rename {previous} to {current}, then `ragon server start`. Then start the Advisor with {START_ADVISOR}"
+        ),
+    }
+}
+
+/// Why the Advisor does not run, or that nobody can say.
+#[derive(Debug)]
+enum AdvisorDown {
+    Stopped(String),
+    Unknown(String),
+}
+
+/// How often and how long apart its state is read: 60 s in all.
+const ADVISOR_LOOKS: usize = 240;
+const ADVISOR_PAUSE: Duration = Duration::from_millis(250);
+/// In so many looks in a row it runs, before it counts as started: one that fails at its start is
+/// `running` for a moment.
+const ADVISOR_HOLDS: usize = 4;
+
+/// Starts the Advisor's service unless it runs, and waits until it does.
+fn advisor_back(host: &dyn NodeHost) -> Result<(), AdvisorDown> {
+    let (mut asked, mut runs, mut last) = (false, 0, "stopped");
+    for look in 0..ADVISOR_LOOKS {
+        if look > 0 {
+            host.pause(ADVISOR_PAUSE);
+        }
+        last = host.advisor_state().map_err(|e| AdvisorDown::Unknown(format!("{e:#}")))?;
+        runs = if last == "running" { runs + 1 } else { 0 };
+        match last {
+            "running" if runs == ADVISOR_HOLDS => return Ok(()),
+            "absent" => return Err(AdvisorDown::Stopped("its service is no longer installed".into())),
+            "stopped" if asked => return Err(AdvisorDown::Stopped("it was started and ended again".into())),
+            "stopped" => {
+                host.start_advisor().map_err(|e| AdvisorDown::Stopped(format!("{e:#}")))?;
+                asked = true;
+            }
+            _ => {}
+        }
+    }
+    Err(AdvisorDown::Unknown(format!("it was still {last} after 60 s")))
+}
+
 /// [`swap`] once the service is stopped.
-/// `new_in_place`: set when the update failed and the new version's folder is `current` all the same.
+/// `tree`: which version's folder is `current` at the end.
 fn swap_stopped(
     install: &NodeInstall,
     host: &dyn NodeHost,
     new_tag: &str,
     pages: &mut Vec<Page>,
-    new_in_place: &mut bool,
+    tree: &mut Tree,
 ) -> anyhow::Result<Outcome> {
     let staging = install.staging();
     let (current, previous) = (install.current(), install.previous());
@@ -320,7 +402,15 @@ fn swap_stopped(
         return Err(restart(format!("could not move the current version aside: {e}")));
     }
     if let Err(e) = host.rename(&staging, &current) {
-        let _ = host.rename(&previous, &current);
+        if let Err(undo) = host.rename(&previous, &current) {
+            *tree = Tree::None;
+            bail!(
+                "could not put the new version in place ({e}) and the old version {} could not be put back ({undo}); there is \
+                 no current version: the service cannot start. The old version is in {}",
+                install.tag,
+                previous.display()
+            );
+        }
         return Err(restart(format!("could not put the new version in place: {e}")));
     }
     // The new tree's sidecars are prepared before anything of it runs; unprepared, it is not started.
@@ -356,7 +446,7 @@ fn swap_stopped(
                 }
             };
             if let Err(e) = host.rename(&current, &failed) {
-                *new_in_place = true;
+                *tree = Tree::New;
                 bail!(
                     "the new version {new_tag} was not healthy ({error}) and could not be moved away ({e}); {}; \
                      the old version {} is kept in {}",
@@ -368,10 +458,13 @@ fn swap_stopped(
             if let Err(e) = host.rename(&previous, &current) {
                 let running = match host.rename(&failed, &current) {
                     Ok(()) => {
-                        *new_in_place = true;
+                        *tree = Tree::New;
                         started(new_tag)
                     }
-                    Err(undo) => format!("there is no current version ({undo}): the service cannot start"),
+                    Err(undo) => {
+                        *tree = Tree::None;
+                        format!("there is no current version ({undo}): the service cannot start")
+                    }
                 };
                 bail!(
                     "the new version {new_tag} was not healthy ({error}) and the old version {} could not be \
@@ -474,19 +567,15 @@ impl NodeHost for CommandHost<'_> {
     }
 
     #[cfg(windows)]
-    fn advisor_running(&self) -> bool {
+    fn advisor_state(&self) -> anyhow::Result<&'static str> {
         use ragon_supervisor::{advisor_stage::SERVICE, windows_service};
-        windows_service::query(SERVICE).ok().flatten().is_some_and(|found| found.state != "stopped")
+        Ok(windows_service::query(SERVICE)?.map_or("absent", |found| found.state))
     }
 
     #[cfg(windows)]
     fn start_advisor(&self) -> anyhow::Result<()> {
         use ragon_supervisor::{advisor_stage::SERVICE, windows_service};
-        // A stop that failed early has left it running.
-        if windows_service::query(SERVICE)?.is_some_and(|found| found.state == "running") {
-            return Ok(());
-        }
-        windows_service::start(SERVICE).context("the Advisor's service did not start")
+        Ok(windows_service::start(SERVICE)?)
     }
 
     fn end_pages(&self, pages: &mut Vec<Page>) -> anyhow::Result<()> {
@@ -930,9 +1019,14 @@ mod tests {
         failing_prepare: bool,
         failing_restore: bool,
         failing_end: bool,
-        /// An Advisor runs on this box, and whether it cannot be started again.
-        advisor: bool,
-        failing_advisor: bool,
+        /// The state of the Advisor's service, None when it cannot be read.
+        advisor: std::cell::Cell<Option<&'static str>>,
+        /// The states it goes through once its start was accepted; None: the start is refused.
+        advisor_start: Option<Vec<Option<&'static str>>>,
+        /// What is still to come of them.
+        advisor_next: RefCell<Vec<Option<&'static str>>>,
+        /// The lines for the person beside the outcome.
+        told: RefCell<Vec<String>>,
         /// What was done to the web pages, each after the last call before it.
         page_calls: RefCell<Vec<String>>,
     }
@@ -951,7 +1045,13 @@ mod tests {
         }
         fn stop(&self) -> anyhow::Result<()> {
             self.calls.borrow_mut().push("stop".into());
-            if self.failing_stop { bail!("the Advisor's service did not stop") } else { Ok(()) }
+            if self.failing_stop {
+                bail!("the Advisor's service did not stop");
+            }
+            if self.advisor.get() != Some("absent") {
+                self.advisor.set(Some("stopped"));
+            }
+            Ok(())
         }
         fn end_pages(&self, pages: &mut Vec<Page>) -> anyhow::Result<()> {
             self.note("end pages");
@@ -963,12 +1063,22 @@ mod tests {
             }
             Ok(())
         }
-        fn advisor_running(&self) -> bool {
-            self.advisor
+        fn advisor_state(&self) -> anyhow::Result<&'static str> {
+            let mut next = self.advisor_next.borrow_mut();
+            if !next.is_empty() {
+                self.advisor.set(next.remove(0));
+            }
+            self.advisor.get().context("the service manager does not answer")
         }
         fn start_advisor(&self) -> anyhow::Result<()> {
-            self.note("advisor again");
-            if self.failing_advisor { bail!("access is denied") } else { Ok(()) }
+            let version = std::fs::read_to_string(self.install.current().join("bin/ragon.exe")).unwrap_or_default();
+            self.note(&format!("advisor from {version}"));
+            *self.advisor_next.borrow_mut() = self.advisor_start.clone().context("access is denied")?;
+            Ok(())
+        }
+        fn pause(&self, _time: Duration) {}
+        fn tell(&self, line: &str) {
+            self.told.borrow_mut().push(line.to_string());
         }
         fn start_pages(&self, pages: &[Page]) {
             self.note(&format!("pages again {}", pages.len()));
@@ -1060,8 +1170,10 @@ mod tests {
             failing_prepare: false,
             failing_restore: false,
             failing_end: false,
-            advisor: false,
-            failing_advisor: false,
+            advisor: std::cell::Cell::new(Some("absent")),
+            advisor_start: None,
+            advisor_next: RefCell::default(),
+            told: RefCell::default(),
             page_calls: RefCell::default(),
         }
     }
@@ -1208,39 +1320,167 @@ mod tests {
         assert!(install.staging().is_dir(), "nothing was swapped");
     }
 
-    /// An update that did not happen leaves the Advisor as it was, and says so (#3786).
-    #[test]
-    fn a_rolled_back_update_starts_the_advisor_again() {
-        let install = node("advisor-back");
-        let mut host = host(&install, 0, &[1]);
-        host.advisor = true;
-        let Outcome::RolledBack { reason, .. } = swap(&install, &host, "v0.9.11").unwrap() else { panic!("not rolled back") };
-        assert!(reason.contains("the Advisor was started again"), "{reason}");
-        assert_eq!(host.page_calls.borrow().last().unwrap(), "advisor again after start old");
+    /// Every way an update of a box with an Advisor ends (#3786): the Advisor's state afterwards, the
+    /// version its service was started from, and what the person reads.
+    struct Ending {
+        /// The update's own message: `Updated` has none.
+        message: String,
+        told: Vec<String>,
+        advisor: Option<&'static str>,
+        /// The version it was started from; None when no start was asked for.
+        from: Option<String>,
+    }
+
+    const PEER: &str = "Update the other box too";
+    const LOCAL: &str = "`sc.exe start RagonAdvisor` from an elevated shell";
+
+    fn ending(name: &str, state: Option<&'static str>, set: impl FnOnce(&mut FakeHost<'_>)) -> Ending {
+        let install = node(name);
+        let mut host = host(&install, 0, &[]);
+        host.advisor.set(state);
+        host.advisor_start = Some(vec![Some("start_pending"), Some("running")]);
+        set(&mut host);
+        let message = match swap(&install, &host, "v0.9.11") {
+            Ok(Outcome::Updated) => String::new(),
+            Ok(Outcome::RolledBack { reason, .. }) => reason,
+            Err(e) => format!("{e:#}"),
+        };
+        let pages = host.page_calls.borrow();
+        let from = pages.iter().find_map(|call| call.strip_prefix("advisor from ")).map(|rest| rest.split(' ').next().unwrap().to_string());
+        Ending { message, told: host.told.take(), advisor: host.advisor.get(), from }
     }
 
     #[test]
-    fn a_failed_update_starts_the_advisor_again_or_says_that_it_is_stopped() {
-        let install = node("advisor-stop-failed");
-        let mut host = host(&install, 0, &[]);
-        host.advisor = true;
-        host.failing_stop = true;
-        let error = format!("{:#}", swap(&install, &host, "v0.9.11").unwrap_err());
-        assert!(error.contains("the Advisor was started again"), "{error}");
-
-        host.failing_advisor = true;
-        let error = format!("{:#}", swap(&install, &host, "v0.9.11").unwrap_err());
-        assert!(error.contains("the Advisor stays stopped (access is denied)") && error.contains("sc.exe start RagonAdvisor"), "{error}");
+    fn a_completed_update_leaves_the_advisor_stopped_and_names_the_other_box() {
+        let end = ending("advisor-updated", Some("running"), |_| {});
+        assert_eq!((end.advisor, end.from), (Some("stopped"), None));
+        assert_eq!(end.told, ["The Advisor was stopped for the update. Update the other box too, then run `ragon-admin advisor setup` again on both."]);
     }
 
-    /// The two halves run one engine program: after an update it waits for the other box and a setup.
     #[test]
-    fn an_update_that_succeeded_leaves_the_advisor_stopped() {
-        let install = node("advisor-updated");
-        let mut host = host(&install, 0, &[]);
-        host.advisor = true;
-        assert_eq!(swap(&install, &host, "v0.9.11").unwrap(), Outcome::Updated);
-        assert!(!host.page_calls.borrow().iter().any(|call| call.starts_with("advisor")));
+    fn an_update_says_nothing_of_an_advisor_that_did_not_run() {
+        for (name, state) in [("advisor-none", "absent"), ("advisor-off", "stopped")] {
+            let done = ending(name, Some(state), |_| {});
+            assert_eq!((done.advisor, done.from, done.told.len()), (Some(state), None, 0));
+            let back = ending(name, Some(state), |host| host.failing_starts = vec![1]);
+            assert_eq!((back.advisor, back.from, back.message.as_str()), (Some(state), None, "not healthy"));
+        }
+    }
+
+    #[test]
+    fn an_advisor_whose_state_cannot_be_read_stops_the_update_before_anything_stops() {
+        let install = node("advisor-unread");
+        let host = host(&install, 0, &[]);
+        host.advisor.set(None);
+        let why = format!("{:#}", swap(&install, &host, "v0.9.11").unwrap_err());
+        assert!(why.contains("could not tell whether the Advisor runs; nothing was changed") && why.contains("does not answer"), "{why}");
+        assert_eq!(*host.calls.borrow(), ["jobs"], "nothing was stopped");
+        assert!(host.page_calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_stop_that_failed_leaves_the_advisor_running() {
+        // The model server's stop failed first: the Advisor was never stopped.
+        let end = ending("advisor-stop-failed", Some("running"), |host| host.failing_stop = true);
+        assert_eq!((end.advisor, end.from), (Some("running"), None));
+        assert!(end.message.ends_with("the old version was started again; the Advisor was started again"), "{}", end.message);
+        // It was on its way down when the stop gave up: it is started once it has ended.
+        let end = ending("advisor-stop-late", Some("running"), |host| {
+            host.failing_stop = true;
+            host.advisor_next = RefCell::new(vec![Some("running"), Some("stop_pending"), Some("stopped")]);
+        });
+        assert_eq!((end.advisor, end.from.as_deref()), (Some("running"), Some("old")));
+    }
+
+    #[test]
+    fn a_failed_update_on_the_old_version_starts_the_advisor_again() {
+        let end = ending("advisor-failed", Some("running"), |host| host.failing_renames = vec![2]);
+        assert_eq!((end.advisor, end.from.as_deref()), (Some("running"), Some("old")));
+        assert!(end.message.contains("could not put the new version in place") && end.message.ends_with("; the Advisor was started again"), "{}", end.message);
+        assert!(end.told.is_empty(), "{:?}", end.told);
+    }
+
+    #[test]
+    fn a_rolled_back_update_starts_the_advisor_from_the_old_version() {
+        let end = ending("advisor-back", Some("running"), |host| host.failing_starts = vec![1]);
+        assert_eq!((end.advisor, end.from.as_deref()), (Some("running"), Some("old")));
+        assert_eq!(end.message, "not healthy; the Advisor was started again");
+        assert!(end.told.is_empty(), "{:?}", end.told);
+    }
+
+    #[test]
+    fn a_new_version_that_stays_in_place_names_the_way_back_before_the_advisor() {
+        // Neither moves: the unhealthy new version cannot be moved away.
+        let stuck = ending("advisor-new-stuck", Some("running"), |host| {
+            host.failing_starts = vec![1];
+            host.failing_renames = vec![3];
+        });
+        // It was moved away, the old one would not come back, and it was put in place again.
+        let again = ending("advisor-new-again", Some("running"), |host| {
+            host.failing_starts = vec![1];
+            host.failing_renames = vec![4];
+        });
+        for end in [stuck, again] {
+            assert_eq!((end.advisor, end.from), (Some("stopped"), None), "{}", end.message);
+            let (tree, start) = (end.message.find("First put the old version back").unwrap(), end.message.find(LOCAL).unwrap());
+            assert!(tree < start && end.message.contains("`ragon server stop`, rename "), "{}", end.message);
+            assert!(!end.message.contains(PEER) && end.told.is_empty(), "{} {:?}", end.message, end.told);
+        }
+    }
+
+    #[test]
+    fn a_node_left_without_a_version_names_the_way_back_before_the_advisor() {
+        let rolling = ending("advisor-no-tree", Some("running"), |host| {
+            host.failing_starts = vec![1];
+            host.failing_renames = vec![4, 5];
+        });
+        let placing = ending("advisor-no-tree-placing", Some("running"), |host| host.failing_renames = vec![2, 3]);
+        for end in [rolling, placing] {
+            assert_eq!((end.advisor, end.from), (Some("stopped"), None), "{}", end.message);
+            assert!(end.message.contains("there is no current version"), "{}", end.message);
+            let (tree, start) = (end.message.find("First put the old version back").unwrap(), end.message.find(LOCAL).unwrap());
+            assert!(tree < start && !end.message.contains(PEER) && end.told.is_empty(), "{}", end.message);
+        }
+    }
+
+    #[test]
+    fn an_advisor_whose_start_is_refused_is_said_to_be_stopped() {
+        let end = ending("advisor-refused", Some("running"), |host| {
+            host.failing_starts = vec![1];
+            host.advisor_start = None;
+        });
+        assert_eq!(end.advisor, Some("stopped"));
+        assert!(end.message.ends_with(&format!("the Advisor is stopped (access is denied): start it with {LOCAL}")), "{}", end.message);
+    }
+
+    #[test]
+    fn an_advisor_that_ends_after_its_start_was_accepted_is_said_to_be_stopped() {
+        for (name, states) in [
+            ("advisor-ends", vec![Some("start_pending"), Some("stopped")]),
+            ("advisor-ends-late", vec![Some("running"), Some("running"), Some("stopped")]),
+        ] {
+            let end = ending(name, Some("running"), |host| {
+                host.failing_starts = vec![1];
+                host.advisor_start = Some(states);
+            });
+            assert_eq!(end.advisor, Some("stopped"));
+            assert!(end.message.ends_with(&format!("the Advisor is stopped (it was started and ended again): start it with {LOCAL}")), "{}", end.message);
+        }
+    }
+
+    #[test]
+    fn an_advisor_whose_state_after_the_start_is_unknown_is_not_said_to_be_stopped() {
+        for (name, states, why) in [
+            ("advisor-unknown", vec![Some("start_pending"), None], "the service manager does not answer"),
+            ("advisor-pending", vec![Some("start_pending")], "it was still start_pending after 60 s"),
+        ] {
+            let end = ending(name, Some("running"), |host| {
+                host.failing_starts = vec![1];
+                host.advisor_start = Some(states);
+            });
+            assert!(end.message.contains(&format!("whether the Advisor runs could not be read ({why}): look with `sc.exe query RagonAdvisor`")), "{}", end.message);
+            assert!(!end.message.contains("the Advisor is stopped") && !end.message.contains("started again"), "{}", end.message);
+        }
     }
 
     #[test]
