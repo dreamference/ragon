@@ -1248,6 +1248,11 @@ mod tests {
                 .map(ToString::to_string)
                 .chain([project])
                 .collect();
+            self.run(&args).await
+        }
+
+        /// `ragon app` with these arguments: the exit code.
+        async fn run(&self, args: &[String]) -> i32 {
             let (found, searches) = (self.primary.clone(), self.searches.clone());
             let install = |installer: &Path, app: &Path| {
                 self.installs
@@ -1289,7 +1294,7 @@ mod tests {
                 release_keys: &|| Ok(vec![release_key().verifying_key().to_bytes()]),
                 log: &|| Some(self.dir.path().join(LOG_FILE)),
             };
-            open_on(&args, &desktop).await
+            open_on(args, &desktop).await
         }
 
         fn installs(&self) -> Vec<String> {
@@ -1333,6 +1338,47 @@ mod tests {
             .unwrap()
             .iter()
             .any(|path| path.starts_with(PRIMARY_INSTALLERS))
+    }
+
+    #[cfg(unix)]
+    const THREAD: &str = "33333333-3333-7333-8333-333333333333";
+
+    /// Writes the level of one session, as `/airgapped` does.
+    #[cfg(unix)]
+    fn set_level(thread: &str, level: &str) {
+        let file = ragon_airgapped::session_file(thread).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, level).unwrap();
+    }
+
+    /// #2809. `/app` in a session: its own level decides, not only the one of new sessions.
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_keeps_to_the_level_of_the_session_it_is_opened_from() {
+        use crate::airgapped::{Level, resolve};
+        for (os, arch, _) in INSTALLERS {
+            let mut files = release(PRIMARY_INSTALLERS);
+            files.push(info(PRIMARY));
+            let (primary, asked) = node(None, files).await;
+            let mut machine = Machine::new(os, arch, true, &primary);
+            machine.primary = Some(primary);
+            machine.sign_in("");
+            set_level(THREAD, "on\n");
+            assert_eq!(resolve(Some(THREAD)).level, Level::On);
+            assert_eq!(resolve(None).level, Level::Off);
+
+            let code = machine.run(&args(&format!("--thread {THREAD}"))).await;
+            assert_eq!(*asked.lock().unwrap(), Vec::<String>::new(), "{os}");
+            assert_eq!(machine.searches(), Vec::<String>::new(), "{os}");
+            assert_eq!(machine.installs(), Vec::<String>::new(), "{os}");
+            assert_ne!(code, 0, "{os}");
+            machine.assert_nothing_opened();
+
+            put_app(&machine.app(), false);
+            let code = machine.run(&args(&format!("--thread {THREAD}"))).await;
+            assert_eq!(code, 0, "{os}: an installed app opens");
+            assert_eq!(*asked.lock().unwrap(), Vec::<String>::new(), "{os}");
+        }
     }
 
     #[cfg(unix)]
