@@ -518,7 +518,7 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
 // An approval shows all it asks for: each case of the list the app's cards are held to as well.
 const text = (node) => [node.textContent, ...node.children.map(text)].filter(Boolean).join("\n");
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/approval-scope.json", import.meta.url), "utf8"));
-for (const { name, method, params, ran, changes, shown } of vectors.cases) {
+for (const { name, method, params, ran, changes, approve, shown } of vectors.cases) {
   const p = await page({});
   assert.deepEqual(p.socket.sent.find((f) => f.message.message?.method === "initialize").message.message.params.capabilities, { experimentalApi: true });
   await click(p.els.sessions.children[0]);
@@ -530,10 +530,11 @@ for (const { name, method, params, ran, changes, shown } of vectors.cases) {
   for (const [label, value] of shown.lines) assert.ok(read.includes(`${label}: ${value}`), `${name}: ${label}\n${read}`);
   for (const word of [shown.command, shown.reason, ...shown.files]) assert.ok(read.includes(word), `${name}: ${word}\n${read}`);
   const buttons = card.children.filter((child) => child.onclick);
-  assert.deepEqual(buttons.map((b) => b.textContent), shown.unshown.length ? ["Decline"] : ["Approve", "Decline"], name);
+  assert.deepEqual(buttons.map((b) => b.textContent), approve ? ["Approve", "Decline"] : ["Decline"], name);
   assert.equal(read.includes(`cannot show (${shown.unshown.join(", ")})`), shown.unshown.length > 0, name);
+  assert.equal(read.includes("Answer it in the Ragon app or the terminal."), !approve, name);
   await click(buttons[0]);
-  assert.deepEqual(p.socket.sent.at(-1).message.message, { id: "s1", result: { decision: shown.unshown.length ? "decline" : "accept" } }, name);
+  assert.deepEqual(p.socket.sent.at(-1).message.message, { id: "s1", result: { decision: approve ? "accept" : "decline" } }, name);
   assert.equal(p.els.approvals.children.length, 0, name);
 }
 // The files of a change that began before the page opened the session come with the session, and a
@@ -554,5 +555,12 @@ for (const { name, method, params, ran, changes, shown } of vectors.cases) {
   assert.doesNotMatch(text(p.els.approvals.children[1]), /Approve/);
   p.socket.emit({ method: "item/started", params: { threadId: "t1", item: { type: "fileChange", id: "i2", changes: [{ path: "new.ts", kind: { type: "add" } }] } } });
   assert.match(text(p.els.approvals.children[1]), /Create new\.ts[^]*Approve/);
+  // The change is told again with a part that cannot be read: not even a button from before approves it.
+  const stale = p.els.approvals.children[1].children.find((child) => child.textContent === "Approve");
+  p.socket.emit({ method: "item/started", params: { threadId: "t1", item: { type: "fileChange", id: "i2", changes: [{ path: "new.ts", kind: { type: "add" } }, { path: "b.ts", kind: { type: "chmod" } }] } } });
+  assert.doesNotMatch(text(p.els.approvals.children[1]), /Approve/);
+  const before = p.socket.sent.length;
+  await click(stale);
+  assert.equal(p.socket.sent.length, before);
 }
 console.log("ok");

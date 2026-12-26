@@ -80,6 +80,37 @@ pub const FOLLOWED: &[&str] = &[
 /// tool asking for input, an MCP elicitation) is answered on the device itself.
 pub const ANSWERABLE: &[&str] = &["item/commandExecution/requestApproval", "item/fileChange/requestApproval"];
 
+/// What each side of a remote answer is known to have done with a request. A release before these
+/// marks says nothing, which counts as no.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Known {
+    /// The host's app-server sends its requests whole, with every permission they ask for.
+    pub whole: bool,
+    /// The following device showed its user all of the request.
+    pub shown: bool,
+}
+
+/// The refusal of an approval that has to be given on the device itself; the desktop app's host says the same.
+pub const ANSWER_THERE: &str = "this request can only be approved on the device itself";
+
+/// Whether an answer may be given to a waiting request from another device, asked by the hub and by
+/// the device's own host. A refusal always may. An approval needs both sides to be [`Known`] to have
+/// handled the whole request, and the request's own list of answers, where it has one, to hold it.
+pub fn may_answer(params: &Value, decision: &str, known: Known) -> bool {
+    match decision {
+        "decline" => true,
+        "accept" => {
+            known.whole
+                && known.shown
+                && match params.get("availableDecisions") {
+                    None | Some(Value::Null) => true,
+                    Some(listed) => listed.as_array().is_some_and(|listed| listed.iter().any(|entry| entry == decision)),
+                }
+        }
+        _ => false,
+    }
+}
+
 fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -102,6 +133,8 @@ pub struct HostPost {
 pub struct HostEvent {
     pub thread: String,
     pub message: Value,
+    /// Whether the app-server that said it sends its requests whole ([`Known::whole`]).
+    pub whole: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -128,6 +161,9 @@ pub struct Command {
     pub request: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<String>,
+    /// For the host: the sender showed all of the request ([`Known::shown`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shown: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     /// Who sent it, for the owner's screen ("approved from the phone").
@@ -151,6 +187,7 @@ pub struct Ask {
     pub model: Option<String>,
     pub request: Option<Value>,
     pub decision: Option<String>,
+    pub shown: bool,
     pub cwd: Option<String>,
 }
 
@@ -179,7 +216,8 @@ struct ThreadLive {
     /// The number of the newest event dropped from the buffer: a follower behind it missed some.
     dropped: u64,
     turn: Option<String>,
-    pending: BTreeMap<String, Value>,
+    /// Requests waiting, by id, each with whether its host marked it as sent whole.
+    pending: BTreeMap<String, (Value, bool)>,
     title: String,
     last_notice: Option<SystemTime>,
 }
@@ -213,6 +251,8 @@ pub struct Following {
     pub running: bool,
     pub turn: Option<String>,
     pub pending: Vec<Value>,
+    /// The ids in `pending` that their host marked as sent whole.
+    pub whole: Vec<Value>,
     pub queued: Vec<Command>,
 }
 
@@ -348,7 +388,7 @@ impl Live {
             // A thread the store does not hold yet (its rollout not uploaded, or kept on the
             // device by `[sync] exclude`) is buffered but shown to nobody and makes no notice.
             let title = title_of(&event.thread);
-            self.ingest(&mut inner, &caller.device, &event.thread, event.message, title.as_deref(), now);
+            self.ingest(&mut inner, &caller.device, event, title.as_deref(), now);
             changed = true;
         }
         for ack in post.acks {
@@ -429,7 +469,9 @@ impl Live {
         out
     }
 
-    fn ingest(&self, inner: &mut Inner, device: &str, thread: &str, message: Value, title: Option<&str>, now: SystemTime) {
+    fn ingest(&self, inner: &mut Inner, device: &str, event: HostEvent, title: Option<&str>, now: SystemTime) {
+        let HostEvent { thread, message, whole } = event;
+        let thread = thread.as_str();
         let text = message.to_string();
         let message = if text.len() > EVENT_CAP {
             json!({ "method": message.get("method").cloned().unwrap_or(Value::Null), "params": { "threadId": thread, "truncated": text.len() } })
@@ -460,7 +502,7 @@ impl Live {
             _ => {}
         }
         if let Some(id) = message.get("id").filter(|_| !method.is_empty()) {
-            live.pending.insert(id.to_string(), message.clone());
+            live.pending.insert(id.to_string(), (message.clone(), whole));
             notice = Some(("approval", format!("Approval needed: {}", live.title)));
         }
         live.events.push_back((seq, message));
@@ -494,7 +536,8 @@ impl Live {
             following.events = live.events.iter().filter(|(seq, _)| *seq > after).cloned().collect();
             following.running = live.turn.is_some();
             following.turn = live.turn.clone().filter(|turn| !turn.is_empty());
-            following.pending = live.pending.values().cloned().collect();
+            following.pending = live.pending.values().map(|(message, _)| message.clone()).collect();
+            following.whole = live.pending.values().filter(|(_, whole)| *whole).filter_map(|(message, _)| message.get("id").cloned()).collect();
         }
         following.queued = inner.commands.iter().filter(|command| command.thread.as_deref() == Some(thread) && matches!(command.state.as_str(), "waiting" | "queued" | "delivered")).cloned().collect();
         following
@@ -531,10 +574,14 @@ impl Live {
                     return Err(Refused::BadRequest("an approval is accept or decline".to_string()));
                 }
                 let waiting = live.and_then(|live| live.pending.get(&request.to_string()));
-                let Some(waiting) = waiting else { return Err(Refused::BadRequest("that approval is not waiting any more".to_string())) };
+                let Some((waiting, whole)) = waiting else { return Err(Refused::BadRequest("that approval is not waiting any more".to_string())) };
                 let method = waiting.get("method").and_then(Value::as_str).unwrap_or_default();
                 if !ANSWERABLE.contains(&method) {
                     return Err(Refused::BadRequest("this question is answered on the device itself".to_string()));
+                }
+                let known = Known { whole: *whole, shown: ask.shown };
+                if !may_answer(waiting.get("params").unwrap_or(&Value::Null), ask.decision.as_deref().unwrap_or_default(), known) {
+                    return Err(Refused::BadRequest(ANSWER_THERE.to_string()));
                 }
             }
             "stop" => {
@@ -573,6 +620,7 @@ impl Live {
             model: ask.model.filter(|model| !model.is_empty() && model.len() <= 200),
             request: ask.request,
             decision: ask.decision,
+            shown: ask.shown,
             cwd: ask.cwd,
             by: caller.name.clone(),
             at: now_secs(),
@@ -720,7 +768,7 @@ mod tests {
             kind: "desktop".to_string(),
             holding: holding.iter().map(|s| s.to_string()).collect(),
             projects: vec!["/home/user/app".to_string()],
-            events: events.into_iter().map(|message| HostEvent { thread: T.to_string(), message }).collect(),
+            events: events.into_iter().map(|message| HostEvent { thread: T.to_string(), message, whole: true }).collect(),
             ..HostPost::default()
         }
     }
@@ -773,7 +821,7 @@ mod tests {
         let laptop = device("lap", auth::Scope::Control, true);
         live.host_post(&laptop, post(vec![json!({ "method": "turn/started", "params": { "threadId": T, "turn": { "id": "turn-1" } } }), approval(7)], &[T]), &owners, &title);
         let phone = device("ph", auth::Scope::Control, false);
-        let ask = Ask { kind: "approve".to_string(), thread: Some(T.to_string()), request: Some(json!(7)), decision: Some("accept".to_string()), ..Ask::default() };
+        let ask = Ask { kind: "approve".to_string(), thread: Some(T.to_string()), request: Some(json!(7)), decision: Some("accept".to_string()), shown: true, ..Ask::default() };
         let sent = live.command(&phone, ask, "lap").unwrap();
         assert_eq!(sent.state, "queued");
         let delivered = live.host_post(&laptop, post(vec![], &[T]), &owners, &title);
@@ -792,7 +840,7 @@ mod tests {
         let laptop = device("lap", auth::Scope::Control, true);
         live.host_post(&laptop, post(vec![json!({ "method": "turn/started", "params": { "threadId": T, "turn": { "id": "turn-1" } } }), approval(7)], &[T]), &owners, &title);
         let phone = device("ph", auth::Scope::Control, false);
-        let ask = Ask { kind: "approve".to_string(), thread: Some(T.to_string()), request: Some(json!(7)), decision: Some("accept".to_string()), ..Ask::default() };
+        let ask = Ask { kind: "approve".to_string(), thread: Some(T.to_string()), request: Some(json!(7)), decision: Some("accept".to_string()), shown: true, ..Ask::default() };
         let sent = live.command(&phone, ask, "lap").unwrap();
         assert_eq!(sent.state, "queued");
         // The host never came for it; hours later it is back.
@@ -829,7 +877,7 @@ mod tests {
         let send = Ask { kind: "send".to_string(), thread: Some(T.to_string()), text: Some("go on".to_string()), ..Ask::default() };
         assert!(matches!(live.command(&watcher, send.clone(), "lap"), Err(Refused::Forbidden(_))));
         assert!(live.command(&phone, send, "lap").is_ok());
-        let approve = |request: u64| Ask { kind: "approve".to_string(), thread: Some(T.to_string()), request: Some(json!(request)), decision: Some("accept".to_string()), ..Ask::default() };
+        let approve = |request: u64| Ask { kind: "approve".to_string(), thread: Some(T.to_string()), request: Some(json!(request)), decision: Some("accept".to_string()), shown: true, ..Ask::default() };
         assert!(matches!(live.command(&phone, approve(3), "lap"), Err(Refused::BadRequest(_))), "not waiting");
         assert!(matches!(live.command(&phone, approve(9), "lap"), Err(Refused::BadRequest(_))), "not an approval");
         let stop = Ask { kind: "stop".to_string(), thread: Some(T.to_string()), ..Ask::default() };
@@ -906,7 +954,7 @@ mod tests {
     }
 
     fn event(thread: &str, message: Value) -> HostEvent {
-        HostEvent { thread: thread.to_string(), message }
+        HostEvent { thread: thread.to_string(), message, whole: true }
     }
 
     fn only_x_is_owned_by_desk(thread: &str) -> Option<String> {
@@ -945,6 +993,79 @@ mod tests {
             assert!(matches!(live.command(&phone, decide(wrong), "lap"), Err(Refused::BadRequest(_))), "{wrong:?}");
         }
         assert!(live.command(&phone, decide(Some("decline")), "lap").is_ok());
+    }
+
+    /// The cases and the messages of release 0.9.11.1, which the desktop app's side is held to as well.
+    fn remote() -> Value {
+        serde_json::from_str(include_str!("../vectors/remote-approval.json")).unwrap()
+    }
+
+    #[test]
+    fn an_answer_from_another_device_is_decided_as_the_desktop_app_decides_it() {
+        let remote = remote();
+        let cases = remote["cases"].as_array().unwrap();
+        assert!(cases.len() > 10);
+        for case in cases {
+            let known = Known { whole: case["whole"] == true, shown: case["shown"] == true };
+            assert_eq!(Value::Bool(may_answer(&case["params"], case["decision"].as_str().unwrap(), known)), case["allowed"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn an_approval_needs_a_request_sent_whole_a_page_that_showed_it_and_one_that_lists_it() {
+        let live = Live::new(scratch("whole"));
+        let laptop = device("lap", auth::Scope::Control, true);
+        let phone = device("ph", auth::Scope::Control, false);
+        let mut listed = approval(8);
+        listed["params"]["availableDecisions"] = json!(["decline", "cancel"]);
+        let mut sent = post(vec![approval(7), listed, approval(9)], &[T]);
+        sent.events[2].whole = false;
+        live.host_post(&laptop, sent, &owners, &title);
+        let seen = live.follow(T, 0);
+        assert_eq!((seen.pending.len(), seen.whole), (3, vec![json!(7), json!(8)]), "each is there to read; a page is told which came whole");
+        let ask = |request: u64, decision: &str, shown: bool| Ask {
+            kind: "approve".to_string(),
+            thread: Some(T.to_string()),
+            request: Some(json!(request)),
+            decision: Some(decision.to_string()),
+            shown,
+            ..Ask::default()
+        };
+        let there = Err(Refused::BadRequest(ANSWER_THERE.to_string()));
+        assert_eq!(live.command(&phone, ask(7, "accept", false), "lap"), there, "not said to be shown");
+        assert_eq!(live.command(&phone, ask(8, "accept", true), "lap"), there, "not in its list");
+        assert_eq!(live.command(&phone, ask(9, "accept", true), "lap"), there, "not said to be whole");
+        assert!(live.host_post(&laptop, post(vec![], &[T]), &owners, &title).is_empty(), "nothing refused reaches the host");
+        for request in [8, 9] {
+            assert!(live.command(&phone, ask(request, "decline", false), "lap").is_ok());
+        }
+        assert!(live.command(&phone, ask(7, "accept", true), "lap").is_ok());
+        let delivered = live.host_post(&laptop, post(vec![], &[T]), &owners, &title);
+        assert_eq!(delivered.iter().map(|command| command.shown).collect::<Vec<_>>(), [false, false, true], "the host is told what the page said");
+    }
+
+    #[test]
+    fn a_page_and_hosts_of_release_0_9_11_1_read_along_and_decline_and_approve_nothing() {
+        let recorded = &remote()["recorded"];
+        let laptop = device("lap", auth::Scope::Control, true);
+        let phone = device("ph", auth::Scope::Control, false);
+        let asked = |name: &str| serde_json::from_value::<Ask>(recorded[name].clone()).unwrap();
+        for host in ["desktop_post", "agent_post"] {
+            let live = Live::new(scratch(host));
+            live.host_post(&laptop, serde_json::from_value(recorded[host].clone()).unwrap(), &owners, &title);
+            let seen = live.follow(T, 0);
+            assert_eq!((seen.events.len(), seen.running, seen.pending[0]["id"].clone()), (3, true, json!(41)), "{host} is followed");
+            assert!(seen.whole.is_empty(), "{host} does not say that it sent all");
+            // Not even a page of this release that says it showed the request.
+            let newer = Ask { shown: true, ..asked("page_accept") };
+            assert_eq!(live.command(&phone, newer, "lap"), Err(Refused::BadRequest(ANSWER_THERE.to_string())), "{host}");
+            assert!(live.command(&phone, asked("page_decline"), "lap").is_ok(), "{host}");
+        }
+        // The older page with a host of this release.
+        let live = Live::new(scratch("older-page"));
+        live.host_post(&laptop, post(vec![approval(41)], &[T]), &owners, &title);
+        assert_eq!(live.command(&phone, asked("page_accept"), "lap"), Err(Refused::BadRequest(ANSWER_THERE.to_string())));
+        assert!(live.command(&phone, asked("page_decline"), "lap").is_ok());
     }
 
     #[test]
