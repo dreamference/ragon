@@ -366,21 +366,22 @@ class ForgeRepositories:
             return subprocess.CompletedProcess(arguments, 127, "", str(error))
 
     @classmethod
-    def checkout(cls, full_name: str) -> Path:
-        """Return this node's own checkout of a repository, brought to its default branch's head.
+    def checkout(cls, full_name: str, folder: Path | None = None) -> Path:
+        """Return a checkout of a repository, brought to its default branch's head.
 
         Args:
             full_name: `owner/name`.
+            folder: Where to put it; None for the one that this node keeps.
 
         Returns:
-            Path: The folder with the files, which only this method writes.
+            Path: The folder with the files. The kept one is written by this method only.
 
         Raises:
             ValueError: The name is none, or the forge did not hand the repository over.
         """
         if not FULL_NAME.fullmatch(full_name):
             raise ValueError(f"{full_name} is not the name of a Forge repository (owner/name)")
-        folder = ForgeSettings.share_dir() / "checkouts" / full_name.lower()
+        folder = folder or ForgeSettings.share_dir() / "checkouts" / full_name.lower()
         folder.mkdir(parents=True, exist_ok=True)
         fetch = [
             *cls.forge_credential_arguments(),
