@@ -10,12 +10,26 @@ diff --git a/codex-rs/tui/src/app/history_ui.rs b/codex-rs/tui/src/app/history_u
 +        // Ragon: this node's own desktop window (`ragon app`), never another vendor's program.
 +        let opened = std::env::current_exe()
 +            .map_err(|err| format!("could not find `ragon`: {err}"))
-+            .and_then(|ragon| open_ragon_thread(&ragon, &thread_id.to_string()));
++            .and_then(|ragon| self.open_ragon_thread(&ragon, thread_id));
 +        if let Err(err) = opened {
              self.chat_widget
                  .add_error_message(desktop_thread_open_error_message(&err));
              return;
-@@ -425,101 +428,22 @@
+@@ -302,6 +305,13 @@
+         );
+     }
+ 
++    /// The session's root and folder go along: its air-gap level decides whether the app may be fetched.
++    fn open_ragon_thread(&self, ragon: &std::path::Path, thread_id: ThreadId) -> Result<(), String> {
++        let shown = self.chat_widget.thread_id() == Some(thread_id);
++        let root = self.primary_thread_id.filter(|_| shown).map(|id| id.to_string());
++        ragon_launcher::app::open_from_session(ragon, &thread_id.to_string(), root.as_deref(), &self.chat_widget.config_ref().cwd)
++    }
++
+     pub(super) fn clear_ui_header_lines_with_version(
+         &self,
+         width: u16,
+@@ -425,101 +435,6 @@
      )
  }
  
@@ -23,25 +37,16 @@ diff --git a/codex-rs/tui/src/app/history_ui.rs b/codex-rs/tui/src/app/history_u
 -fn open_desktop_thread_url(url: &str) -> Result<(), String> {
 -    let status = std::process::Command::new("open")
 -        .arg(url)
-+/// `ragon app --thread <id>`. No pipes: on Windows the window would inherit them and hold them open.
-+fn open_ragon_thread(ragon: &std::path::Path, thread_id: &str) -> Result<(), String> {
-+    let status = std::process::Command::new(ragon)
-+        .args(["app", "--thread", thread_id])
-+        .stdin(std::process::Stdio::null())
-+        .stdout(std::process::Stdio::null())
-+        .stderr(std::process::Stdio::null())
-         .status()
+-        .status()
 -        .map_err(|err| format!("failed to invoke `open`: {err}"))?;
 -
-+        .map_err(|err| format!("could not run `ragon app`: {err}"))?;
-     if status.success() {
-         Ok(())
-     } else {
+-    if status.success() {
+-        Ok(())
+-    } else {
 -        Err(format!("`open {url}` exited with {status}"))
-+        Err(format!("`ragon app --thread {thread_id}` failed ({status}); run it in a shell to see why"))
-     }
- }
- 
+-    }
+-}
+-
 -#[cfg(target_os = "windows")]
 -fn open_desktop_thread_url(url: &str) -> Result<(), String> {
 -    let script = windows_desktop_app_launch_script(url);
@@ -126,29 +131,3 @@ diff --git a/codex-rs/tui/src/app/history_ui.rs b/codex-rs/tui/src/app/history_u
  #[cfg(test)]
  #[path = "history_ui_tests.rs"]
  mod tests;
-diff --git a/codex-rs/tui/src/app/history_ui_tests.rs b/codex-rs/tui/src/app/history_ui_tests.rs
---- a/codex-rs/tui/src/app/history_ui_tests.rs
-+++ b/codex-rs/tui/src/app/history_ui_tests.rs
-@@ -24,6 +24,22 @@
-     insta::assert_snapshot!("desktop_thread_open_error_history", render_cell(&cell));
- }
- 
-+#[cfg(unix)]
-+#[test]
-+fn app_opens_the_thread_with_ragon_app() {
-+    use std::os::unix::fs::PermissionsExt;
-+    let dir = tempfile::tempdir().expect("temp dir");
-+    let ragon = dir.path().join("ragon");
-+    std::fs::write(&ragon, "#!/bin/sh\necho \"$@\" > \"$0.args\"\n").expect("stand-in");
-+    std::fs::set_permissions(&ragon, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-+
-+    assert_eq!(open_ragon_thread(&ragon, "t-1"), Ok(()));
-+    assert_eq!(
-+        std::fs::read_to_string(dir.path().join("ragon.args")).expect("args"),
-+        "app --thread t-1\n"
-+    );
-+}
-+
- fn render_cell(cell: &impl HistoryCell) -> String {
-     let lines = cell.display_lines(/*width*/ 80);
-     lines

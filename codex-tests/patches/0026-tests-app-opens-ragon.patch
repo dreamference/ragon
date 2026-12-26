@@ -1,0 +1,49 @@
+diff --git a/codex-rs/tui/src/app/history_ui_tests.rs b/codex-rs/tui/src/app/history_ui_tests.rs
+--- a/codex-rs/tui/src/app/history_ui_tests.rs
++++ b/codex-rs/tui/src/app/history_ui_tests.rs
+@@ -2,6 +2,7 @@
+ 
+ use super::*;
+ use crate::app::tests::make_test_app_with_channels;
++use crate::app::tests::test_thread_session;
+ use crate::history_cell;
+ use crate::history_cell::HistoryCell;
+ use crate::history_cell::PlainHistoryCell;
+@@ -24,6 +25,29 @@
+     insta::assert_snapshot!("desktop_thread_open_error_history", render_cell(&cell));
+ }
+ 
++#[cfg(unix)]
++#[tokio::test]
++async fn app_opens_the_thread_with_ragon_app() {
++    use std::os::unix::fs::PermissionsExt;
++    let dir = tempfile::tempdir().expect("temp dir");
++    let ragon = dir.path().join("ragon");
++    std::fs::write(&ragon, "#!/bin/sh\necho \"$@\" > \"$0.args\"\n").expect("stand-in");
++    std::fs::set_permissions(&ragon, std::fs::Permissions::from_mode(0o755)).expect("chmod");
++    let (mut app, _events, _ops) = make_test_app_with_channels().await;
++    let (thread, root) = (ThreadId::new(), ThreadId::new());
++    app.chat_widget
++        .handle_thread_session(test_thread_session(thread, dir.path().to_path_buf()));
++    app.primary_thread_id = Some(root);
++
++    assert_eq!(app.open_ragon_thread(&ragon, thread), Ok(()));
++    // macOS: a session of which nobody noted that it was launched at off hands nothing over.
++    let from = if cfg!(target_os = "macos") { String::new() } else { format!("--from-session {root} {} ", dir.path().display()) };
++    assert_eq!(
++        std::fs::read_to_string(dir.path().join("ragon.args")).expect("args"),
++        format!("app {from}--thread {thread}\n")
++    );
++}
++
+ fn render_cell(cell: &impl HistoryCell) -> String {
+     let lines = cell.display_lines(/*width*/ 80);
+     lines
+diff --git a/codex-rs/tui/src/app/tests.rs b/codex-rs/tui/src/app/tests.rs
+--- a/codex-rs/tui/src/app/tests.rs
++++ b/codex-rs/tui/src/app/tests.rs
+@@ -6431,3 +6431,3 @@
+ 
+-fn test_thread_session(thread_id: ThreadId, cwd: PathBuf) -> ThreadSessionState {
++pub(super) fn test_thread_session(thread_id: ThreadId, cwd: PathBuf) -> ThreadSessionState {
+     ThreadSessionState {
