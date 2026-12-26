@@ -21,11 +21,16 @@ const ALLOW: u8 = 0;
 const DENY: u8 = 1;
 
 #[cfg(any(windows, test))]
-fn check_file_ace(kind: u8, _flags: u8) -> io::Result<()> {
-    if matches!(kind, ALLOW | DENY) {
+fn check_file_ace(kind: u8, flags: u8) -> io::Result<()> {
+    // OBJECT_INHERIT, CONTAINER_INHERIT, NO_PROPAGATE and INHERITED describe
+    // propagation or origin. Only these flags leave this entry effective here.
+    const FILE_FLAGS: u8 = 0x01 | 0x02 | 0x04 | 0x10;
+    if matches!(kind, ALLOW | DENY) && flags & !FILE_FLAGS == 0 {
         Ok(())
     } else {
-        Err(io::Error::other(format!("unsupported access entry type {kind}")))
+        Err(io::Error::other(format!(
+            "unsupported file access entry (type {kind}, flags {flags:#04x})"
+        )))
     }
 }
 
