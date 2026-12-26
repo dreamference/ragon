@@ -38,5 +38,7 @@
   "top.d_proof": "数値と、それぞれの出典。",
   "top.discussions": "ディスカッション",
   "top.d_issues": "バグの報告や機能のリクエスト。",
-  "top.d_discussions": "質問したり、Ragon の使い方を共有したりできます。"
+  "top.d_discussions": "質問したり、Ragon の使い方を共有したりできます。",
+  "top.whitepaper": "ホワイトペーパー（PDF）",
+  "top.d_whitepaper": "技術ホワイトペーパー"
 }

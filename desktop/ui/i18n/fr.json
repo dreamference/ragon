@@ -2117,5 +2117,6 @@
   "admin.messageLog.messageLogText.older": "Messages plus anciens",
   "admin.messageLog.messageLogText.newer": "Messages plus récents",
   "admin.messageLog.messageLogText.loading": "Lecture du journal des messages…",
-  "admin.messageLog.messageLogText.failed": "Le journal des messages n'a pas pu être lu."
+  "admin.messageLog.messageLogText.failed": "Le journal des messages n'a pas pu être lu.",
+  "admin.shell.en.browserOnlyAdmin": "Admin de ce nœud s’ouvre dans le navigateur, sur le nœud lui-même."
 }

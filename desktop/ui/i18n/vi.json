@@ -2117,5 +2117,6 @@
   "admin.messageLog.messageLogText.older": "Tin nhắn cũ hơn",
   "admin.messageLog.messageLogText.newer": "Tin nhắn mới hơn",
   "admin.messageLog.messageLogText.loading": "Đang đọc nhật ký tin nhắn…",
-  "admin.messageLog.messageLogText.failed": "Không đọc được nhật ký tin nhắn."
+  "admin.messageLog.messageLogText.failed": "Không đọc được nhật ký tin nhắn.",
+  "admin.shell.en.browserOnlyAdmin": "Admin của nút này được mở trong trình duyệt trên chính nút đó."
 }

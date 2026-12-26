@@ -2117,5 +2117,6 @@
   "admin.messageLog.messageLogText.older": "Ujumbe wa zamani zaidi",
   "admin.messageLog.messageLogText.newer": "Ujumbe mpya zaidi",
   "admin.messageLog.messageLogText.loading": "Inasoma kumbukumbu ya ujumbe…",
-  "admin.messageLog.messageLogText.failed": "Kumbukumbu ya ujumbe haikuweza kusomwa."
+  "admin.messageLog.messageLogText.failed": "Kumbukumbu ya ujumbe haikuweza kusomwa.",
+  "admin.shell.en.browserOnlyAdmin": "Usimamizi wa nodi hii hufunguliwa kwenye kivinjari kwenye nodi yenyewe."
 }

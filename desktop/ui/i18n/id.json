@@ -2117,5 +2117,6 @@
   "admin.messageLog.messageLogText.older": "Pesan lebih lama",
   "admin.messageLog.messageLogText.newer": "Pesan lebih baru",
   "admin.messageLog.messageLogText.loading": "Membaca log pesan…",
-  "admin.messageLog.messageLogText.failed": "Log pesan tidak dapat dibaca."
+  "admin.messageLog.messageLogText.failed": "Log pesan tidak dapat dibaca.",
+  "admin.shell.en.browserOnlyAdmin": "Admin node ini dibuka di peramban pada node itu sendiri."
 }

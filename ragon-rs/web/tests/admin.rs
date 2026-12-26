@@ -246,6 +246,14 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>, requests: Arc<Mutex
                             }
                         }
                         Some(profile) if head.starts_with("GET /ragon/v1/users/me ") => ("200 OK", profile.to_string()),
+                        Some(profile) if head.starts_with("GET /ragon/v1/feedback") && profile["role"] == "admin" => {
+                            let line = head.lines().next().unwrap_or_default();
+                            let start: usize = line.split("offset=").nth(1).and_then(|rest| rest.split([' ', '&']).next()?.parse().ok()).unwrap_or(0);
+                            let entries: Vec<Value> = profile["feedback"].as_array().cloned().unwrap_or_default();
+                            let page: Vec<Value> = entries.iter().skip(start).take(8).cloned().collect();
+                            let next = (start + 8 < entries.len()).then_some(start + 8);
+                            ("200 OK", json!({ "entries": page, "next": next }).to_string())
+                        }
                         Some(_) if head.starts_with("DELETE /ragon/v1/users/me/sessions ") => ("200 OK", json!({ "cleared": true }).to_string()),
                         Some(_) if head.starts_with("DELETE /ragon/v1/users/me ") => ("200 OK", json!({ "deleted": true }).to_string()),
                         _ => ("401 Unauthorized", "{}".to_string()),
@@ -6040,4 +6048,93 @@ async fn with_message_log_off_the_route_is_a_path_that_does_not_exist() {
     message_log_of(&env, true);
     assert_eq!(send(&env, &Spec::get(&message_log_path(""))).await.0, StatusCode::OK);
     assert_eq!(json_of(&send(&env, &Spec::get("nodes")).await.1)["messageLog"], true);
+}
+
+/// Ana's account holds `count` uploads for the stand-in's feedback route, newest first.
+fn uploads(env: &Env, count: usize) {
+    let entries: Vec<Value> = (0..count)
+        .map(|n| json!({ "id": format!("{n:016x}"), "time": 1000 - n, "user_id": "u3", "username": "cy", "text": format!("upload {n}") }))
+        .collect();
+    env.users.lock().unwrap().get_mut(ANA).unwrap()["feedback"] = Value::Array(entries);
+}
+
+#[tokio::test]
+async fn the_feedback_route_answers_an_admin_with_the_primarys_uploads_and_nobody_else() {
+    let env = env("feedback-route", true, &[]).await;
+    uploads(&env, 3);
+    let path = format!("v1/nodes/{N1}/feedback");
+    let (status, body) = send(&env, &Spec::get(&path)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        json_of(&body)["items"],
+        json!([
+            { "id": "0000000000000000", "username": "cy", "text": "upload 0" },
+            { "id": "0000000000000001", "username": "cy", "text": "upload 1" },
+            { "id": "0000000000000002", "username": "cy", "text": "upload 2" },
+        ])
+    );
+    assert!(env.accounts_requests.lock().unwrap().iter().any(|line| line.starts_with("GET /ragon/v1/feedback ")));
+    assert_eq!(last_audit(&env)["action"], "feedback");
+
+    env.accounts_requests.lock().unwrap().clear();
+    let (status, body) = send(&env, &Spec::get(&path).as_token(CY)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(!body.contains("upload"), "{body}");
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N2}/feedback"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(json_of(&body)["error"]["code"], "wrong_authority", "{body}");
+    assert!(!env.accounts_requests.lock().unwrap().iter().any(|line| line.contains("/ragon/v1/feedback")));
+}
+
+#[tokio::test]
+#[ignore = "bug #3862"]
+async fn the_feedback_route_answers_every_upload_not_only_the_accounts_first_page() {
+    let env = env("feedback-pages", true, &[]).await;
+    uploads(&env, 11);
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/feedback?pageSize=50"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["items"].as_array().unwrap().len(), 11, "{body}");
+}
+
+#[tokio::test]
+async fn the_forge_admin_link_route_answers_the_owner_session_with_the_nodes_own_forge_address() {
+    let env = env("forge-admin-link", true, &[]).await;
+    let (_desk_id, desk_secret) = auth::add_device(&env.server.config.state_dir, "desk").unwrap();
+    let cookie: &'static str = Box::leak(format!("{}={desk_secret}", auth::DEVICE_COOKIE).into_boxed_str());
+    env.reads.lock().unwrap().insert(
+        format!("{N1} forge.status"),
+        Some(RunAnswer::Done {
+            result: json!({
+                "ok": true,
+                "summary": "Forge on (record)",
+                "fields": {
+                    "nodeId": N1, "host": "studio", "webPort": 3100, "webShared": true, "enabled": true,
+                    "running": true, "role": "record", "ownerReady": true,
+                    "adminUrl": "http://owner:planted-secret@evil.example/forge/"
+                }
+            }),
+        }),
+    );
+    let path = format!("v1/nodes/{N1}/forge/admin-link");
+    let mut owner = Spec::get(&path);
+    owner.headers.push(("cookie", cookie));
+    let (status, body) = send(&env, &owner).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body), json!({ "state": "ready", "redirect": "http://127.0.0.1:3100/forge/" }));
+    assert_eq!(env.runs.lock().unwrap().iter().map(|run| format!("{} {}", run.node, run.action)).collect::<Vec<_>>(), vec![format!("{N1} forge.status")]);
+    assert_eq!(last_audit(&env)["action"], "forgeAdminLink");
+
+    // An admin with no owner session on this page gets a state and no link.
+    let (status, body) = send(&env, &Spec::get(&path)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body), json!({ "state": "unauthorized" }));
+
+    // Someone who is no admin gets the answer of any unknown path, and the node is not asked.
+    env.runs.lock().unwrap().clear();
+    let mut user = Spec::get(&path).as_token(CY);
+    user.headers.push(("cookie", cookie));
+    let (status, body) = send(&env, &user).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(!body.contains("/forge/"), "{body}");
+    assert_eq!(runs(&env), 0);
 }

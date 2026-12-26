@@ -7,6 +7,7 @@
   "hero.requirements": "Check if your computer fit run Ragon",
   "hero.intro": "Ragon dey run AI for your own machine, no cloud account needed.",
   "hero.github": "GitHub",
+  "hero.whitepaper": "Read di whitepaper",
   "hero.label": "Local AI engine wey ready to use sharp-sharp. E dey fully compatible with Claude and Codex.",
   "hero.platforms": "E dey run from start to finish for your own DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC."
 }

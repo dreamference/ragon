@@ -11,9 +11,11 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_advisor_real import needs_proc
@@ -30,7 +32,7 @@ from dreamference.advisor import (
     windows_entry,
 )
 from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAuthorization
-from dreamference.advisor.link_binding import LINK_FILES, PEERS_NAME
+from dreamference.advisor.link_binding import LINK_FILES, PEERS_NAME, LinkBinding
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.serve_only import AdvisorServeOnly
@@ -124,6 +126,9 @@ class FakeKeys:
 
     def private_key(self) -> Path:
         return self.path
+
+    def own_public(self) -> str:
+        return "ssh-ed25519 AAAAown"
 
     def peer_public(self, peer: str) -> str:
         if self.fail:
@@ -1546,6 +1551,13 @@ def test_a_model_folder_exchanged_during_the_load_ends_the_setup(
     assert env.engine.loaded_half is None and not AdvisorState.read(env.root).installed
 
 
+def _is_step(env, step: str, args: list[str]) -> bool:
+    """Whether `args` runs `step`; of the grants only the one on the model folder counts."""
+    models = {str(env.root / "model"), str((env.root / "model").resolve())}
+    models.add(str((env.root.parent / "theirs").resolve()))
+    return step in args and (step != "/grant:r" or args[1] in models)
+
+
 @pytest.mark.usefixtures("linked_model")
 @pytest.mark.parametrize(
     "step", ["the first look", "the pairing files", "create", "/grant:r", "the last look"]
@@ -1561,8 +1573,8 @@ def test_a_model_folder_exchanged_before_a_windows_stage_starts_is_not_loaded(
         return asked[-1]
 
     def command(args, **options):
-        granted = any("/grant:r" in each for each in windows_scm.commands)
-        if step in args or (asked and step == "the first look") or granted:
+        granted = any(_is_step(env, "/grant:r", each) for each in windows_scm.commands)
+        if _is_step(env, step, args) or (asked and step == "the first look") or granted:
             exchange()
         return windows_scm.run(args, **options)
 
@@ -1593,7 +1605,7 @@ def test_windows_refuses_to_exchange_the_folder_while_the_account_gets_it(
     model, refused = env.root / "model", []
 
     def command(args, **options):
-        if step in args:
+        if _is_step(env, step, args):
             for folder in (model, env.root):
                 with pytest.raises(PermissionError):
                     folder.rename(tmp_path / "moved")
@@ -1836,9 +1848,12 @@ def test_setup_records_the_endpoint_binding_and_remove_deletes_it(tmp_path: Path
     assert not (env.root / BIND_NAME).exists()
 
 
-def _stage_program(path: Path) -> None:
-    path.write_bytes(b"stage program")
-    path.chmod(0o755)
+HOST, ENGINE = "bin/ragon.exe", "engine/ragon-advisor-packed.exe"
+
+
+def _node_program(name: str) -> Path:
+    """One of the two programs that the installer keeps on a Windows node."""
+    return WindowsServiceManager.node_folder() / name
 
 
 class FakeWindowsSCM:
@@ -1854,6 +1869,10 @@ class FakeWindowsSCM:
         self.fail: str | None = None
         self.keep_registration = False
         self.grants: set[str] = set()
+        self.owner = "own"
+        self.opened: dict[str, list[str]] = {}
+        self.port: str | None = None
+        self.says: str | None = None  # the stage's health instead of the one that serves
 
     def run(self, args, *, check, capture_output, encoding, errors, timeout):
         assert check and capture_output and encoding == "utf-8" and errors == "replace"
@@ -1893,7 +1912,12 @@ class FakeWindowsSCM:
         return ""
 
     def _icacls(self, args):
+        if args[2] in ("/reset", "/inheritance:r"):
+            return self._folder_access(*args[1:])
         model, operation, grant = args[1:]
+        if Path(model).name == "state.json":
+            self.opened[model] = [grant]
+            return ""
         if operation == self.fail:
             raise subprocess.CalledProcessError(5, args)
         if operation == "/grant:r":
@@ -1906,8 +1930,32 @@ class FakeWindowsSCM:
             self.grants.discard(model)
         return ""
 
+    @staticmethod
+    def tell(state: str, why: str = "") -> None:
+        """What the service leaves for `status` and the other box."""
+        path = WindowsServiceManager.machine_path() / "pair" / "state.json"
+        assert path.exists(), "the service may make no file there"
+        path.write_text(json.dumps({"state": state, "why": why}))
+
+    def _folder_access(self, folder, operation, *grants):
+        """Who may open a folder of the pair, set while the folder has no secret yet."""
+        if self.fail == "RagonJob" and any("RagonJob" in grant for grant in grants):
+            raise subprocess.CalledProcessError(1332, [folder])
+        if operation == "/reset":
+            self.opened[folder] = []
+        else:
+            assert self.opened[folder] == [], "what was granted before must go first"
+            assert grants[::2] == ("/grant:r",) * (len(grants) // 2)
+            self.opened[folder] = list(grants[1::2])
+        return ""
+
     def _powershell(self, args):
         script = args[-1]
+        if "ReparsePoint" in script:
+            return f"{self.owner}\r\n"
+        if "NetFirewallRule" in script:
+            self.port = script if "New-NetFirewallRule" in script else None
+            return ""
         if self.image is None or (self.fail is not None and self.fail in script):
             raise subprocess.CalledProcessError(1, args)
         if "Get-ItemProperty" in script:  # one line for each property that was asked for
@@ -1915,6 +1963,7 @@ class FakeWindowsSCM:
             return "".join(f"{value}\r\n" for name, value in asked.items() if name in script)
         if "Start-Service" in script:
             self.running = True
+            self.tell(self.says or ("up" if "--stage 0" in self.image else "listening"))
         if "Stop-Service" in script:
             self.running = False
         return "Running\n" if self.running else "Stopped\n"
@@ -1935,6 +1984,17 @@ def windows_scm(env, monkeypatch, tmp_path):
     machine = tmp_path / "machine folder"
     machine.mkdir()
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(lambda: machine))
+    monkeypatch.setattr(
+        WindowsServiceManager, "machine_path", staticmethod(lambda: machine), raising=False
+    )
+    node = tmp_path / "Program Files" / "Ragon" / "current"
+    monkeypatch.setattr(
+        WindowsServiceManager, "node_folder", staticmethod(lambda: node), raising=False
+    )
+    for name in (HOST, ENGINE):
+        (node / name).parent.mkdir(parents=True)
+        (node / name).write_bytes(name.encode())
+        (node / name).chmod(0o755)
     monkeypatch.setattr(subprocess, "run", scm.run)
     return scm
 
@@ -1967,25 +2027,13 @@ def test_windows_stage_service_lifecycle(env, windows_scm, half, monkeypatch, tm
     default = AdvisorCommand.default_env(str(config))
     env.windows_service = default.windows_service
     env.windows_pair_enabled = default.windows_pair_enabled
-    executable = tmp_path / "Synthetic Advisor.exe"
-    _stage_program(executable)
-    assert (
-        run(
-            env,
-            "setup",
-            "--half",
-            str(half),
-            "--peer",
-            "stage-peer",
-            "--service-executable",
-            str(executable),
-        )
-        == 0
-    )
+    assert run(env, "setup", "--half", str(half), "--peer", "stage-peer") == 0
     install = next(argv for argv in windows_scm.commands if argv[1] == "create")
     start = windows_scm.commands[-1]
     assert install[1:4] == ["create", "RagonAdvisor", "binPath="]
-    assert install[4].startswith(f'"{executable}" --stage {half} --model-dir ')
+    assert install[4].startswith(
+        f'"{_node_program(HOST)}" node advisor-stage --stage {half} --model-dir '
+    )
     assert install[4].endswith(" --peer stage-peer")
     assert install[5:9] == ["start=", "demand", "obj=", r"NT SERVICE\RagonAdvisor"]
     assert install[10] == f"Ragon Advisor stage {AdvisorState.read(env.root).setup_id}"
@@ -2015,11 +2063,9 @@ def test_windows_stage_service_lifecycle(env, windows_scm, half, monkeypatch, tm
 def test_windows_start_failure_preserves_registration_and_recovers(
     env, windows_scm, tmp_path, capsys
 ):
-    executable = tmp_path / "stage.exe"
-    _stage_program(executable)
     windows_scm.fail = "Start-Service"
     setup = ("setup", "--half", "0", "--peer", "stage-peer")
-    assert run(env, *setup, "--service-executable", str(executable)) == 1
+    assert run(env, *setup) == 1
     assert "Sessions can continue without advice." in capsys.readouterr().out
     assert AdvisorState.read(env.root).installed
 
@@ -2034,10 +2080,8 @@ def test_windows_start_failure_preserves_registration_and_recovers(
 
 
 @pytest.fixture
-def windows_setup(tmp_path):
-    executable = tmp_path / "Synthetic Advisor.exe"
-    _stage_program(executable)
-    return ("setup", "--half", "0", "--peer", "stage-peer", "--service-executable", str(executable))
+def windows_setup():
+    return ("setup", "--half", "0", "--peer", "stage-peer")
 
 
 def test_windows_disabled_preview_still_manages_existing_stage(
@@ -2070,7 +2114,7 @@ def test_windows_setup_without_its_record_is_replaced_only_after_a_remove(
     else:
         state_path.write_text(state_contents, encoding="utf-8")
     before = (_contents(env.root), windows_scm.image, windows_scm.name)
-    for command in (("status",), ("stop",), ("restart",), windows_setup, windows_setup[:-2]):
+    for command in (("status",), ("stop",), ("restart",), windows_setup):
         capsys.readouterr()
         assert run(env, *command) == 1
         assert "has no matching record in this profile" in (out := capsys.readouterr().out)
@@ -2140,9 +2184,10 @@ def test_windows_scm_query_failure_is_distinct_from_missing(
 
 def test_windows_setup_grants_only_model_read_execute_before_start(env, windows_scm, windows_setup):
     assert run(env, *windows_setup) == 0
-    (grant,) = [argv for argv in windows_scm.commands if argv[0].endswith("icacls.exe")]
+    model = str((env.root / "model").resolve())
+    (grant,) = [argv for argv in windows_scm.commands if argv[1:3] == [model, "/grant:r"]]
     assert grant[1:] == [
-        str((env.root / "model").resolve()),
+        model,
         "/grant:r",
         f"*{windows_scm.SID}:(OI)(CI)RX",
     ]
@@ -2163,7 +2208,7 @@ def test_windows_acl_failure_blocks_setup_and_allows_retry(env, windows_scm, win
     assert not windows_scm.running
     assert all("Start-Service" not in argv[-1] for argv in windows_scm.commands)
     windows_scm.fail = None
-    assert run(env, *windows_setup[:-2]) == 0
+    assert run(env, *windows_setup) == 0
     assert windows_scm.running
     assert sum(argv[1] == "create" for argv in windows_scm.commands) == 1
     windows_scm.fail = "/remove:g"
@@ -2175,6 +2220,233 @@ def test_windows_acl_failure_blocks_setup_and_allows_retry(env, windows_scm, win
     assert run(env, "remove", "--purge") == 0
 
 
+def _offer(scm) -> dict | None:
+    """What this box answers the paired nodes with; None when it refuses them."""
+    path = WindowsServiceManager.machine_folder() / "pair" / "offer.json"
+    return json.loads(path.read_text("utf-8")) if path.exists() else None
+
+
+def test_windows_setup_offers_the_half_to_its_peer_until_the_remove(
+    env, windows_scm, windows_setup
+):
+    assert _offer(windows_scm) is None
+    assert run(env, *windows_setup) == 0
+    peer = NodeServe.key_tag("ssh-ed25519 AAAApeer")
+    assert _offer(windows_scm) == {"key": "ssh-ed25519 AAAAown", "peer": peer}
+    assert run(env, "stop") == 0
+    assert _offer(windows_scm)["peer"] == peer
+    assert run(env, "remove") == 0
+    assert _offer(windows_scm) is None
+
+
+def test_windows_setup_offers_its_key_before_it_asks_the_peer(
+    env, windows_scm, windows_setup, capsys
+):
+    """Each box needs the other's key, so the first setup must leave something to ask for."""
+    asked = []
+
+    def refuses(peer):
+        asked.append(_offer(windows_scm))
+        raise RuntimeError(f"{peer} answers nothing yet")
+
+    probe = env.probe
+    env.probe = SimpleNamespace(measure=refuses)
+    assert run(env, *windows_setup) == 1
+    assert asked == [{"key": "ssh-ed25519 AAAAown", "peer": ""}] == [_offer(windows_scm)]
+    assert windows_scm.image is None
+    env.probe = probe
+    assert run(env, *windows_setup) == 0
+    env.probe = SimpleNamespace(measure=refuses)
+    kept = _offer(windows_scm)
+    assert run(env, *windows_setup) == 1  # the one that runs keeps its peer
+    assert kept["peer"] and _offer(windows_scm) == kept
+
+
+def test_windows_offers_nothing_with_the_preview_off(env, windows_scm, windows_setup):
+    env.windows_pair_enabled = False
+    assert run(env, *windows_setup) == 1
+    assert _offer(windows_scm) is None and windows_scm.commands == []
+    env.windows_pair_enabled = True
+    assert run(env, *windows_setup) == 0
+    kept = _offer(windows_scm)
+    env.windows_pair_enabled = False
+    assert run(env, "stop") == 0
+    assert _offer(windows_scm) is None
+    assert run(env, "start") == 1
+    assert _offer(windows_scm) is None
+    env.windows_pair_enabled = True
+    assert run(env, "start") == 0
+    assert _offer(windows_scm) == kept
+
+
+def test_windows_gives_the_paired_login_the_pair_folder_and_nothing_else(
+    env, windows_scm, windows_setup
+):
+    assert run(env, *windows_setup) == 0
+    pair = str(WindowsServiceManager.machine_folder() / "pair")
+    admins = ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"]
+    assert windows_scm.opened[pair] == [*admins, "RagonJob:(OI)(CI)RX"]
+    named = {folder for folder, who in windows_scm.opened.items() if "RagonJob" in str(who)}
+    assert named == {pair}
+
+
+def test_windows_gives_the_service_its_key_before_the_start_and_no_other_account(
+    env, windows_scm, windows_setup
+):
+    machine, written = WindowsServiceManager.machine_folder(), []
+    write = Path.write_bytes
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            Path,
+            "write_bytes",
+            lambda path, data: (
+                written.append((path, list(windows_scm.opened.get(str(path.parent), []))))
+                or write(path, data)
+            ),
+        )
+        assert run(env, *windows_setup) == 0
+    admins = ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"]
+    service = f"*{windows_scm.SID}"
+    reads = [*admins, f"{service}:(OI)(CI)RX"]
+    keys = [grants for path, grants in written if path.name == "link.key"]
+    assert keys == [reads], "written once, in a folder that was closed before"
+    assert windows_scm.opened == {
+        str(machine / "pair"): [*admins, "RagonJob:(OI)(CI)RX"],
+        str(machine / "pair" / "state.json"): [f"{service}:(R,W)"],
+        str(machine / "link"): reads,
+        str(machine / "run"): [*admins, f"{service}:(OI)(CI)M"],
+    }
+    assert (machine / "link" / "link.key").read_text() == "PRIVATE-OWN"
+    assert (machine / "link" / "link.peers").read_text() == "ssh-ed25519 AAAApeer\n"
+    engine = _node_program(ENGINE)
+    assert json.loads((machine / "link" / "stage.json").read_text()) == {
+        "engine": str(engine),
+        "build": hashlib.sha256(engine.read_bytes()).hexdigest(),
+        "manifest": env.manifest_sha256,
+        "split": "24",
+        "node": AdvisorState.read(env.root).peer_node,
+    }
+    assert "PRIVATE-OWN" not in (machine / "pair" / "offer.json").read_text()
+    assert run(env, "remove") == 0
+    assert not [path for path in machine.iterdir() if path.is_dir()]
+
+
+@pytest.mark.parametrize("half", [0, 1])
+def test_windows_setup_hands_the_launcher_the_front_and_opens_the_port_of_the_back(
+    env, windows_scm, half
+):
+    assert run(env, "setup", "--half", str(half), "--peer", "stage-peer") == 0
+    state = AdvisorState.read(env.root)
+    assert state.url == ("http://127.0.0.1:8730" if half == 0 else "")
+    key, peers = ((env.root / name).read_bytes() for name in ("link.key", "link.peers"))
+    digest = LinkBinding.digest("stage-peer", state.url, "", b"", key, peers)
+    assert (env.root / "link.bind").read_text() == f"{digest}\n"
+    assert bool(windows_scm.port) == (half == 1)
+    if half == 1:
+        assert f"-LocalPort 7611 -Program '{_node_program(ENGINE)}'" in windows_scm.port
+        assert "-Profile Private,Domain" in windows_scm.port
+    assert run(env, "remove") == 0
+    assert windows_scm.port is None
+
+
+def test_windows_setup_after_an_update_starts_the_new_program(env, windows_scm, windows_setup):
+    def restarted() -> bool:
+        windows_scm.commands.clear()
+        assert run(env, *windows_setup) == 0
+        return any("Stop-Service" in argv[-1] for argv in windows_scm.commands)
+
+    assert run(env, *windows_setup) == 0
+    assert not restarted(), "a stage that is as it was keeps running"
+    _node_program(ENGINE).write_bytes(b"the next release")
+    assert run(env, "status") == 1
+    assert restarted() and run(env, "status") == 0
+
+
+@pytest.mark.parametrize("which", ["peer", "own"])
+@pytest.mark.parametrize("fail", [None, "Stop-Service", "Start-Service"])
+def test_windows_setup_with_a_new_key_leaves_no_stage_running_on_the_old_one(
+    env, windows_scm, windows_setup, which, fail
+):
+    """The service read its files when it started, so what it runs on is what lay there then."""
+    assert run(env, *windows_setup) == 0
+    if which == "peer":
+        env.keys.peer_key = "ssh-ed25519 AAAAnewpeer"
+    else:
+        env.keys.path.write_text("PRIVATE-NEW")
+    if fail:  # a setup that ends half way is run again, and must not take the files for the stage
+        windows_scm.fail = fail
+        assert run(env, *windows_setup) == 1
+        windows_scm.fail = None
+        assert windows_scm.running == (fail == "Stop-Service")
+    stopped_before = not windows_scm.running
+    windows_scm.commands.clear()
+    assert run(env, *windows_setup) == 0
+    scripts = [argv[-1] for argv in windows_scm.commands]
+    assert stopped_before or any("Stop-Service" in script for script in scripts)
+    assert windows_scm.running
+
+
+HEALTH = [
+    (0, "up", "", "ready, and connected to the other half", "connected", 0),
+    (
+        0,
+        "down",
+        "the link was lost",
+        "loaded, but without the other half (the link was lost)",
+        "",
+        1,
+    ),
+    (0, "loading", "", "loading the model", "not connected", 1),
+    (0, "stopped", "the engine ended with exit code 75", "not running (the engine", "", 1),
+    (1, "listening", "", "ready, and waiting for stage 0", "status` there says how it is", 0),
+    (1, "loading", "", "loading the model", "", 1),
+]
+
+
+@pytest.mark.parametrize("case", HEALTH, ids=lambda case: f"{case[0]}-{case[1]}")
+def test_windows_status_has_a_line_for_each_stage(env, windows_scm, case, capsys):
+    half, state, why, here, there, code = case
+    assert run(env, "setup", "--half", str(half), "--peer", "stage-peer") == 0
+    windows_scm.tell(state, why)
+    capsys.readouterr()
+    assert run(env, "status") == code
+    lines = capsys.readouterr().out.splitlines()
+    (own,) = [line for line in lines if line.startswith(f"Stage {half} on this box: ")]
+    (other,) = [line for line in lines if line.startswith(f"Stage {1 - half} on stage-peer: ")]
+    assert here in own and there in other
+    assert ("Sessions can continue without advice." in lines) == (code == 1)
+
+
+def test_windows_status_believes_no_health_that_nobody_renews(
+    env, windows_scm, windows_setup, capsys
+):
+    assert run(env, *windows_setup) == 0
+    state = WindowsServiceManager.machine_folder() / "pair" / "state.json"
+    os.utime(state, (time.time() - 60, time.time() - 60))
+    assert run(env, "status") == 1
+    assert "Stage 0 on this box: not running." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("owner", ["link", "other"])
+def test_windows_setup_refuses_a_folder_that_is_not_the_boxs_own(
+    env, windows_scm, windows_setup, owner, capsys
+):
+    windows_scm.owner = owner
+    assert run(env, *windows_setup) == 1
+    assert "is a link or belongs to another account" in capsys.readouterr().out
+    assert _offer(windows_scm) is None and windows_scm.opened == {}
+    assert windows_scm.image is None
+
+
+def test_windows_setup_says_when_the_box_has_no_paired_login(
+    env, windows_scm, windows_setup, capsys
+):
+    windows_scm.fail = "RagonJob"
+    assert run(env, *windows_setup) == 1
+    assert "native Ragon node of this box and its account RagonJob" in capsys.readouterr().out
+    assert _offer(windows_scm) is None and windows_scm.image is None
+
+
 @pytest.mark.parametrize("peer", ["-x", "two words"])
 def test_windows_refuses_bad_peer_before_probing_or_installing(
     env, windows_scm, windows_setup, peer, monkeypatch, capsys
@@ -2183,7 +2455,7 @@ def test_windows_refuses_bad_peer_before_probing_or_installing(
         pytest.fail("invalid peer reached the probe")
 
     monkeypatch.setattr(env.probe, "measure", unexpected_probe)
-    assert run(env, *windows_setup[:3], f"--peer={peer}", *windows_setup[-2:]) == 1
+    assert run(env, *windows_setup[:3], f"--peer={peer}") == 1
     assert "Invalid Advisor peer" in capsys.readouterr().out
     assert env.source.served == []
     assert windows_scm.commands == []
@@ -2191,7 +2463,6 @@ def test_windows_refuses_bad_peer_before_probing_or_installing(
 
 def test_windows_controller_dispatches_lifecycle(monkeypatch, tmp_path):
     config = tmp_path / "ragon.toml"
-    executable = tmp_path / "Synthetic Advisor.exe"
     monkeypatch.setattr(
         dreamference_cli_controller, "_WINDOWS", dreamference_cli_controller.sys.platform
     )
@@ -2203,7 +2474,7 @@ def test_windows_controller_dispatches_lifecycle(monkeypatch, tmp_path):
         classmethod(lambda cls, argv, env=None: seen.append((argv, env)) or 0),
     )
     for argv in (
-        ["setup", "--half", "1", "--peer", "stage-peer", "--service-executable", str(executable)],
+        ["setup", "--half", "1", "--peer", "stage-peer"],
         ["start"],
         ["stop"],
         ["restart"],
@@ -2229,29 +2500,18 @@ class NoEngineProgram(StubAdvisorEngine):
         pytest.fail("Windows stopped the engine program")
 
 
-class NoKeys:
-    def private_key(self):
-        pytest.fail("Windows read the link key")
-
-    def peer_public(self, peer):
-        return "ssh-ed25519 AAAApeer"
-
-
-def test_windows_needs_no_engine_program_or_private_key_and_remove_forgets_the_setup(
+def test_windows_needs_no_linux_engine_and_remove_forgets_the_setup(
     env, windows_scm, windows_setup, capsys
 ):
-    env.engine, env.keys = NoEngineProgram(), NoKeys()
+    env.engine = NoEngineProgram()
     assert run(env, "status") == 3
     assert run(env, *windows_setup) == 0
     assert run(env, "status") == 0
     assert "not available" not in capsys.readouterr().out
     state = AdvisorState.read(env.root)
     assert state.files and state.build and state.manifest == env.manifest_sha256
-    state.url = "http://127.0.0.1:8730"
-    state.write(env.root)
-    assert (env.root / "link.peers").read_text() == "ssh-ed25519 AAAApeer\n"
     assert run(env, "remove") == 0
-    assert not (env.root / "link.peers").exists()
+    assert not any((env.root / name).exists() for name in LINK_FILES)
     assert windows_scm.image is None and not windows_scm.running
     assert AdvisorState.read(env.root) == AdvisorState(peer="stage-peer", link=state.link)
 
@@ -2276,7 +2536,7 @@ def test_windows_setup_fails_when_the_model_goes_away_before_the_start(
 def test_windows_status_requires_what_setup_recorded(env, windows_scm, windows_setup, loss, capsys):
     assert run(env, *windows_setup) == 0
     assert run(env, "status") == 0
-    program = Path(windows_setup[-1])
+    program = _node_program(ENGINE)
     if loss == "weight":
         (env.root / "model" / "half0" / "w.bin").unlink()
     if loss == "program":
@@ -2298,7 +2558,7 @@ def test_windows_status_requires_what_setup_recorded(env, windows_scm, windows_s
     if (
         "program" in loss
     ):  # the setup again records the program that is there, or says there is none
-        assert run(env, *windows_setup[:-2]) == (1 if loss == "program" else 0)
+        assert run(env, *windows_setup) == (1 if loss == "program" else 0)
         assert run(env, "status") == (1 if loss == "program" else 0)
 
 
@@ -2433,7 +2693,7 @@ def other_profile(env, windows_pair, windows_setup, tmp_path):
     env.root = tmp_path / "Other Profile"
     env.peer_id = lambda peer: "b" * 32
     assert run(env, "remove") == 0
-    setup = ("setup", "--half", "1", "--peer", "second-peer", *windows_setup[-2:])
+    setup = ("setup", "--half", "1", "--peer", "second-peer")
     assert run(env, *setup) == 0 and run(env, "status") == 0
     env.root = Path.home() / STATE_REL
     return env.windows_service.configuration()
@@ -3045,18 +3305,18 @@ def test_a_node_that_cannot_tell_whose_stage_runs_stays_in_its_cluster(
     assert windows_scm.running
 
 
-@pytest.mark.parametrize("program", ["missing.exe", "stage.txt"])
-def test_windows_setup_refuses_a_bad_program_before_it_writes_or_fetches(
+@pytest.mark.parametrize("program", [HOST, ENGINE])
+def test_windows_setup_refuses_a_node_without_the_program_before_it_writes_or_fetches(
     env, windows_scm, windows_setup, tmp_path, program, capsys
 ):
     assert run(env, *windows_setup) == 0
     windows_scm.image, windows_scm.running = None, False  # deleted outside Ragon
-    (tmp_path / "stage.txt").write_text("not a program")
+    _node_program(program).unlink()
     env.source.served.clear()
     before = _contents(tmp_path)
-    setup = ("setup", "--half", "1", "--peer", "second-peer", "--service-executable")
-    assert run(env, *setup, str(tmp_path / program)) == 1
-    assert "service executable" in capsys.readouterr().out
+    setup = ("setup", "--half", "1", "--peer", "second-peer")
+    assert run(env, *setup) == 1
+    assert f"{Path(program).name}, which the native Ragon node" in capsys.readouterr().out
     assert _contents(tmp_path) == before and env.source.served == []
 
 
@@ -3109,6 +3369,10 @@ class Watch:
         env.probe, env.keys = SshLinkProbe(), SshLinkKeys()
         if scm is None:  # a Linux box: it has no service manager, whatever system runs the test
             monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: False))
+        key = NodePairing.key_path()
+        key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key.write_text("PRIVATE-OWN")
+        key.with_name(f"{key.name}.pub").write_text("ssh-ed25519 AAAAown a comment")
         monkeypatch.setattr(SshLinkProbe, "_connect_s", lambda *_: self._ask("connect") or 0.001)
         monkeypatch.setattr(NodePairing, "_pinned_host_keys", lambda *_: ["ssh-ed25519 AAAAhost"])
         monkeypatch.setattr(SshReply, "read", self._reply)
@@ -3361,6 +3625,9 @@ def test_nobody_sets_up_or_starts_a_stage_while_a_removal_deletes(
 
 class NoSsh:
     """The keys of a pair whose peer is not asked."""
+
+    def own_public(self) -> str:
+        return "ssh-ed25519 AAAAown"
 
     def peer_public(self, peer: str) -> str:
         return "ssh-ed25519 AAAAother"

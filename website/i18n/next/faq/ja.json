@@ -7,7 +7,7 @@
   "faq.q3": "マシン以外に何が必要ですか？",
   "faq.a3": "DGX Spark では DGX OS 7 または Ubuntu 24.04、NVIDIA Container Toolkit 付き Docker、Python 3、Git。AMD Ryzen AI Max の Linux ではファームウェア GPU メモリ確保済みの Ubuntu 24.04 と Docker。Apple silicon Mac では macOS 27.2 以降、AMD Ryzen AI Max の Windows 11 では PowerShell（Docker 不要）。不足項目は <code>ragon-admin host check</code> で確認できます。",
   "faq.q4": "インターネットに何か送信されますか？",
-  "faq.a4": "あなたやアシスタントが要求したものだけです。マシン上で動くプライベート検索サービスを経由した Web 検索と、初回利用時のダウンロードです。<code>/airgapped on</code> にすると、これらはすべて止まります。",
+  "faq.a4": "あなたやアシスタントが要求したものだけです。マシン上で動くプライベート検索サービスを経由した Web 検索と、初回利用時のダウンロードです。<code>/airgapped on</code> にすると、サンドボックス内で実行されるエージェントのコマンドはネットワークを使えず、Web 検索とページ取得もオフになります。すべてが止まるわけではありません。<a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions\">エアギャップの対象外となるものを確認してください</a>。",
   "faq.q5": "どのモデルが動きますか？",
   "faq.a5": "自社エンジン ragon-serve と小さな予測補助 drafter で Qwen3.8-27B を動かします（DGX Spark は NVFP4、AMD Ryzen AI Max は HIP、Apple silicon で既定有効の Q4 射影と Neural Engine 付き Metal）。ページング KV、真のフォーク、JSON-schema 構造化出力を内蔵し、<code>--auto-prefix</code> は既定でオフです。AMD と Apple silicon のノードは画像入力を拒否します。",
   "faq.q6": "ノートパソコンをクライアントとして使えますか？",
