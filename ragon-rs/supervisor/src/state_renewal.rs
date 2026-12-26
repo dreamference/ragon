@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT};
-use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, SetFileSecurityW};
+use windows_sys::Win32::Security::{
+    DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, OWNER_SECURITY_INFORMATION, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SECURITY_ATTRIBUTES,
+    SetFileSecurityW, SetSecurityDescriptorControl,
+};
 use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
 
 use crate::sidecar_run::{PIN_WAYS, SID_ADMINISTRATORS, SID_SYSTEM};
@@ -90,10 +93,12 @@ fn make_closed(folder: &Path) -> io::Result<()> {
     }
 }
 
-/// Gives `to` the owner and the access list of `from`, entry by entry as they are.
+/// Gives `to` the owner and the access list of `from`, entry by entry as they are. A list that hands its
+/// entries down stays one: otherwise what is new in the folder has them as its own.
 fn admit_as(from: &Path, to: &Path) -> io::Result<()> {
     let which = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
     let mut sd = std::ptr::null_mut();
+    let (mut control, mut revision) = (0, 0);
     // SAFETY: NUL-terminated paths; the descriptor is filled by the first call and freed once.
     unsafe {
         let code = GetNamedSecurityInfoW(
@@ -109,7 +114,10 @@ fn admit_as(from: &Path, to: &Path) -> io::Result<()> {
         if code != 0 {
             return Err(io::Error::from_raw_os_error(code as i32));
         }
-        let set = if SetFileSecurityW(wide(to).as_ptr(), which, sd) == 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
+        // Windows keeps the mark only where it is asked to.
+        let kept = GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0
+            && (control & SE_DACL_AUTO_INHERITED == 0 || SetSecurityDescriptorControl(sd, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERIT_REQ) != 0);
+        let set = if !kept || SetFileSecurityW(wide(to).as_ptr(), which, sd) == 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
         LocalFree(sd as _);
         set
     }
@@ -292,6 +300,30 @@ mod tests {
         }
         assert_eq!(renew(&state, |_| Ok(())), Ok(()));
         is_whole(&root, &state, "nobody holds anything");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Tracker #4065. An entry of the folder's own would outlive a closing that only ends the inheritance.
+    #[test]
+    fn what_is_new_in_a_renewed_folder_still_inherits_its_entries() {
+        let (root, state) = a_state_folder("inherits");
+        let entries = |name: &str| -> Vec<bool> {
+            let file = state.join(name);
+            fs::write(&file, "new").unwrap();
+            let file = file.display().to_string();
+            let out = std::process::Command::new("icacls").arg(&file).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).replace(&file, "");
+            text.lines().filter(|line| line.contains(":(")).map(|line| line.contains("(I)")).collect()
+        };
+        for name in ["before", r".config\dreamference\before"] {
+            let found = entries(name);
+            assert!(!found.is_empty() && found.iter().all(|inherited| *inherited), "{name}: {found:?}");
+        }
+        assert_eq!(renew(&state, |_| Ok(())), Ok(()));
+        for name in ["after", r".config\dreamference\after"] {
+            let found = entries(name);
+            assert!(!found.is_empty() && found.iter().all(|inherited| *inherited), "{name}: {found:?}");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

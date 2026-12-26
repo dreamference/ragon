@@ -80,14 +80,28 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
-      - name: The drill from PowerShell
-        if: ${{ !cancelled() }}
-        shell: pwsh
+      - name: Red on purpose, without the mark that the entries are handed down
+        shell: bash
         run: |
-          Remove-Item ragon-rs/Cargo.toml -ErrorAction SilentlyContinue
-          Set-Location ragon-rs/supervisor
-          cargo test --release --test drills -- --exact --include-ignored --nocapture registered::an_install_closes_its_state_folder_and_refuses_what_another_account_put_there
-          exit $LASTEXITCODE
+          set -uo pipefail
+          rm -f ragon-rs/Cargo.toml
+          cd ragon-rs/supervisor
+          cp src/state_renewal.rs ../kept.rs
+          sed -i 's/SetSecurityDescriptorControl(sd, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERIT_REQ) != 0/true/' src/state_renewal.rs
+          ! cmp -s src/state_renewal.rs ../kept.rs || exit 1
+          cargo test --release --lib state_renewal 2>&1 | tee unit.log
+          cargo test --release --test drills -- --exact --include-ignored --nocapture registered::an_install_closes_its_state_folder_and_refuses_what_another_account_put_there 2>&1 | tee drill.log
+          cp ../kept.rs src/state_renewal.rs
+          touch src/state_renewal.rs
+          grep -q "what_is_new_in_a_renewed_folder_still_inherits_its_entries ... FAILED" unit.log || exit 1
+          grep -q "admits the service alone" drill.log || exit 1
+      - name: Green with it, all unit tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ragon-rs/supervisor
+          cargo test --release --lib
       - name: A killed engine comes back under start, service and task
         if: ${{ !cancelled() }}
         shell: bash
