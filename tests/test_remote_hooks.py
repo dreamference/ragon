@@ -1136,6 +1136,23 @@ def test_listener_writers_keep_number_text(world, number, caplog):
         assert not RemoteSettings.path(filename).exists()
 
 
+@pytest.mark.parametrize(
+    "extension",
+    [
+        b'"future":{"$serde_json::private::Number":"1"}',
+        b'"future":[{"a":{"$serde_json::private::Number":"1e400"}}]',
+        b'"$serde_json::private::Number":"1"',
+    ],
+)
+def test_a_switch_the_listener_refuses_is_not_opened(world, extension, caplog):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    switch.write_bytes(switch.read_bytes().strip()[:-1] + b"," + extension + b"}")
+    before = switch.read_bytes()
+    assert not RemoteHooks.write_node_files(HOOKS)
+    assert switch.read_bytes() == before and "hooks.json" in caplog.text
+
+
 @pytest.mark.parametrize("rollback", [False, True])
 @pytest.mark.parametrize("owned", [b"", b'"enabled":true,'])
 def test_a_switch_with_no_room_for_the_off_field_is_still_switched_off(world, rollback, owned):
