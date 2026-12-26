@@ -335,6 +335,27 @@ mod tests {
         assert_eq!(answer(&release, &layout, root.path()), Ok(()));
     }
 
+    /// Tracker #1979: only an updater leaves a program that it replaced, and only beside the new one.
+    #[test]
+    fn a_replaced_program_counts_as_one_only_where_an_updater_leaves_it() {
+        for (name, is_left) in [
+            ("client/ragon.exe.old", true),
+            ("client/ragon.exe.2.old", true),
+            ("node/ragon.previous", true),
+            ("node/bin/ragon.previous", true),
+            ("client/more/ragon.old", false),
+            ("node/lib/ragon.previous", false),
+            ("engine/server.old", false),
+            ("engine/lib/two.previous", false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (release, layout) = installed(root.path());
+            put(root.path(), name, "MZ of before");
+            let answer = answer(&release, &layout, root.path());
+            assert_eq!(answer.is_ok(), is_left, "{name}: {answer:?}");
+        }
+    }
+
     #[test]
     fn every_file_of_another_version_is_named() {
         for (name, text) in FILES {
@@ -486,7 +507,14 @@ mod tests {
             );
             put(root.path(), name, text);
         }
-        for (name, text) in [("Later.exe", "MZ"), ("resources/app/later.js", "run()")] {
+        for (name, text) in [
+            ("Later.exe", "MZ"),
+            ("Later.exe.old", "MZ"),
+            ("resources/app/later.js", "run()"),
+            // The copy has them, whatever they are called.
+            ("resources/app/later.js.old", "run()"),
+            ("resources/later.previous", "run()"),
+        ] {
             let path = root.path().join(APP).join(name);
             put(root.path(), &format!("{APP}/{name}"), text);
             let why = answer(&release, &layout, root.path()).unwrap_err();
@@ -576,6 +604,21 @@ mod tests {
             .output();
         assert!(sealed.unwrap().status.success());
         whole(&app).unwrap();
+        let why = answer(&release, &layout, root.path()).unwrap_err();
+        assert!(why.ends_with("is not of version 0.9.12"), "{why}");
+        fs::remove_dir_all(&app).unwrap();
+        // The release's own, with one more file under the name of a replaced one, and sealed again.
+        let copied = std::process::Command::new("/bin/cp")
+            .arg("-R")
+            .args([&own, &app])
+            .status();
+        assert!(copied.unwrap().success());
+        put(root.path(), "app/Contents/Resources/later.old", "run()");
+        let sealed = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&app)
+            .output();
+        assert!(sealed.unwrap().status.success());
         let why = answer(&release, &layout, root.path()).unwrap_err();
         assert!(why.ends_with("is not of version 0.9.12"), "{why}");
         fs::remove_dir_all(&app).unwrap();

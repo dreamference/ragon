@@ -843,6 +843,96 @@ mod tests {
         assert_eq!(files(&root), before, "nothing was written, not even a lock");
     }
 
+    /// Tracker #1867: all but the file beside the record is an administrator's, so the machine is set up. What
+    /// is installed is then not known, so nothing starts or changes, and the file is named.
+    #[test]
+    fn an_installation_whose_second_file_a_user_can_write_is_refused_and_not_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let layout = test_install(&root).layout;
+        let theirs: Trusted = |path| refuse(path, "record-more.json");
+        let own = root.join("client/bin/ragon");
+        std::fs::create_dir_all(&layout.state).unwrap();
+        std::fs::write(layout.record_more(), "[]").unwrap();
+        assert_eq!(program_to_start(&layout, &own, theirs), Ok(None), "without a record nothing is set up");
+        keep_both(&layout, State::Stable);
+        let before = files(&root);
+        let mut wrong = Vec::new();
+        let started = program_to_start(&layout, &own, theirs);
+        if !started.as_ref().is_err_and(|why| why.contains("record-more.json")) {
+            wrong.push(format!("start: {started:?}"));
+        }
+        for args in [&["--rollback"] as &[&str], &["--rollback", "--yes"], &["--rollback", "--check", "--json"]] {
+            let (code, out) = asked_where(args, true, installed_in(&root), theirs);
+            if code != 1 || !out.contains("record-more.json") || out.lines().count() != 1 {
+                wrong.push(format!("{args:?}: {code} {out}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert_eq!(files(&root), before, "nothing was written, not even a lock");
+    }
+
+    /// Tracker #1858: whether the desktop app is installed has to be known before the question. Only a record
+    /// or an app that is not there says that it is not.
+    #[test]
+    fn a_desktop_app_that_cannot_be_found_out_about_is_refused_before_the_question() {
+        const LINE: &str = "whether the desktop app is installed is not known";
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        test_install(&root);
+        let record = root.join("client").join(crate::update::APP_RECORD);
+        let ask = || {
+            let folders = Folders { generations: root.join("generations"), state: root.join("state") };
+            let found = installation_of(&root.join("client/bin/ragon"), folders, None, None, |_| Ok(())).unwrap();
+            let here = Here { fetch: Box::new(|_| anyhow::bail!("no release here")), ..found.unwrap() };
+            let before = files(&root.join("client/bin"));
+            let (code, out) = asked_to_set_up(&[SET_UP], true, here, Some(N));
+            assert_eq!((code, out.lines().count()), (1, 1), "{out}");
+            assert!(out.contains("Nothing was changed") && !out.contains("[y/N]"), "{out}");
+            assert_eq!(files(&root.join("client/bin")), before);
+            assert!(!root.join("state").exists() && !root.join("generations").exists());
+            out
+        };
+        let mut wrong = Vec::new();
+        let mut expect = |what: &str, refused: bool| {
+            let out = ask();
+            if out.contains(LINE) != refused {
+                wrong.push(format!("{what}: {out}"));
+            }
+        };
+        expect("no record", false);
+        let gone = root.join("Ragon.app").display().to_string();
+        let path = |app: &str| format!("path={app}\nversion=v{N}\n").into_bytes();
+        let twice = [path(&gone), path("/another/Ragon.app")].concat();
+        for (what, text, refused) in [
+            ("the app was removed", path(&gone), false),
+            ("empty", Vec::new(), true),
+            ("no path", b"version=v1\n".to_vec(), true),
+            ("no text", b"path=\xff\xfe\n".to_vec(), true),
+            ("a path from nowhere", path("Ragon.app"), true),
+            ("two paths", twice, true),
+            ("a path that no system can look at", path(&format!("{gone}\0")), true),
+        ] {
+            std::fs::write(&record, text).unwrap();
+            expect(what, refused);
+        }
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        expect("a record that cannot be read", true);
+        std::fs::remove_dir(&record).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink("nowhere", &record).unwrap();
+            expect("a record that is a link to nothing", true);
+            std::fs::remove_file(&record).unwrap();
+            std::fs::write(&record, path(&gone)).unwrap();
+            symlink("elsewhere", &gone).unwrap();
+            expect("an app that is a link to nothing", true);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// Tracker #2664: a kept version looks for its installation before anything is started, stopped or
     /// removed. What a user wrote there is not read, neither for it nor for another installation.
     #[test]

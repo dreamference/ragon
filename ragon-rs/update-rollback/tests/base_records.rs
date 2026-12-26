@@ -228,6 +228,7 @@ fn every_unfinished_step_of_the_earlier_version_is_finished() {
                     _ => {}
                 }
                 assert!(machine.running.is_some() && machine.open, "{at}");
+                earlier::reads(machine, &at);
             }
             if machine.layout.record().exists() {
                 assert_eq!(machine.record().state, State::Stable, "{at}");
@@ -468,6 +469,79 @@ fn an_operation_that_the_earlier_version_began_is_finished_for_its_reader() {
         "held-rollback",
     ] {
         assert!(seen.contains(name), "{name} is not in {seen:?}");
+    }
+}
+
+/// A set-up of the earlier version that only waits for its restart. Meanwhile an older updater replaced
+/// `files` of the installed programs, so the set-up fails.
+fn failed_earlier(root: &Path, files: usize) -> Machine {
+    let mut machine = Machine::before_set_up(root);
+    assert_eq!(machine.adopt(true), Ok(Outcome::Restart));
+    assert_eq!(mapped(&machine), "adopting-boot");
+    let _ = fs::remove_file(machine.layout.state.join("record-more.json"));
+    earlier::reads(&machine, "set up");
+    machine.closed = false;
+    machine.old_updater(N1, files).unwrap();
+    machine.closed = true;
+    machine.restart();
+    machine
+}
+
+/// Tracker #1867: this version takes such a set-up back, or keeps its copy. The programs at the old paths
+/// are the earlier version's and ask the record at every start, so they have to read each step of that too,
+/// wherever the power fails.
+#[test]
+fn a_set_up_of_the_earlier_version_that_fails_never_stops_its_reader() {
+    let seen = RefCell::new(BTreeSet::new());
+    for files in [1, usize::MAX] {
+        let prepare = |root: &Path| failed_earlier(root, files);
+        let resume = |machine: &mut Machine| {
+            let done = machine.resume();
+            earlier::reads(machine, &format!("{files} files, done"));
+            done
+        };
+        let points = at_every_point(prepare, resume, |machine, point| {
+            for again in 0..3 {
+                let at = format!("{files} files, point {point}, start {again}");
+                earlier::reads(machine, &at);
+                if machine.layout.record().exists() {
+                    let state = format!("{:?}", machine.record().state);
+                    seen.borrow_mut().insert(state);
+                }
+                assert!(
+                    machine.whole_generation(N).is_some() || machine.whole_old().is_some(),
+                    "{at}"
+                );
+                machine.restart();
+                let _ = machine.resume();
+                assert!(machine.running.is_some() && machine.open, "{at}");
+            }
+        });
+        assert!(points > 3, "{files} files: {points}");
+    }
+    let seen = seen.into_inner();
+    for state in ["Kept", "Fallback", "Leaving"] {
+        assert!(seen.contains(state), "{state} is not in {seen:?}");
+    }
+}
+
+/// The record says by itself that the set-up failed. Without the file beside it the rest is unknown, and
+/// then nothing is taken for an answer of the installed version, so the only whole copy stays.
+#[test]
+fn a_failed_set_up_is_known_by_its_record_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = failed_earlier(root.path(), 1);
+    let more = machine.layout.state.join("record-more.json");
+    for start in 0..3 {
+        assert!(matches!(machine.resume(), Ok(Outcome::Kept(_))), "{start}");
+        fs::remove_file(&more).unwrap();
+        earlier::reads(&machine, "without the file");
+        let record = machine.record();
+        assert_eq!(record.state, State::Fallback, "{start}");
+        assert!(record.boot.is_some() && record.tried.is_some(), "{start}");
+        assert_eq!(machine.whole_generation(N).as_deref(), Some(N), "{start}");
+        machine.restart();
+        assert_eq!(machine.running.as_deref(), Some(N), "{start}");
     }
 }
 
