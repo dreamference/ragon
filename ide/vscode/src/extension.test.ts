@@ -977,6 +977,7 @@ describe("native IDE diffs and undo", () => {
       try {
         await check(fixture);
       } finally {
+        vi.restoreAllMocks();
         fixture.dispose();
       }
     }
@@ -1121,6 +1122,86 @@ describe("native IDE diffs and undo", () => {
       await reply(fixture, "accept");
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
     }));
+
+    /**
+     * The servers the host asks for a file from now on. None is reached: a server has no file here, and `Z:` is the
+     * folder `team` of the server `files`.
+     */
+    function askedServers(): string[] {
+      const asked: string[] = [];
+      const missing = (file: string) => Object.assign(new Error(`ENOENT: ${file}`), { code: "ENOENT" });
+      const watch = (on: object, name: string, ofDrive?: (file: string) => string) => {
+        const real = (on as Record<string, (...args: unknown[]) => unknown>)[name];
+        vi.spyOn(on as Record<string, (...args: unknown[]) => unknown>, name).mockImplementation((...args) => {
+          const file = /(?:[A-Za-z]:|\\)\\.*$/.exec(String(args[0]))?.[0] ?? "";
+          if (ofDrive && /^z:/i.test(file)) return ofDrive(file);
+          const server = /^\\\\([^\\]+)/.exec(file)?.[1];
+          if (server === undefined) return real.apply(on, args);
+          asked.push(server);
+          throw missing(file);
+        });
+      };
+      for (const name of ["lstatSync", "statSync", "existsSync", "openSync", "readFileSync"]) watch(fs, name);
+      watch(fs.realpathSync, "native", (file) => `\\\\files\\team${file.slice(2)}`);
+      return asked;
+    }
+
+    const FROM_C = "C:\\work";
+    const ON_SERVER = "\\\\files\\team\\a.txt";
+    test.each<[name: string, unsaved: string, folder: string, change: [file: string, to?: string], taken: boolean, asked: string[], workspace?: string]>([
+      ["a file on a server", "c:\\ws\\open.txt", FROM_C, [ON_SERVER], false, []],
+      ["a file on a server, forward slashes", "c:\\ws\\open.txt", FROM_C, ["//files/team/a.txt"], false, []],
+      ["a file that goes to a server", "c:\\ws\\open.txt", FROM_C, ["a.txt", ON_SERVER], false, []],
+      ["a file of a thread on a server", "c:\\ws\\open.txt", "\\\\files\\team", ["a.txt"], false, []],
+      ["a file on another server than the unsaved one", "\\\\other\\team\\open.txt", FROM_C, [ON_SERVER], false, ["other"]],
+      ["another file on the server of the unsaved one", "\\\\files\\team\\open.txt", FROM_C, ["\\\\FILES\\team\\a.txt"], true, ["files", "FILES"]],
+      ["the unsaved file on a server", ON_SERVER, FROM_C, [ON_SERVER], false, ["files"]],
+      ["another file on the server a drive stands for", "Z:\\open.txt", FROM_C, [ON_SERVER], true, ["files"]],
+      ["the unsaved file on the server a drive stands for", "Z:\\a.txt", FROM_C, [ON_SERVER], false, ["files"]],
+      ["a file on the server of the workspace", "c:\\ws\\open.txt", FROM_C, [ON_SERVER], true, ["files"], "\\\\files\\team"],
+      ["a file on a drive", "c:\\ws\\open.txt", FROM_C, ["a.txt"], true, []],
+    ])("with unsaved edits elsewhere, only a server the editor has open is asked: %s", (_name, unsaved, folder, [file, to], taken, servers, workspace) => surface(async (fixture) => {
+      if (workspace !== undefined) registered.workspaceFolders = [{ uri: Uri.file(workspace) }];
+      const editor = new TextEditor(Uri.file(unsaved), "before\n");
+      registered.editors.push(editor);
+      fixture.start("thread", "turn", folder);
+      const asked = askedServers();
+      const request = (id: number) => {
+        fixture.item([{ ...update(file), kind: { type: "update", move_path: to ?? null } }], false);
+        ask(fixture, id);
+      };
+      request(7);
+      editor.type("unsaved");
+      // Nothing is asked before the person says yes.
+      expect(asked).toEqual([]);
+      if (taken) await reply(fixture, "accept");
+      else {
+        await expect(reply(fixture, "accept")).rejects.toThrow("Save or revert");
+        expect(answers(fixture.child)).toEqual([]);
+        await reply(fixture, "decline");
+      }
+      expect([...new Set(asked)].sort()).toEqual([...servers].sort());
+      asked.length = 0;
+      editor.save();
+      request(8);
+      await reply(fixture, "accept", 8);
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: taken ? "accept" : "decline" } }, { id: 8, result: { decision: "accept" } }]);
+      expect(asked).toEqual([]);
+    }, enabled, "win32"));
+
+    test("a change that landed on a server is told only for the file it is", () => surface(async (fixture) => {
+      askedServers();
+      const other = new TextEditor(Uri.file("c:\\ws\\open.txt"), "before\n");
+      const mapped = new TextEditor(Uri.file("Z:\\a.txt"), "before\n");
+      registered.editors.push(other, mapped);
+      fixture.start("thread", "turn", FROM_C);
+      other.type("unsaved");
+      fixture.item([update(ON_SERVER)], true);
+      expect(registered.warnings).toEqual([]);
+      mapped.type("unsaved");
+      fixture.item([update(ON_SERVER)], true);
+      expect(registered.warnings).toEqual([fillText(STRINGS.dirtyLanded, { files: mapped.document.uri.fsPath })]);
+    }, enabled, "win32"));
 
     test("a move target, a linked name, a notebook tab and an unknown change are guarded too", () => surface(async (fixture) => {
       const real = local(fixture, "real.txt");
@@ -1510,6 +1591,15 @@ describe("native IDE diffs and undo", () => {
         test.each(GOOD_NAMES[part])("taken with %j", (name) => surface((fixture) => everywhere(fixture, name, true), setting, "win32"));
         test.each(BAD_NAMES[part])("refused with %s: %j", (_fault, name) => surface((fixture) => everywhere(fixture, name, false), setting, "win32"));
       });
+
+      test.each(GOOD_NAMES.server)("paths on Windows, no server is asked for a change that names it: %j", (name) => surface(async (fixture) => {
+        const asked = askedServers();
+        fixture.start("on-windows", "turn", "C:\\work");
+        for (const file of startingPaths("server", name)) await asksAbout(fixture, "on-windows", file, "C:\\good.txt", true);
+        fixture.start("in-folder", "turn", `\\\\${name}\\team`);
+        await asksAbout(fixture, "in-folder", "a.txt", "D:\\good.txt", true);
+        expect(asked).toEqual([]);
+      }, setting, "win32"));
 
       test.each(BAD_DRIVES)("paths on Windows, no letter of a drive: %j", (file) => surface(async (fixture) => {
         fixture.start("on-windows", "turn", "C:\\work");
