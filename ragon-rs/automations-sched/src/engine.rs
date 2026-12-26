@@ -796,6 +796,10 @@ impl Scheduler {
                 report.skipped.push((pending.automation_id, reason.to_string()));
                 None
             }
+            Err(err) if self.in_the_trash(&pending.automation_id) => {
+                report.errors.push(format!("{}: run now ended ({reason}) without a record: {err}", pending.automation_id));
+                None
+            }
             Err(err) => {
                 report.errors.push(format!("{}: run now ended ({reason}); its record is written later: {err}", pending.automation_id));
                 pending.in_line = false;
@@ -803,6 +807,11 @@ impl Scheduler {
                 Some(pending)
             }
         }
+    }
+
+    /// An automation moved to the trash took its records along; the store writes none for it any more.
+    fn in_the_trash(&self, id: &str) -> bool {
+        [self.store.automation_dir(id), self.store.sidecar_dir(id)].iter().all(|dir| matches!(dir.try_exists(), Ok(false)))
     }
 
     fn skipped_manual(&self, pending: &Pending, now_ms: i64, reason: &str) -> RunRecord {
@@ -969,7 +978,9 @@ impl Scheduler {
                     Ok(()) => {}
                     Err(err) => {
                         report.errors.push(format!("{}: {err}", record.automation_id));
-                        keep.push(pending);
+                        if !self.in_the_trash(&pending.automation_id) {
+                            keep.push(pending);
+                        }
                     }
                 }
                 continue;
