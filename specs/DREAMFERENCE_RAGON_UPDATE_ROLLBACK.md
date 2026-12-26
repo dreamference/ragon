@@ -174,11 +174,37 @@ The same service starts containers by the launch record (§3), so that a version
 - Before a version is left, every container above is written to `containers.json` in the folder of its saved copies: the ID of its image, its arguments, environment, folders and networks, whether it ran, and the models that its arguments name, each with its revision. The arguments can hold a token, so only root may read the file. The image gets the tag `ragon-kept/<container>:<generation>`, which the clean-up of unused images leaves alone. The tag goes with the generation.
 - A model is named by a snapshot folder, or by a repository name with `--revision`. Without that option the revision is the one that `refs/main` of the model cache names. A repository name stays in the arguments, because it can also be the name under which the model is served. `HF_HUB_OFFLINE=1` is set for every container that names a model.
 - The check of a rollback looks for these images and models, and not for those that the release names.
-- When the version is back, the service compares by container ID. A container that is still there is only started. One that was replaced is stopped, removed and made again by the ID of its image, through Docker's socket, which never pulls. A container that a person has made since stays.
-- Before anything is removed, the image, the folders and the revisions must be there. What is missing is named, that container stays down, and the others start. The next start of the service tries again.
+- When the version is back, the service compares by container ID. A container that is still there is only started. One that was replaced is stopped, removed and made again by the ID of its image, through Docker's socket, which never pulls. The new one has the label `ragon.generation` with the version whose list asked for it. The service removes only the container whose ID the list names. Any other one under that name stays as it is, also if it was never started: the service names it and gives the entry up.
+- `containers.wanted` is the one list of what is still to be put back. Whoever reads and writes it, an update or the service, holds `containers.lock` for the whole step, and the service asks the record before each container. An entry goes when its container is in place and its start was done or is not wanted any more; the file goes with the last entry.
+- Before anything is removed, the image, the folders, the volumes and the revisions must be there. A volume without a name of its own comes back by the name that Docker gave it. What is missing is named, that container stays down, and the others start. The next start of the service tries again.
 - A container that only the other version made is not removed. It stays down as if a person had stopped it.
-- An update stops containers, which afterwards looks like the stop of a person. So what was written down when the version was left decides which ones run again, also for a new version, which has no containers of its own yet, and for a version whose rollback failed.
+- An update stops containers, which afterwards looks like the stop of a person. So what was written down when the version was left decides which ones run again, also for a new version, which has no containers of its own yet, and for a version whose rollback failed. What was decided later wins: a stop by the guard against a full memory or by a person, and a restart policy that a person took away. Between the note and the return of the version a stop by a person cannot be told from the one of the update.
+- Such a start counts for `on-failure:<number>` as any other one. A container that ran is started once more even if the number is used up, because it had not crashed.
+- An undo of the set-up puts back what is still on the list before it gives the restart policies back. In its last run, in a later boot, an entry that still cannot be put back goes if the container that it would replace is there: that one stays, and the service says so. If that one is gone, or the entry's own container does not start, the entry stays, and the undo ends only when it is served. The message names the file to remove for whoever wants to do without the container.
+- Docker makes what a list says with every right. So `containers.wanted`, and the `containers.json` of a version, are read only if nobody but an administrator can write them. Otherwise the run ends with an error that names the file, and touches no container.
 - A container that was made again shows the ID of its image, and not the name, in `docker inspect`.
+
+The states of an entry of `containers.wanted`, by what has its name when a run looks. The tests are in `ragon-rs/update-rollback/tests/units.rs`.
+
+| What has the name | What the run does | The entry | Test |
+|---|---|---|---|
+| The container that was written down | starts it if it ran | goes | `an_update_or_a_return_starts_the_containers_that_it_stopped` |
+| The same, stopped later by the memory guard | nothing | goes | `a_stop_by_the_memory_guard_wins_over_what_was_written_down` |
+| The same, stopped later by a person | nothing | goes | `a_stop_by_a_person_wins_over_what_was_written_down` |
+| The same, without its policy since | nothing | goes | `a_policy_that_a_person_took_away_wins_over_what_was_written_down` |
+| The same, after a crash with one start left | starts it, and counts that | goes | `a_pending_start_counts_for_the_policy` |
+| The same, and it does not start | says why | stays | `the_undo_keeps_a_container_on_the_list_until_it_has_started` |
+| The container that the list names for removal | removes it, makes the old one, starts it if it ran | goes | `a_version_that_comes_back_gets_its_own_containers`, `a_container_that_is_made_again_has_its_anonymous_volumes` |
+| The same, and an image, a folder, a volume or a revision is missing | says what, removes nothing | stays | `a_container_that_cannot_be_put_back_says_why_and_keeps_no_other_down` |
+| The same, in the last run of the undo | says why, and that one keeps its place | goes | `the_undo_gives_a_container_up_in_the_next_boot` |
+| Nothing: a run was cut off after the removal | makes it | goes | `the_undo_makes_a_container_whose_return_was_interrupted` |
+| Nothing, and it cannot be made | says why, also in the last run of the undo | stays | `the_undo_keeps_a_missing_container_on_the_list_until_it_is_made` |
+| One that an earlier run has made and started | nothing | goes | `an_entry_that_was_already_served_changes_nothing` |
+| Any other container | leaves it alone and says so | goes | `a_container_that_a_person_made_and_never_started_is_left_alone` |
+| Anything, while the record lets nothing start | nothing | stays | `the_list_waits_while_the_record_lets_nothing_start` |
+| Anything, while another run holds the lock | waits, then refuses | stays | `an_update_waits_for_a_run_that_puts_containers_back` |
+| Anything, when the version is left again | the next list takes the entry over | moves | `a_run_between_the_two_notes_of_an_update_loses_nothing` |
+| Anything, in a list that a user could have written | refuses | stays | `a_list_of_containers_that_a_user_could_have_written_is_refused` |
 
 **Open:** a node that gets Docker only after the set-up, whose next update refuses and names the missing service.
 
