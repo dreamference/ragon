@@ -92,6 +92,10 @@ describe("the one rule of the account gate (#4314)", () => {
     const kept: { token: string | null } = { token: null };
     vi.stubGlobal("localStorage", { getItem: () => kept.token });
     const session = { accounts: true, local: false, signedIn: true, reachable: true, apiKey: false, role: "user", user: "ann" };
+    vi.stubGlobal("location", { origin: "null" });
+    expect(await webWindowOwner(session)).toBeNull();
+    vi.stubGlobal("location", { origin: "https://node.example" });
+    expect(await webWindowOwner({ ...session, user: "" })).toBeNull();
     const [ann1, bob1] = await Promise.all([webWindowOwner(session), webWindowOwner({ ...session, user: "bob" })]);
     expect([ann1 === null, bob1 === null, ann1 === bob1]).toEqual([false, false, false]);
     expect([await webWindowOwner("refused"), await webWindowOwner(null)]).toEqual([null, null]);
