@@ -287,6 +287,7 @@ export const en = localized({
   startOtherPortEffect: (node: string, port: number) => msg("Start the model server on {node} on port {port} instead of the busy one. Clients of the old port must be pointed at the new one.", { node, port: String(port) }),
   startRetryNoGate: "The model gate will be off.",
   serverControlsUnavailable: "Server lifecycle jobs are unavailable on this node.",
+  primaryUnknown: "This node does not say which node is the primary, so actions for the whole fleet are not offered.",
   serverUnsafe: "The host safety check refused to load the model.",
   port: "Server port", name: "Account", choose: "Choose a value", sampleAccount: "sample-account",
   stopEffect: (node: string, port?: number) => port
@@ -298,7 +299,7 @@ export const en = localized({
   inviteLink: "Invite link", sampleInvite: "sample-invite-value", stepNeeded: "This action needs your password again.",
   jobLog: "Stopping the sample server.", channel: "Chat", sampleChannel: "sample-chat",
   uploadLimit: (bytes: number) => msg("Choose a file of at most {bytes} bytes.", { bytes: String(bytes) }),
-  tagSet: "Add tag", tagRemove: "Remove tag", fleetRun: "Run on fleet",
+  tagSet: "Add tag", tagRemove: "Remove tag", fleetRun: "Run on fleet", fleetSelected: "selected nodes",
   cleanStorage: "Clean storage", backupNow: "Back up now", updateRun: "Update node",
   tag: "Tag", targetNode: "Node", cleanKind: "Clean-up kind", fleetAction: "Fleet action",
   tagSetEffect: (tag: string, target: string) => msg("Add tag {tag} to {target}.", { tag, target }),

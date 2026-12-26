@@ -333,7 +333,8 @@ describe("A27 model server production projection", () => {
       { node: "member", action: "status", inputs: {} },
       { node: "member", action: "server.logs", inputs: { lines: 30 } },
     ]);
-    expect(transport.catalogue("member")).toEqual([]);
+    expect(transport.catalogue("member").map(action => action.id)).toEqual(["server.start", "server.stop"]);
+    // Before the first status answer the port is not known, so Stop is still off.
     const html = render(h(AdminPage, {
       area: "server", node: transport.nodes[1], session: admin, transport, openJob: noop,
     }));

@@ -67,7 +67,7 @@ describe("NightController", () => {
     await c.setWindow("23:00-05:00");
     expect(n1.calls).toContain("window");
     expect(n1.state.window).toBe("23:00-05:00");
-    expect(c.state.message).toBe(en.saved);
+    expect(c.state.message).toBe("The hours are set.");
   });
 
   it("togglePause pauses when live and resumes when paused", async () => {
@@ -78,9 +78,11 @@ describe("NightController", () => {
     expect(n1.calls).toContain("pause");
     expect(n1.state.pausedUntil).toBe("8h");
     expect(c.state.status?.pausedUntil).toBe("8h");
+    expect(c.state.message).toBe("Night Shift is paused.");
     await c.togglePause();
     expect(n1.calls).toContain("resume");
     expect(n1.state.pausedUntil).toBeUndefined();
+    expect(c.state.message).toBe("Night Shift is resumed.");
   });
 
   it("readReport stores the body when the name is listed", async () => {
