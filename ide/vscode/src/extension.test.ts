@@ -11,7 +11,7 @@ import { shownChanges } from "../../../desktop/shared/shown-changes";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
 import { FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, window, window as editorWindow, workspace } from "../test/mocks/vscode";
 import { ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND } from "./approvals";
-import { BEFORE_SCHEME, diffPathKey, OPEN_DIFF_COMMAND, PROPOSED_SCHEME, UNDO_TURN_COMMAND } from "./diff";
+import { BEFORE_SCHEME, diffPathKey, OPEN_DIFF_COMMAND, PROPOSED_SCHEME, UNDO_TURN_COMMAND, type DiffSystem } from "./diff";
 import type { Watch } from "./account";
 import {
   ACCOUNT_UPDATED_FRAME,
@@ -819,14 +819,16 @@ test("with a workspace folder open the context socket starts and is disposed wit
 });
 
 describe("native IDE diffs and undo", () => {
-  function withSurface(setting: string | null, platform?: NodeJS.Platform, requirements?: string) {
+  /** `windows`: a workspace that is no folder of this machine, and the system that has it. */
+  function withSurface(setting: string | null, platform?: NodeJS.Platform, windows?: { root: string; system: DiffSystem }, requirements?: string) {
     const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-native-diff-")));
-    const root = path.join(temp, "workspace");
+    const folder = path.join(temp, "workspace");
+    const root = windows?.root ?? folder;
     const home = path.join(temp, "config");
-    fs.mkdirSync(root);
+    fs.mkdirSync(folder);
     // Its own repository root: a turn's diff names files from the nearest `.git` above (diff.ts), and a
     // host may have a stray one in the temporary folder (#3716).
-    fs.writeFileSync(path.join(root, ".git"), "");
+    fs.writeFileSync(path.join(folder, ".git"), "");
     fs.mkdirSync(home);
     if (setting !== null) fs.writeFileSync(path.join(home, "config.toml"), setting);
     if (requirements !== undefined) fs.writeFileSync(path.join(home, "requirements.toml"), requirements);
@@ -838,6 +840,7 @@ describe("native IDE diffs and undo", () => {
     activate(context, {
       ...harness.options,
       platform,
+      diffSystem: windows?.system,
       locale: () => registered.language,
       workspaceFolder: () => root,
       findRagon: () => ({ path: executable, via: "path" }),
@@ -893,7 +896,7 @@ describe("native IDE diffs and undo", () => {
   });
 
   test("a requirements file that cannot be read is said when the extension starts", () => {
-    const fixture = withSurface(enabled, undefined, "[features\n");
+    const fixture = withSurface(enabled, undefined, undefined, "[features\n");
     try {
       const file = path.join(fixture.temp, "config", "requirements.toml");
       expect(registered.warnings).toEqual([expect.stringContaining(`Ragon could not read ${file}`)]);
@@ -2384,6 +2387,122 @@ describe("native IDE diffs and undo", () => {
     } finally {
       fixture.dispose();
     }
+  });
+
+  describe("the files of a Windows child", () => {
+    const ROOT = "c:\\ws";
+    /**
+     * The real session on Windows, by the system handed to it: Windows paths, and a disk that has only the folder
+     * `C:\\ws`, which is `disk` here. As on Windows, Node finds a path without its drive by the folder of the process.
+     */
+    async function onWindows(check: (fixture: ReturnType<typeof withSurface>, disk: string) => Promise<void>) {
+      const disk = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-windows-disk-")));
+      const win = path.win32;
+      const real = (file: string) => {
+        const inside = /^c:\\ws(?:\\(.*))?$/i.exec(win.normalize(file));
+        if (!inside) throw Object.assign(new Error(`ENOENT: ${file}`), { code: "ENOENT" });
+        return path.join(disk, ...(inside[1] ?? "").split("\\"));
+      };
+      const system: DiffSystem = {
+        windows: true,
+        path: { ...win, resolve: (...parts) => win.resolve("C:\\ws", ...parts) },
+        lstat: (file) => fs.lstatSync(real(file), { bigint: true }),
+        realpath: (file) => win.join("C:\\ws", path.relative(disk, fs.realpathSync.native(real(file))).split(path.sep).join("\\")),
+        exists: (file) => /^c:\\ws(?:\\|$)/i.test(file) && fs.existsSync(real(file)),
+        open: (file, flags) => fs.openSync(real(file), flags),
+      };
+      for (const folder of ["src", "lib"]) {
+        fs.mkdirSync(path.join(disk, folder));
+        fs.writeFileSync(path.join(disk, folder, "a.txt"), "before\n");
+      }
+      fs.writeFileSync(path.join(disk, ".git"), "");
+      const fixture = withSurface(enabled, "win32", { root: ROOT, system });
+      try {
+        await check(fixture, disk);
+      } finally {
+        fixture.dispose();
+        fs.rmSync(disk, { recursive: true, force: true });
+      }
+    }
+    const openFile = (file: string, text: string) => {
+      const editor = new TextEditor(Uri.file(file), text);
+      registered.editors.push(editor);
+      return editor;
+    };
+    const run = (id: string) => registered.commands.get(id)!();
+    const diffs = () => registered.executions.filter(({ id }) => id === "vscode.diff" || id === "vscode.changes");
+    const sides = () => {
+      const [left, right] = diffs().at(-1)!.args as Uri[];
+      return [registered.providers.get(BEFORE_SCHEME)!.provideTextDocumentContent(left), registered.providers.get(PROPOSED_SCHEME)!.provideTextDocumentContent(right)];
+    };
+
+    test.each<[folder: string, file: string]>([
+      ["C:\\ws", "src\\a.txt"], ["C:\\ws", "src/a.txt"], ["c:/ws", "src\\a.txt"], ["C:\\ws", "C:\\ws\\src\\a.txt"], ["C:\\ws", "c:/ws/src/a.txt"],
+      ["C:\\ws", "C:src\\a.txt"], ["C:\\ws\\src", "a.txt"], ["C:\\ws\\lib", "\\ws\\src\\a.txt"],
+    ])("a change opens as a diff and its undo is in that file: from %j, %j", (folder, file) => onWindows(async (fixture, disk) => {
+      const wanted = openFile("c:\\ws\\src\\a.txt", "after\n");
+      const other = openFile("c:\\ws\\lib\\a.txt", "after\n");
+      fixture.start("thread", "turn", folder);
+      fixture.item([update(file)], false);
+      await run(OPEN_DIFF_COMMAND);
+      expect(diffs()).toHaveLength(1);
+      expect(sides()).toEqual(["before\n", "after\n"]);
+      for (const name of ["src", "lib"]) fs.writeFileSync(path.join(disk, name, "a.txt"), "after\n");
+      fixture.item([update(file)], true);
+      fixture.finish();
+      await run(OPEN_DIFF_COMMAND);
+      expect(diffs()).toHaveLength(2);
+      expect(diffs()[1].args[2]).toBe("src\\a.txt");
+      await run(UNDO_TURN_COMMAND);
+      expect(wanted.document.getText()).toBe("before\n");
+      expect(other.document.getText()).toBe("after\n");
+    }));
+
+    test.each(["\\ws", "/ws", "\\ws\\src", "ws", "C:ws", "C:", "C:.", "\\\\?\\C:\\ws", "\\??\\C:\\ws", "D:\\ws", ""])(
+      "a thread whose folder does not say it is in the workspace gives no diff and no edit: %j", (folder) => onWindows(async (fixture, disk) => {
+        const editors = ["src", "lib"].map((name) => openFile(`c:\\ws\\${name}\\a.txt`, "after\n"));
+        const files = ["a.txt", "src\\a.txt", "\\ws\\src\\a.txt", "C:\\ws\\src\\a.txt"];
+        for (const [index, file] of files.entries()) {
+          for (const name of ["src", "lib"]) fs.writeFileSync(path.join(disk, name, "a.txt"), "before\n");
+          fixture.start("unclear", `turn-${index}`, folder);
+          fixture.item([update(file)], false, "unclear", `turn-${index}`);
+          await run(OPEN_DIFF_COMMAND);
+          for (const name of ["src", "lib"]) fs.writeFileSync(path.join(disk, name, "a.txt"), "after\n");
+          fixture.item([update(file)], true, "unclear", `turn-${index}`);
+          fixture.finish("completed", "unclear", `turn-${index}`);
+          await run(OPEN_DIFF_COMMAND);
+          await run(UNDO_TURN_COMMAND);
+        }
+        expect(diffs()).toEqual([]);
+        expect(registered.edits).toEqual([]);
+        expect(editors.map(({ document }) => document.getText())).toEqual(["after\n", "after\n"]);
+        // The same change from a folder that says so, in the same session.
+        fixture.start("thread", "turn", "C:\\ws");
+        fixture.item([update("src\\a.txt")], true);
+        fixture.finish();
+        await run(OPEN_DIFF_COMMAND);
+        expect(diffs()).toHaveLength(1);
+        await run(UNDO_TURN_COMMAND);
+        expect(editors.map(({ document }) => document.getText())).toEqual(["before\n", "after\n"]);
+      }));
+
+    test.each([
+      "D:src\\a.txt", "C:\\other\\a.txt", "\\src\\a.txt", "..\\ws\\src\\a.txt", ".\\src\\a.txt", "\\\\files\\team\\a.txt", "\\\\files@SSL\\team\\a.txt",
+      "\\\\?\\C:\\ws\\src\\a.txt", "src\\a.txt.", "src\\a.txt ", "src\\a.txt::$DATA", "src\\nul", "src.\\a.txt",
+    ])("a change that names no file of the workspace gives no diff and no edit: %j", (file) => onWindows(async (fixture, disk) => {
+      const editor = openFile("c:\\ws\\src\\a.txt", "after\n");
+      fixture.start("thread", "turn", "C:\\ws");
+      fixture.item([update(file)], false);
+      await run(OPEN_DIFF_COMMAND);
+      fs.writeFileSync(path.join(disk, "src", "a.txt"), "after\n");
+      fixture.item([update(file)], true);
+      fixture.finish();
+      await run(OPEN_DIFF_COMMAND);
+      await run(UNDO_TURN_COMMAND);
+      expect(diffs()).toEqual([]);
+      expect(registered.edits).toEqual([]);
+      expect(editor.document.getText()).toBe("after\n");
+    }));
   });
 
   test("native path comparison folds only the Windows drive letter", () => {
