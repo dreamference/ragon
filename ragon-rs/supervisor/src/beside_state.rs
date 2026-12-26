@@ -1876,16 +1876,15 @@ mod tests {
     #[test]
     fn rule_a_service_state_that_is_absent_unknown_or_unreadable_is_refused_before_anything() {
         let unread = || Err("QueryServiceStatusEx: Access is denied.".to_string());
-        let states: [(&dyn Fn() -> Result<Option<&'static str>, String>, &str); 4] = [
-            (&|| Ok(None), "is not installed"),
-            (&|| Ok(Some("unknown")), "\"unknown\""),
-            (&|| Ok(Some("")), "is in a state"),
-            (&unread, "Access is denied"),
-        ];
-        for (state, says) in states {
+        for (state, says) in [
+            (Ok(None), "is not installed"),
+            (Ok(Some("unknown")), "\"unknown\""),
+            (Ok(Some("")), "is in a state"),
+            (unread(), "Access is denied"),
+        ] {
             // Also with no sidecar at all: the rules of the firewall are made then too.
             for plans in [1, 0] {
-                let (done, changed, ruled) = by_state("rule-state", plans, state);
+                let (done, changed, ruled) = by_state("rule-state", plans, || state.clone());
                 let why = done.expect_err("accepted");
                 assert!(why.contains(says) && why.contains("ragon-node"), "{why}");
                 assert!(changed.is_empty() && !ruled, "{why}");

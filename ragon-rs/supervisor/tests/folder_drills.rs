@@ -10,12 +10,22 @@
 //!
 //! They run the programs of this build. `RAGON_DRILL_PROGRAMS` names a folder with others, for drills
 //! that run on another machine than the one that built them; each run prints the SHA-256 of what it ran.
+//!
+//! Whatever a drill makes has an owner (`owned/mod.rs`): a name that is there already stops the drill, and
+//! what it made is taken away again and looked for, also when it stops half-way. `LEFT` names what stayed,
+//! `AFTER A RESTART` what Windows holds until one. `RAGON_DRILL_RUN` is the part of every name that tells
+//! one run from another.
 #![cfg(windows)]
+
+mod owned;
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+use owned::{Away, Owned, may};
 
 const SYSTEM: &str = "S-1-5-18";
 const ADMINISTRATORS: &str = "S-1-5-32-544";
@@ -32,7 +42,7 @@ fn said(out: &Output) -> String {
 }
 
 /// PowerShell, with what it needs in the environment, so that nothing is quoted twice or printed.
-fn powershell(script: &str, with: &[(&str, &str)]) -> String {
+fn asked(script: &str, with: &[(&str, &str)]) -> Result<String, String> {
     let out = Command::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -42,9 +52,126 @@ fn powershell(script: &str, with: &[(&str, &str)]) -> String {
         ])
         .envs(with.iter().copied())
         .output()
-        .unwrap();
-    assert!(out.status.success(), "{script}: {}", said(&out));
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+        .map_err(|e| format!("powershell: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{script}: {}", said(&out)));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn powershell(script: &str, with: &[(&str, &str)]) -> String {
+    asked(script, with).unwrap_or_else(|why| panic!("{why}"))
+}
+
+/// Whether `script`, which prints a number, finds any.
+fn some(script: &str, with: &[(&str, &str)]) -> Result<bool, String> {
+    let found = asked(script, with)?;
+    let found: u32 = found
+        .parse()
+        .map_err(|_| format!("{script}: no number: {found}"))?;
+    Ok(found > 0)
+}
+
+fn is_there(place: &Path) -> Result<bool, String> {
+    match place.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// `sc.exe` by its exit code: 1060 is ERROR_SERVICE_DOES_NOT_EXIST.
+fn is_service(name: &str) -> Result<bool, String> {
+    let out = Command::new("sc.exe").args(["query", name]).output();
+    let out = out.map_err(|e| format!("sc.exe: {e}"))?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1060) => Ok(false),
+        _ => Err(said(&out)),
+    }
+}
+
+/// Waits up to `seconds` for `there` to say that it is gone.
+fn goes(there: impl Fn() -> Result<bool, String>, seconds: u64) -> Result<bool, String> {
+    let since = Instant::now();
+    while there()? {
+        if since.elapsed() > Duration::from_secs(seconds) {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Ok(true)
+}
+
+/// Stops and deletes a service, whatever its own program made of that.
+fn delete_service(name: &str) -> Result<Away, String> {
+    if is_service(name)? {
+        let mut told = String::new();
+        for verb in ["stop", "delete"] {
+            let out = Command::new("sc.exe").args([verb, name]).output();
+            told += &said(&out.map_err(|e| format!("sc.exe: {e}"))?);
+        }
+        if !goes(|| is_service(name), 30)? {
+            return Err(told);
+        }
+    }
+    Ok(Away::Gone)
+}
+
+/// Deletes a folder that the drill made, whatever the lists in it say by now.
+fn delete_folder(folder: &Path) -> Result<Away, String> {
+    if std::fs::remove_dir_all(folder).is_err() {
+        for (program, words) in [
+            ("takeown", &["/a", "/r", "/d", "y", "/f"][..]),
+            ("icacls", &["/reset", "/t", "/c", "/q"][..]),
+        ] {
+            let mut run = Command::new(program);
+            if program == "icacls" {
+                run.arg(folder).args(words);
+            } else {
+                run.args(words).arg(folder);
+            }
+            let _ = run.output();
+        }
+        std::fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
+    }
+    Ok(Away::Gone)
+}
+
+const PROFILES: &str =
+    "@(Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $env:DRILL_SID }).Count";
+
+/// Deletes the profile that Windows made for the account `sid`. The one of a service's account stays loaded
+/// until a restart once the service ran, and is not deleted before.
+fn delete_profile(sid: &str) -> Result<Away, String> {
+    let with = [("DRILL_SID", sid)];
+    let delete = "Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $env:DRILL_SID } | Remove-CimInstance";
+    let mut tried = asked(delete, &with);
+    for _ in 0..5 {
+        if tried.is_ok() {
+            return Ok(Away::Gone);
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        tried = asked(delete, &with);
+    }
+    let loaded = "@(Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $env:DRILL_SID -and $_.Loaded }).Count";
+    match tried {
+        Err(_) if sid.starts_with("S-1-5-80-") && some(loaded, &with)? => {
+            Ok(Away::AfterRestart(format!("profile {sid}")))
+        }
+        tried => tried.map(|_| Away::Gone),
+    }
+}
+
+/// What tells the names of this run from any other's: eight hexadecimal digits.
+fn run_name() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let new = || {
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish() as u32
+    };
+    std::env::var("RAGON_DRILL_RUN").unwrap_or_else(|_| format!("{:08x}", new()))
 }
 
 fn icacls(place: &Path, args: &[&str]) {
@@ -120,10 +247,19 @@ impl Claims {
         holds
     }
 
-    fn end(self) {
+    /// Says how the drill ended once everything of it is taken away: the line is its last word, and what is
+    /// left fails it as a broken claim does.
+    fn end(self, node: Node) {
+        let left = node.things.end();
         let broken = self.broken.into_inner();
-        println!("drill {}: ended, {} broken", self.drill, broken.len());
+        println!(
+            "\ndrill {}: ended, {} broken, {} left",
+            self.drill,
+            broken.len(),
+            left.len()
+        );
         assert!(broken.is_empty(), "{broken:#?}");
+        assert!(left.is_empty(), "left: {left:#?}");
     }
 }
 
@@ -135,18 +271,56 @@ struct Person {
 }
 
 impl Person {
-    fn new(kind: &str, administrator: bool) -> Self {
-        let name = format!("rg-{kind}-{}", std::process::id());
+    /// Made, then put in its group: an account that did not get that far is taken away as well.
+    fn new(things: &Owned, run: &str, kind: &str, administrator: bool) -> Self {
+        let name = format!("rg-{kind}-{run}");
         let password = powershell("'aA1!' + [guid]::NewGuid().ToString('N')", &[]);
-        let group = if administrator { ADMINISTRATORS } else { USERS };
-        let sid = powershell(
-            "$p = ConvertTo-SecureString $env:DRILL_WORD -AsPlainText -Force; \
-             $u = New-LocalUser -Name $env:DRILL_USER -Password $p; \
-             Add-LocalGroupMember -SID $env:DRILL_GROUP -Member $u; $u.SID.Value",
+        let sid = Rc::new(std::cell::OnceCell::<String>::new());
+        let (named, made, ours) = (name.clone(), sid.clone(), sid.clone());
+        let known = things.make(
+            format!("the account {name}"),
+            move || {
+                some(
+                    "@(Get-LocalUser | Where-Object { $_.Name -eq $env:DRILL_USER }).Count",
+                    &[("DRILL_USER", &named)],
+                )
+            },
+            || {
+                // Windows refuses a name that is there.
+                let sid = asked(
+                    "$p = ConvertTo-SecureString $env:DRILL_WORD -AsPlainText -Force; \
+                     (New-LocalUser -Name $env:DRILL_USER -Password $p).SID.Value",
+                    &[("DRILL_WORD", &password), ("DRILL_USER", &name)],
+                )?;
+                made.set(sid.clone()).map_err(|_| "made twice")?;
+                Ok(sid)
+            },
+            move || {
+                let sid = ours.get().ok_or("its SID is not known")?;
+                asked(
+                    "Remove-LocalUser -SID $env:DRILL_SID",
+                    &[("DRILL_SID", sid)],
+                )?;
+                Ok(Away::Gone)
+            },
+        );
+        let sid = known.unwrap_or_else(|why| panic!("{why}"));
+        let (asked_for, ours) = (sid.clone(), sid.clone());
+        things
+            .expect(
+                format!("the profile of the account {name}"),
+                move || some(PROFILES, &[("DRILL_SID", &asked_for)]),
+                move || delete_profile(&ours),
+            )
+            .unwrap();
+        powershell(
+            "Add-LocalGroupMember -SID $env:DRILL_GROUP -Member (Get-LocalUser -SID $env:DRILL_SID)",
             &[
-                ("DRILL_WORD", &password),
-                ("DRILL_USER", &name),
-                ("DRILL_GROUP", group),
+                ("DRILL_SID", &sid),
+                (
+                    "DRILL_GROUP",
+                    if administrator { ADMINISTRATORS } else { USERS },
+                ),
             ],
         );
         Self {
@@ -183,36 +357,52 @@ impl Person {
         }
     }
 
+    /// Whether this account may do what it `tried` with `place`; what fails for another reason than its
+    /// rights ends the drill, as it says nothing about the node.
+    fn may<T>(&self, place: &Path, tried: std::io::Result<T>) -> bool {
+        may(tried).unwrap_or_else(|why| panic!("cannot tell: {}: {why}", place.display()))
+    }
+
     fn reads(&self, place: &Path) -> bool {
         let folder = place.is_dir();
-        self.does(|| {
+        let tried = self.does(|| {
             if folder {
-                std::fs::read_dir(place).is_ok()
+                std::fs::read_dir(place).map(drop)
             } else {
-                std::fs::read(place).is_ok()
+                std::fs::read(place).map(drop)
             }
-        })
+        });
+        self.may(place, tried)
     }
 
     fn changes(&self, place: &Path) -> bool {
-        let folder = place.is_dir();
-        self.does(|| {
-            if !folder {
-                return std::fs::OpenOptions::new().append(true).open(place).is_ok();
-            }
-            let probe = place.join("probe");
-            std::fs::create_dir(&probe)
-                .map(|()| std::fs::remove_dir(&probe))
-                .is_ok()
-        })
+        if !place.is_dir() {
+            let open = || std::fs::OpenOptions::new().append(true).open(place);
+            return self.may(place, self.does(open));
+        }
+        let probe = place.join("probe");
+        let tried = self.does(|| std::fs::create_dir(&probe));
+        let changes = self.may(place, tried);
+        if changes {
+            // Not by the account: it may be let make one and not take it away.
+            std::fs::remove_dir(&probe).unwrap();
+        }
+        changes
     }
-}
 
-impl Drop for Person {
-    fn drop(&mut self) {
-        let _ = Command::new("net")
-            .args(["user", &self.name, "/delete"])
-            .output();
+    /// Opens `place` with the rights `wanted` and shares all, as a program that is in nobody's way does.
+    fn opens(&self, place: &Path, wanted: u32) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FOLDERS_TOO: u32 = 0x0200_0000; // FILE_FLAG_BACKUP_SEMANTICS
+        let open = || {
+            std::fs::OpenOptions::new()
+                .access_mode(wanted)
+                .share_mode(7)
+                .custom_flags(FOLDERS_TOO)
+                .open(place)
+        };
+        self.does(open)
+            .unwrap_or_else(|e| panic!("not opened: {}: {e}", place.display()))
     }
 }
 
@@ -252,21 +442,37 @@ impl Listed {
     }
 }
 
+const GROUP_ENTRIES: &str = "@(Get-LocalGroupMember -SID 'S-1-5-32-558' | Where-Object { $_.SID.Value -eq $env:DRILL_SID }).Count";
+/// All are read, so that a failure is an error: by their name, none found would be one too.
+const RULES: &str = "@(Get-NetFirewallRule | Where-Object { $_.Name -like \"Ragon-Node-$env:DRILL_NAME-*\" }).Count";
+
 /// A node of its own below `ProgramData`, with its program, its sidecars' descriptors and its folders.
 struct Node {
     base: PathBuf,
     name: String,
     state: PathBuf,
     jobs: Option<PathBuf>,
+    run: String,
+    things: Owned,
 }
 
 impl Node {
     /// `ProgramData` is a folder of the drill's own, so that the node's folder in it is the usual one.
     fn new(kind: &str) -> Self {
-        let base = PathBuf::from(std::env::var_os("ProgramData").unwrap())
-            .join(format!("ragon-folders-{kind}-{}", std::process::id()));
+        let (run, things) = (run_name(), Owned::default());
+        let name = format!("ragon-folders-{kind}-{run}");
+        let base = PathBuf::from(std::env::var_os("ProgramData").unwrap()).join(&name);
+        let (there, away) = (base.clone(), base.clone());
+        things
+            .make(
+                format!("the folder {name}"),
+                move || is_there(&there),
+                || std::fs::create_dir(&base).map_err(|e| e.to_string()),
+                move || delete_folder(&away),
+            )
+            .unwrap_or_else(|why| panic!("{why}"));
         for folder in ["bin", "sidecars", "data"] {
-            std::fs::create_dir_all(base.join(folder)).unwrap();
+            std::fs::create_dir(base.join(folder)).unwrap();
         }
         for (name, built) in [
             (
@@ -296,12 +502,87 @@ impl Node {
         )
         .unwrap();
         let state = base.join(r"data\Ragon\node");
-        Self {
-            name: format!("ragon-folders-{kind}-{}", std::process::id()),
+        let node = Self {
+            name,
             base,
             state,
             jobs: None,
+            run,
+            things,
+        };
+        node.expect_a_service();
+        node
+    }
+
+    /// Owns what an install makes under the node's name, each by itself: an install that is refused or stops
+    /// half-way may have made some of it.
+    fn expect_a_service(&self) {
+        let service_sid = ragon_supervisor::model_inbox::service_sid;
+        let own = |what: String,
+                   there: Box<dyn Fn() -> Result<bool, String>>,
+                   away: Box<dyn Fn() -> Result<Away, String>>| {
+            let done = self.things.expect(what, there, away);
+            done.unwrap_or_else(|why| panic!("{why}"));
+        };
+        let jobs = format!("{}-jobs", self.name);
+        for service in [&self.name, &jobs] {
+            let (there, away) = (service_sid(service), service_sid(service));
+            own(
+                format!("the profile of the service {service}"),
+                Box::new(move || some(PROFILES, &[("DRILL_SID", &there)])),
+                Box::new(move || delete_profile(&away)),
+            );
         }
+        let (there, away) = (self.service(), self.service());
+        own(
+            format!("the counters' group entry of {}", self.name),
+            Box::new(move || some(GROUP_ENTRIES, &[("DRILL_SID", &there)])),
+            Box::new(move || {
+                let remove = "Remove-LocalGroupMember -SID 'S-1-5-32-558' -Member $env:DRILL_SID";
+                asked(remove, &[("DRILL_SID", &away)]).map(|_| Away::Gone)
+            }),
+        );
+        let (there, away) = (self.name.clone(), self.name.clone());
+        own(
+            format!("the firewall rules of {}", self.name),
+            Box::new(move || some(RULES, &[("DRILL_NAME", &there)])),
+            Box::new(move || {
+                let remove = "Get-NetFirewallRule | Where-Object { $_.Name -like \"Ragon-Node-$env:DRILL_NAME-*\" } | Remove-NetFirewallRule";
+                asked(remove, &[("DRILL_NAME", &away)]).map(|_| Away::Gone)
+            }),
+        );
+        let (there, away) = (jobs.clone(), jobs.clone());
+        own(
+            format!("the service {jobs}"),
+            Box::new(move || is_service(&there)),
+            Box::new(move || delete_service(&away)),
+        );
+        // Its own uninstall comes first: it takes the others away too.
+        let there = self.name.clone();
+        let (name, program) = (
+            self.name.clone(),
+            self.base.join(r"bin\ragon-supervisor.exe"),
+        );
+        let (words, data) = (self.words(&["uninstall"]), self.base.join("data"));
+        own(
+            format!("the service {name}"),
+            Box::new(move || is_service(&there)),
+            Box::new(move || {
+                let mut run = Command::new(&program);
+                let _ = run.args(&words).env("ProgramData", &data).output();
+                delete_service(&name)
+            }),
+        );
+    }
+
+    fn person(&self, kind: &str, administrator: bool) -> Person {
+        Person::new(&self.things, &self.run, kind, administrator)
+    }
+
+    /// The last word of a drill without claims of its own.
+    fn end(self) {
+        let left = self.things.end();
+        assert!(left.is_empty(), "left: {left:#?}");
     }
 
     fn root(&self) -> &Path {
@@ -387,16 +668,38 @@ impl Node {
             end.display()
         );
         std::fs::write(&script, text).unwrap();
+        let task = format!("the task {}", self.name);
+        let (there, away) = (self.name.clone(), self.name.clone());
+        let made = self.things.make(
+            &task,
+            move || {
+                some(
+                    "@(Get-ScheduledTask | Where-Object { $_.TaskName -eq $env:DRILL_TASK }).Count",
+                    &[("DRILL_TASK", &there)],
+                )
+            },
+            || {
+                // Without -Force it refuses a name that is there.
+                asked(
+                    "$a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ('/d /c \"' + $env:DRILL_FILE + '\"'); \
+                     Register-ScheduledTask -TaskName $env:DRILL_TASK -Action $a -User ($env:COMPUTERNAME + '\\' + $env:DRILL_USER) -Password $env:DRILL_WORD -RunLevel Highest | Out-Null",
+                    &[
+                        ("DRILL_FILE", &script.display().to_string()),
+                        ("DRILL_TASK", &self.name),
+                        ("DRILL_USER", &person.name),
+                        ("DRILL_WORD", &person.password),
+                    ],
+                )
+            },
+            move || {
+                let remove = "Stop-ScheduledTask -TaskName $env:DRILL_TASK; Unregister-ScheduledTask -TaskName $env:DRILL_TASK -Confirm:$false";
+                asked(remove, &[("DRILL_TASK", &away)]).map(|_| Away::Gone)
+            },
+        );
+        made.unwrap_or_else(|why| panic!("{why}"));
         powershell(
-            "$a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ('/d /c \"' + $env:DRILL_FILE + '\"'); \
-             Register-ScheduledTask -TaskName $env:DRILL_TASK -Action $a -User ($env:COMPUTERNAME + '\\' + $env:DRILL_USER) -Password $env:DRILL_WORD -RunLevel Highest | Out-Null; \
-             Start-ScheduledTask -TaskName $env:DRILL_TASK",
-            &[
-                ("DRILL_FILE", &script.display().to_string()),
-                ("DRILL_TASK", &self.name),
-                ("DRILL_USER", &person.name),
-                ("DRILL_WORD", &person.password),
-            ],
+            "Start-ScheduledTask -TaskName $env:DRILL_TASK",
+            &[("DRILL_TASK", &self.name)],
         );
         let since = Instant::now();
         let code = loop {
@@ -410,10 +713,7 @@ impl Node {
             }
             std::thread::sleep(Duration::from_millis(200));
         };
-        powershell(
-            "Unregister-ScheduledTask -TaskName $env:DRILL_TASK -Confirm:$false",
-            &[("DRILL_TASK", &self.name)],
-        );
+        self.things.give_up(&task);
         (code == "0", std::fs::read_to_string(&out).unwrap())
     }
 
@@ -454,25 +754,15 @@ impl Node {
     /// Nothing that runs is left: neither service, nor the counters' group entry, nor a firewall rule.
     fn nothing_is_left(&self) {
         for service in [self.name.clone(), format!("{}-jobs", self.name)] {
-            let query = Command::new("sc.exe")
-                .args(["query", &service])
-                .output()
-                .unwrap();
             assert_eq!(
-                query.status.code(),
-                Some(1060),
+                is_service(&service),
+                Ok(false),
                 "a service is left of a refused install"
             );
         }
-        let left = powershell(
-            "$n = @(Get-LocalGroupMember -SID 'S-1-5-32-558' | Where-Object { $_.SID.Value -eq $env:DRILL_SID }).Count; \
-             $r = @(Get-NetFirewallRule -Name \"Ragon-Node-$env:DRILL_NAME-*\" -ErrorAction SilentlyContinue).Count; \"$n $r\"",
-            &[("DRILL_SID", &self.service()), ("DRILL_NAME", &self.name)],
-        );
-        assert_eq!(
-            left, "0 0",
-            "group entries and firewall rules of a refused install"
-        );
+        let (sid, name) = (self.service(), &self.name);
+        assert_eq!(some(GROUP_ENTRIES, &[("DRILL_SID", &sid)]), Ok(false));
+        assert_eq!(some(RULES, &[("DRILL_NAME", name)]), Ok(false));
     }
 
     fn refused(&self, by: &[&str]) {
@@ -486,21 +776,11 @@ impl Node {
     }
 }
 
-impl Drop for Node {
-    fn drop(&mut self) {
-        let _ = self.run(&["uninstall"]);
-        let _ = Command::new("schtasks")
-            .args(["/delete", "/f", "/tn", &self.name])
-            .output();
-        let _ = std::fs::remove_dir_all(&self.base);
-    }
-}
-
 #[test]
 #[ignore = "makes services and accounts: for a machine that is thrown away"]
 fn a_first_and_a_repeated_install_close_the_nodes_folders_and_the_node_runs() {
     let node = Node::new("first");
-    let user = Person::new("reads", false);
+    let user = node.person("reads", false);
     let (web, sidecar) = (node.root().join("web"), node.root().join("standin"));
     let mut before = Vec::new();
     for when in ["after the first install", "after a repeated install"] {
@@ -559,13 +839,14 @@ fn a_first_and_a_repeated_install_close_the_nodes_folders_and_the_node_runs() {
         "kept"
     );
     assert!(!user.reads(&web.join("kept.toml")));
+    node.end();
 }
 
 #[test]
 #[ignore = "makes services and accounts: for a machine that is thrown away"]
 fn an_install_over_kept_data_lets_nobody_read_or_change_more_than_before() {
     let mut node = Node::new("kept");
-    let user = Person::new("reads", false);
+    let user = node.person("reads", false);
     // As an older version left it: a folder that took over what `ProgramData` passes on.
     let models = node.root().join("models");
     let jobs = node.base.join("store");
@@ -646,6 +927,7 @@ fn an_install_over_kept_data_lets_nobody_read_or_change_more_than_before() {
         0
     );
     assert!(!user.reads(node.root()) && !user.changes(node.root()));
+    node.end();
 }
 
 /// Leaves what others may read in the private folder `home`: a file that is cut off from it, one with an
@@ -686,7 +968,7 @@ fn named(node: &Node, place: &Path) -> String {
 fn what_the_private_folders_kept_is_shut_to_other_readers_by_an_install_and_an_update() {
     let claims = Claims::of("kept-readers");
     let node = Node::new("inner");
-    let user = Person::new("reads", false);
+    let user = node.person("reads", false);
     let service = node.service();
     node.ok(&["install"]);
     let homes = [node.root().join("web"), node.root().join("standin")];
@@ -771,7 +1053,7 @@ fn what_the_private_folders_kept_is_shut_to_other_readers_by_an_install_and_an_u
             &said(&out),
         );
     }
-    claims.end();
+    claims.end(node);
 }
 
 #[test]
@@ -779,7 +1061,7 @@ fn what_the_private_folders_kept_is_shut_to_other_readers_by_an_install_and_an_u
 fn an_update_beside_a_running_service_closes_the_folder_itself_alone() {
     let claims = Claims::of("running");
     let node = Node::new("runs");
-    let user = Person::new("reads", false);
+    let user = node.person("reads", false);
     let sidecar = node.root().join("standin");
     node.ok(&["install"]);
     node.ok(&["start"]);
@@ -812,7 +1094,7 @@ fn an_update_beside_a_running_service_closes_the_folder_itself_alone() {
     );
     let out = node.run(&["status"]);
     claims.that("the node still runs", out.status.success(), &said(&out));
-    claims.end();
+    claims.end(node);
 }
 
 #[test]
@@ -821,7 +1103,7 @@ fn another_administrator_updates_the_node_and_any_other_owner_is_refused() {
     const PREPARE: [&str; 2] = ["sidecar", "prepare"];
     let claims = Claims::of("owners");
     let node = Node::new("other");
-    let (former, user) = (Person::new("admin", true), Person::new("reads", false));
+    let (former, user) = (node.person("admin", true), node.person("reads", false));
     let sidecar = node.root().join("standin");
     let give = |place: &Path, to: &Person| {
         icacls(place, &["/setowner", &format!("*{}", to.sid)]);
@@ -943,14 +1225,14 @@ fn another_administrator_updates_the_node_and_any_other_owner_is_refused() {
     let (done, text) = node.run_as(&former, &["install"]);
     claims.that("the other administrator installs over it", done, &text);
     theirs("after the other administrator's install", &file);
-    claims.end();
+    claims.end(node);
 }
 
 #[test]
 #[ignore = "makes services and accounts: for a machine that is thrown away"]
 fn a_refused_install_leaves_no_service_and_a_closed_folder_of_ones_own_works() {
     let mut node = Node::new("own");
-    let user = Person::new("reads", false);
+    let user = node.person("reads", false);
     node.jobs = Some(node.root().join("jobs"));
     node.ok(&["install"]);
     node.ok(&["uninstall"]);
@@ -1020,4 +1302,140 @@ fn a_refused_install_leaves_no_service_and_a_closed_folder_of_ones_own_works() {
     node.ok(&["status"]);
     node.ok(&["stop"]);
     node.ok(&["uninstall"]);
+    node.end();
+}
+
+#[test]
+#[ignore = "makes services and accounts: for a machine that is thrown away"]
+fn what_a_program_has_open_in_a_private_folder_stops_an_update_until_it_is_closed() {
+    const PREPARE: [&str; 2] = ["sidecar", "prepare"];
+    const READ_DATA: u32 = 0x0001;
+    const WRITE_DATA: u32 = 0x0002;
+    const DELETE: u32 = 0x0001_0000;
+    let claims = Claims::of("open");
+    let node = Node::new("held");
+    let user = node.person("reads", false);
+    node.ok(&["install"]);
+    let sidecar = node.root().join("standin");
+    let (file, folder) = (sidecar.join("open"), sidecar.join("folder"));
+    std::fs::write(&file, "kept").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    let closed = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
+    let lets = |rights: &str| {
+        set_list(&file, &format!("{closed}(A;;{rights};;;{})", user.sid));
+        set_list(&folder, &format!("{closed}(A;;{rights};;;{})", user.sid));
+    };
+    let lists = || {
+        [&sidecar, &file, &folder].map(|place| {
+            let listed = Listed::of(place);
+            (listed.owner, listed.entries)
+        })
+    };
+
+    // Why it matters: Windows asks the list when something is opened, and never again.
+    lets("0x1301bf");
+    let mut open = user.opens(&file, WRITE_DATA);
+    set_list(&file, closed);
+    assert!(
+        !user.changes(&file),
+        "closed, and still open to a new handle"
+    );
+    std::io::Write::write_all(&mut open, b"late").expect("the old handle writes no more");
+    drop(open);
+
+    for (place, rights, to) in [
+        (&file, WRITE_DATA, "to change it"),
+        (&file, DELETE, "to delete it"),
+        (&file, READ_DATA, "to read it"),
+        (&folder, WRITE_DATA, "to change it"),
+        (&folder, DELETE, "to delete it"),
+        (&folder, READ_DATA, "to read it"),
+    ] {
+        lets("0x1301bf");
+        let name = named(&node, place);
+        let open = user.opens(place, rights);
+        let before = lists();
+        let out = node.run(&PREPARE);
+        let text = said(&out);
+        claims.that(
+            &format!("an update refuses {name} while a program has it open {to}"),
+            !out.status.success(),
+            "it was accepted",
+        );
+        claims.that(
+            &format!("nothing is changed while a program has {name} open {to}"),
+            lists() == before,
+            "it was changed",
+        );
+        claims.that(
+            &format!("the refusal names {name}, open {to}, and the way on"),
+            [
+                "has it open",
+                "Close that program",
+                &place.display().to_string(),
+            ]
+            .iter()
+            .all(|word| text.contains(word)),
+            &text,
+        );
+        drop(open);
+    }
+    let out = node.run(&PREPARE);
+    claims.that(
+        "an update is accepted once nothing is open",
+        out.status.success(),
+        &said(&out),
+    );
+    for place in [&file, &folder] {
+        claims.that(
+            &format!(
+                "an ordinary account does not change {} then",
+                named(&node, place)
+            ),
+            !user.changes(place),
+            "it does",
+        );
+    }
+
+    // A handle that may only change the list shows nowhere: who may have one is refused.
+    lets("FA");
+    let before = lists();
+    let out = node.run(&PREPARE);
+    claims.that(
+        "an update refuses what an ordinary account may open to others",
+        !out.status.success(),
+        "it was accepted",
+    );
+    claims.that(
+        "nothing is changed where an ordinary account may let others in",
+        lists() == before,
+        "it was changed",
+    );
+    claims.that(
+        "the refusal names that account",
+        said(&out).contains(&user.sid) && said(&out).contains("restart the computer"),
+        &said(&out),
+    );
+
+    // Without its service nothing says whether it is at work.
+    lets("0x1200a9");
+    node.ok(&["uninstall"]);
+    let before = lists();
+    let out = node.run(&PREPARE);
+    claims.that(
+        "an update without the service is refused",
+        !out.status.success(),
+        "it was accepted",
+    );
+    claims.that(
+        "an update without the service changes no folder",
+        lists() == before,
+        "it was changed",
+    );
+    claims.that(
+        "an update without the service makes no firewall rule",
+        !some(RULES, &[("DRILL_NAME", &node.name)]).unwrap(),
+        "it did",
+    );
+    claims.end(node);
 }
