@@ -254,6 +254,33 @@ fn a_program_of_a_generation_finds_its_installation() {
     assert_eq!(kept_by(&other), KeptBy::Nobody);
 }
 
+/// Tracker #3868: the kept `ragon` of a Windows node lies one folder deeper.
+#[test]
+fn a_kept_program_of_a_node_finds_its_installation() {
+    let root = tempfile::tempdir().unwrap();
+    let mut place = client(root.path(), "501");
+    let node = root.path().join("node");
+    fs::create_dir_all(&node).unwrap();
+    place.installed.node = Some(node);
+    let layout = set_up(root.path(), &place, State::Stable);
+    let folders = folders(root.path());
+    let kept_by = |own: &Path| Place::of_generation(&folders, own, anybody).unwrap();
+    for program in ["client/ragon", "node/bin/ragon"] {
+        let own = layout.generation(N1).join(program);
+        assert_eq!(
+            kept_by(&own),
+            KeptBy::Installation(place.clone()),
+            "{program}"
+        );
+        assert_eq!(hand_over(&layout, &own).unwrap(), None, "{program}");
+    }
+    // Neither another folder of that depth nor a client of its own is taken for this node's.
+    for program in ["0.9.11/other/bin/ragon", "502/0.9.11/client/ragon"] {
+        let own = layout.generations.join(program);
+        assert_eq!(kept_by(&own), KeptBy::Nobody, "{program}");
+    }
+}
+
 /// Tracker #2664: on Windows a user can make a folder beside the installation's own.
 #[test]
 fn a_program_of_a_generation_reads_only_the_place_of_its_own_installation() {

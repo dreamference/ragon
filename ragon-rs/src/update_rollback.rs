@@ -298,7 +298,22 @@ fn rollback_where(
 
 /// The installation of the running `ragon` for an update; `None` where its folders do not count.
 pub fn here_for_update() -> anyhow::Result<Option<Here>> {
-    here()?.map_or(Ok(None), |here| that_counts(here, only_administrators_write))
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let folders = Folders::here().map_err(anyhow::Error::msg)?;
+    let here = told_what_to_run(&exe, &folders.generations, here())?;
+    here.map_or(Ok(None), |here| that_counts(here, only_administrators_write))
+}
+
+/// A kept version whose installation cannot be told says which `ragon` updates it, and then why.
+fn told_what_to_run(
+    exe: &Path,
+    generations: &Path,
+    found: anyhow::Result<Option<Here>>,
+) -> anyhow::Result<Option<Here>> {
+    found.map_err(|cause| match refuse_kept_version(exe, generations) {
+        Ok(()) => cause,
+        Err(what_to_run) => cause.context(what_to_run.to_string()),
+    })
 }
 
 fn that_counts(here: Here, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> anyhow::Result<Option<Here>> {
@@ -1047,6 +1062,36 @@ mod tests {
         // It would start itself without end.
         assert_eq!(program_to_start(&here.layout, &exe, |_| Ok(())), Ok(None));
         assert_eq!(here.place, place);
+    }
+
+    /// Tracker #3868: `ragon update` from a kept version whose installation cannot be told.
+    #[test]
+    fn an_update_from_a_kept_version_says_what_to_run_instead() {
+        for part in ["client", "node/bin"] {
+            for broken in ["no place", "no state folder", "a torn place"] {
+                let root = tempfile::tempdir().unwrap();
+                let Here { folders, layout, .. } = test_install(root.path());
+                keep_both(&layout, State::Stable);
+                match broken {
+                    "no state folder" => std::fs::remove_dir_all(&layout.state).unwrap(),
+                    "a torn place" => std::fs::write(layout.state.join("place.json"), "{").unwrap(),
+                    _ => {}
+                }
+                let exe = layout.generation(N1).join(part).join("ragon");
+                let generations = folders.generations.clone();
+                let found = installation_of(&exe, folders, None, None, |_| Ok(()));
+                let why = told_what_to_run(&exe, &generations, found).map(|_| ()).unwrap_err();
+                let said = why.to_string();
+                assert!(
+                    said.contains("run `ragon update` with the installed ragon; nothing was changed"),
+                    "{part}, {broken}: {said}"
+                );
+                assert!(why.chain().count() > 1, "{part}, {broken}: the cause is not said");
+            }
+        }
+        // Another program's failure stays as it is.
+        let other = told_what_to_run(Path::new("/x/ragon"), Path::new("/kept"), Err(anyhow::anyhow!("torn")));
+        assert_eq!(format!("{:#}", other.map(|_| ()).unwrap_err()), "torn");
     }
 
     #[test]
