@@ -27,6 +27,11 @@ cluster's primary, and so does the web search of a DGX Spark or Linux node. Use 
 other computers; a program that still has the node's address gets an error that names the primary.
 You keep using the node itself as before: a DGX Spark or Linux PC that already worked by itself when you ran
 `ragon-admin node add` still serves its own model and web page to you at that machine.
+If this machine already has accounts but you have never chosen an accounts role, adding it makes it
+a member even after an update. To keep it as the accounts primary, run `ragon-admin node primary --self`
+on it before adding nodes to its cluster. If you already added it to another cluster, remove it from
+that cluster first, then run the same command on the machine.
+
 A node that joined its cluster with version 0.9.11 or earlier stays open until you add it again: run
 `ragon-admin node add` on the primary. One that already has the cluster's certificate closes when you update it.
 
