@@ -1012,12 +1012,11 @@ class ModelGateService:
                     return
                 continue  # The whole read may be the start of the id: held back, not the end.
             sink.write(data)
+            if tap is not None and (raw_usage := tap.get("raw_usage")) is not None:
+                raw_usage.feed(data)
             await sink.drain()
-            if tap is not None:
-                if tap.get("carry") is not None:
-                    cls.feed_usage(tap, data)
-                if (raw_usage := tap.get("raw_usage")) is not None:
-                    raw_usage.feed(data)
+            if tap is not None and tap.get("carry") is not None:
+                cls.feed_usage(tap, data)
 
     @classmethod
     async def pipe_response(
@@ -1776,18 +1775,14 @@ class ModelGateService:
             left = bool(tasks) and not tasks[1].done()
             await self.close_connection(tasks, (upstream_writer, writer))
             seat.close()
-            await self.finish_direct_answer(tap, tasks, left=left)
+            await self.finish_direct_answer(tap, left=left)
             self.note(trace, "finish")
 
-    async def finish_direct_answer(
-        self, tap: dict[str, Any] | None, tasks: list[asyncio.Task[None]], *, left: bool
-    ) -> None:
+    async def finish_direct_answer(self, tap: dict[str, Any] | None, *, left: bool) -> None:
         """Finish observing usage after both connections closed."""
         self.end_tap(tap, left=left)
-        if tap is not None and (raw_usage := tap.get("raw_usage")) is not None and tasks:
-            response = tasks[1]
-            eof = not response.cancelled() and response.exception() is None
-            await raw_usage.finish(self.log, eof=eof)
+        if tap is not None and (raw_usage := tap.get("raw_usage")) is not None:
+            await raw_usage.finish(self.log)
 
     async def head_for_engine(
         self,

@@ -3,7 +3,9 @@
 import asyncio
 import json
 
+from dreamference.vllm_server.model_gate_raw_usage import ModelGateRawUsage
 from dreamference.vllm_server.model_gate_service import USAGE_LIMIT, ModelGateService
+from dreamference.vllm_server.model_gate_usage_json import ModelGateUsageJson
 
 TAGGED = [(b"x-ragon-job", b"ct-route-to-ragon")]
 COMPLETED = (
@@ -184,3 +186,43 @@ def test_model_gate_service_usage_line_includes_the_authenticated_user():
         "prompt": 1200,
         "cached": 800,
     }
+
+
+def test_raw_usage_projects_fields_across_utf8_and_escape_boundaries():
+    parser = ModelGateUsageJson()
+    body = (
+        '{"\\u0075sage": {"input_tokens": 23, "output_tokens": 5}, '
+        '"choices": [{"text": "é \\" } \\u03bb", "probabilities": [-3.1e-2, null], "done": true}]}'
+    ).encode()
+    for byte in body:
+        parser.feed(bytes((byte,)))
+
+    assert parser.finish() == {"usage": {"input_tokens": 23, "output_tokens": 5}}
+
+
+def test_incomplete_json_with_usage_does_not_create_a_row(tmp_path):
+    (tmp_path / "runtime").mkdir()
+    observer = ModelGateRawUsage(str(tmp_path), None)
+    observer.begin(200, [(b"content-type", b"application/json")])
+    observer.feed(b'{"usage": {"input_tokens": 23, "output_tokens": 5}, "choices": [')
+    logged = []
+
+    asyncio.run(observer.finish(logged.append))
+
+    assert not (tmp_path / "runtime" / "raw-usage.sqlite3").exists()
+    assert logged == []
+
+
+def test_raw_usage_logs_a_reply_that_exceeds_the_numeric_scalar_limit(tmp_path):
+    (tmp_path / "runtime").mkdir()
+    observer = ModelGateRawUsage(str(tmp_path), None)
+    observer.begin(200, [(b"content-type", b"application/json")])
+    observer.feed(
+        b'{"usage": {"input_tokens": 23, "output_tokens": 5}, "extra": ' + b"1" * 300 + b"}"
+    )
+    logged = []
+
+    asyncio.run(observer.finish(logged.append))
+
+    assert not (tmp_path / "runtime" / "raw-usage.sqlite3").exists()
+    assert logged == ["primary raw usage skipped: JSON reply exceeded a parser limit"]

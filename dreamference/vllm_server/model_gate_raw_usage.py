@@ -2,7 +2,6 @@
 
 import asyncio
 import contextlib
-import json
 import sqlite3
 import uuid
 from collections.abc import Callable
@@ -10,8 +9,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
+try:
+    from dreamference.vllm_server.model_gate_usage_json import ModelGateUsageJson
+except ImportError:
+    from model_gate_usage_json import ModelGateUsageJson  # type: ignore[no-redef,import-not-found]
+
 DB_NAME: Final[str] = "raw-usage.sqlite3"
-REPLY_LIMIT: Final[int] = 256 * 1024
 MAX_COUNT: Final[int] = (1 << 63) - 1
 SUCCESS: Final[int] = 200
 JSON_TYPE: Final[bytes] = b"application/json"
@@ -38,7 +41,9 @@ class ModelGateRawUsage:
         self.db = Path(state_dir) / "runtime" / DB_NAME
         self.subject = subject
         self.identity = uuid.uuid4().hex
-        self.body: bytearray | None = None
+        self.body: ModelGateUsageJson | None = None
+        self.observed = 0
+        self.size_limited = False
         self.length: int | None = None
 
     def begin(self, status: int, headers: list[tuple[bytes, bytes]]) -> None:
@@ -54,33 +59,34 @@ class ModelGateRawUsage:
             return
         lengths = [value for name, value in headers if name == CONTENT_LENGTH]
         if lengths:
-            if (
-                len(lengths) != 1
-                or not lengths[0].isdigit()
-                or len(lengths[0]) > len(str(REPLY_LIMIT))
-            ):
+            if len(lengths) != 1 or not lengths[0].isdigit():
                 return
-            self.length = int(lengths[0])
-            if self.length > REPLY_LIMIT:
+            length = lengths[0].lstrip(b"0") or b"0"
+            if len(length) > len(str(MAX_COUNT)):
+                self.size_limited = True
                 return
-        self.body = bytearray()
+            self.length = int(length)
+        self.body = ModelGateUsageJson()
 
     def feed(self, data: bytes) -> None:
-        """Read a piece after the proxy sent it, within the observation limit."""
-        if self.body is not None:
-            limit = REPLY_LIMIT if self.length is None else self.length
-            if len(self.body) + len(data) <= limit:
-                self.body.extend(data)
-            else:
-                self.body = None
+        """Observe bytes accepted by the client writer."""
+        if self.body is None:
+            return
+        self.observed += len(data)
+        if self.length is not None and self.observed > self.length:
+            self.body = None
+            return
+        try:
+            self.body.feed(data)
+        except OverflowError:
+            self.size_limited = True
+            self.body = None
+        except ValueError:
+            self.body = None
 
     @staticmethod
-    def counts(body: bytearray) -> tuple[int, int, int] | None:
+    def counts(answer: dict[str, object] | None) -> tuple[int, int, int] | None:
         """Read a successful engine response's new input, cached input and output counts."""
-        try:
-            answer = json.loads(body)
-        except (ValueError, RecursionError):
-            return None
         if not isinstance(answer, dict) or answer.get("error") is not None:
             return None
         if answer.get("status") in ("failed", "cancelled", "in_progress", "queued"):
@@ -106,15 +112,20 @@ class ModelGateRawUsage:
             return None
         return prompt - cached, cached, output
 
-    async def finish(self, log: Callable[[str], None], *, eof: bool) -> None:
+    async def finish(self, log: Callable[[str], None]) -> None:
         """Write a complete observation off the proxy loop and report a write failure."""
         body, self.body = self.body, None
-        if body is None:
+        if self.size_limited:
+            log("primary raw usage skipped: JSON reply exceeded a parser limit")
+        if body is None or (self.length is not None and self.observed != self.length):
             return
-        complete = eof if self.length is None else len(body) == self.length
-        if not complete:
+        try:
+            counts = self.counts(body.finish())
+        except OverflowError:
+            log("primary raw usage skipped: JSON reply exceeded a parser limit")
             return
-        counts = self.counts(body)
+        except ValueError:
+            return
         if counts is None:
             return
         day = datetime.now(UTC).date().isoformat()

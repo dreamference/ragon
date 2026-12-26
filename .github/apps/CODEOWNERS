@@ -1054,6 +1054,7 @@
 /ragon-rs/model-transfer/src/tests_hub_install.rs @dreamference/nodes
 /dreamference/vllm_server/model_gate*.py        @dreamference/nodes @dreamference/models
 /dreamference/vllm_server/model_gate_raw_usage.py @dreamference/nodes @dreamference/models
+/dreamference/vllm_server/model_gate_usage_json.py @dreamference/nodes @dreamference/models
 /tests/fixtures/gate_ca0/                        @dreamference/nodes @dreamference/docs
 /tests/test_gate_ca0_inventory.py                @dreamference/nodes @dreamference/docs
 /specs/claude-api/build_case_inventory.py        @dreamference/docs
