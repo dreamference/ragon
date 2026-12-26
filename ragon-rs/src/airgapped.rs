@@ -593,6 +593,16 @@ fn set_session(thread_id: Option<&str>, level: Level) -> Vec<String> {
     lines
 }
 
+/// Printed after "off" while the telemetry export still holds a refused air gap. Only Admin lifts
+/// that: the refusal is its question's answer.
+const EXPORT_HELD: &str = "The telemetry export of this machine stays held, because an air gap set on in Admin \
+    was not confirmed. To lift that, set the air gap again in Admin: on, then off.";
+
+fn export_held() -> bool {
+    ragon_telemetry_export::settings::default_dir()
+        .is_some_and(|dir| ragon_telemetry_export::settings::not_confirmed(&dir).is_some())
+}
+
 fn set_default(thread_id: Option<&str>, level: Level) -> Vec<String> {
     let Some(path) = ragon_airgapped::user_config_file() else {
         return vec!["Could not find a configuration file to write: HOME is not set.".to_string()];
@@ -631,6 +641,9 @@ fn set_default(thread_id: Option<&str>, level: Level) -> Vec<String> {
             configured.level.name(),
             configured.source.label()
         ));
+    }
+    if level == Level::Off && export_held() {
+        lines.push(EXPORT_HELD.to_string());
     }
     lines
 }
@@ -1190,6 +1203,36 @@ mod tests {
             assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
             assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), "# caller settings\n");
         }
+    }
+
+    /// #1701: after a refused air gap the export stays held, and the terminal says who lifts that.
+    #[test]
+    fn a_default_set_off_says_that_the_export_stays_held() {
+        if std::env::var_os("RAGON_TEST_HELD_EXPORT").is_some() {
+            let quiet = command(None::<String>, "default off");
+            assert!(quiet.iter().all(|line| line != EXPORT_HELD), "{quiet:?}");
+            let dir = ragon_telemetry_export::settings::default_dir().unwrap();
+            ragon_telemetry_export::settings::replace(&dir, ragon_telemetry_export::settings::NOT_CONFIRMED_FILE, "why")
+                .unwrap();
+            let held = command(None::<String>, "default off");
+            assert_eq!(held.last().map(String::as_str), Some(EXPORT_HELD), "{held:?}");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let runtime = if cfg!(windows) { ("LOCALAPPDATA", "local") } else { ("XDG_RUNTIME_DIR", "run") };
+        std::fs::create_dir_all(root.join(runtime.1)).unwrap();
+        let config = root.join(".config/dreamference/config.toml");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "airgapped::tests::a_default_set_off_says_that_the_export_stays_held", "--nocapture"])
+            .env("RAGON_TEST_HELD_EXPORT", "1")
+            .env("HOME", root).env("USERPROFILE", root).env("CODEX_HOME", root.join(".ragon"))
+            .env(runtime.0, root.join(runtime.1))
+            .env("RAGON_TEST_CASE_FILE", root.join("case")).env("RAGON_TEST_CONFIG_FILE", &config)
+            .env_remove("XDG_STATE_HOME").env_remove("DREAMFERENCE_CONFIG_PATH").env_remove("CODEX_THREAD_ID")
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
     }
 
     #[test]
