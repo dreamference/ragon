@@ -506,16 +506,16 @@ def test_a_node_whose_stop_reports_a_failure_is_started_again(rig):
 
 def test_a_killed_node_is_started_again_when_the_scenario_has_no_time_left(tmp_path, monkeypatch):
     """Issue 3891: the way back has its own time, and what it takes is not the scenario's."""
-    started = tmp_path / "started"
+    came_back = tmp_path / "started"
     touch = [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()"]
-    node = {"stop": [*touch, str(tmp_path / "stopped")], "start": [*touch, str(started)]}
+    node = {"stop": [*touch, str(tmp_path / "stopped")], "start": [*touch, str(came_back)]}
     one = suite.Suite(types.SimpleNamespace(nodes={"node": node}, limit_s=30))
-    monkeypatch.setattr(one, "takes_requests", lambda _node: started.exists())
+    monkeypatch.setattr(one, "takes_requests", lambda _node: came_back.exists())
     one.deadline = time.monotonic() + 30
     with pytest.raises(suite.TooLateError, match="a step"), one.killed("node"):
         one.deadline = time.monotonic()
         one.until("a step", lambda: False)
-    assert started.exists()
+    assert came_back.exists()
     assert one.deadline < math.inf, "the scenario's own limit is back"
 
 
