@@ -26,6 +26,9 @@ use super::{
 };
 use crate::{account, auth, server, web_login};
 
+/// The most uploads the feedback route lists; the accounts service keeps more.
+const FEEDBACK_MOST: usize = 1000;
+
 const PRE_ADMIT_OPS: &[&str] = &[
     "signIn",
     "refreshLogin",
@@ -1981,40 +1984,54 @@ pub(super) async fn node_resource(
                 return refuse(StatusCode::FORBIDDEN, "wrong_authority");
             }
             let auth_hv = headers.get(header::AUTHORIZATION);
-            let (_, upstream) = match call_accounts(
-                server,
-                Method::GET,
-                "/ragon/v1/feedback",
-                auth_hv,
-                None,
-                peer,
-                Bytes::new(),
-            )
-            .await
-            {
-                Ok(v) => v,
-                Err(r) => {
-                    server.admin.write(
-                        caller,
-                        Record {
-                            node,
-                            action: &op.id,
-                            inputs: json!({}),
-                            risk: "read",
-                            step_up: false,
-                            result: "failed".into(),
-                            job: None,
-                        },
-                    );
-                    return r;
+            // The accounts service answers a few uploads at a time, newest first, with the offset
+            // of the next ones: all of them are read, up to a limit the answer says it reached.
+            let mut entries: Vec<Value> = Vec::new();
+            let mut offset = 0;
+            let cut = loop {
+                let path = if offset == 0 { "/ragon/v1/feedback".to_string() } else { format!("/ragon/v1/feedback?offset={offset}") };
+                let (_, upstream) = match call_accounts(
+                    server,
+                    Method::GET,
+                    &path,
+                    auth_hv,
+                    None,
+                    peer,
+                    Bytes::new(),
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(r) => {
+                        server.admin.write(
+                            caller,
+                            Record {
+                                node,
+                                action: &op.id,
+                                inputs: json!({}),
+                                risk: "read",
+                                step_up: false,
+                                result: "failed".into(),
+                                job: None,
+                            },
+                        );
+                        return r;
+                    }
+                };
+                entries.extend(
+                    upstream
+                        .get("entries")
+                        .or_else(|| upstream.get("items"))
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                );
+                match upstream.get("next").and_then(Value::as_u64) {
+                    Some(next) if next > offset && entries.len() < FEEDBACK_MOST => offset = next,
+                    next => break next.is_some() || entries.len() > FEEDBACK_MOST,
                 }
             };
-            let entries = upstream
-                .get("entries")
-                .or_else(|| upstream.get("items"))
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            entries.truncate(FEEDBACK_MOST);
             let items: Vec<Value> = entries
                 .into_iter()
                 .enumerate()
@@ -2027,9 +2044,12 @@ pub(super) async fn node_resource(
                     })
                 })
                 .collect();
-            let Some(paged) = discovery::paginate(uri, &actor, uri.path(), items, now) else {
+            let Some(mut paged) = discovery::paginate(uri, &actor, uri.path(), items, now) else {
                 return refuse(StatusCode::BAD_REQUEST, "invalid_page_token");
             };
+            if cut {
+                paged["notice"] = json!(format!("Only the newest {FEEDBACK_MOST} uploads are listed here; older ones are kept."));
+            }
             server.admin.write(
                 caller,
                 Record {
