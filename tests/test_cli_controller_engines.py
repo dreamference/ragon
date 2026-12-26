@@ -375,3 +375,15 @@ def test_deep_inspection_does_not_ask_the_hub_when_airgapped(level, monkeypatch)
     monkeypatch.setattr(requests, "get", get)
     assert C._inspect_probe_moe("org/Mixtral-8x7B") == "Yes (heuristic)"
     assert bool(asked) is (level == "off")
+
+
+def test_missing_docker_does_not_fall_back_to_or_suggest_sglang(monkeypatch, capsys):
+    """Bug #2830: SGLang needs Docker too, so a Docker error must end the start as it is."""
+    from dreamference.vllm_server.vllm_server_manager import DockerUnavailableError
+
+    _engines(monkeypatch, ["ragon", "sglang"])
+    error = DockerUnavailableError("Docker is required to run vLLM but is not available.")
+    for fall_back in (True, False):
+        with pytest.raises(DockerUnavailableError):
+            C._raise_unless_fall_back(fall_back, error, "m", None)
+    assert "SGLang" not in capsys.readouterr().out
