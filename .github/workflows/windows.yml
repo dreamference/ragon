@@ -307,8 +307,14 @@ jobs:
           cargo test --release -p ragon-launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # `ragon server start|status|stop` and the restarts, the supervisor over its stand-in engine.
+          # Their folders are beside the checkout: the build leaves C: of GitHub's runner with less than
+          # the 10 GB that a node keeps free when it takes in a model (tracker #2268).
+          $temp = $env:TEMP, $env:TMP
+          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
+          Get-PSDrive -PSProvider FileSystem | ForEach-Object { Write-Output "$($_.Name): $([math]::Round($_.Free / 1GB, 1)) GB free" }
           cargo test --release -p ragon-supervisor --test drills
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TEMP, $env:TMP = $temp
           # Its unit tests, the Windows ones among them (the named pipe, the service, the state folder).
           cargo test --release -p ragon-supervisor --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
