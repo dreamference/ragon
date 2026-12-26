@@ -68,7 +68,7 @@
   "admin.shell.en.failed": "Hatua hailingi.",
   "admin.shell.en.noLinkAddress": "Hakuna kiungo kilichoundwa. Mtu huweka nenosiri kupitia kiungo hicho, kwa hivyo lazima kifunguke kwa HTTPS kutoka mashine nyingine, na nodi hii haina anwani kama hiyo. Fungua Admin kwenye anwani ya HTTPS ya nodi, au washa ukurasa wa wavuti kwa mtandao, kisha ujaribu tena.",
   "admin.shell.en.noLinkCertificate": "Hakuna kiungo kilichoundwa. Mtu huweka nenosiri kupitia kiungo hicho, kwa hivyo lazima kifunguke kwa HTTPS kutoka mashine nyingine, na nodi hii haina cheti cha kufanya hivyo. Fungua Admin kwenye anwani ya HTTPS iliyo mbele ya nodi, kisha ujaribu tena.",
-  "admin.shell.en.noLinkName": "Hakuna kiungo kilichoundwa. Mtu huweka nenosiri kupitia kiungo hicho, kwa hivyo lazima kifunguke kwa HTTPS kutoka mashine nyingine, na cheti cha nodi hii si cha jina lolote ambalo mtandao unalijua. Ipe mashine jina la mwenyeji lenye herufi, tarakimu na vistari, washa nodi upya, kisha ujaribu tena.",
+  "admin.shell.en.noLinkName": "Hakuna kiungo kilichoundwa. Kuweka nenosiri kutoka kwenye mashine nyingine kunahitaji HTTPS. Nodi hii haina jina la mtandao linaloweza kutumika linalolingana na cheti chake. Angalia jina la mwenyeji wa nodi na majina yaliyo kwenye cheti chake, kisha ujaribu tena.",
   "admin.shell.en.noLinkProxy": "Hakuna kiungo kilichoundwa. Proksi iliyo mbele ya nodi hii haisemi kwamba inatumia HTTPS. Iweke itume X-Forwarded-Proto: https, kisha ujaribu tena.",
   "admin.shell.en.noJobs": "Hakuna kazi kwa nodi hii.",
   "admin.shell.en.running": "Inaendelea",
