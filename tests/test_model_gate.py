@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import REAL_GATE_PROBE
@@ -1917,7 +1918,13 @@ def _cli_start(monkeypatch, *flags):
         commands.append([str(part) for part in command])
         return subprocess.CompletedProcess(command, 0, "", "")
 
+    # The launch also follows the container's log with `Popen`, which would reach a real docker.
+    def follow(command, **kwargs):
+        commands.append([str(part) for part in command])
+        return SimpleNamespace(stdout=io.StringIO(""), poll=lambda: 0)
+
     monkeypatch.setattr("subprocess.run", docker)
+    monkeypatch.setattr("subprocess.Popen", follow)
     with pytest.raises(SystemExit):
         DreamferenceCLIController.run_cli(["server", "start", "--engine", "sglang", *flags])
     launches = [
@@ -1927,6 +1934,7 @@ def _cli_start(monkeypatch, *flags):
         and any(p.startswith("--oom-score-adj") for p in command)
     ]
     assert len(launches) == 1, commands
+    assert [c[:3] for c in commands if c[:2] == ["docker", "logs"]] == [["docker", "logs", "-f"]]
     return launches[0], [event for event in events if event[0] in ("gate", "remove gate")]
 
 

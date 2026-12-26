@@ -1,7 +1,9 @@
 """Commands of the built `ragon` that need no model, run as a person types them.
 
-The binary is `RAGON_E2E_RAGON`. Without it the tests skip, unless `RAGON_REQUIRE_BUILT=1`, which the
-release build sets. Every run has its own home folder; nothing leaves loopback.
+The binary is `RAGON_E2E_RAGON`. Without it, or off Linux, the tests skip; under
+`RAGON_REQUIRE_BUILT=1`, which the release build sets, they fail instead. The release build's binary
+lies in the install folder, where no unmarked test may start a program, so a copy of it is run. Every
+run has its own home folder; nothing leaves loopback.
 """
 
 from __future__ import annotations
@@ -23,9 +25,21 @@ BINARY = os.environ.get("RAGON_E2E_RAGON", "")
 REQUIRED = os.environ.get("RAGON_REQUIRE_BUILT") == "1"
 
 pytestmark = [
-    pytest.mark.skipif(sys.platform != "linux", reason="the paths and terminals here are Linux's"),
+    pytest.mark.skipif(
+        sys.platform != "linux" and not REQUIRED, reason="the paths and terminals here are Linux's"
+    ),
     pytest.mark.skipif(not BINARY and not REQUIRED, reason="set RAGON_E2E_RAGON to a built ragon"),
 ]
+
+
+@pytest.fixture
+def binary(built_example) -> str:
+    """A copy of the built `ragon` outside the install folders (tests/conftest.py, built_example)."""
+    if sys.platform != "linux":
+        pytest.fail("RAGON_REQUIRE_BUILT=1: these commands are tested on Linux only")
+    if not Path(BINARY).is_file():
+        pytest.fail(f"RAGON_REQUIRE_BUILT=1: RAGON_E2E_RAGON names no built ragon: {BINARY!r}")
+    return built_example(BINARY)
 
 
 def environment(home: Path, **extra: str) -> dict[str, str]:
@@ -40,9 +54,9 @@ def environment(home: Path, **extra: str) -> dict[str, str]:
     }
 
 
-def ragon(home: Path, *args: str, **extra: str) -> str:
+def ragon(binary: str, home: Path, *args: str, **extra: str) -> str:
     ran = subprocess.run(
-        [BINARY, *args],
+        [binary, *args],
         cwd=home,
         env=environment(home, **extra),
         capture_output=True,
@@ -57,8 +71,8 @@ def ragon(home: Path, *args: str, **extra: str) -> str:
     ("shell", "registration"),
     [("bash", "complete -F _ragon "), ("zsh", "#compdef ragon"), ("fish", "complete -c ragon ")],
 )
-def test_completion_writes_a_script_for_ragon(tmp_path, shell, registration):
-    script = ragon(tmp_path, "completion", shell)
+def test_completion_writes_a_script_for_ragon(binary, tmp_path, shell, registration):
+    script = ragon(binary, tmp_path, "completion", shell)
     assert registration in script, script[:400]
     # A command the script offers.
     assert "app-server" in script
@@ -67,28 +81,30 @@ def test_completion_writes_a_script_for_ragon(tmp_path, shell, registration):
         assert checked.returncode == 0, checked.stderr
 
 
-@pytest.mark.xfail(strict=True, reason="bug #3813: only Codex's commands are completed")
-def test_completion_offers_ragons_own_commands(tmp_path):
-    script = ragon(tmp_path, "completion", "bash")
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #3813: only Codex's commands are completed"
+)
+def test_completion_offers_ragons_own_commands(tmp_path, binary):
+    script = ragon(binary, tmp_path, "completion", "bash")
     offered = {
         line.strip(" )") for line in script.splitlines() if line.strip().startswith("ragon,")
     }
     assert {"ragon,night", "ragon,web", "ragon,refine"} <= offered
 
 
-def test_refine_status_says_the_setting_and_where_it_comes_from(tmp_path):
-    out = ragon(tmp_path, "refine", "status")
+def test_refine_status_says_the_setting_and_where_it_comes_from(tmp_path, binary):
+    out = ragon(binary, tmp_path, "refine", "status")
     assert "refine: off (from the default)" in out, out
     config = tmp_path / ".config" / "dreamference" / "config.toml"
     config.parent.mkdir(parents=True)
     config.write_text("ragon_refine = true\n", encoding="utf-8")
-    out = ragon(tmp_path, "refine", "status")
+    out = ragon(binary, tmp_path, "refine", "status")
     assert f"refine: on (from ragon_refine in {config})" in out, out
-    out = ragon(tmp_path, "refine", "status", DREAMFERENCE_RAGON_REFINE="off")
+    out = ragon(binary, tmp_path, "refine", "status", DREAMFERENCE_RAGON_REFINE="off")
     assert "refine: off (from DREAMFERENCE_RAGON_REFINE" in out, out
 
 
-def test_ide_install_dry_run_names_the_plan_and_runs_no_editor(tmp_path):
+def test_ide_install_dry_run_names_the_plan_and_runs_no_editor(tmp_path, binary):
     tools = tmp_path / "tools"
     tools.mkdir()
     calls = tmp_path / "editor-calls"
@@ -97,17 +113,23 @@ def test_ide_install_dry_run_names_the_plan_and_runs_no_editor(tmp_path):
     editor.chmod(0o755)
     vsix = tmp_path / "ragon.vsix"
     vsix.write_bytes(b"PK")
-    out = ragon(tmp_path, "ide", "install", "--dry-run", "--vsix", str(vsix), PATH=str(tools))
+    out = ragon(
+        binary, tmp_path, "ide", "install", "--dry-run", "--vsix", str(vsix), PATH=str(tools)
+    )
     assert "Would install " in out and f"from {vsix} into:" in out, out
     assert f"  code ({editor})" in out, out
     assert not calls.exists(), calls.read_text(encoding="utf-8")
 
 
-def test_ide_bridge_features_follow_the_users_opt_in(tmp_path):
-    assert json.loads(ragon(tmp_path, "ide-bridge", "--features")) == {"jetbrains_plugin": False}
+def test_ide_bridge_features_follow_the_users_opt_in(tmp_path, binary):
+    assert json.loads(ragon(binary, tmp_path, "ide-bridge", "--features")) == {
+        "jetbrains_plugin": False
+    }
     config = tmp_path / ".ragon" / "config.toml"
     config.write_text("[features]\njetbrains_plugin = true\n", encoding="utf-8")
-    assert json.loads(ragon(tmp_path, "ide-bridge", "--features")) == {"jetbrains_plugin": True}
+    assert json.loads(ragon(binary, tmp_path, "ide-bridge", "--features")) == {
+        "jetbrains_plugin": True
+    }
 
 
 class ScriptedBrowser:
@@ -158,7 +180,7 @@ class ScriptedBrowser:
         reader.read(1)  # until the command closes its end
 
 
-def test_browser_status_test_attach_really_attaches(tmp_path):
+def test_browser_status_test_attach_really_attaches(tmp_path, binary):
     browser = ScriptedBrowser()
     profile = tmp_path / ".config" / "google-chrome"
     profile.mkdir(parents=True, mode=0o700)
@@ -172,7 +194,7 @@ def test_browser_status_test_attach_really_attaches(tmp_path):
     leader, terminal = os.openpty()
     try:
         ran = subprocess.run(
-            [BINARY, "browser", "status", "--json", "--test-attach"],
+            [binary, "browser", "status", "--json", "--test-attach"],
             cwd=tmp_path,
             env=environment(tmp_path, DISPLAY=":0"),
             stdin=terminal,
