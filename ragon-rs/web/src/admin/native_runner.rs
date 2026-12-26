@@ -1238,43 +1238,108 @@ fn action_sidecar_status(home: &Path, action: &str) -> Value {
     ok_answer(format!("Sidecar {id} status."), card)
 }
 
-/// The setter replaces a regular file by renaming a sibling. Check the target and the
-/// directory in which it must create that sibling (or the first missing directory).
-fn policy_writable(path: &Path) -> bool {
+/// Check the rights needed to preserve the contents and replace the directory entry.
+#[cfg(target_os = "macos")]
+fn policy_entry_replaceable(path: &Path, _: &std::fs::Metadata) -> bool {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    // Darwin's extended faccessat modes (_READ_OK | _DELETE_OK, <sys/unistd.h>).
+    // For deletion the kernel consults the parent as well, including ACLs and sticky ownership.
+    let rights = Access::from_bits_retain((1 << 9) | (1 << 12));
+    accessat(
+        CWD,
+        path,
+        rights,
+        AtFlags::EACCESS | AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .is_ok()
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn policy_entry_replaceable(path: &Path, file: &std::fs::Metadata) -> bool {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    use std::os::unix::fs::MetadataExt;
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    let Ok(parent) = dir.metadata() else {
+        return false;
+    };
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{StatxAttributes as Attr, StatxFlags, statx};
+        // An immutable/append-only inode or a mounted file cannot be renamed over.
+        let permits = |entry: &Path, blocked| {
+            statx(CWD, entry, AtFlags::empty(), StatxFlags::empty()).is_ok_and(|info| {
+                info.stx_attributes_mask.contains(blocked)
+                    && !info.stx_attributes.intersects(blocked)
+            })
+        };
+        let protected = Attr::IMMUTABLE | Attr::APPEND;
+        if !permits(path, protected | Attr::MOUNT_ROOT) || !permits(dir, protected) {
+            return false;
+        }
+    }
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let owns_sticky_entry = parent.mode() & 0o1000 == 0 || parent.uid() == uid || file.uid() == uid;
+    owns_sticky_entry && accessat(CWD, path, Access::READ_OK, AtFlags::EACCESS).is_ok()
+}
+
+#[cfg(windows)]
+fn policy_entry_replaceable(path: &Path, file: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_READ_DATA};
+    !file.permissions().readonly()
+        && std::fs::OpenOptions::new()
+            .access_mode(DELETE | FILE_READ_DATA)
+            .open(path)
+            .is_ok()
+}
+
+/// The writer needs a sibling in this directory (or permission to create the missing directories).
+fn can_replace_policy(path: &Path) -> bool {
     use std::io::ErrorKind::NotFound;
     match path.symlink_metadata() {
-        Ok(meta) if meta.is_file() && !meta.permissions().readonly() => {
-            let mut options = std::fs::OpenOptions::new();
-            options.read(true).write(true);
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::OpenOptionsExt;
-                use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_READ_DATA};
-                options.access_mode(DELETE | FILE_READ_DATA);
-            }
-            if options.open(path).is_err() {
-                return false;
-            }
-        }
+        Ok(meta) if meta.is_file() && policy_entry_replaceable(path, &meta) => {}
         Err(why) if why.kind() == NotFound => {}
         _ => return false,
     }
     for dir in path.ancestors().skip(1) {
         match dir.metadata() {
-            Err(why) if why.kind() == NotFound && dir.symlink_metadata().is_err_and(|e| e.kind() == NotFound) => continue,
+            Err(why)
+                if why.kind() == NotFound
+                    && dir.symlink_metadata().is_err_and(|e| e.kind() == NotFound) =>
+            {
+                continue;
+            }
             Ok(meta) if meta.is_dir() => {
                 #[cfg(unix)]
                 {
-                    use rustix::fs::{accessat, Access, AtFlags, CWD};
-                    return accessat(CWD, dir, Access::WRITE_OK | Access::EXEC_OK, AtFlags::EACCESS).is_ok();
+                    use rustix::fs::{Access, AtFlags, CWD, accessat};
+                    return accessat(
+                        CWD,
+                        dir,
+                        Access::WRITE_OK | Access::EXEC_OK,
+                        AtFlags::EACCESS,
+                    )
+                    .is_ok();
                 }
                 #[cfg(windows)]
                 {
                     use std::os::windows::fs::OpenOptionsExt;
-                    use windows_sys::Win32::Storage::FileSystem::{FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS};
-                    let access = if Some(dir) == path.parent() { FILE_ADD_FILE } else { FILE_ADD_SUBDIRECTORY };
-                    return std::fs::OpenOptions::new().access_mode(access)
-                        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir).is_ok();
+                    use windows_sys::Win32::Storage::FileSystem::{
+                        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+                    };
+                    let access = if Some(dir) == path.parent() {
+                        FILE_ADD_FILE
+                    } else {
+                        FILE_ADD_SUBDIRECTORY
+                    };
+                    return std::fs::OpenOptions::new()
+                        .access_mode(access)
+                        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                        .open(dir)
+                        .is_ok();
                 }
             }
             _ => return false,
@@ -1315,7 +1380,7 @@ fn air_gap_status(home: &Path, not_confirmed: impl Fn(&Path) -> Option<String>) 
             "configured": configured,
             "tier": if env_held { "env" } else { "user" },
             "overrideTier": if env_held { Value::String("env".into()) } else { Value::Null },
-            "writable": policy_writable(&user_config_path(home)),
+            "writable": can_replace_policy(&user_config_path(home)),
             "lastAudit": null,
             "items": items,
         }),
@@ -1364,6 +1429,9 @@ fn set_air_gap(
         return refusal;
     }
     let path = user_config_path(home);
+    if !can_replace_policy(&path) {
+        return refused("Could not update the node air-gap configuration file.", "config_unwritable");
+    }
     let mut table = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| t.parse::<toml::Table>().ok())
@@ -3013,7 +3081,9 @@ mod tests {
         assert_eq!(result["ok"], true, "{result}");
         let mut answer = json!({"ok":true,"result":result});
         crate::sidecars::sanitize_admin_sidecar_response("airgap.status", &mut answer);
-        answer["result"]["fields"]["configWritable"].as_bool().unwrap()
+        answer["result"]["fields"]["configWritable"]
+            .as_bool()
+            .unwrap()
     }
 
     #[test]
@@ -3031,6 +3101,15 @@ mod tests {
         assert!(!writable());
     }
 
+    fn set_policy_on_for_test(home: &Path) -> Value {
+        let inputs = json!({"level":"on"});
+        if keeps_its_state(home) {
+            return run_one(home, &json!({"action":"airgap.set","inputs":inputs}));
+        }
+        // Keep exporter state out of the host profile when the platform stores it outside home.
+        set_air_gap(home, &inputs, |_| Ok(()), |_| unreachable!())
+    }
+
     #[test]
     fn airgap_replacement_of_a_readonly_policy() {
         let home = tempfile::tempdir().unwrap();
@@ -3039,18 +3118,18 @@ mod tests {
         let before = "keep = 7\nragon_airgapped = \"off\"\n";
         std::fs::write(&policy, before).unwrap();
         let original_mode = policy.metadata().unwrap().permissions();
-        let mut mode = original_mode.clone();
-        mode.set_readonly(true);
+        #[cfg(unix)]
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o444);
+        #[cfg(windows)]
+        let mode = {
+            let mut mode = original_mode.clone();
+            mode.set_readonly(true);
+            mode
+        };
         std::fs::set_permissions(&policy, mode).unwrap();
 
         let writable = projected_policy_writable(home.path());
-        #[cfg(unix)]
-        let result = {
-            assert!(keeps_its_state(home.path()));
-            run_one(home.path(), &json!({"action":"airgap.set","inputs":{"level":"on"}}))
-        };
-        #[cfg(windows)]
-        let result = set_air_gap(home.path(), &json!({"level":"on"}), |_| panic!("unexpected write"), |_| unreachable!());
+        let result = set_policy_on_for_test(home.path());
         let saved = std::fs::read_to_string(&policy).unwrap();
         std::fs::set_permissions(&policy, original_mode).unwrap();
         assert_eq!(writable, cfg!(unix));
@@ -3080,7 +3159,10 @@ mod tests {
             std::os::unix::fs::symlink(fixture, dir).unwrap();
             let uid = home.path().metadata().unwrap().uid();
             assert_ne!(dir.metadata().unwrap().uid(), uid);
-            assert_ne!(policy.metadata().unwrap().uid(), uid);
+            let file = policy.symlink_metadata().unwrap();
+            assert!(file.is_file());
+            assert_eq!(file.mode() & 0o777, 0o660);
+            assert_ne!(file.uid(), uid);
         } else {
             // With a single uid, use an indeterminate target in the same kind of directory.
             std::fs::create_dir_all(dir).unwrap();
@@ -3091,11 +3173,15 @@ mod tests {
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o1777)).unwrap();
         }
         assert_eq!(dir.metadata().unwrap().mode() & 0o7777, 0o1777);
-        assert!(std::fs::OpenOptions::new().write(true).open(&policy).is_ok());
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&policy)
+                .is_ok()
+        );
         assert_eq!(std::fs::read_to_string(&policy).unwrap(), before);
         let writable = projected_policy_writable(home.path());
-        assert!(keeps_its_state(home.path()));
-        let result = run_one(home.path(), &json!({"action":"airgap.set","inputs":{"level":"on"}}));
+        let result = set_policy_on_for_test(home.path());
         assert!(!writable, "{result}");
         assert_eq!(result["refused"], "config_unwritable", "{result}");
         assert_eq!(std::fs::read_to_string(&policy).unwrap(), before);
