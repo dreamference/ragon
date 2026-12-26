@@ -306,6 +306,10 @@ pub(crate) fn run_with_level(dir: &Path, options: &Options, level: &dyn Fn() -> 
         lines.push(format!("{id}: {}", night::text(&record, "status")));
         ended.push(record);
     }
+    if ended.is_empty() {
+        release(lock);
+        return Outcome { lines, code: 0, report: None };
+    }
     let report = write_report(dir, started, &ended);
     match &report {
         Ok(path) => lines.push(format!("Report: {}", path.display())),

@@ -287,6 +287,20 @@ echo '{"type":"turn.completed"}'
 
 #[cfg(unix)]
 #[test]
+fn without_a_level_answer_the_first_night_task_stays_queued() {
+    let (root, places, base) = node("unknown-task-level");
+    assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "wait"))).0, 0);
+    import(&places);
+    let mut options = night_run::Options::new(fake_ragon(root.path()));
+    options.remote = Some(remote(&places, "localhost"));
+    let outcome = night_run::run_with_level(&places.queue, &options, &|| Err("pipe unavailable".into()));
+    assert!(outcome.lines.iter().any(|line| line.contains("pipe unavailable")));
+    assert_eq!(ask(&places, "night-status", ID).1["status"], "queued");
+    assert!(!root.path().join("calls").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn the_second_night_task_waits_when_the_node_switches_on() {
     let (root, places, base) = node("level-between-tasks");
     let second = "20261214-0901-def";
