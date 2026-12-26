@@ -244,14 +244,18 @@ def test_the_headline_names_what_does_not_leave_the_machine(lang: str) -> None:
         ("features", "features.c2_alt"),
     ):
         strings = json.loads((SECTION.parent / name / f"{lang}.json").read_text(encoding="utf-8"))
-        assert TELEMETRY[lang] in strings[key], (key, strings[key])
+        assert TELEMETRY[lang].lower() in strings[key].lower(), (key, strings[key])
+        assert BY_DEFAULT[lang] in strings[key].lower(), (key, strings[key])
         # Of the four the page shows only the feature's heading; the others are corrected in the source too.
         assert key != "features.c2_h" or strings[key] in page, key
 
 
 def test_no_english_page_or_picture_says_that_nothing_leaves() -> None:
+    """Nor that no telemetry leaves, without "by default": an administrator can export it."""
     names = ("README.md", "docs/index.md", "website/index.html", "website/en/index.html")
     pictures = ("website/assets/og/main.svg", "website/assets/svg/feature-2.svg")
     for name in (*names, *pictures):
         text = (ROOT / name).read_text(encoding="utf-8")
         assert "Nothing leaves" not in text, name
+        for said in re.findall(r"(?i)(.{0,14})no telemetry(.{0,12})", text):
+            assert "by default" in " ".join(said).lower(), (name, said)
