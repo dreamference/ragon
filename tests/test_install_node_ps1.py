@@ -244,7 +244,9 @@ def test_uninstall_removes_the_advisors_stage_that_runs_from_this_node() -> None
 def test_uninstall_takes_update_rollback_back_before_it_changes_anything() -> None:
     """Its program folder is closed to every writer, so a removal would end halfway (tracker #1254)."""
     body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
-    assert body.splitlines()[1].strip() == "Remove-NodeRollback $Paths $Tools"
+    steps = [line.strip() for line in body.splitlines()[1:] if not line.strip().startswith("#")]
+    # Only what ends the folder's running programs comes before it, which writes nothing there (#3742).
+    assert steps[:2] == ["Stop-NodeProcesses $Paths $Hooks", "Remove-NodeRollback $Paths $Tools"]
     undo = INSTALL[INSTALL.index("function Remove-NodeRollback") :]
     undo = undo[: undo.index("\n}\n")]
     assert '$Paths.Rescue @("--undo", "--yes")' in undo and "throw" in undo
@@ -517,3 +519,14 @@ def test_only_the_uninstall_removes_the_primarys_watchdog() -> None:
     names = (ROOT / "ragon-rs/watchdog/src/service.rs").read_text() + service
     for name in ("Ragon-Primary-Watchdog", "ragon-primary-watchdog"):
         assert name in names and name in INSTALL
+
+
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+def test_the_uninstall_ends_the_node_folder_s_programs_before_it_removes_anything() -> None:
+    """A web page that runs from the folder is ended first (tracker #3742); the process list is stood in for."""
+    pwsh = _find_pwsh()
+    assert pwsh is not None
+    harness = Path(__file__).parent / "windows" / "install-node.tests.ps1"
+    command = [pwsh, "-NoProfile", "-File", str(harness), "-ProcessesOnly"]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stdout + done.stderr

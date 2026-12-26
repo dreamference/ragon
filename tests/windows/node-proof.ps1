@@ -1084,6 +1084,9 @@ exit 0
                         }
                     }
                     Busy = { @() }
+                    # Never the machine's own processes or tasks.
+                    Processes = { @() }
+                    WebTasks = { @() }
                     OwnerSid = { param($P) "S-1-5-32-544" }
                     UserExists = { param($Name) if ($Name -eq "RagonJob") { [bool]$HostState.JobUser } else { $true } }.GetNewClosure()
                     NewUser = { param($Name) if ($Name -eq "RagonJob") { $HostState.JobUser = $true } }.GetNewClosure()
