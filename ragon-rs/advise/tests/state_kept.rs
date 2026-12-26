@@ -180,7 +180,7 @@ impl Broken {
 
     fn breaks(self, path: &Path) {
         match self {
-            Broken::Permission => fs::set_permissions(path, Permissions::from_mode(0)).unwrap(),
+            Broken::Permission => fs::set_permissions(path, Permissions::from_mode(0o0)).unwrap(),
             Broken::Link => {
                 fs::rename(path, path.with_extension(Self::KEPT)).unwrap();
                 symlink(path, path).unwrap();
@@ -202,7 +202,7 @@ impl Broken {
 fn for_each_broken(test: impl Fn(Broken)) {
     let probe = std::env::temp_dir().join(format!("ragon-advise-kept-probe-{}-{:?}", std::process::id(), std::thread::current().id()));
     fs::write(&probe, "x").unwrap();
-    fs::set_permissions(&probe, Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&probe, Permissions::from_mode(0o0)).unwrap();
     let permission_counts = File::open(&probe).is_err();
     fs::remove_file(&probe).unwrap();
     if permission_counts {
