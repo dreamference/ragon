@@ -12,7 +12,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
-from tests.built_ragon import built_here
+from tests.built_ragon import built_here, scratch_folder
 
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
 MODEL = "stand-in/masking-model"
@@ -127,11 +126,7 @@ def account(request):
     """A throwaway home and folder outside /tmp, where `ragon` refuses to make its helpers."""
     if sys.platform == "win32":
         pytest.skip("POSIX only: the scratch home and the PATH of these tests")
-    import pwd
-
-    cache = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache"
-    cache.mkdir(exist_ok=True)
-    base = Path(tempfile.mkdtemp(prefix="old-outputs-", dir=cache))
+    base = scratch_folder("old-outputs-")
     request.addfinalizer(lambda: shutil.rmtree(base, ignore_errors=True))
     (base / "home").mkdir()
     (base / "work").mkdir()

@@ -101,3 +101,4 @@ GEMINI.md
 # vitest coverage output (npm test -- --coverage)
 /desktop/ui/coverage/
 /desktop/electron/coverage/
+.test-scratch/

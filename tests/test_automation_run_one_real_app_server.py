@@ -13,7 +13,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,7 +21,7 @@ from typing import ClassVar
 import pytest
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
-from tests.built_ragon import built_here
+from tests.built_ragon import built_here, scratch_folder
 
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
 MODEL = "stand-in/automation-model"
@@ -133,11 +132,7 @@ def server():
 
 def test_a_run_goes_through_the_real_app_server_to_done(server, tmp_path, request):
     # Not under /tmp: the app-server refuses to create its helper binaries there.
-    import pwd
-
-    # The conftest points HOME at /tmp; the account's own cache directory is not under it.
-    real_cache = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache"
-    base = Path(tempfile.mkdtemp(prefix="run-one-", dir=real_cache))
+    base = scratch_folder("run-one-")
     request.addfinalizer(lambda: shutil.rmtree(base, ignore_errors=True))
     home = base / "home"
     work = base / "work"

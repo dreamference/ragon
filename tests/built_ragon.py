@@ -41,3 +41,17 @@ def built_here(program: str | Path | None) -> pytest.MarkDecorator:
     """The mark that skips a test when the installed `program` is of another build."""
     reason = other_build(program)
     return pytest.mark.skipif(reason is not None, reason=reason or "")
+
+
+def scratch_folder(prefix: str) -> Path:
+    """A new folder for a built-ragon test, outside /tmp and the real home (#3861).
+
+    `ragon` refuses to make its helpers under /tmp; the conftest isolates the account home.
+
+    It lies in `RAGON_TEST_SCRATCH`, else `.test-scratch` of the checkout; the caller removes it.
+    """
+    import tempfile
+
+    root = Path(os.environ.get("RAGON_TEST_SCRATCH") or Path(__file__).parents[1] / ".test-scratch")
+    root.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=root))

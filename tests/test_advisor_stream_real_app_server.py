@@ -23,7 +23,6 @@ import select
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -34,6 +33,7 @@ from types import ModuleType
 
 import pytest
 
+from tests.built_ragon import scratch_folder
 from tests.test_automation_run_one_real_app_server import StandIn, event
 from tests.test_heartbeat_real_app_server import RAGON, AppServer
 
@@ -164,11 +164,7 @@ def base() -> Iterator[Path]:
         if os.environ.get("RAGON_RELEASE_GATE") == "1":
             pytest.fail(message)
         pytest.skip(message)
-    import pwd  # POSIX only, so not at the top: the file is collected on Windows too.
-
-    cache = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache"
-    cache.mkdir(exist_ok=True)
-    folder = Path(tempfile.mkdtemp(prefix="advisor-stream-", dir=cache))
+    folder = scratch_folder("advisor-stream-")
     yield folder
     shutil.rmtree(folder, ignore_errors=True)
 
