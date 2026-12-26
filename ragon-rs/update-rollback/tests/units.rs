@@ -2705,6 +2705,84 @@ fn an_update_waits_for_a_run_that_puts_containers_back() {
     assert!(!layout.state.join("containers.wanted").exists());
 }
 
+/// #2024: a start of what was written down counts for the policy as any other.
+#[test]
+fn a_pending_start_counts_for_the_policy() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Stable);
+    let ours = linux.container("b1", "dreamference-matrix", "no");
+    change(&ours, "config.v2.json", |config| {
+        config["Image"] = "sha256:one".into();
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "on-failure:2"});
+        config["RestartCount"] = 1.into();
+    });
+    let new = linux.generation("new");
+    linux
+        .machine()
+        .keep_containers(&linux.layout(), &linux.generation("0.9.13"))
+        .unwrap();
+    linux.goes_to(&new, "0.9.13");
+    let fails = || {
+        change(&ours, "config.v2.json", |config| {
+            config["State"]["Running"] = false.into();
+            config["State"]["ExitCode"] = 1.into();
+        });
+    };
+    let up = vec!["dreamference-matrix".to_string()];
+    assert_eq!(linux.started(), (up, Ok(())));
+    fails();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+}
+
+/// The service finishes one return between the two notes of the next change: nothing is made twice, and what
+/// the update stops comes back.
+#[test]
+fn a_run_between_the_two_notes_of_an_update_loses_nothing() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    let folder = replaced_server(&linux, |server| {
+        change(server, "config.v2.json", |config| {
+            config["State"]["Running"] = true.into();
+        });
+    });
+    // `old` is left again before anything was put back.
+    linux
+        .machine()
+        .keep_containers(&linux.layout(), &linux.generation("old"))
+        .unwrap();
+    let up = vec!["dreamference-vllm-8000".to_string()];
+    assert_eq!(linux.started(), (up.clone(), Ok(())));
+    let made = "new-dreamference-vllm-8000";
+    fs::write(folder.join(made).join("mark"), "").unwrap();
+    docker(&["stop", made]).unwrap();
+    linux.goes_to(&linux.generation("next"), "old");
+    let (started, said) = linux.started();
+    assert_eq!((linux.names(), said), (vec![made.to_string()], Ok(())));
+    assert_eq!(started, up);
+    assert!(folder.join(made).join("mark").exists(), "it was made twice");
+
+    // `next` has the list from `old`. What is made for it is known to be its own at the next change.
+    linux
+        .machine()
+        .keep_containers(&linux.layout(), &linux.generation("next"))
+        .unwrap();
+    let saved = linux.layout().state.join("saved/next");
+    // The stand-in gives the next container the same ID, which Docker never does.
+    change(&saved, "containers.json", |list| {
+        list["containers"][&up[0]]["id"] = "earlier".into();
+    });
+    let list = json(&saved, "containers.json");
+    fs::remove_dir_all(folder.join(made)).unwrap();
+    linux.goes_to(&linux.generation("last"), "next");
+    assert_eq!(linux.started(), (up.clone(), Ok(())));
+    let labels = json(&folder.join(made), "config.v2.json")["Config"]["Labels"].clone();
+    assert_eq!(
+        (&labels["ragon.generation"], &list["generation"]),
+        (&"last".into(), &"next".into())
+    );
+}
+
 /// A person stops a container after the version is back and before the service has looked.
 #[test]
 fn a_stop_by_a_person_wins_over_what_was_written_down() {
