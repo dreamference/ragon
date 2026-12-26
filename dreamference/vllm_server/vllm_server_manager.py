@@ -49,6 +49,7 @@ from dreamference.hardware.model_matrix_registry import (
     require_pinned_image,
 )
 from dreamference.vllm_server.container_record import ContainerRecord
+from dreamference.vllm_server.docker_unavailable_error import DockerUnavailableError
 from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 from dreamference.vllm_server.ragon_serve_launch_builder import (
     RAGON_SERVE_PROGRAM,
@@ -251,10 +252,6 @@ SUPPORTED_STRUCTURED_OUTPUT_BACKENDS: Final[tuple] = ("auto", "xgrammar", "guida
 
 # Backends that only exist on pre-v0.12 vLLM
 LEGACY_STRUCTURED_OUTPUT_BACKENDS: Final[tuple] = ("lm-format-enforcer",)
-
-
-class DockerUnavailableError(RuntimeError):
-    """Docker is not installed or its daemon does not answer; another engine in a container fails the same way."""
 
 
 class VLLMServerManager:
