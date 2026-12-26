@@ -601,13 +601,27 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "524288\n524288\n");
     }
 
-    /// Puts a recording `systemd-run` and `systemctl` (the other machine's service manager) first
-    /// on PATH and returns the lines they were called with. PATH is process-wide: one test at a time.
+    /// Set in the process that `with_only_a_recording_systemd` starts: the folder of the stand-ins.
     #[cfg(unix)]
-    fn with_recording_systemd<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
+    const STAND_INS: &str = "RAGON_DOCS_TEST_SYSTEMD_STAND_INS";
+
+    /// Runs `body` as the test `name` in a process of its own, whose PATH holds a recording
+    /// `systemd-run` and `systemctl` (the other machine's service manager) and nothing else: neither
+    /// the machine's own systemd nor a test beside this one is ever within reach. Returns the lines
+    /// the two were called with, and in the process of its own, which ran `body`, nothing.
+    #[cfg(unix)]
+    fn with_only_a_recording_systemd(name: &str, body: impl FnOnce()) -> Option<Vec<String>> {
         use std::os::unix::fs::PermissionsExt;
-        static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(stand_ins) = std::env::var_os(STAND_INS) {
+            assert_eq!(
+                std::env::var_os("PATH"),
+                Some(stand_ins),
+                "only the stand-ins on PATH"
+            );
+            body();
+            return None;
+        }
+        let before = std::env::var_os("PATH");
         let dir = tempfile::tempdir().unwrap();
         let record = dir.path().join("calls");
         for name in ["systemd-run", "systemctl"] {
@@ -619,27 +633,38 @@ mod tests {
             .unwrap();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let old = std::env::var_os("PATH").unwrap_or_default();
-        let mut paths = vec![dir.path().to_path_buf()];
-        paths.extend(std::env::split_paths(&old));
-        std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
-        let out = f();
-        std::env::set_var("PATH", old);
+        let module = module_path!().split_once("::").unwrap().1;
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([&format!("{module}::{name}"), "--exact", "--nocapture"])
+            .env(STAND_INS, dir.path())
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(std::env::var_os("PATH"), before, "PATH of the other tests");
         let calls = std::fs::read_to_string(&record).unwrap_or_default();
-        (out, calls.lines().map(str::to_string).collect())
+        Some(calls.lines().map(str::to_string).collect())
     }
 
     #[test]
     #[cfg(unix)]
     fn the_real_host_hands_systemd_the_memory_cap_no_swap_and_the_slice() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("log");
-        let (_, calls) = with_recording_systemd(|| {
+        let test = "the_real_host_hands_systemd_the_memory_cap_no_swap_and_the_slice";
+        let Some(calls) = with_only_a_recording_systemd(test, || {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
             let mut child = SystemdHost
                 .start_scope("ragon-index-t", 3 * GIB, &["/bin/true".to_string()], &log)
                 .unwrap();
-            child.wait().unwrap();
-        });
+            assert!(child.wait().unwrap().success());
+        }) else {
+            return;
+        };
         assert_eq!(calls.len(), 1, "{calls:?}");
         let call = &calls[0];
         assert!(call.starts_with("systemd-run --user --scope"), "{call}");
@@ -656,8 +681,12 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn the_real_host_caps_the_whole_slice_without_swap() {
-        let (res, calls) = with_recording_systemd(|| SystemdHost.set_slice_limits(20 * GIB));
-        res.unwrap();
+        let test = "the_real_host_caps_the_whole_slice_without_swap";
+        let Some(calls) = with_only_a_recording_systemd(test, || {
+            SystemdHost.set_slice_limits(20 * GIB).unwrap();
+        }) else {
+            return;
+        };
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert!(calls[0].starts_with("systemctl --user set-property --runtime ragon-index.slice"));
         assert!(
