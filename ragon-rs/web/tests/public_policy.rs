@@ -396,11 +396,14 @@ async fn an_admin_uses_the_admin_actions_alike_on_both_listeners() {
     assert!(json_of(&body)["actions"]["server.start"].is_object());
     // A read, and a change (an invite for a user needs no password): both run, on both.
     assert_eq!(both(&env, &Spec::run("dashboard.summary", json!({}), 1, ADMIN_TOKEN)).await.0, StatusCode::OK);
-    assert_eq!(both(&env, &Spec::run("node.user.invite", json!({ "role": "user", "expires": "1d" }), 2, ADMIN_TOKEN)).await.0, StatusCode::OK);
+    // (A machine without a name has no address for the link, so there it is refused, on both.)
+    let named = ragon_web_server::cli::node_label() != "ragon-node";
+    let invited = if named { StatusCode::OK } else { StatusCode::CONFLICT };
+    assert_eq!(both(&env, &Spec::run("node.user.invite", json!({ "role": "user", "expires": "1d" }), 2, ADMIN_TOKEN)).await.0, invited);
     // Each ran once per listener, or neither side's runner was needed: the same count on both.
     let ran = runs(&env);
     assert!(ran >= 2 && ran % 2 == 0, "{ran}");
-    assert_eq!(ran, 4, "the read and the change ran once on each listener");
+    assert_eq!(ran, if named { 4 } else { 2 }, "the read and the change ran once on each listener");
     // Danger asks for the password on both, and nothing ran.
     let (status, body) = both(&env, &Spec::run("node.disable", json!({}), 3, ADMIN_TOKEN).confirmed()).await;
     assert_eq!((status, json_of(&body)["risk"].as_str()), (StatusCode::PRECONDITION_REQUIRED, Some("danger")));
