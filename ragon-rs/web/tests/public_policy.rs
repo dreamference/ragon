@@ -396,7 +396,7 @@ async fn an_admin_uses_the_admin_actions_alike_on_both_listeners() {
     assert!(json_of(&body)["actions"]["server.start"].is_object());
     // A read, and a change (an invite for a user needs no password): both run, on both.
     assert_eq!(both(&env, &Spec::run("dashboard.summary", json!({}), 1, ADMIN_TOKEN)).await.0, StatusCode::OK);
-    // (A machine without a name has no address for the link, so there it is refused, on both.)
+    // (A machine without a name has no address for the link, so there it is refused, on both: tracker #4025.)
     let named = ragon_web_server::cli::node_label() != "ragon-node";
     let invited = if named { StatusCode::OK } else { StatusCode::CONFLICT };
     assert_eq!(both(&env, &Spec::run("node.user.invite", json!({ "role": "user", "expires": "1d" }), 2, ADMIN_TOKEN)).await.0, invited);
@@ -463,7 +463,7 @@ async fn a_link_made_in_admin_is_one_a_person_without_an_account_can_open_over_h
     let env = env("links", &[NAME]).await;
     links(&env);
     let label = ragon_web_server::cli::node_label();
-    // A machine without a name has no address to give out: there, no link is made at all.
+    // A machine without a name has no address to give out: there, no link is made at all (tracker #4025).
     let named = label != "ragon-node";
     let expected = format!("https://{label}.local:3100/invite#token=one-time");
     for (nonce, side) in [(1, Side::Lan), (11, Side::Public)] {
