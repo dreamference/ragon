@@ -32,8 +32,7 @@ def test_the_every_page_line_names_what_ragon_does_not_send_and_never_no_cookies
         assert "no telemetry, no cookies" not in text.lower(), page
         assert (
             'class="footer-trust"><a href="/en/privacy/">'
-            "Ragon sends no analytics or crash reports, and no telemetry by default</a>"
-            in text
+            "Ragon sends no analytics or crash reports, and no telemetry by default</a>" in text
         ), page
 
 
