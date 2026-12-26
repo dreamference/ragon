@@ -291,6 +291,19 @@ def test_enable_is_refused_while_the_page_serves_no_account(page: Page, capsys, 
     assert "serves no account yet" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("served", ["null", "[]", '"alice"', "0", "false", "{}"])
+def test_enable_is_refused_when_the_served_account_file_names_nobody(
+    page: Page, capsys, served
+) -> None:
+    """#2986: a file that parses decides alone; the page does not fall back to the active sign-in."""
+    home = Path.home() / ".ragon"
+    signed_in = {"tokens": {"account_id": page.users["alice"]}}
+    (home / "auth.json").write_text(json.dumps({"active": "n", "entries": {"n": signed_in}}))
+    (home / "web" / "served-account.json").write_text(served)
+    assert page.enable() == 1 and page.untouched()
+    assert "serves no account yet" in capsys.readouterr().out
+
+
 def test_the_served_account_is_read_as_ragon_web_reads_it(page: Page, monkeypatch) -> None:
     """`served_account_in` (ragon-rs/web/src/server.rs): the file first, then the active sign-in."""
     home = Path.home() / "elsewhere"
@@ -301,6 +314,8 @@ def test_the_served_account_is_read_as_ragon_web_reads_it(page: Page, monkeypatc
     (home / "auth.json").write_text(json.dumps({"active": "n", "entries": {"n": signed_in}}))
     assert PublicWebAccounts.served_account() == page.users["alice"]
     served.write_text("{")
+    assert PublicWebAccounts.served_account() == page.users["alice"]
+    served.write_text('{"user_id": "somebody", "at": NaN}')  # Python alone takes this for JSON
     assert PublicWebAccounts.served_account() == page.users["alice"]
     served.write_text('{"user_id": ""}')
     assert PublicWebAccounts.served_account() is None
