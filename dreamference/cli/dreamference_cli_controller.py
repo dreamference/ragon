@@ -2825,9 +2825,22 @@ class DreamferenceCLIController:
             "--yes",
             action="store_true",
             help=(
-                "Never wait for input: run through `sudo -n` (root, NOPASSWD or a fresh sudo "
-                "timestamp), with no terminal needed; change nothing if sudo would ask"
+                "Approve the reversible preview without a prompt. In standard setup, run through "
+                "`sudo -n` with no terminal needed; change nothing if sudo would ask"
             ),
+        )
+        host_setup_parser.add_argument(
+            "--reversible",
+            action="store_true",
+            help="Preview and confirm reversible Linux sysctl settings (requires administrator)",
+        )
+        host_setup_parser.add_argument(
+            "--dry-run", action="store_true", help="Display the reversible setup plan only"
+        )
+        host_setup_parser.add_argument(
+            "--restore",
+            action="store_true",
+            help="Restore the settings recorded by reversible setup",
         )
         HostRootHelperCommand.add_parser(host_subparsers)
 
@@ -6764,6 +6777,11 @@ class DreamferenceCLIController:
             if args.host_command == _ARG_CHECK:
                 sys.exit(0 if HostSafetySetup.check() else 1)
             if args.host_command == _ARG_SETUP:
+                if args.reversible or args.dry_run or args.restore:
+                    ok = HostSafetySetup.setup_reversible(
+                        yes=args.yes, dry_run=args.dry_run, restore=args.restore
+                    )
+                    sys.exit(0 if ok else 1)
                 sys.exit(0 if HostSafetySetup.setup(yes=args.yes) else 1)
             if args.host_command == ROOT_HELPER_COMMAND:
                 sys.exit(HostRootHelperCommand.run(args))
