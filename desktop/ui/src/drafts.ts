@@ -7,6 +7,9 @@ export function draftKeyOf(view: string, threadId: string | null): string {
   return threadId ? `thread:${threadId}` : `new:${view}`;
 }
 
+/** The key of a message that was not sent and has no chat (#3795): its own, so that no other place's composer shows it. */
+export const unsentKeyOf = (id: number): string => `unsent:${id}`;
+
 /** `all` with `key`'s draft set to `value` (an empty draft is dropped); the same object when nothing changes. */
 export function withDraft(all: Record<string, string>, key: string, value: string | ((current: string) => string)): Record<string, string> {
   const current = all[key] ?? "";

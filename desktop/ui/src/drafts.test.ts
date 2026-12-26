@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { draftKeyOf, withDraft } from "./drafts";
+import { draftKeyOf, unsentKeyOf, withDraft } from "./drafts";
 
 describe("composer drafts", () => {
   it("are kept per thread, a new thread's apart, and sending clears only the one it came from", () => {
     const greet = draftKeyOf("work", "t-greet");
     const other = draftKeyOf("work", "t-other");
     const fresh = draftKeyOf("work", null);
-    expect(new Set([greet, other, fresh, draftKeyOf("ask", null)]).size).toBe(4);
+    expect(new Set([greet, other, fresh, draftKeyOf("ask", null), unsentKeyOf(1), unsentKeyOf(2)]).size).toBe(6);
     let all = withDraft({}, greet, "Hello");
     all = withDraft(all, other, (text) => `${text}Other`);
     expect([all[greet], all[other], all[fresh]]).toEqual(["Hello", "Other", undefined]);
