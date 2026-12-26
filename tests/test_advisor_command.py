@@ -1802,6 +1802,20 @@ def test_a_server_start_beside_a_windows_half_leaves_the_box_folder_as_it_is(
     assert box.exists() == there and windows_box.access == before
 
 
+def test_server_start_in_another_windows_profile_refuses_without_touching_the_box(
+    env, windows_box, windows_setup, tmp_path, monkeypatch
+):
+    assert run(env, *windows_setup) == 0
+    other = tmp_path / "other-profile"
+    monkeypatch.setattr(AdvisorServeOnly, "home", staticmethod(lambda: other))
+    box = WindowsServiceManager.machine_path()
+    windows_box.access[str(box)] = [PLAIN_READ, *INHERITED]
+    before = list(windows_box.access[str(box)])
+    assert not _admits_a_server()
+    assert windows_box.running and windows_box.access[str(box)] == before
+    assert not other.exists()
+
+
 @pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
 @pytest.mark.parametrize("late", [False, True], ids=["before the lock", "after the download"])
 def test_a_windows_setup_that_is_refused_keeps_no_model_server_off(
