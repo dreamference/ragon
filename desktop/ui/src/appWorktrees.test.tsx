@@ -1278,10 +1278,10 @@ describe("worktrees", { timeout: 120_000 }, () => {
   });
 
   /** Fills in the New project dialog and presses its button. */
-  async function createProject(): Promise<void> {
+  async function createProject(called = "Fresh"): Promise<void> {
     await click(host.querySelector('button[aria-label="Add new project"]'), "New project");
     const name = await vi.waitFor(() => { const found = host.querySelector<HTMLInputElement>('[role="dialog"] input:not([type="file"])'); expect(found).not.toBeNull(); return found!; });
-    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Fresh"); name.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, called); name.dispatchEvent(new Event("input", { bubbles: true })); });
     await click(host.querySelector('[role="dialog"] footer button.primary, [role="dialog"] button.primary'), "Create");
   }
 
@@ -1306,6 +1306,67 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await settle();
     await firstMessage();
     expect(startedWith()).toEqual([{ cwd: folderNamed("linked"), projectId: null }]);
+  });
+
+  describe("two projects that are being made at once (#3874)", () => {
+    const dialog = () => host.querySelector('[role="dialog"].project-dialog');
+    /** Each project's folder and answer are its own, and each folder is held until the test lets it go. */
+    async function twoAtOnce() {
+      await open(4);
+      await click(folderHeader());
+      const held: Record<string, ReturnType<typeof later>> = { First: later(), Second: later() };
+      mainAnswers["project/folder-create"] = async (message) => { await held[String(message.name)].promise; return path.join(dir, String(message.name)); };
+      appServer["project/create"] = (params) => {
+        const made = { id: `made-${String(params.name)}`, name: params.name, roots: params.roots, metadata: params.metadata, position: 0 };
+        projects = [...projects, made];
+        return { project: made };
+      };
+      await createProject("First");
+      await click(dialog()!.querySelector('button[aria-label="Close"]'), "Close");
+      await createProject("Second");
+      const answered = async (name: string) => {
+        await held[name].make();
+        await until(() => projects.some((project) => (project as { name: string }).name === name), `${name} is made`);
+        await settle();
+      };
+      return answered;
+    }
+
+    it.each([["First", "Second"], ["Second", "First"]])("%s answered before %s: the one whose dialog was left open is the next chat's", async (...order) => {
+      const answered = await twoAtOnce();
+      for (const name of order) {
+        await answered(name);
+        // The first one's answer closes no dialog but its own, which is closed already.
+        expect(dialog() !== null).toBe(name === "First" && order[0] === "First");
+      }
+      await firstMessage();
+      expect(startedWith()).toEqual([{ cwd: path.join(dir, "Second"), projectId: "made-Second" }]);
+    });
+
+    it("both closed again: the next chat's place is as it was left", async () => {
+      const answered = await twoAtOnce();
+      await click(dialog()!.querySelector('button[aria-label="Close"]'), "Close");
+      await answered("First");
+      await answered("Second");
+      await firstMessage();
+      expect(startedWith()).toEqual([{ cwd: repo, projectId: null }]);
+    });
+  });
+
+  it("a project whose changes are saved late leaves the dialog of a new one open (#3874)", async () => {
+    projects = [{ id: "p1", name: "Named", roots: [{ path: folderNamed("third") }], metadata: {}, position: 0 }];
+    await open(4);
+    await until(() => host.querySelector('button[aria-label="Project Named"]'), "the named project is listed");
+    await click(host.querySelector('button[aria-label="Project Named"]'));
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((entry) => entry.textContent === "Edit project…"), "Edit project");
+    const save = heldAnswer("project/update");
+    await click(host.querySelector('.project-dialog button.primary'), "Save");
+    await save.asked();
+    await click(host.querySelector('.project-dialog button[aria-label="Close"]'), "Close");
+    await click(host.querySelector('button[aria-label="Add new project"]'), "New project");
+    await save.make();
+    await settle();
+    expect(host.querySelector('.project-dialog[aria-label="New project"]')).not.toBeNull();
   });
 
   it("a project whose list cannot be read again keeps its place (#3874)", async () => {
@@ -2250,6 +2311,272 @@ describe("worktrees", { timeout: 120_000 }, () => {
       await until(() => told().length === 1, "the question is sent");
       expect(told()[0].files).toEqual(["/written/secret.png"]);
       expect(await goesTo("for the folder")).toMatchObject({ cwd: picked, files: [] });
+    });
+  });
+
+  describe("a message that is not sent, with the new chat's composer in use for another by then (#3795)", () => {
+    const words = "look at this";
+    /** A long paste is an attachment: its text is nowhere else. */
+    const long = Array.from({ length: 60 }, (_, line) => `pasted line ${line}`).join("\n");
+    const rows = () => [...host.querySelectorAll('[aria-label="Messages that were not sent"] .queued')];
+    const putBack = (text: string) => click([...(rows().find((row) => row.textContent?.includes(text))?.querySelectorAll("button") ?? [])].find((button) => button.textContent === "Put back"), `"${text}" that was not sent`);
+    const listed = async () => { await click(titled(".project.permanent button", folderNamed("listed")), "the permanent worktree"); };
+    const inFolder = (cwd: string, mode: "Local" | "Worktree") => (mode === "Local" ? expect(cwd).toBe(repo) : expect(path.dirname(path.dirname(cwd))).toBe(checkouts));
+    async function pasteLong(): Promise<void> {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { files: [], getData: () => long } });
+      await act(async () => { composer().dispatchEvent(event); });
+      expect(attached().at(-1)).toBe("Pasted text · 60 lines");
+    }
+    const prepared = async (mode: "Local" | "Worktree" = "Local") => {
+      storedPrefs = { permanentWorktrees: [folderNamed("listed")], welcomed: true };
+      await open(4);
+      await modeInRepo(mode);
+    };
+    /** Sends the message with a picture and a long paste; its chat is still being started. */
+    async function sendAll() {
+      await attach("secret.png");
+      await pasteLong();
+      const start = heldAnswer("thread/start");
+      await sendNow(words);
+      await start.asked();
+      return start;
+    }
+    const failed = async (answer: ReturnType<typeof later>, why = "no chat today") => {
+      await answer.fail(why);
+      await until(() => host.textContent?.includes(why), "the failure is said");
+    };
+    /** Sends what the composer holds, and answers with where it went. */
+    async function sendAgain(text: string) {
+      const before = told().length;
+      await click(host.querySelector('.composer button[aria-label="Send"]'));
+      await until(() => told().length === before + 1, "it is sent again");
+      expect(told()[before].text.startsWith(text)).toBe(true);
+      return told()[before];
+    }
+
+    it.each(["Local", "Worktree"] as const)("is found again whole after another was sent elsewhere, and goes to its own place in %s", async (mode) => {
+      await prepared(mode);
+      const start = await sendAll();
+      await listed();
+      const other = await goesTo("in the worktree");
+      expect(other).toMatchObject({ cwd: folderNamed("listed"), files: [] });
+      await failed(start);
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0].textContent).toContain("secret.png");
+      expect(told()).toHaveLength(1);
+      await putBack(words);
+      expect(rows()).toEqual([]);
+      expect(composer().value).toBe(words);
+      expect(attached()).toEqual(["secret.png", "Pasted text · 60 lines"]);
+      const again = await sendAgain(words);
+      expect(again.text).toContain(long);
+      expect(again.files).toEqual(["/pictures/secret.png"]);
+      expect(again.id).not.toBe(other.id);
+      inFolder(again.cwd, mode);
+      expect(attached()).toEqual([]);
+    });
+
+    it.each(["Local", "Worktree"] as const)("leaves the other's words and files alone, and changes places with them, in %s", async (mode) => {
+      await prepared(mode);
+      const start = await sendAll();
+      await listed();
+      await attach("other.png");
+      await act(async () => type(composer(), "for the worktree"));
+      await failed(start);
+      expect(composer().value).toBe("for the worktree");
+      expect(attached()).toEqual(["other.png"]);
+      await putBack(words);
+      expect(composer().value).toBe(words);
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0].textContent).toContain("other.png");
+      const again = await sendAgain(words);
+      inFolder(again.cwd, mode);
+      expect(again.text).toContain(long);
+      expect(again.files).toEqual(["/pictures/secret.png"]);
+      await putBack("for the worktree");
+      expect(rows()).toEqual([]);
+      expect(await sendAgain("for the worktree")).toMatchObject({ text: "for the worktree", cwd: folderNamed("listed"), files: ["/pictures/other.png"] });
+    });
+
+    it("is not put into a second message for the same place", async () => {
+      await prepared();
+      const start = await sendAll();
+      await click(host.querySelector(".new-thread-button"));
+      await act(async () => type(composer(), "a second one"));
+      await failed(start);
+      expect(composer().value).toBe("a second one");
+      expect(attached()).toEqual([]);
+      await putBack(words);
+      expect((await sendAgain(words)).text).toContain(long);
+    });
+
+    it("waits in the empty composer when the place is the same again", async () => {
+      await prepared();
+      const start = await sendAll();
+      await openChat();
+      await failed(start);
+      expect(rows()).toEqual([]);
+      expect(composer().value).toBe("");
+      await click(host.querySelector(".new-thread-button"));
+      expect(composer().value).toBe(words);
+      expect(attached()).toHaveLength(2);
+      inFolder((await sendAgain(words)).cwd, "Local");
+    });
+
+    it("is not sent in the mode that was picked for the next chat meanwhile", async () => {
+      await prepared("Worktree");
+      const start = await sendAll();
+      await placeIs("Local");
+      await failed(start);
+      expect(composer().value).toBe("");
+      await putBack(words);
+      expect(chip()).toContain("Worktree");
+      inFolder((await sendAgain(words)).cwd, "Worktree");
+    });
+
+    it("can be deleted", async () => {
+      await prepared();
+      const start = await sendAll();
+      await listed();
+      await failed(start);
+      await click(rows()[0].querySelector('button[aria-label="Delete this message"]'));
+      expect(rows()).toEqual([]);
+      expect(await goesTo("in the worktree")).toMatchObject({ cwd: folderNamed("listed"), files: [] });
+    });
+
+    it.each(["!make test", "/init in short words"])("is found again when it is the command %s", async (command) => {
+      await prepared();
+      const start = heldAnswer("thread/start");
+      await sendNow(command);
+      await start.asked();
+      await listed();
+      await act(async () => type(composer(), "for the worktree"));
+      await failed(start);
+      expect(composer().value).toBe("for the worktree");
+      await putBack(command);
+      expect(composer().value).toBe(command);
+      await click(host.querySelector('.composer button[aria-label="Send"]'));
+      await until(() => toldIn().length === 1, "it is run");
+      expect(toldIn()).toEqual([repo]);
+    });
+
+    it.each(["!make test", "/init in short words"])("is back in its open chat when it is the command %s", async (command) => {
+      await prepared();
+      await openChat();
+      const method = command.startsWith("!") ? "thread/shellCommand" : "turn/start";
+      const answer = heldAnswer(method);
+      await sendNow(command);
+      await answer.asked();
+      await failed(answer, "not now");
+      expect(composer().value).toBe(command);
+    });
+
+    it("is found again when it is a cloud task, and goes to its own environment", async () => {
+      cloud = [{ id: "env-1", label: "Spark" }];
+      storedPrefs = { permanentWorktrees: [folderNamed("listed")], welcomed: true };
+      await open(4);
+      await click(folderHeader());
+      await click(host.querySelector(".location-chip"));
+      await click(await vi.waitFor(() => {
+        const found = [...host.querySelectorAll('[role="menuitemradio"]')].find((candidate) => candidate.textContent?.includes("Cloud: Spark"));
+        expect(found).toBeDefined();
+        return found!;
+      }));
+      await pasteLong();
+      const create = holdCreate("cloud/create");
+      await sendNow(words);
+      await listed();
+      await act(async () => type(composer(), "for the worktree"));
+      await act(async () => create.fail("no room in the cloud"));
+      await until(() => host.textContent?.includes("no room in the cloud"), "the failure is said");
+      expect(composer().value).toBe("for the worktree");
+      expect(attached()).toEqual([]);
+      const tasks: Record<string, unknown>[] = [];
+      window.electronBridge!.sendMessageFromView = ((send) => async (message: unknown) => {
+        if ((message as { type: string }).type === "cloud/create") tasks.push(message as Record<string, unknown>);
+        return send(message);
+      })(window.electronBridge!.sendMessageFromView.bind(window.electronBridge!));
+      mainAnswers["cloud/create"] = () => ({ id: "task-1", title: words, prompt: words, status: "pending", environmentId: "env-1", environmentLabel: "Spark", branch: "main", assistantMessages: [], diff: "", error: null, url: null, updatedAt: null });
+      await putBack(words);
+      expect(chip()).toContain("Spark");
+      await click(host.querySelector('.composer button[aria-label="Send"]'));
+      await settle();
+      expect(JSON.stringify(tasks)).toContain("pasted line 59");
+      expect(JSON.stringify(tasks)).toContain("env-1");
+      expect(started).toEqual([]);
+    });
+
+    it("is found again when it is a question, and another was written since", async () => {
+      await open(4);
+      await follow({ page: "ask" });
+      await attach("secret.png");
+      const start = heldAnswer("thread/start");
+      await sendNow("a question");
+      await start.asked();
+      await press("n");
+      await act(async () => type(composer(), "another question"));
+      await failed(start);
+      expect(composer().value).toBe("another question");
+      expect(attached()).toEqual([]);
+      mainAnswers["ask/upload"] = (message) => ({ path: `/written/${String(message.name)}` });
+      await putBack("a question");
+      expect(attached()).toEqual(["secret.png"]);
+      expect((await sendAgain("a question")).files).toEqual(["/written/secret.png"]);
+      await press("n");
+      await putBack("another question");
+      expect(await sendAgain("another question")).toMatchObject({ files: [] });
+    });
+
+    it("stays an incognito question", async () => {
+      await open(4);
+      const incognito = async () => {
+        await click(host.querySelector('.composer button[aria-haspopup="menu"]'), "the add menu");
+        await click([...host.querySelectorAll('[role="menuitemcheckbox"]')].find((entry) => /temporary|incognito/i.test(entry.textContent ?? "")), "the incognito switch");
+      };
+      await follow({ page: "ask" });
+      await incognito();
+      expect(host.querySelector(".incognito-banner")).not.toBeNull();
+      const start = heldAnswer("thread/start");
+      await sendNow("between us");
+      await start.asked();
+      await press("n");
+      await incognito();
+      expect(host.querySelector(".incognito-banner")).toBeNull();
+      await failed(start);
+      expect(composer().value).toBe("");
+      await putBack("between us");
+      expect(host.querySelector(".incognito-banner")).not.toBeNull();
+      await sendAgain("between us");
+      expect(requests.filter((request) => request.method === "thread/start").at(-1)!.params.ephemeral).toBe(true);
+    });
+
+    it("is listed when it comes from Quick Entry and a question is being written", async () => {
+      await open(4);
+      await follow({ page: "ask" });
+      await act(async () => type(composer(), "being written"));
+      const start = heldAnswer("thread/start");
+      await follow({ page: "ask", prompt: "asked quickly", send: true });
+      await start.asked();
+      await failed(start);
+      expect(composer().value).toBe("being written");
+      await putBack("asked quickly");
+      expect(composer().value).toBe("asked quickly");
+      expect(rows()[0].textContent).toContain("being written");
+    });
+
+    it("is back in the side chat's own box", async () => {
+      await open(4);
+      await openChat();
+      await sendNow("/side");
+      const box = await vi.waitFor(() => { const found = host.querySelector<HTMLTextAreaElement>(".side-chat textarea"); expect(found).not.toBeNull(); return found!; });
+      const turn = heldAnswer("turn/start");
+      await act(async () => type(box, "beside it"));
+      await click(host.querySelector('button[aria-label="Send to the side chat"]'));
+      await turn.asked();
+      await act(async () => type(box, "typed since"));
+      await failed(turn, "the model is not there");
+      expect(box.value).toBe("beside it\n\ntyped since");
     });
   });
 
