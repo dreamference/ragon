@@ -6,8 +6,11 @@
 //! text. A path that has no such form is refused.
 
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+
+use unicode_normalization::UnicodeNormalization;
 
 use crate::lookup::check_relative;
 
@@ -45,33 +48,46 @@ impl Place {
 
     /// True when `path`, as git reports it, is this file or lies in this folder.
     pub fn covers(&self, path: &str) -> bool {
+        let path = as_kept(path);
         self.names.iter().any(|name| {
+            let name = as_kept(name);
             if self.folder {
-                inside(path, name) && path != name
+                inside(&path, &name) && path != name
             } else {
                 path == name
             }
         })
     }
 
-    /// True when this is `other` or lies in it. A name that is not on disk has no case of its
-    /// own where the file system ignores it.
+    /// True when this is `other` or lies in it.
     pub fn is_in(&self, other: &[String]) -> bool {
-        let as_disk = |name: &str| {
-            if cfg!(any(windows, target_os = "macos")) {
-                fold(name)
-            } else {
-                name.to_string()
-            }
-        };
         self.names
             .iter()
             .any(|name| other.iter().any(|o| inside(&as_disk(name), &as_disk(o))))
     }
 }
 
+/// `name` as this system's file systems compare it: a name that is not on disk has no case of its
+/// own where they ignore it.
+pub fn as_disk(name: &str) -> String {
+    if cfg!(any(windows, target_os = "macos")) {
+        fold(name)
+    } else {
+        name.to_string()
+    }
+}
+
+/// `name` with its letters composed where the file system takes both forms for one name (macOS).
+pub fn as_kept(name: &str) -> String {
+    if cfg!(target_os = "macos") {
+        name.nfc().collect()
+    } else {
+        name.to_string()
+    }
+}
+
 /// `path` is `folder` or lies in it.
-fn inside(path: &str, folder: &str) -> bool {
+pub fn inside(path: &str, folder: &str) -> bool {
     !folder.is_empty()
         && path
             .strip_prefix(folder)
@@ -79,14 +95,15 @@ fn inside(path: &str, folder: &str) -> bool {
 }
 
 /// `name` in the one form names are compared in: without case, in every script and for the letters
-/// with two small or capital forms (`\u{17f}` is an `s`, `\u{212a}` a `k`), and without the
-/// characters HFS+ ignores.
+/// with two small or capital forms (`\u{17f}` is an `s`, `\u{212a}` a `k`), without the characters
+/// HFS+ ignores, and with a letter and its accent composed (macOS takes both forms for one name).
 pub fn fold(name: &str) -> String {
     let ignored = |c: &char| matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}');
-    name.chars()
+    name.nfd()
         .filter(|c| !ignored(c))
         .flat_map(char::to_uppercase)
         .flat_map(char::to_lowercase)
+        .nfc()
         .collect()
 }
 
@@ -196,37 +213,121 @@ pub fn read_text(path: &Path) -> Result<Option<String>, String> {
     if matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound) {
         return Ok(None);
     }
-    let kind = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if !kind.is_file() {
+    let file = open(path, true).map_err(|e| e.to_string())?;
+    text_of(file).map(Some)
+}
+
+/// [`read_text`] for a file that tells git or a check where the worktree is: `path` itself must be
+/// the file, never a link to one.
+pub fn read_own(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+        Ok(kind) if kind.is_symlink() => return Err("a link, not a file".into()),
+        Ok(_) => {}
+    }
+    let file = open(path, false).map_err(|e| e.to_string())?;
+    text_of(file).map(Some)
+}
+
+fn text_of(file: File) -> Result<String, String> {
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("not a file".into());
     }
     let mut text = String::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_TEXT_BYTES + 1).read_to_string(&mut text))
+    file.take(MAX_TEXT_BYTES + 1)
+        .read_to_string(&mut text)
         .map_err(|e| e.to_string())?;
     if text.len() as u64 > MAX_TEXT_BYTES {
         return Err("too large".into());
     }
-    Ok(Some(text))
+    Ok(text)
 }
 
-/// Why the file git names `path` cannot be judged by its name: it is no file and no link, or it
-/// has a second name (a hard link), so that a change to it changes another file too.
+/// Opens `path` to read and never waits for a pipe's other end. With `follow` false, a link is
+/// not followed: the open fails, or what is opened is the link.
+pub fn open(path: &Path, follow: bool) -> std::io::Result<File> {
+    let mut how = File::options();
+    how.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        how.custom_flags(libc::O_NONBLOCK | if follow { 0 } else { libc::O_NOFOLLOW });
+    }
+    #[cfg(windows)]
+    if !follow {
+        use std::os::windows::fs::OpenOptionsExt;
+        const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        how.custom_flags(OPEN_REPARSE_POINT);
+    }
+    how.open(path)
+}
+
+/// Why the file git names `path` cannot be judged by its name: it is no file and no link, it has a
+/// second name (a hard link), so that a change to it changes another file too, or it cannot be
+/// looked at. `None` too when nothing is there.
 pub fn no_plain_file(root: &Path, path: &str) -> Option<String> {
-    let kind = std::fs::symlink_metadata(root.join(path)).ok()?;
+    let full = root.join(path);
+    let kind = match std::fs::symlink_metadata(&full) {
+        Ok(kind) => kind,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return None;
+        }
+        Err(e) => return Some(format!("{path} cannot be looked at: {e}")),
+    };
     if kind.is_symlink() || kind.is_dir() {
         return None;
     }
     if !kind.is_file() {
         return Some(format!("{path} is not an ordinary file"));
     }
-    #[cfg(unix)]
-    if std::os::unix::fs::MetadataExt::nlink(&kind) > 1 {
-        return Some(format!(
+    match second_name(&full, &kind) {
+        Ok(false) => None,
+        Ok(true) => Some(format!(
             "{path} has a second name (a hard link), so a change to it changes another file too"
-        ));
+        )),
+        Err(e) => Some(format!("{path} cannot be looked at: {e}")),
     }
-    None
+}
+
+/// True when the file at `path` has another name (a hard link).
+#[cfg(unix)]
+pub fn second_name(_path: &Path, kind: &std::fs::Metadata) -> std::io::Result<bool> {
+    Ok(std::os::unix::fs::MetadataExt::nlink(kind) > 1)
+}
+
+/// True when the file at `path` has another name (a hard link).
+#[cfg(windows)]
+pub fn second_name(path: &Path, _kind: &std::fs::Metadata) -> std::io::Result<bool> {
+    use std::ffi::c_void;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    /// `BY_HANDLE_FILE_INFORMATION`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Found {
+        /// Attributes, three times, the volume and the size.
+        head: [u32; 10],
+        links: u32,
+        index: [u32; 2],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(file: *mut c_void, found: *mut Found) -> i32;
+    }
+    const READ_ATTRIBUTES: u32 = 0x80;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let file = File::options()
+        .access_mode(READ_ATTRIBUTES)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut found = Found::default();
+    // SAFETY: the handle is open and `found` has the layout Windows fills.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut found) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(found.links != 1)
 }
 
 /// `path` (from [`Place::path`]) under `root`.
@@ -236,7 +337,7 @@ pub fn at(root: &Path, path: &str) -> PathBuf {
         .fold(root.to_path_buf(), |dir, part| dir.join(part))
 }
 
-fn separators() -> &'static [char] {
+pub fn separators() -> &'static [char] {
     if cfg!(windows) { &['/', '\\'] } else { &['/'] }
 }
 
@@ -296,11 +397,11 @@ fn short_name(name: &str) -> bool {
 }
 
 /// `.git` as git reads it.
-fn is_git(name: &str) -> bool {
+pub fn is_git(name: &str) -> bool {
     fold(name) == ".git"
 }
 
-fn join(folder: &str, name: &str) -> String {
+pub fn join(folder: &str, name: &str) -> String {
     if folder.is_empty() {
         name.to_string()
     } else {
@@ -354,7 +455,7 @@ fn on_disk(root: &Path, real: &Path) -> Result<String, String> {
 
 /// The name the folder `dir` lists for its entry `name`: another case or Unicode form of it finds
 /// the same entry on some file systems.
-fn listed(dir: &Path, name: &OsStr) -> Option<String> {
+pub fn listed(dir: &Path, name: &OsStr) -> Option<String> {
     std::fs::symlink_metadata(dir.join(name)).ok()?;
     let given = name.to_str()?;
     let entries = std::fs::read_dir(dir).ok()?.flatten();
@@ -452,6 +553,51 @@ mod tests {
         assert!(of("crate/").covers("crate/a/b.rs") && !of("crate/").covers("crates/b.rs"));
         assert!(!of("crate").covers("crate/a.rs"), "a file, not a folder");
         assert!(place(&dir, "/x", "path").is_err() && place(&dir, "crate/../x", "path").is_err());
+    }
+
+    #[test]
+    fn a_name_has_one_form_however_its_accents_are_written() {
+        for (one, other) in [
+            ("caf\u{e9}", "cafe\u{301}"),
+            ("CAF\u{c9}", "cafe\u{301}"),
+            ("\u{1ed9}", "o\u{302}\u{323}"),
+            ("\u{1ed9}", "o\u{323}\u{302}"),
+        ] {
+            assert_eq!(fold(one), fold(other));
+        }
+        assert_ne!(fold("caf\u{e9}"), fold("cafe"));
+        assert_ne!(fold("caf\u{e9}"), fold("caf\u{e8}"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_in_scope_is_known_in_both_forms_of_its_name() {
+        let dir = std::env::temp_dir().join(format!("ragon-form-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let new = place(&dir, "caf\u{e9}.py", "x").unwrap();
+        assert!(new.covers("caf\u{e9}.py") && new.covers("cafe\u{301}.py"));
+        assert!(!new.covers("cafe.py"));
+        let folder = place(&dir, "cafe\u{301}/", "x").unwrap();
+        assert!(folder.covers("caf\u{e9}/a.py"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_looked_at_is_no_ordinary_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ragon-locked-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("locked")).unwrap();
+        std::fs::write(dir.join("locked/a"), "x").unwrap();
+        assert!(no_plain_file(&dir, "locked/a").is_none());
+        assert!(no_plain_file(&dir, "locked/none").is_none());
+        let to = |mode| PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(dir.join("locked"), to(0o000)).unwrap();
+        // For root nothing is locked.
+        let locked = std::fs::read_dir(dir.join("locked")).is_err();
+        let said = no_plain_file(&dir, "locked/a");
+        std::fs::set_permissions(dir.join("locked"), to(0o700)).unwrap();
+        assert!(!locked || said.is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

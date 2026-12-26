@@ -3,9 +3,9 @@
 //!
 //! Everything that starts a process goes through the [`Runner`] trait, so the unit tests replace
 //! `git`, the test runners, `ruff`, `systemctl` and `ragon exec` with a script and need no network,
-//! no model and no toolchain. [`SystemRunner`] is the real one: a process group per run (a Job
-//! Object on Windows), a hard timeout that kills the group, an output tail bounded in memory, and,
-//! for the heavy runs, the `ragon-batch.slice` scope at `nice 10` so the owner's browser and the
+//! no model and no toolchain. [`SystemRunner`] is the real one: a run ends with everything it
+//! started ([`crate::contain`]), at its own end or at a hard timeout, an output tail bounded in
+//! memory, and, for the heavy runs, the `ragon-batch.slice` scope at `nice 10` so the owner's browser and the
 //! model server stay responsive.
 
 use std::io::Read;
@@ -14,8 +14,9 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::contain::{Contained, finish};
 pub use crate::lookup::check_relative;
-use crate::paths::{Place, place, read_text};
+use crate::paths::{Place, as_disk, inside, place, read_own};
 
 /// Bytes of a run's output kept (the tail).
 pub const TAIL_BYTES: usize = 128 * 1024;
@@ -33,6 +34,8 @@ pub struct RunSpec {
     pub timeout_s: u64,
     /// Run in `ragon-batch.slice` at `nice 10`.
     pub batch: bool,
+    /// `cwd` is a copy made for this run: no other process has business in it.
+    pub disposable: bool,
 }
 
 impl RunSpec {
@@ -43,6 +46,7 @@ impl RunSpec {
             env: Vec::new(),
             timeout_s,
             batch: false,
+            disposable: false,
         }
     }
 }
@@ -153,57 +157,6 @@ pub fn fix_user_bus(cmd: &mut Command) {
     let _ = cmd;
 }
 
-/// Windows has no process groups to kill: a Job Object holds a command and all it starts. Closing it
-/// ends nothing, so what a finished command left running stays, as on Linux and macOS.
-#[cfg(windows)]
-mod job {
-    use std::ffi::c_void;
-    use std::os::windows::io::AsRawHandle;
-    use std::process::Child;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> *mut c_void;
-        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
-        fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
-        fn CloseHandle(handle: *mut c_void) -> i32;
-    }
-
-    pub struct Job(*mut c_void);
-
-    impl Job {
-        /// `None` when Windows refuses; the timeout then ends the command alone.
-        pub fn around(child: &Child) -> Option<Self> {
-            // SAFETY: an unnamed job with default attributes; the child's handle lives as long as `child`.
-            unsafe {
-                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if handle.is_null() {
-                    return None;
-                }
-                let job = Self(handle);
-                (AssignProcessToJobObject(handle, child.as_raw_handle()) != 0).then_some(job)
-            }
-        }
-
-        /// Ends every process in the job.
-        pub fn end(&self) {
-            // SAFETY: the handle is this job's own and still open.
-            unsafe {
-                TerminateJobObject(self.0, 1);
-            }
-        }
-    }
-
-    impl Drop for Job {
-        fn drop(&mut self) {
-            // SAFETY: the handle is this job's own, closed once.
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
-}
-
 impl Runner for SystemRunner {
     fn run(&self, spec: &RunSpec) -> Result<RunOutput, String> {
         let argv = if spec.batch { batch_wrap(spec.argv.clone()) } else { spec.argv.clone() };
@@ -220,15 +173,10 @@ impl Runner for SystemRunner {
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
         let started = Instant::now();
-        let mut child = cmd.spawn().map_err(|e| format!("cannot run {program}: {e}"))?;
-        #[cfg(windows)]
-        let job = job::Job::around(&child);
+        let mut contained =
+            Contained::spawn(&mut cmd).map_err(|e| format!("cannot run {program}: {e}"))?;
+        let child = contained.child();
         let tail = Arc::new(Mutex::new(Vec::new()));
         let keep = if program == "git" {
             GIT_BYTES
@@ -243,36 +191,26 @@ impl Runner for SystemRunner {
         .flatten()
         .collect();
         let deadline = started + Duration::from_secs(spec.timeout_s);
-        let (exit, timed_out) = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break (status.code(), false),
-                Ok(None) if Instant::now() >= deadline => {
-                    #[cfg(unix)]
-                    {
-                        let _ = Command::new("kill")
-                            .args(["-KILL", "--", &format!("-{}", child.id())])
-                            .status();
-                    }
-                    #[cfg(windows)]
-                    if let Some(job) = &job {
-                        job.end();
-                    }
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break (None, true);
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(e) => return Err(format!("{program}: {e}")),
-            }
-        };
+        let disposable = spec.disposable.then_some(spec.cwd.as_path());
+        let status =
+            finish(&mut contained, deadline, disposable).map_err(|e| format!("{program}: {e}"))?;
+        // Nothing writes any more, so the readers end; one that does not has met a process that
+        // was not found.
+        let given = Instant::now() + Duration::from_secs(10);
         for reader in readers {
+            while !reader.is_finished() {
+                if Instant::now() >= given {
+                    return Err(format!("{program}: a process it started still runs"));
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
             let _ = reader.join();
         }
         let bytes = tail.lock().map(|b| b.clone()).unwrap_or_default();
         Ok(RunOutput {
-            exit,
+            exit: status.and_then(|status| status.code()),
             output: String::from_utf8_lossy(&bytes).into_owned(),
-            timed_out,
+            timed_out: status.is_none(),
             elapsed_s: started.elapsed().as_secs(),
         })
     }
@@ -292,17 +230,21 @@ pub fn tail_of(text: &str, lines: usize, max_chars: usize) -> (String, bool) {
     (out, cut)
 }
 
-/// Resolves a linked worktree: a folder whose `.git` is a file (a linked worktree), never the
-/// main checkout. Returns the canonical path.
+/// Resolves a linked worktree: a folder whose `.git` is itself a file that names a git folder (a
+/// linked worktree), never the main checkout. Returns the canonical path.
 pub fn linked_worktree(path: &str) -> Result<PathBuf, String> {
     let root = repo_root(path)?;
-    if root.join(".git").is_file() {
-        Ok(root)
-    } else {
-        Err(format!(
+    git_file(&root).map(|_| root)
+}
+
+/// The text of a linked worktree's `.git` file.
+pub fn git_file(root: &Path) -> Result<String, String> {
+    match read_own(&root.join(".git")) {
+        Ok(Some(text)) if text.starts_with("gitdir:") => Ok(text),
+        _ => Err(format!(
             "{} is not a linked git worktree (the main checkout is never used; create one with `git worktree add`)",
             root.display()
-        ))
+        )),
     }
 }
 
@@ -323,7 +265,7 @@ pub fn repo_root(path: &str) -> Result<PathBuf, String> {
 /// The main checkout a linked worktree belongs to (its `.git` file names
 /// `<main>/.git/worktrees/<name>`).
 pub fn main_checkout(worktree: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(worktree.join(".git")).ok()?;
+    let text = git_file(worktree).ok()?;
     let mut p = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
     for _ in 0..3 {
         p.pop();
@@ -444,54 +386,96 @@ pub fn ignored_paths(runner: &dyn Runner, repo: &Path) -> Result<Vec<String>, St
     Ok(parse_status(&raw).into_iter().filter(|e| e.code == '!').map(|e| e.path).collect())
 }
 
+/// What git's index holds under one name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tracked {
+    pub path: String,
+    /// `100644`, `100755`, `120000` (a link) or `160000` (the commit of a submodule).
+    pub mode: String,
+}
+
+impl Tracked {
+    pub fn is_link(&self) -> bool {
+        self.mode == "120000"
+    }
+
+    pub fn is_submodule(&self) -> bool {
+        self.mode == "160000"
+    }
+}
+
+/// What `git` in `dir` prints, without its messages. Outside of any [`Runner`]: it runs before a
+/// request is known to be one that may start something.
+pub fn git_alone(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = ragon_safegit::output(dir, args).map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        return Err(tail_of(&said, 3, 300).0);
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Everything git tracks in `worktree`.
+pub fn tracked(worktree: &Path) -> Result<Vec<Tracked>, String> {
+    let listed = git_alone(worktree, &["ls-files", "--stage", "-z"])?;
+    let entry = |entry: &str| {
+        let (head, path) = entry.split_once('\t')?;
+        let mode = head.split(' ').next()?.to_string();
+        Some(Tracked {
+            path: path.to_string(),
+            mode,
+        })
+    };
+    listed
+        .split('\0')
+        .filter(|e| !e.is_empty())
+        .map(|e| entry(e).ok_or_else(|| "an entry of git's index cannot be read".to_string()))
+        .collect()
+}
+
 /// The submodules of a worktree. A task never edits one and cargo never runs in one: even
 /// `cargo tree` rewrites a submodule's lockfile.
 #[derive(Debug, Clone, Default)]
 pub struct Submodules {
-    /// Every name of each: as `.gitmodules` writes it, then those of its place.
+    /// Every name of each: as git's index or `.gitmodules` writes it, then those of its place.
     names: Vec<Vec<String>>,
 }
 
 impl Submodules {
-    /// What `.gitmodules` names, read by git itself. An error when the file is there and git
-    /// cannot read it, or it names no path where one belongs: which folders are submodules is
-    /// then unknown.
+    /// The folders git's index holds a submodule's commit for, and those `.gitmodules` names. An
+    /// error when one of the two cannot be read or names no place in the worktree: which folders
+    /// are submodules is then unknown.
     pub fn of(worktree: &Path) -> Result<Self, String> {
+        let index = tracked(worktree).map_err(|e| format!("the submodules are unknown: {e}"))?;
+        Self::among(worktree, &index)
+    }
+
+    /// [`Submodules::of`] with git's index read already.
+    pub fn among(worktree: &Path, index: &[Tracked]) -> Result<Self, String> {
         let unread = |why: String| format!("the submodules are unknown: .gitmodules: {why}");
-        if read_text(&worktree.join(".gitmodules"))
-            .map_err(unread)?
-            .is_none()
-        {
-            return Ok(Self::default());
-        }
-        let mut git = std::process::Command::new("git");
-        git.current_dir(worktree)
-            .args(["config", "--no-includes", "--file", ".gitmodules"])
-            .args(["--null", "--get-regexp", r"^submodule\..*\.path$"]);
-        ragon_safegit::apply_env(&mut git);
-        // The file alone is asked: no repository, so no config of one.
-        git.env("GIT_DIR", ".gitmodules/none");
-        let out = ragon_safegit::run(git, ragon_safegit::DEFAULT_TIMEOUT)
-            .map_err(|e| unread(e.to_string()))?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        // git ends with 1 when no key matches.
-        if !(out.status.success() || out.status.code() == Some(1) && text.is_empty()) {
-            let said = String::from_utf8_lossy(&out.stderr);
-            return Err(unread(tail_of(&said, 3, 300).0));
-        }
-        let mut names = Vec::new();
-        for entry in text.split('\0').filter(|entry| !entry.is_empty()) {
-            let path = entry.split_once('\n').map_or("", |(_, path)| path);
-            let path = path.trim_end_matches('/');
-            if path.is_empty() {
-                return Err(unread("a submodule without a path".into()));
+        let mut paths: Vec<String> = index
+            .iter()
+            .filter(|t| t.is_submodule())
+            .map(|t| t.path.clone())
+            .collect();
+        if let Some(text) = read_own(&worktree.join(".gitmodules")).map_err(unread)? {
+            for path in declared(text).map_err(unread)? {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
             }
-            let mut all = vec![path.to_string()];
-            if let Ok(place) = place(worktree, path, "submodule") {
-                all.extend(place.names().iter().cloned());
-            }
-            names.push(all);
         }
+        let named = |path: String| {
+            let place = place(worktree, &path, "submodule")
+                .map_err(|e| format!("the submodules are unknown: {e}"))?;
+            if place.path().is_empty() {
+                return Err(unread("a submodule that is the worktree itself".into()));
+            }
+            let mut all = vec![path];
+            all.extend(place.names().iter().cloned());
+            Ok(all)
+        };
+        let names = paths.into_iter().map(named).collect::<Result<_, _>>()?;
         Ok(Self { names })
     }
 
@@ -500,6 +484,56 @@ impl Submodules {
         let sub = self.names.iter().find(|names| path.is_in(names))?;
         Some(&sub[0])
     }
+
+    /// A submodule that lies inside `folder`, if any.
+    pub fn below(&self, folder: &Place) -> Option<&str> {
+        let below = |name: &String| {
+            folder
+                .names()
+                .iter()
+                .any(|f| inside(&as_disk(name), &as_disk(f)))
+        };
+        let sub = self.names.iter().find(|names| names.iter().any(below))?;
+        Some(&sub[0])
+    }
+}
+
+/// The paths the text of a `.gitmodules` declares, read by git itself.
+fn declared(text: String) -> Result<Vec<String>, String> {
+    let mut git = Command::new("git");
+    git.current_dir(std::env::temp_dir())
+        .args(["config", "--no-includes", "--file", "-"])
+        .args(["--null", "--get-regexp", r"^submodule\..*\.path$"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    ragon_safegit::apply_env(&mut git);
+    // The text alone is asked: no repository, so no config of one.
+    git.env("GIT_DIR", ".gitmodules/none");
+    let mut git = git.spawn().map_err(|e| e.to_string())?;
+    let mut input = git.stdin.take().ok_or("git takes no input")?;
+    let writer = std::thread::spawn(move || {
+        use std::io::Write;
+        let _ = input.write_all(text.as_bytes());
+    });
+    let out = git.wait_with_output().map_err(|e| e.to_string())?;
+    let _ = writer.join();
+    let text = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
+    // git ends with 1 when no key matches.
+    if !(out.status.success() || out.status.code() == Some(1) && text.is_empty()) {
+        return Err(tail_of(&String::from_utf8_lossy(&out.stderr), 3, 300).0);
+    }
+    let path = |entry: &str| {
+        let path = entry.split_once('\n').map_or("", |(_, path)| path);
+        match path.trim_end_matches('/') {
+            "" => Err("a submodule without a path".to_string()),
+            path => Ok(path.to_string()),
+        }
+    };
+    text.split('\0')
+        .filter(|e| !e.is_empty())
+        .map(path)
+        .collect()
 }
 
 /// One entry of `git status`.
@@ -514,7 +548,8 @@ pub struct StatusEntry {
 pub fn git(runner: &dyn Runner, repo: &Path, args: &[&str]) -> Result<String, String> {
     // The checkout's config is the agent's to write: no program it names may run (ragon_safegit).
     let hardened: Vec<String> = ragon_safegit::hardened_args(Some(repo), args).iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    let mut argv = vec!["git"];
+    // git's advice on line endings would stand among its output.
+    let mut argv = vec!["git", "-c", "core.safecrlf=false"];
     argv.extend(hardened.iter().map(String::as_str));
     let mut spec = RunSpec::new(&argv, repo, 30);
     spec.env.extend(ragon_safegit::FIXED_ENV.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())));
@@ -595,7 +630,7 @@ pub fn parse_numstat(raw: &str) -> Vec<NumStat> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn user_bus_dir_is_used_only_when_the_variable_is_unset_and_the_dir_exists() {
         let root = std::env::temp_dir().join(format!("ragon-ub-{}", std::process::id()));
@@ -687,6 +722,59 @@ mod tests {
             started.elapsed()
         );
     }
+
+    #[test]
+    fn a_run_ends_with_what_left_its_session() {
+        let dir = std::env::temp_dir().join(format!("ragon-exec-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A process of its own session, with none of the run's pipes, that writes a second later.
+        let leaves: &[&str] = if cfg!(windows) {
+            &[
+                "cmd",
+                "/d",
+                "/c",
+                "start /b cmd /d /c \"ping -n 3 127.0.0.1 >nul & echo x >late\" >nul 2>&1 & exit 0",
+            ]
+        } else {
+            &["perl", "-MPOSIX", "-e", crate::exec::tests::LEAVES]
+        };
+        for (exit, waits) in [(Some(0), "0"), (None, "30")] {
+            let mut argv = leaves.to_vec();
+            if cfg!(unix) {
+                argv.push(waits);
+            }
+            let mut spec = RunSpec::new(&argv, &dir, if waits == "0" { 20 } else { 1 });
+            spec.disposable = true;
+            let out = SystemRunner.run(&spec).unwrap();
+            if cfg!(unix) {
+                assert_eq!(out.exit, exit, "{}", out.output);
+                assert!(dir.join("started").exists());
+            }
+            std::thread::sleep(Duration::from_millis(3000));
+            assert!(!dir.join("late").exists(), "it wrote after the run");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Leaves a daemon that writes `late` a second later, then waits as long as it is told.
+    pub(crate) const LEAVES: &str = r#"
+        my $wait = shift;
+        my ($r, $w) = POSIX::pipe();
+        if (!fork) {
+            POSIX::setsid();
+            exit 0 if fork;
+            for (0..63) { POSIX::close($_) if $_ != $w }
+            open(my $s, ">", "started"); close $s;
+            POSIX::write($w, "x", 1); POSIX::close($w);
+            select(undef, undef, undef, 1.5);
+            open(my $f, ">", "late"); print $f "x"; close $f;
+            POSIX::_exit(0);
+        }
+        POSIX::close($w); my $b; POSIX::read($r, $b, 1);
+        sleep $wait;
+        exit 0;
+    "#;
 
     #[test]
     fn sandboxed_commands_start_in_their_folder_inside_the_workspace_sandbox() {

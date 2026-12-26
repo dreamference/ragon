@@ -243,6 +243,16 @@ pub fn run_test(
     runner: &dyn Runner,
     ragon_bin: &str,
 ) -> Result<RunTestResult, String> {
+    run_test_in(req, runner, ragon_bin, false)
+}
+
+/// [`run_test`]; `disposable` when the worktree is a copy made for this one run.
+pub(crate) fn run_test_in(
+    req: &RunTestRequest,
+    runner: &dyn Runner,
+    ragon_bin: &str,
+    disposable: bool,
+) -> Result<RunTestResult, String> {
     let TestCommand {
         argv,
         dir,
@@ -264,6 +274,7 @@ pub fn run_test(
         env: sandbox_env(),
         timeout_s: timeout,
         batch: true,
+        disposable,
     };
     let out = runner.run(&spec)?;
     let (tail, truncated) = tail_of(&out.output, lines, MAX_TAIL_CHARS);
@@ -501,9 +512,24 @@ pub(crate) mod tests {
         let dir = std::env::temp_dir().join(format!("ragon-tools-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("crate")).unwrap();
-        std::fs::write(dir.join(".git"), "gitdir: /nowhere/.git/worktrees/x\n").unwrap();
+        own_git(&dir);
         std::fs::write(dir.join("f.txt"), "1\n2\n3\n").unwrap();
         dir
+    }
+
+    /// Makes `dir` the folder of a real repository whose `.git` is a file, as a linked worktree's.
+    fn own_git(dir: &Path) {
+        let git = dir.with_extension("git");
+        let _ = std::fs::remove_dir_all(&git);
+        let mut separate = std::ffi::OsString::from("--separate-git-dir=");
+        separate.push(git.display().to_string().replace(r"\\?\", ""));
+        let made = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(separate)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(made.success() && dir.join(".git").is_file());
     }
 
     fn req(dir: &Path, runner: &str, target: &str) -> RunTestRequest {
@@ -897,6 +923,59 @@ pub(crate) mod tests {
         assert!(ran("no submodule").is_some());
         std::fs::write(dir.join(".gitmodules"), "# none yet\n").unwrap();
         assert!(ran("no submodule").is_some());
+        // A declaration that names no folder of the worktree leaves the submodules unknown.
+        std::fs::write(
+            dir.join(".gitmodules"),
+            "[submodule \"x\"]\n\tpath = ../x\n",
+        )
+        .unwrap();
+        assert!(ran("it names no folder here").is_none());
+        #[cfg(unix)]
+        {
+            std::fs::write(dir.join("other"), "# none\n").unwrap();
+            std::fs::remove_file(dir.join(".gitmodules")).unwrap();
+            std::os::unix::fs::symlink("other", dir.join(".gitmodules")).unwrap();
+            assert!(ran("git reads no .gitmodules through a link").is_none());
+        }
+    }
+
+    #[test]
+    fn run_test_starts_in_no_submodule_that_only_the_index_knows() {
+        let dir = scratch_worktree("rt-gitlink");
+        std::fs::create_dir_all(dir.join("vendor/sub/deep")).unwrap();
+        let s = Script::new(vec![
+            ("-- true", 0, String::new()),
+            ("test", 0, "ok\n".into()),
+        ]);
+        let run = |runner: &str, cwd: Option<&str>, target: &str| {
+            let mut r = req(&dir, runner, target);
+            r.cwd = cwd.map(String::from);
+            run_test(&r, &s, "ragon").is_ok()
+        };
+        assert!(
+            run("cargo", Some("vendor/sub/deep"), "x") && run("pytest", None, "vendor/sub/x.py")
+        );
+        let link = format!("160000,{},vendor/sub", "1".repeat(40));
+        let made = std::process::Command::new("git")
+            .args(["update-index", "--add", "--cacheinfo", &link])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(!run("cargo", Some("vendor/sub/deep"), "x"));
+        assert!(!run("cargo", Some("vendor/sub"), "x"));
+        assert!(!run("pytest", None, "vendor/sub/x.py"));
+        assert!(run("cargo", Some("vendor"), "x"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worktrees_git_file_is_itself_a_file() {
+        let dir = scratch_worktree("rt-git-link");
+        assert!(linked_worktree(&dir.display().to_string()).is_ok());
+        std::fs::rename(dir.join(".git"), dir.join("dot-git")).unwrap();
+        std::os::unix::fs::symlink("dot-git", dir.join(".git")).unwrap();
+        assert!(linked_worktree(&dir.display().to_string()).is_err());
     }
 
     #[test]
@@ -920,7 +999,7 @@ pub(crate) mod tests {
         ] {
             std::fs::write(base.join(file), "").unwrap();
         }
-        std::fs::write(dir.join(".git"), "gitdir: /nowhere/.git/worktrees/x\n").unwrap();
+        own_git(&dir);
         std::fs::write(
             dir.join(".gitmodules"),
             "[submodule \"codex\"]\n\tpath = codex\n",
