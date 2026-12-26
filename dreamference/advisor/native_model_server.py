@@ -29,9 +29,9 @@ ACTIVE_SERVICES: Final = {
     "continue_pending",
     "pause_pending",
     "paused",
-    "waiting",
 }
-INACTIVE_SERVICES: Final = {STOPPED, "not installed", "not loaded"}
+# launchd keeps a job loaded and waiting between runs, including after a reboot with a half.
+INACTIVE_SERVICES: Final = {STOPPED, "not installed", "not loaded", "waiting"}
 INACTIVE_SUPERVISORS: Final = {"absent", STOPPED, "stale"}
 NO_ANSWER: Final = "no answer"
 NATIVE_SERVER: Final = "native-model-server"
