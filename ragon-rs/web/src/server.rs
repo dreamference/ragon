@@ -702,6 +702,14 @@ impl Server {
         peer.is_some_and(|peer| peer.to_canonical().is_loopback()) && !self.through_proxy(headers)
     }
 
+    /// The paired node serves its own user through loopback or the accepted socket's own interface.
+    pub(crate) fn local_to_node(&self, peer: Option<std::net::IpAddr>, interface: Option<crate::admin::Interface>, headers: &HeaderMap) -> bool {
+        peer.is_some_and(|peer| {
+            let peer = peer.to_canonical();
+            peer.is_loopback() || interface.is_some_and(|local| local.0.to_canonical() == peer)
+        }) && !self.through_proxy(headers)
+    }
+
     /// Whether the request carries the desktop app's session: from this machine, and still that of
     /// the sign-in it was given to (app_session.rs). It is no owner session: `guard` asks for it on
     /// [`app_call`]'s routes only.
@@ -2109,13 +2117,15 @@ async fn answers_websocket(
     state: State<Arc<Server>>,
     from_public: Option<axum::Extension<crate::public::FromPublic>>,
     credential: Option<axum::Extension<SocketCredential>>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    interface: Option<axum::Extension<crate::admin::Interface>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     if from_public.is_some() {
         return StatusCode::NOT_FOUND.into_response();
     }
-    websocket(state, None, None, None, Some(axum::Extension(AnswersOnly)), credential, headers, upgrade).await
+    websocket(state, None, None, None, Some(axum::Extension(AnswersOnly)), credential, peer, interface, headers, upgrade).await
 }
 
 /// What `guard` admitted a socket's request with. The upgrade takes the tab's limits from this and
@@ -2174,6 +2184,8 @@ async fn websocket(
     public: Option<axum::Extension<crate::public::PublicSocketSlot>>,
     narrowed: Option<axum::Extension<AnswersOnly>>,
     credential: Option<axum::Extension<SocketCredential>>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    interface: Option<axum::Extension<crate::admin::Interface>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -2224,7 +2236,8 @@ async fn websocket(
     let overlay = server.public_host(header_str(&headers, header::HOST));
     let route = crate::phone::route_of(crate::phone::host_of(&headers), overlay, server.through_proxy(&headers) && !overlay);
     let local_route = route != crate::phone::Route::Internet;
-    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, Some(credential), browser.map(|d| d.0.0), bridge, answers, watch, public, local_route))
+    let here = public.is_none() && server.local_to_node(peer.map(|info| info.0.0.ip()), interface.map(|local| local.0), &headers);
+    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, Some(credential), browser.map(|d| d.0.0), bridge, answers, watch, public, local_route, here))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs

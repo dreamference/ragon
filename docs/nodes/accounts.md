@@ -1,6 +1,6 @@
 # Accounts and signing in
 
-Each person gets their own account, so your node answers only people you let in. You sign in once per machine.
+Each person gets their own account. You sign in once per machine, and `ragon` remembers it. A program that sends the model a prompt with no sign-in is still answered, unless the node requires one ([how to require it](../reference/privacy.md#network-exposure)).
 
 The first time, run `ragon` in a terminal on the node and create the account it asks for. That account is the admin. On other computers, run `ragon` and sign in, or `ragon login`.
 
@@ -59,8 +59,9 @@ box has no accounts yet. Its first account is made on box itself: run ragon in a
 
 ## Signing in on the web
 
-The web page signs in with a username and a password, from any address. Wrong passwords are slowed
-down in two ways. For one account and one address, each wrong password makes the next try wait twice
+The web page opens only for the one account that this `ragon web` serves, with
+its username and password or, where the administrator has set it up, with [company sign-in](enterprise-sign-in.md); another account is refused.
+It can be asked from any address. Wrong passwords are slowed down in two ways. For one account and one address, each wrong password makes the next try wait twice
 as long (1, 2, 4 seconds and so on); the tenth wrong password locks that account for that address
 for 15 minutes. Another account, or the same account from another address, is not affected. On top
 of that, more than 50 wrong passwords for one account within an hour, from all addresses other than

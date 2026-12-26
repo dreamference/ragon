@@ -29,7 +29,19 @@ Ragon sends model requests to your selected node. If the node is on another comp
 
 Treat mail as untrusted input for the agent: a message can carry instructions written to steer it. Check what Ragon proposes to do after it reads your mail.
 
-Shell commands such as package installs can make their own network requests when permitted. On an advertised node, services can be reachable from other devices; `ragon web` asks them to sign in with a Ragon account. The Linux model gateway can listen on the local network and requiring model credentials is a node setting. See [Accounts](../nodes/accounts.md) for node access and [Connect from another computer](../nodes/connect.md) for client connections.
+Shell commands such as package installs can make their own network requests when permitted. [What others on your network can reach](#network-exposure) says which services of a node answer other devices.
+
+## What others on your network can reach {#network-exposure}
+
+Ragon assumes that you trust your local network.
+
+- **The web UI** (`ragon web`) answers this machine only, or, on a node that shares it, also your network: after `ragon-admin node enable`, and on a DGX Spark or Linux node also at [`https://ragon.local`](../nodes/one-address.md) (port 443), which the installer opens and neither `--no-web` nor `node disable` closes. It opens only for the one account that this `ragon web` serves, with its username and password or, where the administrator has set it up, with [company sign-in](../nodes/enterprise-sign-in.md). Another account is refused.
+- **Web search** answers this machine only until you advertise the node with `ragon-admin node enable`; from then on anyone on your network can search through a DGX Spark or Linux node, with no sign-in. On those nodes the installer does that by itself unless you pass `--no-advertise`. Image search, voice input and the Google service stay on the machine.
+- **The model** answers your network on port 8000. By default it asks for no sign-in and no API key, also when the node has accounts. Another machine on your network can therefore send it prompts; that gives it no access to your files. On a DGX Spark or Linux node, requiring model credentials is a node setting: write `auth_enforce = true` under `[node]` in `~/.config/dreamference/config.toml`, then stop and start the model server. From then on a prompt without a Ragon sign-in or API key is refused, and if the part that checks sign-ins cannot start, the model server does not start either. A Mac or Windows node has no such check.
+- **A Windows node:** the installer's firewall rules let other devices reach its model and web UI only on networks set to Private or Domain in Windows, not on Public ones.
+- **A DGX Spark or Linux node that waits for its first primary** shares nothing, advertised or not: its web search answers only the node itself, and it serves no model and no web UI.
+- **A node of a cluster is different:** its model answers only the node itself and the cluster's primary, and the web search of a DGX Spark or Linux node only the node itself. A node that joined with an earlier version stays open until [you take it in again](../nodes/connect.md#what-node-enable-opens-up).
+- **Not everything on your local network is encrypted.** The web UI at an `http://` address is not, signing in included; nor is web search through the node, nor a prompt sent to an `http://` address. `https://` addresses are. Traffic over [remote access](../nodes/remote.md) is encrypted end to end.
 
 ## The agent's sandbox
 
@@ -54,7 +66,7 @@ Run `ragon airgapped` from your shell to check the configured level, or enter `/
 
 Ragon keeps terminal settings and saved sessions in `~/.ragon` by default. When migrating from another installation on first run, Ragon can copy settings and sessions. The migration excludes the prior cloud sign-in file.
 
-Local accounts live on your primary node. Signed-in devices and sessions belong to an account. [Admin mode](../apps/admin.md) checks administrator permissions and logs administrative actions. Destructive actions from a signed-in browser require confirmation and can require re-entering the password.
+Local accounts live on your primary node. Signed-in devices and sessions belong to an account, so two people sharing a node never see each other's threads or files, with one exception: an administrator may watch, read-only, another account's [linked host](../nodes/remote-sessions.md) and see its threads and progress, and each watch is written to the audit log. Whoever has root access to the node machine itself can also read what is stored there. [Admin mode](../apps/admin.md) checks administrator permissions and logs administrative actions. Destructive actions from a signed-in browser require confirmation and can require re-entering the password.
 
 ## This website {#this-website}
 

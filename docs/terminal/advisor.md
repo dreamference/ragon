@@ -61,7 +61,7 @@ A node that only announces an advisor on the network is never asked by a session
 ## Two Windows nodes (preview)
 
 !!! warning "This release cannot set the pair up yet"
-    The engine program for Windows, `ragon-advisor-packed.exe`, and the packed model halves are not in a release yet. Setup names the missing program and starts nothing.
+    Setup runs with the `ragon-admin` command, which a native Windows node does not have yet. This section describes what setup does.
 
 Both computers need the native Ragon node, each paired with the other. The preview is off until you switch it on in `~/.config/dreamference/config.toml` on both:
 
@@ -70,7 +70,20 @@ Both computers need the native Ragon node, each paired with the other. The previ
 advisor_windows_pair = true
 ```
 
-Each computer then runs its half as the Windows service `RagonAdvisor`, under an account of its own. The service starts only when you start it, also after a restart of the computer.
+### Disk space and time
+
+Setup makes each computer's half of the model on that computer. It downloads the published model from Hugging Face one file at a time, checks each file, converts it and deletes it before the next. Each computer needs:
+
+- **About 100 GB of free disk space.** Setup checks this first and stops when there is less. About 89 GB stay in use afterwards.
+- **A download of 204 GB.** Both computers download all of it, because every file holds parts of both halves. That takes about 30 minutes at 1 Gbit/s and about 5 hours at 100 Mbit/s. The conversion comes on top: about 10 seconds for each of the 33 files on a fast Linux computer, so about 6 minutes in all. Only two files were timed, and none on Windows yet.
+
+When setup is interrupted, start it again. It keeps the converted files that are complete and goes on with the next one. If a converted file is not exactly the expected one, setup stops and does not use it.
+
+### Running the pair
+
+Each computer then runs its half, the program `ragon-advisor-packed.exe` of the node, as the Windows service `RagonAdvisor`, under an account of its own. The service starts only when you start it, also after a restart of the computer.
+
+On the computer with the second half (`--half 1`), setup opens TCP port 7611 in the Windows firewall, so that the other computer can reach it. The rule `Ragon-Advisor-Link` allows incoming connections to `ragon-advisor-packed.exe` only, on private and domain networks, from any address there. The two halves recognize each other by their pairing keys. Setup says this before it opens the port, and `ragon-admin advisor remove` closes it again. The first half opens nothing.
 
 `ragon-admin advisor status` has a line for each half, for example:
 

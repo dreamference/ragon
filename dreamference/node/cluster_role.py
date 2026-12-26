@@ -111,11 +111,13 @@ class ClusterRole:
             ClusterArchiveError: When what is here from before could not be archived.
             OSError: When a file of this machine could not be read or written.
         """
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
         with ClusterArchive.lock():
             if ClusterArchive.recover():
                 cls._say("An earlier join did not end; its accounts are back in place.")
             followed = NodeSettings.pinned_primary()
-            fresh = bool(followed) or NodeSettings.read_value("unpaired") is True
+            fresh = bool(followed) or NodeSettings.unpaired() or NodePrimaryOnly.on()
             label = (name or "").strip().lower() or (
                 (ClusterName.remembered() if fresh else None) or ClusterName.label()
             )
@@ -195,9 +197,7 @@ class ClusterRole:
     def _change(cls, label: str, *, fresh: bool) -> None:
         """Changes the role. A node's leftovers of an earlier role are archived, not reused."""
         from dreamference.accounts.accounts_migrate import AccountsMigrate
-        from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
         from dreamference.node.node_identity import NodeIdentity
-        from dreamference.node.node_serve import NodeServe
 
         NodeIdentity.ensure()
         cls._unfinished().touch()
@@ -208,9 +208,6 @@ class ClusterRole:
 
         if fresh:
             with ClusterArchive.aside(BECOME_PRIMARY) as kept:
-                # Before the role: a primary takes orders from no other machine.
-                NodeServe.revoke_all()
-                NodeCertificateReceiver.remove()
                 take_role()
             if kept is not None:
                 cls._say(f"What an earlier role left here is archived in {kept}.")

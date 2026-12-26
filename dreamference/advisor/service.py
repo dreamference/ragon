@@ -12,7 +12,11 @@ from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link import LinkMeasure
-from dreamference.advisor.link_authorization import LEFT_OVER, LinkAuthorization
+from dreamference.advisor.link_authorization import (
+    ACCESS_STAYS,
+    LEFT_OVER,
+    LinkAuthorization,
+)
 from dreamference.advisor.link_binding import (
     KEY_NAME,
     LINK_FILES,
@@ -32,7 +36,7 @@ from dreamference.advisor.state import PEER_RE, AdvisorState
 from dreamference.advisor.store import CHANGED, ModelStore
 from dreamference.advisor.system import TEXT_TARGET
 from dreamference.advisor.windows_pair_files import SERVES, WindowsPairFiles
-from dreamference.advisor.windows_service_manager import WindowsServiceManager
+from dreamference.advisor.windows_service_manager import LINK_RULE, WindowsServiceManager
 
 WINDOWS_DISABLED: Final = "Enable [features] advisor_windows_pair for Windows Advisor Preview."
 _STOP: Final = "stop"
@@ -47,6 +51,11 @@ PURGE_LEFT: Final = (
 )
 REMOVE_FIRST: Final = (
     "Remove the current Advisor stage before changing its half, peer, or model directory."
+)
+MODEL_UNKNOWN: Final = (
+    "The service of the Advisor stage was deleted before this removal, and with it the path of the "
+    f"model folder: if another profile ran the setup, run {REMOVE_HINT} there too, which ends the "
+    "access of the service's account to that folder."
 )
 PEER_CHANGED: Final = "the pairing with that node changed while this setup ran; run the setup again"
 OTHER_KIND: Final = (
@@ -517,14 +526,17 @@ class AdvisorService:
     def _windows_setup(self, half: int, peer: str) -> int:
         """Setup of a Windows stage: the service manager runs it, not this program's engine.
 
-        What may refuse is asked first, then the peer and the download without the lock, and then
-        all of it again under the lock that lasts until the stage has started. This box offers its
+        What may refuse is asked first, without the lock, because opening the lock of the box makes
+        its folder and closes it to others. It is asked again under the lock, then the peer and the
+        download come without the lock, and then all of it a last time under the lock that lasts
+        until the stage has started. This box offers its
         half before it asks the peer: each of the two boxes needs the other's key, so the first of
         the two setups ends at the peer that offers nothing yet and is run again after the second.
         """
         root = self.env.root
         try:
             manager = self._windows_manager(peer)
+            self._windows_setup_allowed(manager, half, peer)
             with LinkAuthorization.lock(root, installing=True):
                 peer_node, _ = self._windows_setup_allowed(manager, half, peer)
                 WindowsPairFiles(manager).offer(self.env.keys.own_public())
@@ -542,7 +554,8 @@ class AdvisorService:
                     raise ValueError(PEER_CHANGED)
                 state = AdvisorState.read(root)
                 state.begin_setup(half, peer, peer_node, link)
-                state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
+                state.files = self.store.inventory()
+                state.manifest = self.env.stage_manifest or self.env.manifest_sha256 or ""
                 self._register_windows_stage(manager, state, peer_key, registered)
                 if self.windows_control("start"):
                     return 1
@@ -569,14 +582,17 @@ class AdvisorService:
     def _windows_setup_allowed(
         self, manager: WindowsServiceManager, half: int, peer: str
     ) -> tuple[str, bool]:
-        """Checks the registration, the programs and the pairing; the caller holds the lock.
+        """Checks the registration, the programs, the pairing and who may read the model folder.
+
+        It only reads. What it allowed without the lock is asked again under the lock.
 
         Returns:
             tuple[str, bool]: The peer's node id, and whether this profile's own stage is registered.
 
         Raises:
             RuntimeError: The peer is not paired.
-            OSError: The service manager did not answer, or the node has no stage program.
+            OSError: The service manager did not answer, the node has no stage program, or the model
+                folder has an entry for the service that setup did not write like this.
             ValueError: The registered stage is not this setup's.
         """
         stage = OwnStage(self.env.root, manager)
@@ -589,14 +605,17 @@ class AdvisorService:
             state = stage.state
             if wanted != (state.half, state.peer, state.peer_node, stage.registered.model):
                 raise ValueError(REMOVE_FIRST)
+        manager.check_model_access(self.store.dir.resolve())
         return node, stage.registered is not None
 
     def _register_windows_stage(
         self, manager: WindowsServiceManager, state: AdvisorState, peer_key: str, registered: bool
     ) -> None:
-        """Records how a removal finds the stage, and then registers it if it is a new one.
+        """Records how a removal finds the stage, registers it if it is a new one, and hands it its files.
 
-        The record has the setup's id and the peer's id and key before the service exists. A stage
+        The record has the setup's id and the peer's id and key before the service exists. The
+        service's account exists only from the registration on, so all that is granted to it comes
+        after that, each time: a setup that was cut off there is completed by the next. A stage
         that runs keeps what it read when it started, so it is stopped before any of that changes:
         a setup that ends half way then leaves none running on what is no longer there.
 
@@ -622,13 +641,47 @@ class AdvisorService:
         LinkBinding.write(root, state.peer, state.url, "")
         state.write(root)
         if not registered:
-            manager.install(host, model, half, state.peer, state.setup_id)
+            self._install_windows_stage(manager, state, host)
         manager.grant_model_access(model.resolve())
         pair.stage(state, own, peer_key)
         if half == 1:
+            self.say(
+                f"Setup opens TCP port {LINK_PORT} in the Windows firewall for the other computer: "
+                f"incoming, for {engine.name} only, on private and domain networks (rule "
+                f"{LINK_RULE}). ragon-admin advisor remove closes it again."
+            )
             manager.open_link_port(engine, LINK_PORT)
         state.installed = True
         state.write(root)
+
+    def _install_windows_stage(
+        self, manager: WindowsServiceManager, state: AdvisorState, host: Path
+    ) -> None:
+        """Registers the stage, or takes back all that this box has of the setup.
+
+        The model folder is left as it is then: its access is granted only after the registration.
+
+        Raises:
+            OSError: It is not registered.
+        """
+        model = self.store.dir
+        try:
+            manager.install(host, model, state.half or 0, state.peer, state.setup_id)
+        except OSError as error:
+            try:
+                manager.uninstall(
+                    RegisteredStage(state.setup_id, model.resolve(), Path(state.program)),
+                    granted=False,
+                )
+            except OSError as left:
+                raise OSError(
+                    f"{error} The setup could not be undone: {left} Run {REMOVE_HINT}."
+                ) from error
+            for name in LINK_FILES:
+                (self.env.root / name).unlink(missing_ok=True)
+            state.forget_setup()
+            state.write(self.env.root)
+            raise
 
     def windows_control(self, operation: str) -> int:
         """Run a local Windows service action, allowing stop with the preview disabled.
@@ -675,7 +728,9 @@ class AdvisorService:
             own = self.env.keys.own_public()
         except (RuntimeError, IndexError, UnicodeError) as error:
             raise OSError(f"The keys of the pair could not be read: {error}") from error
-        WindowsPairFiles(manager).offer(own, peer)
+        pair = WindowsPairFiles(manager)
+        pair.offer(own, peer)
+        pair.health_file()
 
     @staticmethod
     def _not_ours(stage: OwnStage) -> str:
@@ -755,5 +810,10 @@ class AdvisorService:
         # The one command that needs no proof: a person asked for the stage of this box to go. Without
         # the lock of the box none was registered, so one that is by now is another setup's.
         setup_id = None if box_held else state.setup_id
-        manager.uninstall(RegisteredStage(setup_id, self.store.dir.resolve(), Path(state.program)))
+        own = RegisteredStage(setup_id, self.store.dir.resolve(), Path(state.program))
+        lost = state.half is None and manager.lost()
+        if folder := manager.uninstall(own):
+            self.say(f"⚠️  {ACCESS_STAYS.format(folder=folder)}")
+        if lost:
+            self.say(f"⚠️  {MODEL_UNKNOWN}")
         return self._forget(state, purge)

@@ -171,8 +171,10 @@ fn settings_role(home: &Path) -> Role {
     Role::Single
 }
 
-/// The primary's node id on a node that accepts only its primary: one is pinned, and the cluster's
-/// certificate is here. The same rule as `NodePrimaryOnly.on` (dreamference/node/node_primary_only.py).
+/// The primary's node id on a node that accepts only its primary: the settings or the key pinned at
+/// pairing name one, and the certificate or the persistent pairing record is here. The same rule as `NodePrimaryOnly.primary`
+/// (dreamference/node/node_primary_only.py). A Linux machine that `ragon-admin node add` paired has the
+/// key and no role: it is closed to other machines, and its own person keeps the page.
 /// A node paired before 0.9.12 has no certificate and stays as it was until it gets one (R57).
 pub fn only_primary(home: &Path) -> Option<String> {
     only_primary_beside(node_primary(home, installed_now), home)
@@ -182,8 +184,15 @@ fn only_primary_beside(node: Option<String>, home: &Path) -> Option<String> {
     if node.is_some() {
         return node;
     }
-    let Role::Secondary(primary) = settings_role(home) else { return None };
-    certified(home).then_some(primary)
+    match settings_role(home) {
+        Role::Secondary(primary) => (primary_only::pairing_kept(home) || certified(home)).then_some(primary),
+        Role::Single | Role::Unpaired if cfg!(target_os = "linux") => {
+            let primary = primary_only::primary(home)?;
+            say_unread(primary.as_ref().err());
+            Some(primary.unwrap_or_default())
+        }
+        Role::Single | Role::Unpaired | Role::Primary => None,
+    }
 }
 
 /// What an unpaired node says, in the words of `dreamference/node/unpaired_node.py`.
@@ -334,9 +343,14 @@ impl Primary {
         Some(primary)
     }
 
-    /// Whether an open tab must end: this machine accepts only its primary, or waits for one.
-    pub fn ends_tabs(&self) -> bool {
-        self.role() == Role::Unpaired || self.closed().is_some()
+    /// Whether an open tab must end: this machine accepts only its primary, or waits for one. A tab
+    /// of this machine itself (`here`) goes on where the machine keeps its own page ([`only_primary`]).
+    pub fn ends_tabs(&self, here: bool) -> bool {
+        match self.role() {
+            Role::Unpaired => true,
+            Role::Secondary(_) => self.closed().is_some(),
+            Role::Single | Role::Primary => !here && self.closed().is_some(),
+        }
     }
 
     /// What a machine that waits for its primary answers.
@@ -402,21 +416,27 @@ async fn refuse(primary: &Primary, id: &str) -> Response {
 /// In front of every route of the server. A node that is not paired says so and serves nothing, the
 /// public page included. A secondary serves the [`kept`] paths alone and sends the
 /// rest to its primary. Once it holds the cluster's certificate it serves nothing to another machine,
-/// signed in or not, and the kept paths to its own programs only.
+/// signed in or not, and the kept paths to its own programs only. A machine that `node add` paired
+/// has no role: it serves its own person as before, and nobody else.
 pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server>>, request: Request<Body>, next: Next) -> Response {
     if request.extensions().get::<crate::public::FromPublic>().is_some() {
         return before_public(State(server), request, next).await;
     }
     let primary = &server.primary;
+    let peer = request.extensions().get::<ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
+    let interface = request.extensions().get::<crate::admin::Interface>().copied();
+    let here = server.local_to_node(peer, interface, request.headers());
     let id = match primary.role() {
         Role::Secondary(id) => id,
         Role::Unpaired => return primary.waits(),
-        Role::Single | Role::Primary => return next.run(request).await,
+        Role::Single | Role::Primary => match primary.closed() {
+            Some(id) if !here => return refuse(primary, &id).await,
+            _ => return next.run(request).await,
+        },
     };
     let path = request.uri().path();
     let closed = primary.closed().is_some();
-    let peer = request.extensions().get::<ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
-    if kept(path) && (!closed || server.from_this_machine(peer, request.headers())) {
+    if kept(path) && (!closed || here) {
         return next.run(request).await;
     }
     if closed && !asks_for_a_page(&request) { refuse(primary, &id).await } else { answer(primary, &id, path).await }
@@ -428,6 +448,7 @@ pub(crate) async fn before_public(State(server): State<Arc<crate::server::Server
     match server.primary.role() {
         Role::Secondary(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "Ragon's web UI is not served here."),
         Role::Unpaired => server.primary.waits(),
+        Role::Single | Role::Primary if server.primary.closed().is_some() => plain(StatusCode::FORBIDDEN, "Ragon's web UI is not served here."),
         Role::Single | Role::Primary => next.run(request).await,
     }
 }

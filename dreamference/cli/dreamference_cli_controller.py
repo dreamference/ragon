@@ -3025,7 +3025,8 @@ class DreamferenceCLIController:
         node_enable_parser.add_argument(
             "--no-web",
             action="store_true",
-            help="Keep the web UI on this machine; clients get ragon and web search only",
+            help="Close the web UI's port 3100 to the network, but not port 443, where an installed Linux node "
+            "serves it after a sign-in",
         )
         node_enable_parser.add_argument(
             "--yes",
@@ -3039,7 +3040,7 @@ class DreamferenceCLIController:
         )
         node_subparsers.add_parser(
             "disable",
-            help="Stop advertising and put the web UI and web search back on this machine only",
+            help="Stop advertising and close web search and the web UI's port 3100 to the network, but not port 443",
         )
         node_status_parser = node_subparsers.add_parser(
             "status",

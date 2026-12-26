@@ -72,8 +72,10 @@ class UnpairedNode:
 
     @staticmethod
     def _refusal() -> str | None:
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
         role = NodeSettings.role()
-        if role == ROLE_SECONDARY:
+        if role == ROLE_SECONDARY or NodePrimaryOnly.on():
             return "This machine is already a node of a primary."
         if role == ROLE_PRIMARY:
             return "This machine is a primary."

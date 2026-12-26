@@ -85,7 +85,7 @@ Each has its own session. [Docs: models](https://ragon.dreamference.ai/docs/mode
 
 89.1 tok/s · 4 concurrent streams on DGX Spark (measured 6 December 2026)
 
-### Nothing leaves the machine
+### By default, no telemetry leaves the machine
 
 Your code stays on the node.
 
@@ -125,7 +125,7 @@ Inspect the diff before you approve it; Admin mode manages nodes, models, accoun
 
 ## Threads, side-by-side diffs and commits in one window
 
-Keep projects and conversations on the left, comment on a hunk or stage and revert lines on the right, and commit or push from the same screen. [Docs: desktop](https://ragon.dreamference.ai/docs/apps/desktop/use/)
+Keep projects and conversations on the left, comment on lines and stage or revert hunks or files on the right, and commit or push from the same screen. [Docs: desktop](https://ragon.dreamference.ai/docs/apps/desktop/use/)
 
 <img src="docs/assets/desktop/review.png" alt="A desktop window with a list of sessions and a diff" width="1280" height="800">
 
@@ -216,7 +216,7 @@ Read the docs: [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/)
 64 GB unified memory runs an entry node; 128 GB runs a full node. On Linux and Windows, physical 32 GB machines are refused at start with a plain message in GiB (use client mode instead). An Apple M5 Mac with 32 GB can still be installed by hand (install.sh --role node), for one short conversation at a time, and starts with a small-memory warning, unless macOS reports no memory size or not even one short session fits in the available memory. AMD and Apple silicon nodes serve text and code only and refuse image requests.
 
 - NVIDIA DGX Spark (128 GB unified memory, Linux, text and image input)
-- Apple silicon Mac (M5 Max and M5 Pro, 64 GB or 128 GB, macOS 27.2+)
+- Apple silicon Mac (M3 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5; macOS 27.2+)
 - Windows 11 on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB)
 - Linux on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB, Ubuntu 24.04)
 
@@ -264,7 +264,7 @@ Each cell about another product quotes that product's own public documentation, 
 <details>
 <summary><b>Do I need a DGX Spark?</b></summary>
 
-A DGX Spark runs the model. Ragon also runs the model on Linux with AMD Ryzen AI Max (64 GB or 128 GB); physical 32 GB machines are refused with a plain message in GiB. Apple silicon Macs (M5 Max and M5 Pro, 64 GB or 128 GB) and Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB) are supported. Any Linux, macOS or Windows 11 computer can connect as a client (Windows uses [the PowerShell install script](install.ps1)).
+A DGX Spark runs the model. Ragon also runs the model on Linux with AMD Ryzen AI Max (64 GB or 128 GB); physical 32 GB machines are refused with a plain message in GiB. Apple silicon Macs (M3 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5) and Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB) are supported. Any Linux, macOS or Windows 11 computer can connect as a client (Windows uses [the PowerShell install script](install.ps1)).
 
 </details>
 

@@ -341,6 +341,8 @@ CLOSE_BRACE: Final[int] = ord("}")
 INFO_PATH: Final[str] = "/ragon/v1/info"
 # The files that make this machine a paired node (`cluster_tls.py`, `NodePrimaryOnly`).
 CLUSTER_FILES: Final[tuple[str, ...]] = ("node.pem", "trust.pem")
+# There from the moment a pairing closed this node until it leaves its cluster (`NodePrimaryOnly`).
+PAIRED_FILE: Final[str] = "paired"
 PRIMARY_ONLY_CODE: Final[str] = "primary_only"
 PRIMARY_ONLY: Final[str] = (
     "This machine is a node of a Ragon cluster and serves only its primary, {primary}. "
@@ -1235,13 +1237,17 @@ class ModelGateService:
         """Whether this node accepts only its primary: `NodePrimaryOnly.on`, read here again.
 
         Args:
-            node: The node's own record, `node.json`.
+            node: The node's own record, `node.json`; empty when it is missing or damaged. A
+                machine that has a pairing's certificate is closed then: nothing says it left.
         """
         folder = self.cluster_dir
-        return (
-            folder is not None
-            and node.get("secondary") is True
-            and all((folder / name).is_file() for name in CLUSTER_FILES)
+        if folder is None:
+            return False
+        kept = (folder / PAIRED_FILE).is_file()
+        if not node:
+            return kept or (folder / CLUSTER_FILES[0]).is_file()
+        return (node.get("secondary") is True or isinstance(node.get("only_primary"), str)) and (
+            kept or all((folder / name).is_file() for name in CLUSTER_FILES)
         )
 
     @classmethod
@@ -1437,12 +1443,17 @@ class ModelGateService:
         )
         return True
 
-    def node_info(self, door_ca: str | None = None) -> dict[str, Any]:
+    def node_info(
+        self, door_ca: str | None = None, *, here: Callable[[], bool] | None = None
+    ) -> dict[str, Any]:
         """`/ragon/v1/info`: the node's id and name, its primary, and its CA's fingerprint.
 
         Args:
             door_ca: The fingerprint of the cluster's authority, for a client at the door: the
                 certificate it sees there is that one's, not this node's own CA's.
+            here: Tells whether a program of this machine asks (`None`: it does). Asked only on a
+                machine that `node add` paired, which has no role: its own programs stay there,
+                and only other machines go to its primary. No other answer depends on the caller.
         """
         node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
         info: dict[str, Any] = {
@@ -1450,7 +1461,10 @@ class ModelGateService:
             for key in ("node_id", "name", "primary_id", "primary_name", "issuer", "cluster")
         }
         # A node of a cluster names its primary: a client that reaches it by an address turns there.
-        if follows := node.get("follows"):
+        follows = node.get("follows")
+        if not follows and node.get("only_primary") and self.primary_only(node):
+            follows = None if here is None or here() else node["only_primary"]
+        if follows:
             info["follows"] = follows
         # The launcher asks for a sign-in only when this is true; the node opts in with
         # `[accounts] enabled` (off in 0.9.8, on by default from 0.9.9).
@@ -1539,7 +1553,12 @@ class ModelGateService:
             await self.respond_raw(writer, (200, "OK", content_type), script, head_only=head_only)
         elif route == INFO_PATH:
             door_ca = writer.get_extra_info(gate_door.DOOR_FINGERPRINT)
-            await self.respond(writer, 200, "OK", self.node_info(door_ca), head_only=head_only)
+            peer = str((writer.get_extra_info("peername") or ("",))[0])
+            info = self.node_info(
+                door_ca,
+                here=lambda: self.on_this_machine(writer, peer) or self.from_container(peer),
+            )
+            await self.respond(writer, 200, "OK", info, head_only=head_only)
         elif route == VERSION_PATH:
             node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
             await self.respond(
