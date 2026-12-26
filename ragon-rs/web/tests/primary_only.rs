@@ -221,9 +221,15 @@ fn request(port: u16, method: &str, path: &str) -> Answer {
 
 /// [`request`] with more header lines, each ended by CRLF.
 fn request_with(port: u16, method: &str, path: &str, more: &str) -> Answer {
+    request_ending(port, method, path, &format!("{more}Content-Length: 0\r\n\r\n"))
+}
+
+/// [`request`] whose last header lines, the empty line and the body are `end`.
+fn request_ending(port: u16, method: &str, path: &str, end: &str) -> Answer {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    write!(stream, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{more}Connection: close\r\nContent-Length: 0\r\n\r\n").unwrap();
+    // In one piece: a server that answers without the body then leaves none of it unread, which would reset the connection.
+    stream.write_all(format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{end}").as_bytes()).unwrap();
     let mut raw = Vec::new();
     let _ = stream.read_to_end(&mut raw);
     let text = String::from_utf8_lossy(&raw).to_string();
@@ -479,6 +485,62 @@ fn a_secondary_sends_no_sign_in_on_that_is_a_read() {
                 let answer = request_with(secondary.port, "GET", path, "Accept: text/html\r\n");
                 let to = format!("{url}{}", path.trim_end_matches('?'));
                 assert_eq!((answer.status, answer.header("location")), if url.is_empty() { (503, None) } else { (307, Some(to.as_str())) }, "{tag} closed={closed} {path}: {}", answer.body);
+            }
+            drop(secondary);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// Tracker #4306: a GET or a HEAD can have a body too, and a redirect keeps it. In the clear a secondary hands
+/// on only a request that is known to have none; with one, a page where a person signs in is a sign-in.
+#[test]
+fn a_secondary_hands_no_read_with_a_body_on_in_the_clear() {
+    // The end of a request, and whether it is known there that nothing follows.
+    const ENDS: [(&str, bool); 6] = [
+        ("\r\n", true),
+        ("Content-Length: 0\r\n\r\n", true),
+        ("Content-Length: 13\r\n\r\ncode=one-time", false),
+        ("Transfer-Encoding: chunked\r\n\r\nd\r\ncode=one-time\r\n0\r\n\r\n", false),
+        ("Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", false),
+        // Announced, and not sent yet.
+        ("Content-Length: 13\r\nExpect: 100-continue\r\n\r\n", false),
+    ];
+    for (tag, url, private) in [
+        ("b-plain", "http://192.0.2.7:3100", false),
+        ("b-https", "https://primary.local:3100", true),
+        ("b-own", "http://127.0.0.1:3100", true),
+        ("b-lost", "", false),
+    ] {
+        for closed in [false, true] {
+            let dir = scratch(&format!("{tag}-{closed}"));
+            let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+            if closed {
+                pair(&secondary.home);
+            }
+            secondary.serve(&if url.is_empty() { String::new() } else { format!("{PRIMARY_ID}={url}") });
+            for (path, signs_in) in [("/", false), ("/threads/1", false), ("/login", true), ("/signin", true), ("/device", true), ("/pair", true), ("/oauth/authorize", true)] {
+                for (end, empty) in ENDS {
+                    for method in ["GET", "HEAD"] {
+                        let answer = request_ending(secondary.port, method, path, &format!("Accept: text/html\r\n{end}"));
+                        let to = format!("{url}{path}");
+                        let expected = if !empty && signs_in {
+                            (403, None)
+                        } else if url.is_empty() {
+                            (503, None)
+                        } else if empty || private {
+                            (307, Some(to.as_str()))
+                        } else {
+                            (403, None)
+                        };
+                        let at = format!("{tag} closed={closed} {method} {path} {end:?}");
+                        assert_eq!((answer.status, answer.header("location")), expected, "{at}: {}", answer.body);
+                        assert!(!answer.body.contains("one-time"), "{at}: {}", answer.body);
+                        if expected.0 == 403 && method == "GET" {
+                            assert!(answer.body.contains(r#""code":"primary_only""#), "{at}: {}", answer.body);
+                        }
+                    }
+                }
             }
             drop(secondary);
             let _ = std::fs::remove_dir_all(&dir);

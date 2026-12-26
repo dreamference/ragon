@@ -15,8 +15,8 @@
 //! line. A single node (neither key) is its own primary and is unchanged.
 //!
 //! A redirect keeps the method and the body, so a sign-in is refused here and sent nowhere, and any
-//! other request that is more than a read is handed on over HTTPS only. A read that brings a sign-in's
-//! code in its query is a sign-in too (tracker #4306).
+//! other request that is more than a read is handed on over HTTPS only. A read is a GET or a HEAD without
+//! a body; one that brings a sign-in's code in its query is a sign-in too (tracker #4306).
 //!
 //! A secondary that also holds its cluster's certificate accepts only its primary
 //! (specs/DREAMFERENCE_FRONTDOOR.md R36, R58, R59), and the primary reaches it over the link port,
@@ -42,7 +42,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use axum::body::Body;
+use axum::body::{Body, HttpBody as _};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
@@ -412,9 +412,10 @@ fn asks_for_a_page(request: &Request<Body>) -> bool {
     html && !program && matches!(*request.method(), Method::GET | Method::HEAD)
 }
 
-/// Whether a request is more than a read. A redirect keeps its method and its body, whatever is in it.
+/// Whether a request is more than a read. A redirect keeps its method and its body, whatever is in it, so a
+/// GET or a HEAD is a read only when it is known here that no body follows (tracker #4306).
 fn sends(request: &Request<Body>) -> bool {
-    !matches!(*request.method(), Method::GET | Method::HEAD)
+    !matches!(*request.method(), Method::GET | Method::HEAD) || !request.body().is_end_stream()
 }
 
 /// Whether a request signs somebody in or out: it carries a password, a code or a token. The pages where
