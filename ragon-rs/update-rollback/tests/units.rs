@@ -2170,3 +2170,39 @@ fn notes_that_a_user_can_write_are_not_used() {
         assert!(why.contains("services"), "{why}");
     }
 }
+
+/// Owner, rights and content.
+fn looks(path: &Path) -> (u32, u32, u32, String) {
+    use std::os::unix::fs::MetadataExt;
+    let data = fs::metadata(path).unwrap();
+    let text = fs::read_to_string(path).unwrap();
+    (data.uid(), data.gid(), data.mode(), text)
+}
+
+/// Tracker #3867: a lock or a note that is another file as well is given to no service, and nothing is
+/// changed before that is known. Everything here passes as root's.
+#[test]
+fn a_file_with_another_name_is_given_to_no_service() {
+    for name in [
+        "services/user.ragon-web.service.lock",
+        "containers.ask",
+        "containers.stopped",
+    ] {
+        let linux = Linux::new();
+        linux.machine().prepare_rescue(&linux.layout()).unwrap();
+        linux.record(State::Adopting);
+        let other = linux.base().join("of somebody else");
+        fs::write(&other, "stays").unwrap();
+        let path = linux.layout().state.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let _ = fs::remove_file(&path);
+        fs::hard_link(&other, &path).unwrap();
+        let (before, files) = (looks(&other), linux.files());
+        let why = linux.machine().guard_starts(true).unwrap_err();
+        assert!(why.contains(name.rsplit('/').next().unwrap()), "{why}");
+        assert_eq!(looks(&other), before, "{name}");
+        assert_eq!(linux.files(), files, "{name}: a start was changed");
+        fs::remove_file(&other).unwrap();
+        linux.machine().guard_starts(true).unwrap();
+    }
+}

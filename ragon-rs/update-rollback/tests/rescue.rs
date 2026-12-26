@@ -885,3 +885,48 @@ fn the_set_up_makes_the_folders_that_are_missing() {
     }
     machine.prepare_rescue(&layout).unwrap();
 }
+
+/// Tracker #3867: the set-up gives these files to the account of a service, so one that is another file as
+/// well is refused, also when it looks like root's own. The other file stays as it is.
+#[cfg(unix)]
+#[test]
+fn a_set_up_takes_no_file_for_a_service_that_has_another_name() {
+    use std::os::unix::fs::MetadataExt;
+    let names: &[&str] = if cfg!(target_os = "linux") {
+        &[
+            "services/ragon-web.lock",
+            "containers.ask",
+            "containers.stopped",
+        ]
+    } else {
+        &["services/ragon-web.lock"]
+    };
+    for name in names {
+        let root = tempfile::tempdir().unwrap();
+        let place = client(root.path(), "501");
+        let layout = set_up(root.path(), &place, State::Stable);
+        let folders = folders(root.path());
+        let other = root.path().join("of somebody else");
+        fs::write(&other, "stays").unwrap();
+        fs::create_dir_all(layout.state.join("services")).unwrap();
+        fs::hard_link(&other, layout.state.join(name)).unwrap();
+        let looks = || {
+            let data = fs::metadata(&other).unwrap();
+            let text = fs::read_to_string(&other).unwrap();
+            (data.uid(), data.gid(), data.mode(), text)
+        };
+        let before = looks();
+        let prepare = || {
+            Machine {
+                trusted: anybody,
+                ..Machine::new(&folders, &place)
+            }
+            .prepare_rescue(&layout)
+        };
+        let why = prepare().unwrap_err();
+        assert!(why.contains("Nothing was changed"), "{name}: {why}");
+        assert_eq!(looks(), before, "{name}");
+        fs::remove_file(&other).unwrap();
+        prepare().unwrap();
+    }
+}

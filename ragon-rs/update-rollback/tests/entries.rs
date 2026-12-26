@@ -575,3 +575,31 @@ fn a_saved_definition_that_a_user_can_write_is_not_put_back() {
     mac.machine().guard_starts(false).unwrap();
     assert_ne!(mac.definitions(), guarded);
 }
+
+/// Tracker #3867: a lock that is another file as well is given to no service, and no definition is changed
+/// before that is known. Everything here passes as root's.
+#[test]
+fn a_lock_with_another_name_is_given_to_no_service() {
+    use std::os::unix::fs::MetadataExt;
+    for label in [NODE, SEARCH] {
+        let mac = Mac::new();
+        mac.record(State::Stable);
+        let other = mac.base().join("of somebody else");
+        fs::write(&other, "stays").unwrap();
+        let services = mac.layout().state.join("services");
+        fs::create_dir_all(&services).unwrap();
+        fs::hard_link(&other, services.join(format!("{label}.lock"))).unwrap();
+        let looks = || {
+            let data = fs::metadata(&other).unwrap();
+            let text = fs::read_to_string(&other).unwrap();
+            (data.uid(), data.gid(), data.mode(), text)
+        };
+        let (before, definitions) = (looks(), mac.definitions());
+        let why = mac.machine().guard_starts(true).unwrap_err();
+        assert!(why.contains(label), "{why}");
+        assert_eq!(looks(), before, "{label}");
+        assert_eq!(mac.definitions(), definitions, "{label}");
+        fs::remove_file(&other).unwrap();
+        mac.machine().guard_starts(true).unwrap();
+    }
+}
