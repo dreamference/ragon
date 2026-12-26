@@ -2888,6 +2888,9 @@ class VLLMServerManager:
             ContainerRecord.prepare(container_name)
             ContainerRecord.set_aside(container_name)
         except OSError as error:
+            if after_removal:
+                # The old engine is gone. Its persistent unit could still read the old ID.
+                PsiGuardUnit.stop()
             folder = ContainerRecord.path(container_name).parent
             if not required:
                 _say(f"⚠️  {folder} cannot be used; load is unguarded.")
