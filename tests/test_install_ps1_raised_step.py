@@ -9,6 +9,7 @@ names. `tests/windows/raised-step.tests.ps1` runs the step as it is on Windows.
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -292,3 +293,65 @@ def test_the_step_takes_no_folder_that_is_already_there(step):
 def test_the_steps_folder_is_named_by_its_number_only(step):
     assert step(step_id="../elsewhere") is None
     assert not (step.folder.parent / "elsewhere").exists()
+
+
+@pytest.fixture
+def uninstall(tmp_path):
+    """Runs what `ragon uninstall` runs with administrator rights for the steps' folders."""
+    shell = _powershell()
+    source = (ROOT / "ragon-rs/src/uninstall.rs").read_text(encoding="utf-8")
+    command = re.search(
+        r'fn raised_step_command\(\) -> String \{\n    "([^"]*)"\.to_string\(\)', source
+    )[1]
+    for told, instead in (
+        ("[Environment]::GetFolderPath('ProgramFiles')", f"'{tmp_path / 'pf'}'"),
+        ("AddHours(-1)", "AddHours(1)"),
+    ):
+        assert command.count(told) == 1
+        command = command.replace(told, instead)
+    text = tmp_path / "command.ps1"
+    text.write_text(f"{WINDOWS}\n$ErrorActionPreference = 'Stop'\n{command}\n", encoding="utf-8")
+
+    def run(access=CLOSED):
+        env = {
+            **os.environ,
+            "HOME": str(tmp_path),
+            "POWERSHELL_TELEMETRY_OPTOUT": "1",
+            "RAGON_TEST_LIST": json.dumps(access),
+        }
+        done = subprocess.run(
+            [shell, "-NoProfile", "-NonInteractive", "-File", str(text)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+
+    run.folder = tmp_path / "pf" / "Ragon Setup"
+    return run
+
+
+@pytest.mark.parametrize("why", [*OPEN_FOLDERS, "it is a link"])
+def test_the_uninstaller_cleans_no_folder_that_others_can_change(uninstall, tmp_path, why):
+    """#4136: the uninstaller judges the folder as the step does; its rights would remove another's."""
+    folder = uninstall.folder
+    folder.parent.mkdir()
+    if why == "it is a link":
+        (tmp_path / "elsewhere").mkdir()
+        folder.symlink_to(tmp_path / "elsewhere")
+    (folder / EARLIER).mkdir(parents=True)
+    (folder / EARLIER / "kept").write_text("theirs", encoding="utf-8")
+    uninstall(access=OPEN_FOLDERS.get(why, CLOSED))
+    assert (folder / EARLIER / "kept").read_text(encoding="utf-8") == "theirs"
+
+
+def test_the_uninstaller_removes_the_steps_folders_from_a_closed_folder(uninstall):
+    uninstall()  # nothing is there: no error
+    (uninstall.folder / EARLIER).mkdir(parents=True)
+    (uninstall.folder / "another").mkdir()
+    uninstall()
+    assert [path.name for path in uninstall.folder.iterdir()] == ["another"]
+    (uninstall.folder / "another").rmdir()
+    uninstall()
+    assert not uninstall.folder.exists()
