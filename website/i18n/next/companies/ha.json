@@ -42,7 +42,7 @@
   "companies.page_group_data": "Bayanai",
   "companies.page_group_support": "Taimako",
   "companies.page_f_accounts": "Asusu masu sunan mai amfani da kalmar sirri a kan node ɗinku",
-  "companies.page_f_oidc": "Shigar kamfani ta mai samar da OpenID Connect ɗinku, a manhajar kwamfuta da kuma terminal. Shafin yanar gizo har yanzu yana neman sunan mai amfani da kalmar sirri ta Ragon",
+  "companies.page_f_oidc": "Shigar kamfani ta mai samar da OpenID Connect ɗinku, a manhajar kwamfuta, a terminal da kuma a shafin yanar gizo",
   "companies.page_f_scim": "Masu amfani da ƙungiyoyi da ake samarwa daga kundin adireshinku (SCIM)",
   "companies.page_f_saml": "Shiga ta SAML, LDAP da Active Directory",
   "companies.page_f_kerberos": "Shiga ba tare da rubuta komai ba a kan hanyar sadarwar kamfani (Kerberos)",

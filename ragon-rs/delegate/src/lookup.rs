@@ -128,6 +128,9 @@ impl IndexBackend for SystemIndex {
     }
 
     fn read_lines(&self, path: &Path) -> Result<Vec<String>, String> {
+        if !path.is_file() {
+            return Err("not a file".to_string());
+        }
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let mut buf = Vec::new();
         file.take(16 * 1024 * 1024)

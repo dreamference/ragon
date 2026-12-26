@@ -118,9 +118,29 @@ def record_moved(since: str, pin: str, records: Path) -> bool:
     return code == 1
 
 
-def checksum(results: bytes, pytests: bytes, key: str, program: str) -> str:
-    """The SHA-256 of what a record rests on: the two reports and the program's build key and SHA-256."""
-    return hashlib.sha256(results + pytests + f"{key} {program}\n".encode()).hexdigest()
+def checksum(results: bytes, pytests: bytes, server: str, key: str, program: str) -> str:
+    """The SHA-256 of what a record rests on: the reports, the server's SHA-256, the program's build key and SHA-256."""
+    return hashlib.sha256(results + pytests + f"{server} {key} {program}\n".encode()).hexdigest()
+
+
+def server_digest(build: Path) -> str:
+    """The SHA-256 of the server in an engine_server_build.sh directory."""
+    return hashlib.sha256((build / "server/ragon-serve").read_bytes()).hexdigest()
+
+
+def server_problems(folder: Path, build: Path | None) -> list[str]:
+    """Where the record in `folder` names another server than the one in `build`, the directory its run used.
+
+    Another build of the same commit may have other bytes, so a hosted runner's own build is no measure.
+    """
+    if build is None:
+        return []
+    try:
+        own = server_digest(build)
+        named = json.loads((folder / "record.json").read_text(encoding="utf-8"))["server_sha256"]
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        return [f"the server of the run cannot be compared: {error!r}"]
+    return [] if named == own else [f"the server in {build} has SHA-256 {own}, not {named}"]
 
 
 def contracts(registered: Path) -> list[str]:
@@ -335,7 +355,9 @@ def check(
         commit, tests, recorded, code = (
             record[key] for key in ("engine_commit", "tests", "results_sha256", "ctest_exit")
         )
-        built, program = (str(record[key]) for key in ("ragon_build_key", "ragon_sha256"))
+        server, built, program = (
+            str(record[key]) for key in ("server_sha256", "ragon_build_key", "ragon_sha256")
+        )
         listed = [str(name) for name in tests]
         runs = [
             {
@@ -361,14 +383,14 @@ def check(
             problems.append(stale)
         else:
             sys.stdout.write(f"No fault, the pin and its record have landed before: {stale}\n")
-    actual = checksum(results, pytests, built, program)
+    actual = checksum(results, pytests, server, built, program)
     if recorded != actual:
         problems.append(
-            f"the run and its program have SHA-256 {actual}, the record says {recorded}"
+            f"the run, its server and its program have SHA-256 {actual}, the record says {recorded}"
         )
     if digest is not None and digest != actual:
         problems.append(
-            f"the run and its program have SHA-256 {actual}, the manual start names {digest!r}"
+            f"the run, its server and its program have SHA-256 {actual}, the manual start names {digest!r}"
         )
     if type(code) is not int or code != 0:
         problems.append(f"CTest's exit was {code!r}, not 0")
@@ -405,6 +427,7 @@ def run(engine: Path, build: Path, records: Path, program: Path) -> list[str]:
     if stale := program_problem(key):
         return [stale]
     digest = hashlib.sha256(program.read_bytes()).hexdigest()
+    server_sha256 = server_digest(build)
     # What cannot be checked afterwards is refused before the GPU is used.
     source_cases(engine, commit)
     attempts = build / "attempt"
@@ -457,8 +480,8 @@ def run(engine: Path, build: Path, records: Path, program: Path) -> list[str]:
     record = {
         "engine_commit": commit,
         "tests": contracts(build / "registered.json"),
-        "results_sha256": checksum(text.encode(), pytests.encode(), key, digest),
-        "server_sha256": hashlib.sha256((build / "server/ragon-serve").read_bytes()).hexdigest(),
+        "results_sha256": checksum(text.encode(), pytests.encode(), server_sha256, key, digest),
+        "server_sha256": server_sha256,
         "ragon_build_key": key,
         "ragon_sha256": digest,
         "ctest_exit": code,
@@ -466,7 +489,7 @@ def run(engine: Path, build: Path, records: Path, program: Path) -> list[str]:
         "finished": finished.isoformat(timespec="seconds"),
     }
     (folder / "record.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    problems = check(attempts, commit, None, None, engine)
+    problems = check(attempts, commit, None, None, engine) + server_problems(folder, build)
     if problems:
         problems.append(
             f"no record was written; what ran is in {folder}, and the next run replaces it"
@@ -507,9 +530,15 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="a commit before the change under check: if one has this pin and record, the program is not compared",
     )
+    checking.add_argument(
+        "--build",
+        type=Path,
+        help="the build directory of the run, to compare its server with the record",
+    )
     checking.set_defaults(
-        action=lambda args: check(
-            args.records, args.pin, args.named, args.sha256, args.engine, args.since
+        action=lambda args: (
+            check(args.records, args.pin, args.named, args.sha256, args.engine, args.since)
+            + server_problems(args.records / args.pin, args.build)
         )
     )
     args = parser.parse_args(argv)

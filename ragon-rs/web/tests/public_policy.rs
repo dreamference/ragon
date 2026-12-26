@@ -24,6 +24,8 @@ use tower::ServiceExt;
 
 const NAME: &str = "node.example.org";
 const N1: &str = "11111111-1111-4111-8111-111111111111";
+/// The node's name on its network.
+const NODE: &str = "buildbox";
 const LAN_HOST: &str = "192.168.1.2:3100";
 const ADMIN_TOKEN: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.admin";
 const PUBLIC_COOKIE: &str = "__Host-pw=admin";
@@ -207,10 +209,17 @@ async fn env_with_profile(tag: &str, public_names: &[&str], oversized_chunked: O
     let config = Config {
         accounts_addr: accounts(users, oversized_chunked).await,
         public_names: public_names.iter().map(|name| name.to_string()).collect(),
-        lan_names: vec!["192.168.1.2".to_string()],
+        lan_names: ["192.168.1.2", NODE, &format!("{NODE}.local")].map(String::from).to_vec(),
         ..Config::for_test(&dir.0, dir.0.join("home"), 3100)
     };
     let server = Server::new(config).unwrap();
+    // The node serves its network over HTTPS (cli.rs says so once the certificate is loaded).
+    // Its name is the certificate's, not the machine's these tests run on (tracker #4025).
+    if tag != "no-https" {
+        let names = ragon_web_server::node_tls::names(if tag == "no-name" { "" } else { NODE }, None);
+        ragon_web_server::node_tls::ensure(&dir.0.join("tls"), NODE, &names).unwrap();
+        server.set_node_ca_dir(dir.0.join("tls"));
+    }
     let runs: Arc<Mutex<Vec<RunRequest>>> = Arc::default();
     {
         let runs = runs.clone();
@@ -287,6 +296,12 @@ impl Spec {
         let action = self.body.as_ref().unwrap()["action"].clone();
         self.body.as_mut().unwrap()["confirm"] = json!({ "action": action, "nodeId": N1, "target": N1 });
         self
+    }
+    /// `confirmed`, of an action whose target is a person.
+    fn confirmed_for(self, name: &str) -> Spec {
+        let mut spec = self.confirmed();
+        spec.body.as_mut().unwrap()["confirm"]["target"] = json!(name);
+        spec
     }
     fn with_step_up(mut self) -> Spec {
         self.body.as_mut().unwrap()["stepUp"] = json!("good");
@@ -408,6 +423,122 @@ async fn an_admin_uses_the_admin_actions_alike_on_both_listeners() {
         assert_eq!(status, StatusCode::OK, "{side:?} {body}");
     }
     assert_eq!(runs(&env), ran + 2);
+}
+
+/// Answers an invite or a reset as the accounts runner does.
+struct Links(Arc<Mutex<Vec<RunRequest>>>);
+
+impl Runner for Links {
+    fn run(&self, request: RunRequest) -> Boxed<RunAnswer> {
+        self.0.lock().unwrap().push(request);
+        Box::pin(async { RunAnswer::Done { result: json!({ "ok": true, "summary": "done", "once": { "link": "/invite#token=one-time" } }) } })
+    }
+}
+
+fn links(env: &Env) {
+    let runs = env.runs.clone();
+    env.server.admin.set_parts(move |parts| parts.runner = Arc::new(Links(runs)));
+}
+
+fn invite_and_reset(nonce: u32) -> [Spec; 2] {
+    [
+        Spec::run("node.user.invite", json!({ "role": "user", "expires": "1d" }), nonce, ADMIN_TOKEN),
+        Spec::run("node.user.reset", json!({ "name": "member", "handOver": true }), nonce + 1, ADMIN_TOKEN).confirmed_for("member").with_step_up(),
+    ]
+}
+
+/// `send`, again after the pause that a danger action's limit names.
+async fn send_waiting(env: &Env, side: Side, spec: &Spec) -> (StatusCode, String) {
+    let (status, body, _) = send(env, side, spec).await;
+    if status != StatusCode::TOO_MANY_REQUESTS {
+        return (status, body);
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(json_of(&body)["retryAfter"].as_u64().unwrap_or(2) + 1)).await;
+    let (status, body, _) = send(env, side, spec).await;
+    (status, body)
+}
+
+/// The link that Admin shows is the node's HTTPS address on its network, from the internet page (whose
+/// visitors must be signed in, #3907) and from a page opened over plain HTTP (#3912) alike.
+#[tokio::test]
+async fn a_link_made_in_admin_is_one_a_person_without_an_account_can_open_over_https() {
+    let env = env("links", &[NAME]).await;
+    links(&env);
+    let expected = format!("https://{NODE}.local:3100/invite#token=one-time");
+    for (nonce, side) in [(1, Side::Lan), (11, Side::Public)] {
+        for spec in invite_and_reset(nonce) {
+            let (status, body) = send_waiting(&env, side, &spec).await;
+            assert_eq!(status, StatusCode::OK, "{side:?} {body}");
+            assert_eq!(json_of(&body)["result"]["once"]["link"], expected.as_str(), "{side:?} {body}");
+        }
+    }
+    // Signed out, the internet page keeps the person out and the link's own server lets them in.
+    assert_eq!(send(&env, Side::Public, &Spec::get("/invite")).await.0, StatusCode::UNAUTHORIZED);
+    let mut request = Request::builder().uri("/invite").header(header::HOST, LAN_HOST).body(Body::empty()).unwrap();
+    let peer = ragon_web_server::tls::Peer { address: "192.168.1.9:50000".parse().unwrap(), interface: None, tls: true };
+    request.extensions_mut().insert(ConnectInfo(peer));
+    let app = lan(&env).layer(axum::middleware::map_request(ragon_web_server::tls::peer_as_socket_addr));
+    assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admin_makes_no_link_when_the_node_has_no_address_to_give() {
+    for (tag, code, why) in [("no-https", "no_link_certificate", "certificate"), ("no-name", "no_link_name", "no usable network name matching its certificate")] {
+        let env = env(tag, &[NAME]).await;
+        links(&env);
+        for (nonce, side) in [(1, Side::Lan), (11, Side::Public)] {
+            for spec in invite_and_reset(nonce) {
+                let (status, body) = send_waiting(&env, side, &spec).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{tag} {side:?} {body}");
+                let said = json_of(&body);
+                assert_eq!(said["refused"], code, "{body}");
+                let sentence = said["error"].as_str().unwrap();
+                assert!(sentence.contains("HTTPS") && sentence.contains(why), "{body}");
+                if code == "no_link_name" {
+                    assert!(sentence.contains("host name"), "{body}");
+                }
+            }
+        }
+        assert_eq!(runs(&env), 0, "an invite that no one can get was made");
+        // A reset that goes to the person's chat shows the admin no link, so no address is needed.
+        let chat = Spec::run("node.user.reset", json!({ "name": "member", "channel": "0123456789abcdef" }), 21, ADMIN_TOKEN).confirmed_for("member").with_step_up();
+        assert_eq!(send_waiting(&env, Side::Lan, &chat).await.0, StatusCode::OK);
+    }
+}
+
+/// An HTTPS front whose requests do not say so gets no invite page (#3912), so Admin gives out the
+/// node's own address there, or says what the proxy must send.
+#[tokio::test]
+async fn a_link_goes_to_the_address_of_a_front_only_while_the_front_says_it_uses_https() {
+    for (tag, protocol, origin, expected) in [
+        ("front-says", Some("https"), "https", Ok(format!("https://{NAME}/invite#token=one-time"))),
+        ("front-silent", None, "https", Ok(format!("https://{NODE}.local:3100/invite#token=one-time"))),
+        ("front-plain", Some("http"), "https", Ok(format!("https://{NODE}.local:3100/invite#token=one-time"))),
+        ("front-app", None, "app", Ok(format!("https://{NODE}.local:3100/invite#token=one-time"))),
+        ("no-https", None, "https", Err("no_link_proxy")),
+    ] {
+        for tls in [false, true] {
+            let env = env(tag, &[NAME]).await;
+            links(&env);
+            let [invite, _] = invite_and_reset(1);
+            let origin = if origin == "app" { "app://-".to_string() } else { format!("https://{NAME}") };
+            let mut request = Request::builder().method("POST").uri(&invite.path).header(header::HOST, NAME).header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/json").header(header::AUTHORIZATION, format!("Bearer {ADMIN_TOKEN}")).header("x-forwarded-for", "192.168.1.9");
+            if let Some(protocol) = protocol {
+                request = request.header("x-forwarded-proto", protocol);
+            }
+            let mut request = request.body(Body::from(invite.body.as_ref().unwrap().to_string())).unwrap();
+            request.extensions_mut().insert(ConnectInfo(SocketAddr::new("127.0.0.1".parse().unwrap(), 50000)));
+            request.extensions_mut().insert(ragon_web_server::tls::Encrypted(tls));
+            let response = lan(&env).oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+            match expected {
+                Ok(ref link) => assert_eq!((status, json_of(&body)["result"]["once"]["link"].as_str()), (StatusCode::OK, Some(link.as_str())), "{tag} {body}"),
+                Err(code) => assert_eq!((status, json_of(&body)["refused"].as_str(), runs(&env)), (StatusCode::CONFLICT, Some(code), 0), "{tag} {body}"),
+            }
+        }
+    }
 }
 
 #[tokio::test]

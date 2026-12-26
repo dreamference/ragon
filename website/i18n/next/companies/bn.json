@@ -42,7 +42,7 @@
   "companies.page_group_data": "ডেটা",
   "companies.page_group_support": "সাপোর্ট",
   "companies.page_f_accounts": "আপনার নিজের নোডে ব্যবহারকারীর নাম ও পাসওয়ার্ডসহ অ্যাকাউন্ট",
-  "companies.page_f_oidc": "আপনার OpenID Connect প্রোভাইডার দিয়ে কোম্পানি সাইন-ইন, ডেস্কটপ অ্যাপ ও টার্মিনালে। ওয়েব পেজ এখনও Ragon-এর ইউজার নেম ও পাসওয়ার্ড চায়",
+  "companies.page_f_oidc": "আপনার OpenID Connect প্রোভাইডার দিয়ে কোম্পানি সাইন-ইন, ডেস্কটপ অ্যাপ, টার্মিনাল ও ওয়েব পেজে",
   "companies.page_f_scim": "আপনার ডিরেক্টরি থেকে ব্যবহারকারী ও গ্রুপ প্রভিশন করা (SCIM)",
   "companies.page_f_saml": "SAML সাইন-ইন, LDAP এবং Active Directory",
   "companies.page_f_kerberos": "কোম্পানির নেটওয়ার্কে কিছু টাইপ না করেই সাইন-ইন (Kerberos)",

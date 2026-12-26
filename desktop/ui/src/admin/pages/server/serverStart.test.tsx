@@ -28,6 +28,7 @@ let copied: string[];
 let opened: string[];
 let status: Record<string, unknown> | undefined;
 let logs: Record<string, unknown> | undefined;
+let refused: boolean;
 
 const sections = (selector: string) => [...host.querySelectorAll<HTMLElement>(selector)];
 const recovery = () => host.querySelector<HTMLElement>('section[aria-label="Retry the failed start"]');
@@ -47,20 +48,23 @@ const confirm = async () => {
 /** What each command row shows, in page order. */
 const commands = (within: ParentNode) => [...within.querySelectorAll("[data-admin-command] output")].map(row => row.textContent);
 
-async function show(): Promise<void> {
+async function show(unlisted: string[] = []): Promise<void> {
   fake = fakeNode({
     risks: { status: "read", "server.logs": "read", "server.start": "risky", "server.stop": "risky" },
     read: action => action === "status" ? status : action === "server.logs" ? logs : undefined,
     act: () => ({ summary: "started" }),
   });
   const send: typeof fake.send = async message => {
+    // The node refuses a change of an account without the right.
+    if (refused && (message as Record<string, unknown>).type === "admin/run") return { status: 403, body: { error: "forbidden" } };
     const answer = await fake.send(message);
     const m = message as Record<string, unknown>;
     // The primary lists what a start may carry, and answers one with the job that runs it.
     if (m.type === "admin/catalogue") {
       const { actions } = answer.body as { actions: Record<string, object> };
       const inputs = Object.fromEntries(["port", "maxContext", "noDraft", "engine", "noGate"].map(name => [name, {}]));
-      return { ...answer, body: { actions: { ...actions, "server.start": { ...actions["server.start"], inputs } } } };
+      const listed = { ...actions, "server.start": { ...actions["server.start"], inputs } };
+      return { ...answer, body: { actions: Object.fromEntries(Object.entries(listed).filter(([id]) => !unlisted.includes(id))) } };
     }
     return m.type === "admin/run" && m.action === "server.start" ? { status: 200, body: { ok: true, job } } : answer;
   };
@@ -72,6 +76,7 @@ async function show(): Promise<void> {
 beforeEach(() => {
   copied = [];
   opened = [];
+  refused = false;
   status = { health: "down", port: 8123 };
   logs = { events: ["start", "stop"] };
   vi.spyOn(navigator.clipboard, "writeText").mockImplementation(async text => { copied.push(text); });
@@ -113,8 +118,7 @@ describe("while the web server refuses a start", () => {
     await until(() => expect(commands(host)[0]).toBe("ragon-admin server start --port 8124"));
   });
 
-  // bug #4017
-  it.fails("stops the server on the set port only after the confirmation", async () => {
+  it("stops the server on the set port only after the confirmation", async () => {
     await show();
     expect(host.textContent).not.toContain("Server lifecycle jobs are unavailable on this node.");
     await press(host, "Stop server");
@@ -123,8 +127,24 @@ describe("while the web server refuses a start", () => {
     await until(() => expect(fake.received).toEqual([{ action: "server.stop", inputs: { port: 8123 } }]));
   });
 
-  // bug #4017
-  it.fails("copies each retry of a start that ran out of memory, with the failed attempt's own port and settings", async () => {
+  it("opens no job for a stop the node refuses to this account", async () => {
+    await show();
+    fake.received.length = 0;
+    refused = true;
+    await press(host, "Stop server");
+    await confirm();
+    await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBeTruthy());
+    expect(fake.received).toEqual([]);
+    expect(opened).toEqual([]);
+  });
+
+  it("leaves Stop off on a node that does not list it", async () => {
+    await show(["server.stop"]);
+    expect(button(host, "Stop server").disabled).toBe(true);
+    expect(host.textContent).toContain("Server lifecycle jobs are unavailable on this node.");
+  });
+
+  it("copies each retry of a start that ran out of memory, with the failed attempt's own port and settings", async () => {
     logs = { events: ["start", "oom", "die"], failure: "memory", failed_port: 8200, failed_context: 65_536, min_context: 256,
       failed_settings: { engine: "sglang" } };
     await show();
@@ -141,8 +161,7 @@ describe("once the web server runs a start", () => {
   beforeEach(() => { (SERVER_ROOT_ACTIONS as Set<string>).add("server.start"); });
   const forms = () => sections('[data-admin-action="server.start"]');
 
-  // bug #4017
-  it.fails.each([
+  it.each([
     ["Start server", 0, "Start the model server on Primary with its configured options."],
     ["Restart server", 1, "Restart the model server on Primary with its configured options. Running sessions will end."],
   ] as const)("sends %s for the set port only after the confirmation, and opens its job", async (label, at, effect) => {
@@ -168,8 +187,20 @@ describe("once the web server runs a start", () => {
     expect(button(host, "Restart server").disabled).toBe(true);
   });
 
-  // bug #4017
-  it.fails.each([
+  it("offers the retry of a failed start while the node's status, and so its port, cannot be read", async () => {
+    status = undefined;
+    logs = { events: ["start", "die"], failure: "port", failed_port: 8200, failed_settings: {} };
+    await show();
+    expect(recovery()!.textContent).toContain("The last start failed: the port is busy.");
+    expect(button(host, "Stop server").disabled).toBe(true);
+    await press(recovery()!, "Start on port 8201");
+    expect(fake.received).toEqual([]);
+    await confirm();
+    await until(() => expect(opened).toEqual([job]));
+    expect(fake.received).toEqual([{ action: "server.start", inputs: { ...off, port: 8201 } }]);
+  });
+
+  it.each([
     ["memory", "the host is short of memory", "Start with a smaller context (32,768 tokens)", { port: 8200, noGate: true, maxContext: 32_768 }],
     ["memory", "the host is short of memory", "Start without the drafter", { port: 8200, noGate: true, noDraft: true }],
     ["gpu", "the GPU is taken", "Start without the drafter", { port: 8200, noGate: true, noDraft: true }],
@@ -199,8 +230,7 @@ describe("the server events", () => {
     expect(recovery()).toBeNull();
   });
 
-  // bug #4017
-  it.fails("bring the retry of a failed start once Retry reads them", async () => {
+  it("bring the retry of a failed start once Retry reads them", async () => {
     logs = undefined;
     await show();
     logs = { events: ["start", "die"], failure: "port", failed_port: 8123, failed_settings: {} };

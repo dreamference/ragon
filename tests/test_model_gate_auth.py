@@ -1,6 +1,7 @@
 """The gate's credential check (specs/DREAMFERENCE_AUTH.md §10): every row of the table, both modes."""
 
 import asyncio
+import gc
 import http.client
 import json
 import os
@@ -793,6 +794,55 @@ def assert_refused(start, path):
     assert staged_enforce(), "the gate's own copy no longer refuses"
 
 
+@pytest.fixture
+def no_collection():
+    """No finalizer runs inside the case (tracker #3740).
+
+    The deep config is parsed at the bottom of the stack. Garbage that earlier tests left would be
+    finalized there if the collector ran, and fail the case with their own `RecursionError`.
+    """
+    gc.collect()
+    gc.disable()
+    yield
+    gc.enable()
+
+
+@pytest.fixture
+def garbage_that_needs_room():
+    """What another test can leave behind: garbage whose finalizer needs some stack, again and again."""
+    planting = [True]
+
+    def deeper(left):
+        if left:
+            deeper(left - 1)
+
+    class Garbage:
+        def __init__(self):
+            self.cycle = self
+
+        def __del__(self):
+            if planting[0]:
+                Garbage()
+                deeper(100)
+
+    before = gc.get_threshold()
+    Garbage()
+    gc.set_threshold(10)
+    yield
+    planting[0] = False
+    gc.set_threshold(*before)
+    gc.collect()
+
+
+def test_garbage_of_an_earlier_test_is_not_finalized_inside_a_deep_parse(
+    garbage_that_needs_room, no_collection, node_config, monkeypatch
+):
+    test_a_config_that_cannot_be_read_never_turns_enforcement_off(
+        node_config, monkeypatch, UNREADABLE["20000 brackets"]
+    )
+
+
+@pytest.mark.usefixtures("no_collection")
 @pytest.mark.parametrize("text", UNREADABLE.values(), ids=UNREADABLE.keys())
 def test_a_config_that_cannot_be_read_never_turns_enforcement_off(node_config, monkeypatch, text):
     """ragon-tracker#2215: it read as an empty file, so the gate served without a credential."""
@@ -804,6 +854,7 @@ def test_a_config_that_cannot_be_read_never_turns_enforcement_off(node_config, m
     assert commands == [], "the gate that runs was touched"
 
 
+@pytest.mark.usefixtures("no_collection")
 @pytest.mark.parametrize("text", UNREADABLE.values(), ids=UNREADABLE.keys())
 def test_server_start_ends_before_docker_on_a_config_that_cannot_be_read(
     node_config, monkeypatch, text

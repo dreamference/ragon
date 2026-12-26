@@ -75,6 +75,7 @@ pub enum Line<'a> {
     LabelAnswer,
     /// A quick-reply label: approve the request.
     LabelApprove,
+    LabelApproveOnce,
     /// A quick-reply label: decline the request.
     LabelDecline,
     /// KakaoTalk takes and sends images only (KW8).
@@ -215,6 +216,9 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::LabelApprove, En) => "Approve".into(),
         (Line::LabelApprove, Ko) => "승인".into(),
         (Line::LabelApprove, Zh) => "批准".into(),
+        (Line::LabelApproveOnce, En) => "Approve once".into(),
+        (Line::LabelApproveOnce, Ko) => "한 번만 승인".into(),
+        (Line::LabelApproveOnce, Zh) => "仅批准一次".into(),
         (Line::LabelDecline, En) => "Decline".into(),
         (Line::LabelDecline, Ko) => "거절".into(),
         (Line::LabelDecline, Zh) => "拒绝".into(),
@@ -277,6 +281,7 @@ mod tests {
             Line::LabelMore,
             Line::LabelAnswer,
             Line::LabelApprove,
+            Line::LabelApproveOnce,
             Line::LabelDecline,
             Line::VendorReadsKakao,
             Line::VendorReadsWeChat,

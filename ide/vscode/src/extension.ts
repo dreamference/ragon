@@ -18,8 +18,9 @@ import {
   type FinderInput,
   type Found,
 } from "./node";
-import { diffPathKey, DiffDocuments, DiffSession, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
+import { diffPathKey, DiffDocuments, DiffSession, diffSystem, type DiffSystem, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
 import { ApprovalSession, registerApprovals } from "./approvals";
+import { requirementsFault } from "../../../desktop/electron/src/ask";
 import { devContainersEnabled, offerInstall, placement } from "./container";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
@@ -39,6 +40,8 @@ export const ACCOUNT_UPDATED_FRAME = {
 export interface ExtensionOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  /** The paths and files native diffs and the guard for unsaved edits read; those of `platform` unless said otherwise. */
+  diffSystem?: DiffSystem;
   locale?: () => string;
   executableSetting?: () => string | undefined;
   workspaceFolder?: () => string | null;
@@ -69,10 +72,11 @@ const PREFS_KEY = "ragon.prefs";
 const activeSessions = new Set<vscode.Disposable>();
 const waitingSessions = new Set<ApprovalSession>();
 
-/** Shows the diff title bar's Accept and Decline only while a file change waits for an answer. */
-function approvalsWaiting(): void {
+/** Shows the diff title bar's Decline while a file change waits for an answer, and Accept where the request takes it. */
+function approvalsWaiting(documents: DiffDocuments): void {
   void vscode.commands.executeCommand(
     "setContext", "ragon.approvalPending", [...waitingSessions].some((session) => session.waiting));
+  documents.offerAccept();
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -165,18 +169,19 @@ function attachSurface(
   const resolveBinary = (): Found | null =>
     locateRagon({ setting: executableSetting(), env, platform });
 
-  const filter = new PolicyFilter();
+  const filter = new PolicyFilter(undefined, platform);
   const cwd = workspaceFolder();
   const isEditorRoot = () => cwd !== null && (vscode.workspace.workspaceFolders ?? [])
     .some((folder) => folder.uri.scheme === "file" && diffPathKey(folder.uri.fsPath) === diffPathKey(cwd));
+  const system = options.diffSystem ?? diffSystem(platform);
   const diffs = documents && cwd && isEditorRoot()
-    ? new DiffSession(cwd, isEditorRoot, (thread) => filter.placeOf(thread), documents)
+    ? new DiffSession(cwd, isEditorRoot, (thread) => filter.placeOf(thread), documents, system)
     : null;
   // The guard for unsaved edits holds also where no native diff can be shown.
   const approvals = documents
     ? new ApprovalSession((thread) => filter.placeOf(thread), (answer) => server.send(answer), documents, () => {
-        approvalsWaiting();
-      })
+        approvalsWaiting(documents);
+      }, system)
     : null;
   if (approvals) waitingSessions.add(approvals);
   if (diffs) {
@@ -435,6 +440,9 @@ function attachSurface(
 
 /** Activates the extension: the side-bar view and the command that opens the same page as an editor tab. */
 export function activate(context: vscode.ExtensionContext, options: ExtensionOptions = {}): void {
+  // A requirements file that cannot be read keeps off what it can restrict: said, so nobody wonders.
+  const unread = requirementsFault(codexHome(options.env ?? process.env) ?? "", options.platform ?? process.platform);
+  if (unread) void vscode.window.showWarningMessage(fillText(stringsFor(options.locale?.() ?? vscode.env?.language).requirementsUnread, unread));
   const documents = nativeDiffsEnabled(options.env ?? process.env) ? new DiffDocuments(options.locale) : null;
   if (documents) {
     const setContext = (enabled: boolean) => vscode.commands.executeCommand("setContext", "ragon.nativeDiffs", enabled);

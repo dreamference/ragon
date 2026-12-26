@@ -143,6 +143,7 @@ impl Mac {
             },
             previous: None,
             activated: 0,
+            since: None,
             operation: None,
             target: None,
             operation_id: String::new(),
@@ -153,6 +154,9 @@ impl Mac {
             result: String::new(),
             leftovers: Vec::new(),
             boot: None,
+            copy: FirstCopy::Sealed,
+            prepared: false,
+            tried: None,
             watchdog: None,
         };
         atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();
@@ -439,8 +443,11 @@ fn only_a_restart_ends_the_set_up_and_open_old_paths_undo_it() {
     let guarded = mac.definitions();
     let resume = |boot: String| {
         let path = mac.layout().record();
-        let mut record: Record = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut record = Record::read(&mac.layout()).unwrap().unwrap();
         record.boot = Some(boot);
+        // No copy was made here.
+        record.copy = FirstCopy::Unsealed;
+        record.prepared = true;
         atomic_write(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
         let engine = &mut Engine {
             layout: &mac.layout(),
@@ -545,4 +552,61 @@ fn a_service_that_no_guard_can_move_stops_the_set_up_before_it_changes_one() {
     mac.machine().guard_starts(true).unwrap();
     mac.record(State::Stable);
     assert_eq!(printed(&mac.start(SEARCH)), (Some(0), "new".into()));
+}
+
+/// Tracker #3867: the saved definitions become those of root's services again.
+#[test]
+fn a_saved_definition_that_a_user_can_write_is_not_put_back() {
+    fn theirs(path: &Path) -> Result<()> {
+        if path.extension().is_some_and(|end| end == "plist") {
+            return Err(format!("a user can write {}", path.display()));
+        }
+        Ok(())
+    }
+    let mac = Mac::new();
+    mac.record(State::Stable);
+    mac.machine().guard_starts(true).unwrap();
+    let guarded = mac.definitions();
+    let mut machine = Machine {
+        trusted: theirs,
+        ..mac.machine()
+    };
+    for said in [
+        machine.guards(),
+        machine.guard_starts(true),
+        machine.guard_starts(false),
+    ] {
+        assert!(said.unwrap_err().contains("a user can write"));
+    }
+    assert_eq!(mac.definitions(), guarded);
+    mac.machine().guard_starts(false).unwrap();
+    assert_ne!(mac.definitions(), guarded);
+}
+
+/// Tracker #3867: a lock that is another file as well is given to no service, and no definition is changed
+/// before that is known. Everything here passes as root's.
+#[test]
+fn a_lock_with_another_name_is_given_to_no_service() {
+    use std::os::unix::fs::MetadataExt;
+    for label in [NODE, SEARCH] {
+        let mac = Mac::new();
+        mac.record(State::Stable);
+        let other = mac.base().join("of somebody else");
+        fs::write(&other, "stays").unwrap();
+        let services = mac.layout().state.join("services");
+        fs::create_dir_all(&services).unwrap();
+        fs::hard_link(&other, services.join(format!("{label}.lock"))).unwrap();
+        let looks = || {
+            let data = fs::metadata(&other).unwrap();
+            let text = fs::read_to_string(&other).unwrap();
+            (data.uid(), data.gid(), data.mode(), text)
+        };
+        let (before, definitions) = (looks(), mac.definitions());
+        let why = mac.machine().guard_starts(true).unwrap_err();
+        assert!(why.contains(label), "{why}");
+        assert_eq!(looks(), before, "{label}");
+        assert_eq!(mac.definitions(), definitions, "{label}");
+        fs::remove_file(&other).unwrap();
+        mac.machine().guard_starts(true).unwrap();
+    }
 }

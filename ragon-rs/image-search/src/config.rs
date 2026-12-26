@@ -3,7 +3,7 @@
 //! (`~/.config/dreamference/image-search/data/images`), directly in `home` on Windows
 //! (`ProgramData\Ragon\image-search\images`, interface I2 and I3's `node_sidecars`), which the
 //! supervisor passes as `--home {data_dir}`. SearXNG is the node's search service on loopback (its
-//! port in `<RAGON_NODE_DIR>/node/sidecars-state.json` when moved in `sidecars.json`, else 8888),
+//! port in the supervisor's `sidecars-state.json` when moved in `sidecars.json`, else 8888),
 //! and the SigLIP model is in the node's model store (`<RAGON_NODE_DIR>/models`, Q33).
 
 use std::collections::BTreeMap;
@@ -25,8 +25,10 @@ pub const SECRET_ENV: &str = "RAGON_IMAGE_SECRET";
 pub const SECRET_FILE_ENV: &str = "RAGON_IMAGE_SECRET_FILE";
 pub const PORT_ENV: &str = "RAGON_IMAGE_PORT";
 pub const DEFAULT_SEARXNG_URL: &str = "http://127.0.0.1:8888";
-/// The supervisor's sidecar state file, relative to `RAGON_NODE_DIR` (interface I2).
-pub const STATE_FILE: &str = "node/sidecars-state.json";
+/// The variable that names the supervisor's state folder (its `sidecar::STATE_DIR_VAR`).
+pub const STATE_DIR_ENV: &str = "RAGON_NODE_STATE_DIR";
+/// The supervisor's sidecar state file, in its state folder (interface I2).
+pub const STATE_FILE: &str = "sidecars-state.json";
 /// The model's folder name in the node's model store.
 pub const SIGLIP_MODEL_NAME: &str = "siglip-base-patch16-224";
 
@@ -78,6 +80,12 @@ pub fn node_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
     None
 }
 
+/// The supervisor's state folder when known: a supervisor from before 0.9.12 does not name it, and
+/// `node` in the data root is where a service has it by default.
+pub fn state_dir(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    non_empty(env, STATE_DIR_ENV).map(PathBuf::from).or_else(|| node_dir(env).map(|node| node.join("node")))
+}
+
 /// The sidecar's home: `RAGON_IMAGE_HOME`, else ProgramData on Windows, else the Linux sidecar's folder.
 pub fn home_dir(env: &BTreeMap<String, String>) -> PathBuf {
     if let Some(home) = non_empty(env, HOME_ENV) {
@@ -98,16 +106,16 @@ pub fn default_data_dir(home: &Path, windows: bool) -> PathBuf {
     if windows { home.to_path_buf() } else { home.join("data") }
 }
 
-/// Sidecar `id`'s HTTP port from `<node_dir>/node/sidecars-state.json` (I2), so a port moved in
+/// Sidecar `id`'s HTTP port from `<state_dir>/sidecars-state.json` (I2), so a port moved in
 /// `sidecars.json` (Q83) is followed automatically.
-pub fn sidecar_http_port(node_dir: &Path, id: &str) -> Option<u16> {
-    sidecar_port(node_dir, id, false)
+pub fn sidecar_http_port(state_dir: &Path, id: &str) -> Option<u16> {
+    sidecar_port(state_dir, id, false)
 }
 
 /// A supervised caller must wait for the health check. The separate `running` flag only
 /// means a process exists, including while its listener is still starting.
-pub(crate) fn sidecar_port(node_dir: &Path, id: &str, require_healthy: bool) -> Option<u16> {
-    let text = std::fs::read_to_string(node_dir.join(STATE_FILE)).ok()?;
+pub(crate) fn sidecar_port(state_dir: &Path, id: &str, require_healthy: bool) -> Option<u16> {
+    let text = std::fs::read_to_string(state_dir.join(STATE_FILE)).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     let items = value.as_array().or_else(|| value.get("sidecars").and_then(Value::as_array))?;
     let item = items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id))?;
@@ -184,7 +192,7 @@ impl Config {
             .map(PathBuf::from)
             .or_else(|| node.as_ref().map(|n| n.join("models").join(SIGLIP_MODEL_NAME)));
         let searxng_url = non_empty(env, SEARXNG_URL_ENV)
-            .or_else(|| node.as_deref().and_then(|n| sidecar_http_port(n, "search")).map(|p| format!("http://127.0.0.1:{p}")))
+            .or_else(|| state_dir(env).and_then(|state| sidecar_http_port(&state, "search")).map(|p| format!("http://127.0.0.1:{p}")))
             .unwrap_or_else(|| DEFAULT_SEARXNG_URL.into());
         Ok(Config {
             port,
@@ -264,14 +272,15 @@ mod tests {
         let secret = dir.path().join("s");
         std::fs::write(&secret, "s3\n").unwrap();
         let node = dir.path().join("node-root");
-        std::fs::create_dir_all(node.join("node")).unwrap();
+        let state = node.join("node");
+        std::fs::create_dir_all(&state).unwrap();
         std::fs::write(
-            node.join(STATE_FILE),
+            state.join(STATE_FILE),
             r#"[{"id":"search","port":18888,"ports":{"http":18889}},{"id":"image-search","port":18768}]"#,
         )
         .unwrap();
-        assert_eq!(sidecar_http_port(&node, "search"), Some(18889));
-        assert_eq!(sidecar_http_port(&node, "image-search"), Some(18768));
+        assert_eq!(sidecar_http_port(&state, "search"), Some(18889));
+        assert_eq!(sidecar_http_port(&state, "image-search"), Some(18768));
         let e = env(&[
             (PORT_ENV, "9000"),
             (SECRET_FILE_ENV, secret.to_str().unwrap()),
@@ -289,9 +298,29 @@ mod tests {
         assert_eq!(Config::from_env(&both, None, Some(dir.path().into())).unwrap().secret, "a");
     }
 
+    /// Tracker #2182: two services keep their folders in one; the search is that of the service
+    /// that started this, whatever its state folder is called.
+    #[test]
+    fn the_search_is_found_in_the_state_folder_that_the_supervisor_names() {
+        let dir = tempfile::tempdir().unwrap();
+        for (service, port) in [("node", 18001), ("two", 18002)] {
+            std::fs::create_dir(dir.path().join(service)).unwrap();
+            let card = format!(r#"[{{"id":"search","state":"running","port":{port}}}]"#);
+            std::fs::write(dir.path().join(service).join("sidecars-state.json"), card).unwrap();
+        }
+        let url = |state: Option<&Path>| {
+            let mut e = env(&[(SECRET_ENV, "s"), (NODE_DIR_ENV, dir.path().to_str().unwrap())]);
+            e.extend(state.map(|state| ("RAGON_NODE_STATE_DIR".to_string(), state.to_str().unwrap().to_string())));
+            Config::from_env(&e, None, Some(dir.path().into())).unwrap().searxng_url
+        };
+        assert_eq!(url(Some(&dir.path().join("two"))), "http://127.0.0.1:18002");
+        assert_eq!(url(Some(&dir.path().join("node"))), "http://127.0.0.1:18001");
+        assert_eq!(url(None), "http://127.0.0.1:18001", "a supervisor from before 0.9.12 does not name it");
+        assert_eq!(url(Some(Path::new(""))), "http://127.0.0.1:18001");
+    }
+
     fn node_with_state(text: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(STATE_FILE).parent().unwrap()).unwrap();
         std::fs::write(dir.path().join(STATE_FILE), text).unwrap();
         dir
     }

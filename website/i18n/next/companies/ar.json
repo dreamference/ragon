@@ -42,7 +42,7 @@
   "companies.page_group_data": "البيانات",
   "companies.page_group_support": "الدعم",
   "companies.page_f_accounts": "حسابات باسم مستخدم وكلمة مرور على العقدة الخاصة بكم",
-  "companies.page_f_oidc": "تسجيل الدخول المؤسسي عبر موفّر OpenID Connect الخاص بكم، في تطبيق سطح المكتب وفي الطرفية. ما زالت صفحة الويب تطلب اسم مستخدم وكلمة مرور Ragon",
+  "companies.page_f_oidc": "تسجيل الدخول المؤسسي عبر موفّر OpenID Connect الخاص بكم، في تطبيق سطح المكتب وفي الطرفية وفي صفحة الويب",
   "companies.page_f_scim": "مستخدمون ومجموعات يجري توفيرهم من دليلكم (SCIM)",
   "companies.page_f_saml": "تسجيل الدخول عبر SAML وLDAP وActive Directory",
   "companies.page_f_kerberos": "تسجيل الدخول دون كتابة على شبكة الشركة (Kerberos)",

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="access.invite.pageTitle">Choose your password - Ragon</title>
+<link rel="stylesheet" href="/pair.css">
+<link rel="icon" href="/ragon-app-icon.png" type="image/png">
+</head>
+<body>
+<main>
+<h1 data-i18n="access.invite.heading">Choose your password</h1>
+<p id="message" role="status"></p>
+<section id="ask" hidden>
+<form id="code-form" method="post">
+<p data-i18n="access.invite.codeIntro">Enter the code of your invite, or open the link you were given.</p>
+<label for="code" data-i18n="access.login.code">Code</label>
+<input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="9">
+<button class="primary" id="do-open" type="submit" data-i18n="access.invite.next">Continue</button>
+</form>
+</section>
+<section id="set" hidden>
+<form id="set-form" method="post">
+<p id="invite-lead" hidden data-i18n="access.invite.inviteIntro">Choose a name and a password for your account on this node.</p>
+<p id="reset-lead" hidden data-i18n="access.invite.resetIntro">Choose a new password for your account. Your open sessions end.</p>
+<div id="name-row" hidden>
+<label for="name" data-i18n="access.login.name">Name</label>
+<input id="name" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32">
+</div>
+<label for="password" data-i18n="access.login.newPassword">New password</label>
+<input id="password" type="password" autocomplete="new-password">
+<label for="repeat" data-i18n="access.invite.repeat">Repeat the password</label>
+<input id="repeat" type="password" autocomplete="new-password">
+<button class="primary" id="do-set" type="submit" data-i18n="access.invite.save">Set password</button>
+</form>
+</section>
+<section id="done" hidden>
+<p id="sign-in-row"><a id="sign-in" href="/signin" data-i18n="access.login.signIn">Sign in</a></p>
+</section>
+</main>
+<script src="/invite.js"></script>
+</body>
+</html>

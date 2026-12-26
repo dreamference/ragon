@@ -10,6 +10,7 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { command } from "./platform";
+import { endChild } from "../../shared/server";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -305,7 +306,7 @@ export function requirementsFiles(codexHome: string, platform: NodeJS.Platform =
   return [...(codexHome ? [path.join(codexHome, "requirements.toml")] : []), machine];
 }
 
-/** One `[features]` value of a config or requirements file; undefined when the file is missing or unreadable. */
+/** One `[features]` value of a config file; undefined when the file is missing or unreadable. */
 export function featureInFile(file: string, name: string): unknown {
   try {
     const parsed = parseToml(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
@@ -316,22 +317,82 @@ export function featureInFile(file: string, name: string): unknown {
   }
 }
 
+const isTable = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date);
+
 /**
- * Whether the requirements files (`requirementsFiles`) leave `in_app_local_automation` enabled. A
- * missing or unreadable file leaves the default, on.
+ * The `[features]` tables of one requirements file; none where there is no file. Throws where the file
+ * is there and cannot be read whole, as `read_requirements_file` (automations-sched/src/host.rs) does.
  */
-export function automationsEnabledByRequirements(codexHome: string, platform: NodeJS.Platform = process.platform, programData?: string): boolean {
-  const candidates = requirementsFiles(codexHome, platform, programData);
-  for (const file of candidates) {
-    try {
-      const parsed = parseToml(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
-      const features = (parsed.features ?? parsed.feature_requirements) as Record<string, unknown> | undefined;
-      if (features && features.in_app_local_automation === false) return false;
-    } catch {
-      // Missing or unreadable requirements file leaves the default on.
-    }
+function requirementTables(file: string): Record<string, unknown>[] {
+  try {
+    fs.lstatSync(file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw error;
   }
-  return true;
+  if (!fs.statSync(file).isFile()) throw new Error("it is not a regular file");
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(file));
+  const parsed = parseToml(text) as Record<string, unknown>;
+  if (parsed.allowed_approval_policies !== undefined && !Array.isArray(parsed.allowed_approval_policies)) {
+    throw new Error("`allowed_approval_policies` is not a list");
+  }
+  return ["features", "feature_requirements"].flatMap((name) => {
+    const table = parsed[name];
+    if (table === undefined) return [];
+    if (!isTable(table)) throw new Error(`\`${name}\` is not a table`);
+    return [table];
+  });
+}
+
+/** Why one requirements file cannot be read; null when it can, or when there is none. */
+export function requirementsFileFault(file: string): { file: string; why: string } | null {
+  try {
+    requirementTables(file);
+    return null;
+  } catch (error) {
+    // The first line only: a parser's message goes on to quote the file.
+    return { file, why: (error instanceof Error ? error.message : String(error)).split("\n")[0] };
+  }
+}
+
+/** The first requirements file (`requirementsFiles`) that cannot be read, and why; null when all can. */
+export function requirementsFault(codexHome: string, platform: NodeJS.Platform = process.platform, programData?: string): { file: string; why: string } | null {
+  for (const file of requirementsFiles(codexHome, platform, programData)) {
+    const fault = requirementsFileFault(file);
+    if (fault) return fault;
+  }
+  return null;
+}
+
+/** What the app says when it starts and a requirements file cannot be read; null when all can. */
+export function requirementsNotice(codexHome: string, platform: NodeJS.Platform = process.platform, programData?: string): { message: string; detail: string } | null {
+  const fault = requirementsFault(codexHome, platform, programData);
+  if (!fault) return null;
+  return {
+    message: "Ragon cannot read a requirements file",
+    detail: `${fault.file}: ${fault.why}\n\nWhat it can restrict is off until the file can be read, automations among it.`,
+  };
+}
+
+/**
+ * Whether no requirements file keeps `[features] <name>` off. A file that cannot be read keeps it off,
+ * and so does any value but `true`.
+ */
+export function allowedByRequirements(codexHome: string, name: string, platform: NodeJS.Platform = process.platform, programData?: string): boolean {
+  return requirementsFiles(codexHome, platform, programData).every((file) => {
+    try {
+      return requirementTables(file).every((table) => table[name] === undefined || table[name] === true);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Whether the requirements files leave `in_app_local_automation` enabled. */
+export function automationsEnabledByRequirements(codexHome: string, platform: NodeJS.Platform = process.platform, programData?: string): boolean {
+  return allowedByRequirements(codexHome, "in_app_local_automation", platform, programData);
 }
 
 /**
@@ -351,7 +412,7 @@ export function ideVersionCheckEnabled(codexHome: string): boolean {
  * The system prompt a session under `name` receives: `ragon prompt show <name> --composed`, run in
  * the Ask root with the app-server's own environment, as `ragon web` runs it.
  */
-export function composePrompt(ragon: string, name: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs = COMPOSE_TIMEOUT_MS): Promise<string> {
+export function composePrompt(ragon: string, name: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs = COMPOSE_TIMEOUT_MS, killTree?: (pid: number) => boolean): Promise<string> {
   privateDir(cwd);
   return new Promise((resolve, reject) => {
     const run = command(ragon, ["prompt", "show", name, "--composed"]);
@@ -359,7 +420,7 @@ export function composePrompt(ragon: string, name: string, cwd: string, env: Nod
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      endChild(child, run.shell, killTree);
       reject(new Error(`composing the ${name} prompt took too long`));
     }, timeoutMs);
     // Decoded as a stream: a character split between two reads stays whole.

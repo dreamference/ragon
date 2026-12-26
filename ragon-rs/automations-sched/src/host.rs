@@ -711,16 +711,58 @@ pub fn system_requirements_path() -> Option<PathBuf> {
     }
 }
 
-/// Whether one `requirements.toml` sets `[features] in_app_local_automation` to anything but `true`:
-/// a value of the wrong type (a string, a number) counts as off, never as absent. A missing, non-regular or unparsable file disables nothing.
-fn requirements_disable_automations(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
-    if !meta.file_type().is_file() {
-        return false;
+/// One `requirements.toml`: `Ok(None)` where there is none. A file that is there and cannot be read
+/// whole (no access, not a regular file, not UTF-8, not TOML, a table or list of another type) is an
+/// error, and whoever asked keeps off everything such a file can restrict.
+pub fn read_requirements_file(path: &Path) -> Result<Option<toml::Table>, String> {
+    use std::io::ErrorKind;
+    if let Err(error) = std::fs::symlink_metadata(path) {
+        return match error.kind() {
+            ErrorKind::NotFound | ErrorKind::NotADirectory => Ok(None),
+            _ => Err(error.to_string()),
+        };
     }
-    let Ok(raw) = std::fs::read_to_string(path) else { return false };
-    let Ok(table) = raw.parse::<toml::Table>() else { return false };
-    table.get("features").or_else(|| table.get("feature_requirements")).and_then(toml::Value::as_table).and_then(|f| f.get("in_app_local_automation")).is_some_and(|value| value.as_bool() != Some(true))
+    // Followed through a link, as Codex follows it; a pipe is never opened.
+    if !std::fs::metadata(path).map_err(|error| error.to_string())?.is_file() {
+        return Err("it is not a regular file".into());
+    }
+    let raw = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let table = raw.parse::<toml::Table>().map_err(|error| error.message().to_owned())?;
+    for name in ["features", "feature_requirements"] {
+        if table.get(name).is_some_and(|value| !value.is_table()) {
+            return Err(format!("`{name}` is not a table"));
+        }
+    }
+    if table.get("allowed_approval_policies").is_some_and(|value| !value.is_array()) {
+        return Err("`allowed_approval_policies` is not a list".into());
+    }
+    Ok(Some(table))
+}
+
+/// Why what `path` can restrict is off, in words for the person; `why` is [`read_requirements_file`]'s error.
+pub fn requirements_unread(path: &Path, why: &str) -> String {
+    format!("{} could not be read, so what it can restrict is off: {why}", path.display())
+}
+
+/// [`requirements_unread`] for the first of `paths` that cannot be read; None when all can.
+pub fn requirements_fault(paths: impl IntoIterator<Item = PathBuf>) -> Option<String> {
+    paths.into_iter().find_map(|path| Some(requirements_unread(&path, &read_requirements_file(&path).err()?)))
+}
+
+/// Whether one `requirements.toml` keeps automations off: it cannot be read, or
+/// [`requirements_table_disables_automations`].
+pub fn requirements_disable_automations(path: &Path) -> bool {
+    read_requirements_file(path).map_or(true, |table| table.is_some_and(|table| requirements_table_disables_automations(&table)))
+}
+
+/// Whether a `requirements.toml` that was read sets `in_app_local_automation` to anything but `true`,
+/// under `[features]` or `[feature_requirements]`: a value of the wrong type (a string, a number)
+/// counts as off, never as absent.
+pub fn requirements_table_disables_automations(table: &toml::Table) -> bool {
+    ["features", "feature_requirements"]
+        .iter()
+        .filter_map(|name| table.get(*name)?.get("in_app_local_automation"))
+        .any(|value| value.as_bool() != Some(true))
 }
 
 /// The machine the scheduler runs on.

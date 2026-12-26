@@ -6,6 +6,7 @@ comes from a replaced `docker` call, and the engine behind the gate is a stand-i
 
 import asyncio
 import hashlib
+import http.client
 import json
 import os
 import pathlib
@@ -574,6 +575,9 @@ class Engine(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        # A body left unread resets the connection when it closes, and Windows then drops the
+        # answer on its way (#3911).
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
         Engine.seen.append(("GET", self.path, self.headers.get("Authorization")))
         data = [{"id": BASE, "root": BASE, "max_model_len": 262144}]
         data += [{"id": name, "parent": BASE} for name in Engine.loaded]
@@ -748,6 +752,25 @@ def test_with_adapters_every_body_is_read_and_without_only_a_whole_one_within_th
     assert not ModelGateService.body_is_read(None, ("chunked", 0))
     assert ModelGateService.body_is_read(None, ("length", BODY_LIMIT))
     assert not ModelGateService.body_is_read(None, ("length", BODY_LIMIT + 1))
+
+
+def test_the_stand_in_engine_reads_a_gets_body():
+    """#3911: left unread, it is taken for the next request, or resets the connection."""
+    engine = ThreadingHTTPServer(("127.0.0.1", 0), Engine)
+    threading.Thread(target=engine.serve_forever, daemon=True).start()
+    connection = http.client.HTTPConnection("127.0.0.1", engine.server_address[1], timeout=10)
+    try:
+        statuses = []
+        for body in (b'{"model": "x"}', None):
+            connection.request("GET", "/v1/models", body=body)
+            response = connection.getresponse()
+            response.read()
+            statuses.append(response.status)
+    finally:
+        connection.close()
+        engine.shutdown()
+        engine.server_close()
+    assert statuses == [200, 200]
 
 
 def test_only_a_posts_body_is_read_for_an_adapter(gate):

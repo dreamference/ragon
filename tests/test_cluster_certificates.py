@@ -411,7 +411,11 @@ def test_pairing_leaves_the_node_with_a_certificate(nodes, primary, pairing_key,
     assert "has its cluster certificate" in capsys.readouterr().out
 
     node = nodes[NODE]
-    assert sorted(path.name for path in node.folder.iterdir()) == ["node.pem", "trust.pem"]
+    assert sorted(path.name for path in node.folder.iterdir()) == [
+        "node.pem",
+        "paired",
+        "trust.pem",
+    ]
     for path in node.folder.iterdir():
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(node.folder.stat().st_mode) == 0o700
@@ -470,13 +474,17 @@ def test_the_certificate_closes_the_ports_of_a_node_that_follows_the_primary(
     assert record["secondary"] is True
     assert record["follows_name"] == NodeSettings.short_id(NodeIdentity.read())
     assert (home / "published").read_text() == "127.0.0.1\n"
-    # A node that follows no primary of its own accounts stays as it is.
-    assert (nodes[OTHER].home / "published").read_text() == "0.0.0.0\n"
+    # A machine that waited for nobody keeps its role, and closes too (ragon-tracker #3746).
+    record = json.loads(
+        (nodes[OTHER].home / ".local/state/dreamference/model-gate/node.json").read_text()
+    )
+    assert record["secondary"] is False and record["only_primary"] == NodeIdentity.read()
+    assert (nodes[OTHER].home / "published").read_text() == "127.0.0.1\n"
 
     said = capsys.readouterr().err
     name = nodes[NODE].record["name"]
     assert f"{name}: 🔒 This machine is a node" in said, "the primary's person reads it too"
-    assert nodes[OTHER].record["name"] not in said
+    assert f"{nodes[OTHER].record['name']}: 🔒 This machine is a node" in said
 
     # A renewal finds it closed and starts nothing again.
     (home / "docker.log").unlink()

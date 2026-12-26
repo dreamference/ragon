@@ -27,7 +27,7 @@ The model is about 125B parameters with 6B active, plus a 51B n-gram ("PLE") emb
 | `Qwen/Qwen3.8-Flash-Next-FP8` (official) | — | ~185 (172.8 GiB per the vLLM recipe) | FP8 | no | vLLM, SGLang |
 | `nvidia/Qwen3.8-Flash-Next-NVFP4` (ModelOpt MIXED_PRECISION) | `fc694b54…` | 132.7 | FP8, 47.7 GiB | **no** (123.6 GiB); only with the table file-backed on NVMe | SGLang ≥ v0.5.20 (#39126), vLLM ≥ 0.30 |
 | `RadixArk/Qwen3.8-Flash-Next-NVFP4` (routed experts only; dense layers BF16) | `7b719225…` | 135.3 [126.0 GiB] | FP8, 47.7 GiB | **no**; only file-backed | SGLang |
-| **`local-inference-lab/Qwen3.8-Flash-Next-NVFP4`** (QAD: experts and table NVFP4, attention and shared experts MXFP8) | `6c01ac37…` | **106.4** [~98 GiB; loads at 97.5 GiB per vLLM #56273] | **NVFP4, 26.8 GiB** | **yes**, ~20 GiB left | vLLM nightly (#56273, merged; not in v0.32.0); **not SGLang** (#41624 open) |
+| **`local-inference-lab/Qwen3.8-Flash-Next-NVFP4`** (QAD: experts and table NVFP4, attention and shared experts MXFP8) | `c7905098…` | **106.4** [~98 GiB; loads at 97.5 GiB per vLLM #56273] | **NVFP4, 26.8 GiB** | **yes**, ~20 GiB left | vLLM nightly (#56273, merged; not in v0.32.0); **not SGLang** (#41624 open) |
 | `nvidia/Qwen3.8-Flash-Next-FP4-Local` (QAD, NVIDIA; `ple_embedding_dtype: nvfp4`, compressed scale factors) | `b9ce18a6…` | 102.3 [~96 GiB] | NVFP4 | **yes** | community vLLM containers only (`eugr/spark-vllm-b12x`, `ghcr.io/local-inference-lab/vllm`); TensorFold; not upstream vLLM, not SGLang |
 | `amd/…-Quark-MXFP4`, `primitive-ai/…-NVFP4`, `Inferact/…-NVFP4` | — | 182–187 | BF16 | no | — |
 | `Intel/…-W4A16-AutoRound` / `cyankiwi/…-AWQ-INT4` | — | 181.2 / 188.3 | BF16 | no | vLLM |
@@ -94,7 +94,7 @@ Small-M GEMMs on GB10 reach about 125–205 GB/s of the 273 GB/s peak (SGLang #4
 
 - This machine: `/` is 916 G, with 653 G used and **216 G free**. Tonight's night needs about 193 G, so nothing was downloaded here.
 - node-b: `/` is 916 G, with 246 G used and **623 G free** before the download.
-- **Started on node-b**: `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` at revision `6c01ac378d22f6652c9f392c87700496eca8e5dc` (106.4 GB, not gated). It goes into the HF cache (`~/.cache/huggingface/hub`), using the `hf` of the `ragon-admin` venv. It runs detached (`setsid nohup … < /dev/null &`, pid 1385733), logs to `~/flash-next-download.log`, and was running at about 110 MB/s when it started. About 515 G stays free afterwards.
+- **Started on node-b**: `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` at revision `6c01ac378d22f6652c9f392c87700496eca8e5dc` (the publisher has since rewritten the repository's history; the same files are at `c7905098299b9db92f4fa6814759be6e609632f7`) (106.4 GB, not gated). It goes into the HF cache (`~/.cache/huggingface/hub`), using the `hf` of the `ragon-admin` venv. It runs detached (`setsid nohup … < /dev/null &`, pid 1385733), logs to `~/flash-next-download.log`, and was running at about 110 MB/s when it started. About 515 G stays free afterwards.
   - The first attempt failed because the cache's `.locks/` directory was owned by root, left by an earlier container download. Its owner was changed back to the user. `~/.cache/huggingface/xet/` is root-owned too, which only costs xet its log file.
 - The model was not loaded on node-b's GPU.
 - The SGLang-path checkpoint, `nvidia/Qwen3.8-Flash-Next-NVFP4` at `fc694b54fb0174e0913e6adf86691ef85a4ead47` (132.7 GB), is one more `hf download` away if wanted. It needs another ~51 GB for the file-backed table, and disk allows both.
@@ -116,7 +116,7 @@ A sketch for `ModelMatrixRegistry.MATRIX`, to be verified by a smoke boot. The e
     launch_overrides={
         "engine": "vllm",
         "docker_image": "vllm/vllm-openai@sha256:1ff6716fe240a922d0d518b8884261e25b0c02eda8e2ce90888e364978249cad",
-        "revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
+        "revision": "c7905098299b9db92f4fa6814759be6e609632f7",
         "max_model_len": 65536,          # SWE-bench task_context is 49,152; KV at 64K is ~1.1 GiB FP8
         "gpu_memory_utilization": 0.90,  # the builder's cap is (total - 12 GB reserve) / total
         "tool_call_parser": "qwen3_coder",   # the vLLM recipe's choice; NVIDIA's card uses qwen3_xml
@@ -148,7 +148,7 @@ A sketch for `ModelMatrixRegistry.MATRIX`, to be verified by a smoke boot. The e
 
 ## 6. Recommended plan for the A/B night
 
-1. **Checkpoint:** `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` at `6c01ac37…`. It is QAD, its table is in NVFP4 and fits resident, upstream vLLM loads it, and MiaAI-Lab's recipe is built on it. NVIDIA's FP4-Local is the better-documented QAD export, but it needs a community container.
+1. **Checkpoint:** `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` at `c7905098…`. It is QAD, its table is in NVFP4 and fits resident, upstream vLLM loads it, and MiaAI-Lab's recipe is built on it. NVIDIA's FP4-Local is the better-documented QAD export, but it needs a community container.
 2. **Engine and image:** vLLM nightly pinned by digest, `vllm/vllm-openai@sha256:1ff6716f…`, with MTP k = 3. Fallback: SGLang v0.5.21 (no new image) with `nvidia/Qwen3.8-Flash-Next-NVFP4` and the file-backed table. That route is slower than production (§3) and is worth running only to check quality, not as a candidate to switch to.
 3. **Before the night, on a day slot** (one model server at a time; m0-prod8000 stays up on node-b and the GPU lock is respected):
    - Smoke-boot the candidate.

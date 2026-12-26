@@ -43,7 +43,8 @@ _FLAGS: Final[tuple[str, ...]] = ("long", "network", "cuts")
 _NOT_ONE: Final[str] = "not one of its values"
 _BOOL: Final[str] = "bool"
 _TYPE: Final[str] = "type"
-_SEPARATORS: Final[frozenset[str]] = frozenset({"/", "\\"})
+_BACKSLASH: Final[str] = "\\"
+_SEPARATORS: Final[frozenset[str]] = frozenset({"/", _BACKSLASH})
 
 _CONTROL: Final[re.Pattern[str]] = re.compile("[\u0000-\u001f\u007f-\u009f]")
 _UUID: Final[re.Pattern[str]] = re.compile(
@@ -346,10 +347,19 @@ def _one_why(kind: str, value: str, context: Context) -> str | None:
     return None if value in kind.removeprefix("one:").split("|") else _NOT_ONE
 
 
+def _stays_inside(value: str) -> bool:
+    """Text whose slashes only join names, as in `owner/model`: no backslash, no `.` or `..` part."""
+    return (
+        _is_text(value, PICK_MAX) and _BACKSLASH not in value and not _DOTS & set(value.split("/"))
+    )
+
+
 def _pick_why(kind: str, value: str, context: Context) -> str | None:
+    known = context[1].get(kind.removeprefix("pick:"))
+    if known is not None and value in known and _stays_inside(value):
+        return None
     if not _is_plain_name(value, PICK_MAX):
         return "not a value a list returns"
-    known = context[1].get(kind.removeprefix("pick:"))
     return "not in its list" if known is not None and value not in known else None
 
 

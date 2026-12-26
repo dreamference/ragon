@@ -12,8 +12,10 @@ export interface MockPanel {
   dispose(): void;
 }
 
-/** The newest tab is the active one; `vscode.diff` and `vscode.changes` open one, as in the editor. */
+/** The newest tab of a group is its active one; `vscode.diff` and `vscode.changes` open one in the active group, as in the editor. */
 export interface MockTab {
+  /** The editor group, 0 when none is named. */
+  group?: number;
   isDirty: boolean;
   input: { uri?: Uri; original?: Uri; modified?: Uri; textDiffs?: { original: Uri; modified: Uri }[] };
 }
@@ -29,6 +31,8 @@ export const registered = {
   views: [] as { id: string; provider: unknown; options: unknown }[],
   commands: new Map<string, (...args: unknown[]) => unknown>(),
   tabs: [] as MockTab[],
+  activeGroup: 0,
+  tabsChanged: undefined as unknown as EventEmitter<void>,
   saved: undefined as unknown as EventEmitter<TextEditor["document"]>,
   executions: [] as { id: string; args: unknown[] }[],
   providers: new Map<string, ContentProvider>(),
@@ -194,6 +198,7 @@ export const env = {
 };
 
 registered.saved = new EventEmitter();
+registered.tabsChanged = new EventEmitter();
 
 export const workspace = {
   onDidSaveTextDocument: (listener: (document: TextEditor["document"]) => unknown) => registered.saved.event(listener),
@@ -254,10 +259,19 @@ export const workspace = {
 
 export const window = {
   tabGroups: {
-    get all() { return [{ tabs: [...registered.tabs] }]; },
-    get activeTabGroup() { return { activeTab: registered.tabs.at(-1) }; },
+    onDidChangeTabs: (listener: () => unknown) => registered.tabsChanged.event(listener),
+    onDidChangeTabGroups: () => ({ dispose() {} }),
+    get all() {
+      const groups = new Set([registered.activeGroup, ...registered.tabs.map((tab) => tab.group ?? 0)]);
+      return [...groups].sort((a, b) => a - b).map((group) => {
+        const tabs = registered.tabs.filter((tab) => (tab.group ?? 0) === group);
+        return { tabs, activeTab: tabs.at(-1), isActive: group === registered.activeGroup };
+      });
+    },
+    get activeTabGroup() { return this.all.find((group) => group.isActive)!; },
     async close(tabs: MockTab[]): Promise<boolean> {
       registered.tabs = registered.tabs.filter((tab) => !tabs.includes(tab));
+      registered.tabsChanged.fire();
       return true;
     },
   },
@@ -316,10 +330,12 @@ export const commands = {
   async executeCommand(id: string, ...args: unknown[]): Promise<unknown> {
     registered.executions.push({ id, args });
     if (id === "vscode.diff") {
-      registered.tabs.push({ isDirty: false, input: { original: args[0] as Uri, modified: args[1] as Uri } });
+      registered.tabs.push({ isDirty: false, group: registered.activeGroup, input: { original: args[0] as Uri, modified: args[1] as Uri } });
+      registered.tabsChanged.fire();
     } else if (id === "vscode.changes") {
       const textDiffs = (args[1] as [Uri, Uri, Uri][]).map(([, original, modified]) => ({ original, modified }));
-      registered.tabs.push({ isDirty: false, input: { textDiffs } });
+      registered.tabs.push({ isDirty: false, group: registered.activeGroup, input: { textDiffs } });
+      registered.tabsChanged.fire();
     }
     return registered.commands.get(id)?.(...args);
   },
@@ -336,7 +352,9 @@ export function reset(): void {
   registered.commands.clear();
   registered.executions.length = 0;
   registered.tabs = [];
+  registered.activeGroup = 0;
   registered.saved.dispose();
+  registered.tabsChanged.dispose();
   registered.providers.clear();
   registered.editors.length = 0;
   registered.backgroundEditors.length = 0;

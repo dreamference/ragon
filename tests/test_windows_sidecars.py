@@ -183,10 +183,15 @@ def test_the_archive_is_uploaded_only_after_its_sidecars_answered():
 
 
 def test_the_programs_job_runs_the_forges_command_tests():
-    """Tracker #3859, #3684: the keys, task and command tests run where the Windows program is built."""
+    """Tracker #3859, #3684, #4296: the backup, keys, task and command tests run where the Windows program is built."""
     steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["programs"]["steps"]
     [step] = [s for s in steps if s.get("name") == "Test the forge's commands"]
     assert "if" not in step and "continue-on-error" not in step
     run = step["run"]
     assert "--manifest-path forge/windows/ragon-forge/Cargo.toml" in run
-    assert set(re.findall(r"--test (\S+)", run)) == {"commands_cli", "keys_cli", "task_xml_cli"}
+    assert set(re.findall(r"--test (\S+)", run)) == {
+        "backup_cli",
+        "commands_cli",
+        "keys_cli",
+        "task_xml_cli",
+    }

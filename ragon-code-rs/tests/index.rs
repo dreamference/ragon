@@ -66,9 +66,16 @@ fn env() -> &'static Env {
         std::fs::create_dir_all(home.join(".cargo/bin")).unwrap();
         // rust-analyzer runs `$CARGO_HOME/bin/cargo`: the test's own cargo home points it at the
         // pinned toolchain's cargo, and a build script must not be able to replace it.
-        if let Some((_, _, toolchain_bin)) = plan::Tools::find().rust_analyzer {
-            std::os::unix::fs::symlink(toolchain_bin.join("cargo"), home.join(".cargo/bin/cargo"))
+        // The tests that index run on Unix; Windows has no unprivileged link to make here.
+        #[cfg(unix)]
+        {
+            if let Some((_, _, toolchain_bin)) = plan::Tools::find().rust_analyzer {
+                std::os::unix::fs::symlink(
+                    toolchain_bin.join("cargo"),
+                    home.join(".cargo/bin/cargo"),
+                )
                 .unwrap();
+            }
         }
         std::env::set_var("HOME", &home);
         std::env::set_var("CARGO_HOME", home.join(".cargo"));
@@ -269,6 +276,198 @@ fn layers_exact_builds_no_graph() {
     );
 }
 
+/// What a plan says of a repository over `code_index_max_files`.
+fn held_for_its_files(repo: &Repo) -> bool {
+    let settings = ragon_code::config::Settings::load(&repo.root);
+    let (plan, skipped) = plan::build(repo, &settings, false);
+    let held = skipped.iter().any(|s| s.contains("code_index_max_files"));
+    assert!(!held || plan.runs.is_empty(), "held, and yet planned");
+    assert!(
+        held || plan::Tools::find().codebase_memory.is_none() || !plan.runs.is_empty(),
+        "nothing planned, for no reason given: {skipped:?}"
+    );
+    held
+}
+
+/// `code_index_max_files` in the settings file: a repository of that many files is planned, one
+/// with a file more is not, and a file git does not track yet counts (tracker #3424).
+#[test]
+fn a_repository_over_code_index_max_files_is_never_planned() {
+    let _env = env();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    for name in ["a.py", "b.py"] {
+        std::fs::write(root.join(name), "x = 1\n").unwrap();
+    }
+    let limit = |n: usize| {
+        let line = format!("code_index_max_files = {n}\n");
+        std::fs::write(root.join("dreamference.toml"), line).unwrap();
+    };
+    limit(3);
+    let repo = git_repo(&root);
+    assert!(!held_for_its_files(&repo), "three files, three allowed");
+    limit(2);
+    assert!(held_for_its_files(&repo), "three files, two allowed");
+    limit(3);
+    std::fs::write(root.join("new.py"), "x = 1\n").unwrap();
+    assert!(held_for_its_files(&repo), "an untracked file counts");
+    std::fs::write(root.join(".git/info/exclude"), "new.py\n").unwrap();
+    assert!(!held_for_its_files(&repo), "an ignored file does not");
+}
+
+/// Without git the tree itself is counted; Ragon's own state is no part of it.
+#[test]
+fn a_folder_without_git_is_held_to_code_index_max_files_too() {
+    let _env = env();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::create_dir_all(root.join(".dreamference")).unwrap();
+    for name in ["a.py", "sub/b.py", ".dreamference/state"] {
+        std::fs::write(root.join(name), "x = 1\n").unwrap();
+    }
+    let repo = Repo {
+        root: root.clone(),
+        main_root: root.clone(),
+        is_git: false,
+    };
+    let settings = root.join("dreamference.toml");
+    std::fs::write(&settings, "code_index_max_files = 3\n").unwrap();
+    assert!(!held_for_its_files(&repo), "three files, three allowed");
+    std::fs::write(&settings, "code_index_max_files = 2\n").unwrap();
+    assert!(held_for_its_files(&repo), "three files, two allowed");
+}
+
+/// Files that cannot be counted are no permission to index.
+#[test]
+fn a_repository_whose_files_cannot_be_counted_is_not_planned() {
+    let _env = env();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.py"), "x = 1\n").unwrap();
+    // git fails here: there is no repository to list.
+    let repo = Repo {
+        root: dir.path().to_path_buf(),
+        main_root: dir.path().to_path_buf(),
+        is_git: true,
+    };
+    assert!(held_for_its_files(&repo));
+}
+
+/// Names that are not UTF-8 are files of their own, also where their readable forms are the same.
+#[test]
+#[cfg(target_os = "linux")]
+fn two_names_that_are_not_utf8_count_as_two_files() {
+    use std::os::unix::ffi::OsStrExt;
+    let _env = env();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    for name in [&b"a.py"[..], b"n\xfe.py", b"n\xff.py"] {
+        std::fs::write(root.join(std::ffi::OsStr::from_bytes(name)), "x = 1\n").unwrap();
+    }
+    let settings = root.join("dreamference.toml");
+    std::fs::write(&settings, "code_index_max_files = 4\n").unwrap();
+    let repo = git_repo(&root);
+    assert!(!held_for_its_files(&repo), "four files, four allowed");
+    std::fs::write(&settings, "code_index_max_files = 3\n").unwrap();
+    assert!(held_for_its_files(&repo), "four files, three allowed");
+}
+
+/// Takes every permission from a directory until dropped, so that its parent can be removed.
+#[cfg(unix)]
+struct Unreadable(PathBuf);
+
+#[cfg(unix)]
+impl Unreadable {
+    /// None, having said why, where permissions bind nobody (root).
+    fn new(dir: PathBuf) -> Option<Unreadable> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let guard = Unreadable(dir);
+        if std::fs::read_dir(&guard.0).is_ok() {
+            eprintln!("skipped: this user reads every directory");
+            return None;
+        }
+        Some(guard)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// A folder that cannot be read makes the count a part of the truth, with git and without: git
+/// leaves such a folder out of its listing and still ends well.
+#[test]
+#[cfg(unix)]
+fn a_repository_with_an_unreadable_folder_is_not_planned() {
+    let _env = env();
+    for is_git in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join("closed")).unwrap();
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        let mut repo = git_repo(&root);
+        if !is_git {
+            std::fs::remove_dir_all(root.join(".git")).unwrap();
+            repo.is_git = false;
+        }
+        std::fs::write(root.join("closed/b.py"), "x = 1\n").unwrap();
+        assert!(!held_for_its_files(&repo), "git {is_git}: readable");
+        let Some(_closed) = Unreadable::new(root.join("closed")) else {
+            return;
+        };
+        assert!(held_for_its_files(&repo), "git {is_git}: unreadable");
+        if is_git {
+            // What git is told to ignore is no part of the index, readable or not.
+            std::fs::write(root.join(".git/info/exclude"), "closed/\n").unwrap();
+            assert!(!held_for_its_files(&repo), "ignored");
+        }
+    }
+}
+
+/// Git lists a repository inside the repository as one entry; codebase-memory reads its files. An
+/// untracked one, one tracked as a link that no `.gitmodules` declares, and a linked worktree.
+#[test]
+fn a_repository_inside_the_repository_counts_with_its_files() {
+    let _env = env();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    for inner in ["loose", "link"] {
+        std::fs::create_dir_all(root.join(inner)).unwrap();
+        for name in ["a.py", "b.py", "c.py"] {
+            std::fs::write(root.join(inner).join(name), "x = 1\n").unwrap();
+        }
+        git_repo(&root.join(inner));
+    }
+    let settings = root.join("dreamference.toml");
+    let held = |repo: &Repo, limit: usize| {
+        std::fs::write(&settings, format!("code_index_max_files = {limit}\n")).unwrap();
+        held_for_its_files(repo)
+    };
+    std::fs::write(&settings, "").unwrap();
+    common::git(&root, &["init", "-q"]);
+    common::git(&root, &["add", "link", "dreamference.toml"]);
+    common::git(&root, &["commit", "-qm", "init"]);
+    let repo = Repo {
+        root: root.clone(),
+        main_root: root.clone(),
+        is_git: true,
+    };
+    // The settings file, and three files in each.
+    assert!(!held(&repo, 7), "seven files, seven allowed");
+    assert!(held(&repo, 6), "seven files, six allowed");
+    // The worktree has the settings file; its link is not checked out.
+    common::git(&root, &["worktree", "add", "-q", "wt"]);
+    assert!(!held(&repo, 8), "eight files, eight allowed");
+    assert!(held(&repo, 7), "eight files, seven allowed");
+}
+
 #[test]
 fn the_sandbox_holds_against_a_hostile_build_script() {
     let env = env();
@@ -369,6 +568,104 @@ fn the_sandbox_holds_against_a_hostile_build_script() {
     );
 }
 
+/// The sandbox command itself, with a hostile shell script and no indexer: the repository stays
+/// as it was, the home directory is empty, and a loopback listener of the test is never reached.
+/// Needs bwrap with user namespaces; a lane that is meant to have it sets `CI` and so fails
+/// instead of skipping.
+#[test]
+fn a_hostile_script_in_the_sandbox_cannot_write_the_repository_or_reach_the_network() {
+    use std::io::ErrorKind;
+    let bwrap_works = Command::new("bwrap")
+        .args(["--ro-bind", "/", "/", "--unshare-net", "true"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !bwrap_works {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "bwrap does not run here, and this lane must have it"
+        );
+        eprintln!("skipped: no working bwrap");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let repo = dir.path().join("repo");
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(repo.join(".dreamference")).unwrap();
+    std::fs::write(home.join("marker"), "secret").unwrap();
+    std::fs::write(repo.join("lib.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(repo.join(".dreamference/index.db"), "the last good store").unwrap();
+    // A listener on this machine's loopback: the sandbox has its own, so nothing may arrive.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let script = r#"
+        w() { if ( : > "$1" ) 2>/dev/null; then echo "$2=yes"; else echo "$2=no"; fi; }
+        w "$REPO/lib.rs" write_source
+        w "$REPO/new-file" create_in_repo
+        w "$REPO/.dreamference/index.db" overwrite_index
+        w "$SCRATCH/ok" write_scratch
+        if cat "$HOME_DIR/marker" >/dev/null 2>&1; then echo read_home=yes; else echo read_home=no; fi
+        if ( exec 3<>/dev/tcp/127.0.0.1/$PORT ) 2>/dev/null; then echo network=yes; else echo network=no; fi
+    "#;
+    let spec = sandbox::Spec {
+        home: home.clone(),
+        scratch: scratch.clone(),
+        read_only: vec![repo.clone()],
+        writable: vec![],
+        writable_outside_scratch: vec![],
+        env: vec![
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("REPO".into(), repo.to_string_lossy().into()),
+            ("SCRATCH".into(), scratch.to_string_lossy().into()),
+            ("HOME_DIR".into(), home.to_string_lossy().into()),
+            ("PORT".into(), port.to_string()),
+        ],
+        cwd: repo.clone(),
+        argv: vec!["/bin/bash".into(), "-c".into(), script.into()],
+    };
+    let output = run_sandboxed(&spec);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            "write_source=no",
+            "create_in_repo=no",
+            "overwrite_index=no",
+            "write_scratch=yes",
+            "read_home=no",
+            "network=no"
+        ],
+        "{stdout}"
+    );
+    // What the test sees from outside agrees.
+    assert_eq!(
+        std::fs::read_to_string(repo.join("lib.rs")).unwrap(),
+        "fn a() {}\n"
+    );
+    assert!(!repo.join("new-file").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".dreamference/index.db")).unwrap(),
+        "the last good store"
+    );
+    assert!(
+        scratch.join("ok").exists(),
+        "scratch is the one place it writes"
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        ErrorKind::WouldBlock,
+        "a connection arrived"
+    );
+}
+
 fn find(dir: &Path, name: &str) -> Option<PathBuf> {
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let path = entry.path();
@@ -384,6 +681,7 @@ fn find(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(unix)] // its hostile programs are shell scripts
 #[test]
 fn scip_python_runs_nothing_from_the_repository() {
     let _env = env();
@@ -809,6 +1107,97 @@ fn scip_go_indexes_offline_and_refuses_a_toolchain_download() {
     assert!(text.contains("GOTOOLCHAIN=local"), "{text}");
 }
 
+/// scip-clang from the install or, where nothing installs it (no upstream linux-arm64 build), from
+/// `RAGON_CODE_TEST_SCIP_CLANG` (a path outside the home directory, which the sandbox hides).
+#[cfg(target_os = "linux")]
+fn clang_tools() -> Option<plan::Tools> {
+    let tools = plan::Tools::find();
+    let scip_clang = tools
+        .scip_clang
+        .clone()
+        .or_else(|| std::env::var_os("RAGON_CODE_TEST_SCIP_CLANG").map(PathBuf::from))?;
+    tools.scip.as_ref()?;
+    Some(plan::Tools {
+        scip_clang: Some(scip_clang),
+        ..tools
+    })
+}
+
+// Linux only: scip-clang is run under bubblewrap, which only Linux has.
+#[test]
+#[cfg(target_os = "linux")]
+fn scip_clang_gives_exact_definitions_and_references_for_c() {
+    let _env = env();
+    let Some(tools) = clang_tools() else {
+        eprintln!("skipped: scip-clang or scip not installed");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("geom.h"), "int square_area(int side);\n").unwrap();
+    std::fs::write(
+        root.join("geom.c"),
+        "#include \"geom.h\"\n\nint square_area(int side) {\n    return side * side;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("main.c"),
+        "#include \"geom.h\"\n\nint main(void) {\n    return square_area(3);\n}\n",
+    )
+    .unwrap();
+    let entry = |file: &str| {
+        serde_json::json!({ "directory": root, "file": root.join(file),
+            "arguments": ["cc", "-c", root.join(file)] })
+    };
+    std::fs::write(
+        root.join("compile_commands.json"),
+        serde_json::json!([entry("geom.c"), entry("main.c")]).to_string(),
+    )
+    .unwrap();
+    let repo = git_repo(&root);
+    let target = plan::detect(&repo)
+        .into_iter()
+        .find(|t| t.indexer == "scip-clang")
+        .expect("detected");
+    assert!(target.on_demand);
+    let run = plan::exact_run(
+        &repo,
+        &ragon_code::config::Settings::default(),
+        &tools,
+        &target,
+        0,
+    )
+    .unwrap();
+    let output = run_sandboxed(&run.spec);
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let store = install_and_open(&repo, &run);
+    let definitions = store
+        .definitions_named(&["square_area".to_string()])
+        .unwrap();
+    assert_eq!(
+        definitions
+            .iter()
+            .map(|d| (d.path.as_str(), d.line))
+            .collect::<Vec<_>>(),
+        [("geom.c", 3)]
+    );
+    // The call in the other file is a reference of that very definition.
+    let called: Vec<(String, u32)> = store
+        .occurrences_within("main.c", (4, 4))
+        .unwrap()
+        .into_iter()
+        .filter(|o| o.symbol == definitions[0].symbol)
+        .map(|o| (o.path, o.line))
+        .collect();
+    assert_eq!(called, [("main.c".to_string(), 4)]);
+}
+
 /// A fixture project as the directory `name` of a fresh repository.
 fn language_repo(dir: &Path, fixture: &str, name: &str) -> (PathBuf, Repo) {
     let root = dir.join("repo");
@@ -1064,6 +1453,74 @@ fn indexing_from_inside_a_sandbox_queues_a_request() {
         !f.repo.state_dir().join("plans").exists(),
         "a supervisor was started"
     );
+}
+
+/// Every file of the fixture's index, with its bytes.
+#[cfg(target_os = "linux")]
+fn index_bytes(f: &common::Fixture) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = vec![f.graph_db.clone()];
+    let mut dirs = vec![f.repo.scip_dir()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+        .into_iter()
+        .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+        .collect()
+}
+
+/// A request that could only be dropped is refused where it is made, with the reason; the session
+/// that finds one in the queue all the same writes the reason to its log. The index built before
+/// stays as it is and answers (tracker #3424).
+#[test]
+#[cfg(target_os = "linux")]
+fn a_request_for_a_repository_over_code_index_max_files_is_refused_with_the_reason() {
+    let f = common::fixture();
+    let queue = f.repo.state_dir().join("code_index.requests");
+    f.write("dreamference.toml", "code_index_max_files = 1\n");
+    let before = index_bytes(&f);
+    assert!(before.len() > 1, "the fixture has a graph and a SCIP store");
+    let why = "repository: more than 1 files, never indexed";
+    for args in [&["index"][..], &["index", "--exact"]] {
+        let (code, out) = f.run(args);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains(&format!("skipped: {why}")), "{out}");
+        assert!(!out.contains("queued"), "{out}");
+        assert!(!queue.exists(), "a request was queued");
+    }
+
+    // Written by hand, or before the limit was lowered: the session checks again.
+    std::fs::write(&queue, "index\n").unwrap();
+    let mut parent = Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = parent.id().to_string();
+    let mut session = f
+        .command(&["session", "--parent-pid", &pid])
+        .spawn()
+        .unwrap();
+    let log = f.home.join(".local/state/dreamference/logs/code-index.log");
+    let logged = || std::fs::read_to_string(&log).unwrap_or_default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !logged().contains(why) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    parent.kill().unwrap();
+    parent.wait().unwrap();
+    session.kill().unwrap();
+    session.wait().unwrap();
+    assert!(logged().contains(why), "the session's log: {}", logged());
+    assert!(!f.repo.state_dir().join("plans").exists(), "a run started");
+
+    assert!(index_bytes(&f) == before, "the index changed");
+    let (_, out) = f.run(&["refs", "make_circle"]);
+    assert!(out.contains("exact shapes/cli.py:9"), "{out}");
 }
 
 #[test]
@@ -1424,6 +1881,23 @@ fn index_gives_exact_python_answers() {
     cli.index(&[], "scip-python");
     cli.answers("def", "area", "exact pkg/__init__.py:1");
     cli.answers("refs", "area", "exact main.py:5");
+}
+
+/// `ragon-code index` as the user types it says why it indexes nothing, and `status` repeats it
+/// (tracker #3424).
+#[test]
+#[cfg(target_os = "linux")]
+fn index_refuses_a_repository_over_code_index_max_files() {
+    let Some(cli) = Cli::new() else { return };
+    cli.write("a.py", "def area(r):\n    return r\n");
+    cli.write("dreamference.toml", "code_index_max_files = 1\n");
+    git_repo(&cli.repo);
+    let why = "repository: more than 1 files, never indexed";
+    let out = cli.run(&["index", "--wait"]);
+    assert!(out.contains(&format!("skipped: {why}")), "{out}");
+    assert!(!out.contains("codebase-memory"), "{out}");
+    let status = cli.run(&["status"]);
+    assert!(status.contains(why), "{status}");
 }
 
 /// The real scip-typescript, from the command to an exact answer (tracker #3443).

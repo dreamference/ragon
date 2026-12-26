@@ -12,7 +12,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as realGit from "../../electron/src/git";
-import { inflight, installMain, sent } from "./desktopMain.testkit";
+import { inflight, installMain, settled, sent } from "./desktopMain.testkit";
 import { ReviewPane } from "./ReviewPane";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -71,8 +71,9 @@ beforeEach(() => {
   // The page's own bridge (bridge.ts) sends to the main process; the stand-in for it answers from the real git code.
   installMain(null);
 });
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount());
+  await settled();
   host.remove();
   vi.restoreAllMocks();
   Reflect.deleteProperty(window, "ragonWindowType");

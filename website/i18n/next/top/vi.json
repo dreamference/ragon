@@ -1,5 +1,5 @@
 {
-  "top.tagline": "Không có gì rời khỏi máy.",
+  "top.tagline": "Theo mặc định, không có telemetry nào rời khỏi máy.",
   "top.nav_label": "Đầu trang",
   "top.features": "Tính năng",
   "top.menu_features": "Tính năng",
@@ -18,7 +18,7 @@
   "top.benchmarks": "Đo hiệu năng",
   "top.community": "Cộng đồng",
   "top.d_terminal": "Yêu cầu một thay đổi trong kho mã của bạn và xem lại diff.",
-  "top.d_web": "Ask và Work trong trình duyệt, chỉ trên máy này.",
+  "top.d_web": "Ask và Work trong trình duyệt: chỉ trên máy này, hoặc trên nút có chia sẻ thì cả từ mạng của bạn bằng tài khoản Ragon mà giao diện web này phục vụ.",
   "top.d_phone": "Đặt câu hỏi và nhận một dòng trạng thái từ máy.",
   "top.d_node": "Chạy mô hình trên DGX Spark, AMD Ryzen AI Max (Linux hoặc Windows 11) hoặc Mac Apple silicon.",
   "top.d_linux": "Kết nối từ mọi máy Linux, hoặc chạy nút Linux dùng AMD Ryzen AI Max.",

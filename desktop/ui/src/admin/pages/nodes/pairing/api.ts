@@ -26,11 +26,17 @@ function fields(value: unknown): Record<string, unknown> {
 const requestId = /^[a-f0-9]{32}$/;
 const comparisonCode = /^(?:[A-HJKMNP-Z2-9]{4}-){3}[A-HJKMNP-Z2-9]{4}$/;
 
-/** `primary` names the node that holds the queue; it is read at each call, as the fleet may load later. */
+/** `primary` names the node that holds the queue; it is read at each call, as the fleet may load later. A request is
+ * approved only on the primary whose queue showed it, and a queue that arrives after the primary changed is not shown. */
 export function pairingApi(send: Send, primary: () => string): PairingApi {
+  const shownBy = new Map<string, string>();
+  let lastRead: string | undefined;
   return {
     async pending() {
-      const { status, body } = await send({ type: "admin/v1/pairingRequests", node: primary() });
+      const node = primary();
+      const { status, body } = await send({ type: "admin/v1/pairingRequests", node });
+      if (primary() !== node) throw new Error(en.failed);
+      lastRead = node;
       if (status === 404 || status === 403) return null;
       const { items } = fields(body);
       if (status !== 200 || !Array.isArray(items)) throw new Error(en.failed);
@@ -38,12 +44,15 @@ export function pairingApi(send: Send, primary: () => string): PairingApi {
         const { id, nodeId, code } = fields(entry);
         if (typeof id !== "string" || !requestId.test(id) || typeof nodeId !== "string" ||
           typeof code !== "string" || !comparisonCode.test(code)) throw new Error(en.failed);
+        shownBy.set(id, node);
         return { id, nodeId, code };
       });
     },
     async approve(id) {
       if (!requestId.test(id)) throw new Error(en.failed);
-      const { status, body } = await send({ type: "admin/v1/approvePairing", node: primary(), id });
+      const node = primary();
+      if ((shownBy.get(id) ?? lastRead) !== node) throw new Error(en.failed);
+      const { status, body } = await send({ type: "admin/v1/approvePairing", node, id });
       const result = fields(body);
       if (status === 200 && result.status === "approved" && result.id === id) return { status: "approved", id };
       const error = fields(result.error).code;

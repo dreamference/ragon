@@ -74,13 +74,16 @@ class OwnStage:
         """The registration that this profile's setup made, as its record has it."""
         return RegisteredStage(self.state.setup_id, self.model, Path(self.state.program))
 
-    def peer_key(self) -> str:
-        """The public key of the node that this profile's setup was made with; "" when not kept."""
+    @staticmethod
+    def peer_keys(root: Path) -> set[str]:
+        """The public keys of the nodes that the setup in `root` was made with, as far as it kept them."""
         try:
-            fields = (self.root / PEERS_NAME).read_text(encoding="utf-8").split()
+            kept = [(root / PEERS_NAME).read_text(encoding="utf-8")]
         except FileNotFoundError:
-            return ""
-        return " ".join(fields[:KEY_FIELDS]) if len(fields) >= KEY_FIELDS else ""
+            kept = []
+        kept += [each["key"] for each in AdvisorState.read(root).machines]
+        fields = [line.split()[:KEY_FIELDS] for line in kept]
+        return {" ".join(each) for each in fields if len(each) == KEY_FIELDS}
 
     def stop(self) -> bool:
         """Stops this profile's stage and keeps its setup; whether it ran.

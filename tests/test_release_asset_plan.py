@@ -128,6 +128,7 @@ def test_the_plan_names_every_file_the_last_release_published():
 def _new_since_0_9_11() -> set[str]:
     """The files a release of this line carries and v0.9.11 did not, one by one."""
     names = {SIDECARS, "ragon-sidecars-windows-x86_64.sha256sums"}
+    names |= {f"ragon-desktop-{VERSION}-windows-{arch}.files" for arch in ("arm64", "x64")}
     for machine in ("aarch64", "x86_64"):
         for name in ("ragon-rescue", "ragon-primary-watchdog", "ragon-name"):
             names |= {f"{name}-{machine}-{system}.gz" for system in (GNU, MAC, WIN)}
@@ -145,7 +146,7 @@ def test_the_plan_adds_only_the_files_new_since_then():
 @pytest.mark.parametrize("ide", [False, True])
 def test_the_plan_is_exactly_what_the_jobs_build(ide):
     built = _published_0_9_11() | _new_since_0_9_11()
-    assert len(built) == 104
+    assert len(built) == 106
     if ide:
         built |= {f"ragon-vscode-{VERSION}.vsix", "ragon-vscode.sha256sums"}
     planned = plan.planned_assets(ROOT, VERSION, {**INPUTS, "build_ide_extension": ide})
@@ -209,6 +210,11 @@ def test_off_checks_nothing(checkout, previous, capsys):
             ".github/workflows/desk-bundles.yml",
             f"- target: x86_64-{MAC}",
             f"ragon-desk-x86_64-{MAC}.tar.zst",
+        ),
+        (
+            ".github/workflows/windows.yml",
+            "./release/windows-app-files.ps1 -Folder",
+            f"ragon-desktop-{VERSION}-windows-x64.files",
         ),
     ],
 )

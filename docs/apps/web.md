@@ -11,13 +11,13 @@ ragon web start
 ragon web open
 ```
 
-Sign in with your Ragon account. If you have no account yet, run `ragon login` on the node first. Choose **Ask** for a question or **Work** for a project. The default local port is 3100. Use `ragon web status` to see where the service is running and `ragon web stop` to stop it.
+The page opens only for the one account that this `ragon web` serves, with its username and password or, where the administrator has set it up, with [company sign-in](../nodes/enterprise-sign-in.md); another account is refused. If you have no account yet, run `ragon login` on the node first. Choose **Ask** for a question or **Work** for a project. The default local port is 3100. Use `ragon web status` to see where the service is running and `ragon web stop` to stop it.
 
 If your node already serves the page to other devices, use `ragon web open` by itself to keep its existing network settings.
 
 ## Open it from a phone or another computer
 
-Follow [Connect from another computer](../nodes/connect.md) to share the web UI on a trusted local network. In the other device's browser, open the node's network address on port 3100 and sign in with the same account. If the service uses a custom port, `ragon web status` shows it. To connect from elsewhere, use [Away from home](../nodes/remote.md). Dictation in another device's browser needs HTTPS and microphone permission.
+Follow [Connect from another computer](../nodes/connect.md) to share the web UI on a trusted local network. In the other device's browser, open the node's network address on port 3100, or `https://ragon.local` on a DGX Spark or Linux node where the installer opened it, and sign in with the same account. If the service uses a custom port, `ragon web status` shows it. To connect from elsewhere, use [Away from home](../nodes/remote.md). Dictation in another device's browser needs HTTPS and microphone permission.
 
 Phone messengers have their own setup. For answers inside Signal or another chat app, see [Phone messengers](messengers/overview.md).
 

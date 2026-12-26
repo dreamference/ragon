@@ -331,7 +331,7 @@ it("Run sends one fleet.run for exactly the ticked nodes, or for the tag, once t
 
   await clickBar("Run on 2 selected nodes");
   await confirm();
-  expect(calls.splice(0)).toEqual([{ node: "primary", action: "fleet.run",
+  expect(calls.splice(0)).toEqual([{ primary: "primary", node: "primary", action: "fleet.run",
     inputs: { action: "host.check", inputs: {}, nodes: ["node-01", "node-03"] } }]);
   expect(log()).toEqual(["Node 01: host.check ok", "Node 03: host.check ok"]);
 
@@ -341,7 +341,7 @@ it("Run sends one fleet.run for exactly the ticked nodes, or for the tag, once t
   await pick("fleet.run.action", "status");
   await clickBar("Run on 1 selected matching node");
   await confirm();
-  expect(calls.splice(0)).toEqual([{ node: "primary", action: "fleet.run",
+  expect(calls.splice(0)).toEqual([{ primary: "primary", node: "primary", action: "fleet.run",
     inputs: { action: "status", inputs: {}, nodes: ["node-03"] } }]);
 
   // Run on tag sends the tag itself, whatever is ticked.
@@ -350,7 +350,7 @@ it("Run sends one fleet.run for exactly the ticked nodes, or for the tag, once t
   expect(dialog()!.textContent).toContain("Run host.check across interactive as one job with one line per node.");
   expect(calls).toEqual([]);
   await confirm();
-  expect(calls.splice(0)).toEqual([{ node: "primary", action: "fleet.run",
+  expect(calls.splice(0)).toEqual([{ primary: "primary", node: "primary", action: "fleet.run",
     inputs: { action: "host.check", inputs: {}, tag: "interactive" } }]);
   expect(log()).toEqual(["Node 02: host.check ok", "Node 03: host.check ok"]);
 

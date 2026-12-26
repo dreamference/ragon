@@ -48,6 +48,7 @@ from dreamference.hardware.model_matrix_registry import (
     ModelMatrixRegistry,
     require_pinned_image,
 )
+from dreamference.vllm_server.container_record import ContainerRecord
 from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 from dreamference.vllm_server.ragon_serve_launch_builder import (
     RAGON_SERVE_PROGRAM,
@@ -2731,7 +2732,7 @@ class VLLMServerManager:
         # Step 3: Cleanup potential container name conflicts prior to launch
         if cmd and cmd[0] == DOCKER_BINARY:
             container_name = f"dreamference-vllm-{port}"
-            self._remove_old_engine(container_name, port)
+            recorded = self._replace_old_engine(container_name, port)
             # The model gate takes the public port once the old engine has let go of it; the engine
             # then listens behind it on loopback. A gate that cannot start must not leave the model
             # unreachable, so the engine then serves the port itself, as before the gate. Not with
@@ -2787,7 +2788,7 @@ class VLLMServerManager:
         # ends the container first.
         self.watchdog = None
         self.psi_guard_running = False
-        if cmd and cmd[0] == DOCKER_BINARY:
+        if cmd and cmd[0] == DOCKER_BINARY and recorded:
             # Not at the top: the unit runs that module with `python -m`, and Python warns on
             # every start of it when the package has already imported it.
             from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
@@ -2811,6 +2812,8 @@ class VLLMServerManager:
                 self.watchdog.stop()
                 self.watchdog = None
                 self.psi_guard_running = True
+            if self.watchdog is not None or self.psi_guard_running:
+                cmd[2:2] = ContainerRecord.args(container_name)
 
         if background:
             if cmd and cmd[0] == DOCKER_BINARY:
@@ -2855,6 +2858,73 @@ class VLLMServerManager:
         # Unconditional: `server stop` runs in a new process, not the one that started the unit.
         PsiGuardUnit.stop()
         self.psi_guard_running = False
+
+    @staticmethod
+    def _prepare_record(container_name: str, *, after_removal: bool = False) -> bool:
+        """Reserve the cidfile before arming either guard.
+
+        With PSI, a load requires a fresh record. Without PSI, defer preparation until after
+        removal so that an unusable record directory cannot cost the running engine.
+
+        Args:
+            container_name: The engine's container on this port.
+            after_removal: The old engine is gone and its saved record can be discarded.
+
+        Returns:
+            bool: Whether Docker can write this launch's ID to a fresh record.
+
+        Raises:
+            SystemExit: PSI is available but the launch cannot supply its guard with a record.
+        """
+        from dreamference.vllm_server.psi_watchdog import read_memory_pressure_full
+
+        required = read_memory_pressure_full() is not None
+        if not required and not after_removal:
+            return False
+        try:
+            ContainerRecord.prepare(container_name)
+            ContainerRecord.set_aside(container_name)
+        except OSError as error:
+            if after_removal:
+                # The old engine is gone. Its persistent unit could still read the old ID.
+                PsiGuardUnit.stop()
+            folder = ContainerRecord.path(container_name).parent
+            if not required:
+                _say(f"⚠️  {folder} cannot be used; load is unguarded.")
+                return False
+            raise SystemExit(
+                f"❌ The engine was not started: {folder} cannot be used ({error}). The memory guard "
+                "reads there which container it may stop, and a load without it can freeze this "
+                "machine. Check the container's identity and the record folder's ownership and permissions."
+            ) from error
+        if after_removal:
+            ContainerRecord.drop_aside(container_name)
+        return True
+
+    def _replace_old_engine(self, container_name: str, port: int) -> bool:
+        """Clears the way for the record of the new engine, then removes the old engine.
+
+        In that order, so that a record that cannot be made never costs the engine that runs.
+
+        Args:
+            container_name: The engine's container on this port.
+            port: The public port of the launch.
+
+        Returns:
+            bool: Whether the new engine's ID can be written down; False on a host without a memory
+                guard, which needs no record.
+        """
+        recorded = self._prepare_record(container_name)
+        try:
+            self._remove_old_engine(container_name, port)
+        except BaseException:
+            if recorded:
+                ContainerRecord.put_back(container_name)  # The old engine may run on.
+            raise
+        if recorded:
+            ContainerRecord.drop_aside(container_name)
+            return True
+        return self._prepare_record(container_name, after_removal=True)
 
     def _remove_old_engine(self, container_name: str, port: int) -> None:
         """Removes an earlier engine's container, and makes sure that it is gone.

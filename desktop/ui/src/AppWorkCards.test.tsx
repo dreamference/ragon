@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Three controls of Work pressed in the whole window: the first-run card's Got it (#3433), Learn more in the
 // permission menu (#3532), and opening the screenshot of a browser card (#3587).
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -59,6 +60,7 @@ function installBridge(): void {
   window.ragonWindowType = "electron";
   window.electronBridge = {
     sendMessageFromView: async (message: { type: string; message?: unknown; values?: Record<string, unknown> }) => {
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: `${CODEX_HOME}/ask` };
       if (message.type === "work/target") return { cwd: PROJECT, thread: opened };
       if (message.type === "prefs/read") return { ...kept };

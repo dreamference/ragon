@@ -251,6 +251,7 @@
    "node.sso.clear-deny": "local",
    "node.sso.denied": "local",
    "node.sso.endpoints": "local",
+   "node.sso.lift-suspension": "local",
    "node.sso.links": "local",
    "node.sso.mode": "local",
    "node.sso.password-policy": "local",

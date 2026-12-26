@@ -1,9 +1,12 @@
 /** File-change approvals answered from the panel or a native diff, and the guard for unsaved edits (IDE spec §5). */
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
-import { diffPathKey, type DiffDocuments, type ShownProposal } from "./diff";
+import { shownChanges, type ShownChange } from "../../../desktop/shared/shown-changes";
+import { FILE_CHANGE, fileNamed, offeredFileAnswers, REFUSING, wholeFileRequest } from "./answers";
+import { diffPathKey, type DiffDocuments, type DiffSystem, type ShownProposal } from "./diff";
 import { fillText } from "./strings";
 
 export const ACCEPT_DIFF_COMMAND = "ragon.acceptDiff";
@@ -17,13 +20,36 @@ type RequestId = string | number;
 
 interface Pending {
   id: RequestId;
-  item: string;
-  grantRoot: string | null;
+  /** The request as it came, and the host's own value for it: an answer says which one it is for. */
+  params: Record<string, unknown>;
+  arrival: unknown;
+  /** The change it asks about; null when the request does not say. */
+  item: string | null;
+  /** Every field of the request is known here and can be read. */
+  whole: boolean;
+  /** It says more than its files: a reason, or a folder to write in. A diff shows neither. */
+  more: boolean;
+  /** The approving answers the request takes. */
+  offered: readonly string[];
+  /** What a diff shows may not be what is asked: the change came, or was told otherwise, after the request. For good. */
+  stale: boolean;
 }
 
 interface Change {
   source: string;
   target: string;
+  /** The diff of the file is the whole change: no move, no deletion, and something to see. */
+  plain: boolean;
+}
+
+interface ChangeItem {
+  turn: string;
+  /** Where the changes are; null when the host cannot tell. */
+  changes: Change[] | null;
+  /** The files of the newest list; null when an entry is not known here or cannot be read. */
+  shown: ShownChange[] | null;
+  /** Tells the newest list from another one, with its texts. */
+  digest: string;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -36,35 +62,46 @@ function itemKey(turn: string, item: string): string {
   return JSON.stringify([turn, item]);
 }
 
+/** The turn a message names, or null. */
+function turnOf(params: Record<string, unknown>): string | null {
+  const turnId = typeof params.turnId === "string" ? params.turnId : record(params.turn)?.id;
+  return typeof params.threadId === "string" && typeof turnId === "string" ? JSON.stringify([params.threadId, turnId]) : null;
+}
+
 /** The file a path names after links, also for a file that is not there yet. */
-function canonicalFile(file: string): string {
-  let dir = path.resolve(file);
+function canonicalFile(on: DiffSystem, file: string): string {
+  let dir = on.path.resolve(file);
   let rest = "";
   for (;;) {
     try {
-      return diffPathKey(path.join(fs.realpathSync.native(dir), rest));
+      return diffPathKey(on.path.join(on.realpath(dir), rest));
     } catch {
-      const parent = path.dirname(dir);
-      if (parent === dir) return diffPathKey(path.resolve(file));
-      rest = path.join(path.basename(dir), rest);
+      const parent = on.path.dirname(dir);
+      if (parent === dir) return diffPathKey(on.path.resolve(file));
+      rest = on.path.join(on.path.basename(dir), rest);
       dir = parent;
     }
   }
 }
 
+/** The server a Windows path starts on, or null. */
+function serverOf(file: string): string | null {
+  return /^\\\\([^\\]+)/.exec(file)?.[1].toLowerCase() ?? null;
+}
+
 /** Every file open with unsaved edits: text files, and the notebooks and custom editors only their tabs know. */
-function dirtyFiles(): Map<string, vscode.Uri> {
+function dirtyFiles(on: DiffSystem): Map<string, vscode.Uri> {
   const uris = vscode.workspace.textDocuments.filter((doc) => doc.isDirty && !doc.isClosed).map((doc) => doc.uri);
   for (const tab of vscode.window.tabGroups.all.flatMap((group) => group.tabs)) {
     const input = tab.input as { uri?: vscode.Uri; modified?: vscode.Uri } | undefined;
     const uri = input?.uri ?? input?.modified;
     if (tab.isDirty && uri) uris.push(uri);
   }
-  return new Map(uris.filter((uri) => uri.scheme === "file").map((uri) => [canonicalFile(uri.fsPath), uri]));
+  return new Map(uris.filter((uri) => uri.scheme === "file").map((uri) => [canonicalFile(on, uri.fsPath), uri]));
 }
 
 /** What the changes of an item touch, or null when the host cannot tell. */
-function parseChanges(raw: unknown, cwd: string | null): Change[] | null {
+function parseChanges(raw: unknown, cwd: string | null, windows: boolean): Change[] | null {
   if (!Array.isArray(raw) || !raw.length) return null;
   const changes: Change[] = [];
   for (const value of raw) {
@@ -72,10 +109,10 @@ function parseChanges(raw: unknown, cwd: string | null): Change[] | null {
     const kind = record(entry?.kind);
     const move = kind?.move_path ?? kind?.movePath ?? null;
     if (typeof entry?.path !== "string" || (move !== null && typeof move !== "string")) return null;
-    const files = [entry.path, move ?? entry.path];
-    if (files.some((file) => !file || file.includes("\0") || (!path.isAbsolute(file) && !cwd))) return null;
-    const [source, target] = files.map((file) => path.resolve(cwd ?? "", file));
-    changes.push({ source, target });
+    const [source, target] = [entry.path, move ?? entry.path].map((file) => fileNamed(file, cwd, windows));
+    if (source === null || target === null) return null;
+    const plain = (kind?.type === "add" || (kind?.type === "update" && move === null)) && Boolean(entry.diff);
+    changes.push({ source, target, plain });
   }
   return changes;
 }
@@ -83,13 +120,15 @@ function parseChanges(raw: unknown, cwd: string | null): Change[] | null {
 /** The file-change requests of one surface's own child. */
 export class ApprovalSession {
   private readonly pending = new Map<string, Pending>();
-  private readonly items = new Map<string, { turn: string; changes: Change[] | null }>();
+  private readonly items = new Map<string, ChangeItem>();
 
   constructor(
     private readonly placeOf: (thread: string) => string | null,
-    private readonly send: (answer: { id: RequestId; result: { decision: string } }) => Promise<void>,
+    private readonly send: (answer: { id: RequestId; result: { decision: string }; seen: { method: string; params: unknown; arrival: unknown; item: { changes: ShownChange[] } | null } }) => Promise<void>,
     private readonly documents: DiffDocuments,
     private readonly changed: () => void,
+    /** The system of the child's paths and of the files they name. */
+    private readonly on: DiffSystem,
   ) {}
 
   get waiting(): boolean {
@@ -100,30 +139,33 @@ export class ApprovalSession {
   receive(payload: unknown): void {
     const frame = record(payload);
     const params = record(frame?.params);
-    if (!frame || !params) return;
+    if (!frame) return;
+    if (typeof frame.method === "string" && "id" in frame) {
+      const key = JSON.stringify(frame.id);
+      const before = this.pending.get(key);
+      const change = frame.method === FILE_CHANGE;
+      // The filter gives a request that is sent again while it waits the value it had.
+      if (before && change && before.arrival === frame.arrival) return;
+      // A newer request under the id, of whatever kind, ends this one.
+      this.settle(key);
+      if (change) this.ask(frame.id, params ?? {}, frame.arrival);
+      return;
+    }
+    if (!params) return;
     if (frame.method === "serverRequest/resolved" && !("id" in frame)) {
       this.settle(JSON.stringify(params.requestId));
       return;
     }
-    const info = record(params.turn);
-    const turnId = typeof params.turnId === "string" ? params.turnId : info?.id;
-    if (typeof params.threadId !== "string" || typeof turnId !== "string") return;
-    const turn = JSON.stringify([params.threadId, turnId]);
-    if ("id" in frame) {
-      if (frame.method !== "item/fileChange/requestApproval" || typeof params.itemId !== "string") return;
-      if (typeof frame.id !== "string" && typeof frame.id !== "number") return;
-      this.pending.set(JSON.stringify(frame.id), {
-        id: frame.id,
-        item: itemKey(turn, params.itemId),
-        grantRoot: typeof params.grantRoot === "string" ? params.grantRoot : null,
-      });
-      this.changed();
+    if ("id" in frame) return;
+    const turn = turnOf(params);
+    if (!turn || typeof params.threadId !== "string") {
+      this.doubt(params);
       return;
     }
     if (frame.method === "turn/completed") {
       const ended = new Set([...this.items].filter(([, item]) => item.turn === turn).map(([key]) => key));
       for (const [key, request] of this.pending) {
-        if (JSON.parse(request.item)[0] === turn) this.settle(key);
+        if (request.item !== null && JSON.parse(request.item)[0] === turn) this.settle(key);
       }
       for (const key of ended) this.items.delete(key);
       return;
@@ -135,21 +177,59 @@ export class ApprovalSession {
     const id = patch ? params.itemId : item?.id;
     if (typeof id !== "string") return;
     const key = itemKey(turn, id);
-    const changes = parseChanges(patch ? params.changes : item?.changes, this.placeOf(params.threadId));
+    const raw = patch ? params.changes : item?.changes;
+    const changes = parseChanges(raw, this.placeOf(params.threadId), this.on.windows);
+    const digest = createHash("sha256").update(JSON.stringify(raw) ?? "").digest("hex");
+    if (this.items.get(key)?.digest !== digest) this.outdate(key);
     this.items.delete(key);
-    this.items.set(key, { turn, changes });
+    this.items.set(key, { turn, changes, shown: shownChanges(raw, "with texts"), digest });
     if (this.items.size > MAX_ITEMS) this.items.delete(this.items.keys().next().value!);
+    if (this.waiting) this.changed();
     if (done && item?.status === "completed" && changes) void this.warnLanded(key);
   }
 
-  /** Refuses the panel's Accept while a file it changes has unsaved edits. Every other frame passes. */
+  /** One file change request, kept also when it does not say what it is about: such a request takes no Accept. */
+  private ask(id: unknown, params: Record<string, unknown>, arrival: unknown): void {
+    if (typeof id !== "string" && typeof id !== "number") return;
+    const turn = turnOf(params);
+    const item = turn && typeof params.itemId === "string" ? itemKey(turn, params.itemId) : null;
+    // The server answers the newest question about a change: an older one would get its answer.
+    if (item !== null) this.outdate(item);
+    this.pending.set(JSON.stringify(id), {
+      id,
+      params,
+      arrival,
+      item,
+      whole: wholeFileRequest(params, typeof params.threadId === "string" ? this.placeOf(params.threadId) : null, this.on.windows),
+      more: Boolean(params.reason) || Boolean(params.grantRoot),
+      offered: offeredFileAnswers(params.availableDecisions),
+      stale: item === null || !this.items.has(item),
+    });
+    this.changed();
+  }
+
+  /** What the waiting requests about this change were asked with is not what a diff of it shows now. */
+  private outdate(item: string): void {
+    for (const request of this.pending.values()) if (request.item === item) request.stale = true;
+  }
+
+  /** A newer message about a change that does not say whose turn it is: what is held of that change may be old. */
+  private doubt(params: Record<string, unknown>): void {
+    const id = typeof params.itemId === "string" ? params.itemId : record(params.item)?.id;
+    for (const [key, item] of this.items) {
+      if (JSON.parse(key)[1] !== id) continue;
+      this.items.set(key, { ...item, shown: null });
+      this.outdate(key);
+    }
+    if (this.waiting) this.changed();
+  }
+
+  /** Refuses the panel's Accept while a file it changes has unsaved edits, or when the request does not take it or is not understood whole. */
   checkPanel(message: unknown): void {
     const request = this.answered(message);
     if (!request) return;
-    // Only the two decisions that let nothing through are free; a decision not known here is guarded.
     const decision = record((message as Record<string, unknown>).result)?.decision;
-    if (decision === "decline" || decision === "cancel") return;
-    const blocked = this.dirtyBlock(request.item);
+    const blocked = this.refusal(request, decision);
     if (blocked) throw new Error(blocked);
   }
 
@@ -158,37 +238,59 @@ export class ApprovalSession {
     if (this.answered(message)) this.settle(JSON.stringify((message as Record<string, unknown>).id));
   }
 
-  /** Sends the answer given in the title bar of `shown`; returns why it was not sent, or null. */
-  async answerShown(shown: ShownProposal, decision: "accept" | "decline"): Promise<string | null> {
+  /**
+   * Why this answer may not be given now, or null: the one decision, asked by the panel's answer, by the
+   * diff's title bar before it offers Accept, and again when an answer is sent. Refusing is always possible;
+   * a decision not known here is guarded.
+   */
+  private refusal(request: Pending, decision: unknown): string | null {
+    if (REFUSING.includes(decision as string)) return null;
+    return this.dirtyBlock(request.item) ?? this.notTaken(request, decision);
+  }
+
+  /** Why the request does not take this approving answer, whatever is open in the editor; null when it does. */
+  private notTaken(request: Pending, decision: unknown): string | null {
+    const item = request.item === null ? undefined : this.items.get(request.item);
+    // Files the host cannot name are files nobody checked, for unsaved edits or anything else.
+    if (!request.whole || !item?.shown || !item.changes) return this.documents.strings.approvalUnshown;
+    return request.offered.includes(decision as string) ? null : this.documents.strings.approvalNotOffered;
+  }
+
+  /** The one request the given diff can answer. */
+  private requestOf(shown: ShownProposal): Pending | null {
     const item = itemKey(shown.turn, shown.item);
     const requests = [...this.pending.values()].filter((request) => request.item === item);
-    if (requests.length !== 1) return this.documents.strings.approvalGone;
-    const [request] = requests;
+    return requests.length === 1 ? requests[0] : null;
+  }
+
+  /** Whether `shown` is all the request asks for: one answer covers the whole of it, also what this diff leaves out. */
+  private showsAll(shown: ShownProposal, request: Pending): boolean {
+    const changes = (request.item !== null && this.items.get(request.item)?.changes) || [];
+    // Both lists are named by `fileNamed`, so the same file has the same name in them.
+    const seen = new Set(shown.files.map(diffPathKey));
+    return !request.more && changes.length > 0 && changes.length === shown.files.length && changes.length === seen.size &&
+      changes.every(({ source, plain }) => plain && seen.has(diffPathKey(source)));
+  }
+
+  /** Whether the title bar of `shown` offers Accept. Unsaved edits do not hide it: pressing it names the file to save. */
+  offersAccept(shown: ShownProposal): boolean {
+    const request = this.requestOf(shown);
+    return request !== null && this.notTaken(request, "accept") === null && this.showsAll(shown, request) && !request.stale;
+  }
+
+  /** Sends the answer given in the title bar of `shown`; returns why it was not sent, or null. */
+  async answerShown(shown: ShownProposal, decision: "accept" | "decline"): Promise<string | null> {
+    const request = this.requestOf(shown);
+    if (!request) return this.documents.strings.approvalGone;
     if (decision === "accept") {
-      const seen = new Set(shown.files.map(canonicalFile));
-      const unseen = (this.items.get(item)?.changes ?? []).map(({ source }) => source)
-        .filter((file) => !seen.has(canonicalFile(file)));
-      const blocked = this.dirtyBlock(item);
+      const blocked = this.refusal(request, decision);
       if (blocked) return blocked;
-      // One answer covers the whole request, also what this diff does not show.
-      if (unseen.length || request.grantRoot !== null) {
-        const detail = [
-          ...(unseen.length ? [fillText(this.documents.strings.approvalAlso, { files: unseen.join(", ") })] : []),
-          ...(request.grantRoot !== null ? [fillText(this.documents.strings.approvalGrant, { folder: request.grantRoot })] : []),
-        ].join("\n");
-        const answer = await vscode.window.showWarningMessage(
-          this.documents.strings.approvalWhole, { modal: true, detail }, this.documents.strings.approvalAccept);
-        if (answer !== this.documents.strings.approvalAccept) return null;
-        // The question can stay open for long: what was agreed to must still be what is asked.
-        if (this.pending.get(JSON.stringify(request.id)) !== request || !this.documents.current(shown)) {
-          return this.documents.strings.approvalGone;
-        }
-        const now = this.dirtyBlock(item);
-        if (now) return now;
-      }
+      if (!this.showsAll(shown, request)) return this.documents.strings.approvalPartial;
+      if (request.stale) return this.documents.strings.approvalReplaced;
     }
+    const changes = request.item === null ? null : this.items.get(request.item)?.shown;
     try {
-      await this.send({ id: request.id, result: { decision } });
+      await this.send({ id: request.id, result: { decision }, seen: { method: FILE_CHANGE, params: request.params, arrival: request.arrival, item: changes ? { changes } : null } });
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
@@ -214,28 +316,42 @@ export class ApprovalSession {
     const request = this.pending.get(key);
     if (!request) return;
     this.pending.delete(key);
-    const [turn, item] = JSON.parse(request.item) as [string, string];
-    this.documents.close(this, turn, item);
+    if (request.item !== null) {
+      const [turn, item] = JSON.parse(request.item) as [string, string];
+      this.documents.close(this, turn, item);
+    }
     this.changed();
   }
 
-  /** The unsaved files among the item's own; every unsaved file when the item's files are not known. */
-  private dirtyIn(item: string): vscode.Uri[] {
-    const dirty = dirtyFiles();
-    const changes = this.items.get(item)?.changes;
-    if (!changes) return [...dirty.values()];
-    const files = new Set(changes.flatMap(({ source, target }) => [canonicalFile(source), canonicalFile(target)]));
-    return [...dirty].filter(([file]) => files.has(file)).map(([, uri]) => uri);
+  /**
+   * The unsaved files among the item's own, and every unsaved file when that is not known: the item's files are not, or
+   * one is on a server the editor has nothing open on. The disk is asked only to compare with an unsaved file, and
+   * never on such a server: that can take long, and the server learns of it.
+   */
+  private dirtyIn(item: string | null): { own: vscode.Uri[]; unknown: vscode.Uri[] } {
+    const dirty = dirtyFiles(this.on);
+    if (!dirty.size) return { own: [], unknown: [] };
+    const changes = item === null ? null : this.items.get(item)?.changes;
+    const named = changes?.flatMap(({ source, target }) => [source, target]) ?? [];
+    const open = [...dirty.keys(), ...(vscode.workspace.workspaceFolders ?? []).map(({ uri }) => uri.fsPath)];
+    const servers = new Set([null, ...open.map(serverOf)]);
+    const near = named.filter((file) => servers.has(serverOf(file)));
+    const files = new Set(near.map((file) => canonicalFile(this.on, file)));
+    return {
+      own: [...dirty].filter(([file]) => files.has(file)).map(([, uri]) => uri),
+      unknown: changes && near.length === named.length ? [] : [...dirty.values()],
+    };
   }
 
-  private dirtyBlock(item: string): string | null {
-    const [first] = this.dirtyIn(item);
+  private dirtyBlock(item: string | null): string | null {
+    const { own, unknown } = this.dirtyIn(item);
+    const [first] = [...own, ...unknown];
     return first ? fillText(this.documents.strings.approvalDirty, { file: vscode.workspace.asRelativePath(first) }) : null;
   }
 
   /** A change landed on a file with unsaved edits: the editor keeps them, and the user hears of it. */
   private async warnLanded(item: string): Promise<void> {
-    const dirty = this.dirtyIn(item);
+    const dirty = this.dirtyIn(item).own;
     if (!dirty.length) return;
     const names = dirty.map((uri) => vscode.workspace.asRelativePath(uri));
     const choice = await vscode.window.showWarningMessage(
@@ -271,6 +387,11 @@ export function registerApprovals(documents: DiffDocuments): vscode.Disposable[]
   return [
     vscode.commands.registerCommand(ACCEPT_DIFF_COMMAND, (uri?: unknown) => answer("accept", uri)),
     vscode.commands.registerCommand(DECLINE_DIFF_COMMAND, (uri?: unknown) => answer("decline", uri)),
-    vscode.workspace.onDidSaveTextDocument(() => documents.refresh()),
+    vscode.workspace.onDidSaveTextDocument(() => {
+      documents.refresh();
+      documents.offerAccept();
+    }),
+    vscode.window.tabGroups.onDidChangeTabs(() => documents.offerAccept()),
+    vscode.window.tabGroups.onDidChangeTabGroups(() => documents.offerAccept()),
   ];
 }

@@ -40,7 +40,6 @@ from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import unquote, urlsplit
 
 from dreamference.admin.root_ticket import RootTicket
-from dreamference.cli.host_root_helper_cmds import MANUAL_INSTALL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.node import primary_door
 from dreamference.vllm_server.host_root_helper import (
@@ -49,6 +48,7 @@ from dreamference.vllm_server.host_root_helper import (
     HELPER_PATH,
     STATE_DIR,
 )
+from dreamference.vllm_server.host_safety_setup import MANUAL_HELPER_INSTALL
 
 if TYPE_CHECKING:
     from dreamference.admin.backups import AdminBackups
@@ -70,7 +70,7 @@ STATUS: Final[str] = "status"
 RESTART: Final[str] = "restart"
 VERBS: Final[tuple[str, ...]] = (STATUS, RESTART, "promote")
 MINT_COMMAND: Final[str] = "sudo ragon-admin node emergency-code"
-HELPER_COMMAND: Final[str] = MANUAL_INSTALL
+HELPER_COMMAND: Final[str] = MANUAL_HELPER_INSTALL
 PAGE_PATH: Final[str] = "/emergency"
 
 MESSAGES: Final[dict[str, str]] = {

@@ -1,3 +1,5 @@
+import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+
 plugins {
     kotlin("jvm")
     id("org.jetbrains.intellij.platform")
@@ -20,7 +22,11 @@ dependencies {
     intellijPlatform {
         // IntelliJ IDEA 2025.3 is the last build of the separate Community edition; the plugin runs in every IDE of the family that is 2025.3 or newer.
         intellijIdea("2025.3")
+        testFramework(TestFrameworkType.Platform)
     }
+    testImplementation(kotlin("test-testng"))
+    // The IDE's test framework loads it; no test is written with it, and nothing of it is in the plugin.
+    testRuntimeOnly("junit:junit:4.13.2")
 }
 
 intellijPlatform {
@@ -42,3 +48,8 @@ intellijPlatform {
     buildSearchableOptions = false
 }
 
+tasks.test {
+    useTestNG()
+    jvmArgs("-Duser.language=en", "-Duser.country=US")
+    testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+}

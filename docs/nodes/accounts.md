@@ -1,6 +1,6 @@
 # Accounts and signing in
 
-Each person gets their own account, so your node answers only people you let in. You sign in once per machine.
+Each person gets their own account. You sign in once per machine, and `ragon` remembers it. A program that sends the model a prompt with no sign-in is still answered, unless the node requires one ([how to require it](../reference/privacy.md#network-exposure)).
 
 The first time, run `ragon` in a terminal on the node and create the account it asks for. That account is the admin. On other computers, run `ragon` and sign in, or `ragon login`.
 
@@ -59,8 +59,9 @@ box has no accounts yet. Its first account is made on box itself: run ragon in a
 
 ## Signing in on the web
 
-The web page signs in with a username and a password, from any address. Wrong passwords are slowed
-down in two ways. For one account and one address, each wrong password makes the next try wait twice
+The web page opens only for the one account that this `ragon web` serves, with
+its username and password or, where the administrator has set it up, with [company sign-in](enterprise-sign-in.md); another account is refused.
+It can be asked from any address. Wrong passwords are slowed down in two ways. For one account and one address, each wrong password makes the next try wait twice
 as long (1, 2, 4 seconds and so on); the tenth wrong password locks that account for that address
 for 15 minutes. Another account, or the same account from another address, is not affected. On top
 of that, more than 50 wrong passwords for one account within an hour, from all addresses other than
@@ -195,7 +196,7 @@ password, API keys, sessions and pairings.
 | `/apikey`, `/apikey new [name]`, `/apikey revoke <name>` | lists, mints and revokes your API keys |
 | `/sessions`, `/sessions revoke <id>`, `/sessions revoke --all` | lists your signed-in sessions, ends one or all; phone and chat pairings are on the web [Account page](#a-lost-or-stolen-phone) |
 | `/logout` | signs this machine out |
-| `/users` | admins only: lists the accounts; to change one, use `ragon-admin node user` on the primary |
+| `/users` | admins only: lists the accounts; `/users reset\|promote\|demote\|remove <name> <your password>` changes one and needs your own password again, after one blank and exactly as it is; a line queued while a task runs is not sent. `ragon-admin node user` on the primary changes accounts too |
 | `/delete-account <your username>` | removes your account, the name confirming it; the last admin cannot |
 
 In a Telegram, Discord, Matrix or other chat run by `ragon chat`, only `/whoami` and `/sessions` of these
@@ -415,6 +416,18 @@ On the primary, `ragon-admin node user` manages accounts (the full list is in
 | `home <name> --port <n>` / `move-threads` | gives a second person on a shared node their own Linux user, folder and web page, and moves their bridge's threads there |
 | `log [--admin]` | the audit lines; `--admin` filters them to [Admin mode](../apps/admin.md) actions |
 | `usage [--days N]` | requests and tokens per user per day |
+
+In [Admin mode](../apps/admin.md), the **Accounts** page makes an invite or a password reset link. The
+person opens the link, chooses a password (and, for an invite, a name) and signs in with it. A link works
+once: an invite lasts as long as the admin chose, a reset one hour, and a reset signs the person out everywhere.
+
+The person sets a password behind the link, so it is an HTTPS address: the one Admin is open on, or the
+node's own address on its network (turned on with `ragon web start --lan` and served with the node's
+certificate). It opens on that network, not over the internet page. Without such an address (a Mac node
+has no certificate until it has paired another node, for example) Admin makes no link and says why. A
+proxy of your own in front of the node must send `X-Forwarded-Proto: https`; without it the page is
+refused there. Over plain HTTP, `/invite` answers another machine with one sentence and no form; on the
+node itself it works. A link from before 0.9.12 still opens over HTTPS; elsewhere, make a new one.
 
 Each node has one account of its own for the unattended jobs (Night Shift, the benchmark harness,
 the egress audit); its key sits in a file under `~/.config/dreamference/`, readable by you alone,

@@ -1,5 +1,5 @@
 {
-  "top.tagline": "कुछ भी मशीन से बाहर नहीं जाता।",
+  "top.tagline": "डिफ़ॉल्ट रूप से कोई टेलीमेट्री मशीन से बाहर नहीं जाती।",
   "top.nav_label": "शीर्ष",
   "top.features": "सुविधाएँ",
   "top.menu_features": "सुविधाएँ",
@@ -18,7 +18,7 @@
   "top.benchmarks": "बेंचमार्क",
   "top.community": "समुदाय",
   "top.d_terminal": "अपने रिपॉज़िटरी में बदलाव माँगें और डिफ़ देखें।",
-  "top.d_web": "ब्राउज़र में Ask and Work, केवल इसी मशीन पर।",
+  "top.d_web": "ब्राउज़र में Ask and Work: केवल इसी मशीन पर, या इसे साझा करने वाले नोड पर आपके नेटवर्क से भी, उस Ragon खाते से जिसके लिए यह वेब UI चलता है।",
   "top.d_phone": "सवाल पूछें और मशीन से स्टेटस लाइन पाएँ।",
   "top.d_node": "मॉडल को DGX Spark, AMD Ryzen AI Max (Linux या Windows 11) या Apple silicon Mac पर चलाएँ।",
   "top.d_linux": "किसी भी Linux पीसी से जुड़ें, या Linux AMD Ryzen AI Max नोड चलाएँ।",

@@ -9,9 +9,9 @@ use crate::entries;
 #[cfg(target_os = "linux")]
 use crate::machine::LOCK_PATIENCE;
 use crate::machine::{Machine, PLACE, Place};
-use crate::{Folders, RECORD, Result, files, os};
 #[cfg(windows)]
 use crate::{Record, State, services};
+use crate::{Folders, RECORD, RECORD_MORE, Result, files, os, ours, stopping};
 use std::path::Path;
 
 /// One client-only installation of several.
@@ -249,7 +249,11 @@ fn start_containers(
             .try_for_each(|path| trusted(path))?;
         let place = Place::read(&state)?;
         held.sign(&lock)?;
-        replace(Machine::new(folders, &place)).start_containers_locked()?;
+        let machine = Machine {
+            trusted,
+            ..Machine::new(folders, &place)
+        };
+        replace(machine).start_containers_locked()?;
     }
     Ok(())
 }
@@ -298,7 +302,8 @@ fn guard_service(
 ///
 /// On Windows every user may create the state folder, so there an installation that a user could have
 /// written does not count, as in [`crate::ignored`]. Elsewhere only root makes the folder, and it is an
-/// error.
+/// error. The file beside the record is one everywhere: without it nobody knows what an installation that
+/// counts would start (tracker #1867).
 pub(crate) fn which(
     folders: &Folders,
     trusted: fn(&Path) -> Result<()>,
@@ -341,7 +346,7 @@ pub(crate) fn which(
 /// versions. The place is read only if not, and one that cannot be read is for [`trusted_place`] to name.
 fn is_open(folders: &Folders, trusted: fn(&Path) -> Result<()>, state: &Path) -> bool {
     let is_open = |path: &Path| !files::is_gone(path) && trusted(path).is_err();
-    let (record, place) = (state.join(RECORD), state.join(PLACE));
+    let [record, place] = [RECORD, PLACE].map(|name| state.join(name));
     [state, &record, &place, &folders.generations]
         .into_iter()
         .any(is_open)
@@ -358,6 +363,10 @@ fn trusted_place(
 ) -> Result<Place> {
     for path in [record, &state.join(PLACE), &folders.generations] {
         trusted(path)?;
+    }
+    let more = state.join(RECORD_MORE);
+    if !files::is_gone(&more) {
+        trusted(&more)?;
     }
     let place = Place::read(state)?;
     let kept = place.layout(folders).generations;
@@ -382,6 +391,9 @@ fn start(
         .first()
         .ok_or_else(|| format!("{service} was not started: {NOT_SET_UP}"))?;
     let layout = trusted_place(folders, trusted, state, state)?.layout(folders);
+    // The lock and the admission lie in it, and the second says which version may start.
+    trusted(&state.join("services"))?;
+    ours::check(&stopping::admission(&layout), &trusted)?;
     #[cfg(unix)]
     return Err(entries::start(&layout, service, args));
     #[cfg(windows)]

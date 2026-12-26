@@ -30,6 +30,8 @@ use tower::ServiceExt;
 const CHILD_HOME: &str = "RAGON_WEB_PRIMARY_TEST_HOME";
 const CHILD_ARGS: &str = "RAGON_WEB_PRIMARY_TEST_ARGS";
 const CHILD_PAGES: &str = "RAGON_WEB_PRIMARY_TEST_PAGES";
+const CHILD_RAGON: &str = "RAGON_WEB_PRIMARY_TEST_RAGON";
+const RAGON_ARGS: &str = "RAGON_WEB_PRIMARY_TEST_RAGON_ARGS";
 const PRIMARY_ID: &str = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
 const SERVE_ATTEMPTS: usize = 8;
 
@@ -70,13 +72,45 @@ fn node_child() {
     let environment = cli::Environment {
         codex_home: home.join(".ragon"),
         home: home.clone(),
-        ragon: home.join("no-ragon"),
+        ragon: std::env::var_os(CHILD_RAGON).map_or_else(|| home.join("no-ragon"), PathBuf::from),
         child_env: Vec::new(),
     };
     let args: Vec<String> = args.split(' ').map(str::to_string).collect();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     let code = runtime.block_on(cli::run_cli(&args, environment));
     std::process::exit(code);
+}
+
+/// `ragon <RAGON_ARGS>`, of which only `server` is here. Does nothing unless the variable is set.
+#[test]
+fn ragon_child() {
+    let Ok(args) = std::env::var(RAGON_ARGS) else { return };
+    let args: Vec<String> = args.split(' ').map(str::to_string).collect();
+    assert_eq!(args[0], "server");
+    std::process::exit(ragon_supervisor::cli::run(&args[1..]));
+}
+
+/// A `ragon` program that runs [`ragon_child`] on a machine whose data of all users is in `common`.
+fn ragon_in(dir: &Path, common: &Path) -> PathBuf {
+    let (exe, common) = (std::env::current_exe().unwrap(), common.display());
+    let child = format!("\"{}\" ragon_child --exact --nocapture --test-threads 1", exe.display());
+    let (name, text) = if cfg!(windows) {
+        ("ragon.cmd", format!("@echo off\r\nif \"%1\"==\"--probe\" exit /b 0\r\nset \"ProgramData={common}\"\r\nset \"{RAGON_ARGS}=%*\"\r\n{child}\r\n"))
+    } else {
+        ("ragon", format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\nexport XDG_STATE_HOME='{common}' {RAGON_ARGS}=\"$*\"\nexec {child}\n"))
+    };
+    std::fs::create_dir_all(dir).unwrap();
+    let program = dir.join(name);
+    std::fs::write(&program, text).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // A program just written cannot start while a child of another test still holds it open.
+    let started = Instant::now();
+    while let Err(error) = Command::new(&program).arg("--probe").status() {
+        assert!(started.elapsed() < Duration::from_secs(10), "{error}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    program
 }
 
 struct Node {
@@ -221,9 +255,15 @@ fn request(port: u16, method: &str, path: &str) -> Answer {
 
 /// [`request`] with more header lines, each ended by CRLF.
 fn request_with(port: u16, method: &str, path: &str, more: &str) -> Answer {
+    request_ending(port, method, path, &format!("{more}Content-Length: 0\r\n\r\n"))
+}
+
+/// [`request`] whose last header lines, the empty line and the body are `end`.
+fn request_ending(port: u16, method: &str, path: &str, end: &str) -> Answer {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    write!(stream, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{more}Connection: close\r\nContent-Length: 0\r\n\r\n").unwrap();
+    // In one piece: a server that answers without the body then leaves none of it unread, which would reset the connection.
+    stream.write_all(format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{end}").as_bytes()).unwrap();
     let mut raw = Vec::new();
     let _ = stream.read_to_end(&mut raw);
     let text = String::from_utf8_lossy(&raw).to_string();
@@ -311,6 +351,235 @@ fn only_the_primary_serves_the_web_ui_and_the_other_node_sends_browsers_there() 
     assert!(code == 0 && out.contains(&format!("127.0.0.1:{}", primary.port)), "{out}{err}");
     drop((primary, secondary));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An invite's or a reset's page takes a secret and a password: its hand-off to the primary goes to
+/// HTTPS or to this machine, never over the network in the clear (tracker #3912).
+#[test]
+fn a_secondary_hands_an_invite_page_on_over_https_only() {
+    for (tag, url, sent) in [
+        ("plain", "http://192.0.2.7:3100", false),
+        ("https", "https://primary.local:3100", true),
+        ("own", "http://127.0.0.1:3100", true),
+    ] {
+        let dir = scratch(&format!("invite-{tag}"));
+        let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+        secondary.serve(&format!("{PRIMARY_ID}={url}"));
+        let answer = request(secondary.port, "GET", "/invite");
+        let to = format!("{url}/invite");
+        assert_eq!((answer.status, answer.header("location")), if sent { (307, Some(to.as_str())) } else { (403, None) }, "{url}: {}", answer.body);
+        assert!(sent || answer.body.contains("new link"), "{url}: {}", answer.body);
+        // The token of a link of before the fragment is never handed on, so the primary's page could
+        // only ask for a code that a reset does not have (#3677).
+        let old = request(secondary.port, "GET", "/invite?token=one-time");
+        assert_eq!((old.status, old.header("location")), (403, None), "{url}: {}", old.body);
+        assert!(old.body.contains("new link") && !old.body.contains("one-time"), "{url}: {}", old.body);
+        assert_eq!(request(secondary.port, "GET", "/signin").status, 307, "{url}: the other pages are handed on as before");
+        drop(secondary);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Tracker #3912: a redirect keeps the method and the body, so a secondary sends the secret and the new
+/// password nowhere, whether it knows its primary, serves its clients or not, or gets it from a proxy.
+#[test]
+fn a_secondary_takes_no_invite_secret_and_sends_it_nowhere() {
+    let known = |url: &str| format!("{PRIMARY_ID}={url}");
+    for (tag, pages) in [("i-https", known("https://primary.local:3100")), ("i-plain", known("http://192.0.2.7:3100")), ("i-own", known("http://127.0.0.1:3100")), ("i-lost", String::new())] {
+        for closed in [false, true] {
+            let dir = scratch(&format!("{tag}-{closed}"));
+            let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+            if closed {
+                pair(&secondary.home);
+            }
+            secondary.serve(&pages);
+            for path in ["/api/auth/invite/open", "/api/auth/invite/redeem"] {
+                for more in ["", "Accept: text/html\r\n", "X-Forwarded-For: 192.0.2.9\r\nX-Forwarded-Proto: https\r\n", "X-Forwarded-For: 192.0.2.9\r\nX-Forwarded-Proto: http\r\n", "X-Forwarded-For: 192.0.2.9\r\n"] {
+                    for method in ["POST", "GET"] {
+                        let answer = request_with(secondary.port, method, path, more);
+                        assert_eq!((answer.status, answer.header("location")), (403, None), "{tag} {closed} {method} {path} {more:?}: {}", answer.body);
+                        assert!(answer.body.contains("new link"), "{tag} {closed} {path}: {}", answer.body);
+                    }
+                }
+            }
+            drop(secondary);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// Tracker #4306: a redirect keeps the method and the body, so a secondary that still serves its clients
+/// takes no sign-in and sends it nowhere, whatever it knows of its primary. Anything else that is more than
+/// a read is handed on to HTTPS or to this machine only.
+#[test]
+fn a_secondary_sends_no_sign_in_on_and_nothing_with_a_body_in_the_clear() {
+    let known = |url: &str| format!("{PRIMARY_ID}={url}");
+    for (tag, url, private) in [
+        ("s-plain", "http://192.0.2.7:3100", false),
+        ("s-https", "https://primary.local:3100", true),
+        ("s-own", "http://127.0.0.1:3100", true),
+        ("s-lost", "", false),
+    ] {
+        let dir = scratch(tag);
+        let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+        secondary.serve(&if url.is_empty() { String::new() } else { known(url) });
+        let refused = |method: &str, path: &str, more: &str| {
+            let answer = request_with(secondary.port, method, path, more);
+            assert_eq!((answer.status, answer.header("location")), (403, None), "{tag} {method} {path} {more:?}: {}", answer.body);
+            let error = serde_json::from_str::<serde_json::Value>(&answer.body).unwrap()["error"].clone();
+            assert_eq!(error["code"], "primary_only", "{tag} {method} {path}");
+            let name = if url.is_empty() { "node-7c1e0c7a" } else { url };
+            assert!(error["message"].as_str().unwrap().contains(name), "{tag} {method} {path} names the primary: {}", answer.body);
+        };
+        for (method, path) in [
+            ("POST", "/api/auth/login"),
+            ("POST", "/api/auth/refresh"),
+            ("POST", "/api/auth/session"),
+            ("DELETE", "/api/auth/session"),
+            ("POST", "/api/auth/device"),
+            ("POST", "/api/auth/authorize"),
+            ("POST", "/auth/enterprise/start"),
+            ("POST", "/auth/enterprise/session"),
+            ("POST", "/auth/enterprise/first"),
+            ("POST", "/auth/enterprise/home/session"),
+            ("POST", "/oauth/token"),
+            ("POST", "/oauth/revoke"),
+            ("POST", "/login"),
+            ("POST", "/signin"),
+            ("POST", "/api/sync/pair"),
+        ] {
+            for more in ["", "Accept: text/html\r\n", "X-Forwarded-For: 192.0.2.9\r\nX-Forwarded-Proto: https\r\n"] {
+                refused(method, path, more);
+            }
+        }
+        // The rest, an address that only looks like none of the above included.
+        for (method, path) in [("POST", "/api/threads"), ("PUT", "/ragon/v1/users/me"), ("POST", "/api/emergency/promote"), ("POST", "/api/%61uth/login"), ("DELETE", "/api/x")] {
+            if private {
+                let answer = request(secondary.port, method, path);
+                assert_eq!((answer.status, answer.header("location")), (307, Some(format!("{url}{path}").as_str())), "{tag} {method} {path}: {}", answer.body);
+            } else if !url.is_empty() {
+                refused(method, path, "");
+            } else {
+                let answer = request(secondary.port, method, path);
+                assert_eq!((answer.status, answer.header("location")), (503, None), "{tag} {method} {path}: {}", answer.body);
+            }
+        }
+        // The pages where a person signs in are the primary's, as before.
+        for path in ["/", "/login", "/signin", "/device", "/oauth/authorize"] {
+            let answer = request(secondary.port, "GET", path);
+            let to = format!("{url}{path}");
+            assert_eq!((answer.status, answer.header("location")), if url.is_empty() { (503, None) } else { (307, Some(to.as_str())) }, "{tag} {path}: {}", answer.body);
+        }
+        drop(secondary);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Tracker #4306: a sign-in can be a read too. The one-time code of a phone bridge or of the app, and what a
+/// provider sends the browser back with, are in the query of a GET. A secondary takes none of them and sends
+/// the browser nowhere with them, whatever it knows of its primary; the bare pages are handed on as before.
+#[test]
+fn a_secondary_sends_no_sign_in_on_that_is_a_read() {
+    for (tag, url) in [("r-plain", "http://192.0.2.7:3100"), ("r-https", "https://primary.local:3100"), ("r-own", "http://127.0.0.1:3100"), ("r-lost", "")] {
+        for closed in [false, true] {
+            let dir = scratch(&format!("{tag}-{closed}"));
+            let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+            if closed {
+                pair(&secondary.home);
+            }
+            secondary.serve(&if url.is_empty() { String::new() } else { format!("{PRIMARY_ID}={url}") });
+            let app = format!("{}: 1\r\n", auth::APP_HEADER);
+            for (path, own) in [
+                ("/login?code=one-time&bridge=1", ""),
+                ("/login?code=one-time&bridge=1&profile=answers", ""),
+                ("/login?%63ode=one-time&bridge=1", ""),
+                ("/login?code=one-time", app.as_str()),
+                ("/login?code=one-time", ""),
+                ("/auth/enterprise/callback?state=s1&code=one-time", "Cookie: ragon_enterprise=handle-1\r\n"),
+                ("/auth/enterprise/callback?state=s1&error=one-time", ""),
+                ("/auth/enterprise/callback", ""),
+                ("/forge/user/oauth2/ragon/callback?state=s1&code=one-time", ""),
+            ] {
+                for accept in ["", "Accept: text/html\r\n"] {
+                    for method in ["GET", "HEAD"] {
+                        let answer = request_with(secondary.port, method, path, &format!("{own}{accept}"));
+                        let at = format!("{tag} closed={closed} {method} {path} {accept:?}");
+                        assert_eq!((answer.status, answer.header("location"), answer.header("set-cookie")), (403, None, None), "{at}: {}", answer.body);
+                        assert!(!answer.body.contains("one-time"), "{at}: {}", answer.body);
+                        if method == "GET" {
+                            let error = serde_json::from_str::<serde_json::Value>(&answer.body).unwrap()["error"].clone();
+                            assert_eq!(error["code"], "primary_only", "{at}");
+                            let name = if url.is_empty() { "node-7c1e0c7a" } else { url };
+                            assert!(error["message"].as_str().unwrap().contains(name), "{at} names the primary: {}", answer.body);
+                        }
+                    }
+                }
+            }
+            for path in ["/login", "/login?", "/signin", "/auth/enterprise/test", "/forge/user/login", "/forge/user/oauth2/ragon"] {
+                let answer = request_with(secondary.port, "GET", path, "Accept: text/html\r\n");
+                let to = format!("{url}{}", path.trim_end_matches('?'));
+                assert_eq!((answer.status, answer.header("location")), if url.is_empty() { (503, None) } else { (307, Some(to.as_str())) }, "{tag} closed={closed} {path}: {}", answer.body);
+            }
+            drop(secondary);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// Tracker #4306: a GET or a HEAD can have a body too, and a redirect keeps it. In the clear a secondary hands
+/// on only a request that is known to have none; with one, a page where a person signs in is a sign-in.
+#[test]
+fn a_secondary_hands_no_read_with_a_body_on_in_the_clear() {
+    // The end of a request, and whether it is known there that nothing follows.
+    const ENDS: [(&str, bool); 6] = [
+        ("\r\n", true),
+        ("Content-Length: 0\r\n\r\n", true),
+        ("Content-Length: 13\r\n\r\ncode=one-time", false),
+        ("Transfer-Encoding: chunked\r\n\r\nd\r\ncode=one-time\r\n0\r\n\r\n", false),
+        ("Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", false),
+        // Announced, and not sent yet.
+        ("Content-Length: 13\r\nExpect: 100-continue\r\n\r\n", false),
+    ];
+    for (tag, url, private) in [
+        ("b-plain", "http://192.0.2.7:3100", false),
+        ("b-https", "https://primary.local:3100", true),
+        ("b-own", "http://127.0.0.1:3100", true),
+        ("b-lost", "", false),
+    ] {
+        for closed in [false, true] {
+            let dir = scratch(&format!("{tag}-{closed}"));
+            let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+            if closed {
+                pair(&secondary.home);
+            }
+            secondary.serve(&if url.is_empty() { String::new() } else { format!("{PRIMARY_ID}={url}") });
+            for (path, signs_in) in [("/", false), ("/threads/1", false), ("/login", true), ("/signin", true), ("/device", true), ("/pair", true), ("/oauth/authorize", true)] {
+                for (end, empty) in ENDS {
+                    for method in ["GET", "HEAD"] {
+                        let answer = request_ending(secondary.port, method, path, &format!("Accept: text/html\r\n{end}"));
+                        let to = format!("{url}{path}");
+                        let expected = if !empty && signs_in {
+                            (403, None)
+                        } else if url.is_empty() {
+                            (503, None)
+                        } else if empty || private {
+                            (307, Some(to.as_str()))
+                        } else {
+                            (403, None)
+                        };
+                        let at = format!("{tag} closed={closed} {method} {path} {end:?}");
+                        assert_eq!((answer.status, answer.header("location")), expected, "{at}: {}", answer.body);
+                        assert!(!answer.body.contains("one-time"), "{at}: {}", answer.body);
+                        if expected.0 == 403 && method == "GET" {
+                            assert!(answer.body.contains(r#""code":"primary_only""#), "{at}: {}", answer.body);
+                        }
+                    }
+                }
+            }
+            drop(secondary);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 #[test]
@@ -501,6 +770,99 @@ async fn a_node_with_the_clusters_certificate_refuses_every_other_machine_signed
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// ragon-tracker #3746: a Linux machine of its own that `ragon-admin node add` paired has the primary's
+/// key and the certificate, and its settings name no primary. Strangers are refused as on any node; its
+/// own person keeps the page.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_machine_that_node_add_paired_refuses_strangers_and_keeps_its_own_person() {
+    use ragon_remote_node::primary_pin;
+    let dir = scratch("added");
+    let home = dir.join("home");
+    pair(&home);
+    std::fs::write(home.join(".config/dreamference/node-advertise.json"), r#"{"advertise": true, "web": true}"#).unwrap();
+    let interface = std::net::Ipv4Addr::new(192, 0, 2, 20);
+    let mut config = Config::for_test(&dir, home.join(".ragon"), 3100);
+    config.lan_names = vec![interface.to_string(), "node.local".into()];
+    let server = Server::new(config).unwrap();
+    server.primary.follow(&home);
+    let session = format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session());
+    let call = async |method: &str, path: &str, peer: &str, more: &[(&str, &str)]| {
+        let mut request = Request::builder().method(method).uri(path).header(header::HOST, "127.0.0.1:3100").header(header::COOKIE, &session);
+        for (name, value) in more {
+            request = request.header(*name, *value);
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        request.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(format!("{peer}:40000").parse().unwrap()));
+        let answer = server::router(server.clone()).oneshot(request).await.unwrap();
+        let status = answer.status();
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    };
+    assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::OK, "the certificate alone closes nothing");
+    let pin = primary_pin::path(&home);
+    std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
+    for host in [interface.to_string(), "node.local".into()] {
+        for (peer, expected) in [(interface, StatusCode::OK), (std::net::Ipv4Addr::new(192, 0, 2, 9), StatusCode::FORBIDDEN)] {
+            let mut request = Request::builder().uri("/api/airgapped").header(header::HOST, format!("{host}:3100"))
+                .header(header::COOKIE, &session).body(Body::empty()).unwrap();
+            request.extensions_mut().insert(ConnectInfo(std::net::SocketAddr::new(peer.into(), 40000)));
+            request.extensions_mut().insert(ragon_web_server::admin::Interface(interface.into()));
+            assert_eq!(server::router(server.clone()).oneshot(request).await.unwrap().status(), expected, "{host} from {peer}");
+        }
+    }
+    for (method, path) in CALLS {
+        let (status, body) = call(method, path, "192.0.2.9", &[]).await;
+        assert!(status == StatusCode::FORBIDDEN && body.contains("primary_only") && body.contains("node-7c1e0c7a"), "{method} {path}: {status} {body}");
+    }
+    let (status, body) = call("GET", "/", "192.0.2.9", &[("accept", PAGE)]).await;
+    assert!(status == StatusCode::FORBIDDEN && body.contains("primary_only"), "the remote browser is refused: {status} {body}");
+    assert_eq!(call("GET", "/api/airgapped", "127.0.0.1", &[("x-forwarded-for", "192.0.2.9")]).await.0, StatusCode::FORBIDDEN);
+    let mut public = Request::builder().uri("/").header(header::ACCEPT, PAGE).body(Body::empty()).unwrap();
+    public.extensions_mut().insert(ragon_web_server::public::FromPublic);
+    assert_eq!(server::router(server.clone()).oneshot(public).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    // The person at the machine: the page, its calls and the tabs that are open.
+    assert_eq!(call("GET", "/api/airgapped", "127.0.0.1", &[]).await.0, StatusCode::OK);
+    assert_eq!(call("GET", "/", "127.0.0.1", &[("accept", PAGE)]).await.0, StatusCode::OK);
+    assert_eq!(primary_only::role(&home), primary_only::Role::Single);
+    assert!(server.primary.ends_tabs(false) && !server.primary.ends_tabs(true));
+
+    // A key that names nobody opens nothing; without the certificate it is no node any more.
+    std::fs::write(&pin, "Primary-Node: ").unwrap();
+    assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::FORBIDDEN);
+    std::fs::remove_file(cluster_certificate::directory(&home).join(NODE_FILE)).unwrap();
+    assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::OK);
+    std::fs::write(cluster_certificate::directory(&home).join("paired"), "").unwrap();
+    assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call("GET", "/api/airgapped", "127.0.0.1", &[]).await.0, StatusCode::OK);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pairing survives missing credentials until the node explicitly leaves the cluster.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_web_policy_keeps_a_paired_machine_closed_when_a_record_is_missing() {
+    use ragon_remote_node::primary_pin;
+    for secondary in [false, true] {
+        for missing in [NODE_FILE, TRUST_FILE, "pin"] {
+            let home = scratch(&format!("kept-{secondary}-{missing}"));
+            pair(&home);
+            if !secondary {
+                std::fs::write(home.join(".config/dreamference/node-advertise.json"), "{}").unwrap();
+            }
+            let folder = cluster_certificate::directory(&home);
+            let pin = primary_pin::path(&home);
+            std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
+            std::fs::write(folder.join("paired"), "").unwrap();
+            std::fs::remove_file(if missing == "pin" { pin } else { folder.join(missing) }).unwrap();
+            let expected = if missing == "pin" && !secondary { "" } else { PRIMARY_ID };
+            assert_eq!(primary_only::only_primary(&home).as_deref(), Some(expected), "secondary={secondary}, missing={missing}");
+            std::fs::remove_dir_all(home).unwrap();
+        }
+    }
+}
+
 /// A Windows node: its service keeps the pin and the certificate, and pairing changes nothing in the
 /// home of the web server, whose settings name no primary.
 #[test]
@@ -592,6 +954,181 @@ fn a_server_goes_by_the_pairing_of_the_service_that_started_it() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A speech-to-text service that answers every recording with `text`; its port.
+fn voice_that_says(text: &'static str) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut asked = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // The recording is the last part of the form, whose end has two more dashes.
+            while !asked.ends_with(b"--\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => asked.extend_from_slice(&chunk[..read]),
+                }
+            }
+            let body = format!(r#"{{"text":"{text}"}}"#);
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    port
+}
+
+/// Tracker #2182: the server looked for its sidecars in the folder `node`, whatever the state folder
+/// of its service is called. Each server asks the voice of the service that started it.
+#[test]
+fn a_server_finds_the_sidecars_of_the_service_that_started_it() {
+    use ragon_supervisor::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
+    let dir = scratch("two-voices");
+    let policy = Policy::parse(include_str!("../../supervisor/sidecars/policy.json"), "policy").unwrap();
+    let root = dir.join("root");
+    let services = ["node", "two"];
+    for service in services {
+        let own = root.join(service);
+        std::fs::create_dir_all(&own).unwrap();
+        let card = format!(r#"[{{"id":"voice","state":"running","port":{}}}]"#, voice_that_says(service));
+        std::fs::write(own.join(ragon_supervisor::sidecar_run::STATE), card).unwrap();
+    }
+    let mut wrong = Vec::new();
+    for service in services {
+        let own = root.join(service);
+        // A sidecar of a descriptor, and one that the launcher hands over: its folder is the service's own.
+        for data_root in [&root, &own] {
+            let folders = Folders { install: PathBuf::new(), data_root: data_root.clone(), state: own.clone() };
+            let plan = Descriptor::process("web", &["ragon".into()]).unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders);
+            let mut node = Node::new(&dir, &format!("web-{service}-{}", data_root == &root), None);
+            node.given = ragon_supervisor::sidecar_run::base_env(&plan.unwrap());
+            node.serve("");
+            let code = auth::issue_login_code(&auth::state_dir(&node.home.join(".ragon"))).unwrap();
+            let signed_in = request(node.port, "GET", &format!("/login?code={code}&bridge=1"));
+            let cookie = signed_in.header("set-cookie").expect("a session").split(';').next().unwrap().to_string();
+            let answer = record(node.port, &cookie);
+            if !answer.contains(&format!(r#""text":"{service}""#)) {
+                wrong.push(format!("{service} started it in {data_root:?}: {answer}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Tracker #2182: the server left the request to start its voice with the service in the usual folder and
+/// waited for the one that started it. The service that started it gets the request, and no other one.
+#[test]
+fn a_stopped_voice_is_started_by_the_service_that_started_the_server() {
+    use ragon_supervisor::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
+    use ragon_supervisor::sidecar_run::{STATE, base_env, take_requests};
+    let dir = scratch("stopped-voices");
+    let policy = Policy::parse(include_str!("../../supervisor/sidecars/policy.json"), "policy").unwrap();
+    let ragon = ragon_in(&dir.join("bin"), &dir);
+    let root = dir.join(if cfg!(windows) { "Ragon" } else { "ragon" });
+    let services = ["node", "two"];
+    for service in services {
+        let voices = services.map(|service| {
+            let own = root.join(service);
+            std::fs::create_dir_all(&own).unwrap();
+            let port = voice_that_says(service);
+            let card = move |state: &str| format!(r#"[{{"id":"voice","state":"{state}","port":{port}}}]"#);
+            std::fs::write(own.join(STATE), card("stopped")).unwrap();
+            (service, own, card("running"))
+        });
+        let own = root.join(service);
+        let folders = Folders { install: PathBuf::new(), data_root: root.clone(), state: own };
+        let plan = Descriptor::process("web", &["ragon".into()]).unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders);
+        let mut node = Node::new(&dir, &format!("web-{service}"), None);
+        node.given = base_env(&plan.unwrap());
+        node.given.push((CHILD_RAGON.into(), ragon.display().to_string()));
+        node.serve("");
+        let code = auth::issue_login_code(&auth::state_dir(&node.home.join(".ragon"))).unwrap();
+        let signed_in = request(node.port, "GET", &format!("/login?code={code}&bridge=1"));
+        let cookie = signed_in.header("set-cookie").expect("a session").split(';').next().unwrap().to_string();
+        // Both supervisors run, and each starts what it is asked for.
+        let (answered, done) = std::sync::mpsc::channel::<()>();
+        let supervisors = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            loop {
+                let last = done.recv_timeout(Duration::from_millis(50)).is_ok();
+                for (service, own, running) in &voices {
+                    for (start, id) in take_requests(own) {
+                        std::fs::write(own.join(STATE), running).unwrap();
+                        asked.push((*service, start, id));
+                    }
+                }
+                if last {
+                    return asked;
+                }
+            }
+        });
+        let answer = record(node.port, &cookie);
+        answered.send(()).unwrap();
+        assert_eq!(supervisors.join().unwrap(), [(service, true, "voice".to_string())], "{service} started the server: {answer}");
+        assert!(answer.contains(&format!(r#""text":"{service}""#)), "{service} started the server: {answer}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Tracker #2182: a supervisor from before 0.9.12 does not name its state folder. Where the installed
+/// services do not tell which of them it is, its server asked the voice of the service in `node`.
+#[tokio::test]
+async fn a_server_of_an_older_supervisor_asks_no_other_services_voice() {
+    use ragon_remote_node::node_account::{FoundNode, Unsure};
+    use ragon_web_server::node_sidecars::Supervisor;
+    let dir = scratch("older-supervisor");
+    let root = dir.join("root");
+    let node = |name: &str| FoundNode { name: name.into(), program: "/x/ragon".into(), state: root.join(name) };
+    for service in ["node", "two"] {
+        let own = root.join(service);
+        std::fs::create_dir_all(&own).unwrap();
+        let card = format!(r#"[{{"id":"voice","state":"running","port":{}}},{{"id":"forge","state":"running","port":1}}]"#, voice_that_says(service));
+        std::fs::write(own.join(ragon_supervisor::sidecar_run::STATE), card).unwrap();
+    }
+    let several = |nodes| Err(Unsure::Several { reason: "two nodes are installed".into(), nodes });
+    let cases = [
+        ("no service", Ok(None), Some("node")),
+        ("the only one", Ok(Some(Places::only(&root.join("two")))), Some("two")),
+        ("two known ones", several(Some(vec![node("node"), node("two")])), None),
+        ("one is closed", several(None), None),
+        ("no look at them", Err(Unsure::Unread("closed".into())), None),
+    ];
+    for (case, installed, asked) in cases {
+        let server = Server::new(Config::for_test(&dir, dir.join(".ragon"), 3100)).unwrap();
+        let state_dir = primary_only::state_folder(&root, installed).ok();
+        server.set_supervised(Supervisor { node_dir: root.clone(), state_dir });
+        let request = Request::builder().method("POST").uri("/api/transcribe").header(header::HOST, "127.0.0.1:3100");
+        let request = request.header(header::ORIGIN, "http://127.0.0.1:3100").header(header::CONTENT_TYPE, "audio/webm");
+        let mut request = request.header(header::COOKIE, format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session())).body(Body::from("sound")).unwrap();
+        request.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("127.0.0.1:40000".parse().unwrap()));
+        let answer = server::router(server.clone()).oneshot(request).await.unwrap();
+        let status = answer.status();
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+        let body = String::from_utf8_lossy(&body);
+        match asked {
+            Some(service) => assert!(status == StatusCode::OK && body.contains(&format!(r#""text":"{service}""#)), "{case}: {status} {body}"),
+            None => assert!(status == StatusCode::SERVICE_UNAVAILABLE && body.contains("not running on this node"), "{case}: {status} {body}"),
+        }
+        assert_eq!(server.forge_url().is_some_and(|url| !url.is_empty()), asked.is_some(), "{case}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sends a recording to be written down; the whole answer.
+fn record(port: u16, cookie: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let host = format!("127.0.0.1:{port}");
+    write!(
+        stream,
+        "POST /api/transcribe HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nCookie: {cookie}\r\nContent-Type: audio/webm\r\nConnection: close\r\nContent-Length: 5\r\n\r\nsound"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer);
+    answer
 }
 
 /// The same through the real server: started as a node, or paired while it runs, and unpaired again.
@@ -822,4 +1359,52 @@ async fn an_open_socket_ends_after(name: &str, change: fn(&Path)) {
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tab visiting the machine's LAN name stays open across the pairing and its periodic role check.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_own_interface_tab_stays_open_after_node_add() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+    let dir = scratch("own-interface-tab");
+    let home = dir.join("home");
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut config = Config::for_test(&dir, home.join(".ragon"), port);
+    config.lan_names = vec!["node.local".into()];
+    let server = Server::new(config).unwrap();
+    server.primary.follow(&home);
+    let peer = std::net::SocketAddr::from(([192, 0, 2, 20], 40000));
+    let router = server::router(server.clone())
+        .layer(axum::Extension(ConnectInfo(peer)))
+        .layer(axum::Extension(ragon_web_server::admin::Interface(peer.ip())));
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(async move {
+        axum::serve(listener, router).with_graceful_shutdown(async { let _ = stopped.await; }).await.unwrap();
+    });
+    let mut request = format!("ws://node.local:{port}/ws").into_client_request().unwrap();
+    request.headers_mut().insert("origin", format!("http://node.local:{port}").parse().unwrap());
+    request.headers_mut().insert("cookie", format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session()).parse().unwrap());
+    let stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::client_async(request, stream).await.unwrap();
+    pair(&home);
+    std::fs::write(home.join(".config/dreamference/node-advertise.json"), "{}").unwrap();
+    std::fs::write(cluster_certificate::directory(&home).join("paired"), "").unwrap();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    socket.send(Message::Ping(vec![42].into())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Pong(data))) if data.as_ref() == [42] => break,
+                Some(Ok(Message::Text(_))) => continue,
+                _ => panic!("the local tab ended after pairing"),
+            }
+        }
+    }).await.expect("the local tab replies");
+    drop(socket);
+    let _ = stop.send(());
+    serving.await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -16,6 +16,7 @@
 pub mod chunk;
 pub mod collections;
 pub mod config;
+pub mod controls;
 pub mod discover;
 pub mod embed;
 pub mod extract;

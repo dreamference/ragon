@@ -107,6 +107,19 @@ it("finds the files of a resumed chat's waiting change", async () => {
   expect(card().textContent).toContain("Create kept.ts");
 });
 
+it("only lets a change with an entry it cannot read be declined (tracker #3967)", async () => {
+  await openChat();
+  await push({ method: "item/started", params: { threadId: "t1", turnId: "u1", startedAtMs: 0, item: item([{ path: "new.ts", kind: { type: "add" }, diff: "" }, { path: "odd.ts" }]) } });
+  await ask({ grantRoot: "/srv/shared" });
+  expect([...card().querySelectorAll("li")].map((line) => line.textContent)).toEqual([
+    "Write anywhere under /srv/shared until this chat ends", "Create new.ts", "Unknown change to odd.ts",
+  ]);
+  expect(card().textContent).toContain("The host did not say what it does to every file, so it can only be declined.");
+  expect(button("Approve once").disabled).toBe(true);
+  await press("Decline");
+  expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: "decline" } });
+});
+
 it("only lets a change that names nothing be declined", async () => {
   await openChat();
   await ask({ reason: "Trust me" });

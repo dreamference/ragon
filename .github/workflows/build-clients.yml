@@ -294,7 +294,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # Ubuntu 24.04 refuses bwrap a user namespace without a profile: bwrap alone gets it, and the
+          # rule stays on for the rest of the runner (tracker #4269).
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          # The profile and bwrap also work with the rule off: read it, and go on only if it is on.
+          rule="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" && [ "$rule" = 1 ] ||
+            { echo "::error::kernel.apparmor_restrict_unprivileged_userns is not 1 on this runner, or cannot be read"; exit 1; }
           export PATH="$HOME/.cargo/bin:$PATH"
           export RAGON_SANDBOX_TEST="$RAGON_BIN/ragon"
           test -x "$RAGON_SANDBOX_TEST"

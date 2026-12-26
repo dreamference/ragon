@@ -38,6 +38,7 @@ pub mod documents;
 #[cfg(unix)]
 pub mod door;
 pub mod enterprise;
+pub mod invite;
 pub mod forge;
 pub mod ide_bridge;
 pub mod monitor_status;
@@ -51,6 +52,7 @@ pub mod phone_push;
 pub mod limits;
 pub mod ocr;
 pub mod old_servers;
+pub mod page_process;
 pub mod policy;
 pub mod public;
 pub mod public_cert;

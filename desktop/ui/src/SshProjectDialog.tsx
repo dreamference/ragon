@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { sshProject } from "./bridge";
+import { changeOperation } from "./diff";
 import { RpcClient } from "./rpc";
 import type { FileUpdateChange } from "./protocol/v2/FileUpdateChange";
 import type { Thread } from "./protocol/v2/Thread";
@@ -16,14 +17,16 @@ function history(thread: Thread): Array<{ label: string; text: string }> {
   }));
 }
 
-const KINDS = { add: "Create", delete: "Delete", update: "Change" } as const;
+const KINDS = { add: "Create", delete: "Delete", update: "Change", unknown: "Unknown change to" } as const;
 
 /** One line for each thing a file-change approval allows; empty when the host named nothing. */
 function changeScope(grantRoot: string | null | undefined, changes: FileUpdateChange[]): string[] {
   return [
     ...(grantRoot ? [`Write anywhere under ${grantRoot} until this chat ends`] : []),
-    ...changes.map(({ path, kind }) =>
-      kind.type === "update" && kind.move_path ? `Move ${path} to ${kind.move_path}` : `${KINDS[kind.type]} ${path}`),
+    ...changes.map((change) => {
+      const { path, kind } = change;
+      return kind?.type === "update" && kind.move_path ? `Move ${path} to ${kind.move_path}` : `${KINDS[changeOperation(change)]} ${path}`;
+    }),
   ];
 }
 
@@ -214,6 +217,8 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                 {approvals.map((approval) => {
                   const file = approval.method === "item/fileChange/requestApproval";
                   const scope = file ? changeScope(approval.params.grantRoot, changes[approval.params.itemId] ?? []) : [];
+                  // An entry that names no operation is never approved unseen (tracker #3967).
+                  const unclear = file && (changes[approval.params.itemId] ?? []).some((change) => changeOperation(change) === "unknown");
                   return (
                     <div key={approval.id} role="group" aria-label="Approval">
                       <strong>{file ? "Apply changes on the SSH host?" : "Run this command on the SSH host?"}</strong>
@@ -223,10 +228,11 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                           {scope.length
                             ? <ul>{scope.map((line) => <li key={line}><code>{line}</code></li>)}</ul>
                             : <p>The host did not say which files this changes, so it can only be declined.</p>}
+                          {unclear ? <p>The host did not say what it does to every file, so it can only be declined.</p> : null}
                         </>
                       ) : <pre>{approval.params.command}</pre>}
                       {(["accept", "decline"] as const).map((decision) => (
-                        <button key={decision} disabled={busy || (file && decision === "accept" && !scope.length)} onClick={() => void run(async (active) => {
+                        <button key={decision} disabled={busy || (file && decision === "accept" && (!scope.length || unclear))} onClick={() => void run(async (active) => {
                           await client.respond(approval.id, { decision });
                           if (active()) setApprovals((entries) => entries.filter((entry) => entry.id !== approval.id));
                         })}>{decision === "accept" ? "Approve once" : "Decline"}</button>

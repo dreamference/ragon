@@ -12,3 +12,13 @@ export const tagActions: Action[] = [
     effect: (_node, inputs) => en.tagRemoveEffect(String(inputs.tag || "<tag>"), String(inputs.node || "<node>")),
     command: () => "" },
 ];
+
+/** The Dashboard's run on the ticked nodes or on a tag: the primary runs the chosen action on each. */
+export const fleetRunAction: Action =
+  { id: "fleet.run", area: "dashboard", label: en.fleetRun, risk: "read",
+    when: inputs => inputs.action === "update.run" ? "risky" : undefined,
+    inputs: { action: { label: en.fleetAction, kind: ["status", "host.check", "update.run"] },
+      inputs: { label: en.fleetAction, kind: "inputs" }, tag: { label: en.tag, kind: "name?" },
+      nodes: { label: en.targetNode, kind: "list:pick:node.list?" } },
+    effect: (_node, inputs) => en.fleetRunEffect(String(inputs.action || "status"), String(inputs.tag || en.fleetSelected)),
+    command: inputs => `ragon-admin admin-exec # fleet.run ${inputs.action || "status"}` };

@@ -76,15 +76,22 @@ fn words_json(words: &[&str]) -> String {
 
 /// `ragon <words>` typed in `dir`, without a terminal.
 fn ragon(dir: &Path, words: &[&str]) -> Run {
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
+    ended(started(dir, words, std::process::Stdio::null()))
+}
+
+fn started(dir: &Path, words: &[&str], stdin: std::process::Stdio) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().unwrap())
         .args(child_args())
         .current_dir(dir)
         .env(WORDS, words_json(words))
-        .stdin(std::process::Stdio::null())
+        .stdin(stdin)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+fn ended(child: std::process::Child) -> Run {
     let pid = child.id();
     let end = child.wait_with_output().unwrap();
     let out = String::from_utf8_lossy(&end.stdout).into_owned();
@@ -444,4 +451,197 @@ fn ragon_claude_offers_the_installer_and_runs_it_only_on_a_yes() {
     assert!(accepted.contains(question), "{accepted}");
     assert_eq!(std::fs::read_to_string(&asked).unwrap().trim(), "-fsSL https://claude.ai/install.sh", "{accepted}");
     assert!(client.is_file(), "{accepted}");
+}
+
+/// What a primary shows at its address: its id, its authority's certificate and a door under it.
+#[cfg(target_os = "linux")]
+struct Shown {
+    id: &'static str,
+    ca: String,
+    tls: std::sync::Arc<rustls::ServerConfig>,
+}
+
+#[cfg(target_os = "linux")]
+fn shown(id: &'static str) -> Shown {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
+
+    let mut params = CertificateParams::new(Vec::new()).unwrap();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.distinguished_name.push(DnType::CommonName, id);
+    let key = KeyPair::generate().unwrap();
+    let ca = params.clone().self_signed(&key).unwrap().pem();
+    let issuer = rcgen::Issuer::new(params, key);
+    let key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap().signed_by(&key, &issuer).unwrap();
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.der().clone()], rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into())
+        .unwrap();
+    Shown { id, ca, tls: std::sync::Arc::new(tls) }
+}
+
+/// A primary with accounts, over HTTPS on loopback. Another one can take its place at its address.
+#[cfg(target_os = "linux")]
+struct Primary {
+    now: std::sync::Arc<std::sync::Mutex<Shown>>,
+    /// The passwords sent to `/oauth/token`, each with the id of the primary that got it.
+    passwords: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Primary {
+    fn start(first: Shown) -> (String, Self) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let gate = format!("https://{}", listener.local_addr().unwrap());
+        let primary = Self { now: std::sync::Arc::new(std::sync::Mutex::new(first)), passwords: std::sync::Arc::default() };
+        let (now, passwords) = (primary.now.clone(), primary.passwords.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (now, passwords) = (now.clone(), passwords.clone());
+                std::thread::spawn(move || {
+                    let (id, ca, tls) = {
+                        let now = now.lock().unwrap();
+                        (now.id, now.ca.clone(), now.tls.clone())
+                    };
+                    let mut stream = rustls::StreamOwned::new(rustls::ServerConnection::new(tls).unwrap(), stream);
+                    let Some((head, body)) = request(&mut stream) else { return };
+                    let json = |value: serde_json::Value| ("200 OK", value.to_string());
+                    let (status, text) = match head.split(' ').take(2).collect::<Vec<_>>()[..] {
+                        ["GET", "/v1/models"] => json(serde_json::json!({"object": "list", "data": [{"id": "m", "object": "model", "max_model_len": 32768}]})),
+                        ["GET", "/ragon/v1/info"] => json(serde_json::json!({"node_id": id, "node_name": id, "primary_id": id, "primary_name": id, "accounts": true})),
+                        ["GET", "/ragon/v1/ca.pem"] => ("200 OK", ca),
+                        ["GET", "/ragon/v1/setup"] => json(serde_json::json!({"setup": false, "local": false, "node": id})),
+                        ["POST", "/oauth/token"] => {
+                            let asked: serde_json::Value = serde_json::from_str(&body).unwrap();
+                            passwords.lock().unwrap().push((id.to_string(), asked["password"].as_str().unwrap_or_default().to_string()));
+                            json(serde_json::json!({"id_token": id_token(), "access_token": "at", "refresh_token": "rt", "expires_in": 3600, "token_type": "Bearer"}))
+                        }
+                        _ => ("404 Not Found", "{}".to_string()),
+                    };
+                    let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+                    stream.conn.send_close_notify();
+                    let _ = stream.flush();
+                });
+            }
+        });
+        (gate, primary)
+    }
+
+    fn replace(&self, next: Shown) {
+        *self.now.lock().unwrap() = next;
+    }
+
+    /// Who got a password since the last call.
+    fn asked(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.passwords.lock().unwrap())
+    }
+}
+
+/// One request's head and body.
+#[cfg(target_os = "linux")]
+fn request(stream: &mut impl Read) -> Option<(String, String)> {
+    let mut read = Vec::new();
+    let mut buffer = [0; 4096];
+    loop {
+        if let Some(end) = read.windows(4).position(|end| end == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&read[..end]).into_owned();
+            let length = head.to_ascii_lowercase().lines().find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok()).unwrap_or(0);
+            if read.len() >= end + 4 + length {
+                return Some((head, String::from_utf8_lossy(&read[end + 4..]).into_owned()));
+            }
+        }
+        match stream.read(&mut buffer) {
+            Ok(got) if got > 0 => read.extend_from_slice(&buffer[..got]),
+            _ => return None,
+        }
+    }
+}
+
+/// An unsigned id token of the user `ann`.
+#[cfg(target_os = "linux")]
+fn id_token() -> String {
+    use base64::Engine as _;
+    let part = |value: serde_json::Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string());
+    let claims = serde_json::json!({"preferred_username": "ann", "https://api.openai.com/auth": {"chatgpt_plan_type": "user", "chatgpt_account_id": "uid-ann"}});
+    format!("{}.{}.sig", part(serde_json::json!({"alg": "none"})), part(claims))
+}
+
+/// Tracker #3046: the primary at a known address is another one. Until `login --reset-pin` trusts
+/// it, no password goes there; with `--certificate` only the certificate that was asked about is
+/// trusted, and without it the one shown now.
+#[cfg(target_os = "linux")]
+#[test]
+fn login_reset_pin_trusts_the_primary_that_took_the_place_of_the_known_one() {
+    use ragon_launcher::auth::pin;
+
+    let project = home().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let codex_home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+    let pinned = |id: &str| std::fs::read_to_string(pin::path(&codex_home, id)).ok().map(|pem| pin::fingerprint(&pem));
+    let sign_in = || {
+        let mut child = started(&project, &["login", "--username", "ann", "--password-stdin"], std::process::Stdio::piped());
+        // A login that is refused may end before it reads this.
+        let _ = child.stdin.take().unwrap().write_all(b"right\n");
+        ended(child)
+    };
+    let sent_to = |id: &str| vec![(id.to_string(), "right".to_string())];
+    let ok = |run: &Run| assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
+
+    let first = shown("first");
+    let first_mark = pin::fingerprint(&first.ca);
+    let (gate, primary) = Primary::start(first);
+    set_env("DREAMFERENCE_VLLM_HOST", &gate);
+    ok(&sign_in());
+    assert_eq!(primary.asked(), sent_to("first"));
+    assert_eq!(pinned("first"), Some(first_mark));
+
+    let second = shown("second");
+    let second_mark = pin::fingerprint(&second.ca);
+    primary.replace(second);
+    let refused = sign_in();
+    assert_ne!(refused.code, Some(0), "{}{}", refused.out, refused.err);
+    assert!(refused.err.contains("ragon login --reset-pin"), "{}{}", refused.out, refused.err);
+    let other = ragon(&project, &["login", "--reset-pin", "--certificate", &"0".repeat(64)]);
+    assert_ne!(other.code, Some(0), "{}{}", other.out, other.err);
+    assert!(other.err.contains("another certificate than the one you were asked about"), "{}{}", other.out, other.err);
+    assert_eq!(pinned("second"), None);
+    assert_eq!(primary.asked(), []);
+
+    let named = ragon(&project, &["login", "--reset-pin", "--certificate", &second_mark.to_ascii_uppercase()]);
+    ok(&named);
+    assert!(named.out.contains("The new certificate of 127.0.0.1 is remembered."), "{}", named.out);
+    assert_eq!(pinned("second"), Some(second_mark));
+    ok(&sign_in());
+    assert_eq!(primary.asked(), sent_to("second"));
+
+    let third = shown("third");
+    let third_mark = pin::fingerprint(&third.ca);
+    primary.replace(third);
+    let bare = ragon(&project, &["login", "--reset-pin"]);
+    ok(&bare);
+    assert!(bare.out.contains("The new certificate of 127.0.0.1 is remembered."), "{}", bare.out);
+    assert_eq!(pinned("third"), Some(third_mark));
+    ok(&sign_in());
+    assert_eq!(primary.asked(), sent_to("third"));
+}
+
+/// The update check, a terminal pet's art, feedback and plugin sharing.
+const VENDOR_SHUT: [&str; 4] =
+    ["check_for_update_on_startup=false", "tui.pet=\"disabled\"", "feedback.enabled=false", "features.plugin_sharing=false"];
+
+/// Tracker #3675: a session starts with the vendor's channels shut, as settings of the command
+/// line, which a project's `.codex/config.toml` cannot open again.
+#[test]
+fn a_session_start_shuts_the_vendor_s_channels() {
+    let project = machine();
+    write(&project.join(".codex/config.toml"), "check_for_update_on_startup = true\n\n[features]\nplugin_sharing = true\n");
+    for words in [&["exec", "hi"][..], &["hello"]] {
+        let args = ragon(&project, words).args();
+        for shut in VENDOR_SHUT {
+            assert!(args.lines().any(|arg| arg == shut), "{words:?} without {shut}:\n{args}");
+        }
+    }
 }

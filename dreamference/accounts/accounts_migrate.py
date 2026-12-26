@@ -10,7 +10,8 @@ import contextlib
 import json
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Final
 
 from dreamference.accounts.accounts_error import AccountsError
@@ -68,20 +69,27 @@ class AccountsMigrate:
     # ----- node primary -------------------------------------------------------------------
 
     @classmethod
-    def advertise(cls) -> None:
+    def advertise(cls) -> bool | None:
         """Rewrites the advertisement's `auth` record to match the choice (no-op if not advertised)."""
-        NodeServiceFile.update(auth_primary=NodeSettings.auth_primary())
+        return NodeServiceFile.update(auth_primary=NodeSettings.auth_primary())
 
     @classmethod
     def choose_primary(cls, primary: str | None) -> None:
         """Changes the role and reports when the previous Admin pairing was cleared."""
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
+        with NodeAdminRuntime.pin_lock() as pin:
+            cls._choose_under_lock(primary, pin)
+
+    @classmethod
+    def _choose_under_lock(cls, primary: str | None, pin: Path) -> None:
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
         try:
             former = NodeAdminRuntime.followed()
         except ValueError:
             former = ""
-        if NodeAdminRuntime.choose_primary(primary):
+        if NodeAdminRuntime.choose_under_lock(primary, pin):
             remedy = f" Pair this node again from {primary}." if primary else ""
             cls._say(f"Admin pairing from the old primary is cleared.{remedy}")
         # From here on the node follows the new one, and refuses nothing that would say this.
@@ -106,9 +114,21 @@ class AccountsMigrate:
         if args.primary_self and args.primary_id:
             cls._say("❌ Give a node id or --self, not both.")
             return 2
+        if args.primary_self or args.primary_id:
+            from dreamference.node.node_leave import NodeLeave
+
+            try:
+                NodeLeave.resume_switch()
+            except OSError as error:
+                cls._say(f"❌ {error}")
+                return 1
         own = NodeIdentity.read()
         if args.primary_self:
-            cls.choose_primary(None)
+            try:
+                cls.choose_primary(None)
+            except OSError as error:
+                cls._say(f"❌ {error}")
+                return 1
             cls.advertise()
             cls.follow_role()
             cls.provision_service_key(own)
@@ -149,7 +169,7 @@ class AccountsMigrate:
             return 1
         try:
             entry = cls.one_node(wanted, matches)
-            fingerprint = cls.pin(entry, fetch_ca)
+            fingerprint = cls._pin_for_command(entry, fetch_ca)
         except AccountsError as error:
             cls._say(f"❌ {error}")
             return 1
@@ -213,6 +233,15 @@ class AccountsMigrate:
         return entry
 
     @classmethod
+    def _pin_for_command(cls, entry: dict[str, str], fetch_ca: FetchCa | None) -> str:
+        try:
+            return cls.pin(entry, fetch_ca)
+        except OSError as error:
+            raise AccountsError(
+                f"Could not save the new primary ({error}); the old pairing was kept."
+            ) from error
+
+    @classmethod
     def pin(cls, entry: dict[str, str], fetch_ca: FetchCa | None = None) -> str:
         """Makes this node a secondary of the advertised `entry`: its CA, its id, the service.
 
@@ -224,6 +253,7 @@ class AccountsMigrate:
                 fetched, belongs to another node, or differs from the pinned one.
         """
         from dreamference.accounts.accounts_secondary import AccountsSecondary
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
         from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
         name = entry.get("name") or entry.get("node") or "?"
@@ -239,22 +269,52 @@ class AccountsMigrate:
             fingerprint = ModelGateTls.fingerprint(pem)
         except (OSError, ValueError) as error:
             raise AccountsError(f"The CA of {name} could not be pinned: {error}.") from error
-        path = AccountsSecondary.ca_path(node_id)
-        if path.is_file() and path.read_bytes().strip() != pem.strip():
-            raise AccountsError(
-                f"The certificate of {name} has changed. If the node was set up again, remove"
-                f" {path} and run this again."
-            )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.is_file():  # What a pin now gone had proven counts for nothing.
-            AccountsSecondary.machine_ca_path(node_id).unlink(missing_ok=True)
-        path.write_bytes(pem)
-        cls.register_node_key(entry, node_id)
-        cls.choose_primary(node_id)
-        ClusterName.remember(entry.get(CLUSTER_RECORD))
-        cls.advertise()
-        cls.follow_role()
+        with NodeAdminRuntime.pin_lock() as pin:
+            path = AccountsSecondary.ca_path(node_id)
+            if path.is_file() and path.read_bytes().strip() != pem.strip():
+                raise AccountsError(
+                    f"The certificate of {name} has changed. If the node was set up again, remove"
+                    f" {path} and run this again."
+                )
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.is_file():  # What a pin now gone had proven counts for nothing.
+                AccountsSecondary.machine_ca_path(node_id).unlink(missing_ok=True)
+                ModelGateTls.write_private(path, pem)
+            pending: list[str] = []
+            try:
+                cls._choose_under_lock(node_id, pin)
+            except OSError as error:
+                if NodeSettings.pinned_primary() != node_id:
+                    raise
+                pending.append(f"previous pairing cleanup ({error})")
+            with cls._record_failure(pending, "service key"):
+                cls.register_node_key(entry, node_id)
+            with cls._record_failure(pending, "cluster name"):
+                ClusterName.remember(entry.get(CLUSTER_RECORD))
+        cls._finish_pin(node_id, pending)
         return fingerprint
+
+    @classmethod
+    def _finish_pin(cls, node_id: str, pending: list[str]) -> None:
+        with cls._record_failure(pending, "advertisement"):
+            if cls.advertise() is False:
+                raise OSError("the service file could not be updated")
+        with cls._record_failure(pending, "role update"):
+            if remaining := cls.follow_role():
+                pending.append(remaining)
+        if pending:
+            raise AccountsError(
+                f"This node now follows {node_id}. Still to finish: {', '.join(pending)}."
+                f" Correct the problem and run `ragon-admin node primary {node_id}` again."
+            )
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _record_failure(pending: list[str], name: str) -> Iterator[None]:
+        try:
+            yield
+        except OSError as error:
+            pending.append(f"{name} ({error})")
 
     @classmethod
     def register_node_key(cls, entry: dict[str, str], primary_id: str) -> None:
@@ -292,7 +352,7 @@ class AccountsMigrate:
             )
 
     @classmethod
-    def follow_role(cls) -> None:
+    def follow_role(cls) -> str | None:
         """The accounts service and the gate's info follow a changed role at once (§7).
 
         Without this a node pinned after `server start` kept its primary-mode service, which
@@ -302,11 +362,22 @@ class AccountsMigrate:
         from dreamference.node.node_primary_only import NodePrimaryOnly
         from dreamference.vllm_server.model_gate import GATE_DIR, ModelGate
 
-        if AccountsService.follow_role():
-            cls._say("🔄 The accounts service follows the new role.")
-        if GATE_DIR.is_dir():
-            ModelGate.write_node_info()
-        NodePrimaryOnly.apply()
+        pending: list[str] = []
+        with cls._record_failure(pending, "accounts service"):
+            if AccountsService.follow_role():
+                cls._say("🔄 The accounts service follows the new role.")
+        with cls._record_failure(pending, "gate record"):
+            if GATE_DIR.is_dir():
+                ModelGate.write_node_info()
+        port_fault = None
+        with cls._record_failure(pending, "port settings"):
+            port_fault = NodePrimaryOnly.apply(reconcile=True)
+        if pending:
+            if port_fault:
+                pending.append(f"port settings ({port_fault})")
+            # Leave and promotion also call this method and rely on write errors propagating.
+            raise OSError(", ".join(pending))
+        return f"port settings ({port_fault})" if port_fault else None
 
     @classmethod
     def describe(cls, own: str | None) -> str:
@@ -389,7 +460,7 @@ class AccountsMigrate:
             return None
         entry = primaries[int(picked) - 1]
         try:
-            fingerprint = cls.pin(entry, fetch_ca)
+            fingerprint = cls._pin_for_command(entry, fetch_ca)
         except AccountsError as error:
             say(f"❌ {error} Run `ragon-admin node primary <node id>` later.")
             return None

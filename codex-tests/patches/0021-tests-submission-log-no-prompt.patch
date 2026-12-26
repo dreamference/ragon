@@ -1,0 +1,50 @@
+diff --git a/codex-rs/core/tests/suite/otel.rs b/codex-rs/core/tests/suite/otel.rs
+--- a/codex-rs/core/tests/suite/otel.rs
++++ b/codex-rs/core/tests/suite/otel.rs
+@@ -1471,3 +1471,46 @@
+         "user",
+     ));
+ }
++
++// Ragon (patch 0037): the submission log names the operation, never what the user typed.
++const RAGON_PROMPT_MARKER: &str = "RAGON-PROMPT-MARKER-5d1c9e";
++
++async fn submit_the_marked_prompt() {
++    let server = start_mock_server().await;
++    let response_mock = mount_sse_once(&server, sse(vec![ev_completed("done")])).await;
++    let TestCodex { codex, .. } = test_codex().build(&server).await.unwrap();
++    codex
++        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
++            text: format!("please read {RAGON_PROMPT_MARKER}"),
++            text_elements: Vec::new(),
++        }]))
++        .await
++        .unwrap();
++    wait_for_event(&codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
++    // The prompt did go through the session to the model.
++    let request = response_mock.single_request().body_json().to_string();
++    assert!(
++        request.contains(RAGON_PROMPT_MARKER),
++        "the prompt never reached the model"
++    );
++}
++
++#[tokio::test]
++#[traced_test]
++async fn the_submission_log_holds_no_prompt_text() {
++    submit_the_marked_prompt().await;
++    logs_assert(|lines: &[&str]| {
++        // At every level; the request to the model is logged with its size (patch 0081).
++        if let Some(line) = lines.iter().find(|line| line.contains(RAGON_PROMPT_MARKER)) {
++            return Err(format!("a log line holds the prompt: {line}"));
++        }
++        // The submission loop did log the submission.
++        if !lines
++            .iter()
++            .any(|line| line.contains("Submission") && line.contains("operation="))
++        {
++            return Err("expected a Submission log line with the operation".to_string());
++        }
++        Ok(())
++    });
++}

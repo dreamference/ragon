@@ -338,6 +338,7 @@ def test_a_file_that_ends_its_pytest_costs_neither_the_others_nor_the_count(tmp_
         "test_b_red.py": "def test_red():\n    assert 0\n\ndef test_green():\n    pass\n",
         "test_c_empty.py": "",
         "test_c_skipped.py": "import pytest\n\npytest.skip('elsewhere', allow_module_level=True)\n",
+        "test_c_warned.py": "import warnings\n\nwarnings.warn('nothing to run here')\n",
         "test_d_green.py": "def test_one():\n    pass\n\ndef test_two():\n    pass\n",
     }.items():
         (work / "tests" / name).write_text(text, encoding="utf-8")
@@ -346,13 +347,15 @@ def test_a_file_that_ends_its_pytest_costs_neither_the_others_nor_the_count(tmp_
     result = _run_suite_step(work, runner_temp, c_temp, summary, files)
     assert result.returncode == 1, result.stdout + result.stderr
     total = (
-        "TOTAL 3 passed, 1 failed, 0 errors, 1 skipped; 5 files, 3 red, 1 of them without a count"
+        "TOTAL 3 passed, 1 failed, 0 errors, 1 skipped; 6 files, 4 red, 1 of them without a count"
     )
     for told in (result.stdout, summary.read_text(encoding="utf-8")):
         assert "UNFINISHED tests/test_a_killed.py (exit 1)" in told
         assert "FAILED tests/test_b_red.py::test_red" in told
         # A file in which nothing ran and nothing was skipped proves nothing (#2832).
         assert "RED tests/test_c_empty.py (exit 5)" in told
+        # So does one whose last line counts only a warning (#3831).
+        assert "RED tests/test_c_warned.py (exit 5)" in told
         assert "RED tests/test_c_skipped.py" not in told
         assert total in told
     # No part may be empty and green.

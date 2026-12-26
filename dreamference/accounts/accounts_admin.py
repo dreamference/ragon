@@ -320,9 +320,10 @@ class AccountsAdmin:
         """The node's first account makes it the primary, as at the sign-in screen (§8.6)."""
         from dreamference.accounts.accounts_migrate import AccountsMigrate
         from dreamference.node.node_identity import NodeIdentity
+        from dreamference.node.node_primary_only import NodePrimaryOnly
         from dreamference.node.node_settings import NodeSettings
 
-        if NodeSettings.pinned_primary():
+        if NodeSettings.pinned_primary() or NodePrimaryOnly.on():
             return
         try:
             AccountsMigrate.migrate(store, NodeIdentity.read() or "", [])

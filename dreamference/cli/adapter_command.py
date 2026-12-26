@@ -11,6 +11,7 @@ import importlib
 import inspect
 import json
 import sys
+import tempfile
 from pathlib import Path
 from typing import Final
 
@@ -111,7 +112,11 @@ class AdapterCommand:
             help="Train a LoRA adapter on a repository's own history (stages; --dry-run changes nothing)",
         )
         train.add_argument("name", help="The adapter's name (the run's folder name)")
-        train.add_argument("--repo", required=True, help="The git repository to learn from")
+        train.add_argument(
+            "--repo",
+            required=True,
+            help="The git repository to learn from: a folder, or forge:OWNER/NAME on this node's Forge",
+        )
         train.add_argument("--test-cmd", default=None, help="The repository's test command")
         train.add_argument("--language", default=None, help="The repository's main language")
         train.add_argument(
@@ -374,12 +379,12 @@ class AdapterCommand:
         Returns:
             int: The exit code.
         """
+        if args.dry_run:
+            return cls._dry_run(args)
         checked = cls._preflight(args)
         if isinstance(checked, int):
             return checked
         run, host, repo, training, holdout = checked
-        if args.dry_run:
-            return cls._plan(args, run, host, len(training), len(holdout))
         stage = args.stage or run.next_stage()
         if args.stage is None and run.state()["done"] and not args.resume:
             print(f"❌ The run {args.name!r} exists: add --resume, or pick another name.")
@@ -403,6 +408,23 @@ class AdapterCommand:
         if stage == STAGE_DATA:
             return cls._write_tasks(run, training, holdout)
         return cls._dispatch(stage, run, host)
+
+    @classmethod
+    def _dry_run(cls, args: argparse.Namespace) -> int:
+        """Print the plan, and leave the checkout that this node keeps of a Forge repository alone.
+
+        Args:
+            args: The parsed `train` arguments.
+
+        Returns:
+            int: The exit code.
+        """
+        with tempfile.TemporaryDirectory(prefix="ragon-train-plan-") as scratch:
+            checked = cls._preflight(args, Path(scratch))
+        if isinstance(checked, int):
+            return checked
+        run, host, _, training, holdout = checked
+        return cls._plan(args, run, host, len(training), len(holdout))
 
     @classmethod
     def _write_tasks(
@@ -435,23 +457,28 @@ class AdapterCommand:
 
     @classmethod
     def _preflight(
-        cls, args: argparse.Namespace
+        cls, args: argparse.Namespace, checkout: Path | None = None
     ) -> "int | tuple[AdapterTrainRun, str | None, Path, tuple[TaskCandidate, ...], tuple[TaskCandidate, ...]]":
         """Check the arguments, the egress gate and the repository.
 
         Args:
             args: The parsed `train` arguments.
+            checkout: Where a repository of the Forge is checked out; None for the kept one.
 
         Returns:
             An exit code when the run must stop, else the run, the trainer host, the repository
             and the training and hold-out tasks.
         """
         from dreamference.config.airgapped_resolver import AIRGAPPED_OFF, AirgappedResolver
+        from dreamference.forge.forge_repositories import CHECKOUT_PREFIX, ForgeRepositories
 
         try:
             host = cls._trainer_host(args.trainer)
             run = AdapterTrainRun(args.name)
-            repo = Path(args.repo).expanduser()
+            if args.repo.startswith(CHECKOUT_PREFIX):
+                repo = ForgeRepositories.checkout(args.repo.removeprefix(CHECKOUT_PREFIX), checkout)
+            else:
+                repo = Path(args.repo).expanduser()
             if not (repo / ".git").exists():
                 raise ValueError(f"{repo} is not a git repository")
         except ValueError as error:

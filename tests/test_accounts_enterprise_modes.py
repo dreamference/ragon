@@ -235,7 +235,7 @@ def test_required_refuses_a_users_reset_and_gives_the_link_back(p):
     with pytest.raises(AccountsError, match="Use company sign-in"):
         invites(p).redeem_reset(secret, "fresh-" + USER_PW)
     p.state.set_state("mode", "optional")
-    assert invites(p).redeem_reset(secret, "fresh-" + USER_PW) == {"username": "ann"}
+    assert invites(p).redeem_reset(secret, "fresh-" + USER_PW)["username"] == "ann"
 
 
 def test_required_keeps_an_admins_reset(p):
@@ -244,7 +244,7 @@ def test_required_keeps_an_admins_reset(p):
     p.store.db.commit()
     link = invites(p).reset("root", "ivy", hand_over=True, step_up=True)["once"]
     required(p)
-    assert invites(p).redeem_reset(link.split("=", 1)[1], "new-" + USER_PW) == {"username": "ivy"}
+    assert invites(p).redeem_reset(link.split("=", 1)[1], "new-" + USER_PW)["username"] == "ivy"
 
 
 # ----- approvals -------------------------------------------------------------------------------

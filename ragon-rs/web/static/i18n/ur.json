@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{host} پر {app} آپ کے Ragon اکاؤنٹ سے لاگ اِن ہونا چاہتی ہے۔",
   "access.js.authorizeApp": "{app} آپ کے Ragon اکاؤنٹ سے لاگ اِن ہونا چاہتی ہے۔",
   "access.js.allowNamed": "{app} کی اجازت دیں",
-  "access.js.wrongAccount": "یہ ragon web کسی دوسرے اکاؤنٹ سے تعلق رکھتا ہے۔"
+  "access.js.wrongAccount": "یہ ragon web کسی دوسرے اکاؤنٹ سے تعلق رکھتا ہے۔",
+  "access.invite.pageTitle": "اپنا پاس ورڈ چنیں - Ragon",
+  "access.invite.heading": "اپنا پاس ورڈ چنیں",
+  "access.invite.inviteIntro": "اس نوڈ پر اپنے اکاؤنٹ کے لیے نام اور پاس ورڈ چنیں۔",
+  "access.invite.resetIntro": "اپنے اکاؤنٹ کے لیے نیا پاس ورڈ چنیں۔ آپ کے کھلے سیشن ختم ہو جائیں گے۔",
+  "access.invite.codeIntro": "اپنے دعوت نامے کا کوڈ درج کریں، یا ملا ہوا لنک کھولیں۔",
+  "access.invite.repeat": "پاس ورڈ دوبارہ درج کریں",
+  "access.invite.save": "پاس ورڈ مقرر کریں",
+  "access.invite.next": "جاری رکھیں",
+  "access.invite.notEncrypted": "یہ پتہ انکرپٹڈ نہیں ہے، اس لیے یہاں پاس ورڈ سیٹ نہیں کیا جا سکتا۔ کسی منتظم سے نیا لنک مانگیں۔",
+  "access.js.inviteInvalid": "یہ لنک یا کوڈ درست نہیں، استعمال ہو چکا ہے یا اس کی میعاد ختم ہو گئی ہے۔ نیا مانگیں۔",
+  "access.js.inviteLimited": "بہت زیادہ کوششیں ہوئیں۔ چند منٹ انتظار کریں اور دوبارہ کوشش کریں۔",
+  "access.js.inviteName": "نام 1 سے 32 حروف، ہندسوں، نقطوں، انڈر اسکور یا ہائفن پر مشتمل ہوتا ہے۔",
+  "access.js.invitePassword": "یہ پاس ورڈ استعمال نہیں ہو سکتا۔ 12 سے 256 حروف استعمال کریں اور عام پاس ورڈ سے بچیں۔",
+  "access.js.inviteMismatch": "دونوں پاس ورڈ ایک جیسے نہیں ہیں۔",
+  "access.js.inviteCompany": "اس کے بجائے اپنے کمپنی اکاؤنٹ سے لاگ اِن کریں۔",
+  "access.js.inviteDone": "آپ کا پاس ورڈ مقرر ہو گیا ہے۔ {name} کے طور پر لاگ اِن کریں۔",
+  "access.js.inviteElsewhere": "آپ کا پاس ورڈ مقرر ہو گیا ہے۔ اپنے آلے پر Ragon ایپ میں یا ragon login سے {name} کے طور پر لاگ اِن کریں۔"
 }

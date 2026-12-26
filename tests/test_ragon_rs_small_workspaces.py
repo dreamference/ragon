@@ -20,7 +20,7 @@ PRINTF = re.compile(r"printf '(\[workspace\].*?)' >", re.S)
 
 def _written_workspaces() -> dict[str, dict]:
     found = {}
-    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+    for path in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
         for match in HEREDOC.finditer(path.read_text(encoding="utf-8")):
             found[path.name] = tomllib.loads(textwrap.dedent(match[2]))
     script = ROOT / "scripts/advise_p1_gate.sh"

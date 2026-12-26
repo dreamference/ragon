@@ -21,6 +21,7 @@ FILES = (
     "tests/test_ragon_old_outputs_built.py",
     "tests/test_home_settings.py",
     "tests/test_ragon_compat_offline.py",
+    "tests/test_ragon_vendor_egress_built.py",
 )
 
 
@@ -36,7 +37,7 @@ def _index(name: str) -> int:
     return found[0]
 
 
-def test_one_step_runs_the_four_files_under_the_gate_and_cannot_be_skipped() -> None:
+def test_one_step_runs_the_files_under_the_gate_and_cannot_be_skipped() -> None:
     assert _index("Build ragon") < _index(STEP) < _index("Package")
     step = _steps()[_index(STEP)]
     assert "if" not in step and "continue-on-error" not in step

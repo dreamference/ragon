@@ -30,7 +30,7 @@ Ragon can also open a change in the editor's own diff view. This is new and swit
 ide_native_diffs = true
 ```
 
-To be asked before every edit, choose **Read only** in the message box. When Ragon asks to apply a change, run **Ragon: Open native diff** from the Command Palette. Then use the check mark or the cross above the diff to accept or decline it. If the file has unsaved edits, save or revert them first.
+To be asked before every edit, choose **Read only** in the message box. When Ragon asks to apply a change, run **Ragon: Open native diff** from the Command Palette. Then use the check mark or the cross above the diff to accept or decline it. If the file has unsaved edits, save or revert them first. The check mark is there only when the diff shows everything Ragon asks for. It is not there while two diffs of several files are side by side. In these cases, answer in the Ragon panel.
 
 ![A proposed change to cart.py in the VS Code diff view, beside the Ragon view that asks whether to apply it.](assets/ide/vscode-diff.png){ width="1280" height="800" loading="lazy" }
 

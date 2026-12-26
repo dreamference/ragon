@@ -647,6 +647,17 @@ pub fn evaluate(repo: &Repo, settings: &Settings) -> Vec<Submodule> {
     evaluate_with(repo, max_files(repo, settings), &choices(repo))
 }
 
+/// The decisions for the main checkout, which the graph is built from, when asked in `repo`'s own
+/// worktree: `settings` may be a file of that worktree, inside the repository all the same.
+pub fn evaluate_main(repo: &Repo, settings: &Settings) -> Vec<Submodule> {
+    let main = Repo {
+        root: repo.main_root.clone(),
+        main_root: repo.main_root.clone(),
+        is_git: repo.is_git,
+    };
+    evaluate_with(&main, max_files(repo, settings), &choices(repo))
+}
+
 /// [`evaluate`] with the size guard and the user's choices given.
 pub fn evaluate_with(
     repo: &Repo,

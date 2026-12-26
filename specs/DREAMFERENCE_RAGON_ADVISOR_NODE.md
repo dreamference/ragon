@@ -324,6 +324,10 @@ The advisor node is a DGX Spark only in 0.9.11: the large models are measured an
 Requirement:
 - **ADV-P1.** On each platform's gate box a session with a stub advisor consults, receives the answer and, with the stub made slow, ends its wait at the limit.
 
+### 7.1 Three Macs
+
+`[features] advisor_mac_chain` (off by default) spreads one model over three paired Macs, one stage each. The rules of the pair hold for it: the keys of the pairing, one answer at a time, a healthy advisor only while every stage is. A session that gets no answer goes on and says so in one sentence. Speed and memory are measured later; the switch stays off until 120 recorded answers come back the same.
+
 ## 8. Fleet and install
 
 - The advisor box is provisioned as any further DGX Spark in the fleet (RAGON_FLEET): first-boot wizard, `node provision`, pairing. The install adds no software specific to the advisor; the model is the assignment.

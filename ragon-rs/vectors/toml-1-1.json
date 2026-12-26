@@ -142,6 +142,18 @@
       "toml": "a = { b = [ c =\n 1 ] }\n"
     },
     {
+      "name": "a bare carriage return in a comment before a line that joins",
+      "toml": "a = { b = # one\rtwo\n 1 }\n"
+    },
+    {
+      "name": "a bare carriage return in a comment before the equals sign",
+      "toml": "a = { b # one\rtwo\n = 1 }\n"
+    },
+    {
+      "name": "a bare carriage return in a comment",
+      "toml": "a = 1 # one\rtwo\n"
+    },
+    {
       "name": "only a comma",
       "toml": "a = { , }\n"
     },

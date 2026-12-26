@@ -669,11 +669,11 @@ class NodeServe:
         # A probe key pairs nothing yet, so no stage is set up with it.
         removed = "" if tag.startswith(PAIRING_PROBE_PREFIX) else tag
 
-        def recorded(stage: "OwnStage") -> str:
-            key = stage.peer_key()
-            return cls.key_tag(key) if key else ""
-
         root = Path.home() / STATE_REL
+
+        def recorded(stage: "OwnStage") -> set[str]:
+            return {cls.key_tag(key) for key in stage.peer_keys(root)}
+
         held = pairing or contextlib.nullcontext()
         return LinkAuthorization.interval(root, removed, recorded, end=end, wipe=wipe, pairing=held)
 
@@ -743,19 +743,60 @@ class NodeServe:
             return True
 
     @classmethod
+    def token_tags(cls) -> set[str]:
+        """Reads the tags with a wipe token while the caller owns the keys lock."""
+        try:
+            lines = cls.wipe_tokens().read_text().splitlines()
+        except FileNotFoundError:
+            return set()
+        return {line.partition(" ")[0] for line in lines if line}
+
+    @classmethod
+    def retire_tag(cls, tag: str, primary: str | None) -> None:
+        """Retires the token and SSH line independently, preserving the replacement pairing."""
+        with cls.keys_lock():
+            keys = cls.paired_keys()
+            if tag in keys and keys[tag] == primary:
+                return
+            failures = []
+            try:
+                cls._drop_wipe_token(tag, remove_empty=True)
+            except OSError as error:
+                failures.append(str(error))
+        if tag in keys:
+            try:
+                cls._retire_key(tag, primary)
+            except OSError as error:
+                failures.append(str(error))
+        with cls.keys_lock():
+            keys = cls.paired_keys()
+            if tag in keys and keys[tag] == primary:
+                return
+            if tag in keys or tag in cls.token_tags():
+                raise OSError(", ".join(failures) or "pairing is still authorized")
+
+    @classmethod
+    def _retire_key(cls, tag: str, primary: str | None) -> None:
+        with cls.stage_ended(tag), cls.keys_lock():
+            if cls.paired_keys().get(tag) != primary:
+                cls._drop_authorized_key(tag)
+
+    @classmethod
     def revoke_all(cls) -> int:
         """Removes every pairing key of this node, staged ones included; the user's own lines stay.
 
         Returns:
             int: How many were removed.
         """
-        try:
-            lines = cls.authorized_keys().read_text(encoding="utf-8").splitlines()
-        except FileNotFoundError:
-            return 0
-        tags = {key.tag for line in lines if (key := KeyLine.read(line))}
+        tags = cls.paired_keys()
         for tag in tags:
-            cls.revoke_push(tag) if PAIRING_PROBE_PREFIX not in tag else cls.unauthorize(tag)
+            if tag.startswith(PAIRING_PROBE_PREFIX):
+                cls.unauthorize(tag)
+            else:
+                cls.drop_push(tag)
+        with cls.keys_lock():
+            # A lost authorized_keys file can leave wipe tokens with no matching line.
+            cls.wipe_tokens().unlink(missing_ok=True)
         return len(tags)
 
     @classmethod
@@ -787,14 +828,16 @@ class NodeServe:
         return True
 
     @classmethod
-    def _drop_wipe_token(cls, tag: str) -> None:
+    def _drop_wipe_token(cls, tag: str, *, remove_empty: bool = False) -> None:
         with cls.keys_lock():
             path = cls.wipe_tokens()
             if not path.is_file():
                 return
             lines = path.read_text().splitlines(keepends=True)
             kept = [line for line in lines if not line.startswith(f"{tag} ")]
-            if kept != lines:
+            if remove_empty and kept != lines and not kept:
+                path.unlink()
+            elif kept != lines:
                 staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
                 staging.write_text("".join(kept))
                 staging.chmod(0o600)
@@ -1278,8 +1321,22 @@ class NodeServe:
             "mem_available": available,
             "mem_total": total,
             "runner": NightShiftQueue.runner_holder(),
-            FOLLOWS: NodeSettings.pinned_primary(),
+            FOLLOWS: cls._follows(),
         }
+
+    @staticmethod
+    def _follows() -> str | None:
+        """The primary this node follows, also without a role; empty when its key names nobody."""
+        from dreamference.node.node_admin_hop import NodeAdminHop
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        if NodeSettings.auth_primary():
+            return NodeSettings.pinned_primary()
+        try:
+            named = NodeAdminRuntime.followed()
+        except (OSError, ValueError):
+            return ""
+        return named if named or NodeAdminHop.primary_key_path().is_file() else None
 
     @classmethod
     def linger(cls) -> bool | None:

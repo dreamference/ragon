@@ -62,7 +62,19 @@ beforeEach(() => {
 });
 afterEach(() => close());
 
+/** Presses Continue until `there`, at most once a step: a loop without an end hangs vitest (#3992). */
+function nextUntil(there: () => boolean): void {
+  for (let pressed = 0; pressed < total && !there(); pressed += 1) press("first-run.next");
+  expect(there(), "Continue no longer advances").toBe(true);
+}
+
 describe("first-run setup through the Admin shell", () => {
+  it("fails, and does not hang, when Continue stops advancing (#3992)", () => {
+    press("first-run.start");
+    host.addEventListener("click", (event) => event.stopPropagation(), true);
+    expect(() => nextUntil(() => !control("first-run.next"))).toThrow("Continue no longer advances");
+  });
+
   it("resumes a postponed setup after a restart, finishes, and stops offering it", () => {
     expect(offered()).toBe(true);
     press("first-run.start");
@@ -77,7 +89,7 @@ describe("first-run setup through the Admin shell", () => {
     expect(stepRows()[0]).toContain(t.done);
     expect(stepRows()[1]).toContain(t.skipped);
 
-    while (control("first-run.next")) press("first-run.next");
+    nextUntil(() => !control("first-run.next"));
     press("first-run.finish");
     expect(wizardOpen()).toBe(false);
     expect(offered()).toBe(false);
@@ -143,7 +155,7 @@ describe("first-run setup through the Admin shell", () => {
 
   it("shows how to go on for the role that is chosen, and only for that one", () => {
     press("first-run.start");
-    while (FIRST_RUN_STEPS[saved()?.step ?? 0].id !== "role") press("first-run.next");
+    nextUntil(() => FIRST_RUN_STEPS[saved()?.step ?? 0].id === "role");
     const radio = (name: string) => control(`first-run.role.${name}`) as HTMLInputElement;
     const body = () => host.querySelector(".admin-first-run")!.textContent!;
     const primaryText = t.primaryNow(primaryName);

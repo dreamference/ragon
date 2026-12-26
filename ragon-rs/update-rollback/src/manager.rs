@@ -98,6 +98,13 @@ impl Control<'_> {
     /// ends with the returned file.
     pub fn start(&self, folder: &Path) -> Result<File> {
         let admission = stopping::admit(self.layout, folder)?;
+        self.start_stopped()?;
+        Ok(admission)
+    }
+
+    /// Start them in the version that the record names. While rollback is set up or that is undone, that is
+    /// the one at the old paths.
+    pub fn start_stopped(&self) -> Result<()> {
         let stopped = stopping::stopped(self.layout)?.unwrap_or_default();
         for service in self.all()? {
             if stopped.contains(&service.name) && !matches!(service.now, Running::Yes(_)) {
@@ -107,17 +114,17 @@ impl Control<'_> {
                     .map_err(|why| format!("{} did not start: {why}", service.name))?;
             }
         }
-        Ok(admission)
+        Ok(())
     }
 
-    /// Whether the version in `folder` works: its programs start, and every service of it runs, the
+    /// Whether the version `entry` works: its programs start, and every service of it runs, the
     /// model server with an answer. After a start it gets the time to come up, and has to stay.
-    pub fn healthy(&self, folder: &Path, started: bool) -> bool {
-        stopping::healthy(self.patience, started, || self.look(folder))
+    pub fn healthy(&self, entry: &Entry, started: bool) -> bool {
+        stopping::healthy(self.patience, started, || self.look(entry))
     }
 
     /// The process of every service that should run, or what is wrong.
-    fn look(&self, folder: &Path) -> Result<Vec<u32>> {
+    fn look(&self, entry: &Entry) -> Result<Vec<u32>> {
         let stopped = stopping::stopped(self.layout)?;
         let mut processes = Vec::new();
         for service in self.all()? {
@@ -134,20 +141,18 @@ impl Control<'_> {
                 return Err(format!("{} runs without its lock", service.name));
             }
             if stopping::is_node(&service.args) {
-                let generation = Entry::Generation(folder.into());
                 let args = service
                     .args
                     .iter()
-                    .map(|arg| moved(self.layout, &generation, arg));
+                    .map(|arg| moved(self.layout, entry, arg));
                 let args = args.collect::<Result<_>>()?;
                 answers(&mut stopping::status_of_node(args))?;
             }
             processes.push(id);
         }
         for (part, program) in [("client", "ragon.exe"), ("node", r"bin\ragon.exe")] {
-            let part = folder.join(part);
-            if part.exists() {
-                answers(Command::new(part.join(program)).arg("--version"))?;
+            if let Some(folder) = self.layout.part(entry, part) {
+                answers(Command::new(folder.join(program)).arg("--version"))?;
             }
         }
         Ok(processes)

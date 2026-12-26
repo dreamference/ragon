@@ -30,3 +30,24 @@ regex-lite = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9.5"
+# One form for names macOS keeps in two (a letter and its accent, composed or not).
+unicode-normalization = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+# Process containment (`contain.rs`) and opens that follow no link.
+libc = "0.2.182"
+
+[target.'cfg(windows)'.dependencies]
+# Files opened, moved and removed relative to a folder that is held open (`folder.rs`).
+windows-sys = { version = "0.52", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+] }

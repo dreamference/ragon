@@ -148,6 +148,7 @@ impl Node {
             },
             previous: None,
             activated: 0,
+            since: None,
             operation: None,
             target: None,
             operation_id: String::new(),
@@ -158,6 +159,9 @@ impl Node {
             result: String::new(),
             leftovers: Vec::new(),
             boot: None,
+            copy: Default::default(),
+            prepared: false,
+            tried: None,
             watchdog: None,
         };
         let record = serde_json::to_vec(&record).unwrap();
@@ -165,6 +169,10 @@ impl Node {
     }
 
     fn rescue(&self, args: &[&str]) -> (i32, String) {
+        self.rescue_with(args, |_| Ok(()))
+    }
+
+    fn rescue_with(&self, args: &[&str], trusted: fn(&std::path::Path) -> Result<()>) -> (i32, String) {
         let mut out = Vec::new();
         let mut io = Io {
             input: &mut std::io::empty(),
@@ -174,7 +182,7 @@ impl Node {
         let manager = self.manager;
         let code = rescue::run_on(
             &self.folders,
-            |_| Ok(()),
+            trusted,
             &|machine| with(machine, manager),
             args,
             &mut io,
@@ -265,6 +273,8 @@ fn what_cannot_get_a_guard_stays_as_it_was_and_the_answer_says_why() {
     assert_eq!(node.manager.command("Other"), r"C:\other.exe run");
     refused("missing", "starts no installed program");
     for state in [
+        State::Kept,
+        State::Fallback,
         State::Claimed,
         State::Held,
         State::Checking,
@@ -287,4 +297,20 @@ fn what_cannot_get_a_guard_stays_as_it_was_and_the_answer_says_why() {
     drop(lock);
     fs::remove_file(node.layout().record()).unwrap();
     refused(NIGHT, "");
+}
+
+#[test]
+fn the_single_service_guard_checks_the_saved_definitions_before_changing_one() {
+    let node = Node::new();
+    let trusted = |path: &std::path::Path| {
+        if path.ends_with("services") {
+            Err("untrusted service definitions".into())
+        } else {
+            Ok(())
+        }
+    };
+    let (code, said) = node.rescue_with(&[&format!("--guard={NIGHT}")], trusted);
+    assert_eq!(code, 1);
+    assert!(said.contains("untrusted service definitions"), "{said}");
+    assert_eq!(node.manager.command(NIGHT), node.night);
 }

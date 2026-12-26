@@ -7,6 +7,7 @@ containers, networks, volumes, services and listeners are small files under $FAK
 `server stop` is the product's own code, run against those stand-ins.
 """
 
+import errno
 import os
 import re
 import shutil
@@ -619,6 +620,12 @@ def test_a_box_that_cannot_be_looked_at_is_refused(box, broken, named):
     assert _changes(tmp) == []
 
 
+def _names_holder(text, address, number):
+    """Whether this process is named as the one that holds the port on that address, wherever it stands in the list."""
+    mine = rf"{re.escape(address)}:{number} users:\(\([^()]*\bpid={os.getpid()},"
+    return re.search(rf"port {number} is held: (?:.*,)?{mine}", text) is not None
+
+
 @linux_only
 @pytest.mark.parametrize("offset", [0, 10000, 10200], ids=["public", "engine", "link"])
 @pytest.mark.parametrize("address", ["127.0.0.1", "127.0.0.2"])
@@ -631,8 +638,39 @@ def test_a_real_listener_is_found_on_any_address_and_its_process_named(box, addr
         url = f"http://127.0.0.1:{number - offset}"
         out = _run({**env, "FAKE_REAL_SS": real}, tmp, "--engine-url", url)
     assert out.returncode != 0
-    assert f"port {number} is held: {address}:{number} users:((" in out.stdout, out.stdout
-    assert f"pid={os.getpid()}," in out.stdout
+    assert _names_holder(out.stdout, address, number), out.stdout
+    assert _changes(tmp) == []
+
+
+def _one_number_twice():
+    """One port number held on two loopback addresses; another number where a test beside this one has it."""
+    for _ in range(50):
+        held = socket.create_server(("127.0.0.2", 0))
+        number = held.getsockname()[1]
+        try:
+            return held, socket.create_server(("127.0.0.1", number)), number
+        except OSError as error:
+            held.close()
+            if error.errno != errno.EADDRINUSE:
+                raise
+    raise AssertionError("no port number is free on both loopback addresses")
+
+
+@linux_only
+def test_each_holder_of_one_port_number_is_named(box):
+    # `ss` lists by address, so the holder asked for is not always the first (tracker #3843).
+    env, _, tmp = box
+    held, also, number = _one_number_twice()
+    with held, also:
+        out = _run(
+            {**env, "FAKE_REAL_SS": shutil.which("ss")},
+            tmp,
+            "--engine-url",
+            f"http://127.0.0.1:{number}",
+        )
+    assert out.returncode != 0
+    for address in ("127.0.0.1", "127.0.0.2"):
+        assert _names_holder(out.stdout, address, number), out.stdout
     assert _changes(tmp) == []
 
 

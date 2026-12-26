@@ -275,12 +275,22 @@ export interface RevertedTurn {
 }
 
 /**
+ * What a `fileChange` entry did to its file. An entry may name no operation, or one this version does not
+ * know: it is "unknown", never taken for an edit, and never the end of the window (tracker #3967).
+ */
+export function changeOperation(change: { kind?: { type?: string } | null }): "add" | "delete" | "update" | "unknown" {
+  const type = change.kind?.type;
+  return type === "add" || type === "delete" || type === "update" ? type : "unknown";
+}
+
+/**
  * A `fileChange` item's change as diff lines. The server sends a unified diff only for an edited file; for a
  * file it added or deleted, `diff` is the file's whole text, where a list's "- " is not a line taken away.
  */
-export function changeDiff(change: { kind: { type: string }; diff: string }): string {
-  const sign = change.kind.type === "add" ? "+" : change.kind.type === "delete" ? "-" : "";
-  if (!sign || !change.diff) return change.diff;
+export function changeDiff(change: { kind?: { type?: string } | null; diff?: string }): string {
+  const operation = changeOperation(change);
+  const sign = operation === "add" ? "+" : operation === "delete" ? "-" : "";
+  if (!sign || !change.diff) return change.diff ?? "";
   return change.diff.replace(/\n$/, "").split("\n").map((line) => sign + line).join("\n");
 }
 
@@ -288,18 +298,25 @@ export function changeDiff(change: { kind: { type: string }; diff: string }): st
  * Revert's question for `turns[index]`, which removes it and every later turn and undoes its diff.
  * The diff holds only the edits the agent made with its own tools: what a shell command it ran
  * wrote is in no diff, so the question says so when any removed turn ran one (`commandExecution`).
+ * Nor does Revert undo what the later turns changed: only the diff of `turns[index]` is applied.
  */
 export function revertQuestion(turns: RevertedTurn[], index: number): string {
   const later = turns.length - 1 - index;
   const removed = turns.slice(index);
   const what = `${later > 0 ? `this turn and the ${later} after it` : "this turn"} from the chat`;
   // The engine sends no diff for an edit it could not record: the completed `fileChange` item still says one happened.
-  const unrecorded = turns[index]?.items.some((item) => item.type === "fileChange" && item.status === "completed");
+  const edited = (turn: RevertedTurn | undefined) => turn?.items.some((item) => item.type === "fileChange" && item.status === "completed");
+  // It sends an empty one when the edits cancelled out, and also when it lost track after an earlier diff.
   const files = turns[index]?.diff?.trim() ? " and undo the file changes it made"
-    : unrecorded ? "; it changed files, but they cannot be undone here, so the edits stay on disk"
+    : edited(turns[index]) ? (turns[index].diff === null
+      ? "; it changed files, but they cannot be undone here, so the edits stay on disk"
+      : "; it edited files, but no change is recorded that could be undone here (the edits cancelled out, or they were not recorded), so files stay as they are")
     : "; it made no file changes this window knows of, so files stay as they are";
   const shell = removed.some((turn) => turn.items.some((item) => item.type === "commandExecution"))
     ? ` Changes made by shell commands in ${later > 0 ? "these turns" : "this turn"} are not undone.`
     : "";
-  return `Remove ${what}${files}?${shell} The conversation cannot be brought back from here.`;
+  const kept = turns.slice(index + 1).some((turn) => turn.diff?.trim() || edited(turn))
+    ? ` File changes made by the ${later > 1 ? `${later} turns` : "turn"} after it are not undone.`
+    : "";
+  return `Remove ${what}${files}?${kept}${shell} The conversation cannot be brought back from here.`;
 }

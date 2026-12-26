@@ -91,20 +91,19 @@ def test_no_plugin_list_stub_is_answered_by_the_gate(monkeypatch):
     assert ModelGateCompat.stub("plugins", user) is not None
 
 
-def test_a_platform_without_sigkill_terminates_the_container_processes(tmp_path, monkeypatch):
-    procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n")
-    sent = []
+def test_a_platform_without_sigkill_leaves_the_kill_to_docker(tmp_path, monkeypatch):
+    """Such a platform has no cgroup.kill either; the container is stopped by its ID."""
+    sent, asked = [], []
     monkeypatch.delattr(signal, "SIGKILL", raising=False)
     monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: sent.append((pid, sig)))
     wd = MemoryPressureWatchdog("test-container")
-    wd._cgroup_procs = str(procs)
-    wd._direct_kill_ok = True
+    wd._cgroup = str(tmp_path)
+    wd._probe_direct_kill()
     wd._container_id = "abc123"
-    monkeypatch.setattr(wd, "_docker_api", lambda *a, **k: True)
+    monkeypatch.setattr(wd, "_docker_api", lambda *a, **k: asked.append(a) or True)
     monkeypatch.setattr(psi_watchdog.subprocess, "run", lambda *a, **k: None)
-    wd._kill()
-    assert sent == [(4242, signal.SIGTERM)]
+    assert wd._kill() is True
+    assert sent == [] and asked == [(psi_watchdog.DOCKER_KILL_ACTION,)]
 
 
 def test_on_windows_the_adapter_link_is_made_to_a_directory(tmp_path, monkeypatch):

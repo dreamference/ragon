@@ -13,6 +13,7 @@ from typing import IO, Final
 
 from dreamference.advisor.link_binding import LINK_FILES
 from dreamference.advisor.own_stage import OwnStage
+from dreamference.advisor.registered_stage import RegisteredStage
 from dreamference.advisor.stage_stop_error import StageStopError
 from dreamference.advisor.stage_unproven_error import StageUnprovenError
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
@@ -49,6 +50,10 @@ LEFT_OVER: Final[str] = (
 )
 STOPPED: Final[str] = (
     " The Advisor stage on this node was stopped and its setup kept: run {how} to start it."
+)
+ACCESS_STAYS: Final[str] = (
+    "The access list of {folder} still allows the service's account something, by an entry that "
+    "somebody else made or that a tool joined from setup's own two, so that entry was left as it is."
 )
 START: Final[str] = "`ragon-admin advisor start`"
 SETUP: Final[str] = "the Advisor setup"
@@ -94,7 +99,7 @@ class LinkAuthorization:
         cls,
         root: Path,
         removed: str,
-        recorded: Callable[[OwnStage], str],
+        recorded: Callable[[OwnStage], set[str]],
         *,
         end: bool,
         wipe: bool = False,
@@ -111,7 +116,7 @@ class LinkAuthorization:
         Args:
             root: The advisor directory.
             removed: The node whose pairing ends; "" when no stage can be set up with it.
-            recorded: Gives the node that the setup recorded, and "" when it kept none.
+            recorded: Gives the nodes that the setup recorded; empty when it kept none.
             end: Clear the setup too. Else it is kept and can be started again.
             wipe: This profile's data goes too, so its stage stops whichever node is the peer.
             pairing: The lock under which a new pairing with the node is saved, if this box keeps
@@ -272,7 +277,7 @@ class LinkAuthorization:
 
     @staticmethod
     def _proved(
-        root: Path, removed: str, recorded: Callable[[OwnStage], str], *, wipe: bool = False
+        root: Path, removed: str, recorded: Callable[[OwnStage], set[str]], *, wipe: bool = False
     ) -> tuple[OwnStage, bool]:
         """The setup and the stage here, and whether the removal takes them away.
 
@@ -283,22 +288,23 @@ class LinkAuthorization:
             stage = OwnStage(root)
         except OSError as error:
             raise StageStopError(f"Could not check the advisor stage: {error}") from error
-        peer, anothers = "", stage.anothers()
+        peers: set[str] = set()
+        anothers = stage.anothers()
         try:
             if stage.whole() and not wipe:
-                peer = recorded(stage)
+                peers = recorded(stage)
         except (OSError, UnicodeError) as error:
             if not anothers:
                 raise StageStopError(f"Could not check the advisor stage: {error}") from error
         if anothers:
             if wipe:
                 raise StageStopError(ANOTHERS_MODEL)
-        elif stage.here and not (stage.ours() and (peer or wipe)):
+        elif stage.here and not (stage.ours() and (peers or wipe)):
             raise StageUnprovenError
-        return stage, wipe or (bool(peer) and peer == removed and stage.whole())
+        return stage, wipe or (removed in peers and stage.whole())
 
     @classmethod
-    def _stop(cls, root: Path, removed: str, recorded: Callable[[OwnStage], str]) -> str:
+    def _stop(cls, root: Path, removed: str, recorded: Callable[[OwnStage], set[str]]) -> str:
         """Stops the stage if it is of the removed pairing, and keeps its setup.
 
         Returns:
@@ -313,7 +319,7 @@ class LinkAuthorization:
 
     @classmethod
     def _end(
-        cls, root: Path, removed: str, recorded: Callable[[OwnStage], str], *, wipe: bool
+        cls, root: Path, removed: str, recorded: Callable[[OwnStage], set[str]], *, wipe: bool
     ) -> None:
         """Stops the stage as `_stop` does, then clears its credentials and its record.
 
@@ -330,7 +336,7 @@ class LinkAuthorization:
                 if stage.here or not stage.service:
                     stage.stop()
                 if stage.service:
-                    stage.service.uninstall(stage.recorded())
+                    cls._deregister(stage.service, stage.recorded())
         elif stage.left_over():
             sys.stderr.write(f"⚠️  {LEFT_OVER}\n")
         if not its:
@@ -349,6 +355,11 @@ class LinkAuthorization:
         others.desktop_again()
         if not wipe:
             others.turn_on_again()
+
+    @staticmethod
+    def _deregister(service: WindowsServiceManager, stage: RegisteredStage) -> None:
+        if folder := service.uninstall(stage):
+            sys.stderr.write(f"⚠️  {ACCESS_STAYS.format(folder=folder)}\n")
 
     @staticmethod
     @contextmanager

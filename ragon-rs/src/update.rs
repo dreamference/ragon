@@ -40,6 +40,7 @@ use sha2::Digest;
 use sha2::Sha256;
 
 use crate::release_signature;
+use ragon_update_rollback::{Installed, Release};
 
 /// Where releases are published. `RAGON_RELEASE_REPO` overrides it, e.g. for a fork.
 pub const RELEASE_REPO: &str = "dreamference/ragon";
@@ -337,8 +338,8 @@ fn node_older(node: &crate::node_update::NodeInstall, tag: &str) -> bool {
 }
 
 /// Whether `ragon update` reads release `tag`'s signed sums for the installed node, before it may
-/// return early: a node older than the release, or one on it whose tree describes no sidecars or has no
-/// telemetry exporter (the state the updater from before them leaves). Whether the release has sidecars for it is known
+/// return early: a node older than the release, or one on it whose tree describes no sidecars, lacks the
+/// program of one or has no telemetry exporter (the state the updater from before them leaves). Whether the release has sidecars for it is known
 /// only from the signed sums ([`node_still_due`]), so the asset list alone never ends the run.
 fn node_due(node: &crate::node_update::NodeInstall, tag: &str) -> bool {
     node_older(node, tag) || crate::node_update::lacks_release_sidecars(node, tag, true) || node_lacks_exporter(node, tag)
@@ -361,6 +362,19 @@ fn node_still_due(
     node_older(node, tag)
         || crate::node_update::lacks_release_sidecars(node, tag, has())
         || node_lacks_exporter(node, tag) && exporter
+}
+
+/// What the node in a copy of the installed version lacks of its own release: the telemetry exporter, and,
+/// for a Windows node (its programs in `bin`), the sidecars. With a copy kept (`ragon update
+/// --set-up-rollback`) the node's old folder is not the install, so this is the only node to look at.
+/// Sidecars that cannot be read are an error, never missing ones.
+fn copy_lacks(node: &Path) -> anyhow::Result<(bool, bool)> {
+    let bin = node.join("bin");
+    if !bin.is_dir() {
+        return Ok((!node.join(EXPORT_COMMAND).is_file(), false));
+    }
+    let whole = crate::node_update::sidecars_whole(&bin).context("could not tell what this node lacks; nothing was installed")?;
+    Ok((!bin.join(format!("{EXPORT_COMMAND}.exe")).is_file(), !whole))
 }
 
 fn say_current(decision: &Decision, latest: &str) {
@@ -871,10 +885,30 @@ pub(crate) fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The app that the record beside `install_dir` names, whether or not it is still there.
-pub(crate) fn recorded_app(install_dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(install_dir.parent()?.join(APP_RECORD)).ok()?;
-    Some(parse_app_record(&text)?.path)
+/// The app that the record beside `install_dir` names, also when it was removed since; `None` without a
+/// record. Only "not found" says that something is not there. Whatever else keeps the answer from being
+/// known is an error (tracker #1858).
+pub(crate) fn recorded_app(install_dir: &Path) -> anyhow::Result<Option<PathBuf>> {
+    /// Also a link to nothing is an error.
+    fn is_there(path: &Path) -> std::io::Result<bool> {
+        match path.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+            Ok(_) => path.metadata().map(|_| true),
+        }
+    }
+    let Some(file) = install_dir.parent().map(|parent| parent.join(APP_RECORD)) else { return Ok(None) };
+    let of_file = || file.display().to_string();
+    if !is_there(&file).with_context(of_file)? {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&file).with_context(of_file)?;
+    let lines = text.trim_start_matches('\u{feff}').lines();
+    let paths = lines.filter(|line| line.trim().starts_with("path=")).count();
+    let app = parse_app_record(&text).map(|record| record.path).filter(|app| paths == 1 && app.is_absolute());
+    let app = app.with_context(|| format!("{} does not name one app", file.display()))?;
+    is_there(&app).with_context(|| app.display().to_string())?;
+    Ok(Some(app))
 }
 
 /// The installers' record of the desktop app, when this is a Mac or Windows and the app is still
@@ -992,9 +1026,10 @@ struct ReleaseSource {
     generations: Option<PathBuf>,
     /// Whether the installed desktop app is running; production asks the machine ([`app_is_running`]).
     app_running: fn() -> bool,
-    /// A test's release target and Mac node; production finds both itself.
+    /// A test's release target and nodes; production finds them itself.
     target: Option<String>,
     mac_node: Option<crate::mac_node_update::MacNode>,
+    windows_node: Option<crate::node_update::NodeInstall>,
 }
 
 impl ReleaseSource {
@@ -1012,8 +1047,15 @@ impl ReleaseSource {
             app_running: app_is_running,
             target: None,
             mac_node: None,
+            windows_node: None,
         })
     }
+}
+
+/// What [`update_release`] finds out about this machine first, for the tests of update_rollback.rs.
+#[cfg(test)]
+pub(crate) fn look_up_for_update() -> anyhow::Result<()> {
+    ReleaseSource::github().map(|_| ())
 }
 
 async fn update_release() -> anyhow::Result<()> {
@@ -1045,6 +1087,251 @@ pub(crate) fn asset_download_url(asset: &serde_json::Value, authenticated: bool)
     } else {
         non_empty("browser_download_url").or_else(|| non_empty("url"))
     }
+}
+
+/// What the installed release puts on this machine, for the set-up of update rollback
+/// (update_rollback.rs). It is downloaded and checked again, because nothing on the machine says of every
+/// program which version it is.
+pub(crate) fn installed_release(installed: &Installed, version: &str) -> anyhow::Result<Release> {
+    let source = ReleaseSource {
+        api: api_base(),
+        install_dir: None,
+        extra_keys: Vec::new(),
+        offer_prerelease: true,
+        running: RAGON_VERSION,
+        here: None,
+        generations: None,
+        app_running: app_is_running,
+        target: None,
+        mac_node: None,
+        windows_node: None,
+    };
+    installed_release_from(source, crate::airgapped::resolve(None).level, installed, version)
+}
+
+fn installed_release_from(
+    source: ReleaseSource,
+    level: ragon_airgapped::Level,
+    installed: &Installed,
+    version: &str,
+) -> anyhow::Result<Release> {
+    if level == ragon_airgapped::Level::On {
+        bail!(
+            "this machine is air-gapped, and only the release itself shows whether every installed program is of \
+             version {version}"
+        );
+    }
+    // The caller answers a command and is no async function, but it runs inside the runtime of one.
+    std::thread::scope(|scope| {
+        let fetched = scope.spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            runtime.block_on(fetch_installed_release(&source, installed, version))
+        });
+        fetched.join().unwrap_or_else(|_| bail!("the download stopped"))
+    })
+    .with_context(|| format!("the release {version} could not be compared with what is installed"))
+}
+
+async fn fetch_installed_release(
+    source: &ReleaseSource,
+    installed: &Installed,
+    version: &str,
+) -> anyhow::Result<Release> {
+    let target = target().context("there are no release builds for this system")?;
+    let repo = std::env::var("RAGON_RELEASE_REPO")
+        .ok()
+        .filter(|repo| !repo.is_empty())
+        .unwrap_or_else(|| RELEASE_REPO.to_string());
+    let token = if source.install_dir.is_none() { github_token(&repo) } else { None };
+    let mut client = reqwest::Client::builder()
+        .user_agent(format!("ragon/{version}"))
+        .connect_timeout(Duration::from_secs(15));
+    if source.install_dir.is_some() {
+        client = client.no_proxy().timeout(Duration::from_secs(15));
+    }
+    let client = client.build()?;
+    let get = |url: &str, accept: &str| {
+        let request = client.get(url).header("Accept", accept);
+        match &token {
+            Some(token) if sends_token(url) => request.bearer_auth(token),
+            _ => request,
+        }
+    };
+    // By its tag: a release candidate is never the latest, and may be installed all the same.
+    let url = format!("{}repos/{repo}/releases/tags/v{version}", source.api);
+    let response = get(&url, "application/vnd.github+json").send().await.context("could not reach GitHub")?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        bail!("no published release v{version} found in {repo}");
+    }
+    let release: serde_json::Value = response.error_for_status()?.json().await?;
+    let tag = release["tag_name"].as_str().unwrap_or_default();
+    if tag.trim_start_matches('v') != version {
+        bail!("GitHub answered with the release {tag:?}");
+    }
+    let assets: HashMap<&str, &str> = release["assets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|asset| Some((asset["name"].as_str()?, asset_download_url(asset, token.is_some())?)))
+        .collect();
+    let download = |name: String| {
+        let request = assets.get(name.as_str()).map(|&url| get(url, "application/octet-stream"));
+        async move {
+            let request = request.with_context(|| format!("release {tag} has no {name}"))?;
+            println!("📥 {name}");
+            let response = request.send().await?.error_for_status()?;
+            anyhow::Ok(response.bytes().await?.to_vec())
+        }
+    };
+    let mut trusted = release_signature::trusted_keys()?;
+    trusted.extend(source.extra_keys.iter().copied());
+    let [ragon_asset, host_asset, sums_asset] = asset_names(&target);
+    let (all_sums, target_sums, _) =
+        verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true).await?;
+    let signed = sums_named_once(release_signature::SUMS_ASSET, &all_sums)?;
+    let sums = sums_named_once(&sums_asset, &target_sums)?;
+    let ragon = (ragon_asset, installed_name("ragon"));
+    let binaries = fetch_binaries(&assets, &download, &sums, &sums_asset, &target, tag, ragon, host_asset).await?;
+
+    let mut found = Release::new(version);
+    for (name, bytes) in &binaries {
+        found.add_bytes(&format!("client/{name}"), bytes);
+    }
+    // A mirror is the asset itself, so its digest is in the signed list.
+    if let Some(sum) = signed.get(PLUGIN_MIRROR_ASSET) {
+        found.add(PLUGIN_MIRROR_ASSET, sum);
+        found.add(&format!("node-{PLUGIN_MIRROR_ASSET}"), sum);
+    }
+    // No installer signs the app again or changes a file of it.
+    if installed.app.as_ref().is_some_and(|app| !matches!(app.try_exists(), Ok(false))) {
+        if cfg!(windows) {
+            add_app_files(&mut found, version, std::env::consts::ARCH, &download, &signed).await?;
+        } else if cfg!(target_os = "macos") {
+            add_mac_app(&mut found, version, std::env::consts::ARCH, &download, &signed, &run_tool).await?;
+        }
+    }
+    if installed.node.is_some() {
+        // As an update puts the release into a copy of the installed node.
+        let work = tempfile::Builder::new().prefix("ragon-release-").tempdir()?;
+        let copy = work.path();
+        std::fs::create_dir(copy.join("node"))?;
+        if cfg!(windows) {
+            let live = crate::node_update::installed().context("the record of this node is missing")?;
+            crate::node_update::put_into_copy(copy, &live, tag, &assets, &download, &all_sums, &binaries).await?;
+        } else {
+            let engine = crate::mac_node_update::fetch_engine(tag, &assets, &download, &all_sums).await?;
+            crate::mac_node_update::put_into_copy(copy, &binaries[0].1, &binaries, &engine)?;
+            // Whoever installs writes this list of the other files, each in its own order; no release has it.
+            std::fs::remove_file(copy.join("engine").join(crate::install_record::ENGINE_NAME))?;
+        }
+        for part in ["node", "engine", ragon_update_rollback::SIDECAR_MODELS] {
+            let folder = copy.join(part);
+            if folder.is_dir() {
+                found.add_folder(part, &folder).map_err(anyhow::Error::msg)?;
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The checksums of `list`, called `asset`. A list that says two things of one file says nothing of it, and a
+/// map would keep the later one without a word.
+fn sums_named_once(asset: &str, list: &[u8]) -> anyhow::Result<HashMap<String, String>> {
+    let text = String::from_utf8_lossy(list);
+    let mut seen = std::collections::HashSet::new();
+    for name in text.lines().filter_map(|line| line.split_whitespace().nth(1)) {
+        if !seen.insert(name.trim_start_matches('*')) {
+            bail!("{asset} names {name} twice");
+        }
+    }
+    Ok(parse_sums(&text))
+}
+
+/// The asset `name` of the release, if it is the one that the signed sums name.
+async fn signed_asset<F, Fut>(name: &str, download: &F, signed: &HashMap<String, String>) -> anyhow::Result<Vec<u8>>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    let expected = signed.get(name).with_context(|| format!("SHA256SUMS has no checksum for {name}"))?;
+    let bytes = download(name.to_string()).await?;
+    if hex_sha256(&bytes) != *expected {
+        bail!("{name} does not match its checksum in SHA256SUMS");
+    }
+    Ok(bytes)
+}
+
+/// The release's list of the files in its Windows app (release/windows-app-files.ps1), for an
+/// architecture as `std::env::consts` names it.
+fn app_files_asset(version: &str, arch: &str) -> String {
+    let arch = if arch == "aarch64" { "arm64" } else { "x64" };
+    format!("ragon-desktop-{version}-windows-{arch}.files")
+}
+
+/// Adds the files of the Windows app to `found`, from the list that the signed sums cover. Whether the list
+/// has what every app has is for `Release` to say.
+async fn add_app_files<F, Fut>(
+    found: &mut Release,
+    version: &str,
+    arch: &str,
+    download: &F,
+    signed: &HashMap<String, String>,
+) -> anyhow::Result<()>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    let asset = app_files_asset(version, arch);
+    let list = String::from_utf8(signed_asset(&asset, download, signed).await?)?;
+    let mut seen = std::collections::HashSet::new();
+    for line in list.lines() {
+        // Not `parse_sums`: the name of a file may have a space.
+        let (digest, name) = line
+            .split_once("  ")
+            .filter(|(digest, name)| {
+                let is_inside = |part: &str| !matches!(part, "" | "." | "..") && !part.contains(['\\', ':']);
+                digest.len() == 64
+                    && digest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                    && name.split('/').all(is_inside)
+            })
+            .with_context(|| format!("{asset} has the line {line:?}"))?;
+        // Windows takes `Ragon.exe` and `ragon.exe` for one file.
+        if !seen.insert(name.to_lowercase()) {
+            bail!("{asset} names {name} twice");
+        }
+        found.add(&format!("app/{name}"), digest);
+    }
+    Ok(())
+}
+
+/// Adds the files of the Mac app to `found`, from the disk image that the signed sums cover: the updater
+/// and a person copy the app out of it as it is. The app's own seal shows only that it is whole, and
+/// anybody can seal another one (tracker #1858).
+async fn add_mac_app<F, Fut>(
+    found: &mut Release,
+    version: &str,
+    arch: &str,
+    download: &F,
+    signed: &HashMap<String, String>,
+    run: &dyn Fn(&str, &[&OsStr]) -> anyhow::Result<()>,
+) -> anyhow::Result<()>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    let of_this_mac = |name: &&str| {
+        desktop_app_asset([*name], "macos", arch).is_some() && desktop_app_version(name) == Some(version)
+    };
+    let images: Vec<&str> = signed.keys().map(String::as_str).filter(of_this_mac).collect();
+    let [image] = images[..] else {
+        bail!("SHA256SUMS names {} disk images with the desktop app of {version} for this Mac", images.len());
+    };
+    let work = tempfile::Builder::new().prefix("ragon-release-app-").tempdir()?;
+    let dmg = work.path().join("Ragon.dmg");
+    std::fs::write(&dmg, signed_asset(image, download, signed).await?)?;
+    let app = work.path().join("Ragon.app");
+    install_app_from_dmg(&dmg, work.path(), &app, run)?;
+    found.add_folder("app", &app).map_err(anyhow::Error::msg)
 }
 
 /// Brings the installation to the latest release and returns that version, or `None` if nothing was due.
@@ -1180,11 +1467,17 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         test_before_version();
         mend_version(install_dir, &exe_name, named).await;
     }
+    // The copy is of the running version, so it is looked at only when that is the latest release.
+    let (copy_exporter, copy_sidecars) = stage
+        .and_then(Path::parent)
+        .map(|copy| copy.join("node"))
+        .filter(|node| version_decision == Decision::UpToDate && node.is_dir())
+        .map_or(Ok((false, false)), |node| copy_lacks(&node))?;
     if should_short_circuit_before_manifest(
         &version_decision,
         sibling_missing,
         app.is_some(),
-        has_node(&node),
+        has_node(&node) || copy_exporter || copy_sidecars,
     ) {
         say_current(&version_decision, latest);
         return Ok(None);
@@ -1244,13 +1537,15 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
 
     let mut trusted = release_signature::trusted_keys()?;
     trusted.extend(source.extra_keys.iter().copied());
-    let (all_sums, sums, signed_sums) =
+    let (all_sums, target_sums, signed_sums) =
         verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true)
             .await?;
+    let sums = parse_sums(&String::from_utf8_lossy(&target_sums));
 
     // The node kept for the signed sums: on the release without sidecars or the exporter, it is updated
     // only when the release has them: one without would be installed again in every run.
-    let lacks_exporter = mac.as_ref().is_some_and(|mac| !mac_node_older(mac, tag))
+    let lacks_exporter = copy_exporter
+        || mac.as_ref().is_some_and(|mac| !mac_node_older(mac, tag))
         || node
             .as_ref()
             .is_some_and(|node| node_lacks_exporter(node, tag));
@@ -1258,7 +1553,12 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     let node = node.filter(|node| node_still_due(node, tag, &assets, &all_sums, exporter));
     let mac = mac.filter(|mac| mac_node_older(mac, tag) || exporter);
     let has_node = |node: &Option<crate::node_update::NodeInstall>| node.is_some() || mac.is_some();
-    if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), has_node(&node)) {
+    let sidecar_archive = crate::node_update::sidecar_asset(tag);
+    let copy_due = copy_exporter && exporter
+        || copy_sidecars
+            && (assets.contains_key(sidecar_archive.as_str())
+                || parse_sums(&String::from_utf8_lossy(&all_sums)).contains_key(&sidecar_archive));
+    if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), has_node(&node) || copy_due) {
         say_current(&version_decision, latest);
         return Ok(None);
     }
@@ -1301,10 +1601,10 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
                 "⬆️  Ragon {latest} is missing {missing_command}; installing release {tag}"
             );
             binaries_due = true;
-        } else if app.is_none() && !has_node(&node) && !mirror_wanted {
+        } else if app.is_none() && !has_node(&node) && !mirror_wanted && !copy_due {
             println!("✅ Ragon {latest} is the latest release.");
             return Ok(None);
-        } else if app.is_none() && !has_node(&node) {
+        } else if app.is_none() && !has_node(&node) && mirror_wanted {
             println!("⬆️  Ragon {latest} has no plugin mirror; adding the release's {PLUGIN_MIRROR_ASSET}");
         } else {
             println!(
@@ -1312,6 +1612,11 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
                 if has_node(&node) { "the node" } else { "the desktop app" }
             );
         }
+    }
+
+    if copy_due {
+        println!("⬆️  the node is on {latest} without all of its programs; installing the release's again");
+        binaries_due = true;
     }
 
     // The desktop app, downloaded and checked against the signed SHA256SUMS with everything else,
@@ -1366,11 +1671,13 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     // The node stages the release's own ragon.exe, whatever the client's file is called.
     // A node in the copy is part of the same version.
     let node_copy = stage.and_then(Path::parent).filter(|copy| binaries_due && copy.join("node").is_dir());
+    let windows = system_of(&target) == "windows";
+    let node_name = |name: &str| if windows && !name.ends_with(".exe") { format!("{name}.exe") } else { name.to_string() };
     let node_binaries: Vec<(String, Vec<u8>)> = if has_node(&node) || node_copy.is_some() {
         binaries
             .iter()
             .enumerate()
-            .map(|(i, (name, bytes))| (if i == 0 { installed_name("ragon") } else { name.clone() }, bytes.clone()))
+            .map(|(i, (name, bytes))| (node_name(if i == 0 { "ragon" } else { name }), bytes.clone()))
             .collect()
     } else {
         Vec::new()
@@ -1420,8 +1727,8 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         }
     };
     if let (Some(copy), Some((_, ragon))) = (node_copy, binaries.first()) {
-        if cfg!(windows) {
-            let live = crate::node_update::installed().context("the record of this node is missing; nothing was installed")?;
+        if windows {
+            let live = source.windows_node.clone().or_else(crate::node_update::installed).context("the record of this node is missing; nothing was installed")?;
             crate::node_update::put_into_copy(copy, &live, tag, &assets, &download, &all_sums, &node_binaries).await?;
         } else {
             let engine = crate::mac_node_update::fetch_engine(tag, &assets, &download, &all_sums).await?;
@@ -1853,7 +2160,8 @@ pub fn check_manifest_runner_consistency(
 }
 
 /// Downloads and verifies the release's `SHA256SUMS`, `SHA256SUMS.sig` and per-target
-/// `.sha256sums` against `trusted`, checking runner-manifest consistency before any install.
+/// `.sha256sums` against `trusted`, checking runner-manifest consistency before any install. Returns the
+/// bytes of `SHA256SUMS`, those of the per-target list, and the checksums of the first.
 async fn verify_target_manifests<F, Fut>(
     assets: &HashMap<&str, &str>,
     download: &F,
@@ -1862,7 +2170,7 @@ async fn verify_target_manifests<F, Fut>(
     target: &str,
     trusted: &[[u8; 32]],
     announce_stdout: bool,
-) -> anyhow::Result<(Vec<u8>, HashMap<String, String>, HashMap<String, String>)>
+) -> anyhow::Result<(Vec<u8>, Vec<u8>, HashMap<String, String>)>
 where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
@@ -1883,10 +2191,10 @@ where
         announce_stdout,
     )
     .await?;
-    let sums = parse_sums(&String::from_utf8(sums_bytes)?);
+    let sums = parse_sums(std::str::from_utf8(&sums_bytes)?);
     let signed_sums = parse_sums(&String::from_utf8_lossy(&all_sums));
     check_manifest_runner_consistency(&sums, &signed_sums, sums_asset, target)?;
-    Ok((all_sums, sums, signed_sums))
+    Ok((all_sums, sums_bytes, signed_sums))
 }
 
 /// Installs `ragon-automation-run-one` beside this executable before the Linux scheduler starts
@@ -2378,8 +2686,9 @@ where
     if !assets.contains_key(sums_asset.as_str()) {
         bail!("release {tag} has no {sums_asset}; it carries no ragon build for {target}");
     }
-    let (_, sums, signed_sums) =
+    let (_, target_sums, signed_sums) =
         verify_target_manifests(assets, download, tag, &sums_asset, target, trusted, false).await?;
+    let sums = parse_sums(&String::from_utf8_lossy(&target_sums));
     if !release_carries_sibling(command, &sums, &signed_sums, assets, target) {
         return Ok(false);
     }
@@ -4563,6 +4872,23 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_node_in_the_copy_is_seen_without_its_exporter_or_sidecars() {
+        let copy = tempfile::tempdir().unwrap();
+        let node = copy.path().join("node");
+        std::fs::create_dir_all(node.join("bin/sidecars")).unwrap();
+        assert_eq!(copy_lacks(&node).unwrap(), (true, true));
+        std::fs::write(node.join("bin").join(format!("{EXPORT_COMMAND}.exe")), "x").unwrap();
+        assert_eq!(copy_lacks(&node).unwrap(), (false, true));
+        std::fs::write(node.join("bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        assert_eq!(copy_lacks(&node).unwrap(), (false, true), "described, but its program is not there");
+        std::fs::create_dir_all(node.join("bin/voice")).unwrap();
+        std::fs::write(node.join("bin/voice/ragon-voice.exe"), "x").unwrap();
+        assert_eq!(copy_lacks(&node).unwrap(), (false, false));
+        std::fs::write(node.join("bin/sidecars/voice.json"), "{").unwrap();
+        assert!(copy_lacks(&node).is_err(), "what cannot be read is not missing");
+    }
+
+    #[test]
     fn a_node_the_old_updater_left_on_the_release_without_its_sidecars_is_updated_again() {
         // Review rv3/rv4: the updater from before the sidecars staged the client and the engine and
         // recorded the new tag. `ragon update` must not take that node for current before it has
@@ -4602,6 +4928,8 @@ mod tests {
         // A node with sidecars on the release is current before and after.
         std::fs::create_dir_all(root.join("current/bin/sidecars")).unwrap();
         std::fs::write(root.join("current/bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        std::fs::create_dir_all(root.join("current/bin/voice")).unwrap();
+        std::fs::write(root.join("current/bin/voice/ragon-voice.exe"), "0.9.11").unwrap();
         // #2640: but not without the telemetry exporter, which that updater did not know either, when the
         // release has one (`carries_exporter`).
         assert!(node_due(&node, "v0.9.11"));
@@ -4808,6 +5136,145 @@ mod tests {
             assert!(error.contains("the node was not updated"), "the Mac node's update ran: {error}");
         }
     }
+
+    /// The answer of `load`, a loader of the app's files, for a release that carries `assets`.
+    fn loaded(
+        assets: &[(&str, &[u8])],
+        sums: &str,
+        load: impl AsyncFnOnce(
+            &mut super::Release,
+            &dyn Fn(String) -> futures::future::BoxFuture<'static, anyhow::Result<Vec<u8>>>,
+            &std::collections::HashMap<String, String>,
+        ) -> anyhow::Result<()>,
+    ) -> Result<super::Release, String> {
+        let assets: std::collections::HashMap<String, Vec<u8>> =
+            assets.iter().map(|(name, bytes)| ((*name).to_string(), bytes.to_vec())).collect();
+        let download = |name: String| -> futures::future::BoxFuture<'static, anyhow::Result<Vec<u8>>> {
+            let bytes = assets.get(&name).cloned();
+            Box::pin(async move { bytes.ok_or_else(|| anyhow::anyhow!("release v0.9.12 has no {name}")) })
+        };
+        let mut found = super::Release::new("0.9.12");
+        let added = super::sums_named_once("SHA256SUMS", sums.as_bytes())
+            .and_then(|signed| futures::executor::block_on(load(&mut found, &download, &signed)));
+        added.map(|()| found).map_err(|error| format!("{error:#}"))
+    }
+
+    /// Tracker #1979: the measure for the programs of an installed Windows app.
+    #[test]
+    fn the_windows_app_is_compared_with_the_list_in_the_signed_sums() {
+        assert_eq!(super::app_files_asset("0.9.12-rc.1", "aarch64"), "ragon-desktop-0.9.12-rc.1-windows-arm64.files");
+        let asset = super::app_files_asset("0.9.12", "x86_64");
+        let digest = |text: &str| super::hex_sha256(text.as_bytes());
+        let list = format!("{}  Ragon.exe\n{}  resources/a name.dll\n", digest("app"), digest("library"));
+        let signed = |list: &str| format!("{}  {asset}\n", digest(list));
+        let fetch = |carried: Option<&str>, sums: &str| {
+            let assets: Vec<(&str, &[u8])> = carried.map(|list| (&*asset, list.as_bytes())).into_iter().collect();
+            loaded(&assets, sums, async |found, download, signed| {
+                super::add_app_files(found, "0.9.12", "x86_64", &download, signed).await
+            })
+        };
+        let mut expected = super::Release::new("0.9.12");
+        expected.add_bytes("app/Ragon.exe", b"app");
+        expected.add_bytes("app/resources/a name.dll", b"library");
+        assert_eq!(fetch(Some(&list), &signed(&list)), Ok(expected));
+        for (carried, sums, why) in [
+            (None, &*signed(&list), "has no ragon-desktop"),
+            (Some(&*list), "", "no checksum"),
+            (Some("other"), &signed(&list), "does not match"),
+            (Some(&list), &format!("{}{}", signed("other"), signed(&list)), "twice"),
+        ] {
+            let error = fetch(carried, sums).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        }
+        // Signed all the same, and no list of the files of one app.
+        let one = digest("app");
+        for (list, why) in [
+            ("other".to_string(), "has the line"),
+            (format!("{one} Ragon.exe\n"), "has the line"),
+            (format!("{}  Ragon.exe\n", &one[..63]), "has the line"),
+            (format!("{}  Ragon.exe\n", one.to_uppercase()), "has the line"),
+            (format!("{one}  \n"), "has the line"),
+            (format!("{one}  ../Ragon.exe\n"), "has the line"),
+            (format!("{one}  /Ragon.exe\n"), "has the line"),
+            (format!("{one}  resources\\ragon.exe\n"), "has the line"),
+            (format!("{one}  C:/Ragon.exe\n"), "has the line"),
+            (format!("{one}  Ragon.exe\n{}  Ragon.exe\n", digest("older")), "twice"),
+            (format!("{one}  Ragon.exe\n{one}  ragon.EXE\n"), "twice"),
+        ] {
+            let error = fetch(Some(&list), &signed(&list)).unwrap_err();
+            assert!(error.contains(why), "{list:?}: {error}");
+        }
+        // On a Mac the comparison asks for the seal and for the files of a Mac app.
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Ragon");
+        let files = [("Ragon.exe", "MZ app"), ("resources/ragon.exe", "MZ launcher"), ("resources/app.version", "0.9.12\n")];
+        std::fs::create_dir_all(app.join("resources")).unwrap();
+        for (name, text) in files.into_iter().chain([("Uninstall Ragon.exe", "MZ")]) {
+            std::fs::write(app.join(name), text).unwrap();
+        }
+        let folders = ragon_update_rollback::Folders {
+            generations: dir.path().join("generations"),
+            state: dir.path().join("state"),
+        };
+        let installed = super::Installed { app: Some(app.clone()), ..Default::default() };
+        let layout = ragon_update_rollback::Layout::unix(&folders, &installed);
+        let answer = |files: &[(&str, &str)]| {
+            let list: String = files.iter().map(|(name, text)| format!("{}  {name}\n", digest(text))).collect();
+            fetch(Some(&list), &signed(&list))?.check_old(&layout)
+        };
+        assert_eq!(answer(&files), Ok(()));
+        // A signed list without one of them says nothing of that one, installed or not.
+        for lacks in 0..files.len() {
+            let listed: Vec<_> = files.iter().copied().filter(|file| *file != files[lacks]).collect();
+            let why = answer(&listed).unwrap_err();
+            assert!(why.contains(files[lacks].0) && why.contains("does not say"), "{why}");
+            std::fs::write(app.join("Ragon.exe"), "MZ of another version").unwrap();
+            answer(&listed).unwrap_err();
+            std::fs::write(app.join("Ragon.exe"), "MZ app").unwrap();
+        }
+        let why = answer(&files[2..]).unwrap_err();
+        assert!(why.contains("Ragon.exe is not among them"), "{why}");
+    }
+
+    /// Tracker #1858: the measure for the desktop app of a Mac is the app in the disk image of the release.
+    #[test]
+    fn the_mac_app_is_compared_with_the_disk_image_in_the_signed_sums() {
+        let digest = |bytes: &str| super::hex_sha256(bytes.as_bytes());
+        let line = |name: &str| format!("{}  {name}\n", digest("the image"));
+        let calls = std::sync::Mutex::new(Vec::new());
+        let fetch = |carried: &[(&str, &str)], sums: &str, ditto_fails: bool| {
+            calls.lock().unwrap().clear();
+            let assets: Vec<(&str, &[u8])> = carried.iter().map(|(name, bytes)| (*name, bytes.as_bytes())).collect();
+            loaded(&assets, sums, async |found, download, signed| {
+                let run = fake_tools(&calls, ditto_fails);
+                super::add_mac_app(found, "0.9.12", "aarch64", &download, signed, &run).await
+            })
+        };
+        let (image, other) = ("Ragon-0.9.12-arm64.dmg", "Ragon-0.9.12-arm64-preview.dmg");
+        let mut expected = super::Release::new("0.9.12");
+        expected.add_bytes("app/Contents/Info.plist", b"new");
+        for image in [image, other] {
+            // Neither the app for another Mac nor one of another version is the measure.
+            let sums = ["Ragon-0.9.12-x64.dmg", "Ragon-0.9.11-arm64.dmg", image].map(line).concat();
+            assert_eq!(fetch(&[(image, "the image")], &sums, false), Ok(expected.clone()));
+            assert!(calls.lock().unwrap().iter().any(|call| call.starts_with("hdiutil detach")));
+        }
+        for (carried, sums, ditto_fails, why) in [
+            (&[(image, "the image")][..], line("Ragon-0.9.11-arm64.dmg"), false, "names 0 disk images"),
+            (&[(image, "the image")], line(image) + &line(other), false, "names 2 disk images"),
+            (&[(image, "the image")], line(image) + &line(image), false, "twice"),
+            (&[], line(image), false, "has no Ragon-0.9.12"),
+            (&[(image, "another")], line(image), false, "does not match its checksum"),
+            (&[(image, "the image")], line(image), true, "No space left"),
+        ] {
+            let error = fetch(carried, &sums, ditto_fails).unwrap_err();
+            assert!(error.contains(why), "{error}");
+            assert_eq!(calls.lock().unwrap().is_empty(), !ditto_fails, "nothing is mounted: {why}");
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -4842,6 +5309,7 @@ mod windows_candidate {
             app_running: || false,
             target: None,
             mac_node: None,
+            windows_node: None,
         };
         let updated = tokio::runtime::Builder::new_current_thread()
             .enable_all()

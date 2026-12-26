@@ -184,7 +184,7 @@ def test_the_release_build_runs_the_docs_egress_audit_on_the_built_ragon_docs():
         "apt-get update",
         "strace",
         "bubblewrap",
-        "kernel.apparmor_restrict_unprivileged_userns=0",
+        "profile ragon-bwrap /usr/bin/bwrap",
         "systemd-run --user --scope",
         "bwrap --unshare-net",
         'execve\\("[^"]*/bwrap"',
@@ -200,12 +200,13 @@ def test_the_release_build_runs_the_docs_egress_audit_on_the_built_ragon_docs():
 def _write_host_stubs(stubs: pathlib.Path, built_bin: pathlib.Path, stub_workers: bool) -> None:
     stubs.mkdir(parents=True, exist_ok=True)
     plain = "#!/bin/sh\nexit 0\n"
-    for name in ("apt-get", "sysctl", "loginctl"):
+    for name in ("apt-get", "loginctl"):
         (stubs / name).write_text(plain)
     (stubs / "sudo").write_text(
         "#!/bin/sh\n"
         'case "$1" in\n'
-        "  apt-get|sysctl|loginctl|systemctl) exit 0 ;;\n"
+        "  apt-get|apparmor_parser|loginctl|systemctl) exit 0 ;;\n"
+        "  tee) exec cat ;;\n"
         '  *) exec "$@" ;;\n'
         "esac\n"
     )
@@ -218,6 +219,8 @@ def _write_host_stubs(stubs: pathlib.Path, built_bin: pathlib.Path, stub_workers
     )
     if stub_workers:
         (stubs / "systemctl").write_text(plain)
+        # The step refuses a runner whose user namespace rule is off; the test machine's own is not under test.
+        (stubs / "sysctl").write_text("#!/bin/sh\necho 1\n")
         (stubs / "systemd-run").write_text(_SYSTEMD_RUN_PASSTHROUGH)
         (stubs / "bwrap").write_text(_BWRAP_PASSTHROUGH)
         if shutil.which("strace") is None:
@@ -241,7 +244,7 @@ def _run_step(
     step, _ = _release_step()
     stubs = tmp_path / "stubs"
     built = tmp_path / "built" / "bin"
-    built.mkdir(parents=True)
+    built.mkdir(parents=True, exist_ok=True)
     if make_binary:
         (built / "ragon-docs").write_text("#!/bin/sh\n")
         (built / "ragon-docs").chmod(0o755)
@@ -286,6 +289,22 @@ def test_the_release_step_hands_the_built_binary_to_the_audit_and_takes_its_verd
 
 def test_the_release_step_is_red_when_the_built_ragon_docs_is_missing(tmp_path):
     code, calls, _ = _run_step(tmp_path / "nobin", admin_exit=0, make_binary=False)
+    assert code != 0 and "audit egress" not in calls
+
+
+def test_the_release_step_is_red_unless_the_binary_is_read_and_has_no_test_input(tmp_path):
+    """A read error is no proof that the marker is absent (tracker #4124)."""
+    step, _ = _release_step()
+    assert 'RAGON_DOCS_TEST_MEM "$bin/ragon-docs"' in step["run"]
+    built = tmp_path / "marked" / "built" / "bin" / "ragon-docs"
+    built.parent.mkdir(parents=True)
+    built.write_text("#!/bin/sh\n# RAGON_DOCS_TEST_MEM\n")
+    built.chmod(0o755)
+    code, calls, _ = _run_step(tmp_path / "marked", admin_exit=0, make_binary=False)
+    assert code != 0 and "audit egress" not in calls
+    # grep cannot read a folder, whoever runs it; `test -x` accepts one.
+    (tmp_path / "unread" / "built" / "bin" / "ragon-docs").mkdir(parents=True)
+    code, calls, _ = _run_step(tmp_path / "unread", admin_exit=0, make_binary=False)
     assert code != 0 and "audit egress" not in calls
 
 

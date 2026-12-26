@@ -1098,7 +1098,7 @@ fn host_machine_reads_the_feature_requirement_from_requirements_toml() {
     std::fs::write(&sys, "[features]\nin_app_local_automation = true\n").unwrap();
     assert!(!machine().automations_disabled());
     std::fs::write(&sys, "not toml {{").unwrap();
-    assert!(!machine().automations_disabled(), "an unparsable file disables nothing");
+    assert!(machine().automations_disabled(), "an unparsable file keeps automations off");
     std::fs::write(&sys, "[features]\nin_app_local_automation = false\n").unwrap();
     assert!(machine().automations_disabled(), "the system file");
     std::fs::write(&sys, "[feature_requirements]\nin_app_local_automation = false\n").unwrap();
@@ -1106,6 +1106,28 @@ fn host_machine_reads_the_feature_requirement_from_requirements_toml() {
     std::fs::remove_file(&sys).unwrap();
     std::fs::write(home.join("requirements.toml"), "[features]\nin_app_local_automation = false\n").unwrap();
     assert!(machine().automations_disabled(), "the user's CODEX_HOME file");
+}
+
+#[test]
+fn a_requirements_file_that_cannot_be_read_turns_automations_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("requirements.toml");
+    assert_eq!(host::read_requirements_file(&file), Ok(None));
+    assert!(!host::requirements_disable_automations(&file));
+    for text in [&b"[features\n"[..], b"feature_requirements = []\n", b"\xff\n", b"[features]\nx = true\n[feature_requirements]\nin_app_local_automation = false\n"] {
+        std::fs::write(&file, text).unwrap();
+        assert!(host::requirements_disable_automations(&file), "{text:?}");
+    }
+    std::fs::write(&file, "[features\n").unwrap();
+    assert!(host::requirements_fault([file.clone()]).unwrap().contains("could not be read"));
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("linked.toml");
+        std::os::unix::fs::symlink(dir.path().join("gone.toml"), &link).unwrap();
+        assert!(host::requirements_disable_automations(&link), "a link to nothing");
+        std::fs::write(dir.path().join("gone.toml"), "[features]\nin_app_local_automation = false\n").unwrap();
+        assert!(host::requirements_disable_automations(&link), "a link is followed");
+    }
 }
 
 /// The administrator's off switch is read where Codex and the web page read it. From `C:\\requirements.toml`

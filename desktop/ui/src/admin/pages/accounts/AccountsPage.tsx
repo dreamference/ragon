@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CheckStatus, useCheck } from "../../CheckStatus";
-import { Confirmation, Dialog, OnceValueRow, StepUpRefused, submit, type CopyOutcome, type Refusal } from "../../ActionForm";
+import { Confirmation, Dialog, failure, OnceValueRow, StepUpRefused, submit, type CopyOutcome, type Refusal } from "../../ActionForm";
 import { askAnchor, askRow, drawOnReach } from "../../ask/anchors";
 import { en } from "../../english";
 import {
@@ -67,7 +67,7 @@ export interface AccountsMutationCallbacks {
   }): void;
   onRefreshed(snapshot: AccountsSnapshot, activeSelectedUser: string | null): void;
   onRefreshFailed(): void;
-  onActionFailed(): void;
+  onActionFailed(error: unknown): void;
 }
 
 export async function runAccountsMutation(
@@ -87,7 +87,7 @@ export async function runAccountsMutation(
       callbacks.onStepUpRefused(item, callbacks.wasRequired, error.reason);
       return;
     }
-    callbacks.onActionFailed();
+    callbacks.onActionFailed(error);
     return;
   }
 
@@ -496,8 +496,8 @@ export function AccountsPage({
         onRefreshFailed() {
           setProblem(text.refreshFailed);
         },
-        onActionFailed() {
-          setProblem(text.failed);
+        onActionFailed(error) {
+          setProblem(failure(error));
         },
       });
     } finally {

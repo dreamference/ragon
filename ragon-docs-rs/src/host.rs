@@ -601,6 +601,102 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "524288\n524288\n");
     }
 
+    /// Set in the process that `with_only_a_recording_systemd` starts: the folder of the stand-ins.
+    #[cfg(unix)]
+    const STAND_INS: &str = "RAGON_DOCS_TEST_SYSTEMD_STAND_INS";
+
+    /// Runs `body` as the test `name` in a process of its own, whose PATH holds a recording
+    /// `systemd-run` and `systemctl` (the other machine's service manager) and nothing else: neither
+    /// the machine's own systemd nor a test beside this one is ever within reach. Returns the lines
+    /// the two were called with, and in the process of its own, which ran `body`, nothing.
+    #[cfg(unix)]
+    fn with_only_a_recording_systemd(name: &str, body: impl FnOnce()) -> Option<Vec<String>> {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(stand_ins) = std::env::var_os(STAND_INS) {
+            assert_eq!(
+                std::env::var_os("PATH"),
+                Some(stand_ins),
+                "only the stand-ins on PATH"
+            );
+            body();
+            return None;
+        }
+        let before = std::env::var_os("PATH");
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("calls");
+        for name in ["systemd-run", "systemctl"] {
+            let bin = dir.path().join(name);
+            std::fs::write(
+                &bin,
+                format!("#!/bin/sh\necho \"{name} $*\" >> '{}'\n", record.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let module = module_path!().split_once("::").unwrap().1;
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([&format!("{module}::{name}"), "--exact", "--nocapture"])
+            .env(STAND_INS, dir.path())
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(std::env::var_os("PATH"), before, "PATH of the other tests");
+        let calls = std::fs::read_to_string(&record).unwrap_or_default();
+        Some(calls.lines().map(str::to_string).collect())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_real_host_hands_systemd_the_memory_cap_no_swap_and_the_slice() {
+        let test = "the_real_host_hands_systemd_the_memory_cap_no_swap_and_the_slice";
+        let Some(calls) = with_only_a_recording_systemd(test, || {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let mut child = SystemdHost
+                .start_scope("ragon-index-t", 3 * GIB, &["/bin/true".to_string()], &log)
+                .unwrap();
+            assert!(child.wait().unwrap().success());
+        }) else {
+            return;
+        };
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        let call = &calls[0];
+        assert!(call.starts_with("systemd-run --user --scope"), "{call}");
+        assert!(call.contains(&format!("--slice={SLICE}")), "{call}");
+        assert!(call.contains("--unit=ragon-index-t"), "{call}");
+        assert!(
+            call.contains(&format!("-p MemoryMax={}", 3 * GIB)),
+            "{call}"
+        );
+        assert!(call.contains("-p MemorySwapMax=0"), "{call}");
+        assert!(call.ends_with("-- /bin/true"), "{call}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_real_host_caps_the_whole_slice_without_swap() {
+        let test = "the_real_host_caps_the_whole_slice_without_swap";
+        let Some(calls) = with_only_a_recording_systemd(test, || {
+            SystemdHost.set_slice_limits(20 * GIB).unwrap();
+        }) else {
+            return;
+        };
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].starts_with("systemctl --user set-property --runtime ragon-index.slice"));
+        assert!(
+            calls[0].contains(&format!("MemoryMax={}", 20 * GIB)),
+            "{}",
+            calls[0]
+        );
+        assert!(calls[0].contains("MemorySwapMax=0"), "{}", calls[0]);
+    }
+
     #[test]
     fn an_uncapped_scope_promises_no_more_than_the_machine_has() {
         let dir = tempfile::tempdir().unwrap();

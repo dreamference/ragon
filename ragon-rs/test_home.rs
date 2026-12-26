@@ -61,6 +61,9 @@ pub(super) fn in_child(name: &str) -> bool {
         "RAGON_DIRECT_EXECUTOR_PROOF",
         // The node that node.rs's live browse must find (scripts/qa/box_proofs.py advertises it).
         "RAGON_TEST_NODE_ID",
+        // The accounts service that auth_users_live runs its commands against.
+        "RAGON_E2E_ACCOUNTS_PYTHON",
+        "RAGON_E2E_ACCOUNTS_SRC",
         // The installed release, key and served candidate of update.rs's windows_candidate (windows.yml).
         "RAGON_UPDATE_TEST_FOLDER",
         "RAGON_UPDATE_TEST_KEY",

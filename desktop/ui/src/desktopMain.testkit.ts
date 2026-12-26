@@ -6,7 +6,15 @@
 import path from "node:path";
 
 import * as git from "../../electron/src/git";
+import * as userFs from "../../electron/src/userfs";
 import * as worktree from "../../electron/src/worktree";
+
+/** An authoritative reading for window tests exercising actions on a node with accounts off. */
+export const ACCOUNT_FREE_NODE = {
+  lang: "en", text: {}, reachable: true, accounts: false, setup: false, local: true,
+  node: "test-node", primary: "test-node", primaryId: "test-node-id", signedIn: false,
+  user: null, role: null, apiKey: false, error: null,
+} satisfies import("./account").AccountState;
 
 export type Sent = { type: string; [key: string]: unknown };
 
@@ -14,13 +22,28 @@ export type Sent = { type: string; [key: string]: unknown };
 export const sent: Sent[] = [];
 
 let pending = 0;
+let running = 0;
 /** How many messages the page has sent that the main process has not answered yet. */
 export const inflight = () => pending;
+/**
+ * Resolves when no answer of the real code (git, the worktree and the folder checks) is running any more. A test's clean-up
+ * waits for this before it removes the folders: such an answer runs a real git with that folder as its working directory, and
+ * Windows refuses to remove a folder a running process stands in (EPERM). A message a test holds back on purpose (`first`
+ * has not let it through) has started nothing and is not waited for. Throws when an answer runs longer than `timeoutMs`.
+ */
+export async function settled(timeoutMs = 20_000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  await new Promise((resolve) => setTimeout(resolve, 0)); // a message sent a moment ago has not reached the real code yet
+  while (running > 0) {
+    if (Date.now() > end) throw new Error(`${running} answer(s) of the main process's real code still running after ${timeoutMs} ms`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
 
 type Other = (message: Sent) => Promise<unknown> | undefined;
 
-/** The worktree folder of a test: where `worktree/create` puts checkouts when the page names no root. */
-export function installMain(worktreeHome: string | null, other: Other = () => undefined): void {
+/** `worktreeHome`: where `worktree/create` puts checkouts when the page names no root. `first` may answer before the real code. */
+export function installMain(worktreeHome: string | null, other: Other = () => undefined, first: (message: Sent) => unknown = () => undefined): void {
   const rootOf = (given: unknown) => (typeof given === "string" && given ? worktree.checkWorktreeRoot(given) : worktree.defaultRoot(worktreeHome ?? ""));
   const checked = async (root: unknown) => git.checkRoot(root);
   window.ragonWindowType = "electron";
@@ -36,9 +59,22 @@ export function installMain(worktreeHome: string | null, other: Other = () => un
   } as unknown as typeof window.electronBridge;
   const answer = async (message: Sent): Promise<unknown> => {
       sent.push(message);
+      const stood = await first(message);
+      if (stood !== undefined) return stood;
+      running++;
+      try {
+        return await real(message);
+      } finally {
+        running--;
+      }
+  };
+  const real = async (message: Sent): Promise<unknown> => {
       const text = (key: string) => String(message[key]);
       switch (message.type) {
+        case "account/state": return ACCOUNT_FREE_NODE;
         case "git/repos": return git.repositories(message.cwd);
+        case "git/enclosing": return git.enclosing(message.cwd);
+        case "folder/same": return userFs.sameFolders(message.dir, message.others);
         case "git/missing": return null;
         case "git/status": return git.status(await checked(message.root));
         case "git/diff": return git.diff(await checked(message.root), message.scope as git.Scope, (message.commit as string | null) ?? null);
@@ -52,7 +88,7 @@ export function installMain(worktreeHome: string | null, other: Other = () => un
         case "git/push": return git.push(await checked(message.root), Boolean(message.force));
         case "git/branches": return git.branches(await checked(message.root));
         case "editors/list": return [];
-        case "worktree/create": return worktree.create({ sourceCwd: text("sourceCwd"), base: message.base as string | null, withChanges: Boolean(message.withChanges), worktreeRoot: rootOf(message.root) });
+        case "worktree/create": return worktree.create({ sourceCwd: text("sourceCwd"), base: message.base as string | null, withChanges: Boolean(message.withChanges), worktreeRoot: rootOf(message.root), permanent: message.permanent === true });
         case "worktree/bind": return worktree.bindThread(await checked(message.checkout), text("thread"));
         case "worktree/list": return worktree.list(text("sourceCwd"), rootOf(message.root));
         case "worktree/remove": return worktree.remove(text("sourceCwd"), text("checkout"), rootOf(message.root), (message.snapshot as string | null) ?? null);

@@ -419,6 +419,11 @@ async fn open_approval(rig: &mut Rig, method: &str, params: Value) -> (String, V
     settle().await;
     let mut params = params;
     params["threadId"] = json!("th1");
+    if method == "item/fileChange/requestApproval" {
+        params["itemId"] = json!("f");
+        let item = json!({ "type": "fileChange", "id": "f", "changes": [{ "path": "/w/notes.md", "kind": { "type": "add" }, "diff": "" }] });
+        rig.events.send(event("item/started", json!({ "threadId": "th1", "turnId": "tu1", "item": item }))).unwrap();
+    }
     rig.events.send(json!({ "id": 55, "method": method, "params": params })).unwrap();
     loop {
         if let Outbound::Approval { id, options, text, .. } = next(&mut rig.telegram).await {
