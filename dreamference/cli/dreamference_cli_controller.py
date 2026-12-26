@@ -826,6 +826,8 @@ class DreamferenceCLIController:
             reason (str): Why the engine did not start; its first line is shown.
             raw_argv (list[str]): The command line `server start` was given.
         """
+        # A setup that stopped the engine keeps the gate, which `stop_server` would take down.
+        cls._refuse_on_an_advisor_machine()
         vllm_mgr.stop_server(port=args.port)
         vllm_mgr.remove_server(port=args.port)
         first_line = (reason.strip().splitlines() or ["no reason given"])[0][:200]
@@ -5536,17 +5538,14 @@ class DreamferenceCLIController:
 
     @staticmethod
     def _refuse_on_an_advisor_machine() -> None:
-        """Stops what runs beside a half of the advisor model, and refuses to load a second model.
+        """Ends a start on a machine that holds a half of the advisor model.
 
         Raises:
-            SystemExit: This machine holds a half.
+            SystemExit: This machine holds a half, or nobody can tell.
         """
-        from dreamference.advisor.serve_only import NO_SERVER, AdvisorServeOnly
+        from dreamference.advisor.serve_only import AdvisorServeOnly
 
-        if AdvisorServeOnly.on():
-            AdvisorServeOnly().turn_off()
-            print(f"❌ {NO_SERVER}")
-            raise SystemExit(1)
+        AdvisorServeOnly().refuse_a_server()
 
     @classmethod
     def _refuse_scheduler_steps(cls, args: argparse.Namespace, config: DreamferenceConfig) -> None:
@@ -5612,11 +5611,13 @@ class DreamferenceCLIController:
             print(
                 f"📊 Model Loading Monitor: Tracking initialization progress for '{args.model}'...\n"
             )
+            # Again: a setup may have begun since, and stops nothing that this start brings up later.
+            cls._refuse_on_an_advisor_machine()
             cls._launch_model_server(vllm_mgr, args, config, engine)
-            AdvisorServeOnly().server_launched(args.port)
             cls._wait_for_model_server(monitor, vllm_mgr)
 
             if monitor.server_ready:
+                AdvisorServeOnly().server_answers(args.port)
                 cls._after_server_ready(vllm_mgr, monitor, args, engine, diffusion_mgr)
             elif monitor.fatal:
                 # The log showed a load that cannot succeed: stop it rather than wait.
@@ -6317,7 +6318,10 @@ class DreamferenceCLIController:
                 cls.display_header()
                 vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
                 vllm_mgr.remove_server(port=args.port)
+                from dreamference.advisor.serve_only import AdvisorServeOnly
                 from dreamference.node import NodeAdvertiser
+
+                AdvisorServeOnly().forget_server(args.port)
 
                 NodeAdvertiser.on_server_stopped()
                 cls._end_node_sidecars(remove=True)

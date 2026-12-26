@@ -25,7 +25,7 @@ from dreamference.advisor.optional_output import OptionalOutput
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.process_engine import LINK_PORT
 from dreamference.advisor.registered_stage import RegisteredStage
-from dreamference.advisor.serve_only import RECORD_HERE, AdvisorServeOnly
+from dreamference.advisor.serve_only import RECORD_HERE, UNREADABLE, AdvisorServeOnly
 from dreamference.advisor.setup_signals import SetupSignals
 from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.stage_layout import PAIR
@@ -65,6 +65,15 @@ ENGINE_STAYS: Final = (
     "❌ Not everything could be put back: {problem}. The setup stays on record, and what it stopped stays "
     f"off, because the memory is not free. Run: {REMOVE_HINT}"
 )
+WAITING: Final = (
+    "An earlier setup stopped {services}, and nobody saw it run again since. "
+    f"`{REMOVE_HINT}` starts it again."
+)
+LOST: Final = (
+    "The record of the setup could not be read, so what it stopped is not known. Start the model server "
+    "with `ragon-admin server start`."
+)
+LOST_DESKTOP: Final = "The desktop comes back with `sudo systemctl set-default graphical.target`."
 CUT_OFF: Final = (
     f"A setup was cut off here, or one still runs. If none runs, `{REMOVE_HINT}` starts again what it "
     "stopped."
@@ -183,6 +192,8 @@ class AdvisorService:
 
     def _refusal(self, stages: int) -> str:
         """Why a setup with that many machines cannot start here; "" when it can."""
+        if AdvisorState.damaged(self.env.root):
+            return UNREADABLE  # it may name services that are off, and a setup would write over it
         recorded = AdvisorState.read(self.env.root)
         kept = stages if recorded.half is None else recorded.layout().stages
         if not stages == self.env.layout.stages == kept:
@@ -363,7 +374,10 @@ class AdvisorService:
         ]
         half = before.state.half
         if before.state.installed and half is not None:
-            steps.append(lambda: self.env.engine.load(self.store.dir, half))
+            steps += [
+                AdvisorServeOnly(self.env.root, self.say).refuse_beside_a_server,
+                lambda: self.env.engine.load(self.store.dir, half),
+            ]
         clean = True
         for step in steps:
             try:
@@ -411,6 +425,9 @@ class AdvisorService:
             self.say("The Advisor text-only setting is available on systemd hosts.")
             return 1
         with LinkAuthorization.lock(self.env.root):  # a setup or remove writes the same record
+            if AdvisorState.damaged(self.env.root):
+                self.say(f"❌ {UNREADABLE}")
+                return 1
             state = AdvisorState.read(self.env.root)
             self._text_only(state, on=on)
             state.write(self.env.root)
@@ -493,11 +510,21 @@ class AdvisorService:
             self.say("With three Macs, on each of them: ragon-admin advisor setup --machines A B C")
         if self.store.present():
             self.say("model: present (kept from an earlier setup)")
-        if not self.env.windows and AdvisorState.read(self.env.root).half is not None:
-            self.say(CUT_OFF)
+        if not self.env.windows:
+            self._say_unfinished()
         if OwnStage(self.env.root, self.env.windows_service).left_over():
             self.say(LEFT_OVER)
         return 3
+
+    def _say_unfinished(self) -> None:
+        """Says what a setup or a removal that was cut off left behind, and what ends it."""
+        others = AdvisorServeOnly(self.env.root)
+        if AdvisorState.damaged(self.env.root):
+            self.say(UNREADABLE)
+        elif others.on(self.env.root):
+            self.say(CUT_OFF)
+        elif services := others.waiting():
+            self.say(WAITING.format(services=services))
 
     def remove(self, purge: bool = False) -> int:
         """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
@@ -508,10 +535,16 @@ class AdvisorService:
         state = AdvisorState.read(self.env.root)
         if self.env.windows:
             return self._windows_remove(state, purge, box_held=box_held)
+        damaged = AdvisorState.damaged(self.env.root)
         self.env.engine.unload()
         if state.previous_target:
             self._text_only(state, on=False)
-        return self._forget(state, purge)
+        done = self._forget(state, purge)
+        if damaged:
+            self.say(f"⚠️  {LOST}")
+            if self.env.layout.text_only:
+                self.say(LOST_DESKTOP)
+        return done
 
     def _forget(self, state: AdvisorState, purge: bool) -> int:
         """Records that nothing is set up here; deletes the model with `purge`.
