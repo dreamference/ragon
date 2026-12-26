@@ -460,6 +460,9 @@ class AppCredentials:
     @staticmethod
     def _sddl_allows_only_owner(sddl: str, user_sid: str) -> bool:
         """Every allow entry of `sddl` names the owner or an administrator (the rest is refused)."""
+        if not sddl or "NO_ACCESS_CONTROL" in sddl:  # nothing read, or a null DACL open to all
+            return False
+        user_sid = user_sid.upper()
         allowed = {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4", user_sid}
         if user_sid.endswith("-500"):  # Windows writes the built-in Administrator as `LA`
             allowed.add("LA")
