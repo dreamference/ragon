@@ -23,9 +23,10 @@ can differ.
 
 ### Signing in
 
-Every browser signs in with the username and password of a Ragon account; this is the only way
-into the page, on this machine too. `ragon web open` only opens the page: it carries no link or
-code that signs you in. The desktop app's window signs in the same way.
+Every browser signs in with the username and password of the Ragon account that this `ragon web`
+serves; another account is refused. This is the only way into the page, on this machine too.
+`ragon web open` only opens the page: it carries no link or code that signs you in. The desktop app's
+window signs in the same way.
 
 - **Where.** The form is offered wherever the page is reached: on the machine itself, on the home
   network, through remote access on the overlay, and on a public address. A node reachable on a
@@ -34,9 +35,9 @@ code that signs you in. The desktop app's window signs in the same way.
   in on the page.
 - **No empty passwords.** An account that has none (from an older version) is asked to choose one
   at its next sign-in, in the page or in the terminal.
-- **What a signed-in browser may do.** Everything the account may: Ask and Work for every account,
-  and Admin for an `admin` account. The role is checked on every request, so a demoted account
-  loses Admin at once.
+- **What a signed-in browser may do.** Everything the account may: Ask and Work, and Admin if it is
+  an `admin` account. The role is checked on every request, so a demoted account loses Admin at
+  once.
 - **Staying signed in.** The browser stays signed in for 30 days, renewed while you use it; one
   unused for 30 days asks again. It is listed under the account's devices on the **Account** page,
   where you can remove it; **Sign out** in the account menu ends it at once. Dangerous Admin

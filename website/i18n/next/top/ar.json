@@ -18,7 +18,7 @@
   "top.benchmarks": "المقاييس المرجعية",
   "top.community": "المجتمع",
   "top.d_terminal": "اطلب تغييرًا في مستودعك وراجع الفروقات.",
-  "top.d_web": "Ask and Work في المتصفح: على هذا الجهاز فقط، أو على عقدة تفعّلها أيضًا من شبكتك بحسابك في Ragon.",
+  "top.d_web": "Ask and Work في المتصفح: على هذا الجهاز فقط، أو على عقدة تفعّلها أيضًا من شبكتك بحساب Ragon الذي تخدمه واجهة الويب هذه.",
   "top.d_phone": "اطرح سؤالًا واحصل على سطر حالة من الجهاز.",
   "top.d_node": "شغّل النموذج على DGX Spark أو AMD Ryzen AI Max (بنظام Linux أو Windows 11) أو Mac بشريحة Apple silicon.",
   "top.d_linux": "اتصل من أي حاسوب Linux، أو شغّل عقدة Linux بمعالج AMD Ryzen AI Max.",

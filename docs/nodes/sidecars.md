@@ -4,7 +4,7 @@
 
 A node runs four sidecars next to the model server. A client cannot tell which platform answers: the ports on loopback, the paths and the JSON are the same everywhere.
 
-| Sidecar | Answers | Port (loopback) |
+| Sidecar | Answers | Port |
 | --- | --- | --- |
 | Web search | `ragon-search` | 8888 |
 | Image search | the `image_search` tool and the app's image search | 8768 |
@@ -25,7 +25,7 @@ DGX Spark and Linux AMD nodes do not change.
 
 ## What holds on every platform
 
-- Every sidecar listens on loopback only. The forge's SSH and web ports follow the node's other firewall rules.
+- Every sidecar listens on loopback only, with one exception: an advertised DGX Spark or Linux node publishes web search to your local network. The forge's SSH and web ports follow the node's other firewall rules.
 - Each sidecar has a memory cap. The caps are subtracted from the engine's budget at `server start`.
 - A failed sidecar does not take the node out. The feature that needs it answers "not available on this node" with the reason, and `ragon server status` lists each sidecar's state.
 - The image embedder and the speech model download on first use, after the same consent prompt as other downloads.
