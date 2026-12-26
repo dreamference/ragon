@@ -225,6 +225,27 @@ def test_a_stage_that_stopped_at_start_shows_only_its_programs_own_message(minis
 
 
 @needs_proc
+@pytest.mark.parametrize(
+    ("ends", "diagnostic"),
+    [
+        (True, "ragon-mac-stage: {}"),
+        (False, "ragon-mac-stage: {}"),
+        (True, "ragon-mac-stage: --up-wait takes a whole number above 0, not {}"),
+    ],
+    ids=["early-exit", "load-timeout", "rejected-argument"],
+)
+def test_stage_diagnostic_values_stay_in_the_log(minis, ends: bool, diagnostic: str) -> None:
+    marker = "made-up-private-stage-value"
+    box = minis[1]
+    said = _failed_setup(
+        box, ends=ends, says=diagnostic.format(marker), start_wait_s=2, load_s=100
+    )
+    assert diagnostic.format(marker) in (box.root / "engine.log").read_text()
+    assert marker not in said
+    assert "the reason is in the log" in said.lower()
+
+
+@needs_proc
 @pytest.mark.parametrize("stuck", [{"free_s": 100}, {"silent": True}], ids=["said", "silent"])
 def test_a_stage_that_does_not_end_after_its_wait_is_stopped_and_its_reason_shown(
     minis, stuck: dict
