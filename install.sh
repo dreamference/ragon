@@ -1093,8 +1093,8 @@ else
     # a gh login carries far more access than reading a release). It is only ever sent to the API
     # root, never to a download URL the release names.
     TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-    if [ -z "$TOKEN" ] && [ "$REPO" != "$PUBLIC_REPO" ] && command -v gh >/dev/null 2>&1; then
-        TOKEN="$(gh auth token 2>/dev/null || true)"
+    if [ -z "$TOKEN" ] && [ "$REPO" != "$PUBLIC_REPO" ]; then
+        TOKEN="$(PATH="$USER_PATH"; gh auth token 2>/dev/null || true)" # the user's own tool, with the user's rights
     fi
     auth=()
     [ -n "$TOKEN" ] && auth=(-H "Authorization: Bearer $TOKEN")
