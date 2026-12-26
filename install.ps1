@@ -1312,9 +1312,20 @@ function Remove-NodeWatchdog($Paths, $Tools, $Hooks, [bool]$RemoveData) {
 # it cannot be read or the links do not end: the path itself is no answer, it may lead anywhere. -MayBeMissing,
 # for a path that need not exist: a part that is not there leads nowhere else.
 function Get-NodeRealPath([string]$Path, [switch]$MayBeMissing) {
-    $Text = $Path -replace '^\\\\\?\\', ''
+    $Text = $Path
     $Unknown = "the real place of $Path cannot be read"
     for ($Hop = 0; $Hop -lt 16; $Hop++) {
+        $Text = $Text -replace '^\\\\\?\\', ''
+        # A volume name in the input or in a mount target must resolve to the same drive namespace.
+        if ($Text -match '^Volume\{') {
+            if ($Text -notmatch '^(Volume\{[0-9a-f-]+\})(?:[\\/](.*))?$') { throw $Unknown }
+            $Device = '\\?\' + $Matches[1] + '\'
+            $Suffix = $Matches[2]
+            try { $Volumes = @(Get-CimInstance Win32_Volume -ErrorAction Stop | Where-Object { $_.DeviceID -eq $Device }) }
+            catch { throw "$($Unknown): $($_.Exception.Message)" }
+            if ($Volumes.Count -ne 1 -or -not $Volumes[0].DriveLetter) { throw "$($Unknown): the volume has no unique drive letter" }
+            $Text = $Volumes[0].DriveLetter + [IO.Path]::DirectorySeparatorChar + $Suffix
+        }
         $At = $Text
         $Rest = ""
         $Next = $null
@@ -1324,18 +1335,12 @@ function Get-NodeRealPath([string]$Path, [switch]$MayBeMissing) {
                 $Missing = $_.Exception -is [Management.Automation.ItemNotFoundException] -or $_.Exception -is [Management.Automation.DriveNotFoundException]
                 if (-not ($Missing -and $MayBeMissing)) { throw "${Unknown}: $($_.Exception.Message)" }
             }
-            $Target = if ($Item -and ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { @($Item.Target)[0] }
-            # A folder where another volume is mounted: the volume's drive, or a place of its own without one.
-            if ("$Target" -match '^(?:\\\\\?\\)?Volume(\{[0-9a-fA-F-]+\})') {
-                $Id = $Matches[1]
-                try { $Drive = @(Get-CimInstance Win32_Volume -ErrorAction Stop | Where-Object { "$($_.DeviceID)".Contains($Id) })[0].DriveLetter }
-                catch { throw "${Unknown}: $($_.Exception.Message)" }
-                $Target = if ($Drive) { "$Drive\" }
-            }
             $Parent = Split-Path -Parent $At
-            if ($Target) {
-                if (-not [IO.Path]::IsPathRooted($Target)) { $Target = Join-Path $Parent $Target }
-                $Next = $Target -replace '^\\\\\?\\', ''
+            if ($Item -and ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $Targets = @($Item.Target)
+                if ($Targets.Count -ne 1 -or [string]::IsNullOrWhiteSpace($Targets[0])) { throw "$($Unknown): the reparse target is unreadable" }
+                $Next = $Targets[0] -replace '^\\\\\?\\', ''
+                if ($Next -notmatch '^Volume\{' -and -not [IO.Path]::IsPathRooted($Next)) { $Next = Join-Path $Parent $Next }
                 if ($Rest) { $Next = $Next.TrimEnd([char[]]"\/") + $Rest }
                 break
             }
