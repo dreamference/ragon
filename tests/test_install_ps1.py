@@ -188,7 +188,10 @@ def test_the_raised_steps_text_fits_a_command_line():
     values = {f"value{n}": "C:\\" + "x" * 257 for n in range(12)}
     values["Programs"] = {f"{name}.exe": "0" * 64 for name in names}
     packed = len(json.dumps(values)) * 4 // 3 + 4
-    assert (len(elevated()) + packed) * 2 * 4 // 3 + 200 < 32767
+    # Get-RaisedStep leaves the comment lines out.
+    assert '$_ -notmatch "^\\s*#"' in ps_function("Get-RaisedStep")
+    length = (len(step_code()) + packed) * 2 * 4 // 3 + 200
+    assert length < 32767, length
 
 
 def test_the_raised_step_runs_only_its_own_copies_of_the_releases_programs():
@@ -212,6 +215,18 @@ def test_the_raised_step_runs_only_its_own_copies_of_the_releases_programs():
     # Both runs are behind the comparison.
     guard = text.index("if ($Same) {")
     assert refused < guard < run
+    # And so is every change of the firewall.
+    assert guard < text.index("Get-NetFirewallRule") < text.index("New-NetFirewallRule")
+    assert text.index("New-NetFirewallRule") < text.index("& $Ragon audit egress")
+
+
+def test_the_folder_of_the_steps_is_judged_before_it_is_listed_or_cleaned():
+    """#4136: only a folder that nobody but SYSTEM and Administrators can change is used."""
+    text = step_code()
+    made = text.index("[IO.Directory]::CreateDirectory($Parent, $Acl)")
+    judged = text.index("if (-not (Closed $Parent)) { exit 5 }")
+    assert made < judged < text.index("Get-ChildItem -LiteralPath $Parent")
+    assert "$Run.ExitCode -eq 5" in script()
 
 
 def test_the_raised_step_looks_in_the_systems_folders_first():

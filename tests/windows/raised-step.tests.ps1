@@ -8,10 +8,11 @@
 # Windows asks each time, and the change is made before the question, so the time it stays open does
 # not matter. The last line of a good run is "Raised step checks passed.".
 #
-# The programs are stand-ins that print what they are, so no sandbox account is made; the list of
-# firewall rules is empty, so no rule is made or removed. Writes under a temporary folder and in the
-# step's own folder ("Ragon Setup" under Program Files), and removes both; with -Prompt the second one
-# stays, for only an administrator can remove it.
+# The programs are stand-ins that print what they are, so no sandbox account is made. As Administrator
+# the firewall rules of the stand-in alone are made and removed, and a "Ragon Setup" that others can
+# change is made under Program Files and removed; that part is left out, and says so, when the folder is
+# there before the test. Writes under a temporary folder and in the step's own folder, and removes both;
+# with -Prompt the second one stays, for only an administrator can remove it.
 param([switch]$Prompt)
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -19,6 +20,7 @@ $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-raised-step-test-" + [Guid]
 $Shell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
 $Setup = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Ragon Setup"
 $Made = @()
+$There = Test-Path -LiteralPath $Setup
 
 function Assert-True($Condition, [string]$What) {
     if (-not $Condition) { throw "FAILED: $What`n--- the step's log ---`n$($script:Lines -join "`n")" }
@@ -40,19 +42,27 @@ function Invoke-Step([scriptblock]$Between) {
     $script:Folder = Join-Path $Setup $Id
     $script:Made += $script:Folder
     $Arguments = Get-RaisedStep ([ordered]@{
-        Id = $Id; InstallDir = $Install; AppDir = $null; Programs = $Sums; Rules = @()
+        Id = $Id; InstallDir = $Install; AppDir = $null; Programs = $Sums; Rules = $(if ($Prompt) { @() } else { @($Ragon) })
         User = "$env:USERDOMAIN\$env:USERNAME"; CodexHome = (Join-Path $Temp "codex home"); UserHome = $Temp
         VllmHost = $null; Node = $null; ConfigPath = $null
     })
     & $Between
     if ($Prompt) {
-        Start-Process -FilePath $Shell -ArgumentList $Arguments -Verb RunAs -Wait -WindowStyle Hidden
+        $script:Exit = (Start-Process -FilePath $Shell -ArgumentList $Arguments -Verb RunAs -Wait -PassThru -WindowStyle Hidden).ExitCode
     } else {
-        Start-Process -FilePath $Shell -ArgumentList $Arguments -Wait -NoNewWindow
+        $script:Exit = (Start-Process -FilePath $Shell -ArgumentList $Arguments -Wait -PassThru -NoNewWindow).ExitCode
     }
     $script:Lines = @()
     $Log = Join-Path $script:Folder "step.log"
     if (Test-Path -LiteralPath $Log) { $script:Lines = @(Get-Content -LiteralPath $Log -Encoding UTF8) }
+}
+
+# The firewall rules of the stand-in, one a line. Only an administrator makes them.
+function Get-Rules {
+    if ($Prompt) { return "" }
+    return @(Get-NetFirewallRule -Name "Ragon-mDNS-*" -ErrorAction SilentlyContinue | Where-Object {
+            ([string]($_ | Get-NetFirewallApplicationFilter).Program).StartsWith("$Temp\", [StringComparison]::OrdinalIgnoreCase)
+        } | ForEach-Object { $_.Name } | Sort-Object) -join " "
 }
 
 $Lines = @()
@@ -102,8 +112,35 @@ try {
     }
     $Ragon = Join-Path $Install "ragon.exe"
 
+    $Earlier = "Ragon-mDNS-test-" + [Guid]::NewGuid().ToString("N")
+    if (-not $Prompt) {
+        New-NetFirewallRule -Name $Earlier -DisplayName $Earlier -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Program $Ragon -Profile Private -Enabled False | Out-Null
+    }
+    $Before = Get-Rules
+
+    Write-Host "A program that is changed between the call and the step"
+    Invoke-Step { Copy-Item -Force -LiteralPath $Other -Destination $Ragon }
+    Assert-True ($Lines -contains "changed=ragon.exe") "it is named"
+    Assert-True (@($Lines -match "^(OTHER|RELEASE) ").Count -eq 0) "nothing was run"
+    Assert-True (@($Lines -match "^((sandbox-setup|audit)-exit|firewall)=").Count -eq 0) "neither the setup, the firewall nor the audit"
+    Assert-True ((Get-Rules) -ceq $Before) "the firewall rules are as they were ($Before)"
+    Copy-Item -Force -LiteralPath $Release -Destination $Ragon
+
+    Write-Host "A program that is gone"
+    $Helper = Join-Path $Install "codex-command-runner.exe"
+    Invoke-Step { Remove-Item -LiteralPath $Helper }
+    Assert-True ($Lines -contains "changed=codex-command-runner.exe") "it is named"
+    Assert-True (@($Lines -match "^RELEASE ").Count -eq 0) "nothing was run"
+    Assert-True ((Get-Rules) -ceq $Before) "the firewall rules are as they were"
+    Copy-Item -LiteralPath $Release -Destination $Helper
+
     Write-Host "The release's programs"
     Invoke-Step { }
+    Assert-True ($Exit -eq 0) "the step ended well"
+    if (-not $Prompt) {
+        $After = Get-Rules
+        Assert-True ($After -and $After -notmatch " " -and $After -cne $Before) "the old rule went and the new one came ($After)"
+    }
     Assert-True ($Lines -contains "sandbox-setup-exit=0") "the setup ran"
     Assert-True ($Lines -contains "audit-exit=0") "the audit ran"
     Assert-True ($Lines -contains "firewall=ok") "the firewall part ran"
@@ -122,21 +159,49 @@ try {
     } | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
     Assert-True (($Writers -join " ") -eq "S-1-5-18 S-1-5-32-544") "SYSTEM and Administrators write, nobody else ($($Writers -join ' '))"
 
-    Write-Host "A program that is changed between the call and the step"
-    Invoke-Step { Copy-Item -Force -LiteralPath $Other -Destination $Ragon }
-    Assert-True ($Lines -contains "changed=ragon.exe") "it is named"
-    Assert-True (@($Lines -match "^(OTHER|RELEASE) ").Count -eq 0) "nothing was run"
-    Assert-True (@($Lines -match "^(sandbox-setup|audit)-exit=").Count -eq 0) "neither the setup nor the audit"
-    Copy-Item -Force -LiteralPath $Release -Destination $Ragon
-
-    Write-Host "A program that is gone"
-    Invoke-Step { Remove-Item -LiteralPath (Join-Path $Install "codex-command-runner.exe") }
-    Assert-True ($Lines -contains "changed=codex-command-runner.exe") "it is named"
-    Assert-True (@($Lines -match "^RELEASE ").Count -eq 0) "nothing was run"
+    Write-Host "The folder that holds the steps' folders"
+    if (-not (Test-Path -LiteralPath $Setup)) { throw "the step made no $Setup" }
+    $Parent = Get-Acl -LiteralPath $Setup
+    Assert-True ($Parent.AreAccessRulesProtected -and $Parent.GetOwner($Sid).Value -eq "S-1-5-32-544") "it is closed as well"
+    if ($Prompt -or $There) {
+        Write-Host "  left out: one that others can change (needs Administrator, and no $Setup before the test)"
+    } else {
+        $Rules = Get-Rules
+        foreach ($One in $Made) { Remove-Item -Recurse -Force -LiteralPath $One -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $Setup
+        $Elsewhere = Join-Path $Temp "elsewhere"
+        foreach ($Case in @("inherits", "users change it", "is a link")) {
+            $Real = $Setup
+            if ($Case -eq "is a link") {
+                New-Item -ItemType Directory -Path $Elsewhere | Out-Null
+                New-Item -ItemType Junction -Path $Setup -Value $Elsewhere | Out-Null
+                $Real = $Elsewhere
+            } else {
+                New-Item -ItemType Directory -Path $Setup | Out-Null
+            }
+            if ($Case -eq "users change it") {
+                $Parent.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+                            (New-Object $Sid "S-1-5-32-545"), "Modify", "ContainerInherit,ObjectInherit", "None", "Allow")))
+                Set-Acl -LiteralPath $Setup -AclObject $Parent
+            }
+            $Old = New-Item -ItemType Directory -Path (Join-Path $Real ("f" * 32))
+            Set-Content -LiteralPath (Join-Path $Old.FullName "kept") -Value "theirs"
+            $Old.CreationTime = (Get-Date).AddHours(-3)
+            Invoke-Step { }
+            $Kept = (Test-Path -LiteralPath (Join-Path $Old.FullName "kept")) -and @(Get-ChildItem -Force -LiteralPath $Real).Count -eq 1
+            $Same = (Get-Rules) -ceq $Rules
+            # Before the checks: a failed one must leave nothing under Program Files.
+            if ($Case -eq "is a link") { [IO.Directory]::Delete($Setup) } else { Remove-Item -Recurse -Force -LiteralPath $Setup }
+            Assert-True ($Exit -eq 5 -and $Kept -and $Same) "one that $($Case): refused, not cleaned, the firewall as it was"
+        }
+    }
 
     Write-Host "Raised step checks passed."
 } finally {
     if (-not $Prompt) {
+        Get-NetFirewallRule -Name "Ragon-mDNS-*" -ErrorAction SilentlyContinue | Where-Object {
+            ([string]($_ | Get-NetFirewallApplicationFilter).Program).StartsWith("$Temp\", [StringComparison]::OrdinalIgnoreCase)
+        } | Remove-NetFirewallRule
         foreach ($One in $Made) { Remove-Item -Recurse -Force -LiteralPath $One -ErrorAction SilentlyContinue }
         if ((Test-Path -LiteralPath $Setup) -and @(Get-ChildItem -LiteralPath $Setup -Force).Count -eq 0) { Remove-Item -LiteralPath $Setup }
     }
