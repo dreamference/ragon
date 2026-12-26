@@ -565,6 +565,7 @@
 /ragon-rs/src/web.rs                             @dreamference/web
 /ragon-rs/src/images.rs                          @dreamference/web
 
+/desktop/ui/src/ArtifactView.test.tsx                     @dreamference/desktop
 /desktop/ui/src/admin/pages/power/powerClick.test.tsx      @dreamference/desktop
 /desktop/ui/src/admin/pages/backups/backupsClick.test.tsx  @dreamference/desktop
 /desktop/ui/src/admin/AdminPassword.test.tsx      @dreamference/desktop
