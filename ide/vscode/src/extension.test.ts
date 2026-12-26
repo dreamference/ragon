@@ -2478,12 +2478,23 @@ describe("native IDE diffs and undo", () => {
     test.each([
       "D:src\\a.txt", "C:\\other\\a.txt", "\\src\\a.txt", "..\\ws\\src\\a.txt", ".\\src\\a.txt", "\\\\files\\team\\a.txt", "\\\\files@SSL\\team\\a.txt",
       "\\\\?\\C:\\ws\\src\\a.txt", "src\\a.txt.", "src\\a.txt ", "src\\a.txt::$DATA", "src\\nul", "src.\\a.txt",
+      "src\\nul .txt", "src\\conin$",
     ])("a change that names no file of the workspace gives no diff and no edit: %j", (file) => onWindows(async (fixture, disk) => {
       const editor = openFile("c:\\ws\\src\\a.txt", "after\n");
+      // A disk that is not Windows' own can have a file of such a name: then only the check refuses it.
+      const here = process.platform !== "win32" && file.startsWith("src") ? path.join(disk, ...file.split("\\")) : null;
+      const write = (text: string) => {
+        fs.writeFileSync(path.join(disk, "src", "a.txt"), text);
+        if (here === null) return;
+        fs.mkdirSync(path.dirname(here), { recursive: true });
+        fs.writeFileSync(here, text);
+      };
+      const same = here === null ? null : openFile(`c:\\ws\\${file}`, "after\n");
+      write("before\n");
       fixture.start("thread", "turn", "C:\\ws");
       fixture.item([update(file)], false);
       await run(OPEN_DIFF_COMMAND);
-      fs.writeFileSync(path.join(disk, "src", "a.txt"), "after\n");
+      write("after\n");
       fixture.item([update(file)], true);
       fixture.finish();
       await run(OPEN_DIFF_COMMAND);
@@ -2491,6 +2502,7 @@ describe("native IDE diffs and undo", () => {
       expect(diffs()).toEqual([]);
       expect(registered.edits).toEqual([]);
       expect(editor.document.getText()).toBe("after\n");
+      if (same) expect(same.document.getText()).toBe("after\n");
     }));
   });
 

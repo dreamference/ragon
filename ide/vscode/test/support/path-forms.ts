@@ -83,7 +83,9 @@ export const GOOD_NAMES: Record<Part, string[]> = {
     "192.0.2.7", "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net", "wsl$", "wsl.localhost",
     ...["files", "files.example.com", "files.example.com.", "192.0.2.7", "2001-db8--1.ipv6-literal.net", "b\u00fcro"].flatMap((host) => WEB.map((web) => `${host}${web}`)),
     // Every sign the documentation of computer names leaves open.
-    ...[..."!#$%&'()+-;=[]^_`{}~ "].map((sign) => `aa${sign}bb`),
+    ...[..."!#$%&'()+-;=@[]^_`{}~ "].map((sign) => `aa${sign}bb`),
+    // An `@` is one of them where no web folder can be meant.
+    "@aa", "@aa@bb", "aa@bb@SSL", "aa@bb@8443", "files@TLS", "files@SSLx", "files@SSL443", "files@44x", "files@http", "files@bb.example.com",
   ],
   share: [...PLAIN, ...DEVICES, "C$", "print$", "Ubuntu-24.04", "my files", "a&b", "pipes", "a pipe"],
   folder: LOCAL,
@@ -112,12 +114,12 @@ const BAD: Record<Part, Record<string, string[]>> = {
   server: { ...NEVER, 
     "a sign no server has": around([","]),
     "a point too many": [".a", "a..b", "..a", "a..@SSL", ".a@SSL"],
-    // What stands behind the first `@` is `SSL`, a port, or both in that order.
-    "no web folder": [
-      ...around(["@"]), "@", "@SSL", "@SSL@443", "@8080", "files@@SSL", "files@SSL@", "files@SSL@@443", "files@SSL@SSL", "files@443@SSL", "files@SSL@443@443",
-      "files@TLS", "files@SSLx", "files@SSL443", "files@SSL@x", "files@SSL@44x", "files@SSL ", "files@SSL.", "files @SSL", "files@ SSL", "files@SSL@ 443", "files@http",
+    // `@SSL`, `@` with a number and `@` with nothing begin a web folder, which then must be whole: a host, `@SSL`, a port, in that order.
+    "no whole web folder": [
+      "@", "@SSL", "@SSL@443", "@8080", "files@", "files@@", "files@@SSL", "files@SSL@", "files@SSL@@443", "files@SSL@SSL", "files@443@SSL", "files@SSL@443@443",
+      "files@SSL@x", "files@SSL@44x", "files@SSL@ 443", "files@443@x", "files@SSL ", "files@443 ", "files@SSL.", "files@443.", "files @SSL",
     ],
-    "a number that is no port": ["files@0", "files@SSL@0", "files@65536", "files@SSL@65536", "files@999999", "files@-1", "files@+1", "files@1.5", "files@0x50", "files@\u0661"],
+    "a number that is no port": ["files@0", "files@SSL@0", "files@65536", "files@SSL@65536", "files@999999", "files@SSL@-1", "files@SSL@1.5"],
     "a port behind a colon": ["files:8080", "[2001:db8::1]", "2001:db8::1"],
     "a step": [".", ".."], "nothing": [""],
   },
