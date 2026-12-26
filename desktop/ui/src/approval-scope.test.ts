@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
 import remote from "../../../ragon-rs/web/vectors/remote-approval.json";
-import { approvalScope, askedItem, isApproval, mayAnswer, mayAnswerFrom } from "./approval-scope";
+import { approvalScope, askedItem, askedOf, isApproval, mayAnswer, mayAnswerFrom, noteItems, noteSnapshot, same, stillSeen, type Newest } from "./approval-scope";
 
 describe("the scope of an approval", () => {
   // The phone page's own list is held to the same cases (ragon-rs/web/tests/phone_page.mjs).
@@ -70,5 +70,43 @@ describe("the one decision about an answer", () => {
   // The hub and the agent are held to the same cases (sync_live.rs).
   it.each(remote.cases.map((entry) => [entry.name, entry] as const))("from another device: %s", (_name, { params, decision, whole, shown, allowed }) => {
     expect(mayAnswerFrom(params, decision, { whole, shown })).toBe(allowed);
+  });
+});
+
+type Step = { method?: string; params?: unknown; snapshot?: unknown[] };
+const after = (steps: readonly unknown[]): Newest => (steps as Step[]).reduce<Newest>((known, step) => (step.snapshot ? noteSnapshot(known, step.snapshot) : noteItems(known, step.method!, step.params)), {});
+
+describe("the newest message of an item", () => {
+  // The phone page and every card of the app are held to the same cases.
+  it.each(vectors.newest.map((entry) => [entry.name, entry] as const))("%s", (_name, { steps, request, files, command, approve }) => {
+    const item = askedOf(after(steps), request.params);
+    expect({ files: item.files, command: approvalScope(request.method, request.params, item).command }).toEqual({ files, command });
+    expect(mayAnswer(request.method, request.params, item, { decision: "accept" })).toBe(approve);
+    expect(mayAnswer(request.method, request.params, item, { decision: "decline" })).toBe(true);
+  });
+
+  it("is not that of another item, whatever its id", () => {
+    const known = after([{ method: "item/started", params: { item: { type: "fileChange", id: "__proto__", changes: [{ path: "a.ts", kind: { type: "add" }, diff: "" }] } } }]);
+    expect(askedOf(known, { itemId: "__proto__" }).files).toEqual(["Create a.ts"]);
+    for (const itemId of ["constructor", "", null, undefined, 7]) expect(askedOf(known, { itemId }).files).toEqual([]);
+  });
+
+  it("stays when a message is about no item", () => {
+    const known = after(vectors.newest[0].steps);
+    for (const method of ["turn/diff/updated", "item/agentMessage/delta", "serverRequest/resolved", "thread/closed"]) expect(noteItems(known, method, { itemId: "f1" })).toBe(known);
+  });
+});
+
+describe("what another device showed", () => {
+  // The hub and the agent are held to the same cases (sync_live.rs).
+  it.each(remote.seen.map((entry) => [entry.name, entry] as const))("%s", (_name, { steps, request, seen, current }) => {
+    expect(stillSeen(request.method, request.params, after(steps), seen)).toBe(current);
+  });
+
+  it("is compared by value, not by the order of its fields", () => {
+    expect(same({ a: [1, { b: null, c: "x" }], d: true }, { d: true, a: [1, { c: "x", b: null }] })).toBe(true);
+    for (const other of [{ a: [1, { b: null }], d: true }, { a: [1, { b: null, c: "x" }], d: true, e: null }, { a: { 0: 1, 1: { b: null, c: "x" } }, d: true }, null, [], { a: ["1", { b: null, c: "x" }], d: true }]) {
+      expect(same({ a: [1, { b: null, c: "x" }], d: true }, other)).toBe(false);
+    }
   });
 });

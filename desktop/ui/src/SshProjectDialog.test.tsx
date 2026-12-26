@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
 import { sshProject } from "./bridge";
 import { SshProjectDialog } from "./SshProjectDialog";
 
@@ -178,4 +179,57 @@ it("approves only a request that takes it", async () => {
   await ask({ availableDecisions: ["accept", "decline"] });
   await press("Approve once");
   expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: "accept" } });
+});
+
+// The request waits while the messages come: the card drawn before them has to follow each.
+it.each(vectors.newest.map((entry) => [entry.name, entry] as const))("shows and answers the newest message of the item: %s", async (_name, { steps, request, files, command, approve }) => {
+  const step = (message: object) => push(message);
+  // This dialog reads a chat once, as it opens it: a snapshot after other messages is answered to a chat that is already open.
+  const [first, ...rest] = steps as ({ snapshot?: unknown[] } & Record<string, unknown>)[];
+  const opened = steps.findIndex((entry) => "snapshot" in entry);
+  if (opened >= 0) chat = { ...CHAT, turns: [{ id: "u1", items: (steps[opened] as { snapshot: unknown[] }).snapshot }] };
+  if (opened > 0) {
+    // The messages before it come while the chat is being opened.
+    const answer = vi.mocked(sshProject.transport.send).getMockImplementation()!;
+    vi.mocked(sshProject.transport.send).mockImplementation(async (message) => {
+      if ((message as Sent).method === "thread/resume") for (const entry of steps.slice(0, opened)) receive(entry);
+      return answer(message);
+    });
+  }
+  await openChat();
+  if (opened < 0) await step(first);
+  await push({ ...request, id: 7 });
+  for (const message of opened < 0 ? rest : steps.slice(opened + 1)) await step(message);
+  for (const words of [...files, command]) expect(card().textContent).toContain(words);
+  expect(button("Approve once").disabled).toBe(!approve);
+  for (const other of ["Create a.ts", "Delete b.ts"]) if (!(files as string[]).includes(other)) expect(card().textContent).not.toContain(other);
+  await press(approve ? "Approve once" : "Decline");
+  expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: approve ? "accept" : "decline" } });
+});
+
+it("answers for nothing that came and is not drawn yet", async () => {
+  await openChat();
+  const change = (path: string) => ({ path, kind: { type: "add" }, diff: "" });
+  const list = (changes: unknown) => ({ method: "item/fileChange/patchUpdated", params: { threadId: "t1", turnId: "u1", itemId: "i1", changes } });
+  const params = { threadId: "t1", turnId: "u1", itemId: "i1", startedAtMs: 0 };
+  for (const message of [list([change("a.ts"), change("b.ts")]), list(null), { id: 7, method: "item/fileChange/requestApproval", params: { ...params, grantRoot: "/srv" } }]) {
+    await push(list([change("a.ts")]));
+    await ask({});
+    await act(async () => {
+      const approve = button("Approve once");
+      receive(message);
+      approve.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(sent.some((entry) => entry.id === 7 && entry.result), JSON.stringify(message)).toBe(false);
+  }
+});
+
+it("has no card any more once the request is resolved", async () => {
+  await openChat();
+  await push({ id: 7, method: "item/commandExecution/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "c1", startedAtMs: 0, command: "make" } });
+  expect(card().textContent).toContain("make");
+  await push({ method: "serverRequest/resolved", params: { threadId: "t1", requestId: 7 } });
+  expect(host.textContent).not.toContain("Approve once");
+  expect(sent.some((entry) => entry.id === 7 && entry.result)).toBe(false);
 });

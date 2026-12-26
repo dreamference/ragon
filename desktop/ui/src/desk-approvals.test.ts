@@ -79,7 +79,7 @@ describe("a command approval in plain words", () => {
     expect(view.details).toContainEqual({ label: "Wants to write in", value: "/home/u/Downloads" });
   });
   it("says what an unknown command is for from its reason, and names the network", () => {
-    const view = cmd("curl https://example.org", { reason: "fetch the exchange rate", networkApprovalContext: { host: "example.org" } });
+    const view = cmd("curl https://example.org", { reason: "fetch the exchange rate", networkApprovalContext: { host: "example.org", protocol: "https" } });
     expect(view.sentence).toBe("Ragon wants to run a command: fetch the exchange rate. It also wants to reach the network (example.org).");
     expect(view.undoNote).toBeNull();
     expect(view.details).toContainEqual({ label: "Network", value: "example.org" });
@@ -97,7 +97,7 @@ describe("a command approval in plain words", () => {
   });
   it("says airgapped is on when a command wants the network", () => {
     expect(cmd("curl x.org", { networkApprovalContext: { host: "x.org", protocol: "https" } }).sentence).not.toContain("Airgapped");
-    expect(plainApproval("item/commandExecution/requestApproval", { command: "curl x.org", cwd: ROOT, networkApprovalContext: { host: "x.org" } }, ROOT, [], true)!.sentence).toContain("Airgapped is on: allowing lets it reach the network.");
+    expect(plainApproval("item/commandExecution/requestApproval", { command: "curl x.org", cwd: ROOT, networkApprovalContext: { host: "x.org", protocol: "https" } }, ROOT, [], true)!.sentence).toContain("Airgapped is on: allowing lets it reach the network.");
   });
   it("says write-over for a redirect inside the folder", () => {
     expect(cmd("echo done > notes.txt").sentence).toBe("Ragon wants to write over “notes.txt”.");
