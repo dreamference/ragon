@@ -2,6 +2,7 @@
 
 import contextlib
 import errno
+import functools
 import hashlib
 import io
 import json
@@ -10,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
@@ -60,7 +62,7 @@ from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import advisor_command, dreamference_cli_controller
 from dreamference.cli.advisor_command import AdvisorCommand
 from dreamference.config.file_lock import FileLock
-from dreamference.link_or_copy import link_or_copy
+from dreamference.link_or_copy import is_link, link_or_copy
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
@@ -758,17 +760,21 @@ def _only_empty_private_folders(root: Path, said: str) -> None:
     assert os.name == "posix" or not left
 
 
-@pytest.fixture
-def linked_model(env, tmp_path, way) -> dict[str, bytes]:
-    """The model folder leads elsewhere, to a whole model and files that are not the Advisor's."""
-    theirs = tmp_path / "theirs"
-    (theirs / "empty").mkdir(parents=True)
-    files = {
+def _their_files(env) -> dict[str, bytes]:
+    """What `linked_model` puts behind the link: a whole model and a file of its owner."""
+    return {
         ".setup-running.theirs.tmp": b"",
         "notes.txt": b"keep",
         "half0/w.bin": env.source.blobs["half0/w.bin"],
         "common/tok.json": env.source.blobs["common/tok.json"],
     }
+
+
+@pytest.fixture
+def linked_model(env, tmp_path, way) -> dict[str, bytes]:
+    """The model folder leads elsewhere, to a whole model and files that are not the Advisor's."""
+    theirs, files = tmp_path / "theirs", _their_files(env)
+    (theirs / "empty").mkdir(parents=True)
     for name, data in files.items():
         (theirs / name).parent.mkdir(exist_ok=True)
         (theirs / name).write_bytes(data)
@@ -780,6 +786,52 @@ def linked_model(env, tmp_path, way) -> dict[str, bytes]:
 def _behind(folder: Path) -> dict[str, bytes]:
     files = [path for path in folder.rglob("*") if path.is_file()]
     return {path.relative_to(folder).as_posix(): path.read_bytes() for path in files}
+
+
+UNTRUSTED_MOUNT_POINT = 448  # Windows' ERROR_UNTRUSTED_MOUNT_POINT
+
+
+@functools.cache
+def _junctions_followed() -> bool:
+    """Whether this process may go through a folder link that this account made; asked once.
+
+    Windows refuses a junction that an ordinary account made to a program that the ssh service
+    started (WinError 448); a desktop session, and every other system, goes through it.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        link, target = Path(folder) / "link", Path(folder) / "target"
+        target.mkdir()
+        link_or_copy(link, target)  # as `linked_model` makes the model folder
+        try:
+            list(link.iterdir())
+        except OSError as error:
+            if getattr(error, "winerror", None) != UNTRUSTED_MOUNT_POINT:
+                raise
+            return False
+        finally:
+            _unlink(link)
+    return True
+
+
+def _refused_behind_the_link(env, capsys, code: int, *never: list, scm=None, behind=None) -> None:
+    """Where the system will not go through the link, the setup refused it and touched nothing.
+
+    Nothing was downloaded, loaded, registered or granted, and no step in `never` came; the link
+    is there and everything behind it is as it was (`behind`, else what `linked_model` put there);
+    the refusal names the link, why and what stays.
+    """
+    link, theirs, said = env.root / "model", env.root.parent / "theirs", capsys.readouterr().out
+    files = _their_files(env) if behind is None else behind
+    assert code == 1 and not any(never)
+    assert f"The model could not be fetched: [WinError {UNTRUSTED_MOUNT_POINT}]" in said
+    assert f"{str(link)!r}. Nothing was switched." in said
+    assert f"What stays in {env.root}: " in said and "model (a link; its contents could not" in said
+    assert env.engine.loaded_half is None and env.source.served == []
+    assert not AdvisorState.read(env.root).installed
+    assert is_link(link) and _behind(theirs) == files and (theirs / "empty").is_dir()
+    assert not list(env.root.glob(".setup-running.*"))
+    if scm is not None:
+        assert not scm.grants and scm.image is None and not scm.running and not _starts(scm)
 
 
 def test_a_purge_deletes_nothing_behind_a_linked_model_folder(env, linked_model, tmp_path, capsys):
@@ -801,8 +853,11 @@ def test_a_setup_purged_beside_a_linked_model_folder_deletes_nothing_behind_it(
         return sha256(path)
 
     monkeypatch.setattr(ModelStore, "_sha256", staticmethod(purged))
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert removed == [1] and CHANGED in capsys.readouterr().out
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, removed)
+        return
+    assert code == 1 and removed == [1] and CHANGED in capsys.readouterr().out
     assert env.engine.loaded_half is None and env.source.served == []
     assert _behind(tmp_path / "theirs") == linked_model
     assert (tmp_path / "theirs/empty").is_dir()
@@ -855,7 +910,11 @@ def test_a_link_taken_away_while_a_setup_reads_keeps_the_model_behind_it(
         if first == "the link goes":
             purge()
 
-    assert _cancelled(env, monkeypatch, change) == [1 if first == "the purge" else 0]
+    removed = _cancelled(env, monkeypatch, change)
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, 1, removed)
+        return
+    assert removed == [1 if first == "the purge" else 0]
     assert _behind(tmp_path / "theirs") == linked_model
     assert (tmp_path / "theirs/empty").is_dir() and not os.path.lexists(link)
     out = capsys.readouterr().out
@@ -873,7 +932,11 @@ def test_a_link_replaced_by_a_folder_while_a_setup_reads_keeps_both(
         _unlink(link)
         mine.update(_other_folder(link))
 
-    assert _cancelled(env, monkeypatch, change) == [1]
+    removed = _cancelled(env, monkeypatch, change)
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, 1, removed, mine)
+        return
+    assert removed == [1]
     assert _behind(tmp_path / "theirs") == linked_model and _behind(link) == mine
     assert (tmp_path / "theirs/empty").is_dir() and (link / "empty").is_dir()
     out = capsys.readouterr().out
@@ -904,7 +967,11 @@ def test_a_model_folder_replaced_by_another_while_a_setup_reads_keeps_both(
         (model / "empty").mkdir()
         (aside / "half0/w.bin").rename(model / "half0/w.bin")
 
-    assert _cancelled(env, monkeypatch, change) == [1 if linked else 0]
+    removed = _cancelled(env, monkeypatch, change)
+    if linked and not _junctions_followed():
+        _refused_behind_the_link(env, capsys, 1, removed)
+        return
+    assert removed == [1 if linked else 0]
     assert _behind(theirs) == whole == linked_model
     assert (model / "half0/w.bin").read_bytes() == (b"mine" if linked else whole["half0/w.bin"])
     assert all((folder / "empty").is_dir() for folder in (theirs, aside, model))
@@ -937,8 +1004,11 @@ def test_a_link_taken_away_during_a_download_leaves_the_model_behind_it_as_it_wa
             change()
 
     env.source.open = changed
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert _behind(theirs) == before and (theirs / "empty").is_dir()
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, removed, behind=before)
+        return
+    assert code == 1 and _behind(theirs) == before and (theirs / "empty").is_dir()
     assert removed == [0] and CHANGED in capsys.readouterr().out
     assert env.engine.loaded_half is None and not os.path.lexists(link)
 
@@ -987,8 +1057,11 @@ def test_a_model_folder_exchanged_without_a_purge_ends_the_setup(
 
     monkeypatch.setattr(ModelStore, "_sha256", staticmethod(read))
     monkeypatch.setattr(ModelStore, "fetch", fetched)
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert f"{CHANGED} (model folder: {link})" in capsys.readouterr().out
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, mine)
+        return
+    assert code == 1 and f"{CHANGED} (model folder: {link})" in capsys.readouterr().out
     assert env.engine.loaded_half is None and env.source.served == []
     assert _behind(tmp_path / "theirs") == linked_model and _behind(link) == mine
     assert (link / "empty").is_dir() and not list(env.root.glob(".setup-running.*"))
@@ -1969,8 +2042,11 @@ def test_a_setup_ended_as_it_replaces_a_damaged_file_puts_it_back(
     (theirs / "half0/w.bin").write_bytes(b"damaged")
     before = _behind(theirs)
     removed = _purged_as_named(env, monkeypatch, lambda: None)
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert removed == [1] and CHANGED in capsys.readouterr().out
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, removed, behind=before)
+        return
+    assert code == 1 and removed == [1] and CHANGED in capsys.readouterr().out
     assert _behind(theirs) == before and not list(theirs.rglob(".setup-*.old"))
 
 
@@ -2055,7 +2131,8 @@ def test_a_model_folder_exchanged_at_any_step_before_the_start_is_not_loaded(
 ):
     """#4052: the folder was checked once, and every later step took it for that one."""
     if earlier:
-        assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+        followed = _junctions_followed()
+        assert run(env, "setup", "--half", "0", "--peer", "p") == (0 if followed else 1)
     owner, name = {
         "the key": (env.keys, "private_key"),
         "the engine's name": (env.engine, "identity"),
@@ -2068,8 +2145,11 @@ def test_a_model_folder_exchanged_at_any_step_before_the_start_is_not_loaded(
     monkeypatch.setattr(env.engine, "load", lambda *args: loads.append(args[1]) or load(*args))
     _before(owner, name, monkeypatch, _exchanger(env))
     capsys.readouterr()
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert (env.root / "model/empty/exchanged").is_dir()
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, loads)
+        return
+    assert code == 1 and (env.root / "model/empty/exchanged").is_dir()
     assert f"Advisor setup failed: {CHANGED}" in capsys.readouterr().out
     assert loads == [] and _behind(env.root.parent / "theirs") == linked_model
 
@@ -2079,8 +2159,11 @@ def test_a_model_folder_exchanged_during_the_load_ends_the_setup(
 ):
     """#4052: what the engine read then was not verified, so it does not go on running."""
     _before(env.engine, "load", monkeypatch, _exchanger(env))
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert f"Advisor setup failed: {CHANGED}" in capsys.readouterr().out
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code)
+        return
+    assert code == 1 and f"Advisor setup failed: {CHANGED}" in capsys.readouterr().out
     assert env.engine.loaded_half is None and not AdvisorState.read(env.root).installed
 
 
@@ -2115,7 +2198,11 @@ def test_a_model_folder_exchanged_before_a_windows_stage_starts_is_not_loaded(
         _before(SetupSnapshot, "write_private", monkeypatch, exchange)
     monkeypatch.setattr(AdvisorService, "_unchanged", checked)
     monkeypatch.setattr(subprocess, "run", command)
-    assert run(env, *windows_setup) == 1
+    code = run(env, *windows_setup)
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, scm=windows_scm)
+        return
+    assert code == 1
     # Neither the account nor the registration may get the folder that took the place (#4052).
     verified = str((env.root.parent / "theirs").resolve())
     assert windows_scm.grants <= {verified}
@@ -2127,6 +2214,17 @@ def test_a_model_folder_exchanged_before_a_windows_stage_starts_is_not_loaded(
     assert not windows_scm.running
     assert not any("Start-Service" in args[-1] for args in windows_scm.commands)
     assert not AdvisorState.read(env.root).installed
+
+
+def _swapped(weight: Path) -> bool:
+    """Puts another file of the same size in the place of `weight`; False where Windows holds it."""
+    other = weight.with_name("other")
+    other.write_bytes(bytes(len(weight.read_bytes())))
+    try:
+        other.replace(weight)
+    except PermissionError:
+        return False
+    return True
 
 
 def _starts(scm) -> list[str]:
@@ -2150,19 +2248,10 @@ def test_a_model_exchanged_while_a_windows_stage_starts_ends_the_setup(
     weight = env.root.parent / "theirs/half0/w.bin"
 
     def exchanged():
-        if done:
-            return
-        if what == "the folder":
-            exchange()
-        else:  # another file of the same size
-            other = weight.with_name("other")
-            other.write_bytes(bytes(len(weight.read_bytes())))
-            try:
-                other.replace(weight)
-            except PermissionError:  # Windows holds it
-                done.append("refused")
-                return
-        done.append("exchanged")
+        if not done:
+            if what == "the folder":
+                exchange()
+            done.append("exchanged" if what == "the folder" or _swapped(weight) else "refused")
 
     def command(args, **options):
         answer = windows_scm.run(args, **options)
@@ -2178,7 +2267,11 @@ def test_a_model_exchanged_while_a_windows_stage_starts_ends_the_setup(
     if when == "in the load":
         windows_scm.says = "loading"
         monkeypatch.setattr(windows_stage_load, "sleep", loads)
-    code, said = run(env, *windows_setup), capsys.readouterr().out
+    code = run(env, *windows_setup)
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, done, scm=windows_scm)
+        return
+    said = capsys.readouterr().out
     if done == ["refused"]:
         assert sys.platform == "win32" and code == 0 and windows_scm.running
         return
