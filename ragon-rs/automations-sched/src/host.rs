@@ -739,25 +739,30 @@ pub fn read_requirements_file(path: &Path) -> Result<Option<toml::Table>, String
     Ok(Some(table))
 }
 
-/// Why the first of `paths` that cannot be read keeps things off, in words for the person; None when all can.
-pub fn requirements_fault(paths: impl IntoIterator<Item = PathBuf>) -> Option<String> {
-    paths.into_iter().find_map(|path| {
-        let why = read_requirements_file(&path).err()?;
-        Some(format!("{} could not be read, so what it can restrict is off: {why}", path.display()))
-    })
+/// Why what `path` can restrict is off, in words for the person; `why` is [`read_requirements_file`]'s error.
+pub fn requirements_unread(path: &Path, why: &str) -> String {
+    format!("{} could not be read, so what it can restrict is off: {why}", path.display())
 }
 
-/// Whether one `requirements.toml` keeps `[features] <name>` off: it cannot be read, or sets it to
-/// anything but `true` (a string or a number counts as off, never as absent).
-pub fn requirements_switch_off(path: &Path, name: &str) -> bool {
-    match read_requirements_file(path) {
-        Err(_) => true,
-        Ok(None) => false,
-        Ok(Some(table)) => ["features", "feature_requirements"]
-            .iter()
-            .filter_map(|key| table.get(*key)?.get(name))
-            .any(|value| value.as_bool() != Some(true)),
-    }
+/// [`requirements_unread`] for the first of `paths` that cannot be read; None when all can.
+pub fn requirements_fault(paths: impl IntoIterator<Item = PathBuf>) -> Option<String> {
+    paths.into_iter().find_map(|path| Some(requirements_unread(&path, &read_requirements_file(&path).err()?)))
+}
+
+/// Whether one `requirements.toml` keeps automations off: it cannot be read, or
+/// [`requirements_table_disables_automations`].
+pub fn requirements_disable_automations(path: &Path) -> bool {
+    read_requirements_file(path).map_or(true, |table| table.is_some_and(|table| requirements_table_disables_automations(&table)))
+}
+
+/// Whether a `requirements.toml` that was read sets `in_app_local_automation` to anything but `true`,
+/// under `[features]` or `[feature_requirements]`: a value of the wrong type (a string, a number)
+/// counts as off, never as absent.
+pub fn requirements_table_disables_automations(table: &toml::Table) -> bool {
+    ["features", "feature_requirements"]
+        .iter()
+        .filter_map(|name| table.get(*name)?.get("in_app_local_automation"))
+        .any(|value| value.as_bool() != Some(true))
 }
 
 /// The machine the scheduler runs on.
@@ -1293,7 +1298,7 @@ impl Machine for HostMachine {
             .iter()
             .cloned()
             .chain(std::iter::once(self.codex_home.join("requirements.toml")))
-            .any(|path| requirements_switch_off(&path, "in_app_local_automation"))
+            .any(|path| requirements_disable_automations(&path))
     }
 
     /// A machine without `ragon-admin` is a client: it has no queue, as it has no Night Shift.
