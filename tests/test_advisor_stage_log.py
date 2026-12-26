@@ -1,10 +1,10 @@
-"""What setup shows of a stage's log: the stage program's own message, with nothing private in it."""
+"""Fixed setup messages for the last refusal in the current stage log."""
 
 from pathlib import Path
 
 import pytest
 
-from dreamference.advisor.stage_log import IN_LOG, LINE_CHARS, StageLog
+from dreamference.advisor.stage_log import IN_LOG, TAIL_BYTES, StageLog
 
 
 @pytest.fixture
@@ -15,44 +15,51 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path / "me"
 
 
-def _said(home: Path, line: str, peer: str = "") -> str:
-    log = StageLog(home / "engine.log", peer)
+def _said(home: Path, line: str) -> str:
+    log = StageLog(home / "engine.log")
     with log.path.open("a", encoding="utf-8") as out:
         out.write(f"{line}\n\n")
-    return log.said()
+    return log.reason()
 
 
 @pytest.mark.parametrize(
-    ("line", "shown"),
+    ("line", "reason"),
     [
-        ("stage 1: stage 2 is not there: connect timed out", None),
-        ("stage 1: layers 16-31 of 48 loaded in 1.5 s, a row is 2048 bytes", None),
-        ("stage 1 listening on port 7611", None),
-        ("memory guard: 900 MiB available, below 16 GiB; deferring stage", None),
-        ("ragon-mac-stage: refused: std::bad_alloc at 12:30", None),
-        ("OSError: [Errno 98] Address already in use", None),
-        ("ragon-glm53-pair: no 192.0.2.7:7611.", "ragon-glm53-pair: no <address>."),
-        ("stage 1: at 192.0.2.7, gone", "stage 1: at <address>, gone"),
-        ("stage 1: at fe80::1%en0: gone", "stage 1: at <address>: gone"),
-        ("stage 1: at [2001:db8::7]:7611", "stage 1: at <address>"),
-        ("stage 1: at 2001:db8:0:0:1:2:3:4 or ::1", "stage 1: at <address> or <address>"),
-        ("stage 1: resolve mini-c.local: unknown", "stage 1: resolve <address>: unknown"),
-        ("stage 1: not mini-c.local:7611", "stage 1: not <address>"),
-        ("ragon-mac-stage: cannot read /Users/ann/k", "ragon-mac-stage: cannot read ~/k"),
-        ("ragon-mac-stage: cannot read /home/ann: no", "ragon-mac-stage: cannot read ~: no"),
-        ("ragon-mac-stage: cannot read /root/k", "ragon-mac-stage: cannot read ~/k"),
-        (r"ragon-glm53-pair: no C:\Users\ann\k", r"ragon-glm53-pair: no ~\k"),
+        (
+            "stage 1: stage 2 is not there: made-up-private-value",
+            "cannot reach stage 2. Check that it is running",
+        ),
+        (
+            "ragon-mac-stage: refused: advisor stage 1 needs 0024 MiB and must leave "
+            "16 MiB available, but only 32 MiB is available: short by 8 MiB. Close applications "
+            "and start again.",
+            "not enough free memory. The stage needs 24 MiB and must leave 16 MiB free",
+        ),
+        (
+            "memory guard: 900 MiB available, below 16 GiB; deferring stage",
+            "not enough free memory. Close other programs and try again",
+        ),
+        ("OSError: [Errno 98] Address already in use", "the listening port is already in use"),
+        (
+            "ragon-mac-stage: cannot listen on example.invalid port 7611: Address already in use",
+            "the listening port is already in use",
+        ),
+        (
+            "ragon-mac-stage: cannot open config.json",
+            "check that the model files are present and match the configured model",
+        ),
+        (
+            "ragon-mac-stage: config.json: vocab_size is made-up-private-value, not a whole number",
+            "check that the model files are present and match the configured model",
+        ),
+        (
+            "ragon-mac-stage: truncated shard made-up-private-file",
+            "check that the model files are present and match the configured model",
+        ),
     ],
 )
-def test_the_programs_own_message_is_shown_without_addresses_and_homes(
-    home: Path, line: str, shown: str | None
-) -> None:
-    assert _said(home, line, "mini-c.local") == (shown or line)
-
-
-def test_this_users_home_is_taken_out_wherever_it_is(home: Path) -> None:
-    said = _said(home, f"ragon-mac-stage: {home}/k, {home}, {home}-2")
-    assert said == f"ragon-mac-stage: ~/k, ~, {home}-2"
+def test_a_known_refusal_uses_fixed_wording(home: Path, line: str, reason: str) -> None:
+    assert _said(home, line) == reason
 
 
 @pytest.mark.parametrize(
@@ -62,23 +69,32 @@ def test_this_users_home_is_taken_out_wherever_it_is(home: Path) -> None:
         "token=x",
         "see stage 1: y",
         "stage one: z",
+        "stage 1: layers 16-31 of 48 loaded in 1.5 s, a row is 2048 bytes",
+        "stage 1 listening on port 7611",
         "OSError: x",
         "my ragon-mac-stage: w",
+        "ragon-glm53-pair: no 192.0.2.7:7611",
+        "stage 1: at [2001:db8::7]:7611 or fe80::1%en0",
+        "stage 1: resolve mini-c.local: unknown",
+        r"ragon-glm53-pair: cannot read C:\Users\example\k",
+        "ragon-mac-stage: refused: std::bad_alloc at 12:30",
+        "ragon-mac-stage: refused: advisor stage 1 needs private MiB and must leave 10 MiB available",
+        "stage 1: stage private is not there: x",
     ],
 )
 def test_another_text_is_not_shown(home: Path, line: str) -> None:
-    assert _said(home, f"stage 1: before\n{line}") == IN_LOG
+    assert _said(home, f"stage 1: stage 2 is not there: timeout\n{line}") == IN_LOG
 
 
-def test_a_private_part_at_the_cut_is_taken_out_before_it(home: Path) -> None:
-    said = _said(home, f"stage 1: {'x' * (LINE_CHARS - 14)} 192.0.2.77")
-    assert len(said) == LINE_CHARS and "192" not in said
+def test_a_long_private_line_is_not_shown(home: Path) -> None:
+    assert _said(home, f"stage 1: {'x' * TAIL_BYTES} 192.0.2.77") == IN_LOG
 
 
 def test_only_this_start_counts(home: Path) -> None:
-    assert _said(home, "stage 1: an earlier start") == "stage 1: an earlier start"
-    assert StageLog(home / "engine.log").said() == ""
-    assert StageLog(home / "none.log").said() == ""
+    line = "OSError: [Errno 98] Address already in use"
+    assert _said(home, line) == "the listening port is already in use"
+    assert StageLog(home / "engine.log").reason() == IN_LOG
+    assert StageLog(home / "none.log").reason() == IN_LOG
 
 
 def test_the_log_is_named_from_the_home_folder_on_or_by_its_path(home: Path) -> None:
