@@ -243,7 +243,7 @@ impl Node {
             host: &mut self.machine(),
             enabled: true,
         };
-        update(&mut engine, version)
+        update(&mut engine, version, None)
     }
 
     /// The services that run, and the version of each.
@@ -355,14 +355,21 @@ fn write_record(layout: &Layout, base: &Path) {
     fs::write(saved.join("index.json"), "[]").unwrap();
 }
 
-/// What `ragon update` does with a release.
-fn update(engine: &mut Engine<'_, Machine<'_>>, to: &str) -> Result<Outcome> {
+/// What `ragon update` does with a release, whose `ragon-rescue` is `rescue` if that is given.
+fn update(
+    engine: &mut Engine<'_, Machine<'_>>,
+    to: &str,
+    rescue: Option<&[u8]>,
+) -> Result<Outcome> {
     let stage = engine.stage_update()?;
     let base = fs::read_to_string(stage.folder.join(r"client\base")).unwrap();
     for part in ["client", "node"] {
         fs::remove_dir_all(stage.folder.join(part)).unwrap();
     }
     version(&stage.folder, to, base.as_ref());
+    if let Some(program) = rescue {
+        fs::write(stage.folder.join(r"client\ragon-rescue.exe"), program).unwrap();
+    }
     engine.install(stage, to, known_stores(), "test")
 }
 
@@ -841,6 +848,10 @@ fn the_real_service_manager_updates_and_goes_back() {
     sc(&["start", &node]);
     until(&base, || runs(&base) == service(NEW));
 
+    // The release brings a `ragon-rescue` of its own that starts too: a byte after the end of a program
+    // changes nothing in it. The guarded services start through it from then on.
+    let mut rescue = fs::read(env!("CARGO_BIN_EXE_ragon-rescue")).unwrap();
+    rescue.push(0);
     let done = update(
         &mut Engine {
             layout: &layout,
@@ -848,8 +859,10 @@ fn the_real_service_manager_updates_and_goes_back() {
             enabled: true,
         },
         NEXT,
+        Some(&rescue),
     );
     assert_eq!(done, Ok(Outcome::Done));
+    assert!(fs::read(folders.rescue()).unwrap() == rescue);
     assert_eq!(runs(&base), service(NEXT));
     assert_eq!((state(&node).0, state(&search).0), (4, 1));
 
