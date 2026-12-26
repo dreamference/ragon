@@ -541,7 +541,6 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let (mut release, mut layout) = installed(root.path());
             layout.old.push(Old::new(root.path().join(APP), APP));
-            put(root.path(), "app/Uninstall Ragon.exe", "MZ");
             for name in APP_FILES {
                 // The file that the list lacks is not installed either, but for the stamp.
                 if lacks != Some(name) || name.ends_with("app.version") {
@@ -551,10 +550,28 @@ mod tests {
                     release.add_bytes(&format!("{APP}/{name}"), text(name).as_bytes());
                 }
             }
+            if cfg!(target_os = "macos") {
+                // A Mac app that is whole and sealed, so that the seal does not refuse first.
+                let plist = "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Ragon</string><key>CFBundleIdentifier</key><string>test.ragon</string></dict></plist>";
+                put(root.path(), "app/Contents/Info.plist", plist);
+                let program = root.path().join("app/Contents/MacOS/Ragon");
+                fs::create_dir_all(program.parent().unwrap()).unwrap();
+                fs::copy("/usr/bin/true", program).unwrap();
+                put(root.path(), "app/Contents/Resources/ragon", "#!launcher");
+                let sealed = std::process::Command::new("/usr/bin/codesign")
+                    .args(["--force", "--sign", "-"])
+                    .arg(root.path().join(APP))
+                    .output()
+                    .unwrap();
+                assert!(sealed.status.success(), "{sealed:?}");
+            } else {
+                put(root.path(), "app/Uninstall Ragon.exe", "MZ");
+            }
             let why = answer(&release, &layout, root.path()).unwrap_err();
-            // On a Mac the seal comes first, and there is none.
+            let first = lacks.copied().unwrap_or(APP_FILES[0]);
             assert!(
-                why.contains("does not say which files") || why.contains("not whole"),
+                why.contains("does not say which files")
+                    && why.ends_with(&format!("{first} is not among them")),
                 "{lacks:?}: {why}"
             );
         }
@@ -634,6 +651,52 @@ mod tests {
         fs::copy(older, &program).unwrap();
         let why = answer(&release, &layout, root.path()).unwrap_err();
         assert!(why.contains("not whole"), "{why}");
+    }
+
+    /// Tracker #1979: an app without its own program is refused for that, also when it was sealed again as
+    /// it stands. Its seal then passes, and the release has every other file of the app as it is now, so
+    /// only the program that is not there can refuse it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_sealed_again_without_its_program_is_refused_for_the_missing_program() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut release, mut layout) = installed(root.path());
+        layout.old.push(Old::new(root.path().join(APP), APP));
+        let app = root.path().join(APP);
+        let program = app.join("Contents/MacOS/Ragon");
+        let seal = || {
+            let sealed = std::process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&app)
+                .output()
+                .unwrap();
+            assert!(sealed.status.success(), "{sealed:?}");
+        };
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::copy("/usr/bin/true", &program).unwrap();
+        let plist = "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Ragon</string><key>CFBundleIdentifier</key><string>test.ragon</string></dict></plist>";
+        put(root.path(), "app/Contents/Info.plist", plist);
+        put(
+            root.path(),
+            "app/Contents/Resources/app.version",
+            "0.9.12\n",
+        );
+        put(root.path(), "app/Contents/Resources/ragon", "#!launcher");
+        seal();
+        release.add_folder(APP, &app).unwrap();
+        assert_eq!(answer(&release, &layout, root.path()), Ok(()));
+        let own = release.files[&format!("{APP}/Contents/MacOS/Ragon")].clone();
+        fs::remove_file(&program).unwrap();
+        seal();
+        assert_eq!(whole(&app), Ok(()), "the seal passes");
+        release.files.retain(|name, _| !is_of(name, APP));
+        release.add_folder(APP, &app).unwrap();
+        release.add(&format!("{APP}/Contents/MacOS/Ragon"), &own);
+        let why = answer(&release, &layout, root.path()).unwrap_err();
+        assert!(
+            why.starts_with("app/Contents/MacOS/Ragon of version 0.9.12 is missing in"),
+            "{why}"
+        );
     }
 
     /// Tracker #1980. A layout has only what is still at the old paths, so the copy is asked without one.
