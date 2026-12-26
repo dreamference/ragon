@@ -443,8 +443,9 @@ class ApprovalCoordinator(
     /** The id of a request that waits no more: whatever comes under it later is not that question again. */
     private fun spend(id: String) { if (id in askedFor) askedFor[id] = Asked.SPENT }
 
+    /** One for all messages that say the same, in whatever order the members of their objects come. */
     private fun digestOf(message: Map<String, Any?>): String {
-        val text = Json.stringify(listOf(message["method"], message["params"]))
+        val text = Json.stringify(Json.ordered(listOf(message["method"], message["params"])))
         // Each letter as it is: half a character has no form of its own in UTF-8.
         val bytes = java.nio.ByteBuffer.allocate(2 * text.length).also { it.asCharBuffer().put(text) }.array()
         return java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

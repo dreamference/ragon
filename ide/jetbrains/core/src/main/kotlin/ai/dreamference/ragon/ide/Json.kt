@@ -34,6 +34,13 @@ object Json {
         else -> value
     }
 
+    /** The value with the members of every object in the order of their names: two that say the same are written the same. A list keeps its order. */
+    fun ordered(value: Any?): Any? = when (value) {
+        is Map<*, *> -> value.entries.sortedBy { it.key as String }.associate { it.key to ordered(it.value) }
+        is List<*> -> value.map(::ordered)
+        else -> value
+    }
+
     private fun write(out: StringBuilder, value: Any?) {
         when (value) {
             null -> out.append("null")
