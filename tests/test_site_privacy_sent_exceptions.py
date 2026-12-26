@@ -206,3 +206,51 @@ def test_the_table_names_where_an_exported_telemetry_record_goes() -> None:
     (row,) = [r for r in _rows() if "telemetry" in r.lower()]
     for words in ("administrator", "Mac or Windows node", "off by default", "collector", "HTTPS"):
         assert words in row, row
+
+
+# Each language's word for telemetry: the headline names what does not leave, as the footer does.
+TELEMETRY = {
+    "ar": "قياسات",
+    "bn": "টেলিমেট্রি",
+    "de": "Telemetrie",
+    "en": "telemetry",
+    "es": "telemetría",
+    "fr": "télémétrie",
+    "ha": "telemetry",
+    "hi": "टेलीमेट्री",
+    "id": "telemetri",
+    "ja": "テレメトリ",
+    "mr": "टेलिमेट्री",
+    "pcm": "telemetry",
+    "pt": "telemetria",
+    "ru": "Телеметрия",
+    "sw": "telemetri",
+    "te": "టెలిమెట్రీ",
+    "tr": "telemetri",
+    "ur": "ٹیلی میٹری",
+    "vi": "telemetry",
+    "zh": "遥测",
+}
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_the_headline_names_what_does_not_leave_the_machine(lang: str) -> None:
+    """Prompts, searches and downloads do leave it, so "nothing" was wrong (tracker #3628)."""
+    page = html.unescape((ROOT / "website" / lang / "index.html").read_text(encoding="utf-8"))
+    for name, key in (
+        ("top", "top.tagline"),
+        ("hero", "hero.lede"),
+        ("features", "features.c2_h"),
+        ("features", "features.c2_alt"),
+    ):
+        strings = json.loads((SECTION.parent / name / f"{lang}.json").read_text(encoding="utf-8"))
+        assert TELEMETRY[lang] in strings[key], (key, strings[key])
+        assert key == "features.c2_alt" or strings[key] in page, key
+
+
+def test_no_english_page_or_picture_says_that_nothing_leaves() -> None:
+    names = ("README.md", "docs/index.md", "website/index.html", "website/en/index.html")
+    pictures = ("website/assets/og/main.svg", "website/assets/svg/feature-2.svg")
+    for name in (*names, *pictures):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert "Nothing leaves" not in text, name
