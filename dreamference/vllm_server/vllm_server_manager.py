@@ -2732,10 +2732,7 @@ class VLLMServerManager:
         # Step 3: Cleanup potential container name conflicts prior to launch
         if cmd and cmd[0] == DOCKER_BINARY:
             container_name = f"dreamference-vllm-{port}"
-            self._prepare_record(container_name)
-            self._remove_old_engine(container_name, port)
-            # The guard acts only on the container that this very start writes down.
-            ContainerRecord.clear(container_name)
+            recorded = self._replace_old_engine(container_name, port)
             # The model gate takes the public port once the old engine has let go of it; the engine
             # then listens behind it on loopback. A gate that cannot start must not leave the model
             # unreachable, so the engine then serves the port itself, as before the gate. Not with
@@ -2815,7 +2812,10 @@ class VLLMServerManager:
                 self.watchdog.stop()
                 self.watchdog = None
                 self.psi_guard_running = True
-            if self.watchdog is not None or self.psi_guard_running:
+            # PSI may have been unreadable before and not now; the old engine is gone by then.
+            if (self.watchdog is not None or self.psi_guard_running) and (
+                recorded or self._late_record(container_name)
+            ):
                 cmd[2:2] = ContainerRecord.args(container_name)
 
         if background:
@@ -2863,11 +2863,29 @@ class VLLMServerManager:
         self.psi_guard_running = False
 
     @staticmethod
-    def _prepare_record(container_name: str) -> None:
+    def _late_record(container_name: str) -> bool:
+        """Clears the way for the record after the old engine went; False, with a line, if it cannot."""
+        try:
+            ContainerRecord.prepare(container_name)
+            ContainerRecord.set_aside(container_name)
+        except OSError as error:
+            _say(
+                f"⚠️  The memory guard will not know this engine, so the load is unguarded: {error}"
+            )
+            return False
+        ContainerRecord.drop_aside(container_name)
+        return True
+
+    @staticmethod
+    def _prepare_record(container_name: str) -> bool:
         """Makes sure that the new engine's ID can be written down, while the old engine still runs.
 
         Args:
             container_name: The engine's container on this port.
+
+        Returns:
+            bool: True once the way is clear, with the old engine's record set aside; False on a host
+                without a memory guard, which needs no record.
 
         Raises:
             SystemExit: It cannot, on a host with a memory guard, which would then have no container to
@@ -2876,9 +2894,10 @@ class VLLMServerManager:
         from dreamference.vllm_server.psi_watchdog import read_memory_pressure_full
 
         if read_memory_pressure_full() is None:
-            return
+            return False
         try:
             ContainerRecord.prepare(container_name)
+            ContainerRecord.set_aside(container_name)
         except OSError as error:
             folder = ContainerRecord.path(container_name).parent
             raise SystemExit(
@@ -2886,6 +2905,31 @@ class VLLMServerManager:
                 "reads there which container it may stop, and a load without it can freeze this "
                 "machine. Make the folder yours and writable, then run `ragon-admin server start` again."
             ) from error
+        return True
+
+    def _replace_old_engine(self, container_name: str, port: int) -> bool:
+        """Clears the way for the record of the new engine, then removes the old engine.
+
+        In that order, so that a record that cannot be made never costs the engine that runs.
+
+        Args:
+            container_name: The engine's container on this port.
+            port: The public port of the launch.
+
+        Returns:
+            bool: Whether the new engine's ID can be written down; False on a host without a memory
+                guard, which needs no record.
+        """
+        recorded = self._prepare_record(container_name)
+        try:
+            self._remove_old_engine(container_name, port)
+        except BaseException:
+            if recorded:
+                ContainerRecord.put_back(container_name)  # The old engine may run on.
+            raise
+        if recorded:
+            ContainerRecord.drop_aside(container_name)
+        return recorded
 
     def _remove_old_engine(self, container_name: str, port: int) -> None:
         """Removes an earlier engine's container, and makes sure that it is gone.

@@ -18,9 +18,7 @@ from typing import Final
 
 # Docker takes a full ID before any name; what is shorter could be a name or stand for another container.
 FULL_CONTAINER_ID: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
-READ_LIMIT: Final[int] = (
-    128  # More than an ID and a line end, so that a longer file does not match.
-)
+READ_LIMIT: Final[int] = 65  # A full ID and one line end; a record that goes on after that is none.
 OTHERS_WRITE: Final[int] = stat.S_IWGRP | stat.S_IWOTH
 
 
@@ -48,10 +46,37 @@ class ContainerRecord:
             raise PermissionError(f"{folder} cannot be written to")
 
     @classmethod
-    def clear(cls, name: str) -> None:
-        """Removes the record of an earlier container; Docker refuses to write over one."""
-        with contextlib.suppress(FileNotFoundError, NotADirectoryError):
-            cls.path(name).unlink()
+    def _aside(cls, name: str) -> Path:
+        """Where the record of the container that is being replaced waits."""
+        path = cls.path(name)
+        return path.with_name(f"{path.name}.old")
+
+    @classmethod
+    def set_aside(cls, name: str) -> None:
+        """Clears the way for a new record, because Docker refuses to write over one.
+
+        Done while the earlier container still runs. `put_back` undoes it if that one stays, and
+        `drop_aside` ends it once it is gone.
+
+        Raises:
+            OSError: The earlier record cannot be moved.
+        """
+        try:
+            cls.path(name).replace(cls._aside(name))
+        except FileNotFoundError:
+            cls._aside(name).unlink(missing_ok=True)  # Left by a start that was cut off.
+
+    @classmethod
+    def put_back(cls, name: str) -> None:
+        """Gives a container that was not removed its record again."""
+        with contextlib.suppress(OSError):
+            cls._aside(name).replace(cls.path(name))
+
+    @classmethod
+    def drop_aside(cls, name: str) -> None:
+        """Forgets the record of a container that is gone."""
+        with contextlib.suppress(OSError):
+            cls._aside(name).unlink()
 
     @classmethod
     def args(cls, name: str) -> list[str]:
@@ -60,7 +85,11 @@ class ContainerRecord:
 
     @classmethod
     def read(cls, name: str) -> str | None:
-        """The full ID in the record; None without one that only this account can have written."""
+        """The full ID in the record; None without one that only this account can have written.
+
+        The file holds that ID and at most one line end. Whatever else is in it, it is not what
+        Docker's client wrote, and no part of it is taken for the ID.
+        """
         path = cls.path(name)
         try:
             folder = path.parent.lstat()
@@ -74,12 +103,26 @@ class ContainerRecord:
             try:
                 if not cls._is_ours(os.fstat(file), stat.S_ISREG):
                     return None
-                text = os.read(file, READ_LIMIT).decode("ascii").strip()
+                text = cls._whole(file).decode("ascii").removesuffix("\n")
             finally:
                 os.close(file)
         except (OSError, ValueError):
             return None
         return text if FULL_CONTAINER_ID.fullmatch(text) else None
+
+    @staticmethod
+    def _whole(file: int) -> bytes:
+        """Everything in the open file.
+
+        Raises:
+            ValueError: It holds more than READ_LIMIT bytes.
+        """
+        content = b""
+        while more := os.read(file, READ_LIMIT + 1 - len(content)):
+            content += more
+            if len(content) > READ_LIMIT:
+                raise ValueError("the record is too long")
+        return content
 
     @staticmethod
     def _is_ours(found: os.stat_result, kind: Callable[[int], bool]) -> bool:
