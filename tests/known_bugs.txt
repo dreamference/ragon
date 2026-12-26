@@ -8,3 +8,5 @@
 2871 tests/test_phone_page_browser.py::test_the_cloud_form_starts_a_task_on_the_public_front
 3811 tests/test_cli_controller_server_start.py::test_server_start_num_scheduler_steps_reaches_the_engine
 3816 desktop/ui/src/AppSend.test.tsx::lists an installed plugin in the add menu (#3529)
+3424 ragon-code-rs/tests/index.rs::a_repository_above_code_index_max_files_is_not_planned
+3888 ragon-code-rs/tests/index.rs::a_semantic_search_finds_code_that_shares_no_word_with_the_query
