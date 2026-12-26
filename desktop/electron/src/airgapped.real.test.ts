@@ -4,7 +4,7 @@
 // folder the refusal runs the launcher in (`cwd`) really reaches it: drop `cwd` from the `execFile`
 // in `airgapped.ts` and the repository's `on` is never seen.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +22,38 @@ function repo(home: string, name: string, toml: string | null): string {
   execFileSync("git", ["init", "-q", dir], { stdio: "ignore" });
   if (toml !== null) fs.writeFileSync(path.join(dir, "dreamference.toml"), toml);
   return dir;
+}
+
+// Whether `ragon airgapped default on` must be refused on this Linux machine, found as the
+// launcher finds it (userns.rs `probe_now`, `outcome`, `inside_sandbox`) but by this test itself:
+// no `bwrap` on PATH, or the first one complains ("bwrap: ...") about a user and a network
+// namespace around /bin/true. Inside a ragon sandbox the launcher does not probe.
+function linuxSandboxRefused(): string | null {
+  if (["CODEX_THREAD_ID", "CODEX_SANDBOX"].some((name) => (process.env[name] ?? "") !== "")) return null;
+  const bwrap = (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .filter(Boolean)
+    .map((dir) => path.join(dir, "bwrap"))
+    .find((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+  if (!bwrap) return "bubblewrap is not installed";
+  const found = fs.realpathSync(bwrap);
+  const run = spawnSync(bwrap, ["--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "/bin/true"], { encoding: "utf8", timeout: 2000 });
+  if (run.status === 0) return null;
+  const complaint = String(run.stderr ?? "").split("\n").find((line) => line.startsWith("bwrap:"));
+  return complaint ? `${found} is refused a user namespace (${complaint})` : null;
+}
+
+// A refused `on` (non-zero exit, tracker #4629) saves nothing, and `off` is still saved: over a file
+// that says on, it reads back from the file.
+async function refusedOnAndOffSaved(launcher: string, config: string, reason: RegExp): Promise<void> {
+  await expect(setDefault(launcher, "on")).rejects.toThrow(reason);
+  expect(fs.existsSync(config)).toBe(false);
+  expect(await airgapped(launcher, null)).toMatchObject({ level: "off", source: "default" });
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, 'ragon_airgapped = "on"\n');
+  expect(await airgapped(launcher, null)).toMatchObject({ level: "on", source: expect.stringContaining("config.toml") });
+  await setDefault(launcher, "off");
+  expect(await airgapped(launcher, null)).toMatchObject({ level: "off", source: expect.stringContaining("config.toml") });
 }
 
 describe.skipIf(!ragon)("the air-gap gate against the real ragon airgapped", () => {
@@ -51,17 +83,17 @@ describe.skipIf(!ragon)("the air-gap gate against the real ragon airgapped", () 
       const launcher = ragon as string;
       const config = path.join(home, ".config", "dreamference", "config.toml");
       if (process.platform === "win32") {
-        // A clean home has no Windows sandbox set up, so `on` is refused there on purpose, with a
-        // non-zero exit (tracker #4629), and nothing is saved. The launcher's own test sets one up.
-        await expect(setDefault(launcher, "on")).rejects.toThrow(/^Airgapped not changed: no Windows sandbox is set up/);
-        expect(fs.existsSync(config)).toBe(false);
-        expect(await airgapped(launcher, null)).toMatchObject({ level: "off", source: "default" });
-        // `off` is saved there all the same: over a file that says on, it reads back from the file.
-        fs.mkdirSync(path.dirname(config), { recursive: true });
-        fs.writeFileSync(config, 'ragon_airgapped = "on"\n');
-        expect(await airgapped(launcher, null)).toMatchObject({ level: "on", source: expect.stringContaining("config.toml") });
-        await setDefault(launcher, "off");
-        expect(await airgapped(launcher, null)).toMatchObject({ level: "off", source: expect.stringContaining("config.toml") });
+        // A clean home has no Windows sandbox set up, so `on` is refused there on purpose. The
+        // launcher's own test sets one up.
+        await refusedOnAndOffSaved(launcher, config, /^Airgapped not changed: no Windows sandbox is set up/);
+        return;
+      }
+      const refused = process.platform === "linux" ? linuxSandboxRefused() : null;
+      if (refused) {
+        // Where the run says the sandbox is in place (release-build.yml), its absence is the failure.
+        expect(process.env.RAGON_REQUIRE_SANDBOX, `the sandbox cannot start here: ${refused}`).not.toBe("1");
+        const said = `Airgapped not changed: ${refused}, so \`on\` could not be enforced.`;
+        await refusedOnAndOffSaved(launcher, config, new RegExp(`^${said.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
         return;
       }
       await setDefault(launcher, "on");

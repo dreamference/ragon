@@ -82,3 +82,26 @@ def test_the_release_build_gives_the_night_shift_spec_its_launcher_and_ragon_adm
     assert 'export RAGON_E2E_NIGHT_LAUNCHER="$PWD/resources/ragon"' in steps
     assert 'export RAGON_E2E_NIGHT_ADMIN="$RUNNER_TEMP/night-admin/bin/ragon-admin"' in steps
     assert steps.index("RAGON_E2E_NIGHT_ADMIN=") < steps.index("npm run e2e")
+
+
+def test_the_release_puts_the_launchers_sandbox_in_place_before_the_desktop_air_gap_test() -> None:
+    """Tracker #3163: the real desktop air-gap test runs after bubblewrap and its AppArmor profile.
+
+    `ragon airgapped default on` refuses, exit 1, where bwrap cannot start; the test fails there,
+    rather than expect the refusal, when the run says the sandbox is in place.
+    """
+    text = WORKFLOW.read_text()
+    start = text.index("- name: The sandbox the launcher runs under")
+    step = text[start : text.index("\n      #", start)]
+    build = text.index("- name: Build the app")
+    build_step = text[build : text.index("\n      - name:", build)]
+    assert start < build < text.index("src/airgapped.real.test.ts", build)
+    assert "apt-get install -y --no-install-recommends bubblewrap" in step
+    assert "sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap" in step
+    assert "bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true" in step
+    assert 'RAGON_REQUIRE_SANDBOX: "1"' in build_step
+    real = (ROOT / "desktop" / "electron" / "src" / "airgapped.real.test.ts").read_text()
+    required = (
+        "expect(process.env.RAGON_REQUIRE_SANDBOX, `the sandbox cannot start here: ${refused}`)"
+    )
+    assert required + '.not.toBe("1")' in real

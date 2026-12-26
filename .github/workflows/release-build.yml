@@ -404,11 +404,23 @@ jobs:
           npm ci
           npm run typecheck
           npm test
+      # bubblewrap and the AppArmor profile that lets it alone create its namespaces, before any test
+      # of the launcher's sandbox: `ragon airgapped default on` refuses, exit 1, where the sandbox
+      # cannot start (tracker #3163, #4629), and the index workers below run under it.
+      - name: The sandbox the launcher runs under
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
       # The main process's unit tests, the typecheck, then Forge: Vite builds, `package` writes
       # out/Ragon-linux-<arch>/ and flips the fuses, `make` wraps it in the .deb (and a zip).
       - name: Build the app
         working-directory: desktop/electron
         env:
+          # airgapped.real.test.ts fails, rather than expect the refusal, where the sandbox cannot start.
+          RAGON_REQUIRE_SANDBOX: "1"
           RAGON_REAL_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon
           # nodes.discovery.real.test.ts fails, never skips, without the binary.
           RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon
@@ -445,16 +457,11 @@ jobs:
           # preload or Work's page.
           npm run test:bundles
       # The desktop checks below index as a release does (tracker #4126): the workers under bubblewrap,
-      # with its own AppArmor profile, in memory-capped scopes of a systemd user manager, and the
+      # with its own AppArmor profile (both put in place before "Build the app"), in memory-capped scopes of a systemd user manager, and the
       # pinned PDFium, ONNX Runtime and embedding model, for which nothing stands in (#4127). They
       # fail where the index cannot run.
       - name: What the file index runs with
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
-          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
-          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
-          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
           sudo loginctl enable-linger "$(id -un)"
           sudo systemctl start "user@$(id -u).service"
           python -m pip install 'rich>=13.0.0'
