@@ -680,10 +680,12 @@ def test_a_record_that_root_owns_is_read_through_sudo_when_the_installer_runs_as
     record.write_text("ragon-install-record\t1\nline\n", encoding="utf-8")
     seen = tmp_path / "seen"
     shell = (
-        f"fakesudo() {{ echo \"$1\" >> {seen}; \"$@\"; }}\n{script[start:end]}\n"
+        f'fakesudo() {{ echo "$1" >> {seen}; "$@"; }}\n{script[start:end]}\n'
         f'is_record "$1" fakesudo && record_lines "$1" fakesudo\n'
     )
-    done = subprocess.run(["bash", "-c", shell, "bash", str(record)], capture_output=True, text=True)
+    done = subprocess.run(
+        ["bash", "-c", shell, "bash", str(record)], capture_output=True, text=True
+    )
     assert done.returncode == 0, done.stderr
     assert done.stdout == "ragon-install-record\t1\nline\n"
     assert seen.read_text(encoding="utf-8").split() == ["head", "tail", "cat"]
