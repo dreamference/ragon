@@ -2886,6 +2886,26 @@ mod tests {
 
     use super::*;
 
+    /// An empty model folder is a list without models; one that cannot be listed is an error
+    /// (tracker #4273).
+    #[cfg(unix)]
+    #[test]
+    fn a_model_folder_that_cannot_be_read_is_no_empty_list() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = home.path().join(".cache/huggingface/hub");
+        let choices = || choices_op(home.path(), &json!({ "op": "choices", "list": "model.list" }));
+        assert_eq!((&choices()["ok"], &choices()["fields"]["items"]), (&json!(true), &json!([])));
+        std::fs::create_dir_all(hub.join("models--org--big")).unwrap();
+        assert_eq!(choices()["fields"]["items"][0]["id"], "org/big");
+        std::fs::remove_dir_all(&hub).unwrap();
+        // A loop: listing it fails for every user, root included.
+        std::os::unix::fs::symlink(&hub, &hub).unwrap();
+        for answer in [choices(), action_model_list(home.path())] {
+            assert_eq!(answer["ok"], false, "{answer}");
+            assert!(answer["summary"].as_str().unwrap().contains("~/.cache/huggingface/hub"), "{answer}");
+        }
+    }
+
     #[test]
     fn a_file_that_admin_does_not_write_holds_the_air_gap_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
