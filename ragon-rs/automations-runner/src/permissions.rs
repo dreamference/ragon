@@ -41,11 +41,19 @@ pub struct Requirements {
 }
 
 impl Requirements {
-    /// Reads a `configRequirements/read` result (`{"requirements": {...} | null}`).
+    /// Reads a `configRequirements/read` result (`{"requirements": {...} | null}`). Only a plain `null`
+    /// says that there are none; an answer of any other shape allows nothing (#2655).
     pub fn from_response(result: &Value) -> Requirements {
         let req = match result.get("requirements") {
             Some(r) if r.is_object() => r,
-            _ => return Requirements::default(),
+            Some(Value::Null) => return Requirements::default(),
+            _ => {
+                return Requirements {
+                    allowed_approval_policies: Some(Vec::new()),
+                    allowed_sandbox_modes: Some(Vec::new()),
+                    in_app_local_automation: Some(false),
+                };
+            }
         };
         // A restriction that cannot be read allows nothing: it is not the same as none.
         let list = |key: &str| {
