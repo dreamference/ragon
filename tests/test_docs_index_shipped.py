@@ -10,16 +10,17 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 
 @pytest.fixture(name="program")
-def _program() -> str:
+def _program(built_example: Callable[[str], str]) -> str:
     named = os.environ.get("RAGON_DOCS_BIN", "")
     if named and os.access(named, os.X_OK):
-        return named
+        return built_example(named)
     if os.environ.get("RAGON_RELEASE_GATE") == "1":
         pytest.fail("RAGON_DOCS_BIN names no built ragon-docs")
     pytest.skip("RAGON_DOCS_BIN names no built ragon-docs")
