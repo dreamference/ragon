@@ -1219,7 +1219,7 @@ def test_watchdog_thread_does_not_keep_the_process_alive():
         "from dreamference.vllm_server import psi_watchdog\n"
         "psi_watchdog.read_memory_pressure_full = lambda: (0.0, 0.0)\n"
         "guard = psi_watchdog.MemoryPressureWatchdog('test-container')\n"
-        "guard._resolve = lambda asked: None\n"
+        "guard._resolve = lambda *_: None\n"
         "assert guard.start() and guard._thread.is_alive()\n"
     )
     ended = subprocess.run(

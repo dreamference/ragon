@@ -25,7 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from psi_threads import current_name, running
+from psi_threads import current_name, running, write_record
 
 from dreamference.vllm_server import psi_guard_unit, psi_watchdog
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
@@ -83,7 +83,7 @@ class Host:
         guard._container_id = "original-id"
         guard._direct_kill_ok = route == "direct"
         monkeypatch.setattr(guard, "_read_cgroup_pids", lambda: list(TARGET_PIDS))
-        monkeypatch.setattr(guard, "_resolve", lambda asked: None)
+        monkeypatch.setattr(guard, "_resolve", lambda *_: None)
         monkeypatch.setattr(guard, "_docker_api", self._api)
         # No answer about names; test_psi_watchdog_paths.py has the trips with one.
         monkeypatch.setattr(guard, "_look_up", lambda container: None)
@@ -1304,6 +1304,7 @@ def test_a_resolved_id_is_kept_while_its_cgroup_is_not_found(monkeypatch, tmp_pa
     monkeypatch.setattr(psi_watchdog, "CGROUP_PROCS_CANDIDATES", (str(tmp_path / "{id}"),))
     monkeypatch.setattr(psi_watchdog.subprocess, "run", docker)
     monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 0.0))
+    write_record(original, "model")
     guard = MemoryPressureWatchdog("model")
     guard._sample(None)
     guard._resolver.join(5)
@@ -1830,8 +1831,8 @@ def test_the_guard_process_stopped_during_a_trip_leaves_kill_and_record(tmp_path
     original = "9a" * 32
     asked, noticed = tmp_path / "docker.log", tmp_path / "inbox.log"
     log = tmp_path / ".local/state/ragon/psi-trips.log"
+    write_record(original, "model", tmp_path)
     if stalled == "file":
-        log.parent.mkdir(parents=True)
         os.mkfifo(log)
     tools = tmp_path / "bin"
     tools.mkdir()
@@ -1931,7 +1932,7 @@ UnwaitedThread.start = limited
 psi_watchdog.REPORT_HOLD_S, psi_watchdog.STOP_WAIT_S = 0.5, 2.0
 psi_watchdog.read_memory_pressure_full = lambda: (0.0, 27.0 * (home / "trip").exists())
 guard_class = psi_watchdog.MemoryPressureWatchdog
-guard_class._resolve = lambda guard, asked: None
+guard_class._resolve = lambda *_: None
 guard_class._read_cgroup_pids = lambda guard: [target] if target else []
 begin = guard_class.start
 
