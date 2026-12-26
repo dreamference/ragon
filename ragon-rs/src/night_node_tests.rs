@@ -1111,6 +1111,16 @@ fn a_request_that_cannot_be_taken_now_is_an_error_and_stays() {
     waits(take_requests(&places, job()), "not in the queue yet");
 }
 
+#[test]
+fn a_drain_preserves_an_unfinished_request() {
+    let (_root, places, _) = node("drain-partial");
+    std::fs::create_dir(&places.inbox).unwrap();
+    let partial = places.inbox.join(format!("{ID}{PARTIAL}1"));
+    std::fs::write(&partial, "unfinished").unwrap();
+    assert!(take_requests(&places, job()).is_err());
+    assert_eq!(std::fs::read_to_string(partial).unwrap(), "unfinished");
+}
+
 /// An administrator takes them, and a repository's configuration, which the jobs may write, names commands.
 #[test]
 fn taking_the_requests_asks_no_repository() {
