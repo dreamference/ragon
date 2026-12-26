@@ -408,6 +408,21 @@ describe("desktop automations bridge", () => {
     }
   });
 
+  // Bug #4155: `ragon web` answers the same (automations-sched/tests/api.rs).
+  it("names the requirements file on Windows also where no scheduler ticks", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const file = path.join(codexHome, "requirements.toml");
+    const list = () => automationsRequest(codexHome, home, "GET", "/api/automations", undefined, undefined, "win32");
+    try {
+      fs.writeFileSync(file, "[features\n");
+      expect(await list()).toMatchObject({ not_run_here: expect.stringContaining(`${file} could not be read`) });
+      fs.rmSync(file);
+      expect(await list()).toMatchObject({ not_run_here: expect.stringMatching(/^Nothing on this PC runs/) });
+    } finally {
+      cleanup();
+    }
+  });
+
   it.skipIf(!hasOpenSsl)("saves nothing itself when `ragon web` on Windows says that nothing runs it", async () => {
     const { home, codexHome, cleanup } = tempHome();
     const why = "Nothing on this PC runs scheduled automations now.";
