@@ -194,9 +194,9 @@ impl GroupTurns {
                 Vec::new()
             }
             // No approval is ever given in a group (GR2 brings them): the request is declined.
-            AgentEvent::Approval { id, .. } => vec![
+            AgentEvent::Approval { id, kind, .. } => vec![
                 self.refused(&group, "refused-approval"),
-                Do::Respond { id: id.clone(), result: serde_json::json!({ "decision": "decline" }) },
+                Do::Respond { id: id.clone(), result: kind.refusal() },
             ],
             AgentEvent::AutomationToolCall { id, .. } => vec![
                 self.refused(&group, "refused-automation"),

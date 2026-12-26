@@ -468,8 +468,20 @@ pub fn compose(text: &str, uploads: &[Uploaded]) -> Composed {
 pub enum ApprovalKind {
     Command,
     FileChange,
+    /// A command that brings permissions of its own: never granted from a phone.
+    WiderCommand,
     /// Wider permissions: never granted from a phone.
     Permissions,
+}
+
+impl ApprovalKind {
+    /// The answer that refuses such a request: the server reads it by the method of the request.
+    pub fn refusal(self) -> Value {
+        match self {
+            Self::Permissions => json!({ "permissions": {}, "scope": "turn" }),
+            Self::Command | Self::FileChange | Self::WiderCommand => json!({ "decision": "decline" }),
+        }
+    }
 }
 
 /// What the driver should do.
@@ -1587,17 +1599,17 @@ impl Bridge {
                     Phase::Running { thread: running, turn: Some(active), stopping: false, .. }
                         if !thread.is_empty() && !turn.is_empty() && running == &thread && active == &turn
                 ) {
-                    actions.push(Action::AnswerApproval { id, result: json!({ "decision": "decline" }) });
+                    actions.push(Action::AnswerApproval { id, result: kind.refusal() });
                     return actions;
                 }
-                if kind == ApprovalKind::Permissions || self.airgapped() {
-                    actions.push(Action::AnswerApproval { id, result: json!({ "decision": "decline" }) });
+                if matches!(kind, ApprovalKind::Permissions | ApprovalKind::WiderCommand) || self.airgapped() {
+                    actions.push(Action::AnswerApproval { id, result: kind.refusal() });
                     if !self.airgapped() {
                         actions.push(Action::Notice("Ragon asked for wider permissions; that is answered at a keyboard, not from a phone, so I declined.".to_string()));
                     }
                 } else if kind == ApprovalKind::FileChange && files.is_empty() {
                     // Nobody approves what they were not shown.
-                    actions.push(Action::AnswerApproval { id, result: json!({ "decision": "decline" }) });
+                    actions.push(Action::AnswerApproval { id, result: kind.refusal() });
                     actions.push(Action::Notice("Ragon wants to change files, but it did not say which files, so it was declined. Answer such a request in the app.".to_string()));
                 } else {
                     let what = match (kind, command) {
@@ -1626,7 +1638,7 @@ impl Bridge {
                     let approval = Approval { files_of, ..Approval::new(id, text, now) };
                     // Nobody approves what they were not shown.
                     if approval.too_long() {
-                        actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": "decline" }) });
+                        actions.push(Action::AnswerApproval { id: approval.id, result: kind.refusal() });
                         actions.push(Action::Notice(TOO_LONG_TO_APPROVE.to_string()));
                         return actions;
                     }

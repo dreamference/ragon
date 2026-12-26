@@ -149,7 +149,7 @@ impl Translator {
                 }
                 let kind = match method {
                     // A command that brings permissions of its own asks for wider permissions.
-                    "item/commandExecution/requestApproval" if params.get("additionalPermissions").is_some_and(|asked| !asked.is_null()) => Some(ApprovalKind::Permissions),
+                    "item/commandExecution/requestApproval" if params.get("additionalPermissions").is_some_and(|asked| !asked.is_null()) => Some(ApprovalKind::WiderCommand),
                     "item/commandExecution/requestApproval" => Some(ApprovalKind::Command),
                     "item/fileChange/requestApproval" => Some(ApprovalKind::FileChange),
                     "item/permissions/requestApproval" => Some(ApprovalKind::Permissions),
