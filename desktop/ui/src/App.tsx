@@ -141,7 +141,7 @@ import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
 import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
-import { accountView, chipText, isGate, nodeName, type AccountState, type AdminState } from "./account";
+import { accountView, behindTheGate, chipText, dismissible, gateShut, isGate, nodeName, SIGN_IN_FIRST, ACCOUNT_UNREAD, type AccountState, type AdminState } from "./account";
 import { AccountGate, ReplacedDialog } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
@@ -262,10 +262,32 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [planning, setPlanning] = useState<Set<string>>(new Set());
   /** Threads the server holds, or held, in Plan mode: their turns say which mode they want (composer.ts `collaborationMode`). */
   const planned = useRef(new Set<string>());
+  /** The account as last read, without waiting for a render, and whether its note was put away. */
+  const accountNow = useRef<AccountState | null>(null);
+  const putAwayNow = useRef(false);
+  /** The last reading failed: who is signed in is not known, and nothing that needs an account goes out. */
+  const accountUnread = useRef(false);
+  /** Whether the account gate is shut now (account.ts `gateShut`): the one question of commands, links and requests (#4314). */
+  const shutRef = useRef(() => gateShut(accountNow.current, putAwayNow.current, Boolean(POPOUT)));
+  /** Settles with the first answer about the account, or its failure; null after it. */
+  const firstAccount = useRef<{ waiting: Promise<void> | null; end: () => void }>(null!);
+  if (!firstAccount.current) {
+    let end = () => {};
+    const waiting = new Promise<void>((resolve) => { end = resolve; });
+    firstAccount.current = { waiting, end: () => { firstAccount.current.waiting = null; end(); } };
+  }
   // Threads are read to be viewed and resumed only when a request needs them loaded (loader.ts).
   const loader = useMemo(() => {
     const threads = new ThreadLoader((threadId) => client.request("thread/resume", { threadId, model: servedModelRef.current }));
-    client.beforeRequest = (method, params) => threads.before(method, params);
+    client.beforeRequest = (method, params) => {
+      // What needs an account waits until the account was read once; what then happens is the gate's to say (`mayLeave`).
+      const asked = behindTheGate(method) ? undefined : firstAccount.current.waiting;
+      return asked ? asked.then(() => threads.before(method, params)) : threads.before(method, params);
+    };
+    client.mayLeave = (method) => {
+      if (shutRef.current() && !behindTheGate(method)) throw new Error(SIGN_IN_FIRST);
+      if (accountUnread.current && !behindTheGate(method)) throw new Error(ACCOUNT_UNREAD);
+    };
     client.afterResponse = (method, result) => {
       threads.after(method, result);
       // A thread that resumes in Plan mode (set before a reload, or in another client) shows it.
@@ -305,6 +327,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    */
   const [account, setAccount] = useState<AccountState | null>(null);
   const [accountPutAway, setAccountPutAway] = useState(false);
+  const putAway = useCallback((away: boolean) => { putAwayNow.current = away; setAccountPutAway(away); }, []);
   const [signingOut, setSigningOut] = useState(false);
   const [webAccount, setWebAccount] = useState<Session | "refused" | null>(null);
   const [accountResolved, setAccountResolved] = useState(false);
@@ -317,18 +340,28 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (bridge.account.available()) {
         const next = await bridge.account.state();
         if (seq !== accountRead.current) return;
+        accountNow.current = next;
         setAccount(next);
-        if (!refresh) setAccountPutAway(false);
+        // A note put away stays away; the dialog of a node that now asks for a sign-in does not.
+        if (!refresh || !dismissible(accountView(next))) putAway(false);
       } else {
         const next = await webSession();
         if (seq !== accountRead.current) return;
         setWebAccount(next);
       }
+      accountUnread.current = false;
       setAccountResolved(true);
     } catch {
-      if (seq === accountRead.current) { setAccount(null); setWebAccount(null); }
+      if (seq !== accountRead.current) return;
+      accountUnread.current = true;
+      // A reading that failed signs nobody in: a dialog that was up stays (#4314).
+      if (!isGate(accountView(accountNow.current))) accountNow.current = null;
+      setAccount(accountNow.current);
+      setWebAccount(null);
+    } finally {
+      if (seq === accountRead.current) firstAccount.current.end();
     }
-  }, []);
+  }, [putAway]);
   const readAccountRef = useRef(readAccount);
   readAccountRef.current = readAccount;
   useEffect(() => {
@@ -757,6 +790,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [client]);
 
   /** The link the window was opened with is followed once: a server started again leaves the user where they are. */
+  /** Follows what came from outside the window (a link, Quick Entry, the main process), once the account was read; behind the gate it is refused. */
+  const whenSignedIn = useRef((follow: () => void): void => {
+    const go = () => (shutRef.current() ? notice(SIGN_IN_FIRST) : follow());
+    const asked = firstAccount.current.waiting;
+    if (asked) void asked.then(go);
+    else go();
+  });
   const linkFollowed = useRef(false);
   const connect = useCallback(async () => {
     dispatch({ type: "server", status: "starting" });
@@ -840,7 +880,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }
       // Deep links (`?open=repos|repo:<org>/<repo>|thread:<id>&approval=1`, CHAT_REPOS §12.4 G3),
       // read only after the launch check has passed and the page has its session.
-      const deepLink = linkFollowed.current ? null : bridge.openTarget();
+      const deepLink = linkFollowed.current || shutRef.current() ? null : bridge.openTarget();
       let deepLinkThread: string | null = null;
       bridge.applyOpenTarget(deepLink, {
         openRepos,
@@ -911,7 +951,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     };
     let stop: (() => void) | undefined;
     bridge.listenBridge({
-      view: (next) => showView(next),
+      view: (next) => whenSignedIn.current(() => showView(next)),
       link: (target) => linkRef.current(target),
       windows: (next) => setWindowsState(next),
       terminals: (list) => setTerminals(list),
@@ -2219,7 +2259,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   /** What the shortcuts and the command menu run, by keymap action. */
-  const commands: Record<string, () => void> = {
+  const everyCommand: Record<string, () => void> = {
     commandMenu: () => setMenuOpen((open) => (open ? false : "all")),
     settings: () => { setSettingsPage("general"); setSettingsOpen((open) => !open); },
     shortcuts: () => { setSettingsPage("shortcuts"); setSettingsOpen(true); },
@@ -2306,6 +2346,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     },
     bottomPanel: () => updatePrefs({ bottomPanel: !prefsRef.current.bottomPanel }),
   };
+  /** The same behind the account gate's one rule (#4314), whoever runs them; a pop-out, which draws no dialog, says why. */
+  const commands: Record<string, () => void> = Object.fromEntries(Object.entries(everyCommand).map(([id, run]) =>
+    [id, () => (shutRef.current() && !GATE_COMMANDS.has(id) ? notice(SIGN_IN_FIRST) : run())]));
 
   /** The command menu's entries: the commands above, the threads, the project folders, the settings pages. */
   const menuEntries = (): MenuEntry[] => {
@@ -2331,6 +2374,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const runEntry = (entry: MenuEntry) => {
     if (entry.kind === "command") return commands[entry.id]?.();
+    if (shutRef.current()) return notice(SIGN_IN_FIRST);
     if (entry.kind === "thread") {
       const thread = state.threads[entry.id]?.thread;
       if (thread) setView(isAskThread(thread, askRoot) ? "ask" : "work");
@@ -2476,7 +2520,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     showView("work");
     if (run.thread_id) void openThread(run.thread_id);
   };
-  linkRef.current = (target) => {
+  linkRef.current = (target) => whenSignedIn.current(() => followLink(target));
+  const followLink = (target: bridge.LinkTarget): void => {
     if (target.thread) {
       const known = state.threads[target.thread]?.thread;
       if (known) setView(isAskThread(known, askRoot) ? "ask" : "work");
@@ -2540,7 +2585,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       })();
     }
   };
-  openTargetRef.current = (target) => {
+  openTargetRef.current = (target) => whenSignedIn.current(() => {
     bridge.applyOpenTarget(target, {
       openRepos,
       openWorkThread: (threadId) => {
@@ -2549,7 +2594,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       },
       setApprovalRequested,
     });
-  };
+  });
 
   // The sidebar's order, which Ctrl+Tab and Ctrl+1–9 walk.
   const sidebarThreads = (): Thread[] => {
@@ -2907,6 +2952,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const answer = (request: PendingRequest, result: unknown) => {
+    if (shutRef.current()) return notice(SIGN_IN_FIRST);
     setApprovalRequested(false);
     client.respond(request.id, result).then(() => dispatch({ type: "answered", id: request.id })).catch(notice);
   };
@@ -3374,6 +3420,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (accountGate) return;
     // Go to line (Ctrl+L) when a file tab is in front; the terminal's Ctrl+L (clear) is the terminal's own.
     const frontTab = paneActive;
+    // The keys below run no command of the table; a pop-out has no dialog to stop them.
+    if (shutRef.current()) return;
     if (matches(event, keyAction("goToLine")) && tabsShown && frontTab?.kind === "file" && !(document.activeElement as HTMLElement | null)?.closest(".terminal-host, .xterm")) {
       event.preventDefault();
       setFileSearch(":");
@@ -3529,7 +3577,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const replacedDialog = accountGate && accountFace.kind === "replaced" ? (
     <ReplacedDialog key={accountFace.certificate} state={accountGate} view={accountFace} trust={bridge.account.trustPrimary}
-      onTrusted={() => { void readAccount(); void connect(); }} onDismiss={() => setAccountPutAway(true)} />
+      onTrusted={() => { void readAccount(); void connect(); }} onDismiss={() => putAway(true)} />
   ) : null;
   if (state.server !== "ready" && !lost) {
     return <>
@@ -4531,7 +4579,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <AccountGate key={accountFace.kind} state={accountGate} view={accountFace} submit={bridge.account.signIn}
           company={HOST === "electron" ? { start: bridge.account.companyStart, cancel: bridge.account.companyCancel } : undefined} companyEnded={companyEnded}
           replacePassword={HOST === "electron" ? bridge.account.replacePassword : undefined}
-          onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => setAccountPutAway(true)} />
+          onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => putAway(true)} />
       ) : null}
       {!accountGate && installAsk ? (
         <InstallQuestionPage question={installAsk} list={bridge.nodes.list}

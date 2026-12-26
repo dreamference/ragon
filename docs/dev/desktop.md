@@ -45,7 +45,7 @@ On a node with accounts on (specs/DREAMFERENCE_AUTH.md), the app window shows th
 - **Sign in**: accounts are on and nobody is signed in. A link switches to creating an account of one's own.
 - **Signed in**: a chip in the header shows the name and role and has a Sign out button.
 
-The sign-in and first-account dialogs cannot be dismissed. Only the notes can ("first account made elsewhere", "node cannot be asked"), and the question about a replaced primary.
+The sign-in and first-account dialogs cannot be dismissed. Only the notes can ("first account made elsewhere", "node cannot be asked"), and the question about a replaced primary. While a dialog is up the window is shut by one rule (`account.ts` `gateShut`), which every command, link and app-server request asks: only quit, full screen and the text size run, links are refused, and the app-server gets only the requests of `behindTheGate` (reading, and stopping what runs). A pop-out draws no dialog and refuses the same. While the last reading of the account failed, or none has come yet, those requests do not go out either.
 
 - **The primary was replaced**: its certificate is not the one this computer remembers. The dialog (`ReplacedDialog`) asks once whether to trust the new one, over the window and over the screen of a stopped server. `account/state` names the certificate in `replaced`; the yes sends it back in `account/trustPrimary {certificate}`, which runs `ragon login --reset-pin --certificate <sha256>`, stops the server that started with the old certificate, and the window starts another. The editor extension answers the same two messages.
 
