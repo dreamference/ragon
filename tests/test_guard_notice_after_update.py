@@ -60,6 +60,18 @@ def node(monkeypatch):
     return holds
 
 
+def test_the_installers_own_question_is_answered_on_a_guarded_and_an_unguarded_node(
+    node, tmp_path, capsys
+):
+    ask = ["--config", str(tmp_path / "d.toml"), "server", "guard"]
+    DreamferenceCLIController.run_cli(ask)
+    said = capsys.readouterr().out
+    assert SAID in said and REPAIR in said
+    write_record(OLD, NAME)
+    DreamferenceCLIController.run_cli(ask)
+    assert capsys.readouterr().out == ""
+
+
 def _command(tmp_path, capsys, *words):
     with pytest.raises(SystemExit) as ended:
         DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), *words])
