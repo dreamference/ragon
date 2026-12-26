@@ -170,12 +170,11 @@ fn automations_enabled_in(paths: &[PathBuf]) -> bool {
     for path in paths {
         let Ok(text) = std::fs::read_to_string(path) else { continue };
         let Ok(parsed) = text.parse::<toml::Table>() else { continue };
-        let disabled = parsed
-            .get("features")
-            .or_else(|| parsed.get("feature_requirements"))
-            .and_then(|features| features.get("in_app_local_automation"))
-            // Present but not `true` (a string, a number) is off, never absent.
-            .is_some_and(|value| value.as_bool() != Some(true));
+        // Either table turns it off. Present but not `true` (a string, a number) is off, never absent.
+        let disabled = ["features", "feature_requirements"]
+            .iter()
+            .filter_map(|name| parsed.get(*name)?.get("in_app_local_automation"))
+            .any(|value| value.as_bool() != Some(true));
         if disabled {
             return false;
         }

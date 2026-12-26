@@ -83,15 +83,8 @@ fn read_requirements(env: &Environment) -> ParsedRequirements {
         }
         let Ok(raw) = std::fs::read_to_string(&path) else { continue };
         let Ok(table) = raw.parse::<toml::Table>() else { continue };
-        if table
-            .get("features")
-            .and_then(toml::Value::as_table)
-            .and_then(|f| f.get("in_app_local_automation"))
-            // Present but not `true` (a string, a number) is off, never absent.
-            .is_some_and(|value| value.as_bool() != Some(true))
-        {
-            disabled = true;
-        }
+        // The scheduler's own reading, so doctor never says on where nothing is fired.
+        disabled |= ragon_automations_sched::host::requirements_disable_automations(&path);
         if let Some(policies) = table.get("allowed_approval_policies").and_then(toml::Value::as_array) {
             let has_never = policies.iter().any(|v| v.as_str() == Some("never"));
             if !has_never {

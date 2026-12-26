@@ -315,10 +315,14 @@ export function resolveAutomationPermissions(options: {
   const userApproval = typeof cfg.approval_policy === "string" && cfg.approval_policy ? cfg.approval_policy : "on-request";
   const approvalPolicy = neverAllowed ? "never" : `${userApproval} (fallback; requirements disallow "never")`;
 
-  const featReqs = reqRoot.featureRequirements && typeof reqRoot.featureRequirements === "object"
-    ? (reqRoot.featureRequirements as Record<string, unknown>)
-    : {};
-  const automationsDisabledByRequirements = featReqs.in_app_local_automation === false;
+  // As the runner reads it: under either spelling, on only when every one that is there is a real
+  // `true`; requirements that are not an object cannot be read and allow nothing.
+  const featReqs = reqRoot.featureRequirements ?? {};
+  const automationsDisabledByRequirements =
+    typeof featReqs !== "object" ||
+    ["in_app_local_automation", "inAppLocalAutomation"].some(
+      (key) => key in featReqs && (featReqs as Record<string, unknown>)[key] !== true,
+    );
   const elevatedRisk = rawMode === "danger-full-access";
   const airgappedBlocked = elevatedRisk && Boolean(options.airgappedOn);
 

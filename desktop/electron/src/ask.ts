@@ -325,8 +325,10 @@ export function automationsEnabledByRequirements(codexHome: string, platform: No
   for (const file of candidates) {
     try {
       const parsed = parseToml(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
-      const features = (parsed.features ?? parsed.feature_requirements) as Record<string, unknown> | undefined;
-      if (features && features.in_app_local_automation === false) return false;
+      // Either table turns it off; present but not `true` (a string, a number) is off, never absent.
+      for (const table of [parsed.features, parsed.feature_requirements] as (Record<string, unknown> | undefined)[]) {
+        if (table?.in_app_local_automation !== undefined && table.in_app_local_automation !== true) return false;
+      }
     } catch {
       // Missing or unreadable requirements file leaves the default on.
     }
