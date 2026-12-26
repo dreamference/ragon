@@ -39,9 +39,11 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
    that say more than is true, or read as if they did, are listed with their tracker issues (`BLANKET`), and the
    passages that hold them are left out; a test fails when a page is put right and its line can go.
 5. A question that is not English is translated by the model to search and to choose with; the translation is
-   not shown. The visitor gets the passage from the page in their language. Where the site has none, or its
-   figures differ from the English ones, the English passage is shown with a line that says so
-   (`languages.py`).
+   not shown. The visitor gets the passage from the page in their language. Where the site has none, the
+   English passage is shown with a line that says so (`languages.py`). The same goes for a section whose
+   translation states another figure than the English page: `figures.py` reads each price as a value, in the
+   language's own way of writing numbers, with its currency, its plan and its period (month or year), and
+   compares paragraph by paragraph. A new language needs its words for month and year there.
 6. `NONE` becomes the panel's "don't know, ask here" line with links to the likely pages. A reply the model did
    not finish (`finish_reason` other than `stop`) is dropped. One time limit (60 seconds) covers all calls; a
    `wait` event before each call, which the panel ignores, keeps it from giving up.
@@ -103,8 +105,11 @@ No router port is opened. The node sits on its own network segment from which it
 relay box (and time and updates): no route to other machines, no mounted shares, no SSH keys, no overlay
 membership, no fleet agent. A firewall on the router or switch enforces this, not the node itself.
 
-The front page has a size budget of 280 KB. With the panel on, the Telugu page is under 1 KB below it; a build
-that no longer fits fails and says so.
+Every page has a size budget of 305 KB with the files it loads (`SIZE_BUDGET_BYTES` in
+`website/src/website_builder.py`). The panel adds about 1.5 KB to each page before the first click, and the
+largest page, the Telugu front page, has less than 1 KB to spare with it; the panel itself is fetched on the
+first click and does not count. A build that no longer fits fails and says so, and
+`tests/test_site_assistant.py` builds all languages with the panel against the same limit.
 
 ## To switch on (none of it is done)
 
