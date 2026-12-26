@@ -1749,6 +1749,18 @@ async fn bug_3729_every_answer_is_named_in_the_text_with_what_it_does() {
 }
 
 #[tokio::test]
+async fn bug_3729_an_approval_that_wechat_does_not_take_is_reported_to_the_hub() {
+    let rig = rig("not-shown", false, false).await;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    // The user has not written since the bridge started, so nothing can be sent to them.
+    let mut renderer = Renderer::new(IlinkApi::new(&rig.root, TOKEN), rig.dir.clone(), rig.shared.clone()).with_hub(&hub);
+    let chat = format!("wechat:{USER}");
+    renderer.render(Outbound::Approval { chat: chat.clone(), id: "ab".into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] }).await;
+    assert!(rig.stand.sent_texts().is_empty());
+    assert_eq!(inbound.try_recv().ok(), Some(Inbound::NotShown { chat, approval: "ab".into() }));
+}
+
+#[tokio::test]
 async fn bug_3730_a_yes_written_under_a_question_that_is_gone_needs_the_code_of_the_next_one() {
     let mut rig = rig("late-yes", false, false).await;
     let first = open_approval(&mut rig, 1, 71).await;

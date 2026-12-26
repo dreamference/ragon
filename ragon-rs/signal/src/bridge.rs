@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::collections::VecDeque;
 
-use ragon_log::shown::{FileChange, field, literal, marked};
+use ragon_log::shown::{FileChange, field, marked, quoted};
 use serde_json::Value;
 use serde_json::json;
 
@@ -563,7 +563,14 @@ struct PendingAutomation {
 #[derive(Clone, Debug)]
 struct Approval {
     id: Value,
+    /// What is asked; `card` adds how to answer.
     text: String,
+    /// The name of this question: `YES <code>` answers it and no other.
+    code: String,
+    /// A plain YES does not count: it may have been written under another question.
+    by_name: bool,
+    /// It waited behind another question.
+    waited: bool,
     deadline_ms: u64,
     shown: bool,
     /// The bridge's own question, not the agent's: a file to send back (§19.6) or a Night Shift
@@ -576,6 +583,31 @@ struct Approval {
 }
 
 impl Approval {
+    fn new(id: Value, text: String, now: u64) -> Approval {
+        Approval { id, text, code: String::new(), by_name: false, waited: false, deadline_ms: now + APPROVAL_MS, shown: false, local: None, automation: None, files_of: None }
+    }
+
+    /// The question as the owner reads it, with the answers that count for it.
+    fn card(&self, by_name: bool) -> String {
+        let (text, code) = (&self.text, if by_name { format!(" {}", self.code) } else { String::new() });
+        match &self.local {
+            _ if self.automation.is_some() => text.clone(),
+            Some(Local::File { .. }) => format!("{text} Reply YES{code} to get it here, or NO{code}."),
+            Some(Local::Night { repos, .. }) if repos.len() > 1 => {
+                let list: Vec<String> = repo_labels(repos).iter().enumerate().map(|(n, name)| format!("{}. {name}", n + 1)).collect();
+                let number = if by_name { format!("number and the code (such as 1{code})") } else { "number".to_string() };
+                format!("{text}\n\nReply with the repository's {number}, or NO{code}:\n{}", list.join("\n"))
+            }
+            Some(Local::Night { .. }) => format!("{text}\n\nReply YES{code} or NO{code}."),
+            None => format!("{text}\nReply YES{code} or NO{code}."),
+        }
+    }
+
+    /// Whether the owner cannot be shown all of it.
+    fn too_long(&self) -> bool {
+        too_long(&format!("{BY_NAME}{}0000", self.card(true)))
+    }
+
     fn declined_payload(&self, decision: &str, reason: &str) -> Value {
         if self.automation.is_some() {
             crate::automation_tool::tool_reply(false, reason)
@@ -583,6 +615,15 @@ impl Approval {
             json!({ "decision": decision })
         }
     }
+}
+
+/// Before a question whose answer has to name it.
+const BY_NAME: &str = "Another question was open before this one, so a plain YES does not count: answer with the code.\n\n";
+
+/// The repositories as a list names them: with the folder where two have the same name.
+fn repo_labels(repos: &[(String, String)]) -> Vec<String> {
+    let twice = |name: &str| repos.iter().filter(|(_, other)| other == name).count() > 1;
+    repos.iter().map(|(path, name)| if twice(name) { format!("{} ({})", field(name), field(path)) } else { field(name) }).collect()
 }
 
 #[derive(Clone, Debug)]
@@ -654,6 +695,9 @@ pub struct Bridge {
     phase: Phase,
     queue: VecDeque<OwnerMessage>,
     approvals: VecDeque<Approval>,
+    /// A question the owner had read closed without their answer, and they answered none since.
+    stale: bool,
+    last_code: u32,
     airgapped_since: Option<u64>,
     pub desk_work: bool,
     /// The thread the next `begin` opens is a desk thread (`/desk`, DESK_WORK DK-7): set and
@@ -743,6 +787,8 @@ impl Bridge {
             phase: Phase::Idle,
             queue: VecDeque::new(),
             approvals: VecDeque::new(),
+            stale: false,
+            last_code: rand::random::<u32>() % 9000,
             airgapped_since: None,
             desk_work: false,
             desk_opening: false,
@@ -784,7 +830,16 @@ impl Bridge {
         !self.approvals.is_empty()
     }
 
+    /// A question the owner has read closes without their answer. That answer may be on its way.
+    fn withdrawn(&mut self, closes: impl Fn(&Approval) -> bool) {
+        self.stale |= self.approvals.iter().any(|approval| approval.shown && closes(approval));
+    }
+
     fn push_approval(&mut self, mut approval: Approval) {
+        // Counted on, so that the code of a closed question does not come back soon.
+        self.last_code = (self.last_code + 1 + rand::random::<u32>() % 90) % 9000;
+        approval.code = format!("{}", 1000 + self.last_code);
+        approval.waited = !self.approvals.is_empty();
         if !self.approvals.is_empty() {
             for existing in &mut self.approvals {
                 if let Some(auto) = &mut existing.automation {
@@ -798,6 +853,96 @@ impl Bridge {
         self.approvals.push_back(approval);
     }
 
+    /// An answer that names its question: `YES <code>`, `NO <code>`, or a repository's number and the
+    /// code. True when the text was one, whether or not such a question is open.
+    fn answer_by_name(&mut self, text: &str, actions: &mut Vec<Action>) -> bool {
+        let words: Vec<&str> = text.trim().trim_end_matches(['.', '!']).split_whitespace().collect();
+        let (word, code) = match words.as_slice() {
+            [word, code] => (*word, *code),
+            _ => return false,
+        };
+        let yes_or_no = crate::automation_tool::parse_automation_confirmation(word).map(|(yes, _)| yes);
+        let number = word.parse::<usize>().ok().filter(|_| word.bytes().all(|b| b.is_ascii_digit()));
+        let automation = self.approvals.iter().position(|a| a.automation.as_ref().is_some_and(|auto| auto.code.eq_ignore_ascii_case(code)));
+        if let (Some(at), Some(yes)) = (automation, yes_or_no) {
+            self.answered(at, yes, actions);
+            return true;
+        }
+        if yes_or_no.is_some() && self.approvals.iter().any(|a| a.automation.is_some()) && !self.approvals.iter().any(|a| a.shown && a.code == code) {
+            actions.push(Action::Notice("No open scheduled automation request matches that confirmation code.".to_string()));
+            return true;
+        }
+        if code.len() != 4 || !code.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        let yes_or_no = yes_or_no.or(match word.to_ascii_lowercase().as_str() {
+            "y" => Some(true),
+            "n" => Some(false),
+            _ => None,
+        });
+        let Some(at) = self.approvals.iter().position(|a| a.shown && a.automation.is_none() && a.code == code) else {
+            if yes_or_no.is_some() {
+                actions.push(Action::Notice(format!("No open question has the code {code}; nothing was answered.")));
+            }
+            return yes_or_no.is_some();
+        };
+        let choosing = matches!(&self.approvals[at].local, Some(Local::Night { repos, .. }) if repos.len() > 1);
+        match (yes_or_no, number) {
+            (Some(yes), _) if !(choosing && yes) => self.answered(at, yes, actions),
+            (None, Some(number)) if choosing => self.repository_chosen(at, number, actions),
+            // A YES names no repository, and a number answers no question of yes or no.
+            _ => actions.push(Action::Notice(self.approvals[at].card(true))),
+        }
+        true
+    }
+
+    /// A plain answer while the open question has to be named: it is asked again, and nothing is answered.
+    fn asked_again(&self, actions: &mut Vec<Action>) -> bool {
+        match self.approvals.front() {
+            Some(open) if open.by_name && open.automation.is_none() => {
+                actions.push(Action::Notice(format!("{BY_NAME}{}", open.card(true))));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The owner chose repository `number` for a Night Shift task.
+    fn repository_chosen(&mut self, at: usize, number: usize, actions: &mut Vec<Action>) {
+        let Some(Approval { local: Some(Local::Night { task, repos }), .. }) = self.approvals.remove(at) else { return };
+        self.stale = false;
+        match number.checked_sub(1).and_then(|n| repos.get(n)) {
+            Some((repo, _)) => actions.push(Action::NightAdd { repo: repo.clone(), task }),
+            None => actions.push(Action::Notice(format!("There is no repository {number}; nothing was queued."))),
+        }
+        self.show_next_approval(actions);
+    }
+
+    /// The owner answered this question, and no other, with yes or no.
+    fn answered(&mut self, at: usize, yes: bool, actions: &mut Vec<Action>) {
+        let Some(approval) = self.approvals.remove(at) else { return };
+        self.stale = false;
+        match (approval.local, approval.automation) {
+            (Some(Local::File { thread, name }), _) if yes => actions.push(Action::SendFile { thread, name }),
+            (Some(Local::File { .. }), _) => actions.push(Action::Notice("Not sent; it stays in the thread's folder.".to_string())),
+            (Some(Local::Night { task, repos }), _) if yes && repos.len() == 1 => actions.push(Action::NightAdd { repo: repos[0].0.clone(), task }),
+            (Some(Local::Night { .. }), _) => actions.push(Action::Notice("Not queued.".to_string())),
+            (None, Some(auto)) if yes => actions.push(Action::AutomationMutate { id: approval.id, method: auto.method, path: auto.path, body: auto.body }),
+            (None, Some(_)) => {
+                actions.push(Action::AnswerApproval {
+                    id: approval.id,
+                    result: crate::automation_tool::tool_reply(false, "The user declined the scheduled automation change."),
+                });
+                actions.push(Action::Notice("Declined.".to_string()));
+            }
+            (None, None) => {
+                let decision = if yes { "accept" } else { "decline" };
+                actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": decision }) });
+            }
+        }
+        self.show_next_approval(actions);
+    }
+
     /// One message from the owner, already through the gate.
     pub fn on_message(&mut self, message: OwnerMessage, now: u64) -> Vec<Action> {
         if self.airgapped() {
@@ -806,33 +951,8 @@ impl Bridge {
             return Vec::new();
         }
         let mut actions = vec![Action::Receipt(message.timestamp)];
-        if message.attachments.is_empty()
-            && self.approval_pending()
-            && let Some((approve, Some(code))) = crate::automation_tool::parse_automation_confirmation(&message.text)
-        {
-            if let Some(idx) = self
-                .approvals
-                .iter()
-                .position(|a| a.automation.as_ref().is_some_and(|auto| auto.code.eq_ignore_ascii_case(code)))
-            {
-                let approval = self.approvals.remove(idx).unwrap();
-                let auto = approval.automation.unwrap();
-                if approve {
-                    actions.push(Action::AutomationMutate { id: approval.id, method: auto.method, path: auto.path, body: auto.body });
-                } else {
-                    actions.push(Action::AnswerApproval {
-                        id: approval.id,
-                        result: crate::automation_tool::tool_reply(false, "The user declined the scheduled automation change."),
-                    });
-                    actions.push(Action::Notice("Declined.".to_string()));
-                }
-                self.show_next_approval(&mut actions);
-                return actions;
-            }
-            if self.approvals.iter().any(|a| a.automation.is_some()) {
-                actions.push(Action::Notice("No open scheduled automation request matches that confirmation code.".to_string()));
-                return actions;
-            }
+        if message.attachments.is_empty() && self.approval_pending() && self.answer_by_name(&message.text, &mut actions) {
+            return actions;
         }
         let input = if message.attachments.is_empty() {
             command::parse(&message.text, self.approval_pending())
@@ -858,42 +978,18 @@ impl Bridge {
                         return actions;
                     }
                 }
-                if let Some(approval) = self.approvals.pop_front() {
-                    match approval.local {
-                        Some(Local::File { thread, name }) if input == Input::Yes => actions.push(Action::SendFile { thread, name }),
-                        Some(Local::File { .. }) => actions.push(Action::Notice("Not sent; it stays in the thread's folder.".to_string())),
-                        Some(Local::Night { task, repos }) if input == Input::Yes && repos.len() == 1 => {
-                            actions.push(Action::NightAdd { repo: repos[0].0.clone(), task });
-                        }
-                        Some(Local::Night { task, repos }) if input == Input::Yes => {
-                            // Several repositories: YES names none, so the question stays.
-                            actions.push(Action::Notice(format!("Reply with the repository's number (1–{}), or NO.", repos.len())));
-                            self.approvals.push_front(Approval { id: Value::Null, text: String::new(), deadline_ms: approval.deadline_ms, shown: true, local: Some(Local::Night { task, repos }), automation: None, files_of: None });
-                            return actions;
-                        }
-                        Some(Local::Night { .. }) => actions.push(Action::Notice("Not queued.".to_string())),
-                        None => {
-                            let yes = input == Input::Yes;
-                            match (approval.automation, yes) {
-                                (Some(auto), true) => {
-                                    actions.push(Action::AutomationMutate { id: approval.id, method: auto.method, path: auto.path, body: auto.body });
-                                }
-                                (Some(_), false) => {
-                                    actions.push(Action::AnswerApproval {
-                                        id: approval.id,
-                                        result: crate::automation_tool::tool_reply(false, "The user declined the scheduled automation change."),
-                                    });
-                                    actions.push(Action::Notice("Declined.".to_string()));
-                                }
-                                (None, _) => {
-                                    let decision = if yes { "accept" } else { "decline" };
-                                    actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": decision }) });
-                                }
-                            }
-                        }
-                    }
-                    self.show_next_approval(&mut actions);
+                if self.asked_again(&mut actions) {
+                    return actions;
                 }
+                if let Some(Approval { local: Some(Local::Night { repos, .. }), .. }) = self.approvals.front()
+                    && input == Input::Yes
+                    && repos.len() > 1
+                {
+                    // Several repositories: YES names none, so the question stays.
+                    actions.push(Action::Notice(format!("Reply with the repository's number (1–{}), or NO.", repos.len())));
+                    return actions;
+                }
+                self.answered(0, input == Input::Yes, &mut actions);
             }
             Input::Stop => actions.extend(self.stop()),
             Input::New => {
@@ -948,12 +1044,10 @@ impl Bridge {
                 // A number answers a pending choice of repository; a pending YES/NO question
                 // takes YES or NO, so the number is asked as a question there.
                 let choosing = matches!(self.approvals.front(), Some(Approval { local: Some(Local::Night { repos, .. }), .. }) if repos.len() > 1);
-                if choosing && let Some(Approval { local: Some(Local::Night { task, repos }), .. }) = self.approvals.pop_front() {
-                    match repos.get(n - 1) {
-                        Some((repo, _)) => actions.push(Action::NightAdd { repo: repo.clone(), task }),
-                        None => actions.push(Action::Notice(format!("There is no repository {n}; nothing was queued."))),
+                if choosing {
+                    if !self.asked_again(&mut actions) {
+                        self.repository_chosen(0, n, &mut actions);
                     }
-                    self.show_next_approval(&mut actions);
                 } else if let Some(front_auto) = self.approvals.front().and_then(|a| a.automation.as_ref()) {
                     actions.push(Action::Notice(format!(
                         "Reply YES {} or NO {} to answer the scheduled automation request.",
@@ -1116,6 +1210,7 @@ impl Bridge {
         let mut actions = Vec::new();
         let dropped = self.queue.len();
         self.queue.clear();
+        self.withdrawn(|_| true);
         while let Some(approval) = self.approvals.pop_front() {
             if approval.local.is_none() {
                 let result = approval.declined_payload("cancel", "Stopped.");
@@ -1160,6 +1255,7 @@ impl Bridge {
             }
             self.phase = Phase::Idle;
             self.queue.clear();
+            self.withdrawn(|_| true);
             while let Some(approval) = self.approvals.pop_front() {
                 if approval.local.is_none() {
                     let result = approval.declined_payload("cancel", "The thread is air-gapped.");
@@ -1187,7 +1283,13 @@ impl Bridge {
             && !next.shown
         {
             next.shown = true;
-            actions.push(Action::Notice(next.text.clone()));
+            // A YES that is on its way may be meant for the question before.
+            next.by_name = self.stale || next.waited;
+            if let Some(auto) = &mut next.automation {
+                auto.ambiguous |= next.by_name;
+            }
+            let why = if next.by_name && next.automation.is_none() { BY_NAME } else { "" };
+            actions.push(Action::Notice(format!("{why}{}", next.card(next.by_name))));
         }
     }
 
@@ -1209,6 +1311,7 @@ impl Bridge {
                 }
                 self.connected = false;
                 self.loaded.clear();
+                self.withdrawn(|_| true);
                 self.approvals.clear();
                 match std::mem::replace(&mut self.phase, Phase::Idle) {
                     // Not started yet: ask again once the server is back.
@@ -1281,6 +1384,7 @@ impl Bridge {
                 let running = matches!(&self.phase, Phase::Running { thread: t, .. } if *t == thread);
                 if running && let Phase::Running { answer, stopping, watch, limit_reason, started_ms, asked, .. } = std::mem::replace(&mut self.phase, Phase::Idle) {
                     // The agent's requests end with its turn; the bridge's own offers stay.
+                    self.withdrawn(|a| a.local.is_none());
                     self.approvals.retain(|a| a.local.is_some());
                     self.last_activity_ms = Some(now);
                     // Interrupted by its bounds (limits.rs): a final turn asks for the answer from what
@@ -1372,13 +1476,14 @@ impl Bridge {
                 if left > 0 {
                     preview = format!("⚠️ The last {left} characters of the task are not shown.\n{preview}");
                 }
-                let text = if repos.len() == 1 {
-                    format!("Queue this for Night Shift tonight, in {}?\n\n{preview}\n\nReply YES or NO.", field(&repos[0].1))
-                } else {
-                    let list: Vec<String> = repos.iter().enumerate().map(|(n, (_, name))| format!("{}. {}", n + 1, field(name))).collect();
-                    format!("Queue this for Night Shift tonight?\n\n{preview}\n\nReply with the repository's number, or NO:\n{}", list.join("\n"))
-                };
-                self.push_approval(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::Night { task, repos }), automation: None, files_of: None });
+                let place = if repos.len() == 1 { format!(", in {}", field(&repos[0].1)) } else { String::new() };
+                let text = format!("Queue this for Night Shift tonight{place}?\n\n{preview}");
+                let approval = Approval { local: Some(Local::Night { task, repos }), ..Approval::new(Value::Null, text, now) };
+                if approval.too_long() {
+                    actions.push(Action::Notice(TOO_LONG_TO_APPROVE.to_string()));
+                    return actions;
+                }
+                self.push_approval(approval);
                 self.show_next_approval(&mut actions);
             }
             AgentEvent::Made { thread, files, answer } => {
@@ -1397,12 +1502,13 @@ impl Bridge {
                         actions.push(Action::Notice(format!("Ragon made {} ({}), larger than Signal takes, so it stays in the thread's folder.", field(&name), size(bytes))));
                         continue;
                     }
-                    let text = format!("Ragon made {} ({}). Reply YES to get it here, or NO.", field(&name), size(bytes));
-                    if too_long(&text) {
+                    let text = format!("Ragon made {} ({}).", field(&name), size(bytes));
+                    let approval = Approval { local: Some(Local::File { thread: thread.clone(), name }), ..Approval::new(Value::Null, text, now) };
+                    if approval.too_long() {
                         actions.push(Action::Notice(TOO_LONG_TO_APPROVE.to_string()));
                         continue;
                     }
-                    self.push_approval(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::File { thread: thread.clone(), name }), automation: None, files_of: None });
+                    self.push_approval(approval);
                 }
                 self.show_next_approval(&mut actions);
             }
@@ -1502,7 +1608,7 @@ impl Bridge {
                         (ApprovalKind::Command, None) => "⚠️ Ragon wants to run a command.".to_string(),
                         _ => {
                             let files: Vec<String> = files.iter().map(|file| file.lines(str::to_string)).collect();
-                            format!("⚠️ Ragon wants to change files.\n{}", marked(&files.join("\n")))
+                            format!("⚠️ Ragon wants to change files.\n{}", quoted(&files.join("\n")))
                         }
                     };
                     let mut text = what;
@@ -1514,16 +1620,17 @@ impl Bridge {
                         text.push_str(&format!("\nto reach {}", field(&host)));
                     }
                     if let Some(reason) = reason.filter(|r| !r.trim().is_empty()) {
-                        text.push_str(&format!("\n({})", literal(&reason.trim().replace(['\r', '\n'], " "))));
+                        text.push_str(&format!("\n({})", field(reason.trim())));
                     }
-                    text.push_str("\nReply YES or NO.");
+                    let files_of = (kind == ApprovalKind::FileChange).then_some((thread, item));
+                    let approval = Approval { files_of, ..Approval::new(id, text, now) };
                     // Nobody approves what they were not shown.
-                    if too_long(&text) {
-                        actions.push(Action::AnswerApproval { id, result: json!({ "decision": "decline" }) });
+                    if approval.too_long() {
+                        actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": "decline" }) });
                         actions.push(Action::Notice(TOO_LONG_TO_APPROVE.to_string()));
                         return actions;
                     }
-                    self.push_approval(Approval { id, text, deadline_ms: now + APPROVAL_MS, shown: false, local: None, automation: None, files_of: (kind == ApprovalKind::FileChange).then_some((thread, item)) });
+                    self.push_approval(approval);
                     self.show_next_approval(&mut actions);
                 }
             }
@@ -1531,6 +1638,7 @@ impl Bridge {
             AgentEvent::FilesProposed { thread, item } => {
                 let older = (thread, item);
                 let front = self.approvals.front().is_some_and(|a| a.files_of.as_ref() == Some(&older));
+                self.withdrawn(|a| a.files_of.as_ref() == Some(&older));
                 let (closed, open): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.approvals).into_iter().partition(|a| a.files_of.as_ref() == Some(&older));
                 self.approvals = open;
                 actions.extend(closed.into_iter().map(|a| Action::AnswerApproval { id: a.id, result: json!({ "decision": "decline" }) }));
@@ -1541,6 +1649,7 @@ impl Bridge {
             }
             AgentEvent::RequestResolved { id } => {
                 let front_before = self.approvals.front().map(|a| a.id.clone());
+                self.withdrawn(|a| a.local.is_none() && a.id == id);
                 self.approvals.retain(|a| a.local.is_some() || a.id != id);
                 if front_before.as_ref() == Some(&id) {
                     actions.push(Action::Notice("Answered elsewhere.".to_string()));
@@ -1575,15 +1684,7 @@ impl Bridge {
                                     actions.push(Action::Notice(TOO_LONG_TO_APPROVE.to_string()));
                                     return actions;
                                 }
-                                self.push_approval(Approval {
-                                    id,
-                                    text,
-                                    deadline_ms: now + APPROVAL_MS,
-                                    shown: false,
-                                    local: None,
-                                    automation: Some(PendingAutomation { method, path, body, code, ambiguous: false }),
-                                    files_of: None,
-                                });
+                                self.push_approval(Approval { automation: Some(PendingAutomation { method, path, body, code, ambiguous: false }), ..Approval::new(id, text, now) });
                                 self.show_next_approval(&mut actions);
                             }
                         }
@@ -1603,6 +1704,7 @@ impl Bridge {
                 self.queue.clear();
                 // Nothing is sent at `on`, not even the line's last edit; the next question opens a new one.
                 self.status = None;
+                self.withdrawn(|_| true);
                 while let Some(approval) = self.approvals.pop_front() {
                     if approval.local.is_none() {
                         let result = approval.declined_payload("cancel", "Ragon is air-gapped.");
@@ -1722,6 +1824,7 @@ impl Bridge {
         }
         while self.approvals.front().is_some_and(|a| now >= a.deadline_ms) {
             let approval = self.approvals.pop_front().unwrap();
+            self.stale |= approval.shown;
             if let Some(local) = &approval.local {
                 let line = match local {
                     Local::File { .. } => "No reply in 10 minutes; the file stays in the thread's folder.",
@@ -2158,7 +2261,7 @@ mod tests {
         assert!(!text.contains(|c: char| (c.is_control() && c != '\n') || matches!(c, '\u{61c}' | '\u{202e}' | '\u{2067}')), "{text:?}");
         assert!(text.contains("; rm -rf build"), "the command is shown whole: {text}");
         let outside: Vec<&str> = text.lines().filter(|line| !line.starts_with('│')).collect();
-        assert_eq!(outside, ["⚠️ Ragon wants to run:", "in /w\\u{2067}", "(one in /safe)", "Reply YES or NO."]);
+        assert_eq!(outside, ["⚠️ Ragon wants to run:", "in /w\\u{2067}", "(one\\nin /safe)", "Reply YES or NO."]);
         // What is approved is the request as it came.
         assert!(b.on_message(msg("yes", 2), 1).contains(&Action::AnswerApproval { id: json!(5), result: json!({ "decision": "accept" }) }));
     }
@@ -2221,7 +2324,7 @@ mod tests {
     fn bug_3028_a_change_of_files_names_the_folder_it_asks_for() {
         let (_, shown) = asked_by_the_server("fileChange", json!({ "reason": "tidy\nunder /safe", "grantRoot": "/w\u{2067}\nunder /safe" }));
         let text = notices(&shown).remove(0);
-        assert_eq!(text.lines().collect::<Vec<_>>(), ["⚠️ Ragon wants to change files.", "│ change: /w/a.rs", "under /w\\u{2067}\\nunder /safe", "(tidy under /safe)", "Reply YES or NO."]);
+        assert_eq!(text.lines().collect::<Vec<_>>(), ["⚠️ Ragon wants to change files.", "│ change: /w/a.rs", "under /w\\u{2067}\\nunder /safe", "(tidy\\nunder /safe)", "Reply YES or NO."]);
     }
 
     #[test]
@@ -3247,7 +3350,11 @@ mod tests {
             5,
         );
         b.on_agent(AgentEvent::RequestResolved { id: json!(99) }, 6);
-        let yes = b.on_message(msg("yes", 6), 7);
+        // The plain yes may still be for one of the two that are gone; the code says which it is for.
+        let plain = b.on_message(msg("yes", 6), 7);
+        assert!(!plain.iter().any(|a| matches!(a, Action::AutomationMutate { .. })), "{plain:?}");
+        let code = b.approvals[0].automation.as_ref().unwrap().code.clone();
+        let yes = b.on_message(msg(&format!("yes {code}"), 7), 8);
         assert!(yes.iter().any(|a| matches!(a, Action::AutomationMutate { id, .. } if *id == json!(33))));
     }
 
