@@ -1118,3 +1118,35 @@ def test_rollout_messages_keep_a_mid_session_developer_message_in_place(tmp_path
         {"role": "system", "content": "Later."},
         {"role": "user", "content": "Again."},
     ]
+
+
+def _developer_item(content):
+    return {"type": "message", "role": "developer", "content": content}
+
+
+def test_rollout_messages_render_codex_list_part_developer_items_as_the_server_does(tmp_path):
+    """A mid-session list-part developer item is one blank-line-joined string; a textless one goes."""
+    parts = [{"type": "input_text", "text": "One."}, {"type": "input_text", "text": "Two."}]
+    items = [
+        _developer_item([{"type": "input_text", "text": "Lead."}]),
+        {"type": "message", "role": "user", "content": "Go."},
+        _developer_item(parts),
+        _developer_item([]),
+        _developer_item([{"type": "input_image", "image_url": "x"}]),
+        {"type": "message", "role": "user", "content": "Again."},
+    ]
+    rollout = tmp_path / "rollout.jsonl"
+    rollout.write_text(
+        "".join(json.dumps({"type": "response_item", "payload": item}) + "\n" for item in items),
+        encoding="utf-8",
+    )
+    messages, _ = AdapterTrainGenerate.rollout_messages(rollout)
+    assert messages == [
+        {"role": "system", "content": "Lead."},
+        {"role": "user", "content": "Go."},
+        {"role": "system", "content": "One.\n\nTwo."},
+        {"role": "user", "content": "Again."},
+    ]
+    text = AdapterTrainGenerate.render_text(messages, TEMPLATE, False, {})
+    assert "<|im_start|>system\nOne.\n\nTwo.<|im_end|>" in text
+    assert text.count("<|im_start|>system") == 2
