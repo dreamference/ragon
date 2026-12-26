@@ -180,6 +180,45 @@ it("the fleet table shows the nodes the filters and the search leave, in the ord
   expect(rowNames()).toEqual(["node-01", "primary", "node-02"]);
 });
 
+it("every sortable header of the fleet table orders the rows by its own column, both ways", async () => {
+  // Each column puts the six nodes in an order no other column gives. Nodes 1 and 4 cannot be reached and have no readings.
+  const { transport } = mockFleet(6, {
+    overrides: {
+      0: { model: "model-c", usedGb: 64, version: "0.9.10", backupWhen: "2026-12-03", sessions: 3, temperatureC: 60 },
+      1: { state: "offline" },
+      2: { model: "model-d", usedGb: 100, version: "0.9.9", backupWhen: "2026-12-01", up: false, temperatureC: 50 },
+      3: { model: "model-a", usedGb: 90, version: "0.9.11", backupWhen: "2026-12-02", sessions: 0, temperatureC: null },
+      4: { state: "offline" },
+      5: { model: "model-b", usedGb: 9, version: "0.9.2", backupWhen: "2026-12-04", sessions: 1, temperatureC: 55 },
+    },
+  });
+  await openDashboard(transport);
+  const table = [...host.querySelectorAll("button")].find(button => button.textContent === "Table")!;
+  await act(async () => { table.click(); });
+  const ids = transport.nodes.map(node => node.id);
+  expect(rowNames()).toEqual(ids);
+
+  const orders: Record<string, [up: number[], down: number[]]> = {
+    name: [[1, 2, 3, 4, 5, 0], [0, 5, 4, 3, 2, 1]],
+    state: [[1, 2, 4, 0, 3, 5], [0, 3, 5, 1, 2, 4]],
+    model: [[1, 4, 3, 5, 0, 2], [2, 0, 5, 3, 1, 4]],
+    sessions: [[3, 5, 0, 1, 2, 4], [0, 5, 3, 1, 2, 4]],
+    memory: [[5, 0, 3, 2, 1, 4], [2, 3, 0, 5, 1, 4]],
+    temperature: [[2, 5, 0, 1, 3, 4], [0, 5, 2, 1, 3, 4]],
+    version: [[1, 4, 5, 2, 0, 3], [3, 0, 2, 5, 1, 4]],
+    backup: [[1, 4, 2, 3, 0, 5], [5, 0, 3, 2, 1, 4]],
+  };
+  const headers = [...host.querySelectorAll('[data-admin-control^="dashboard.sort."]')]
+    .map(header => header.getAttribute("data-admin-control")!.slice("dashboard.sort.".length));
+  expect(headers).toEqual(Object.keys(orders));
+  for (const [column, [up, down]] of Object.entries(orders)) {
+    await press(`dashboard.sort.${column}`);
+    expect(rowNames(), `${column}, first press`).toEqual(up.map(index => ids[index]));
+    await press(`dashboard.sort.${column}`);
+    expect(rowNames(), `${column}, second press`).toEqual(down.map(index => ids[index]));
+  }
+});
+
 it("the pager turns the fleet table, and a filter, a search or a sort goes back to the first page", async () => {
   const { transport } = mockFleet(55);
   await openDashboard(transport);
@@ -213,6 +252,36 @@ it("the pager turns the fleet table, and a filter, a search or a sort goes back 
   await toSecond(ids.slice(50), "Showing 51–55 of 55 nodes");
   await press("dashboard.sort.name");
   onFirst(ids.slice(1, 51), "Showing 1–50 of 55 nodes");
+});
+
+it("the pager under the fleet table turns the page too, and a tag with two pages of nodes starts at its first", async () => {
+  // Eight nodes carry one tag, the other 52 another.
+  const { transport } = mockFleet(60, {
+    overrides: Object.fromEntries(Array.from({ length: 60 }, (_, index) => [index, { tags: [index < 8 ? "lab" : "batch"] }])),
+  });
+  await openDashboard(transport);
+  const ids = transport.nodes.map(node => node.id);
+  const shows = (nodes: string[], count: string) => {
+    expect(countText()).toBe(count);
+    expect(rowNames()).toEqual(nodes);
+  };
+  shows(ids.slice(0, 50), "Showing 1–50 of 60 nodes");
+  await press("dashboard-bottom.next-page");
+  shows(ids.slice(50), "Showing 51–60 of 60 nodes");
+  await press("dashboard-bottom.prev-page");
+  shows(ids.slice(0, 50), "Showing 1–50 of 60 nodes");
+
+  await press("dashboard-bottom.next-page");
+  shows(ids.slice(50), "Showing 51–60 of 60 nodes");
+  await pick("dashboard.filter-tag", "batch");
+  shows(ids.slice(8, 58), "Showing 1–50 of 52 matching nodes (60 total)");
+  await press("dashboard-bottom.next-page");
+  shows(ids.slice(58), "Showing 51–52 of 52 matching nodes (60 total)");
+
+  // One page of nodes needs no pager.
+  await pick("dashboard.filter-tag", "lab");
+  shows(ids.slice(0, 8), "Showing 8 of 60 nodes");
+  expect(host.querySelector('[data-admin-control="dashboard-bottom.pager"]')).toBeNull();
 });
 
 it("Run sends one fleet.run for exactly the ticked nodes, or for the tag, once the dialog is confirmed", async () => {
