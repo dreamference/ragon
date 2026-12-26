@@ -92,8 +92,9 @@ def downloads(monkeypatch):
         monkeypatch.setattr(
             controller,
             name,
-            lambda *a, _name=name, **k: calls.append((_name, a, k))
-            or ({} if _name == "download_all_models" else True),
+            lambda *a, _name=name, **k: (
+                calls.append((_name, a, k)) or ({} if _name == "download_all_models" else True)
+            ),
         )
     return calls
 
