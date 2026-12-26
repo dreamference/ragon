@@ -489,7 +489,7 @@ pub async fn run_tab_with_bridge(
     answers: bool,
     watch: bool,
 ) {
-    run_tab_held(socket, server, credential, browser_device, bridge, answers, watch, None, false).await;
+    run_tab_held(socket, server, credential, browser_device, bridge, answers, watch, None, false, false).await;
 }
 
 /// Waits for an internet session's end; never resolves for a tab without one.
@@ -504,6 +504,7 @@ async fn session_end(ended: &mut Option<futures::future::BoxFuture<'static, ()>>
 /// that session: the session is checked before each message is dispatched, and the tab closes
 /// (with a policy close frame, nothing queued sent after it) when the session ends, while idle too.
 /// `local_route`: the socket did not come by the internet route, which reaches no linked host.
+/// `here`: the tab is of this machine itself (primary_only.rs).
 pub async fn run_tab_held(
     socket: WebSocket,
     server: Arc<Server>,
@@ -514,6 +515,7 @@ pub async fn run_tab_held(
     watch: bool,
     public: Option<crate::public::PublicSocket>,
     local_route: bool,
+    here: bool,
 ) {
     let may_link = local_route && public.is_none() && browser_device.is_some() && !bridge && !answers;
     let (public_check, mut public_ended, public_gone, turns) = match public {
@@ -594,7 +596,7 @@ pub async fn run_tab_held(
     loop {
         let frame = tokio::select! {
             _ = check_role.tick() => {
-                if tab.server.primary.ends_tabs() { break; }
+                if tab.server.primary.ends_tabs(here) { break; }
                 continue;
             }
             _ = &mut writer_closed => break,

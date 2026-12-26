@@ -53,11 +53,23 @@ pub fn certified(home: &Path) -> bool {
     [NODE_FILE, TRUST_FILE].iter().all(|name| folder.join(name).is_file())
 }
 
+/// A pairing closed this machine until it explicitly leaves. A read error cannot reopen it.
+pub fn pairing_kept(home: &Path) -> bool {
+    match fs::metadata(directory(home).join("paired")) {
+        Ok(_) => true,
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
 /// The id of the primary this node serves alone, empty when its pin holds none, or why the pin does
 /// not say; None while the node is not paired. Only a file that is missing means that: one that is
 /// damaged or may not be read opens nothing.
 pub fn primary(home: &Path) -> Option<Result<String, String>> {
-    let pin = Pin::read(&primary_pin::path(home)).transpose()?;
+    let pin = Pin::read(&primary_pin::path(home)).transpose();
+    if pairing_kept(home) {
+        return Some(pin.map_or_else(|| Ok(String::new()), |result| result.map(|pin| pin.primary)));
+    }
+    let pin = pin?;
     let folder = directory(home);
     let missing = |name: &str| match fs::metadata(folder.join(name)) {
         Ok(found) => !found.is_file(),

@@ -1,4 +1,5 @@
 import contextlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -1806,6 +1807,15 @@ def server_start(monkeypatch, tmp_path):
     from dreamference.vllm_server import psi_watchdog
     from dreamference.vllm_server.diffusion_server_manager import DiffusionServerManager
 
+    # The test's own config, whatever the account running the suite names (tracker #4045).
+    monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(tmp_path / "server-start.toml"))
+    # A `docker` program to find, on a machine that has none too (tracker #4105); `subprocess.run`
+    # is stood in for below, so nothing is run through it.
+    which = shutil.which
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda name, *a, **k: "/stand-in/docker" if name == "docker" else which(name, *a, **k),
+    )
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
     monkeypatch.setattr(ModelDownloader, "TENSORIZER_CACHE_HOME", tmp_path / "tensorized")
     monkeypatch.setattr(VLLMServerManager, "_image_probe_cache", {})
@@ -1913,3 +1923,29 @@ def test_server_start_docker_image_is_the_image_that_runs(server_start):
     assert image in command
     assert DEFAULT_VLLM_IMAGE not in command
     assert set(server_start.images) == {image}
+
+
+@pytest.fixture
+def account_config(monkeypatch, tmp_path):
+    """The account running the suite names a config of its own."""
+    config = tmp_path / "account.toml"
+    config.write_text('tool_call_parser = "account_parser"\n')
+    monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(config))
+
+
+@pytest.fixture
+def no_docker_program(monkeypatch, tmp_path):
+    """A machine with no `docker` on PATH (tracker #4105)."""
+    empty = tmp_path / "no-programs"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+
+
+def test_server_start_does_not_read_the_account_config(account_config, server_start):
+    command = server_start.start()
+
+    assert "account_parser" not in command
+
+
+def test_server_start_needs_no_docker_on_the_machine(no_docker_program, server_start):
+    assert server_start.start()[:2] == ["docker", "run"]

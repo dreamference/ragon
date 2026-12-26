@@ -632,10 +632,15 @@ mod registered {
         std::fs::write(&node_id, "node-1a2b3c4d").unwrap();
         ok("icacls", &[&node_id, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(F)"]);
         let work = path("work");
-        ok("git", &["init", "-q", &work]);
-        ok("git", &["-C", &work, "-c", "user.name=Drill", "-c", "user.email=drill@localhost", "commit", "-q", "--allow-empty", "-m", "init"]);
-        let commit = ok("git", &["-C", &work, "rev-parse", "HEAD"]);
-        ok("git", &["clone", "-q", "--bare", &work, &path(r"jobs\repos\demo.git")]);
+        let git = |args: &[&str]| {
+            let out = super::isolated("git").args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q", &work]);
+        git(&["-C", &work, "-c", "user.name=Drill", "-c", "user.email=drill@localhost", "commit", "-q", "--allow-empty", "-m", "init"]);
+        let commit = git(&["-C", &work, "rev-parse", "HEAD"]);
+        git(&["clone", "-q", "--bare", &work, &path(r"jobs\repos\demo.git")]);
 
         // As install.ps1 has them installed: the jobs folder named, the model server's words last.
         let mut words = setup.words("install", true);
@@ -1246,6 +1251,37 @@ fn an_engine_that_never_answers_is_given_up_after_the_start_timeout() {
     );
 }
 
+/// `program` for a drill's own set-up: none of the account's Git settings or `GIT_*` variables
+/// reach it or what it starts (tracker #4043).
+#[cfg(any(windows, target_os = "macos"))]
+fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
+/// The Mac job drill again, from an account whose Git would sign every commit with a program that
+/// fails (tracker #4043).
+#[cfg(target_os = "macos")]
+#[test]
+fn server_job_drill_ignores_the_account_git_configuration() {
+    let dir = state_dir("macjob-account");
+    let config = dir.join("account.gitconfig");
+    std::fs::write(&config, "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /usr/bin/false\n").unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "server_job_submits_runs_reads_and_cancels_on_a_mac"])
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `server job` on a Mac: a job is submitted, run, read and another one cancelled (job_drills.rs
 /// is compiled out there). `RAGON_JOB_TEST_LAUNCHER` names a built `ragon` to go through instead;
 /// under `RAGON_RELEASE_GATE` it must, or the launcher's Mac dispatch would go unrun.
@@ -1262,7 +1298,7 @@ fn server_job_submits_runs_reads_and_cancels_on_a_mac() {
     });
     let dir = state_dir("macjob");
     let git = |at: &Path, args: &[&str]| {
-        let out = Command::new("git")
+        let out = isolated("git")
             .args(["-c", "user.name=drill", "-c", "user.email=drill@example.invalid"])
             .args(args)
             .current_dir(at)
@@ -1283,7 +1319,7 @@ fn server_job_submits_runs_reads_and_cancels_on_a_mac() {
     git(&dir, &["clone", "-q", "--bare", "work", "jobs/repos/demo.git"]);
 
     let job = |words: &[&str], stdin: &str| {
-        let mut child = Command::new(&ragon)
+        let mut child = isolated(&ragon)
             .args(["server", "job"])
             .args(words)
             .arg("--jobs-dir")

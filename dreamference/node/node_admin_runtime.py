@@ -21,7 +21,7 @@ from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.config.file_lock import FileLock
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NODE_ID, PAIRING_NOTE_PREFIX, PAIRING_PREFIX, NodePairing
-from dreamference.node.node_settings import NodeSettings
+from dreamference.node.node_settings import NODE_ID_PATTERN, NodeSettings
 
 # An OpenSSH public-key comment. Older receivers ignore it and still pair normally.
 PIN_COMMENT: Final[str] = "ragon-admin-primary-v1"
@@ -99,34 +99,72 @@ class NodeAdminRuntime:
     @classmethod
     def choose_primary(cls, primary: str | None) -> bool:
         """Sets the chosen role. Clears prior Admin trust before a role change can take effect."""
-        from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
-
         with cls.pin_lock() as path:
-            follows = NodeSettings.pinned_primary()
-            same = (
-                (not NodeSettings.auth_primary() and follows == primary)
-                if primary
-                else (NodeSettings.auth_primary() and not follows)
-            )
+            return cls.choose_under_lock(primary, path)
+
+    @classmethod
+    def choose_under_lock(cls, primary: str | None, path: Path) -> bool:
+        """Changes the local membership while the caller owns the Admin pin lock."""
+        from dreamference.node.node_leave import NodeLeave
+        from dreamference.node.node_primary_only import CLOSED, NodePrimaryOnly
+
+        NodeLeave.finish_retirement(path)
+        follows = NodeSettings.pinned_primary()
+        same = (
+            (not NodeSettings.auth_primary() and follows == primary)
+            if primary
+            else (NodeSettings.auth_primary() and not follows)
+        )
+        cleared = False
+        bound = ""
+        if path.exists():
+            try:
+                bound, _ = cls.read_pin(path)
+            except ValueError:
+                bound = ""
+            if primary and primary == bound and NodeSettings.primary_unchosen():
+                same = True
+            cleared = not same or bool(primary and bound and bound != primary)
+        certified = NodePrimaryOnly.on() or NodeSettings.read_value(CLOSED) is True
+        waiting = NodeSettings.unpaired()
+        remembered = NodeSettings.read_value("former_primary") if waiting else None
+        former = (
+            remembered
+            if isinstance(remembered, str) and NODE_ID_PATTERN.fullmatch(remembered)
+            else ""
+        )
+        # Older settings did not record the issuer when an expired request cleared the pin.
+        orphaned = waiting and (former or any(file.is_file() for file in NodeLeave.files("")))
+        previous = cleared or follows or certified or NodeSettings.auth_primary() or orphaned
+        if primary and previous and (cleared or not same):
+            former = bound or follows or former
+            former = former or (cls._primary_from_pairing_keys() if certified else "")
+            if former != primary:
+                NodeLeave.change_primary(path, former, primary, certified=certified)
+                return True
+            same = True
             cleared = False
-            if path.exists():
-                try:
-                    bound, _ = cls.read_pin(path)
-                except ValueError:
-                    bound = ""
-                if primary and primary == bound and NodeSettings.primary_unchosen():
-                    same = True
-                cleared = not same or bool(primary and bound and bound != primary)
-            if cleared:
-                NodeCertificateReceiver.remove()  # the old primary's port closes with its trust
-                path.unlink()
-            if cleared or not same:
-                NodeSettings.set_pairing("")
-            if primary:
-                NodeSettings.set_pinned_primary(primary)
-            else:
-                NodeSettings.set_self_primary()
-            return cleared
+        if (
+            primary is None
+            and not same
+            and (cleared or follows or NodeSettings.unpaired() or certified)
+        ):
+            NodeLeave.end_for_primary(path)
+        if cleared or not same:
+            NodeSettings.set_pairing("")
+        if primary:
+            NodeSettings.set_pinned_primary(primary)
+        else:
+            NodeSettings.set_self_primary()
+        return cleared
+
+    @staticmethod
+    def _primary_from_pairing_keys() -> str:
+        """A roleless member that lost its Admin pin may still have the primary's named SSH key."""
+        from dreamference.node.node_serve import NodeServe
+
+        named = {name for name in NodeServe.paired_keys().values() if name}
+        return named.pop() if len(named) == 1 else ""
 
     @staticmethod
     def followed() -> str:
@@ -192,7 +230,7 @@ class NodeAdminRuntime:
             NodeCertificateReceiver.remove()  # its port closes with the trust, as in choose_primary
             NodeSettings.set_pairing("")
             if follows:
-                NodeSettings.clear_pinned_primary()
+                NodeSettings.clear_pinned_primary(former=primary)
                 AccountsMigrate.follow_role()
             path.unlink(missing_ok=True)
             return True

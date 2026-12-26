@@ -1728,7 +1728,7 @@ mod tests {
         let done = AgentEvent::TurnCompleted { thread: "t-room".into(), error: None };
         daemon.group_turns.event(&done);
         for event in [
-            AgentEvent::Approval { id: json!(7), thread: "t-room".into(), turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: None, cwd: None, reason: None },
+            AgentEvent::Approval { id: json!(7), thread: "t-room".into(), turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: None, cwd: None, host: None, reason: None, item: "i".into(), files: Vec::new() },
             AgentEvent::AutomationToolCall { id: json!(8), thread: "t-room".into(), arguments: json!({}) },
         ] {
             assert!(daemon.group_turns.owns_event(&event));

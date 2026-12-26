@@ -47,5 +47,6 @@
   "approvalGrant": "Também permite gravar em {folder} pelo restante da sessão.",
   "dirtyLanded": "O Ragon alterou {files} no disco. Suas edições não salvas ainda estão no editor; salvá-las substitui essa alteração.",
   "dirtyCompare": "Comparar",
-  "dirtyCompareTitle": "{file} (no disco ↔ suas edições não salvas)"
+  "dirtyCompareTitle": "{file} (no disco ↔ suas edições não salvas)",
+  "requirementsUnread": "O Ragon não conseguiu ler {file}, por isso o que ele pode restringir está desativado: {why}"
 }
