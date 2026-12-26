@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "o Salvamento Automático está ativado",
   "approvalDirty": "Primeiro salve ou reverta {file}",
   "approvalGone": "Este diff não tem alteração aguardando resposta, ou a alteração não é mais a mostrada. Responda no painel do Ragon.",
+  "approvalNotOffered": "Este pedido não oferece esta resposta, por isso ela não pode ser dada aqui.",
   "approvalWhole": "Aceitar o pedido inteiro?",
   "approvalAccept": "Aceitar",
   "approvalDecline": "Recusar",

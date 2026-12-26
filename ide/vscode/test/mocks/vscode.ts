@@ -29,6 +29,7 @@ export const registered = {
   views: [] as { id: string; provider: unknown; options: unknown }[],
   commands: new Map<string, (...args: unknown[]) => unknown>(),
   tabs: [] as MockTab[],
+  tabsChanged: undefined as unknown as EventEmitter<void>,
   saved: undefined as unknown as EventEmitter<TextEditor["document"]>,
   executions: [] as { id: string; args: unknown[] }[],
   providers: new Map<string, ContentProvider>(),
@@ -194,6 +195,7 @@ export const env = {
 };
 
 registered.saved = new EventEmitter();
+registered.tabsChanged = new EventEmitter();
 
 export const workspace = {
   onDidSaveTextDocument: (listener: (document: TextEditor["document"]) => unknown) => registered.saved.event(listener),
@@ -254,10 +256,13 @@ export const workspace = {
 
 export const window = {
   tabGroups: {
+    onDidChangeTabs: (listener: () => unknown) => registered.tabsChanged.event(listener),
+    onDidChangeTabGroups: () => ({ dispose() {} }),
     get all() { return [{ tabs: [...registered.tabs] }]; },
     get activeTabGroup() { return { activeTab: registered.tabs.at(-1) }; },
     async close(tabs: MockTab[]): Promise<boolean> {
       registered.tabs = registered.tabs.filter((tab) => !tabs.includes(tab));
+      registered.tabsChanged.fire();
       return true;
     },
   },
@@ -317,9 +322,11 @@ export const commands = {
     registered.executions.push({ id, args });
     if (id === "vscode.diff") {
       registered.tabs.push({ isDirty: false, input: { original: args[0] as Uri, modified: args[1] as Uri } });
+      registered.tabsChanged.fire();
     } else if (id === "vscode.changes") {
       const textDiffs = (args[1] as [Uri, Uri, Uri][]).map(([, original, modified]) => ({ original, modified }));
       registered.tabs.push({ isDirty: false, input: { textDiffs } });
+      registered.tabsChanged.fire();
     }
     return registered.commands.get(id)?.(...args);
   },
@@ -337,6 +344,7 @@ export function reset(): void {
   registered.executions.length = 0;
   registered.tabs = [];
   registered.saved.dispose();
+  registered.tabsChanged.dispose();
   registered.providers.clear();
   registered.editors.length = 0;
   registered.backgroundEditors.length = 0;

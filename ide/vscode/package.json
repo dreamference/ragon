@@ -84,14 +84,14 @@
       "commandPalette": [
         { "command": "ragon.openNativeDiff", "when": "ragon.nativeDiffs" },
         { "command": "ragon.undoTurnChanges", "when": "ragon.nativeDiffs" },
-        { "command": "ragon.acceptDiff", "when": "ragon.nativeDiffs && ragon.approvalPending" },
+        { "command": "ragon.acceptDiff", "when": "ragon.nativeDiffs && ragon.activeDiffAcceptable" },
         { "command": "ragon.declineDiff", "when": "ragon.nativeDiffs && ragon.approvalPending" }
       ],
       "editor/title": [
         {
           "command": "ragon.acceptDiff",
           "group": "navigation@1",
-          "when": "ragon.approvalPending && resourceScheme =~ /^(ragon-proposed|multi-diff-editor)$/"
+          "when": "resource in ragon.acceptableDiffs || ragon.activeDiffAcceptable && resourceScheme == multi-diff-editor"
         },
         {
           "command": "ragon.declineDiff",

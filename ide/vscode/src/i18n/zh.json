@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "自动保存已开启",
   "approvalDirty": "请先保存或还原 {file}",
   "approvalGone": "此差异中没有等待答复的更改，或更改已与显示的内容不同。请在 Ragon 面板中答复。",
+  "approvalNotOffered": "此请求不提供这个答复选项，因此无法在此这样答复。",
   "approvalWhole": "接受整个请求？",
   "approvalAccept": "接受",
   "approvalDecline": "拒绝",

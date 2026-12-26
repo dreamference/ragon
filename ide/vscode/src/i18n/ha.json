@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "Ajiya ta Atomatik tana kunne",
   "approvalDirty": "Da farko ajiye {file} ko ka soke canje-canjensa",
   "approvalGone": "Wannan diff ba shi da canjin da ke jiran amsa, ko canjin ba ya nan kamar yadda aka nuna. Ka amsa a panel ɗin Ragon.",
+  "approvalNotOffered": "Wannan buƙatar ba ta ba da damar wannan amsar ba, don haka ba za a iya ba da ita a nan ba.",
   "approvalWhole": "A karɓi buƙatar gaba ɗaya?",
   "approvalAccept": "Karɓa",
   "approvalDecline": "Ƙi",
