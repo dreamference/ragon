@@ -1867,6 +1867,7 @@ def test_a_windows_setup_a_server_and_a_removal_take_the_locks_in_one_order(
         str(Path.home() / link_authorization.GATE_REL),
         str(env.root / link_authorization.LOCK_NAME),
     ]
+    Path(order[0]).touch()  # an earlier setup made it
     taken = []
     take = LinkAuthorization._take
 
@@ -3050,6 +3051,8 @@ def test_a_user_who_is_no_administrator_is_refused_only_while_a_stage_is_registe
         raise PermissionError("access is denied")
 
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(denied))
+    lock = WindowsServiceManager.machine_path() / link_authorization.BOX_LOCK_NAME
+    lock.touch(0)  # nor is the file in it theirs to open
     asked = []
     monkeypatch.setattr(
         NodePairing,
@@ -4231,7 +4234,7 @@ def test_only_a_missing_right_lets_a_command_go_on_without_the_lock_of_the_box(
     def fails():
         raise error
 
-    monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(fails))
+    monkeypatch.setattr(WindowsServiceManager, "machine_path", staticmethod(fails))
     with pytest.raises(StageStopError, match="Could not take the lock"):
         LinkAuthorization._box(needed=False)
 

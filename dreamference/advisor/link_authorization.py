@@ -80,9 +80,9 @@ class LinkAuthorization:
 
         A Windows box has one stage for all profiles, and one lock for the whole box, which is held
         too. Only administrators can take it, as only they can change a service. Who is none goes on
-        without it while no stage is registered or being registered. On Windows everybody takes the
-        profile's gate, a lock outside the folders that a wipe deletes. A thread that holds a lock
-        passes it again.
+        without it while no stage is registered or being registered, and so does everybody on a box
+        where no setup has made it yet. On Windows everybody takes the profile's gate, a lock outside
+        the folders that a wipe deletes. A thread that holds a lock passes it again.
 
         Args:
             root: The advisor directory.
@@ -182,8 +182,9 @@ class LinkAuthorization:
                 root.mkdir(parents=True, exist_ok=True, mode=0o700)
                 handle = path.open("a+b")
                 profile.enter_context(cls._hold(handle, wait_s))
-                # While this waited, a stage was registered here, or a wipe deleted the lock's file.
-                late = windows and box is None and cls._registered()
+                # While this waited, a stage was registered here, a setup made the lock of the box, or
+                # a wipe deleted the profile's.
+                late = windows and box is None and (cls._registered() or cls._box_is_there())
                 if not late and cls._still_at(path, handle):
                     cls._held.registered = asked and registered
                     yield cls._held.registered
@@ -227,18 +228,30 @@ class LinkAuthorization:
 
     @classmethod
     def _box(cls, *, needed: bool) -> IO[bytes] | None:
-        """The open lock file of the box; None for who is no administrator, when it is not `needed`.
+        """The open lock file of the box; None when it is not `needed` and is not there or is denied.
 
-        It is asked for without a stage too: a wipe deregisters the stage and then deletes for long.
+        A setup makes the file, in a folder that it closes to others; that stays when the stage goes.
+        Without a stage every other command takes the lock too if the file is there, for a wipe
+        deregisters the stage and then deletes for long. It makes and changes nothing for that.
         """
         try:
-            return (WindowsServiceManager.machine_folder() / BOX_LOCK_NAME).open("a+b")
+            if needed:
+                return (WindowsServiceManager.machine_folder() / BOX_LOCK_NAME).open("a+b")
+            return (WindowsServiceManager.machine_path() / BOX_LOCK_NAME).open("r+b")
         except OSError as error:
-            if not needed and cls._denied(error):
+            if not needed and (isinstance(error, FileNotFoundError) or cls._denied(error)):
                 return None
             if not needed or error.errno == errno.ENOSPC:
                 raise cls._not_taken(error) from error
             raise StageStopError(NOT_ALLOWED) from error
+
+    @classmethod
+    def _box_is_there(cls) -> bool:
+        """Whether a command that does not need the lock of the box could take it."""
+        if (box := cls._box(needed=False)) is None:
+            return False
+        box.close()
+        return True
 
     @staticmethod
     def _denied(error: OSError) -> bool:
