@@ -608,6 +608,107 @@ def test_a_failed_hooks_renewal_is_excused_only_by_a_record_that_says_the_name_i
     assert RemoteAccess.certificate_renew() == code
 
 
+ABSENT = object()  # the key is not in the record
+NAMES = {
+    "no-name": ABSENT,
+    "name": HOOKS,
+    "name-null": None,
+    "name-empty": "",
+    "name-zero": 0,
+    "name-false": False,
+    "name-a-list": [HOOKS],
+    "name-an-empty-list": [],
+}
+# What each cleanup record says: closed (or never opened), open, or nothing that can be trusted.
+CLEANUPS = {
+    "no-cleanup": (ABSENT, "closed"),
+    "never-opened": (CLEANUP, "closed"),  # what `hooks on --staging` leaves
+    "inactive": ({**CLEANUP, "active": False}, "closed"),
+    "active": ({**CLEANUP, "active": True}, "open"),
+    "an-empty-list": ([], "malformed"),
+    "a-list": ([CLEANUP], "malformed"),
+    "null": (None, "malformed"),
+    "an-empty-object": ({}, "malformed"),
+    "an-empty-string": ("", "malformed"),
+    "a-string": ("odd", "malformed"),
+    "zero": (0, "malformed"),
+    "false": (False, "malformed"),
+    "true": (True, "malformed"),
+    "without-its-name": ({"marker": "m", "removed": {}, "active": False}, "malformed"),
+    "its-name-empty": ({**CLEANUP, "name": ""}, "malformed"),
+    "its-name-a-list": ({**CLEANUP, "name": [HOOKS]}, "malformed"),
+    "without-the-marker": ({"name": HOOKS, "removed": {}}, "malformed"),
+    "marker-null": ({**CLEANUP, "marker": None}, "malformed"),
+    "without-the-removed": ({"name": HOOKS, "marker": "m"}, "malformed"),
+    "removed-a-list": ({**CLEANUP, "removed": []}, "malformed"),
+    "a-removed-record-a-string": ({**CLEANUP, "removed": {"r1": "odd"}}, "malformed"),
+    "state-null": ({**CLEANUP, "active": None}, "malformed"),
+    "state-zero": ({**CLEANUP, "active": 0}, "malformed"),
+    "state-a-string": ({**CLEANUP, "active": "yes"}, "malformed"),
+}
+
+
+def _shape(name, cleanup) -> dict:
+    """The record with this hooks name and this cleanup record, each left out when `ABSENT`."""
+    fields = {"dns_name": BOX, "hooks_name": name, "hooks_cleanup": cleanup}
+    return {key: value for key, value in fields.items() if value is not ABSENT}
+
+
+@pytest.mark.parametrize("cleanup", CLEANUPS)
+@pytest.mark.parametrize("name", NAMES)
+def test_every_shape_of_the_record_is_judged_by_both_reads_of_the_renewal(
+    world, monkeypatch, capsys, name, cleanup
+):
+    """#3904: the first read tells no hooks name from a malformed one; the last trusts only neither.
+
+    Whatever it says about the hooks name, the control plane's and the relay's certificate are renewed.
+    """
+    assert RemoteHooks.on() == 0
+    opened = _record()
+    renewed = []
+    monkeypatch.setattr(
+        RemoteAccess,
+        "_renew_control_plane",
+        classmethod(lambda cls, dns_name: renewed.append(dns_name) or True),
+    )
+    monkeypatch.setattr(
+        RemoteRelayCertificate,
+        "renew",
+        classmethod(lambda cls, record: renewed.append(record["relay_name"]) or True),
+    )
+    others = {"public_certificate": True, "relay_name": RELAY}
+    record = _shape(NAMES[name], CLEANUPS[cleanup][0])
+    said = CLEANUPS[cleanup][1]
+    first = {"no-name": said == "closed", "name": said == "open"}.get(name, False)
+
+    RemoteSettings.write({**record, **others})
+    assert RemoteAccess.certificate_renew() == (0 if first else 1), "the first read"
+    assert renewed == [BOX, RELAY], "the other certificates are renewed anyway"
+    capsys.readouterr()
+    RemoteSettings.write(record)
+    assert RemoteAccess.certificate_renew() == (0 if first else 1), "without other certificates"
+    assert ("❌" in capsys.readouterr().out) is not first, "a failure is said"
+
+    def meanwhile(cls, _record):
+        RemoteSettings.write(record)
+        RemoteSettings.write_private("hooks.json", json.dumps({"enabled": False}))
+        return False
+
+    RemoteSettings.write(opened)
+    monkeypatch.setattr(RemoteHooks, "renew", classmethod(meanwhile))
+    closed = name == "no-name" and cleanup == "no-cleanup"
+    assert RemoteAccess.certificate_renew() == (0 if closed else 1), "the read after a failure"
+
+
+def test_the_renewal_does_not_take_another_name_s_cleanup_record(world):
+    """#3904: the DNS records of the name could not be put back by `hooks off`."""
+    assert RemoteHooks.on() == 0 and RemoteAccess.certificate_renew() == 0
+    record = _record()
+    record["hooks_cleanup"]["name"] = "other.example.org"
+    RemoteSettings.write(record)
+    assert RemoteAccess.certificate_renew() == 1
+
+
 @pytest.mark.parametrize(
     ("cleanup", "code"),
     [
@@ -660,11 +761,39 @@ def test_off_closes_the_exposure_of_a_name_that_only_the_cleanup_record_still_ha
     assert RemoteHooks.confirmed_closed()
 
 
-def test_off_changes_nothing_for_a_cleanup_record_it_cannot_read(world, capsys):
-    record = {"dns_name": BOX, "hooks_cleanup": "odd"}
+MALFORMED = [shape for shape, (_, said) in CLEANUPS.items() if said == "malformed"]
+
+
+@pytest.mark.parametrize("cleanup", [s for s in MALFORMED if not s.startswith("state-")])
+def test_off_changes_nothing_for_a_cleanup_record_it_cannot_read(world, capsys, cleanup):
+    record = _shape(ABSENT, CLEANUPS[cleanup][0])
     RemoteSettings.write(record)
     assert RemoteHooks.off() == 1 and _record() == record and world.events == []
     assert "broken" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("cleanup", [s for s in MALFORMED if s.startswith("state-")])
+def test_off_closes_a_name_whose_cleanup_record_has_an_odd_state(world, cleanup):
+    """#3904: only `active` is odd, and the name with all that `off` puts back is there."""
+    assert RemoteHooks.on() == 0
+    state = {**_record()["hooks_cleanup"], "active": CLEANUPS[cleanup][0]["active"]}
+    RemoteSettings.write(_shape(ABSENT, state))
+    world.unit_hooks.clear()
+    assert RemoteHooks.off() == 0 and world.unit_hooks == [False]
+    assert "use_backend hooks" not in world.uploads[-1]["haproxy.cfg"].decode()
+    assert RemoteHooks.confirmed_closed()
+
+
+@pytest.mark.parametrize("name", [name for name in NAMES if name not in ("no-name", "name")])
+def test_off_does_not_call_a_malformed_name_closed(world, capsys, name):
+    """#3904: the renewal sends the owner here. Only the cleanup record can still give the name."""
+    record = _shape(NAMES[name], ABSENT)
+    RemoteSettings.write(record)
+    assert RemoteHooks.off() == 1 and _record() == record and world.events == []
+    assert "broken" in capsys.readouterr().out
+    RemoteSettings.write(_shape(NAMES[name], {**CLEANUP, "active": False}))
+    assert RemoteHooks.off() == 0 and world.unit_hooks[-1] is False
+    assert RemoteHooks.confirmed_closed()
 
 
 # -- the command --------------------------------------------------------------------------------------
