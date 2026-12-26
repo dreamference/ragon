@@ -32,7 +32,9 @@ STATE_NAME: Final = "state.json"
 STAGE_NAME: Final = "stage.json"
 STATE_KEPT_S: Final = 10.0  # `STATE_KEPT` in advisor_answers.rs
 STOPPED: Final = "stopped"
-SERVES: Final = {0: "up", 1: "listening"}
+# Half 0 answers once it is connected. Half 1 serves once it listens; from then on it says only whether
+# half 0 is connected (`record` in advisor_answers.rs).
+SERVES: Final = {0: ("up",), 1: ("listening", "up", "down")}
 NEEDS_NODE: Final = (
     f"The Advisor pair needs the native Ragon node of this box and its account {PAIRED_ACCOUNT}: "
     "install that first, and run this as an administrator."
