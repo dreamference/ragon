@@ -10,6 +10,7 @@ from dreamference.hardware.hardware_manager import HardwareManager
 from dreamference.hardware.hardware_telemetry import HardwareTelemetry
 from dreamference.vllm_server import VLLMServerManager, vllm_server_manager
 from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 from dreamference.vllm_server.vllm_server_manager import HOST_MEMORY_RESERVE_GB
 
 TOTAL_GB = 121.6
@@ -247,6 +248,7 @@ def test_a_stop_disarms_the_watchdog_before_the_container_goes(monkeypatch):
     monkeypatch.setattr(
         vllm_server_manager.subprocess, "run", lambda argv, **k: events.append(argv)
     )
+    monkeypatch.setattr(PsiGuardUnit, "guard_what_runs", lambda: events.append("guard what runs"))
     monkeypatch.setattr(
         ModelGate, "stop", classmethod(lambda cls, port: events.append(("gate", port)))
     )
@@ -256,6 +258,7 @@ def test_a_stop_disarms_the_watchdog_before_the_container_goes(monkeypatch):
     assert events == [
         "watchdog stopped",
         ["docker", "stop", "dreamference-vllm-18001"],
+        "guard what runs",
         ("gate", 18001),
     ]
     assert mgr.watchdog is None

@@ -2959,6 +2959,7 @@ class VLLMServerManager:
         subprocess.run(
             ["docker", "stop", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
+        PsiGuardUnit.guard_what_runs()
         # The gate in front of it goes too: alone it would answer every request 502.
         from dreamference.vllm_server.model_gate import ModelGate
 
