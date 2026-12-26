@@ -1,6 +1,5 @@
 import contextlib
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -11,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 from psi_threads import current
+from simulated_cgroup import SimulatedCgroup
 
 from dreamference.vllm_server import VLLMServerManager, VLLMStartupMonitor
 from dreamference.vllm_server.vllm_server_manager import DEFAULT_VLLM_IMAGE
@@ -1002,22 +1002,20 @@ def test_watchdog_reports_which_rule_fired(monkeypatch):
     assert seen[0][2] >= wd.trip_duration_s
 
 
-def test_watchdog_kills_cgroup_pids_without_forking(monkeypatch, tmp_path):
+def test_watchdog_kills_the_cgroup_without_forking(monkeypatch, tmp_path):
     # The point of resolving the cgroup ahead of time: the trip path must not need docker, which
     # under a reclaim stall may never get scheduled. Only available when this process may actually
-    # signal the container -- i.e. running as root -- which _direct_kill_ok records.
+    # kill the container's cgroup -- i.e. running as root -- which _direct_kill_ok records.
     from dreamference.vllm_server import psi_watchdog
 
-    procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n4243\n", encoding="utf-8")
-
+    cgroup = SimulatedCgroup(monkeypatch, tmp_path / "cgroup")
     wd, docker_calls = _watchdog_with_readings(monkeypatch, [(90.0, 0.0)] * 40)
-    wd._cgroup_procs = str(procs)
+    wd._cgroup = str(cgroup.folder)
     wd._direct_kill_ok = True
     # Once the processes are dead the restart policy is turned off, with further tries while Docker
     # refuses, as this one always does. Their pauses are to scale here.
     monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", (0.01, 0.01))
-    signalled = []
+    monkeypatch.setattr(psi_watchdog, "STAYS_DOWN_S", 0.0)
     asked_before = []
     # Each try asks over the socket first, so this counts them; the socket refuses like the CLI.
     monkeypatch.setattr(
@@ -1026,41 +1024,40 @@ def test_watchdog_kills_cgroup_pids_without_forking(monkeypatch, tmp_path):
         lambda self, action, body=b"": docker_calls.append(["api", action]) or False,
     )
 
-    def _kill(pid, sig):
-        signalled.append((pid, sig))
-        asked_before.extend(docker_calls)
-
-    monkeypatch.setattr(psi_watchdog.os, "kill", _kill)
+    kill = wd._kill_cgroup
+    monkeypatch.setattr(wd, "_kill_cgroup", lambda: asked_before.extend(docker_calls) or kill())
 
     assert wd.start() is True
     wd._thread.join(timeout=5)
     assert wd.tripped is True
     assert wd.killed is True
-    assert signalled == [(4242, signal.SIGKILL), (4243, signal.SIGKILL)]
+    assert cgroup.kills == 1 and cgroup.ended == ["container"] * 2
     assert asked_before == []  # No kill waits for Docker.
     assert docker_calls.count(["api", "update"]) == 3
     assert ["docker", "update", "--restart=no", "the-id"] in docker_calls
     assert wd._socket_calls == []
 
 
-def test_watchdog_probes_whether_it_may_signal_before_relying_on_it(monkeypatch, tmp_path):
-    # `ragon-admin` runs as an ordinary user and the container's processes run as root, so reading
-    # cgroup.procs succeeds while signalling those PIDs raises EPERM. The probe uses signal 0,
-    # which asks the permission question without delivering anything.
+def test_watchdog_probes_whether_it_may_kill_before_relying_on_it(monkeypatch, tmp_path):
+    # `ragon-admin` runs as an ordinary user and the container's cgroup is root's, so its files can
+    # be read while opening cgroup.kill for writing raises EACCES. The probe opens it and writes
+    # nothing, which asks the permission question without killing anything.
     from dreamference.vllm_server import psi_watchdog
 
     wd, _ = _watchdog_with_readings(monkeypatch, [(0.0, 0.0)] * 5)
 
-    monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: None)
-    wd._probe_direct_kill([4242])
+    cgroup = SimulatedCgroup(monkeypatch, tmp_path / "cgroup")
+    wd._cgroup = str(cgroup.folder)
+    wd._probe_direct_kill()
     assert wd._direct_kill_ok is True
+    assert cgroup.kills == 0 and cgroup.ended == []
 
-    def _eperm(pid, sig):
-        raise PermissionError(1, "Operation not permitted")
+    def _denied(*args):
+        raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(psi_watchdog.os, "kill", _eperm)
+    monkeypatch.setattr(psi_watchdog.os, "open", _denied)
     wd._direct_kill_ok = None
-    wd._probe_direct_kill([4242])
+    wd._probe_direct_kill()
     assert wd._direct_kill_ok is False
 
 
@@ -1069,11 +1066,10 @@ def test_watchdog_uses_docker_socket_when_it_cannot_signal(monkeypatch, tmp_path
     # over its socket, which costs a connect and a write, not a fork and exec of the CLI.
     from dreamference.vllm_server import psi_watchdog
 
-    procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n", encoding="utf-8")
+    cgroup = SimulatedCgroup(monkeypatch, tmp_path / "cgroup")
 
     wd, docker_calls = _watchdog_with_readings(monkeypatch, [(90.0, 0.0)] * 40)
-    wd._cgroup_procs = str(procs)
+    wd._cgroup = str(cgroup.folder)
     wd._direct_kill_ok = False
     wd._container_id = "deadbeef"
     monkeypatch.setattr(
@@ -1092,23 +1088,22 @@ def test_watchdog_uses_docker_socket_when_it_cannot_signal(monkeypatch, tmp_path
 
 
 def test_watchdog_does_not_claim_a_kill_that_failed(monkeypatch, tmp_path):
-    # The regression that mattered: EPERM was swallowed by the same handler that ignores
-    # already-dead PIDs, so an unprivileged watchdog killed nothing, ran the on_trip callback --
+    # The regression that mattered: a refused signal was swallowed by the same handler that ignored
+    # already-dead processes, so an unprivileged watchdog killed nothing, ran the on_trip callback --
     # whose message says the container "has been killed to give the memory back" -- and left the
     # host to freeze while the operator went looking elsewhere.
     from dreamference.vllm_server import psi_watchdog
 
-    procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n", encoding="utf-8")
+    cgroup = SimulatedCgroup(monkeypatch, tmp_path / "cgroup")
 
     wd, _ = _watchdog_with_readings(monkeypatch, [(90.0, 0.0)] * 40)
-    wd._cgroup_procs = str(procs)
+    wd._cgroup = str(cgroup.folder)
     wd._direct_kill_ok = True
 
-    def _eperm(pid, sig):
-        raise PermissionError(1, "Operation not permitted")
+    def _denied(*args):
+        raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(psi_watchdog.os, "kill", _eperm)
+    monkeypatch.setattr(psi_watchdog.os, "open", _denied)
     # Socket and CLI both unavailable too, so nothing can kill it.
     monkeypatch.setattr(
         psi_watchdog.MemoryPressureWatchdog, "_kill_via_docker_socket", lambda self: False

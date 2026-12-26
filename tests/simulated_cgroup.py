@@ -43,6 +43,11 @@ class SimulatedCgroup:
         (self.folder / "cgroup.procs").write_text("".join(f"{pid}\n" for pid in listed))
         (self.folder / "cgroup.events").write_text(f"populated {int(bool(listed))}\nfrozen 0\n")
 
+    def start(self, pids) -> None:
+        """The container runs again, as after a restart."""
+        self.owner.update(dict.fromkeys(pids, "container"))
+        self.update()
+
     def let_go(self) -> None:
         """The killed processes are gone."""
         self.held = False

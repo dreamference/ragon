@@ -13,7 +13,7 @@ systemd-oomd and earlyoom cover the same ground, but only when the host is confi
 oomd acts on cgroups explicitly opted in via ManagedOOMMemoryPressure, and the Docker scope sits
 in system.slice, which is not opted in by default; earlyoom will not act until free *swap* is also
 low, which driver-pinned pages can never make happen. This watchdog needs no root, no cgroup
-configuration and no daemon — it reads /proc/pressure/memory and SIGKILLs the container's cgroup.
+configuration and no daemon — it reads /proc/pressure/memory and kills the container's cgroup.
 
 It acts on one container only: the one whose full ID the server start had written down when it made the
 container (container_record). That record is read at any reading, so a guard that starts under pressure
@@ -30,7 +30,8 @@ Three things are load-bearing about the timing, the first two learned from the 1
   * The kill path cannot allocate, fork, or exec. `docker kill` means exec'ing a ~50 MB Go binary
     and a round trip through dockerd — precisely the work that does not get scheduled during a
     reclaim livelock. The container's cgroup is resolved ahead of time, while the machine is still
-    healthy, so that tripping is a read of one small file and a loop of kill(2).
+    healthy, so that tripping is one small write to its cgroup.kill. No signal goes to a number from
+    a list: between the list and the signal a number can become another process's.
   * The order is fixed: sampler, kill, reports, outcome. The sampler thread starts first. File,
     journal and inbox get a thread each, in that order, woken when the kill is out or its last
     command hangs. While a kill action or a child process is pending, the sampler only kills, waits
@@ -91,12 +92,22 @@ PSI_SUSTAINED_AVG60_PCT: Final[float] = 25.0
 PSI_SAMPLE_INTERVAL_S: Final[float] = 1.0
 
 # Where the container's cgroup shows up, in the order worth trying. The first is cgroup v2 under
-# Docker's default systemd driver, the second cgroup v2 under the cgroupfs driver, the third v1.
-CGROUP_PROCS_CANDIDATES: Final[tuple[str, ...]] = (
-    "/sys/fs/cgroup/system.slice/docker-{id}.scope/cgroup.procs",
-    "/sys/fs/cgroup/docker/{id}/cgroup.procs",
-    "/sys/fs/cgroup/memory/docker/{id}/cgroup.procs",
+# Docker's default systemd driver, the second cgroup v2 under the cgroupfs driver, the third v1, which
+# has no cgroup.kill, so that Docker has to stop the container there.
+CGROUP_CANDIDATES: Final[tuple[str, ...]] = (
+    "/sys/fs/cgroup/system.slice/docker-{id}.scope",
+    "/sys/fs/cgroup/docker/{id}",
+    "/sys/fs/cgroup/memory/docker/{id}",
 )
+CGROUP_KILL: Final[str] = "cgroup.kill"  # Kills the whole cgroup, new processes included.
+CGROUP_EVENTS: Final[str] = "cgroup.events"
+CGROUP_IS_EMPTY: Final[str] = "populated 0"
+# How long the killed processes may take to be gone, freeing their memory, before Docker is asked too.
+CGROUP_EMPTY_LIMIT_S: Final[float] = 5.0
+CGROUP_EMPTY_PAUSE_S: Final[float] = 0.05
+# How long to see that Docker does not start the container again: it had decided to if it saw the end
+# before the restart policy was off, and then does so within a second.
+STAYS_DOWN_S: Final[float] = 2.0
 
 TRIP_REASON_SPIKE: Final[str] = "avg10"
 TRIP_REASON_SUSTAINED: Final[str] = "avg60"
@@ -124,6 +135,8 @@ RESTART_POLICY_PAUSES_S: Final[tuple[float, ...]] = (1.0, 2.0, 4.0)
 RESTART_POLICY_LIMIT_S: Final[float] = 10.0
 REPLY_CHUNK: Final[int] = 65536
 DOCKER_KILL_ACTION: Final[str] = "kill?signal=SIGKILL"
+DOCKER_UPDATE_ACTION: Final[str] = "update"
+DOCKER_NO_RESTART: Final[bytes] = b'{"RestartPolicy": {"Name": "no"}}'
 DOCKER_NOT_RUNNING: Final[str] = "false"
 DOCKER_RUNNING: Final[str] = "true"
 # How long the reports wait for the `docker kill` fallback to end before they go out without its
@@ -137,7 +150,9 @@ FILE_REPORT: Final[str] = "file"  # The first to get a thread; the lasting recor
 # How long stop() lets a trip in progress get its last kill action and its reports out. With the two
 # samples it waits first that is 14.5 s: 5 s for a socket request without an answer, up to 5 s for a
 # `docker kill` that ends within REPORT_HOLD_S, 4 s for an inbox command that hangs when the sampler
-# sends the reports itself, and 0.5 s to write. The limits around it are in psi_guard_unit.
+# sends the reports itself, and 0.5 s to write. The limits around it are in psi_guard_unit. A direct
+# kill whose processes stay CGROUP_EMPTY_LIMIT_S takes that from the paths after it, but not the kill:
+# it has been sent.
 STOP_WAIT_S: Final[float] = 12.5
 # How often the foreground guard looks whether its sampler still runs. If it does not, the process
 # exits with EXIT_SAMPLER_LOST and the unit starts a new one after its RestartSec of 30 s.
@@ -268,7 +283,7 @@ class MemoryPressureWatchdog:
         self._stop = OpenOnceGate()  # Only ends the sampler's wait between two samples.
         self._thread: UnwaitedThread | None = None
         # Resolved lazily while the host is healthy, so that tripping never has to fork.
-        self._cgroup_procs: str | None = None
+        self._cgroup: str | None = None
         self._resolve_attempts = 0
         self._ask_again_at = 0.0  # Counts once EAGER_RESOLVE_ATTEMPTS are used up.
         self._resolver: UnwaitedThread | None = None  # The thread that asks who has the name.
@@ -286,8 +301,7 @@ class MemoryPressureWatchdog:
         self._refused = False  # Whether this stall has its line that nothing was stopped.
         self._notes: dict[str, UnwaitedThread] = {}  # The last thread that wrote a note, by log.
         self._name_checked = False  # Whether the file's thread has seen to the line about the name.
-        # Whether this process may actually signal the container's processes. Probed while healthy:
-        # reading cgroup.procs needs no privilege, but signalling the root-owned processes does.
+        # Whether this process may kill the container's cgroup, which takes root. Probed while healthy.
         self._direct_kill_ok: bool | None = None
 
     def start(self) -> bool:
@@ -519,16 +533,17 @@ class MemoryPressureWatchdog:
         self._name_compared = True
 
     def _find_cgroup(self, container_id: str) -> None:
-        """Finds the container's cgroup.procs, if it has not been found already."""
-        if self._cgroup_procs is not None:
+        """Finds the container's cgroup, if it has not been found already."""
+        if self._cgroup is not None:
             return
-        for template in CGROUP_PROCS_CANDIDATES:
+        for template in CGROUP_CANDIDATES:
             path = template.format(id=container_id)
             if pathlib.Path(path).exists():
-                self._cgroup_procs = path
-                # Read it once so the dentry and inode are warm and the trip-path read cannot
-                # itself block on I/O that the stall has made slow.
-                self._probe_direct_kill(self._read_cgroup_pids())
+                self._cgroup = path
+                self._probe_direct_kill()
+                # Read once, as the probe opens the other file: with both inodes warm the trip cannot
+                # block on I/O that the stall has made slow.
+                self._cgroup_empty()
                 return
 
     @staticmethod
@@ -586,35 +601,30 @@ class MemoryPressureWatchdog:
             f"only {self._container_id} was acted on"
         )
 
-    def _probe_direct_kill(self, pids: list[int]) -> None:
-        """Determines whether this process is allowed to signal the container's processes.
+    def _probe_direct_kill(self) -> None:
+        """Determines whether this process may kill the container's cgroup.
 
-        Signal 0 asks the kernel the permission question without delivering anything, so this is
-        free and safe to run against a healthy container. The answer is almost always no: the
-        container runs as root and `ragon-admin` does not, so `os.kill` raises EPERM. Knowing that in
-        advance is what lets `_kill` choose a path that works.
+        Opening cgroup.kill asks the kernel the permission question and kills nothing: only a "1"
+        written to it does. The answer is almost always no, because the file is root's and
+        `ragon-admin` is not root; cgroup v1 and kernels before 5.14 do not have it at all. Knowing
+        that in advance is what lets `_kill` choose a path that works.
         """
-        for pid in pids:
-            try:
-                os.kill(pid, 0)
-                self._direct_kill_ok = True
-                return
-            except PermissionError:
-                self._direct_kill_ok = False
-                return
-            except OSError:
-                # Process exited between the read and the probe; try the next one.
-                continue
-
-    def _read_cgroup_pids(self) -> list[int]:
-        """The PIDs now in the container's cgroup; none if it is unknown or unreadable."""
-        if self._cgroup_procs is None:
-            return []
         try:
-            with pathlib.Path(self._cgroup_procs).open() as f:
-                return [int(line) for line in f.read().split() if line.isdigit()]
-        except (OSError, ValueError):
-            return []
+            os.close(os.open(f"{self._cgroup}/{CGROUP_KILL}", os.O_WRONLY))
+            self._direct_kill_ok = True
+        except OSError:
+            self._direct_kill_ok = False
+
+    def _cgroup_empty(self) -> bool:
+        """True if no process is left in the container's cgroup; False as well if that is unknown."""
+        if self._cgroup is None:
+            return False
+        try:
+            events = pathlib.Path(f"{self._cgroup}/{CGROUP_EVENTS}").read_text(encoding="utf-8")
+        except OSError as error:
+            # Only an empty cgroup can be removed, and Docker does so once the container has ended.
+            return error.errno in (errno.ENOENT, errno.ENODEV)
+        return CGROUP_IS_EMPTY in events.splitlines()
 
     def _trip(self, reason: str, pressure: float, held_for_s: float) -> None:
         """Kills the container and waits a bounded time for the reports, unless a stop came first.
@@ -810,8 +820,10 @@ class MemoryPressureWatchdog:
 
         Three paths, in order of how much the host has to be working for them to succeed:
 
-        1. SIGKILL straight to the cgroup's PIDs. No allocation, no fork, no daemon — but only
-           available when this process may signal them, which means running as root.
+        1. A "1" written to the cgroup.kill of the container's own cgroup, whose folder has the full
+           ID in its name. The kernel then kills what is in it, also what starts meanwhile, and no
+           process outside. No fork, no daemon — but it takes root and cgroup v2. It counts once the
+           cgroup is empty and stays so; otherwise the next paths have their turn as well.
         2. A kill request written to Docker's control socket. One connect and one small write, no
            process creation. This is the path that actually runs in normal use.
         3. The `docker` CLI. Forks and execs a large Go binary and waits on dockerd, which is the
@@ -831,20 +843,23 @@ class MemoryPressureWatchdog:
         would reload the model on the host that just ran out of memory, with this watchdog already
         tripped. The memory is free by then, so turning the restart policy off may cost a fork. The
         reports are let out first: dockerd may never answer, and the guard may be stopped meanwhile.
+        The same holds when the cgroup is found empty only after Docker had nothing left to kill.
         """
         if self._container_id is None:
             return False
+        policy_off = False
         try:
-            signalled = bool(self._direct_kill_ok) and self._signal_container()
+            sent = bool(self._direct_kill_ok) and self._kill_cgroup()
         except Exception:  # noqa: BLE001 - any error means that this path did not kill
-            signalled = False
-        if signalled:
+            sent = False
+        if sent:
             self._release_reports()
-            try:
-                self._keep_down()
-            except Exception:  # noqa: BLE001 - not from its last step, which is thus still to come
-                self._docker_cli("update", "--restart=no")
-            return True
+            # At once: Docker decides on a restart as soon as it sees the container end. The rest of
+            # what keeps it down waits until it has ended.
+            with contextlib.suppress(Exception):
+                policy_off = bool(self._docker_api(DOCKER_UPDATE_ACTION, DOCKER_NO_RESTART))
+            if self._cgroup_emptied(CGROUP_EMPTY_LIMIT_S) and self._finish_direct_kill(policy_off):
+                return True
 
         try:
             answer = self._kill_via_docker_socket()
@@ -854,48 +869,72 @@ class MemoryPressureWatchdog:
             return True
         if self._docker_cli("kill"):
             return True
+        if sent and self._cgroup_emptied(0.0) and self._finish_direct_kill(policy_off):
+            return True
         # Only a question is left, and it may take DOCKER_INSPECT_TIMEOUT_S.
         self._release_reports()
         # `docker kill` also fails on a container that the unanswered request already stopped.
         return answer is None and self._docker_container_stopped()
 
-    def _signal_container(self) -> bool:
-        """Sends SIGKILL to every PID in the container's cgroup; True if that killed it."""
-        signalled = False
-        for pid in self._read_cgroup_pids():
-            try:
-                os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-                signalled = True
-            except PermissionError:
-                # Permission was probed while healthy, so this means it changed underneath us.
-                # Stop trusting the fast path and fall through to the socket.
-                self._direct_kill_ok = False
-                return False
-            except OSError:
-                continue
-        return signalled
+    def _kill_cgroup(self) -> bool:
+        """Has the kernel kill every process in the container's cgroup; True if there was one."""
+        if self._cgroup_empty():
+            return False
+        kill = os.open(f"{self._cgroup}/{CGROUP_KILL}", os.O_WRONLY)
+        try:
+            return os.write(kill, b"1") == 1
+        finally:
+            os.close(kill)
 
-    def _keep_down(self) -> None:
+    def _cgroup_emptied(self, limit_s: float) -> bool:
+        """Waits up to limit_s for the cgroup to be empty; an error counts as not empty."""
+        deadline = time.monotonic() + limit_s
+        while True:
+            try:
+                if self._cgroup_empty():
+                    return True
+            except Exception:  # noqa: BLE001, S110 - asked again until the deadline
+                pass
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(CGROUP_EMPTY_PAUSE_S)
+
+    def _finish_direct_kill(self, policy_off: bool) -> bool:
+        """Keeps the container down; False if Docker had started it again all the same.
+
+        An error in keeping it down does not undo the kill.
+        """
+        try:
+            self._keep_down(policy_off)
+        except Exception:  # noqa: BLE001 - not from its last step, which is thus still to come
+            self._docker_cli("update", "--restart=no")
+        deadline = time.monotonic() + STAYS_DOWN_S
+        while self._cgroup_emptied(0.0):
+            if time.monotonic() >= deadline:
+                return True
+            time.sleep(CGROUP_EMPTY_PAUSE_S)
+        return False
+
+    def _keep_down(self, policy_off: bool) -> None:
         """Turns off the container's restart policy after its processes were killed behind dockerd.
 
         Where update rollback is set up the policy is off already, and the kill is written down for the
-        service that starts the containers there. Then over the control socket, then through the `docker` CLI,
-        and all of it again while Docker has yet to notice that the container ended or does not say
-        its name. A stop that could not be written down gets a line of its own. No other failure is
-        reported: the kill itself already succeeded, and nothing more can be done for the host here.
+        service that starts the containers there. Then through the `docker` CLI, unless the request over
+        the control socket has turned the policy off; and all of it, that request included, again while
+        Docker has yet to notice that the container ended or does not say its name. A stop that could
+        not be written down gets a line of its own. No other failure is reported: the kill itself
+        already succeeded, and nothing more can be done for the host here.
         """
-        written, policy_off = not ContainerRestart.stops_are_written(), False
+        written = not ContainerRestart.stops_are_written()
         deadline = time.monotonic() + RESTART_POLICY_LIMIT_S
         for pause in (0.0, *RESTART_POLICY_PAUSES_S):
             if pause and time.monotonic() + pause > deadline:
                 break
             time.sleep(pause)
             written = written or self._write_stop()
-            policy_off = (
-                policy_off
-                or bool(self._docker_api("update", b'{"RestartPolicy": {"Name": "no"}}'))
-                or self._docker_cli("update", "--restart=no")
-            )
+            if pause and not policy_off:
+                policy_off = bool(self._docker_api(DOCKER_UPDATE_ACTION, DOCKER_NO_RESTART))
+            policy_off = policy_off or self._docker_cli("update", "--restart=no")
             if written and policy_off:
                 return
         if not written:
