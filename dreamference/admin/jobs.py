@@ -152,7 +152,7 @@ SECRET_NAME: Final[re.Pattern[str]] = re.compile(
 # Every user-facing line of the job store, in one place for the translation table (row A3).
 TEXT: Final[dict[str, str]] = {
     "start_failed": "could not start the job's unit: {reason}",
-    "may_still_run": "the job was not contained: a process it started may still run",
+    "may_still_run": "The job was not contained: a process it started may still run.",
     "stop_failed": "could not stop the job's unit (exit code {code})",
     "interrupted": "the job's unit ended without a result: the node restarted, or the job passed "
     "its time limit or its memory cap",
@@ -1763,8 +1763,16 @@ class AdminJobs:
             return False
 
     @classmethod
-    def _claim_queued(cls, job_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
-        """Claims a `queued` job as `running` once and consumes its secrets only on win."""
+    def _claim_queued(
+        cls, job_id: str, uncontained: bool = False
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Claims a `queued` job as `running` once and consumes its secrets only on win.
+
+        Args:
+            job_id: The job's id.
+            uncontained: True when its processes are not contained; recorded with the claim, so
+                a cancel can never see the running job without it.
+        """
         if not cls.job_dir(job_id).is_dir():
             return None
         with cls.locked(job_id):
@@ -1778,6 +1786,8 @@ class AdminJobs:
             if expected is None:
                 expected = [k for k, v in record["inputs"].items() if v == SECRET_PLACEHOLDER]
             record["state"] = STATE_RUNNING
+            if uncontained:
+                record["uncontained"] = True
             cls.write(record)
             path = cls.job_dir(job_id) / SECRETS_FILE
             try:
@@ -1827,15 +1837,12 @@ class AdminJobs:
             if not held:
                 return 1
             try:
-                claimed = cls._claim_queued(job_id)
+                claimed = cls._claim_queued(job_id, uncontained)
             except OSError:
                 return 1
             if claimed is None:
                 return 1
             record, hidden = claimed
-            if uncontained:
-                # A cancel reads this: a process the job started may outlive the stop.
-                cls.update(job_id, lambda current: current.update(uncontained=True) or True)
             inputs = {**record.get("inputs", {}), **hidden}
             log = (lambda line: None) if private_output else cls.log_hook(job_id, hidden)
             progress = (
@@ -2402,7 +2409,8 @@ class AdminJobs:
                 cancelled_by={"id": str(by.get("id", "")), "username": str(by.get("username", ""))},
             )
             if record.get("uncontained"):
-                record["may_still_run"] = True
+                # The native runner's shape: clients read `result.summary` of a cancelled job.
+                record["result"] = {"summary": TEXT["may_still_run"]}
             return True
 
         record = cls.update(job_id, change)
@@ -2411,7 +2419,8 @@ class AdminJobs:
         if refused:
             raise ValueError(refused[0])
         cls.forget_secrets(job_id)
-        if record.get("may_still_run"):
+        uncontained = bool(record.get("uncontained"))
+        if uncontained:
             cls._append_log(job_id, [TEXT["may_still_run"]])
         said = cls._stop_unit(job_id)
         if said is None:
@@ -2419,6 +2428,8 @@ class AdminJobs:
 
         def tell(record: dict[str, Any]) -> bool:
             record["result"] = said
+            if uncontained:  # The failed stop comes first; the warning stays beside it.
+                said["summary"] = f"{said['summary']} {TEXT['may_still_run']}"
             return True
 
         return cls.update(job_id, tell) or record
