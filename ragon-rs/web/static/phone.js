@@ -152,9 +152,10 @@
     return { command: plainText(command), reason, lines, unshown };
   }
   // The one decision about an answer: a refusal is always possible; an approval needs a request that is
-  // shown whole and, where it lists its answers, one that lists this. No list is an older server's: each.
+  // shown whole, an item that is in progress and, where it lists its answers, one that lists this. No list is an older server's: each.
   function mayAnswer(method, params, item, decision) {
     if (decision === "decline") return true;
+    if (item.state) return false;
     const listed = isObject(params) ? params.availableDecisions : null;
     return decision === "accept" && !approvalScope(method, params, item).unshown.length && (absent(listed) || listed.includes("accept"));
   }
@@ -166,8 +167,9 @@
     return isObject(other) && Object.keys(other).length === keys.length && keys.every((k) => Object.hasOwn(other, k) && same(one[k], other[k]));
   }
   // Follows the connection: every message of the node, in the order it came. The same rule as the app's
-  // (Asked in desktop/ui/src/approval-scope.ts). An item is known by its thread, turn and id, and is
-  // readable or null. An approval keeps what its item said when it was asked: the agent fixes what it
+  // (Asked in desktop/ui/src/approval-scope.ts). An item is known by its thread, turn and id: what it
+  // says, readable or null, and its state, running, over or unreadable (none was told by a list of
+  // changes alone). An approval keeps what its item said when it was asked: the agent fixes what it
   // will do before it asks, so a later message can only withdraw that; then only declining stays
   // possible. The relay follows the same connection and checks an approval again as it passes it on.
   const items = new Map(), asked = new Map();
@@ -180,34 +182,54 @@
     if (!changeLines(item.changes).length) return null;
     return { changes: item.changes.map(({ path, kind }) => ({ path, kind: { type: kind.type, ...(absent(kind.move_path) ? {} : { move_path: kind.move_path }) } })) };
   }
-  function end(key) { if (asked.delete(key)) changes++; }
-  function withdraw(from) {
-    for (const entry of asked.values()) if (entry.evidence && from(entry)) { entry.evidence = null; changes++; }
+  function stateOf(item) {
+    if (item.status === "inProgress") return "running";
+    return ["completed", "failed", "declined"].includes(item.status) ? "over" : "unreadable";
   }
-  function keep(key, evidence) {
-    items.delete(key); items.set(key, evidence);
+  const CLOSED = {
+    over: "The agent says that this step is already over, so it can only be declined.",
+    unreadable: "The agent did not say that this step is in progress, so it can only be declined.",
+  };
+  const UNREAD = { evidence: null, state: "unreadable" };
+  function end(key) { if (asked.delete(key)) changes++; }
+  // News of the item these requests are about: what they showed goes when it says otherwise, and one that is closed stays so.
+  function withdraw(from, evidence, closed) {
+    for (const entry of asked.values()) {
+      if (!from(entry)) continue;
+      const otherwise = entry.evidence && !same(entry.evidence, evidence), closes = closed && !entry.closed;
+      if (otherwise) entry.evidence = null;
+      if (closes) entry.closed = closed;
+      if (otherwise || closes) changes++;
+    }
+  }
+  function keep(key, known) {
+    items.delete(key); items.set(key, known);
     if (items.size > MAX_ITEMS) items.delete(items.keys().next().value);
   }
   // Nothing is known any more of the items this names; an empty name is any.
   function unread(t, turn, item) {
     const about = (of, on, id) => (!t || of === t) && (!turn || !on || on === turn) && (!item || !id || id === item);
-    for (const key of items.keys()) if (about(...JSON.parse(key))) items.set(key, null);
-    if (t && turn && item) keep(JSON.stringify([t, turn, item]), null);
-    withdraw((e) => about(e.thread, e.turn, e.item));
+    for (const key of items.keys()) if (about(...JSON.parse(key))) items.set(key, UNREAD);
+    if (t && turn && item) keep(JSON.stringify([t, turn, item]), UNREAD);
+    withdraw((e) => about(e.thread, e.turn, e.item), null, "unreadable");
   }
-  function tell(t, turn, item, snapshot) {
+  // `said`: the state its message gives the item ("over", or "none" for a list of changes), where the item's own does not count.
+  function tell(t, turn, item, said, snapshot) {
     const id = isObject(item) ? idOf(item.id) : "";
     // One that does not say whose it is may be about any.
     if (!t || !turn || !id) return unread(t, turn, id);
     const key = JSON.stringify([t, turn, id]), known = items.get(key);
-    let evidence = evidenceOf(item);
-    if (evidence === undefined) {
-      if (known === undefined) return;
-      evidence = null;
+    const read = evidenceOf(item);
+    if (read === undefined && known === undefined) return;
+    let evidence = read ?? null;
+    let state = said === "none" ? known?.state : said ?? (read === undefined ? "unreadable" : stateOf(item));
+    if (snapshot && known !== undefined) {
+      if (!same(known.evidence, evidence)) evidence = null;
+      // From before what is known, or after: an end stays one, and nothing else makes up for a state that is not known.
+      if (known.state !== undefined && known.state !== state) state = known.state === "over" || state === "over" ? "over" : "unreadable";
     }
-    if (snapshot && known !== undefined && !same(known, evidence)) evidence = null;
-    keep(key, evidence);
-    withdraw((e) => e.thread === t && e.turn === turn && e.item === id && !same(e.evidence, evidence));
+    keep(key, { evidence, state });
+    withdraw((e) => e.thread === t && e.turn === turn && e.item === id, evidence, state === "running" ? undefined : state);
   }
   // Takes in one message. Returns the ids of the approvals a newer request took the place of.
   function take(m) {
@@ -217,7 +239,7 @@
       notice(m.method, p);
     } else if (isObject(m.result) && isObject(m.result.thread)) {
       const { id, turns } = m.result.thread;
-      for (const turn of Array.isArray(turns) ? turns : []) for (const item of Array.isArray(turn?.items) ? turn.items : []) tell(idOf(id), idOf(turn.id), item, true);
+      for (const turn of Array.isArray(turns) ? turns : []) for (const item of Array.isArray(turn?.items) ? turn.items : []) tell(idOf(id), idOf(turn.id), item, undefined, true);
     }
     return [];
   }
@@ -232,11 +254,14 @@
       if (other === key || !named || e.thread !== t || e.turn !== turn || e.named !== named) continue;
       end(other); ended.push(JSON.parse(other));
     }
-    const now = t && turn && item ? items.get(JSON.stringify([t, turn, item])) : undefined;
+    const known = t && turn && item ? items.get(JSON.stringify([t, turn, item])) : undefined, now = known?.evidence;
     // Sent again as it was (a session opened again): what was withdrawn stays so.
     const evidence = again && before.evidence !== undefined ? (same(before.evidence, now) ? before.evidence : null) : now;
-    if (!again || !same(before.evidence, evidence)) changes++;
-    asked.set(key, { method, params: p, thread: t, turn, item, named, evidence });
+    // The agent says that a change began before it asks about it: one it only listed is not known to be in progress.
+    const state = known?.state ?? (known && method === "item/fileChange/requestApproval" ? "unreadable" : undefined);
+    const closed = (again ? before.closed : undefined) ?? (state === "running" ? undefined : state);
+    if (!again || !same(before.evidence, evidence) || before.closed !== closed) changes++;
+    asked.set(key, { method, params: p, thread: t, turn, item, named, evidence, closed });
     return ended;
   }
   function notice(method, p) {
@@ -245,11 +270,11 @@
     else if (["item/started", "item/completed", "item/fileChange/patchUpdated"].includes(method)) {
       const item = method === "item/fileChange/patchUpdated" ? { type: "fileChange", id: p.itemId, changes: p.changes } : p.item;
       if (cut) unread(t, idOf(p.turnId), idOf(p.itemId) || idOf(isObject(item) ? item.id : null));
-      else tell(t, idOf(p.turnId), item, false);
+      else tell(t, idOf(p.turnId), item, method === "item/fileChange/patchUpdated" ? "none" : method === "item/completed" ? "over" : undefined);
     } else if (method === "turn/started" || method === "turn/completed") {
       const turn = isObject(p.turn) ? p.turn : {}, id = idOf(turn.id) || idOf(p.turnId);
       if (cut || !(absent(turn.items) || Array.isArray(turn.items))) unread(t, id, "");
-      else for (const item of turn.items || []) tell(t, id, item, false);
+      else for (const item of turn.items || []) tell(t, id, item);
       // The agent withdraws what a turn asked when it ends and when another begins.
       for (const [key, e] of [...asked]) {
         if (t && e.thread !== t) continue;
@@ -261,14 +286,14 @@
   function seenOf(id) {
     const entry = asked.get(JSON.stringify(id));
     if (!entry) return null;
-    const { method, params, evidence } = entry;
+    const { method, params, evidence, closed } = entry;
     const wants = method === "item/fileChange/requestApproval" ? "changes" : idOf(params.command) ? null : "command";
-    return { method, params, item: wants && evidence && wants in evidence ? evidence : null };
+    return { method, params, item: wants && evidence && wants in evidence ? evidence : null, ...(closed ? { state: closed } : {}) };
   }
   // The item of an approval as a card takes it.
   function askedOf(seen) {
     const item = seen && seen.item;
-    return { files: item && item.changes ? changeLines(item.changes.map((c) => ({ ...c, diff: "" }))) : [], ...(item && item.command !== undefined ? { command: item.command } : {}) };
+    return { files: item && item.changes ? changeLines(item.changes.map((c) => ({ ...c, diff: "" }))) : [], ...(item && item.command !== undefined ? { command: item.command } : {}), ...(seen && seen.state ? { state: seen.state } : {}) };
   }
   // One frame of the relay's tab protocol: {call, message} out, {answer, result|error} back.
   function call(message) {
@@ -529,7 +554,11 @@
       const row = document.createElement("div");
       say(row, label + ": " + value); what.append(row);
     }
-    if (!may("accept")) {
+    if (item.state) {
+      const row = document.createElement("div");
+      say(row, CLOSED[item.state]); what.append(row);
+    }
+    if (!may("accept") && (scope.unshown.length || !item.state)) {
       const row = document.createElement("div");
       say(row, (scope.unshown.length ? "This request asks for something this page cannot show (" + scope.unshown.join(", ") + ")." : "This request cannot be approved from this page.") +
         " Answer it in the Ragon app or the terminal.");
@@ -544,6 +573,11 @@
     const answer = async (decision) => {
       if (thread !== t || approvals.get(t)?.get(message.id) !== entry || entry.sending || !may(decision)) return;
       if (decision !== "decline" && !same(seenOf(message.id), seen)) return;
+      // Its turn is over: nothing waits for this answer, and the card goes.
+      if (!seenOf(message.id)) {
+        approvals.get(t).delete(message.id);
+        return renderApprovals();
+      }
       entry.sending = true; entry.note = "Sending...";
       renderApprovals();
       try {

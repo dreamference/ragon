@@ -26,11 +26,43 @@ const MAX_ITEMS: usize = 256;
 
 /// The refusal of an approval of what is not asked any more; the desktop app says the same.
 pub const CHANGED: &str = "this request has changed since it was shown";
+/// The refusal of an answer with a field its request does not take; the desktop app says the same.
+pub const MISFIT: &str = "this answer does not fit the request that waits";
 
 /// What an item will do, as far as a card shows it, or `None` when that cannot be read.
 type Evidence = Option<Value>;
 /// An item by its thread, turn and id.
 type Key = (String, String, String);
+
+/// The state of an item, as far as an approval cares: it is over, or its state is missing or not a known word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Running,
+    Over,
+    Unreadable,
+}
+
+/// What is known of an item: what it says, and its state; none was told by a list of changes alone.
+#[derive(Clone)]
+struct Known {
+    evidence: Evidence,
+    state: Option<State>,
+}
+
+const UNREAD: Known = Known { evidence: None, state: Some(State::Unreadable) };
+
+/// What a message says of the state of its item.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Said {
+    /// What the item's own `status` says, which is a required field of each kind that can ask.
+    Status,
+    /// Nothing: a list of changes has no state.
+    Nothing,
+    /// That it is over, whatever the item says.
+    End,
+    /// What a thread described as a whole says: from before what is known, or after.
+    Snapshot,
+}
 
 struct Waiting {
     method: String,
@@ -40,6 +72,8 @@ struct Waiting {
     call: String,
     /// What the item said when this was asked: `Some(None)` once that is withdrawn, `None` if it said nothing.
     evidence: Option<Evidence>,
+    /// Its item is not in progress, or was not once while this waited.
+    closed: Option<State>,
 }
 
 /// An approval that a newer request took the place of.
@@ -61,7 +95,7 @@ impl Ended {
 #[derive(Default)]
 pub struct Asked {
     /// The newest message of each item, oldest first.
-    items: Vec<(Key, Evidence)>,
+    items: Vec<(Key, Known)>,
     /// The approvals waiting, by request id (JSON text), whatever their thread.
     waiting: HashMap<String, Waiting>,
 }
@@ -116,15 +150,36 @@ fn evidence_of(item: &Value) -> Option<Evidence> {
     }
 }
 
-/// Whether an answer allows nothing (`refuses` of `approval-scope.ts`).
-fn refuses(result: Option<&Value>) -> bool {
-    let empty = Value::Null;
-    let result = result.unwrap_or(&empty);
-    match result.get("decision") {
-        None => result.get("permissions").and_then(Value::as_object).is_some_and(Map::is_empty),
-        Some(Value::String(decision)) => matches!(decision.as_str(), "decline" | "cancel" | "abort" | "denied"),
-        Some(Value::Object(decision)) => decision.len() == 1 && decision.contains_key("denied"),
-        Some(_) => false,
+fn state_of(item: &Value) -> State {
+    match item.get("status").and_then(Value::as_str) {
+        Some("inProgress") => State::Running,
+        Some("completed" | "failed" | "declined") => State::Over,
+        _ => State::Unreadable,
+    }
+}
+
+/// Whether an answer holds only what an approval of this method takes. The app-server reads an answer
+/// by the method and drops the rest, so a word of refusal beside a grant would still grant. Both rules
+/// are held to `vectors/approval-answers.json`, as `approval-scope.ts` is.
+fn fits(method: &str, answer: &Value) -> bool {
+    let fields: &[&str] = if method == PERMISSIONS { &["permissions", "scope"] } else { &["decision"] };
+    answer.as_object().is_none_or(|answer| answer.keys().all(|field| fields.contains(&field.as_str())))
+}
+
+/// Whether an answer that fits refuses an approval of this method, and does nothing else.
+fn refuses(method: &str, answer: &Value) -> bool {
+    let decision = answer.get("decision");
+    let word = decision.and_then(Value::as_str);
+    match method {
+        COMMAND | FILE_CHANGE => matches!(word, Some("decline" | "cancel")),
+        PERMISSIONS => {
+            answer.get("permissions").and_then(Value::as_object).is_some_and(Map::is_empty) && answer.get("scope").is_none_or(|scope| scope == "turn")
+        }
+        "execCommandApproval" | "applyPatchApproval" => {
+            let only = |value: Option<&Value>, field: &str| value.and_then(Value::as_object).filter(|value| value.len() == 1).and_then(|value| value.get(field)).cloned();
+            word == Some("abort") || only(only(decision, "denied").as_ref(), "rejection").is_some_and(|why| why.is_string())
+        }
+        _ => false,
     }
 }
 
@@ -150,8 +205,8 @@ impl Asked {
         Vec::new()
     }
 
-    fn known(&self, key: &Key) -> Option<&Evidence> {
-        self.items.iter().find(|(known, _)| known == key).map(|(_, evidence)| evidence)
+    fn known(&self, key: &Key) -> Option<&Known> {
+        self.items.iter().find(|(of, _)| of == key).map(|(_, known)| known)
     }
 
     fn ask(&mut self, id: &Value, method: &str, params: &Value) -> Vec<Ended> {
@@ -177,13 +232,17 @@ impl Asked {
                 !replaced
             });
         }
-        let now = self.known(&item).cloned();
+        let known = self.known(&item).cloned();
+        // The app-server says that a change began before it asks about it: one it only listed is not known to be in progress.
+        let state = known.as_ref().and_then(|known| known.state.or((method == FILE_CHANGE).then_some(State::Unreadable)));
+        let closed = before.as_ref().and_then(|before| before.closed).or(state.filter(|state| *state != State::Running));
+        let now = known.map(|known| known.evidence);
         // Sent again as it was (a thread opened again): what was withdrawn stays so.
         let evidence = match before.and_then(|before| before.evidence) {
             Some(before) => Some(before.filter(|before| now.as_ref().and_then(Option::as_ref) == Some(before))),
             None => now,
         };
-        self.waiting.insert(key, Waiting { method: method.to_string(), params: params.clone(), key: item, call, evidence });
+        self.waiting.insert(key, Waiting { method: method.to_string(), params: params.clone(), key: item, call, evidence, closed });
         ended
     }
 
@@ -202,9 +261,10 @@ impl Asked {
                     let named = Some(id_of(params.get("itemId"))).filter(|id| !id.is_empty()).unwrap_or(id_of(params.pointer("/item/id")));
                     self.unread(thread, turn, named);
                 } else if method == PATCHED {
-                    self.tell(thread, turn, &json!({ "type": "fileChange", "id": params.get("itemId"), "changes": params.get("changes") }), false);
+                    self.tell(thread, turn, &json!({ "type": "fileChange", "id": params.get("itemId"), "changes": params.get("changes") }), Said::Nothing);
                 } else {
-                    self.tell(thread, turn, params.get("item").unwrap_or(&Value::Null), false);
+                    let said = if method == "item/completed" { Said::End } else { Said::Status };
+                    self.tell(thread, turn, params.get("item").unwrap_or(&Value::Null), said);
                 }
             }
             "turn/started" | "turn/completed" => {
@@ -212,7 +272,7 @@ impl Asked {
                 match params.pointer("/turn/items") {
                     _ if cut => self.unread(thread, turn, ""),
                     None | Some(Value::Null) => {}
-                    Some(Value::Array(items)) => items.iter().for_each(|item| self.tell(thread, turn, item, false)),
+                    Some(Value::Array(items)) => items.iter().for_each(|item| self.tell(thread, turn, item, Said::Status)),
                     Some(_) => self.unread(thread, turn, ""),
                 }
                 // The server withdraws what a turn asked when it ends and when another begins.
@@ -232,12 +292,12 @@ impl Asked {
         let thread = id_of(described.get("id"));
         for turn in described.get("turns").and_then(Value::as_array).into_iter().flatten() {
             for item in turn.get("items").and_then(Value::as_array).into_iter().flatten() {
-                self.tell(thread, id_of(turn.get("id")), item, true);
+                self.tell(thread, id_of(turn.get("id")), item, Said::Snapshot);
             }
         }
     }
 
-    fn tell(&mut self, thread: &str, turn: &str, item: &Value, snapshot: bool) {
+    fn tell(&mut self, thread: &str, turn: &str, item: &Value, said: Said) {
         let id = id_of(item.get("id"));
         // One that does not say whose it is may be about any.
         if thread.is_empty() || turn.is_empty() || id.is_empty() {
@@ -245,19 +305,32 @@ impl Asked {
         }
         let key: Key = (thread.to_string(), turn.to_string(), id.to_string());
         let known = self.known(&key).cloned();
-        let evidence = match evidence_of(item) {
-            Some(evidence) if snapshot && known.as_ref().is_some_and(|known| *known != evidence) => None,
-            Some(evidence) => evidence,
-            None if known.is_none() => return,
-            None => None,
+        let read = evidence_of(item);
+        if read.is_none() && known.is_none() {
+            return;
+        }
+        let mut state = match said {
+            Said::Nothing => known.as_ref().and_then(|known| known.state),
+            Said::End => Some(State::Over),
+            Said::Status | Said::Snapshot => Some(if read.is_some() { state_of(item) } else { State::Unreadable }),
         };
-        self.keep(key.clone(), evidence.clone());
-        self.withdraw(|entry| entry.key == key && entry.evidence.as_ref() != Some(&evidence));
+        let mut evidence = read.flatten();
+        if let Some(known) = known.filter(|_| said == Said::Snapshot) {
+            if known.evidence != evidence {
+                evidence = None;
+            }
+            // An end stays one, and nothing else makes up for a state that is not known.
+            if known.state.is_some() && known.state != state {
+                state = Some(if known.state == Some(State::Over) || state == Some(State::Over) { State::Over } else { State::Unreadable });
+            }
+        }
+        self.keep(key.clone(), Known { evidence: evidence.clone(), state });
+        self.withdraw(|entry| entry.key == key, &evidence, state.filter(|state| *state != State::Running));
     }
 
-    fn keep(&mut self, key: Key, evidence: Evidence) {
-        self.items.retain(|(known, _)| *known != key);
-        self.items.push((key, evidence));
+    fn keep(&mut self, key: Key, known: Known) {
+        self.items.retain(|(of, _)| *of != key);
+        self.items.push((key, known));
         if self.items.len() > MAX_ITEMS {
             self.items.remove(0);
         }
@@ -268,19 +341,22 @@ impl Asked {
         let about = |(of, on, id): &Key| {
             (thread.is_empty() || of == thread) && (turn.is_empty() || on.is_empty() || on == turn) && (item.is_empty() || id.is_empty() || id == item)
         };
-        self.items.iter_mut().filter(|(key, _)| about(key)).for_each(|(_, evidence)| *evidence = None);
+        self.items.iter_mut().filter(|(key, _)| about(key)).for_each(|(_, known)| *known = UNREAD);
         let key: Key = (thread.to_string(), turn.to_string(), item.to_string());
         if !thread.is_empty() && !turn.is_empty() && !item.is_empty() {
-            self.keep(key, None);
+            self.keep(key, UNREAD);
         }
-        self.withdraw(|entry| about(&entry.key));
+        self.withdraw(|entry| about(&entry.key), &None, UNREAD.state);
     }
 
-    fn withdraw(&mut self, from: impl Fn(&Waiting) -> bool) {
-        for entry in self.waiting.values_mut() {
-            if entry.evidence.as_ref().is_some_and(Option::is_some) && from(entry) {
+    /// News of the item these requests are about: what they showed goes when it says otherwise, and
+    /// one that is closed stays so.
+    fn withdraw(&mut self, from: impl Fn(&Waiting) -> bool, evidence: &Evidence, closed: Option<State>) {
+        for entry in self.waiting.values_mut().filter(|entry| from(entry)) {
+            if entry.evidence.as_ref().is_some_and(|shown| shown != evidence) {
                 entry.evidence = Some(None);
             }
+            entry.closed = entry.closed.or(closed);
         }
     }
 
@@ -298,26 +374,41 @@ impl Asked {
             _ => None,
         };
         let item = entry.evidence.as_ref().and_then(Option::as_ref).filter(|item| wants.is_some_and(|wants| item.get(wants).is_some()));
-        Some(json!({ "method": entry.method, "params": entry.params, "item": item }))
+        let mut seen = json!({ "method": entry.method, "params": entry.params, "item": item });
+        // Only when its item is not in progress.
+        if let Some(closed) = entry.closed {
+            seen["state"] = json!(if closed == State::Over { "over" } else { "unreadable" });
+        }
+        Some(seen)
     }
 
     /// Whether an approval of what a card showed may still be given.
     pub fn passes(&self, id: &Value, seen: &Value) -> bool {
-        self.seen(id).is_some_and(|now| *seen == now && (now["method"] != FILE_CHANGE || !now["item"].is_null()))
+        self.seen(id).is_some_and(|now| *seen == now && now.get("state").is_none() && (now["method"] != FILE_CHANGE || !now["item"].is_null()))
     }
 
     /// Why an answer is not passed on, if so: asked by the last component on this side, which holds
     /// this from here until the answer is sent. An approval says what its card showed (`seen`); a
-    /// refusal always may.
+    /// refusal of the request that waits always may.
     pub fn refusal(&self, message: &Value) -> Option<&'static str> {
         let id = message.get("id")?;
-        if message.get("method").is_some() || present(message.get("error")) || refuses(message.get("result")) {
+        // The app-server takes a message with both for an answer.
+        if message.get("method").is_some() || (present(message.get("error")) && message.get("result").is_none()) {
             return None;
+        }
+        let waits = self.waiting.get(&id.to_string());
+        if let (Some(entry), Some(answer)) = (waits, message.get("result")) {
+            if !fits(&entry.method, answer) {
+                return Some(MISFIT);
+            }
+            if refuses(&entry.method, answer) {
+                return None;
+            }
         }
         let seen = message.get("seen").filter(|seen| !seen.is_null());
         // Another kind of question may wait under the id by now: only an answer that approves nothing goes to it.
         let approves = message.get("result").is_some_and(|result| present(result.get("decision")) || present(result.get("permissions")));
-        if seen.is_none() && !approves && !self.waiting.contains_key(&id.to_string()) {
+        if seen.is_none() && !approves && waits.is_none() {
             return None;
         }
         (!seen.is_some_and(|seen| self.passes(id, seen))).then_some(CHANGED)

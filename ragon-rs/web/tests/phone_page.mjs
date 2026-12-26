@@ -659,6 +659,16 @@ for (const { name, before, files, approve, seen, after, passes, waits } of vecto
   await click(button("Decline"));
   assert.deepEqual(answers(p).map(({ id, result }) => ({ id, result })), [{ id: "s1", result: { decision: "decline" } }]);
 }
+// The card of a request whose turn is over: Decline sends nothing, and the card goes.
+{
+  const { p, buttons } = await session();
+  p.socket.emit({ id: "s1", method: "item/commandExecution/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "c", command: "ls" } });
+  p.socket.emit({ method: "turn/completed", params: { threadId: "t1", turn: { id: "u1", items: [], status: "completed" } } });
+  const no = buttons().find((child) => child.textContent === "Decline");
+  if (no) await click(no);
+  assert.equal(p.els.approvals.children.length, 0);
+  assert.deepEqual(answers(p), []);
+}
 // However many items came after it, what is known of the item a request waits for stays.
 {
   const p = await page({});
