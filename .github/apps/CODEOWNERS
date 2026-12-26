@@ -772,6 +772,8 @@
 /dreamference/swe_bench/                        @dreamference/benchmarks
 /scripts/swe_bench_*                            @dreamference/benchmarks
 /scripts/ask_benchmark/                           @dreamference/benchmarks
+/scripts/developer_load/                        @dreamference/benchmarks
+/tests/test_developer_load.py                   @dreamference/benchmarks
 /docs/dev/ask-benchmark.md                      @dreamference/benchmarks
 /tests/test_ask_benchmark.py                    @dreamference/benchmarks
 /scripts/engine_ab_remote.sh                    @dreamference/benchmarks
