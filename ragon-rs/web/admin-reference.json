@@ -16159,6 +16159,12 @@
    "action": "server.remove"
   },
   {
+   "path": "server guard",
+   "help": "Report a lost memory guard and how to check the container identity",
+   "options": [],
+   "action": null
+  },
+  {
    "path": "server logs",
    "help": "Tail the model server Docker container logs",
    "options": [
