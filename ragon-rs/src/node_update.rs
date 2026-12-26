@@ -247,11 +247,26 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
     }
     refuse_busy(host)?;
     let (current, previous) = (install.current(), install.previous());
-    let restart = |why: String| -> anyhow::Error {
-        match host.start_healthy() {
-            Ok(()) => anyhow::anyhow!("{why}; the old version was started again"),
-            Err(e) => anyhow::anyhow!("{why}; and the old version did not start: {e}"),
+    let advisor_was_running = host.advisor_running().context("could not check the Advisor before the update")?;
+    let restore_advisor = |why: String| {
+        if advisor_was_running {
+            if let Err(e) = host.start_advisor() {
+                return format!("{why}; the Advisor did not come back ({e:#}): run `sc.exe start RagonAdvisor` on this node");
+            }
         }
+        why
+    };
+    let advisor_repair = if advisor_was_running {
+        "; restore the previous version before running `sc.exe start RagonAdvisor` on this node"
+    } else {
+        ""
+    };
+    let restart = |why: String| -> anyhow::Error {
+        let why = match host.start_healthy() {
+            Ok(()) => format!("{why}; the old version was started again"),
+            Err(e) => format!("{why}; and the old version did not start: {e}"),
+        };
+        anyhow::anyhow!(restore_advisor(why))
     };
     // The stop has parts: the model server may be down already when a later one fails.
     if let Err(e) = host.stop() {
@@ -266,7 +281,9 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
         return Err(restart(format!("could not move the current version aside: {e}")));
     }
     if let Err(e) = host.rename(&staging, &current) {
-        let _ = host.rename(&previous, &current);
+        if let Err(undo) = host.rename(&previous, &current) {
+            bail!("could not put the new version in place ({e}) or restore the old one ({undo}); restore {} to {} before starting services{advisor_repair}", previous.display(), current.display());
+        }
         return Err(restart(format!("could not put the new version in place: {e}")));
     }
     // The new tree's sidecars are prepared before anything of it runs; unprepared, it is not started.
@@ -280,6 +297,9 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
         Ok(()) => {
             if let Err(e) = host.models_done() {
                 eprintln!("⚠️  the replaced sidecar models could not be removed: {e}");
+            }
+            if advisor_was_running {
+                eprintln!("The Advisor was stopped for the update. Update the other box too, then run `ragon-admin advisor setup` again on both.");
             }
             Ok(Outcome::Updated)
         }
@@ -301,7 +321,7 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
             if let Err(e) = host.rename(&current, &failed) {
                 bail!(
                     "the new version {new_tag} was not healthy ({error}) and could not be moved away ({e}); {}; \
-                     the old version {} is kept in {}",
+                     the old version {} is kept in {}{advisor_repair}",
                     started(new_tag),
                     install.tag,
                     previous.display()
@@ -314,7 +334,7 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
                 };
                 bail!(
                     "the new version {new_tag} was not healthy ({error}) and the old version {} could not be \
-                     put back ({e}); {running}. The old version is in {}",
+                     put back ({e}); {running}. The old version is in {}{advisor_repair}",
                     install.tag,
                     previous.display()
                 );
@@ -344,21 +364,19 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
                 }
             };
             let restarted = start && host.start_healthy().is_ok();
-            Ok(Outcome::RolledBack { reason: format!("{error:#}"), restarted })
+            Ok(Outcome::RolledBack { reason: restore_advisor(format!("{error:#}")), restarted })
         }
     }
 }
 
 /// Stops this box's half of an Advisor pair: it runs from `current`, and Windows renames no folder
-/// with a running program in it. It is not started again, as the two halves run one engine program
-/// and setup compares it.
+/// with a running program in it. The swap decides whether the original tree is back.
 #[cfg(windows)]
 fn stop_advisor() -> anyhow::Result<()> {
     use ragon_supervisor::{advisor_stage::SERVICE, windows_service};
 
     if windows_service::query(SERVICE).context("the Advisor's service")?.is_some_and(|found| found.state != "stopped") {
         windows_service::stop(SERVICE, std::time::Duration::from_secs(60)).context("the Advisor's service did not stop")?;
-        eprintln!("The Advisor was stopped for the update. Update the other box too, then run `ragon-admin advisor setup` again on both.");
     }
     Ok(())
 }
@@ -393,6 +411,41 @@ impl NodeHost for CommandHost<'_> {
             bail!("{}", job_list_error(&String::from_utf8_lossy(&output.stderr)));
         }
         count_in_flight(&String::from_utf8_lossy(&output.stdout))
+    }
+
+    #[cfg(windows)]
+    fn advisor_running(&self) -> anyhow::Result<bool> {
+        use ragon_supervisor::{advisor_stage::SERVICE, windows_service};
+        match windows_service::query(SERVICE)?.map(|found| found.state) {
+            None | Some("stopped" | "stop_pending") => Ok(false),
+            Some("running" | "start_pending") => Ok(true),
+            Some(other) => bail!("the Advisor is {other}; retry the update once its state is stable"),
+        }
+    }
+
+    #[cfg(windows)]
+    fn start_advisor(&self) -> anyhow::Result<()> {
+        use ragon_supervisor::{advisor_stage::SERVICE, windows_service};
+        use std::time::{Duration, Instant};
+
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut requested = false;
+        loop {
+            let state = windows_service::query(SERVICE)?.context("the Advisor service is missing")?.state;
+            match state {
+                "running" => return Ok(()),
+                "stopped" if !requested => {
+                    windows_service::start(SERVICE)?;
+                    requested = true;
+                }
+                "start_pending" | "stop_pending" => {}
+                _ => bail!("the Advisor service is {state}"),
+            }
+            if Instant::now() >= deadline {
+                bail!("the Advisor did not reach running within 60 seconds");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     fn stop(&self) -> anyhow::Result<()> {
