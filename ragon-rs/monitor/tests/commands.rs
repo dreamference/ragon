@@ -200,14 +200,15 @@ fn doctor_names_the_paths_the_versions_and_the_lines_it_could_not_read() {
             limit_line(&now)
         ),
     );
-    home.config("notify_command = \"/opt/none/notify\"");
+    let notify = home.script("notify.sh", "exit 0");
+    home.config(&format!("notify_command = \"{}\"", notify.display()));
     let doctor = home.run(&["doctor"]);
     assert_eq!(doctor.status.code(), Some(0), "{}", err(&doctor));
     let text = out(&doctor);
     for wanted in [
         format!("{} (1 files,", home.0.join(".claude/projects").display()),
         home.0.join(STATE).display().to_string(),
-        "notify command:  /opt/none/notify".to_string(),
+        format!("notify command:  {}\n", notify.display()),
         "Claude Code:     9.8.7".to_string(),
         "1 of unknown types, 1 unreadable".to_string(),
         "unknown types:   zz-new-type".to_string(),
@@ -223,11 +224,17 @@ fn doctor_fails_and_names_a_notify_command_that_does_not_exist() {
     let home = Home::new("doctor-broken");
     home.config("notify_command = \"/opt/none/notify\"");
     let doctor = home.run(&["doctor"]);
-    assert_ne!(
+    assert_eq!(
         doctor.status.code(),
-        Some(0),
-        "doctor exits 0 with a notify command that is not there:\n{}",
-        out(&doctor)
+        Some(1),
+        "doctor's exit with a notify command that is not there:\n{}{}",
+        out(&doctor),
+        err(&doctor)
+    );
+    assert!(
+        err(&doctor).contains("the notify command cannot be run: /opt/none/notify"),
+        "{}",
+        err(&doctor)
     );
 }
 
@@ -278,6 +285,21 @@ fn replay_gives_the_alerts_of_the_date_range_and_sends_nothing() {
         (Some(0), Some(0)),
         "{report}"
     );
+
+    // A line at midnight of `--until` is outside the range; the same midnight as `--since` is in it.
+    home.write(
+        ".claude/projects/p/boundary.jsonl",
+        &format!("{}\n", limit_line("2015-10-28T00:00:00Z")),
+    );
+    for (since, until) in [("2015-10-27", "2015-10-28"), ("2015-10-28", "2015-10-29")] {
+        let replayed = home.run(&["replay", "--since", since, "--until", until]);
+        let report: serde_json::Value = serde_json::from_str(&out(&replayed)).unwrap();
+        assert_eq!(
+            (report["lines"].as_u64(), report["limit_events"].as_u64()),
+            (Some(1), Some(1)),
+            "{since} to {until}: {report}"
+        );
+    }
 
     let no_since = home.run(&["replay"]);
     assert_eq!(no_since.status.code(), Some(2));

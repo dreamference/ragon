@@ -267,4 +267,9 @@ fn disable_stops_the_agent_and_turns_the_hub_off_and_keeps_the_store_and_the_pai
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(root.log(), "", "no unit, yet systemctl was called");
     assert!(!sync_store::enabled(&codex), "the hub is still on");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "a thread");
+    assert!(
+        DeviceFile::load(&codex).is_some(),
+        "disable dropped the pairing"
+    );
 }
