@@ -434,6 +434,57 @@ def test_other_scenarios_keep_their_seats_when_answers_end_early(rig, name, how)
     assert (code, row["result"]) == (suite.GOOD, "pass"), said
 
 
+def test_queue_position_is_red_when_the_door_gives_a_wrong_position(rig):
+    """A wrong queue position fails even when early seat holders trigger a restart."""
+    rig.data["limit_s"] = 20
+    engines(rig, EARLY=2, EARLY_S=1.5)
+    rig.change(
+        "front_door.py",
+        "self._placement.position(request_id)",
+        "(1 if self._placement.position(request_id) else None)",
+    )
+    code, (row,), said = rig.run("queue-position")
+    assert (code, row["result"]) == (suite.RED, "fail"), said
+    assert "a request has position 1, not 2" in row["detail"], said
+
+
+def test_queue_position_is_red_when_the_door_gives_no_position(rig):
+    """A door that omits the waiting position fails even when early seat holders restart."""
+    rig.data["limit_s"] = 20
+    engines(rig, EARLY=2, EARLY_S=1.5)
+    rig.change(
+        "front_door.py",
+        "return min((place for place in places if place is not None), default=None)",
+        "return None",
+    )
+    code, (row,), said = rig.run("queue-position")
+    assert (code, row["result"]) == (suite.RED, "fail"), said
+    assert (
+        "the door says that a request does not wait although all seats were taken"
+        in (row["detail"])
+    ), said
+
+
+def test_queue_position_is_red_when_a_waiter_never_gets_its_seat(rig):
+    """A waiter left queued after a seat frees up fails within `limit_s` without retrying."""
+    rig.data["limit_s"] = 5
+    engines(rig, EARLY=1, EARLY_S=7.0)
+    rig.change(
+        "placement.py",
+        "        elif self._queue.remove(request_id, now) is None and request_id in self._running:\n"
+        "            self._release(request_id)\n"
+        "        return self._run(now)",
+        "        if request_id > 1:\n"
+        "            return PlacementStep((), ())\n"
+        "        if self._queue.remove(request_id, now) is None and request_id in self._running:\n"
+        "            self._release(request_id)\n"
+        "        return self._run(now)",
+    )
+    code, (row,), said = rig.run("queue-position")
+    assert (code, row["result"]) == (suite.RED, "fail"), said
+    assert "not within 5 s: an answer once a seat is free" in row["detail"], said
+
+
 def test_a_node_that_answers_a_client_is_red(rig):
     for node_id, box in rig.boxes.items():  # as a machine that is no paired node
         (box.folder / "node.json").write_text(json.dumps({"node_id": node_id}))

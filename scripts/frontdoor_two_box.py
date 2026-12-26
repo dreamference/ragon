@@ -93,13 +93,18 @@ KILL_AFTER_S: Final[float] = 0.5
 LOOK_S: Final[float] = 0.1
 SHORT: Final[str] = "Answer with the word yes."
 # An answer that lasts until its client leaves.
-LONG: Final[str] = "Count from 1 to 5000. Write one number on each line and leave none out."
+LONG: Final[str] = "Count from 1 to 20000. Write one number on each line and leave none out."
 HTTPS: Final[str] = "https"
 COMPLETED: Final[str] = "response.completed"
 ERROR_EVENTS: Final[tuple[str, ...]] = ("error", "response.failed")
 # The code of the error with which the primary ends a cut answer: the client may send it again (OP12).
 CUT_CODE: Final[str] = "answer_interrupted"
 LONG_TOKENS: Final[int] = 20000
+MAX_LONG_TOKENS: Final[int] = 160000
+LONG_GROWTH: Final[int] = 4
+TRIES: Final[int] = 3
+CONNECT_S: Final[float] = 10.0
+LEAVE_S: Final[float] = 10.0
 SHORT_TOKENS: Final[int] = 2000
 
 
@@ -113,6 +118,15 @@ class MissingError(NotAsAskedError):
 
 class TooLateError(NotAsAskedError):
     """Something did not happen in time."""
+
+
+class SeatEndedError(NotAsAskedError):
+    """An answer that was meant to keep running ended by itself."""
+
+    def __init__(self, detail: str, *, completed: bool = False) -> None:
+        """Records whether the engine completed the answer normally."""
+        super().__init__(detail)
+        self.completed = completed
 
 
 class BadInputError(Exception):
@@ -179,7 +193,7 @@ class Turn(threading.Thread):
     def __init__(self, suite: Suite, key: str, prompt: str, tokens: int, session: str) -> None:
         """Sends it at once."""
         super().__init__(daemon=True)
-        self.link = suite.open()
+        self.link = suite.open(stream=True)
         # Kept: the connection forgets its socket once the answer's head is read.
         self.socket = self.link.sock
         self.headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -270,16 +284,31 @@ class Suite:
         """Asks the door for its model."""
         self.cluster = cluster
         self.model = ""
+        self.long_tokens = LONG_TOKENS
+        self.max_long_tokens = MAX_LONG_TOKENS
+        self.seat_sessions: dict[tuple[str, int], str] = {}
+        self._reuse_sessions: list[str] = []
+        self.deadline = math.inf
         self.turns: list[Turn] = []
         self.sent: list[Turn] = []  # all of them, also those a scenario is done with
         self.lines = 0  # what the routing log had before the first of them
 
+    def remaining(self) -> float:
+        """The seconds left for the current step, bounded by the scenario's own deadline."""
+        left = getattr(self, "deadline", math.inf) - time.monotonic()
+        return min(self.cluster.limit_s, max(0.0, left))
+
     # -- the client ----------------------------------------------------------------------------------
 
-    def open(self) -> http.client.HTTPConnection:
+    def open(self, *, stream: bool = False) -> http.client.HTTPConnection:
         """A connection to the door, checked against the cluster's authority."""
-        raw = socket.create_connection(self.cluster.address, 10)
-        raw.settimeout(self.cluster.limit_s)
+        limit = self.remaining()
+        if limit <= 0:
+            raise TooLateError(f"not within {self.cluster.limit_s:g} s: opening a connection")
+        raw = socket.create_connection(self.cluster.address, min(CONNECT_S, limit))
+        left = getattr(self, "deadline", math.inf) - time.monotonic()
+        read_s = min(TRIES * self.cluster.limit_s, max(limit, left)) if stream else limit
+        raw.settimeout(read_s)
         link = http.client.HTTPConnection(self.cluster.host, self.cluster.port)
         link.sock = self.cluster.context.wrap_socket(raw, server_hostname=self.cluster.host)
         return link
@@ -303,9 +332,13 @@ class Suite:
         """Takes the first model the door lists."""
         status, said = self.get(MODELS, self.cluster.keys[0])
         try:
-            self.model = said["data"][0]["id"]
+            first = said["data"][0]
+            self.model = first["id"]
         except (KeyError, IndexError, TypeError) as error:
             raise NotAsAskedError(f"the door lists no model (status {status})") from error
+        if isinstance(room := first.get("max_model_len"), int) and room > SHORT_TOKENS:
+            self.max_long_tokens = max(LONG_TOKENS, room - SHORT_TOKENS)
+            self.long_tokens = min(self.long_tokens, self.max_long_tokens)
         # A primary has no routing log before the first request.
         with contextlib.suppress(NotAsAskedError):
             self.lines = len(self.rows())
@@ -326,13 +359,40 @@ class Suite:
         self.sent.append(turn)
         return turn
 
+    def long_prompt(self) -> tuple[str, int]:
+        """A prompt and token budget for an answer meant to run until its client leaves."""
+        tokens = getattr(self, "long_tokens", LONG_TOKENS)
+        prompt = (
+            LONG
+            if tokens == LONG_TOKENS
+            else f"Count from 1 to {tokens}. Write one number on each line and leave none out."
+        )
+        return prompt, tokens
+
+    def grow_hold(self) -> None:
+        """Asks future seat-holding answers for more tokens after one ended early."""
+        tokens = getattr(self, "long_tokens", LONG_TOKENS)
+        most = getattr(self, "max_long_tokens", MAX_LONG_TOKENS)
+        self.long_tokens = min(most, max(tokens, tokens * LONG_GROWTH))
+
     def hold(self, key: str) -> Turn:
         """Starts an answer that takes a seat until its client leaves, in a session of its own.
 
         Its prompt is its own from the first word on: an engine answers requests whose prompts begin
         alike one after another in one session, so that the seat's answer would not begin.
         """
-        return self.send(key, f"{self.name()}\n{LONG}", LONG_TOKENS, self.name())
+        reuse = getattr(self, "_reuse_sessions", None)
+        session = reuse.pop(0) if reuse else self.name()
+        prompt, tokens = self.long_prompt()
+        return self.send(key, f"{self.name()}\n{prompt}", tokens, session)
+
+    def hold_in_session(self, key: str, session: str) -> Turn:
+        """Calls `hold` while giving it a resident session to reuse when present."""
+        self._reuse_sessions = [session] if session else []
+        try:
+            return self.hold(key)
+        finally:
+            self._reuse_sessions = []
 
     @staticmethod
     def name() -> str:
@@ -344,16 +404,21 @@ class Suite:
         for turn in self.turns:
             turn.leave()
         for turn in self.turns:
-            turn.join(10)
+            turn.join(LEAVE_S)
         self.turns.clear()
 
     # -- the cluster ---------------------------------------------------------------------------------
 
     def run(self, command: list[str]) -> str:
         """Runs one of the operator's commands."""
+        limit = self.remaining()
+        if limit <= 0:
+            raise TooLateError(
+                f"not within {self.cluster.limit_s:g} s: a command of the cluster file"
+            )
         try:
             done = subprocess.run(
-                command, capture_output=True, text=True, timeout=self.cluster.limit_s, check=False
+                command, capture_output=True, text=True, timeout=limit, check=False
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise NotAsAskedError(
@@ -371,7 +436,7 @@ class Suite:
 
     def until(self, what: str, done: Callable[[], Any]) -> Any:  # noqa: ANN401
         """Waits for something and returns it."""
-        end = time.monotonic() + self.cluster.limit_s
+        end = time.monotonic() + self.remaining()
         while not (found := done()):
             if time.monotonic() > end:
                 raise TooLateError(f"not within {self.cluster.limit_s:g} s: {what}")
@@ -418,6 +483,7 @@ class Suite:
     def killed(self, node_id: str) -> Iterator[None]:
         """Kills a node; afterwards starts it and waits until it answers requests again."""
         node = self.cluster.nodes[node_id]
+        getattr(self, "seat_sessions", {}).clear()
         try:
             # Inside: a stop that says it failed may have ended the node all the same.
             self.run(node["stop"])
@@ -431,14 +497,65 @@ class Suite:
         """Whether the next request without a session went to the node."""
         return self.answered(self.cluster.keys[0])["node"] == node_id
 
+    def refresh_seat(self, turn: Turn) -> Turn | None:
+        """Starts a replacement when a held answer completed early; None if it ended otherwise."""
+        if not turn.ended.is_set() or turn.left:
+            return turn
+        if not getattr(turn, "completed", False):
+            if getattr(turn, "error", ""):
+                raise NotAsAskedError(f"a request that takes a seat failed: {turn}")
+            return None
+        self.grow_hold()
+        session = turn.session if isinstance(turn.session, str) else ""
+        return self.hold_in_session(turn.key, session)
+
+    def seats_running(self, held: list[Turn]) -> bool:
+        """Replaces completed seat holders and reports whether every seat is running now."""
+        for index, turn in enumerate(held):
+            refreshed = self.refresh_seat(turn)
+            if refreshed is None:
+                return True
+            held[index] = refreshed
+        return all(
+            turn.began.is_set() and not (turn.ended.is_set() and not turn.left) for turn in held
+        )
+
+    def remember_seats(self, held: Sequence[Turn]) -> None:
+        """Keeps each user's seat session ids so retries reuse their resident engine slots."""
+        sessions = getattr(self, "seat_sessions", None)
+        if sessions is None:
+            return
+        counts: dict[str, int] = {}
+        for turn in held:
+            if isinstance(turn.session, str) and turn.session:
+                slot = counts.get(turn.key, 0)
+                counts[turn.key] = slot + 1
+                sessions[(turn.key, slot)] = turn.session
+
+    def take_seats(self, keys: Sequence[str], what: str) -> list[Turn]:
+        """Starts one held answer per key and replaces any that completes before all run."""
+        if getattr(getattr(self, "cluster", None), "routing_log", None) and self.sent:
+            self.settled()
+        sessions = getattr(self, "seat_sessions", {})
+        counts: dict[str, int] = {}
+        held: list[Turn] = []
+        for key in keys:
+            slot = counts.get(key, 0)
+            counts[key] = slot + 1
+            held.append(self.hold_in_session(key, sessions.get((key, slot), "")))
+        self.until(what, lambda: self.seats_running(held))
+        self.still_held(held)
+        self.remember_seats(held)
+        return held
+
     @contextlib.contextmanager
     def full(self) -> Iterator[tuple[list[Turn], Turn]]:
         """All seats taken, and one more request of another user."""
         cap, keys = self.cluster.user_cap, self.cluster.keys
-        held = [self.hold(keys[n // cap]) for n in range(self.cluster.seats)]
+        seat_keys = [keys[n // cap] for n in range(self.cluster.seats)]
+        held: list[Turn] = []
         with self.holding(held):
-            self.until("an answer on every seat", lambda: all(t.began.is_set() for t in held))
-            self.still_held(held)
+            held.extend(self.take_seats(seat_keys, "an answer on every seat"))
             yield held, self.hold(keys[-1])
 
     @contextlib.contextmanager
@@ -450,7 +567,7 @@ class Suite:
         """
         try:
             yield
-        except (MissingError, TooLateError):
+        except (MissingError, TooLateError, SeatEndedError):
             raise
         except NotAsAskedError:
             end = time.monotonic() + SETTLE_S
@@ -472,7 +589,11 @@ class Suite:
             place, so that nothing shows a wait (`proven` says so at the scenario's end).
         """
         heads = [one.heard_s for one in (*held, *(one for one in self.sent if one.status == OK))]
-        if turn.heard.wait(max(WATCH_S, SLOWER * min(heads))):
+        watch_s = max(WATCH_S, SLOWER * min(heads))
+        left = getattr(self, "deadline", math.inf) - time.monotonic()
+        if left <= 0:
+            raise TooLateError(f"not within {self.cluster.limit_s:g} s: watching a waiting request")
+        if turn.heard.wait(min(watch_s, left)):
             if turn.status == OK:
                 raise NotAsAskedError(f"a request ran although {why}")
             self.until("the end of a refused request", turn.ended.is_set)
@@ -502,8 +623,13 @@ class Suite:
     @staticmethod
     def still_held(held: Sequence[Turn]) -> None:
         """The scenario says nothing when a seat became free by itself."""
-        if any(turn.ended.is_set() and not turn.left for turn in held):
-            raise NotAsAskedError("not shown: an answer that takes a seat ended by itself")
+        ended = [turn for turn in held if turn.ended.is_set() and not turn.left]
+        if ended:
+            completed = any(getattr(turn, "completed", False) for turn in ended)
+            raise SeatEndedError(
+                "not shown: an answer that takes a seat ended by itself",
+                completed=completed,
+            )
 
     @staticmethod
     def still_waits(*waiters: Turn) -> None:
@@ -541,10 +667,17 @@ class Suite:
     def node_dies_in_the_answer(self) -> None:
         """OP12: the answer ends with an error, and the same session goes on on another node."""
         session, logged, home = self.at_home()
-        turn = self.send(self.cluster.keys[0], LONG, LONG_TOKENS, session)
+        prompt, tokens = self.long_prompt()
+        turn = self.send(self.cluster.keys[0], prompt, tokens, session)
         self.until("the first token", turn.began.is_set)
         with self.killed(home):
+            stopped_at = time.monotonic()
             self.until("the end of the cut answer", turn.ended.is_set)
+            if turn.completed and time.monotonic() - stopped_at < SETTLE_S:
+                raise SeatEndedError(
+                    "not shown: an answer that takes a seat ended by itself",
+                    completed=True,
+                )
             if turn.completed or turn.told != CUT_CODE:
                 raise NotAsAskedError(
                     f"a cut answer must end with the error event {CUT_CODE}: {turn}"
@@ -610,9 +743,9 @@ class Suite:
     def user_cap(self) -> None:
         """R26: a user's session over the cap waits, and nobody else does."""
         first, second = self.cluster.keys[:2]
-        held = [self.hold(first) for _ in range(self.cluster.user_cap)]
+        held: list[Turn] = []
         with self.holding(held):
-            self.until("the user's answers", lambda: all(turn.began.is_set() for turn in held))
+            held.extend(self.take_seats([first] * self.cluster.user_cap, "the user's answers"))
             more = self.hold(first)
             waited = self.must_wait(more, held, "its user was at the cap")
             other = self.send(second, SHORT, SHORT_TOKENS, self.name())
@@ -698,14 +831,37 @@ SCENARIOS: Final[dict[str, Callable[[Suite], None]]] = {
 OPEN_ISSUES: Final[dict[str, int]] = {}
 
 
+def attempt_scenario(suite: Suite, name: str) -> None:
+    """Runs a scenario, starting over up to `TRIES` times when a held answer completes early.
+
+    Each step waits at most `limit_s` and the whole scenario has one wall-clock budget of
+    `TRIES * limit_s` (plus at most `LEAVE_S` to join closed turns).
+    """
+    for attempt in range(TRIES):
+        if not suite.model:
+            suite.find_model()
+        try:
+            SCENARIOS[name](suite)
+            return
+        except SeatEndedError as error:
+            left = getattr(suite, "deadline", math.inf) - time.monotonic()
+            if not error.completed or attempt + 1 >= TRIES or left <= WATCH_S:
+                raise
+            suite.grow_hold()
+            suite.leave_all()
+            if getattr(getattr(suite, "cluster", None), "routing_log", None) and suite.sent:
+                suite.settled()
+
+
 def run_scenario(suite: Suite, name: str) -> dict[str, Any]:
     """Runs one scenario and says how it went."""
     began, issue = time.monotonic(), OPEN_ISSUES.get(name)
     result, detail = "unexpected-pass" if issue else "pass", ""
+    limit_s = getattr(getattr(suite, "cluster", None), "limit_s", None)
+    if isinstance(limit_s, (int, float)):
+        suite.deadline = began + TRIES * float(limit_s)
     try:
-        if not suite.model:
-            suite.find_model()
-        SCENARIOS[name](suite)
+        attempt_scenario(suite, name)
     except MissingError as error:
         result, detail = "expected-fail" if issue else "fail", str(error)
     except NotAsAskedError as error:
@@ -714,6 +870,8 @@ def run_scenario(suite: Suite, name: str) -> dict[str, Any]:
         result, detail = "fail", type(error).__name__
     finally:
         suite.leave_all()
+        if hasattr(suite, "deadline"):
+            suite.deadline = math.inf
     row = {"scenario": name, "result": result, "seconds": round(time.monotonic() - began, 1)}
     return {**row, **({"issue": issue} if issue else {}), **({"detail": detail} if detail else {})}
 
