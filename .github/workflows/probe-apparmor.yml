@@ -1,0 +1,47 @@
+name: Probe the AppArmor step
+on:
+  push:
+    branches: ["r12/bugs-cisandbox-2-probe"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Before, no program may make a user namespace
+        run: |
+          lsb_release -d; sysctl kernel.apparmor_restrict_unprivileged_userns
+          sudo apt-get update -q >/dev/null; sudo apt-get install -y --no-install-recommends bubblewrap >/dev/null
+          if unshare -Urnm true; then echo "unshare already worked"; else echo "unshare refused, as expected"; fi
+      - name: The step itself
+        run: bash scripts/ci/userns_profiles.sh bwrap unshare
+      - name: After, only the named programs may
+        run: |
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true && echo "bwrap ok"
+          unshare -Urnm true && echo "unshare ok"
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1 && echo "rule still 1"
+          cp /usr/bin/unshare "$RUNNER_TEMP/other"
+          if "$RUNNER_TEMP/other" -Urnm true; then echo "::error::another program may too"; exit 1; else echo "another program refused, as expected"; fi
+      - name: Policy the image could bring, loaded for real
+        timeout-minutes: 2
+        run: |
+          d=/etc/apparmor.d; s="bash scripts/ci/userns_profiles.sh unshare"
+          reset() { for f in ragon-unshare probe; do if [ -e $d/$f ]; then sudo apparmor_parser -R $d/$f; sudo rm $d/$f; fi; done; }
+          put() { reset; printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' "$@" | sudo tee $d/probe >/dev/null; sudo apparmor_parser -r $d/probe; }
+          put 'profile probe /usr/bin/probe-none {' '  /usr/bin/unshare' '    ix,' '  profile child /usr/bin/unshare {' '    file,' '  }' '}'
+          $s; test -e $d/ragon-unshare; echo "CASE names only: ours loaded"
+          for head in 'profile probe /usr/bin/{unshare,probe-none}' 'profile probe /usr/bin/unshar*' '@{PROBE}=/usr/bin/unshare
+          profile probe @{PROBE}' 'profile "the probe" /usr/bin/unshare'; do
+            put "$head flags=(unconfined) {" '  userns,' '}'
+            $s; test ! -e $d/ragon-unshare; echo "CASE image profile kept"
+          done
+          put 'profile probe /usr/bin/{unshare,probe-none} {' '  file,' '  capability,' '}'
+          if $s; then echo "::error::a refused image profile passed"; exit 1; fi
+          test ! -e $d/ragon-unshare; echo "CASE image profile that refuses: stopped, nothing written"
+          reset
