@@ -452,7 +452,8 @@ def test_ad1_f5_a_bad_previous_target_is_dropped_and_never_reaches_the_host(tmp_
     env.root.mkdir(parents=True)
     (env.root / "state.json").write_text(json.dumps({"installed": True, "previous_target": bad}))
     assert AdvisorState.read(env.root).previous_target is None
-    assert run(env, "text-only", "off") == 0
+    # A value of another type is no record of ours: then nothing is written over it.
+    assert run(env, "text-only", "off") == (0 if isinstance(bad, str) else 1)
     assert env.system.sets == []
 
 
