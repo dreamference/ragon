@@ -1389,17 +1389,31 @@ fn changed_and_id(
 /// a link led to. `None` when it does not lead to an end: a loop, a folder that may not be read, a link
 /// to a folder that is not there.
 fn watched(file: &Path) -> Option<Vec<PathBuf>> {
+    // The names of `path` last first. A trailing slash, which `components` drops, is an empty name
+    // at the bottom: what comes before it must be a folder.
     let parts = |path: &Path| -> Vec<std::ffi::OsString> {
-        path.components()
+        let slash = path.as_os_str().as_encoded_bytes().ends_with(b"/") && path.file_name().is_some();
+        let mut parts: Vec<std::ffi::OsString> = path
+            .components()
             .rev()
             .map(|part| part.as_os_str().to_owned())
-            .collect()
+            .collect();
+        if slash {
+            parts.insert(0, std::ffi::OsString::new());
+        }
+        parts
     };
     let mut rest = parts(&std::path::absolute(file).ok()?);
     // How many of `rest` are names of `file` itself and not of what a link stands for.
     let mut own = rest.len();
     let (mut folder, mut folders, mut links) = (PathBuf::new(), Vec::new(), 0);
     while let Some(name) = rest.pop() {
+        // A slash after this name: it must lead to a folder.
+        let mut folder_wanted = false;
+        if rest.last().is_some_and(|next| next.is_empty()) {
+            rest.pop();
+            folder_wanted = true;
+        }
         let of_a_link = rest.len() >= own;
         own = own.min(rest.len());
         if name == ".." {
@@ -1419,12 +1433,17 @@ fn watched(file: &Path) -> Option<Vec<PathBuf>> {
                     return None;
                 }
                 folders.push(folder.clone());
+                if folder_wanted {
+                    rest.push(std::ffi::OsString::new());
+                }
                 rest.extend(parts(&std::fs::read_link(&path).ok()?));
             }
+            // What is walked through, or ends in a slash, must be a folder; `..` of a file is no way.
+            Ok(meta) if (folder_wanted || !rest.is_empty()) && !meta.is_dir() => return None,
             Ok(_) if !rest.is_empty() => folder = path,
             Ok(_) => folders.push(folder.clone()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if of_a_link && !rest.is_empty() {
+                if of_a_link && (folder_wanted || !rest.is_empty()) {
                     return None;
                 }
                 folders.push(folder);
