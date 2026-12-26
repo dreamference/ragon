@@ -13,7 +13,11 @@ from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link import LinkMeasure
-from dreamference.advisor.link_authorization import LEFT_OVER, LinkAuthorization
+from dreamference.advisor.link_authorization import (
+    ACCESS_STAYS,
+    LEFT_OVER,
+    LinkAuthorization,
+)
 from dreamference.advisor.link_binding import (
     KEY_NAME,
     LINK_FILES,
@@ -28,7 +32,7 @@ from dreamference.advisor.process_engine import LINK_PORT
 from dreamference.advisor.registered_stage import RegisteredStage
 from dreamference.advisor.serve_only import RECORD_HERE, AdvisorServeOnly
 from dreamference.advisor.setup_snapshot import SetupSnapshot
-from dreamference.advisor.stage_layout import PAIR
+from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.stage_refused_error import StageRefusedError
 from dreamference.advisor.state import PEER_RE, AdvisorState
@@ -36,7 +40,7 @@ from dreamference.advisor.store import ModelStore
 from dreamference.advisor.system import TEXT_TARGET
 from dreamference.advisor.what_stays import WhatStays
 from dreamference.advisor.windows_pair_files import SERVES, WindowsPairFiles
-from dreamference.advisor.windows_service_manager import WindowsServiceManager
+from dreamference.advisor.windows_service_manager import LINK_RULE, WindowsServiceManager
 from dreamference.advisor.windows_stage_load import WindowsStageLoad
 
 WINDOWS_DISABLED: Final = "Enable [features] advisor_windows_pair for Windows Advisor Preview."
@@ -116,7 +120,11 @@ class AdvisorService:
     def __init__(self, env: AdvisorEnv, say: Callable[[str], None] = print) -> None:
         """Binds the seams and the output line."""
         self.env = env
-        self.say = say
+        if env.layout.stages == MAC_CHAIN.stages:
+            home = f"{Path.home()}/"
+            self.say = lambda line: say(line.replace(home, "~/"))
+        else:
+            self.say = say
         self.store = ModelStore(env.root, env.manifest_sha256)
 
     def setup(
@@ -631,6 +639,7 @@ class AdvisorService:
         """
         root = self.env.root
         manager = self._windows_manager(peer)
+        self._windows_setup_allowed(manager, half, peer)
         with LinkAuthorization.lock(root, installing=True):
             peer_node, _ = self._windows_setup_allowed(manager, half, peer)
             pair, own = WindowsPairFiles(manager), self.env.keys.own_public()
@@ -651,7 +660,8 @@ class AdvisorService:
                 raise ValueError(PEER_CHANGED)
             state = AdvisorState.read(root)
             state.begin_setup(half, peer, peer_node, link)
-            state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
+            state.files = self.store.inventory()
+            state.manifest = self.env.stage_manifest or self.env.manifest_sha256 or ""
             self.store.require_intact()
             keep = registered and self._stage_may_run_on(state, manager, peer_key)
             self._nothing_is_set_up()
@@ -861,15 +871,20 @@ class AdvisorService:
         state.write(root)
         with self.store.held() as model:  # else the account could get another folder
             if not registered:
-                manager.install(host, model, half, state.peer, state.setup_id)
+                self._install_windows_stage(manager, state, host, model)
             manager.grant_model_access(model)
         WindowsPairFiles(manager).stage(state, own, peer_key)
         if half == 1:
+            self.say(
+                f"Setup opens TCP port {LINK_PORT} in the Windows firewall for the other computer: "
+                f"incoming, for {engine.name} only, on private and domain networks (rule "
+                f"{LINK_RULE}). ragon-admin advisor remove closes it again."
+            )
             manager.open_link_port(engine, LINK_PORT)
         self.store.require_intact()
 
     def _install_windows_stage(
-        self, manager: WindowsServiceManager, state: AdvisorState, host: Path
+        self, manager: WindowsServiceManager, state: AdvisorState, host: Path, model: Path
     ) -> None:
         """Registers the stage, or takes back all that this box has of the setup.
 
@@ -878,7 +893,6 @@ class AdvisorService:
         Raises:
             OSError: It is not registered.
         """
-        model = self.store.dir
         try:
             manager.install(host, model, state.half or 0, state.peer, state.setup_id)
         except OSError as error:

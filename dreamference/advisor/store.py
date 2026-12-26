@@ -12,6 +12,7 @@ from typing import Final
 
 from dreamference.advisor import known_folder, windows_entry
 from dreamference.advisor.known_folder import KEPT, KnownFolder, Mark, mark
+from dreamference.advisor.making_source import MakingSource
 from dreamference.advisor.manifest_entry import ManifestEntry
 from dreamference.advisor.model_changed_error import CHANGED, ModelChangedError
 from dreamference.advisor.model_hash_error import ModelHashError
@@ -274,10 +275,12 @@ class ModelStore:
             raise ModelChangedError(self.dir)
         for name in parent.relative_to(top).parts:
             self._within.insert(0, self._within[0].subfolder(name))
+            if self._within[0].linked:
+                raise ModelChangedError(self._within[0].path)
             self._go_on()
         return self._within[0]
 
-    def _need_space(self, size: int) -> None:
+    def _need_space(self, size: int, action: str) -> None:  # action: "download" or "make"
         folder = next(path for path in (self.dir, *self.dir.parents) if path.is_dir())
         free = shutil.disk_usage(folder).free
         if size > free:
@@ -285,6 +288,43 @@ class ModelStore:
                 f"{size / GB:.1f} GB are still to {action}, and the disk of {folder} "
                 f"has {free / GB:.1f} GB free"
             )
+
+    def checkpoint(
+        self,
+        source: ModelSource,
+        directory: Path,
+        entries: list[ManifestEntry],
+        wanted: ManifestEntry | None,
+    ) -> None:
+        """Keeps only the requested pinned shard, or retires the last one when packing ends."""
+        self._damaged = {}
+        with self._watched():
+            folder = self._enter(self.dir.resolve() / directory)
+            self._retire_shards(folder, entries, wanted)
+            if wanted is None:
+                for inner, outer in pairwise(self._within):
+                    outer.delete_folder(inner)
+            elif not self._verify(wanted):
+                self._download(source, wanted, folder.path / Path(wanted.name).name)
+
+    def _retire_shards(
+        self, folder: KnownFolder, entries: list[ManifestEntry], wanted: ManifestEntry | None
+    ) -> None:
+        """Checks a shard when resuming, or uses its recorded identity from this setup."""
+        pins = {Path(entry.name).name: entry for entry in entries}
+        for path in folder.path.iterdir():
+            entry = pins.get(path.name)
+            if entry is None or path.is_symlink() or not path.is_file():
+                raise ModelChangedError(path)
+            if entry == wanted:
+                continue
+            seen = self._verified.get(entry.name)
+            if seen is None:
+                if not self._verify(entry):
+                    raise ModelChangedError(path)
+                seen = self._verified[entry.name]
+            folder.discard_verified(path.name, seen)
+            del self._verified[entry.name]
 
     def _write(self, source: ModelSource, entry: ManifestEntry, own: OwnFile, path: Path) -> str:
         """Writes what the source sends, whose errors are not the file's; the hash of it all."""
@@ -363,8 +403,11 @@ class ModelStore:
         size = sum(entry.size for entry in missing)
         if missing:
             total = sum(entry.size for entry in wanted)
-            say(f"The model takes {total / GB:.1f} GB on this box; {size / GB:.1f} GB to download.")
-            self._need_space(size)
+            action, scratch = "download", 0
+            if isinstance(source, MakingSource):
+                action, scratch = "make", source.scratch(missing)
+            say(f"The model takes {total / GB:.1f} GB on this box; {size / GB:.1f} GB to {action}.")
+            self._need_space(size + scratch, action)
             before()
         for entry in missing:
             self.require_intact()

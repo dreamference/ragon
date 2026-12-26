@@ -246,6 +246,20 @@ class KnownFolder:
         except OSError:
             self.problems.append(MOVED.format(path=path, aside=aside))
 
+    def discard_verified(self, name: str, expected: Mark) -> None:
+        """Removes a checkpoint shard only if the entry taken for deletion is the one hashed."""
+        path = self.path / name
+
+        def verified(status: os.stat_result) -> bool:
+            return stat.S_ISREG(status.st_mode) and mark(status) == expected
+
+        if self._handle is None:
+            windows_entry.delete(path, verified)
+        elif aside := self._take(name, verified, self):
+            self._delete_own(aside, verified)
+        if os.path.lexists(path):
+            raise OSError(errno.EBUSY, "the checkpoint entry could not be retired", str(path))
+
     def discard(self, own: OwnFile) -> None:
         """Deletes `own` where it has no name yet, or as its name is taken back; lets go of it."""
         if own.held is None:

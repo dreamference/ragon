@@ -33,6 +33,7 @@ from dreamference.advisor import (
     known_folder,
     link_authorization,
     own_file,
+    windows_access_list,
     windows_entry,
     windows_stage_load,
 )
@@ -540,533 +541,6 @@ def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_pl
         assert set(seen) == {0o600}
 
 
-def purge_beside(monkeypatch, root: Path, is_open: Callable[[Path], bool]) -> None:
-    """The real purge, by another program on Windows: it cannot delete the files that are open."""
-
-    def rmtree(*_, **__):
-        for path in (root / "model").rglob("*"):
-            if path.is_file() and not is_open(path):
-                path.unlink()
-
-    with monkeypatch.context() as patch:
-        patch.setattr(shutil, "rmtree", rmtree)
-        assert not ModelStore(root).purge()
-
-
-def test_nothing_is_added_to_a_store_purged_during_a_download(tmp_path):
-    """#3866: Windows deletes no open file, so a purge leaves the partial one, and its folder."""
-    store = ModelStore(tmp_path, pinned())
-    source = FakeSource()
-    opened = source.open
-
-    def purged_midway(name):
-        if source.served:
-            for path in store.dir.rglob("*"):
-                if path.is_file() and path.suffix != ".part":
-                    path.unlink()
-        return opened(name)
-
-    source.open = purged_midway
-    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
-        store.fetch(source, 0)
-    assert [path for path in store.dir.rglob("*") if path.is_file()] == []
-
-
-@pytest.mark.parametrize(
-    "when", ["before the manifest", "in the first file", "after its last byte"]
-)
-def test_a_purge_by_another_program_ends_a_download_into_an_empty_store(
-    tmp_path, monkeypatch, when
-):
-    """#3866: the first download has verified nothing yet, and Windows leaves its open file."""
-    store, source = ModelStore(tmp_path, pinned()), FakeSource()
-    manifest, opened = source.manifest, source.open
-
-    def purge():
-        purge_beside(monkeypatch, tmp_path, lambda path: path.name.startswith(".w.bin."))
-
-    def manifest_purged():
-        if when == "before the manifest":
-            assert ModelStore(tmp_path).purge()
-        return manifest()
-
-    def open_purged(name):
-        if when == "in the first file":
-            purge()
-        yield from opened(name)
-        if when == "after its last byte":
-            purge()
-
-    source.manifest, source.open = manifest_purged, open_purged
-    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
-        store.fetch(source, 0)
-    assert len(source.served) <= 1 and not store.dir.exists()
-
-
-def test_a_purge_as_a_file_gets_its_name_leaves_nothing(tmp_path, monkeypatch):
-    """#3866: the purge has read the folder before the file is renamed in it, so it misses it."""
-    store = ModelStore(tmp_path, pinned())
-    owner, name = (known_folder, "rename_new")
-    if sys.platform == "win32":
-        owner, name = (windows_entry, "rename")
-    rename, purged = getattr(owner, name), []
-
-    def renamed(*args):
-        if purged or not any(Path(str(each)).name == "w.bin" for each in args):
-            return rename(*args)  # not the model file's own rename
-        purged.append(True)
-        with monkeypatch.context() as patch:
-            patch.setattr(shutil, "rmtree", lambda *a, **k: None)
-            assert not ModelStore(tmp_path).purge()
-        return rename(*args)
-
-    monkeypatch.setattr(owner, name, renamed)
-    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
-        store.fetch(FakeSource(), 0)
-    assert purged and not store.dir.exists()
-
-
-def test_a_purge_while_a_stored_file_is_read_ends_the_setup(tmp_path, monkeypatch):
-    """#3963: Windows leaves the open file; it is not the setup's own, so the next purge has it."""
-    ModelStore(tmp_path, pinned()).fetch(FakeSource(), 0)
-    store, sha256 = ModelStore(tmp_path, pinned()), ModelStore._sha256
-    read: list[Path] = []
-
-    def purged(path):
-        read.append(path)
-        purge_beside(monkeypatch, tmp_path, lambda other: other == path)
-        return sha256(path)
-
-    monkeypatch.setattr(ModelStore, "_sha256", staticmethod(purged))
-    source = FakeSource()
-    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
-        store.fetch(source, 0)
-    assert source.served == []
-    assert len(read) == 1 and [p for p in store.dir.rglob("*") if p.is_file()] == read
-    assert ModelStore(tmp_path).purge() and not store.dir.exists()
-
-
-def test_a_cancelled_download_leaves_what_a_newer_setup_stored(tmp_path):
-    """#3866: a setup that was purged deletes only its own files, not those of the next setup."""
-    store, source = ModelStore(tmp_path, pinned()), FakeSource()
-    opened = source.open
-
-    def purged_and_set_up_again(name):
-        ModelStore(tmp_path).purge()
-        ModelStore(tmp_path, pinned()).fetch(FakeSource(), 0)
-        return opened(name)
-
-    source.open = purged_and_set_up_again
-    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
-        store.fetch(source, 0)
-    left = {p.relative_to(store.dir).as_posix() for p in store.dir.rglob("*") if p.is_file()}
-    assert left == {"half0/w.bin", "common/tok.json"}
-
-
-@pytest.mark.parametrize("there", [True, False])
-def test_a_refused_manifest_leaves_the_model_folder_as_it_was(tmp_path, there):
-    store = ModelStore(tmp_path, "0" * 64)
-    if there:  # empty, and perhaps with access rights of its own
-        store.dir.mkdir()
-    with pytest.raises(ModelHashError):
-        store.fetch(FakeSource(), 0)
-    assert store.dir.exists() is there and not list(tmp_path.glob("model/*"))
-
-
-@pytest.mark.parametrize("corrupt", [None, "half0/w.bin"])
-def test_a_download_leaves_only_the_model(tmp_path, corrupt):
-    store = ModelStore(tmp_path, pinned())
-    with pytest.raises(ModelHashError) if corrupt else contextlib.nullcontext():
-        store.fetch(FakeSource(corrupt), 0)
-    left = {p.relative_to(store.dir).as_posix() for p in store.dir.rglob("*") if p.is_file()}
-    assert left == (set() if corrupt else {"half0/w.bin", "common/tok.json"})
-
-
-class ByHandle:
-    """Stands in for what Windows does through a handle, which this system has not.
-
-    Only the order of the steps is real, and that each acts on the entry that is open.
-    """
-
-    @staticmethod
-    def is_open(path: Path) -> bool:
-        for fd in range(512):
-            with contextlib.suppress(OSError):
-                if os.path.samestat(os.fstat(fd), path.lstat()):
-                    return True
-        return False
-
-    @staticmethod
-    def create(path: Path) -> int:
-        return os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
-
-    @staticmethod
-    def take(path: Path, ours: Callable[[os.stat_result], bool]) -> int | None:
-        itself = os.O_PATH | os.O_NOFOLLOW if sys.platform == "linux" else os.O_SYMLINK
-        fd = os.open(path, itself)  # a link itself, not what it leads to
-        if ours(path.lstat()):
-            return fd
-        os.close(fd)
-        return None
-
-    @staticmethod
-    @contextlib.contextmanager
-    def held(path: Path) -> Iterator[os.stat_result]:
-        yield path.lstat()
-
-    @staticmethod
-    def settle(path: Path, fd: int) -> None:
-        assert os.path.samestat(os.fstat(fd), path.lstat())
-
-    @staticmethod
-    def rename(fd: int, path: Path, target: Path) -> None:
-        assert os.path.samestat(os.fstat(fd), path.lstat())
-        if os.path.lexists(target):
-            raise FileExistsError(errno.EEXIST, "it is there", str(target))
-        path.rename(target)
-
-    @staticmethod
-    def dispose(path: Path, fd: int) -> None:
-        assert os.path.samestat(os.fstat(fd), path.lstat())
-        path.rmdir() if path.is_dir() else path.unlink()
-
-    @classmethod
-    def delete(cls, path: Path, ours: Callable[[os.stat_result], bool]) -> None:
-        if (fd := cls.take(path, ours)) is not None:
-            try:
-                cls.dispose(path, fd)
-            finally:
-                os.close(fd)
-
-
-@pytest.fixture(params=["held open", "by name"])
-def way(monkeypatch, request) -> str:
-    """How a clean-up acts: through held folders, or through handles of the entries (Windows)."""
-    if request.param == "by name":
-        monkeypatch.setattr(known_folder, "PINS", False)
-        if sys.platform != "win32":
-            for name in ("create", "take", "held", "settle", "rename", "dispose", "delete"):
-                monkeypatch.setattr(windows_entry, name, getattr(ByHandle, name), raising=False)
-    elif not known_folder.PINS:
-        pytest.skip("Windows holds no folder open")
-    return request.param
-
-
-def _only_empty_private_folders(root: Path, said: str) -> None:
-    """What a clean-up may leave of its own: folders with nothing in them, named to the user."""
-    left = list(root.rglob(".setup-*"))
-    assert all(path.is_dir() and not list(path.iterdir()) for path in left)
-    assert all(f"{path} stays" in said for path in left)
-    assert os.name == "posix" or not left
-
-
-def _their_files(env) -> dict[str, bytes]:
-    """What `linked_model` puts behind the link: a whole model and a file of its owner."""
-    return {
-        ".setup-running.theirs.tmp": b"",
-        "notes.txt": b"keep",
-        "half0/w.bin": env.source.blobs["half0/w.bin"],
-        "common/tok.json": env.source.blobs["common/tok.json"],
-    }
-
-
-@pytest.fixture
-def linked_model(env, tmp_path, way) -> dict[str, bytes]:
-    """The model folder leads elsewhere, to a whole model and files that are not the Advisor's."""
-    theirs, files = tmp_path / "theirs", _their_files(env)
-    (theirs / "empty").mkdir(parents=True)
-    for name, data in files.items():
-        (theirs / name).parent.mkdir(exist_ok=True)
-        (theirs / name).write_bytes(data)
-    env.root.mkdir()
-    link_or_copy(env.root / "model", theirs)  # a junction where Windows refuses symbolic links
-    return files
-
-
-def _behind(folder: Path) -> dict[str, bytes]:
-    files = [path for path in folder.rglob("*") if path.is_file()]
-    return {path.relative_to(folder).as_posix(): path.read_bytes() for path in files}
-
-
-UNTRUSTED_MOUNT_POINT = 448  # Windows' ERROR_UNTRUSTED_MOUNT_POINT
-
-
-@functools.cache
-def _junctions_followed() -> bool:
-    """Whether this process may go through a folder link that this account made; asked once.
-
-    Windows refuses a junction that an ordinary account made to a program that the ssh service
-    started (WinError 448); a desktop session, and every other system, goes through it.
-    """
-    with tempfile.TemporaryDirectory() as folder:
-        link, target = Path(folder) / "link", Path(folder) / "target"
-        target.mkdir()
-        link_or_copy(link, target)  # as `linked_model` makes the model folder
-        try:
-            list(link.iterdir())
-        except OSError as error:
-            if getattr(error, "winerror", None) != UNTRUSTED_MOUNT_POINT:
-                raise
-            return False
-        finally:
-            _unlink(link)
-    return True
-
-
-def _refused_behind_the_link(env, capsys, code: int, *never: list, scm=None, behind=None) -> None:
-    """Where the system will not go through the link, the setup refused it and touched nothing.
-
-    Nothing was downloaded, loaded, registered or granted, and no step in `never` came; the link
-    is there and everything behind it is as it was (`behind`, else what `linked_model` put there);
-    the refusal names the link, why and what stays.
-    """
-    link, theirs, said = env.root / "model", env.root.parent / "theirs", capsys.readouterr().out
-    files = _their_files(env) if behind is None else behind
-    assert code == 1 and not any(never)
-    assert f"The model could not be fetched: [WinError {UNTRUSTED_MOUNT_POINT}]" in said
-    assert f"{str(link)!r}. Nothing was switched." in said
-    assert f"What stays in {env.root}: " in said and "model (a link; its contents could not" in said
-    assert env.engine.loaded_half is None and env.source.served == []
-    assert not AdvisorState.read(env.root).installed
-    assert is_link(link) and _behind(theirs) == files and (theirs / "empty").is_dir()
-    assert not list(env.root.glob(".setup-running.*"))
-    if scm is not None:
-        assert not scm.grants and scm.image is None and not scm.running and not _starts(scm)
-
-
-def test_a_purge_deletes_nothing_behind_a_linked_model_folder(env, linked_model, tmp_path, capsys):
-    """#3963: the purge refuses a link, and then nothing that it leads to may be gone."""
-    assert run(env, "remove", "--purge") == 1
-    assert "not all of the model could be deleted" in capsys.readouterr().out
-    assert _behind(tmp_path / "theirs") == linked_model
-    assert (tmp_path / "theirs/empty").is_dir()
-
-
-def test_a_setup_purged_beside_a_linked_model_folder_deletes_nothing_behind_it(
-    env, linked_model, tmp_path, monkeypatch, capsys
-):
-    """#3963: the setup that is ended cleans up after the purge, and the purge refused the link."""
-    sha256, removed = ModelStore._sha256, []
-
-    def purged(path):
-        removed.append(run(env, "remove", "--purge"))
-        return sha256(path)
-
-    monkeypatch.setattr(ModelStore, "_sha256", staticmethod(purged))
-    code = run(env, "setup", "--half", "0", "--peer", "p")
-    if not _junctions_followed():
-        _refused_behind_the_link(env, capsys, code, removed)
-        return
-    assert code == 1 and removed == [1] and CHANGED in capsys.readouterr().out
-    assert env.engine.loaded_half is None and env.source.served == []
-    assert _behind(tmp_path / "theirs") == linked_model
-    assert (tmp_path / "theirs/empty").is_dir()
-
-
-def _unlink(link: Path) -> None:
-    """Takes a link to a folder away, also a junction, and nothing behind it."""
-    try:
-        link.unlink()
-    except PermissionError:
-        link.rmdir()
-
-
-def _cancelled(env, monkeypatch, change: Callable) -> list[int]:
-    """Sets up; as the first stored file is read, `change` runs, which purges. The purges' exits."""
-    sha256, removed = ModelStore._sha256, []
-
-    def changed(path):
-        if not removed:
-            change(lambda: removed.append(run(env, "remove", "--purge")))
-        return sha256(path)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(ModelStore, "_sha256", staticmethod(changed))
-        assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert env.engine.loaded_half is None and env.source.served == []
-    assert not AdvisorState.read(env.root).installed
-    return removed
-
-
-def _other_folder(folder: Path) -> dict[str, bytes]:
-    """Somebody's own folder: a file with the name of a model file, and an empty folder."""
-    (folder / "half0").mkdir(parents=True)
-    (folder / "empty").mkdir()
-    (folder / "half0/w.bin").write_bytes(b"mine")
-    return _behind(folder)
-
-
-@pytest.mark.parametrize("first", ["the link goes", "the purge"])
-def test_a_link_taken_away_while_a_setup_reads_keeps_the_model_behind_it(
-    env, linked_model, tmp_path, monkeypatch, capsys, first
-):
-    """#3963: without the link nothing says any more that the files were not the Advisor's."""
-    link = env.root / "model"
-
-    def change(purge):
-        if first == "the purge":
-            purge()
-        _unlink(link)
-        if first == "the link goes":
-            purge()
-
-    removed = _cancelled(env, monkeypatch, change)
-    if not _junctions_followed():
-        _refused_behind_the_link(env, capsys, 1, removed)
-        return
-    assert removed == [1 if first == "the purge" else 0]
-    assert _behind(tmp_path / "theirs") == linked_model
-    assert (tmp_path / "theirs/empty").is_dir() and not os.path.lexists(link)
-    out = capsys.readouterr().out
-    assert CHANGED in out and f"{link} is not the folder" in out
-
-
-def test_a_link_replaced_by_a_folder_while_a_setup_reads_keeps_both(
-    env, linked_model, tmp_path, monkeypatch, capsys
-):
-    """#3963: neither the model behind the former link nor the new folder is the setup's."""
-    link, mine = env.root / "model", {}
-
-    def change(purge):
-        purge()
-        _unlink(link)
-        mine.update(_other_folder(link))
-
-    removed = _cancelled(env, monkeypatch, change)
-    if not _junctions_followed():
-        _refused_behind_the_link(env, capsys, 1, removed, mine)
-        return
-    assert removed == [1]
-    assert _behind(tmp_path / "theirs") == linked_model and _behind(link) == mine
-    assert (tmp_path / "theirs/empty").is_dir() and (link / "empty").is_dir()
-    out = capsys.readouterr().out
-    assert CHANGED in out and f"{link} is not the folder" in out
-
-
-@pytest.mark.parametrize("linked", [True, False], ids=["link to another", "plain folder"])
-def test_a_model_folder_replaced_by_another_while_a_setup_reads_keeps_both(
-    env, linked_model, tmp_path, monkeypatch, capsys, linked
-):
-    """#3963: the very file that was read may lie in the new folder; it is still not the setup's."""
-    model, theirs, aside = env.root / "model", tmp_path / "theirs", tmp_path / "aside"
-    if not linked:
-        _unlink(model)
-        shutil.copytree(theirs, model)
-    whole = _behind(theirs)
-
-    def change(purge):
-        if linked:
-            purge()
-            _unlink(model)
-            _other_folder(aside)
-            link_or_copy(model, aside)
-            return
-        model.rename(aside)
-        purge()
-        (model / "half0").mkdir(parents=True)
-        (model / "empty").mkdir()
-        (aside / "half0/w.bin").rename(model / "half0/w.bin")
-
-    removed = _cancelled(env, monkeypatch, change)
-    if linked and not _junctions_followed():
-        _refused_behind_the_link(env, capsys, 1, removed)
-        return
-    assert removed == [1 if linked else 0]
-    assert _behind(theirs) == whole == linked_model
-    assert (model / "half0/w.bin").read_bytes() == (b"mine" if linked else whole["half0/w.bin"])
-    assert all((folder / "empty").is_dir() for folder in (theirs, aside, model))
-    assert linked or len(_behind(aside)) == len(whole) - 1
-    out = capsys.readouterr().out
-    assert CHANGED in out and f"{model} is not the folder" in out
-
-
-@pytest.mark.parametrize("damaged", [False, True], ids=["missing file", "damaged file"])
-@pytest.mark.parametrize("when", ["at its first byte", "after its last byte"])
-def test_a_link_taken_away_during_a_download_leaves_the_model_behind_it_as_it_was(
-    env, linked_model, tmp_path, capsys, when, damaged
-):
-    """#3963: the partial file is the setup's own and goes; no other file changes."""
-    theirs, link = tmp_path / "theirs", env.root / "model"
-    (theirs / "common/tok.json").unlink()
-    if damaged:
-        (theirs / "common/tok.json").write_bytes(b"damaged")
-    before, opened, removed = _behind(theirs), env.source.open, []
-
-    def change():
-        _unlink(link)
-        removed.append(run(env, "remove", "--purge"))
-
-    def changed(name):
-        if when == "at its first byte":
-            change()
-        yield from opened(name)
-        if when == "after its last byte":
-            change()
-
-    env.source.open = changed
-    code = run(env, "setup", "--half", "0", "--peer", "p")
-    if not _junctions_followed():
-        _refused_behind_the_link(env, capsys, code, removed, behind=before)
-        return
-    assert code == 1 and _behind(theirs) == before and (theirs / "empty").is_dir()
-    assert removed == [0] and CHANGED in capsys.readouterr().out
-    assert env.engine.loaded_half is None and not os.path.lexists(link)
-
-
-def test_a_folder_made_anew_after_a_purge_is_left_by_the_setup_that_it_ended(env, capsys):
-    """#3963: its empty folders are not the setup's, also where the system reuses their numbers."""
-    model, manifest, removed = env.root / "model", env.source.manifest, []
-    model.mkdir(parents=True)
-
-    def changed():
-        if not removed:
-            removed.append(run(env, "remove", "--purge"))
-            (model / "empty").mkdir(parents=True)
-            (model / "half0").mkdir()
-        return manifest()
-
-    env.source.manifest = changed
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert sorted(path.name for path in model.rglob("*")) == ["empty", "half0"]
-    assert removed == [0] and CHANGED in capsys.readouterr().out
-    assert env.source.served == []
-
-
-@pytest.mark.parametrize("when", ["while a file is read", "after the fetch"])
-def test_a_model_folder_exchanged_without_a_purge_ends_the_setup(
-    env, linked_model, tmp_path, monkeypatch, capsys, when
-):
-    """#3963: the engine would start with files that nobody verified."""
-    link, sha256, fetch = env.root / "model", ModelStore._sha256, ModelStore.fetch
-    mine: dict[str, bytes] = {}
-
-    def exchange():
-        if not mine:
-            _unlink(link)
-            mine.update(_other_folder(link))
-
-    def read(path):
-        if when == "while a file is read":
-            exchange()
-        return sha256(path)
-
-    def fetched(store, *args):
-        names = fetch(store, *args)
-        exchange()
-        return names
-
-    monkeypatch.setattr(ModelStore, "_sha256", staticmethod(read))
-    monkeypatch.setattr(ModelStore, "fetch", fetched)
-    code = run(env, "setup", "--half", "0", "--peer", "p")
-    if not _junctions_followed():
-        _refused_behind_the_link(env, capsys, code, mine)
-        return
-    assert code == 1 and f"{CHANGED} (model folder: {link})" in capsys.readouterr().out
-    assert env.engine.loaded_half is None and env.source.served == []
-    assert _behind(tmp_path / "theirs") == linked_model and _behind(link) == mine
-    assert (link / "empty").is_dir() and not list(env.root.glob(".setup-running.*"))
-
-
 @pytest.fixture
 def read_only_model(env, monkeypatch) -> Iterator[Path]:
     """A whole model in a folder that refuses every change, also to an administrator."""
@@ -1111,1819 +585,6 @@ def test_a_setup_reuses_a_whole_model_that_it_may_only_read(
     assert "already here, hashes match" in capsys.readouterr().out
     assert env.source.served == [] and AdvisorState.read(env.root).installed
     assert not list(env.root.glob(".setup-running.*"))
-
-
-def test_a_purge_ends_a_setup_that_reads_a_read_only_model(
-    env, read_only_model, monkeypatch, capsys
-):
-    """#3971: the purge can delete nothing there, and it still ends the setup."""
-    sha256, removed = ModelStore._sha256, []
-
-    def purged(path):
-        removed.append(run(env, "remove", "--purge"))
-        return sha256(path)
-
-    monkeypatch.setattr(ModelStore, "_sha256", staticmethod(purged))
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert removed == [1] and CHANGED in capsys.readouterr().out
-    assert env.engine.loaded_half is None and len(model_files(env)) == 2
-
-
-# ---- the last step of a clean-up, and of a start (#3963, #4052) ------------------------------
-
-
-def _exchange_at_the_last_step(monkeypatch, path: Path, moved: Path, *, again=False) -> list[str]:
-    """As a clean-up first acts on the entry `path`, somebody has just put another one there.
-
-    With `again`, somebody takes the name once more before the clean-up can put that entry back. On
-    Windows the entry is open by then, and the exchange has to be refused.
-    """
-    done: list[str] = []
-    rename = os.rename
-
-    def another(text: bytes) -> None:
-        path.write_bytes(text) if moved.is_file() else path.mkdir()
-
-    def hooked(real):
-        def call(entry, *args, **options):
-            mine = isinstance(entry, str | Path) and Path(entry).name == path.name
-            if mine and not done:
-                done.append("exchanged")
-                rename(path, moved)
-                another(b"mine")
-            real(entry, *args, **options)
-            if mine and again and done == ["exchanged"]:
-                done.append("again")
-                another(b"mine too")
-
-        return call
-
-    if sys.platform != "win32":
-        for name in ("rename", "unlink", "rmdir"):
-            monkeypatch.setattr(os, name, hooked(getattr(os, name)))
-        return done
-    dispose = windows_entry.dispose
-
-    def disposed(entry, fd):
-        if entry == path:
-            with pytest.raises(PermissionError):
-                rename(path, moved)
-            done.append("refused")
-        dispose(entry, fd)
-
-    monkeypatch.setattr(windows_entry, "dispose", disposed)
-    return done
-
-
-def _purged_as_named(env, monkeypatch, then: Callable[[], object]) -> list[int]:
-    """Purges once the first download has its name, too late to see that file; then calls `then`."""
-    go_on, removed = ModelStore._go_on, []
-
-    def purged(store):
-        if store.dir.is_dir() and env.source.served and not removed:
-            stored = store.dir / "half0/w.bin"
-            if stored.is_file() and stored.stat().st_size == len(env.source.blobs["half0/w.bin"]):
-                with monkeypatch.context() as patch:
-                    patch.setattr(shutil, "rmtree", lambda *a, **k: None)
-                    removed.append(run(env, "remove", "--purge"))
-                then()
-        go_on(store)
-
-    monkeypatch.setattr(ModelStore, "_go_on", purged)
-    return removed
-
-
-@pytest.mark.parametrize("entry", ["model/half0/w.bin", "model/half0", "model"])
-def test_an_entry_exchanged_at_its_deletion_is_kept(env, tmp_path, monkeypatch, capsys, entry):
-    """#3963: the check came first and the deletion went by the name, so it took what was there."""
-    path, moved, done = env.root / entry, tmp_path / "moved", []
-
-    def then():
-        done.append(_exchange_at_the_last_step(monkeypatch, path, moved))
-
-    removed = _purged_as_named(env, monkeypatch, then)
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    said = capsys.readouterr().out
-    assert removed == [1] and CHANGED in said
-    assert env.engine.loaded_half is None
-    if sys.platform == "win32":
-        assert done == [["refused"]] and not (env.root / "model").exists()
-        return
-    assert done == [["exchanged"]] and moved.exists()
-    if path.suffix:
-        assert path.read_bytes() == b"mine" and list(path.parent.iterdir()) == [path]
-    else:
-        assert path.is_dir() and not list(path.iterdir())
-    _only_empty_private_folders(env.root, said)
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="nobody can exchange an entry that is open")
-@pytest.mark.parametrize("entry", ["model/half0/w.bin", "model/half0"])
-def test_an_exchanged_entry_whose_name_is_taken_again_is_kept_and_named(
-    env, tmp_path, monkeypatch, capsys, entry
-):
-    """#3963: putting it back may not replace anything either; the setup says where it is."""
-    path, moved = env.root / entry, tmp_path / "moved"
-    _purged_as_named(
-        env,
-        monkeypatch,
-        lambda: _exchange_at_the_last_step(monkeypatch, path, moved, again=True),
-    )
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    [kept] = (env.root / "model").rglob(".setup-*/.*.old")
-    out = capsys.readouterr().out
-    assert f"{path} was exchanged" in out and f"now at {kept}" in out
-    if path.suffix:
-        assert (kept.read_bytes(), path.read_bytes()) == (b"mine", b"mine too")
-    else:
-        assert kept.is_dir() and path.is_dir()
-
-
-def test_nobody_else_can_exchange_the_file_that_is_being_downloaded(env, capsys):
-    """#3963: until it is whole it lies in a folder that only the setup's account can open."""
-    opened, parts = env.source.open, []
-
-    def looked(name):
-        for part in env.root.rglob("*.part"):
-            parts.append(part)
-            if os.name == "posix":
-                assert part.parent.stat().st_mode & 0o777 == 0o700
-                assert not list((env.root / "model/half0").glob("*.part"))
-        yield from opened(name)
-
-    env.source.open = looked
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
-    assert len(parts) == 2 and len(model_files(env)) == 2
-    _only_empty_private_folders(env.root, capsys.readouterr().out)
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="there is no private folder")
-@pytest.mark.parametrize("when", ["after a download", "after a purge"])
-def test_a_folder_put_in_place_of_the_private_one_is_kept(env, tmp_path, monkeypatch, capsys, when):
-    """#3963: the private folder went by its name, and an empty folder of others with it."""
-    moved, mine, removed = tmp_path / "moved", [], []
-
-    def hooked(real):
-        def call(entry, *args, **options):
-            named = Path(entry).name.startswith(".setup-")
-            if named and not mine and (after or when == "after a download"):
-                [path] = (env.root / "model").rglob(Path(entry).name)
-                mine.append((path, 0))
-                path.rename(moved)
-                path.mkdir()
-                mine[0] = (path, path.stat().st_ino)
-            return real(entry, *args, **options)
-
-        return call
-
-    after: list[int] = []
-    if when == "after a purge":
-        removed = _purged_as_named(env, monkeypatch, lambda: after.append(1))
-    with monkeypatch.context() as patch:
-        for name in ("rename", "rmdir"):
-            patch.setattr(os, name, hooked(getattr(os, name)))
-        assert run(env, "setup", "--half", "0", "--peer", "p") == (1 if removed or after else 0)
-    said = capsys.readouterr().out
-    for path, number in mine:
-        assert path.is_dir() and path.stat().st_ino == number
-    assert mine or when == "after a download"  # there it is not even tried
-    left = list(env.root.rglob(".setup-*"))
-    assert mine or (len(left) == 1 and f"{left[0]} stays" in said and not list(left[0].iterdir()))
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="there is no private folder")
-def test_a_purge_that_also_took_the_private_folder_leaves_no_late_file(env, monkeypatch, capsys):
-    """#3866: the file got its name after the purge had read its folder, and could not be deleted."""
-
-    def gone():
-        for path in env.root.rglob(".setup-*"):
-            path.rmdir()
-
-    removed = _purged_as_named(env, monkeypatch, gone)
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert removed == [1] and not (env.root / "model").exists()
-    _only_empty_private_folders(env.root, capsys.readouterr().out)
-
-
-def test_a_file_exchanged_between_its_last_byte_and_its_name_is_not_stored(
-    env, way, tmp_path, monkeypatch, capsys
-):
-    """#3963: the writer was closed, and the rename took whatever had the private name by then."""
-    require, moved, done = ModelStore.require_intact, tmp_path / "moved", []
-
-    def exchanged(store):
-        require(store)
-        for part in [] if done else list(env.root.rglob(".w.bin.*.part")):
-            if way == "by name" and sys.platform != "win32" and ByHandle.is_open(part):
-                done.append("refused")  # as Windows does it
-                continue
-            try:
-                part.rename(moved)
-            except PermissionError:
-                done.append("refused")
-                continue
-            part.write_bytes(b"mine")
-            done.append("exchanged")
-
-    monkeypatch.setattr(ModelStore, "require_intact", exchanged)
-    code = run(env, "setup", "--half", "0", "--peer", "p")
-    stored = env.root / "model/half0/w.bin"
-    if way == "by name":
-        assert (code, done) == (0, ["refused"]) and not moved.exists()
-        assert stored.read_bytes() == env.source.blobs["half0/w.bin"]
-        return
-    assert (code, done) == (1, ["exchanged"]) and CHANGED in capsys.readouterr().out
-    assert not stored.exists() and moved.read_bytes() == env.source.blobs["half0/w.bin"]
-    [mine] = env.root.rglob("*.part")
-    assert mine.read_bytes() == b"mine" and env.engine.loaded_half is None
-
-
-def test_a_model_folder_exchanged_during_its_purge_is_kept(env, tmp_path, monkeypatch, capsys):
-    """#3963: the last deletion of a purge went by the name."""
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
-    model, moved = env.root / "model", tmp_path / "moved"
-    with monkeypatch.context() as patch:
-        done = _exchange_at_the_last_step(patch, model, moved)
-        code = run(env, "remove", "--purge")
-    if sys.platform == "win32":
-        assert (code, done) == (0, ["refused"]) and not model.exists()
-        return
-    assert done == ["exchanged"] and model.is_dir() and not list(moved.iterdir())
-    assert code == 1 and str(model) in capsys.readouterr().out
-
-
-# ---- a purge that cannot tell the setups of it (#3963, #3866) ----------------------------------
-
-RECORD = "model-purges"
-
-
-def _named(path: Path, said: str) -> bool:
-    """Whether the user is told `path`; an error of the system doubles the backslashes of Windows."""
-    return str(path) in said or str(path).replace("\\", "\\\\") in said
-
-
-def _whole_setup(env) -> dict[str, bytes]:
-    """A setup after a purge, so that the record is there too."""
-    assert run(env, "remove", "--purge") == 0 and (env.root / RECORD).is_file()
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
-    env.source.served.clear()
-    return _behind(env.root / "model")
-
-
-@pytest.mark.parametrize("kind", ["a file", "an empty file", "a second name", "a link", "a folder"])
-def test_a_purge_leaves_what_is_not_its_record_and_deletes_nothing(env, tmp_path, capsys, kind):
-    """#3963: it added its number to any file of that name, and it deleted the model all the same."""
-    whole, record = _whole_setup(env), env.root / RECORD
-    mine = tmp_path / "mine"
-    text = {"a file": b"mine", "an empty file": b""}.get(kind, record.read_bytes())
-    mine.write_bytes(text)
-    record.unlink(missing_ok=True)
-    if kind == "a folder":
-        record.mkdir()
-    elif kind == "a second name":
-        record.hardlink_to(mine)
-    elif kind == "a link":
-        try:
-            record.symlink_to(mine)
-        except OSError:
-            pytest.skip("this account may not make symbolic links")
-    else:
-        record.write_bytes(text)
-    capsys.readouterr()
-    assert run(env, "remove", "--purge") == 1
-    said = capsys.readouterr().out
-    assert "Nothing was removed" in said and _named(record, said)
-    assert _behind(env.root / "model") == whole and mine.read_bytes() == text
-    assert record.is_dir() if kind == "a folder" else record.read_bytes() == text
-    assert env.engine.loaded_half == 0 and AdvisorState.read(env.root).installed
-    assert run(env, "remove") == 0  # without the purge it needs no record
-
-
-def _purge_without_room(env, monkeypatch) -> int:
-    """`remove --purge` on a full disk: the record can neither be made nor added to."""
-    record, no_room = env.root / RECORD, OSError(errno.ENOSPC, "No space left on device")
-    write, os_open, create = os.write, os.open, known_folder.KnownFolder.create
-
-    def written(fd, data):
-        if record.exists() and os.path.samestat(os.fstat(fd), record.stat()):
-            raise no_room
-        return write(fd, data)
-
-    def opened(path, flags, *args, **options):
-        if flags & os.O_CREAT and Path(path).name == RECORD and not record.exists():
-            raise no_room
-        return os_open(path, flags, *args, **options)
-
-    def made(folder, name):
-        if name == RECORD:
-            raise no_room
-        return create(folder, name)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "write", written)
-        patch.setattr(os, "open", opened)
-        patch.setattr(known_folder.KnownFolder, "create", made)
-        return run(env, "remove", "--purge")
-
-
-@pytest.fixture(params=["there", "missing"])
-def stored(env, request) -> dict[str, bytes]:
-    """A whole setup, with and without the record of an earlier purge."""
-    whole = _whole_setup(env)
-    if request.param == "missing":
-        (env.root / RECORD).unlink()
-    return whole
-
-
-def test_a_purge_that_cannot_write_its_record_deletes_nothing(env, stored, monkeypatch, capsys):
-    """#3963: the model went, and nobody had been told."""
-    assert _purge_without_room(env, monkeypatch) == 1
-    said = capsys.readouterr().out
-    assert "Nothing was removed" in said and "No space left" in said
-    assert _named(env.root / RECORD, said)  # the system's error has no path (#3963)
-    assert _behind(env.root / "model") == stored
-    assert env.engine.loaded_half == 0 and AdvisorState.read(env.root).installed
-
-
-def test_a_setup_beside_a_purge_that_cannot_write_its_record_ends_well(
-    env, stored, monkeypatch, capsys
-):
-    """#3866: the setup was not told and went on, and the model went all the same."""
-    (env.root / "model/half0/w.bin").unlink()
-    opened, removed = env.source.open, []
-
-    def during(name):
-        data = b"".join(opened(name))
-        yield data[:1]
-        removed.append(_purge_without_room(env, monkeypatch))
-        yield data[1:]
-
-    env.source.open = during
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
-    said = capsys.readouterr().out
-    assert removed == [1] and "Nothing was removed" in said and _named(env.root / RECORD, said)
-    assert _behind(env.root / "model") == stored
-    assert env.engine.loaded_half == 0 and AdvisorState.read(env.root).installed
-
-
-def test_a_record_exchanged_as_it_is_written_ends_the_purge(env, tmp_path, monkeypatch, capsys):
-    """#3963: the number went to a file that no setup reads, so nobody was told."""
-    whole, record = _whole_setup(env), env.root / RECORD
-    write, done = os.write, []
-
-    def written(fd, data):
-        if not done and os.path.samestat(os.fstat(fd), record.stat()):
-            done.append(True)
-            try:
-                record.rename(tmp_path / "moved")
-            except PermissionError:
-                pytest.skip("Windows lets nobody move a file that is open")
-            record.write_bytes(b"mine")
-        return write(fd, data)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "write", written)
-        assert run(env, "remove", "--purge") == 1
-    assert done and "Nothing was removed" in capsys.readouterr().out
-    assert _behind(env.root / "model") == whole and record.read_bytes() == b"mine"
-
-
-def test_a_record_that_fails_after_the_removal_began_keeps_the_model(env, monkeypatch, capsys):
-    """#3963: the second notice comes right before the deletion, and without it nothing goes."""
-    whole, turn = _whole_setup(env), AdvisorState.forget_setup
-
-    def forgotten(state):
-        (env.root / RECORD).unlink(missing_ok=True)
-        (env.root / RECORD).write_bytes(b"mine")
-        turn(state)
-
-    monkeypatch.setattr(AdvisorState, "forget_setup", forgotten)
-    assert run(env, "remove", "--purge") == 1
-    assert "the model was kept" in capsys.readouterr().out
-    assert _behind(env.root / "model") == whole and (env.root / RECORD).read_bytes() == b"mine"
-
-
-def test_a_setup_does_not_begin_while_no_purge_could_tell_it(env, capsys):
-    """#3963: a file that is not the record is not read as one, nor changed."""
-    env.root.mkdir()
-    (env.root / RECORD).write_bytes(b"mine")
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert "not the Advisor's record" in capsys.readouterr().out and env.source.served == []
-    assert (env.root / RECORD).read_bytes() == b"mine" and env.engine.loaded_half is None
-
-
-# ---- only a real folder goes, every refusal names its path, and what stays is told (#3963) -------
-
-
-def _put(kind: str, path: Path, tmp_path: Path) -> Callable[[], bool]:
-    """Puts something that is no folder at `path`; the answer tells whether it is as it was."""
-    mine = tmp_path / "mine"
-    if kind == "a file":
-        path.write_bytes(b"mine")
-        return lambda: path.is_file() and path.read_bytes() == b"mine"
-    if kind == "a link to a file":
-        mine.write_bytes(b"mine")
-    try:
-        path.symlink_to(mine)
-    except OSError:
-        pytest.skip("this account may not make symbolic links")
-    return lambda: path.is_symlink() and mine.exists() == (kind == "a link to a file")
-
-
-NO_FOLDER = ["a file", "a link to a file", "a link to nothing"]
-
-
-@pytest.mark.usefixtures("way")
-@pytest.mark.parametrize("kind", NO_FOLDER)
-def test_a_purge_keeps_what_is_no_folder_and_names_it(env, tmp_path, capsys, kind):
-    """#3963: on Windows a file that had the model folder's name was deleted with it."""
-    env.root.mkdir()
-    model = env.root / "model"
-    kept = _put(kind, model, tmp_path)
-    assert run(env, "remove", "--purge") == 1
-    said = capsys.readouterr().out
-    assert kept() and f"{model} is not a folder of its own" in said
-    assert "the model was deleted" not in said
-
-
-@pytest.mark.parametrize("kind", NO_FOLDER)
-def test_a_purge_asks_the_entry_that_it_opened(env, way, tmp_path, monkeypatch, capsys, kind):
-    """#3963: the folder is exchanged after every look at its name, right before it is opened."""
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
-    model, moved, kept = env.root / "model", tmp_path / "moved", []
-
-    def exchanged(real):
-        def call(path, *args, **options):
-            if Path(path).name == "model" and not kept:
-                model.rename(moved)
-                kept.append(_put(kind, model, tmp_path))
-            return real(path, *args, **options)
-
-        return call
-
-    owner, name = (os, "open") if way == "held open" else (windows_entry, "take")
-    with monkeypatch.context() as patch:
-        patch.setattr(owner, name, exchanged(getattr(owner, name)))
-        assert run(env, "remove", "--purge") == 1
-    [as_it_was] = kept
-    assert as_it_was() and f"{model} is not a folder of its own" in capsys.readouterr().out
-    assert len([path for path in moved.rglob("*") if path.is_file()]) == 2
-
-
-@pytest.mark.usefixtures("way")
-def test_a_file_in_place_of_a_folder_of_the_model_is_never_taken_for_one(env, capsys):
-    """#3963: on Windows it was known as a folder, and an ended setup deletes its folders."""
-    model = env.root / "model"
-    model.mkdir(parents=True)
-    (model / "half0").write_bytes(b"mine")
-    with pytest.raises(NotADirectoryError):
-        known_folder.KnownFolder(model / "half0")
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert _named(model / "half0", capsys.readouterr().out)
-    assert (model / "half0").read_bytes() == b"mine" and env.engine.loaded_half is None
-
-
-@pytest.mark.usefixtures("way")
-def test_a_folder_that_a_file_replaced_is_not_deleted_as_that_folder(env):
-    """#3963: the number alone does not show a folder; a system gives it to the next entry."""
-    env.root.mkdir()
-    outer = known_folder.KnownFolder(env.root)
-    inner = outer.subfolder("half0")
-    (env.root / "half0").rmdir()
-    (env.root / "half0").write_bytes(b"mine")
-    status = (env.root / "half0").stat()
-    inner.numbers = status.st_dev, status.st_ino
-    outer.delete_folder(inner)
-    inner.close()
-    outer.close()
-    assert (env.root / "half0").read_bytes() == b"mine"
-
-
-def test_a_setup_that_cannot_read_the_record_names_it(env, monkeypatch, capsys):
-    """#3963: a read error of the system has no path either."""
-    _whole_setup(env)
-    record, read = env.root / RECORD, os.read
-
-    def broken(fd, size):
-        if os.path.samestat(os.fstat(fd), record.stat()):
-            raise OSError(errno.EIO, "Input/output error")
-        return read(fd, size)
-
-    capsys.readouterr()
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "read", broken)
-        assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    said = capsys.readouterr().out
-    assert "Input/output error" in said and _named(record, said)
-
-
-@pytest.mark.usefixtures("way")
-def test_a_full_disk_during_a_download_names_the_file(env, monkeypatch, capsys):
-    """#3963: a write error of the system has no path, and an entry of a held folder only a name."""
-
-    class Full(io.BytesIO):
-        def write(self, data):
-            raise OSError(errno.ENOSPC, "No space left on device")
-
-    writer = own_file.OwnFile.writer
-
-    def full(own):
-        writer(own).close()
-        return Full()
-
-    monkeypatch.setattr(own_file.OwnFile, "writer", full)
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    said = capsys.readouterr().out
-    assert "No space left" in said and _named(env.root / "model/half0/w.bin", said)
-    assert model_files(env) == []
-
-
-def _what_is_there(env) -> set[str]:
-    """Every entry of the Advisor's folder, and in the model folder all that is not the model's."""
-    model = env.root / "model"
-    there = {path.name for path in env.root.iterdir()}
-    return there | {f"model/{path.name}" for path in model.glob(".*")}
-
-
-def test_setup_and_removal_name_everything_that_stays(env, way, capsys):
-    """#3963: a purge left its record without a word. This is the complete set, step by step."""
-    always = {"link.lock", "state.json"}
-    linked = {"link.key", "link.peers", "link.bind"}
-    own = {".setup-private"} if way == "held open" else set()  # Windows needs none
-    purged = always | own | {RECORD}
-    whole = {"model"} | {f"model/{name}" for name in own}
-    setup, remove = ("setup", "--half", "0", "--peer", "p"), ("remove",)
-    for step, stays in (
-        (setup, always | linked | whole),
-        (remove, always | whole),
-        ((*remove, "--purge"), purged),
-        ((*remove, "--purge"), purged),
-        (setup, purged | linked | whole),
-        ((*remove, "--purge"), purged),
-    ):
-        capsys.readouterr()
-        assert run(env, *step) == 0
-        assert _what_is_there(env) == stays, step
-        [line] = [
-            line for line in capsys.readouterr().out.splitlines() if f" in {env.root}: " in line
-        ]
-        named = {
-            each.split(" (")[0] for each in line.split(f" in {env.root}: ")[1][:-1].split(", ")
-        }
-        assert named == stays, step
-        assert (RECORD in stays) == ("tells a setup that still runs" in line)
-    assert not (env.root / RECORD).is_dir() and not list(env.root.glob(".setup-*/*"))
-
-
-def _closed(folder: Path, closes: list[tuple[str, str]]) -> None:
-    """The system refuses to list `folder` from now on, until the test ends."""
-    if sys.platform == "win32":
-        closes.append((str(folder), "/deny"))
-        REAL_RUN(["icacls.exe", str(folder), "/deny", "*S-1-1-0:(RD)"], check=True)
-    elif os.geteuid() == 0:
-        pytest.skip("the administrator may list every folder")
-    else:
-        closes.append((str(folder), ""))
-        folder.chmod(0o300)  # what is in it can still be reached by its name
-
-
-@pytest.fixture
-def closes() -> Iterator[list[tuple[str, str]]]:
-    folders: list[tuple[str, str]] = []
-    yield folders
-    for folder, denied in folders:
-        if denied:
-            REAL_RUN(["icacls.exe", folder, "/remove:d", "*S-1-1-0"], check=True)
-        else:
-            Path(folder).chmod(0o700)
-
-
-UNLISTED = "its contents could not be read"
-REFUSED = UNLISTED + ": {why}"
-WHAT_STAYS = {  # what lies at the name, and what the user reads in brackets behind it
-    "an empty folder of the setup": "empty; the next setup uses it again",
-    "an empty folder that others can change": "empty",
-    "a folder with something in it": "not empty",
-    "a file": "a file",
-    "a link": "a link",
-    "a folder that nobody may list": REFUSED,
-}
-
-
-@pytest.mark.parametrize(
-    "place", [".setup-private", ".setup-notes", "model/.setup-private", "model/.setup-notes"]
-)
-@pytest.mark.parametrize("what", list(WHAT_STAYS))
-def test_what_stays_is_told_as_it_was_read(env, tmp_path, capsys, closes, what, place):
-    """#3963: a file, a link and a folder that nobody may list were all said to be empty."""
-    entry = env.root / place
-    entry.parent.mkdir(parents=True)
-    if what in ("a file", "a link"):
-        if what == "a file":
-            entry.write_bytes(b"mine")
-        else:
-            (tmp_path / "mine").mkdir()
-            link_or_copy(entry, tmp_path / "mine")
-    else:
-        entry.mkdir(mode=0o700)
-    if what == "an empty folder that others can change":
-        entry.chmod(0o777)
-    if what in ("a folder with something in it", "a folder that nobody may list"):
-        (entry / "mine").write_bytes(b"mine")
-    if what == "a folder that nobody may list":
-        _closed(entry, closes)
-    told = WHAT_STAYS[what].format(why=os.strerror(errno.EACCES))
-    if what == "an empty folder of the setup" and (entry.name != PRIVATE or not known_folder.PINS):
-        told = "empty"  # no setup uses this one again
-    assert run(env, "remove") == 0
-    there = {place: f" ({told})", "link.lock": "", "state.json": ""}
-    if place.startswith("model/"):
-        there["model"] = ""
-    line = f"What stays in {env.root}: {', '.join(each + there[each] for each in sorted(there))}."
-    out = capsys.readouterr().out
-    if sys.platform == "win32":  # the system says it in the user's language
-        assert line.split(": Perm")[0] in out
-    else:
-        assert line in out.splitlines()
-
-
-@pytest.mark.parametrize("which", ["the root", "the model folder"])
-@pytest.mark.parametrize("command", ["remove", "setup"])
-def test_a_folder_that_cannot_be_listed_is_named(env, monkeypatch, capsys, closes, which, command):
-    """#3963: the folder that nobody could list was left out, as if nothing stayed in it."""
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
-    folder = env.root if which == "the root" else env.root / "model"
-    say = AdvisorService._say_what_stays
-
-    def closed_then(service):
-        _closed(folder, closes)
-        say(service)
-
-    monkeypatch.setattr(AdvisorService, "_say_what_stays", closed_then)
-    capsys.readouterr()
-    again = ("setup", "--half", "0", "--peer", "p") if command == "setup" else (command,)
-    assert run(env, *again) == 0
-    last = capsys.readouterr().out.splitlines()[-1]
-    why = os.strerror(errno.EACCES)
-    if which == "the root":
-        told = f"What stays in {folder} is not known: its contents could not be read: "
-        assert last.startswith(told)
-        assert sys.platform == "win32" or last == f"{told}{why}."
-    else:
-        assert last.startswith(f"What stays in {env.root}: ")
-        assert "model (its contents could not be read: " in last
-        assert sys.platform == "win32" or f"model ({REFUSED.format(why=why)})" in last
-
-
-@pytest.mark.parametrize("command", ["remove", "remove --purge"])
-def test_an_entry_that_nobody_may_look_at_ends_no_report(env, capsys, closes, command):
-    """#3963: a folder may be listed and yet refuse every look at what is in it."""
-    if sys.platform == "win32":
-        pytest.skip("Windows tells of an entry to whoever may list its folder")
-    if os.geteuid() == 0:
-        pytest.skip("the administrator may look at every entry")
-    model = env.root / "model"
-    for folder in (model / ".setup-notes", model / ".setup-private", env.root / ".setup-notes"):
-        folder.mkdir(parents=True, mode=0o700)
-        (folder / "mine").write_bytes(b"mine")
-    closes.append((str(model), ""))
-    model.chmod(0o600)
-    assert run(env, *command.split()) == (1 if "--purge" in command else 0)
-    [line] = [line for line in capsys.readouterr().out.splitlines() if f" in {env.root}: " in line]
-    why = f"it could not be read: {os.strerror(errno.EACCES)}"
-    assert f"model/.setup-notes ({why}), model/.setup-private ({why})" in line
-    assert ", .setup-notes (not empty)" in line or ": .setup-notes (not empty)" in line
-    assert "state.json" in line
-
-
-READS = {  # each read of the report: which one of which entry, and what is told when it fails
-    "a look at an entry": ("lstat", ".setup-notes", 1, "it could not be read"),
-    "the list of an entry": ("iterdir", ".setup-notes", 1, UNLISTED),
-    "the second look at an entry": ("lstat", ".setup-notes", 2, UNLISTED),
-    "a look at an entry of the model": ("lstat", "model/.setup-notes", 1, "it could not be read"),
-    "the list of an entry of the model": ("iterdir", "model/.setup-notes", 1, UNLISTED),
-    "a look at the model": ("lstat", "model", 1, "it could not be read"),
-    "the list of the model": ("iterdir", "model", 1, UNLISTED),
-    "the list of the root": ("iterdir", ".", 1, UNLISTED),
-}
-FAILURES = {
-    "it vanished": FileNotFoundError(errno.ENOENT, "gone"),
-    "it is refused": PermissionError(errno.EACCES, "refused"),
-    "it cannot be read": OSError(errno.EIO, "a broken disk"),
-    "the system gives no words": OSError("an odd one"),
-}
-
-
-@pytest.mark.parametrize("case", [(r, f) for r in READS for f in FAILURES], ids=", ".join)
-def test_no_failed_read_of_one_entry_ends_the_report(env, monkeypatch, capsys, case):
-    """#3963: every read of the report, and every way in which it can fail."""
-    (method, name, turn, told), error = READS[case[0]], FAILURES[case[1]]
-    for folder in (".setup-notes", ".setup-other", "model/.setup-notes", "model/.setup-other"):
-        (env.root / folder).mkdir(parents=True)
-    target, calls = env.root / name, []
-    real, lines = getattr(Path, method), WhatStays.lines
-
-    def fails(path):
-        if path == target:
-            calls.append(path)
-            if len(calls) == turn:
-                raise error
-        return real(path)
-
-    def told_while_it_fails(report):
-        with monkeypatch.context() as patch:
-            patch.setattr(Path, method, fails)
-            return lines(report)
-
-    monkeypatch.setattr(WhatStays, "lines", told_while_it_fails)
-    assert run(env, "remove") == 0
-    assert len(calls) >= turn
-    out = capsys.readouterr().out
-    why = f"{told}: {error.strerror or error}"
-    vanished = isinstance(error, FileNotFoundError)
-    if name == ".":
-        assert ("What stays in" not in out) if vanished else (f"is not known: {why}." in out)
-        return
-    # With the space before it: ".setup-notes" is a part of "model/.setup-notes" too.
-    assert (f" {name} (" not in out) if vanished else (f" {name} ({why})" in out)
-    for other in (".setup-notes", ".setup-other", "model/.setup-notes", "model/.setup-other"):
-        if other != name and not other.startswith(f"{name}/"):
-            assert f" {other} (empty)" in out
-    assert "state.json" in out
-
-
-OTHER_READS = ("the record of the purges", "the list behind a link", "the gate of this profile")
-
-
-@pytest.mark.parametrize("case", [(r, f) for r in OTHER_READS for f in FAILURES], ids=", ".join)
-def test_no_other_failed_read_ends_the_report(tmp_path, monkeypatch, case):
-    """#3963: the three reads that the folders of a set-up box do not all have."""
-    read, error = case[0], FAILURES[case[1]]
-    root, behind, gate = tmp_path / "advisor", tmp_path / "behind", Path.home() / GATE_REL
-    for folder in (root / ".setup-other", behind / ".setup-notes"):
-        folder.mkdir(parents=True)
-    link_or_copy(root / "model", behind)
-    (root / "model-purges").write_text("{}")
-    owner, name, path = {
-        "the record of the purges": (PurgeRecord, "read", None),
-        "the list behind a link": (Path, "iterdir", root / "model"),
-        "the gate of this profile": (Path, "lstat", gate),
-    }[read]
-    real, calls = getattr(owner, name), []
-
-    def fails(self):
-        if path is None or self == path:
-            calls.append(self)
-            raise error
-        return real(self)
-
-    monkeypatch.setattr(owner, name, fails)
-    lines = WhatStays(root, root / "model", lambda: tmp_path / "none").lines()
-    assert calls and ".setup-other (empty)" in lines[0]
-    why, vanished = error.strerror or error, isinstance(error, FileNotFoundError)
-    unread = f"it could not be read: {why}"
-    if read == "the record of the purges":
-        assert (
-            ("model-purges" not in lines[0])
-            if vanished
-            else (f"model-purges ({unread})" in lines[0])
-        )
-    elif read == "the list behind a link":
-        assert f"model (a link{'' if vanished else f'; {UNLISTED}: {why}'})" in lines[0]
-    else:
-        assert lines[1:] == ([] if vanished else [f"What stays in {gate} is not known: {unread}."])
-
-
-@pytest.mark.parametrize("failure", list(FAILURES))
-def test_a_box_whose_folder_is_not_known_ends_no_report(
-    env, windows_scm, windows_setup, monkeypatch, capsys, failure
-):
-    """#3963: the system may not say where the folder of the box is; the profile's is told."""
-    assert run(env, *windows_setup) == 0
-    say = AdvisorService._say_what_stays
-
-    def nowhere():
-        raise FAILURES[failure]
-
-    def unknown_then(service):
-        with monkeypatch.context() as patch:
-            patch.setattr(WindowsServiceManager, "machine_path", staticmethod(nowhere))
-            say(service)
-
-    monkeypatch.setattr(AdvisorService, "_say_what_stays", unknown_then)
-    capsys.readouterr()
-    assert run(env, "remove") == 0
-    out = capsys.readouterr().out
-    why = FAILURES[failure].strerror or FAILURES[failure]
-    assert f"What stays in the Advisor's folder of this box is not known: {why}." in out
-    assert f"What stays in {env.root}: " in out
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="only Linux takes such a name")
-def test_a_name_that_no_terminal_can_show_ends_no_report(env, monkeypatch):
-    """#3963: the name is told with its odd characters written out, and adds no line."""
-    env.root.mkdir()
-    for name in (b"odd\xff", b"two\nlines"):
-        Path(os.fsdecode(os.fsencode(env.root) + b"/" + name)).touch()
-    said = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
-    monkeypatch.setattr(sys, "stdout", said)
-    assert AdvisorService(env, lambda line: print(line)).remove() == 0
-    said.flush()
-    [line] = [
-        line for line in said.buffer.getvalue().decode().splitlines() if f" in {env.root}: " in line
-    ]
-    assert "odd\\udcff" in line and "two\\nlines" in line and "state.json" in line
-
-
-def test_the_folder_of_the_box_that_cannot_be_listed_is_named(
-    env, windows_scm, windows_setup, monkeypatch, capsys, closes
-):
-    """#3963: the same for the folder that every profile of the Windows box shares."""
-    machine, say = WindowsServiceManager.machine_path(), AdvisorService._say_what_stays
-
-    def closed_then(service):
-        _closed(machine, closes)
-        say(service)
-
-    monkeypatch.setattr(AdvisorService, "_say_what_stays", closed_then)
-    assert run(env, *windows_setup) == 0
-    told = f"What stays in {machine} is not known: its contents could not be read: "
-    assert told in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("kind", ["another's file", "a file that nobody may read"])
-def test_a_removal_does_not_take_another_file_for_the_record_of_the_purges(env, capsys, kind):
-    """#3963: whatever had the record's name was told to be the record."""
-    record = env.root / RECORD
-    if kind == "another's file":
-        env.root.mkdir()
-        record.write_bytes(b"mine")
-        told = "not the Advisor's record of the purges"
-    else:
-        if sys.platform == "win32" or os.geteuid() == 0:
-            pytest.skip("this account may read every file of its own")
-        assert run(env, "remove", "--purge") == 0
-        record.chmod(0)
-        told = f"it could not be read: {os.strerror(errno.EACCES)}"
-    capsys.readouterr()
-    assert run(env, "remove") == 0
-    assert f"{RECORD} ({told})" in capsys.readouterr().out
-
-
-def test_the_private_folder_that_a_clean_up_leaves_is_only_called_empty_when_it_is(env, tmp_path):
-    """#3963: the same words, said where a clean-up ends."""
-    if not known_folder.PINS:
-        pytest.skip("Windows needs no such folder")
-    said = []
-    for name in ("empty", "mine"):
-        folder = tmp_path / name
-        folder.mkdir()
-        inside = os.open(folder, os.O_RDONLY)
-        place = PrivatePlace(folder, inside)
-        if name == "mine":
-            (place.path / "mine").touch()
-        said.append(place.close())
-        os.close(inside)
-    assert "stays there, empty; the next setup uses it again." in said[0]
-    assert "stays there, not empty." in said[1]
-
-
-def test_a_setup_that_a_purge_ended_names_what_stays(env, monkeypatch, capsys):
-    removed = _purged_as_named(env, monkeypatch, lambda: None)
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert removed == [1]
-    last = capsys.readouterr().out.splitlines()[-1]
-    assert f" in {env.root}: " in last
-    assert all(name in last for name in _what_is_there(env))
-
-
-def test_a_refusal_before_the_first_change_names_nothing(env, capsys):
-    env.probe.reading = LinkReading(250.0, 9000.0)
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert f" in {env.root}: " not in capsys.readouterr().out
-
-
-def test_a_windows_removal_also_names_the_folder_of_the_box(
-    env, windows_scm, windows_setup, capsys
-):
-    """#3963: the folder that every profile of the box shares stays too."""
-    machine = WindowsServiceManager.machine_path()
-    (machine / "stage.lock").touch()
-    for step, there in (
-        (windows_setup, "link, pair, run, stage.lock"),
-        (("remove", "--purge"), "stage.lock"),
-    ):
-        capsys.readouterr()
-        assert run(env, *step) == 0
-        assert f" in {machine}: {there}." in capsys.readouterr().out
-        assert ", ".join(sorted(path.name for path in machine.iterdir())) == there
-
-
-def test_a_file_stored_by_others_during_the_download_is_not_replaced(env, capsys):
-    """#3963: the setup never saw it, so it may not take its place."""
-    opened, path = env.source.open, env.root / "model/half0/w.bin"
-
-    def stored(name):
-        yield from opened(name)
-        if name == "half0/w.bin":
-            path.write_bytes(b"mine")
-
-    env.source.open = stored
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert CHANGED in capsys.readouterr().out and env.engine.loaded_half is None
-    assert _behind(env.root / "model") == {"half0/w.bin": b"mine"}
-
-
-def test_a_setup_ended_as_it_replaces_a_damaged_file_puts_it_back(
-    env, linked_model, tmp_path, monkeypatch, capsys
-):
-    """#3963: behind a link everything is as it was, also when the new file had its name already."""
-    theirs = tmp_path / "theirs"
-    (theirs / "half0/w.bin").write_bytes(b"damaged")
-    before = _behind(theirs)
-    removed = _purged_as_named(env, monkeypatch, lambda: None)
-    code = run(env, "setup", "--half", "0", "--peer", "p")
-    if not _junctions_followed():
-        _refused_behind_the_link(env, capsys, code, removed, behind=before)
-        return
-    assert code == 1 and removed == [1] and CHANGED in capsys.readouterr().out
-    assert _behind(theirs) == before and not list(theirs.rglob(".setup-*.old"))
-
-
-def test_a_damaged_file_is_replaced_and_nothing_of_it_is_left(env):
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
-    whole = _behind(env.root / "model")
-    (env.root / "model/half0/w.bin").write_bytes(b"damaged")
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
-    assert _behind(env.root / "model") == whole
-
-
-@pytest.mark.parametrize("running", [False, True], ids=["before", "while a setup reads"])
-def test_a_purge_keeps_the_files_that_only_look_like_its_markers(env, monkeypatch, running):
-    """#3963: a name proves nothing, so no file of the Advisor's folder goes by its name."""
-    look = env.root / ".setup-running.notes.tmp"
-    env.root.mkdir()
-    if running:
-        ModelStore(env.root, pinned()).fetch(env.source, 0)
-        env.source.served.clear()
-
-    def change(purge):
-        look.write_bytes(b"mine")
-        purge()
-
-    if running:
-        assert len(_cancelled(env, monkeypatch, change)) == 1
-    else:
-        change(lambda: run(env, "remove", "--purge"))
-    assert look.read_bytes() == b"mine"
-
-
-def test_a_file_that_took_the_name_of_a_setups_record_is_kept(env, capsys):
-    """#3963: the setup ended well and deleted the file, as it had its marker's name."""
-    assert run(env, "remove", "--purge") == 0
-    manifest, kept = env.source.manifest, []
-
-    def replaced():
-        if not kept:
-            for path in list(env.root.iterdir()):
-                if path.name.startswith((".setup-running.", "model-purges")):
-                    path.rename(path.with_name(f"moved-{len(kept)}"))
-                    path.write_bytes(b"mine")
-                    kept.append(path)
-        return manifest()
-
-    env.source.manifest = replaced
-    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert kept and all(path.read_bytes() == b"mine" for path in kept)
-    assert CHANGED in capsys.readouterr().out and env.engine.loaded_half is None
-
-
-def _exchanger(env) -> Callable[[], None]:
-    """Puts another folder where the linked model folder is, once."""
-    link = env.root / "model"
-
-    def exchange():
-        if not (link / "empty/exchanged").exists():
-            _unlink(link)
-            _other_folder(link)
-            (link / "empty/exchanged").mkdir()
-
-    return exchange
-
-
-def _before(owner, name: str, monkeypatch, exchange: Callable[[], None]) -> None:
-    real = getattr(owner, name)
-
-    def call(*args, **options):
-        exchange()
-        return real(*args, **options)
-
-    wrapped = staticmethod(call) if owner is SetupSnapshot else call
-    monkeypatch.setattr(owner, name, wrapped)
-
-
-@pytest.mark.parametrize("earlier", [False, True], ids=["first setup", "earlier setup"])
-@pytest.mark.parametrize(
-    "step", ["the key", "the engine's name", "its stop", "the pairing files", "the services"]
-)
-def test_a_model_folder_exchanged_at_any_step_before_the_start_is_not_loaded(
-    env, linked_model, monkeypatch, capsys, step, earlier
-):
-    """#4052: the folder was checked once, and every later step took it for that one."""
-    if earlier:
-        followed = _junctions_followed()
-        assert run(env, "setup", "--half", "0", "--peer", "p") == (0 if followed else 1)
-    owner, name = {
-        "the key": (env.keys, "private_key"),
-        "the engine's name": (env.engine, "identity"),
-        "its stop": (env.engine, "unload"),
-        "the pairing files": (SetupSnapshot, "write_private"),
-        "the services": (AdvisorServeOnly, "turn_off"),
-    }[step]
-    loads: list[int] = []
-    load = env.engine.load
-    monkeypatch.setattr(env.engine, "load", lambda *args: loads.append(args[1]) or load(*args))
-    _before(owner, name, monkeypatch, _exchanger(env))
-    capsys.readouterr()
-    code = run(env, "setup", "--half", "0", "--peer", "p")
-    if not _junctions_followed():
-        _refused_behind_the_link(env, capsys, code, loads)
-        return
-    assert code == 1 and (env.root / "model/empty/exchanged").is_dir()
-    assert f"Advisor setup failed: {CHANGED}" in capsys.readouterr().out
-    assert loads == [] and _behind(env.root.parent / "theirs") == linked_model
-
-
-def test_a_model_folder_exchanged_during_the_load_ends_the_setup(
-    env, linked_model, monkeypatch, capsys
-):
-    """#4052: what the engine read then was not verified, so it does not go on running."""
-    _before(env.engine, "load", monkeypatch, _exchanger(env))
-    code = run(env, "setup", "--half", "0", "--peer", "p")
-    if not _junctions_followed():
-        _refused_behind_the_link(env, capsys, code)
-        return
-    assert code == 1 and f"Advisor setup failed: {CHANGED}" in capsys.readouterr().out
-    assert env.engine.loaded_half is None and not AdvisorState.read(env.root).installed
-
-
-def _is_step(env, step: str, args: list[str]) -> bool:
-    """Whether `args` runs `step`; of the grants only the one on the model folder counts."""
-    models = {str(env.root / "model"), str((env.root / "model").resolve())}
-    models.add(str((env.root.parent / "theirs").resolve()))
-    return step in args and (step != "/grant:r" or args[1] in models)
-
-
-@pytest.mark.usefixtures("linked_model")
-@pytest.mark.parametrize(
-    "step", ["the first look", "the pairing files", "create", "/grant:r", "the last look"]
-)
-def test_a_model_folder_exchanged_before_a_windows_stage_starts_is_not_loaded(
-    env, windows_scm, windows_setup, monkeypatch, capsys, step
-):
-    """#4052: the same refusal at every step up to the start of the service."""
-    exchange, unchanged, asked = _exchanger(env), AdvisorService._unchanged, []
-
-    def checked(service):
-        asked.append(unchanged(service))
-        return asked[-1]
-
-    def command(args, **options):
-        granted = any(_is_step(env, "/grant:r", each) for each in windows_scm.commands)
-        if _is_step(env, step, args) or (asked and step == "the first look") or granted:
-            exchange()
-        return windows_scm.run(args, **options)
-
-    if step == "the pairing files":
-        _before(SetupSnapshot, "write_private", monkeypatch, exchange)
-    monkeypatch.setattr(AdvisorService, "_unchanged", checked)
-    monkeypatch.setattr(subprocess, "run", command)
-    code = run(env, *windows_setup)
-    if not _junctions_followed():
-        _refused_behind_the_link(env, capsys, code, scm=windows_scm)
-        return
-    assert code == 1
-    # Neither the account nor the registration may get the folder that took the place (#4052).
-    verified = str((env.root.parent / "theirs").resolve())
-    assert windows_scm.grants <= {verified}
-    assert windows_scm.image is None or verified in windows_scm.image
-    given = step not in ("the first look", "the pairing files")
-    assert (bool(windows_scm.grants), windows_scm.image is not None) == (given, given)
-    assert (env.root / "model/empty/exchanged").is_dir()
-    assert f"Advisor setup failed: {CHANGED}" in capsys.readouterr().out
-    assert not windows_scm.running
-    assert not any("Start-Service" in args[-1] for args in windows_scm.commands)
-    assert not AdvisorState.read(env.root).installed
-
-
-def _swapped(weight: Path) -> bool:
-    """Puts another file of the same size in the place of `weight`; False where Windows holds it."""
-    other = weight.with_name("other")
-    other.write_bytes(bytes(len(weight.read_bytes())))
-    try:
-        other.replace(weight)
-    except PermissionError:
-        return False
-    return True
-
-
-def _starts(scm) -> list[str]:
-    """The starts and stops of the service, in their order."""
-    verbs = ("Start-Service", "Stop-Service")
-    return [verb for args in scm.commands for verb in verbs if verb in args[-1]]
-
-
-@pytest.mark.usefixtures("linked_model")
-@pytest.mark.parametrize(
-    "case",
-    [(what, when) for what in ("the folder", "a file") for when in ("at the start", "in the load")],
-    ids=", ".join,
-)
-def test_a_model_exchanged_while_a_windows_stage_starts_ends_the_setup(
-    env, windows_scm, windows_setup, monkeypatch, capsys, case
-):
-    """#4052: the last look came before the start, and the service read the files after it."""
-    (what, when), done = case, []
-    exchange = _exchanger(env)
-    weight = env.root.parent / "theirs/half0/w.bin"
-
-    def exchanged():
-        if not done:
-            if what == "the folder":
-                exchange()
-            done.append("exchanged" if what == "the folder" or _swapped(weight) else "refused")
-
-    def command(args, **options):
-        answer = windows_scm.run(args, **options)
-        if when == "at the start" and "Start-Service" in args[-1]:
-            exchanged()
-        return answer
-
-    def loads(_):
-        exchanged()
-        windows_scm.tell("up")
-
-    monkeypatch.setattr(subprocess, "run", command)
-    if when == "in the load":
-        windows_scm.says = "loading"
-        monkeypatch.setattr(windows_stage_load, "sleep", loads)
-    code = run(env, *windows_setup)
-    if not _junctions_followed():
-        _refused_behind_the_link(env, capsys, code, done, scm=windows_scm)
-        return
-    said = capsys.readouterr().out
-    if done == ["refused"]:
-        assert sys.platform == "win32" and code == 0 and windows_scm.running
-        return
-    assert (code, done) == (1, ["exchanged"])
-    assert f"Advisor setup failed: {CHANGED}" in said and str(env.root / "model") in said
-    assert _starts(windows_scm)[-2:] == ["Start-Service", "Stop-Service"]
-    assert "The stage was not started" not in said and "stopped again" in said
-    assert not windows_scm.running and not AdvisorState.read(env.root).installed
-
-
-@pytest.mark.parametrize("half", [0, 1])
-def test_windows_setup_ends_well_only_once_the_stage_has_loaded(
-    env, windows_scm, monkeypatch, capsys, half
-):
-    """#4052: the service manager says "running" minutes before the model is read."""
-    said = ["starting", "loading", "loading", "loaded" if half == 0 else "listening"]
-    slept: list[float] = []
-
-    def sleep(seconds):
-        slept.append(seconds)
-        windows_scm.tell(said[len(slept)])
-
-    windows_scm.says = said[0]
-    monkeypatch.setattr(windows_stage_load, "sleep", sleep)
-    assert run(env, "setup", "--half", str(half), "--peer", "stage-peer") == 0
-    assert len(slept) == 3 and AdvisorState.read(env.root).installed and windows_scm.running
-    assert "has loaded its half" in capsys.readouterr().out
-
-
-AWAY = "stage-peer was not found on the network"
-
-
-@pytest.mark.parametrize(
-    "last",
-    [("loading", ""), ("down", AWAY), ("stopped", "the engine ended with exit code 75"), ("", "")],
-    ids=lambda last: last[0] or "nothing",
-)
-def test_windows_setup_whose_stage_does_not_load_fails_and_stops_it(
-    env, windows_scm, windows_setup, monkeypatch, capsys, last
-):
-    """#4052: also when an earlier run of the service left word that it serves."""
-    says, why = last
-    assert run(env, *windows_setup) == 0
-    windows_scm.running = False  # it was killed, so its last word is still "up"
-    tell = windows_scm.tell
-    monkeypatch.setattr(windows_scm, "tell", lambda *_: says and tell(says, why))
-    monkeypatch.setattr(windows_stage_load, "LOAD_WAIT_S", 0.2)
-    monkeypatch.setattr(windows_stage_load, "AWAY_WAIT_S", 0.1)
-    monkeypatch.setattr(windows_stage_load, "LOOK_EVERY_S", 0.01)
-    capsys.readouterr()
-    assert run(env, *windows_setup) == 1
-    out = capsys.readouterr().out
-    assert "did not load the model" in out and why in out and "without advice" in out
-    assert "so it was stopped" not in out  # that is told only once it has stopped
-    _nothing_is_set_up(env, windows_scm, capsys)
-
-
-def test_a_windows_stage_that_does_not_stop_is_told_beside_the_reason(
-    env, windows_scm, windows_setup, monkeypatch, capsys
-):
-    """#4052: the user hears both, and nothing says that the Advisor is set up."""
-    windows_scm.says, windows_scm.fail = "loading", "Stop-Service"
-    monkeypatch.setattr(windows_stage_load, "LOAD_WAIT_S", 0.0)
-    monkeypatch.setattr(windows_stage_load, "LOOK_EVERY_S", 0.01)
-    assert run(env, *windows_setup) == 1
-    said = capsys.readouterr().out
-    assert "did not load the model" in said and "The stage still runs" in said
-    assert "Advisor is set up" not in said and not AdvisorState.read(env.root).installed
-
-
-def test_an_interrupted_windows_setup_leaves_no_stage_that_nobody_checked(
-    env, windows_scm, windows_setup, monkeypatch, capsys
-):
-    def interrupted(_):
-        raise KeyboardInterrupt
-
-    windows_scm.says = "loading"
-    monkeypatch.setattr(windows_stage_load, "sleep", interrupted)
-    with pytest.raises(KeyboardInterrupt):
-        run(env, *windows_setup)
-    assert "Advisor setup failed: it was interrupted" in _nothing_is_set_up(
-        env, windows_scm, capsys
-    )
-
-
-def test_a_windows_stage_that_runs_on_a_damaged_file_starts_again_with_the_repaired_one(
-    env, windows_scm, windows_setup
-):
-    """#4052: setup fetched the file anew, and the service went on with what it had read."""
-    assert run(env, *windows_setup) == 0
-    (env.root / "model/half0/w.bin").write_bytes(b"damaged")
-    windows_scm.commands.clear()
-    assert run(env, *windows_setup) == 0
-    assert _starts(windows_scm) == ["Stop-Service", "Start-Service"] and windows_scm.running
-
-
-UNFINISHED = "The setup of this stage did not finish"
-
-
-def _nothing_is_set_up(env, scm, capsys, *, code: int = 1) -> str:
-    """What every failed start leaves: the registration, no running stage, and these answers."""
-    said = capsys.readouterr().out
-    assert not AdvisorState.read(env.root).installed
-    assert not scm.running and scm.image is not None
-    assert "Advisor is set up" not in said and "The stage has loaded" not in said
-    assert run(env, "status") == code
-    status = capsys.readouterr().out
-    assert UNFINISHED in status and "stage program is missing" not in status
-    assert run(env, "start") == 1 and not scm.running
-    assert "Set up the Windows Advisor stage first." in capsys.readouterr().out
-    return said
-
-
-STARTS = {  # how the start ends, and what the user reads of it
-    "refused": "Could not start Windows service RagonAdvisor (exit 1)",
-    "accepted and then failed": "Could not start Windows service RagonAdvisor (exit 1)",
-    "accepted without an answer": "Could not start Windows service RagonAdvisor",
-    "accepted and then interrupted": "it was interrupted",
-}
-
-
-@pytest.mark.parametrize(
-    "case", [(how, when) for how in STARTS for when in ("first", "again")], ids=", ".join
-)
-def test_a_windows_start_that_did_not_end_well_leaves_nothing_set_up(
-    env, windows_scm, windows_setup, monkeypatch, capsys, case
-):
-    """#4052: the stage could run on, recorded as set up, though nobody saw it load the model."""
-    how, when = case
-    if when == "again":
-        assert run(env, *windows_setup) == 0
-        assert run(env, "stop") == 0
-    recorded = []
-
-    def command(args, **options):
-        if "Start-Service" not in args[-1]:
-            return windows_scm.run(args, **options)
-        recorded.append(AdvisorState.read(env.root).installed)  # all that a power cut leaves
-        if how != "refused":
-            windows_scm.run(args, **options)
-        if how == "accepted without an answer":
-            raise subprocess.TimeoutExpired(args, 30)
-        if how == "accepted and then interrupted":
-            raise KeyboardInterrupt
-        raise subprocess.CalledProcessError(1, args)
-
-    capsys.readouterr()
-    monkeypatch.setattr(subprocess, "run", command)
-    if how == "accepted and then interrupted":
-        with pytest.raises(KeyboardInterrupt):
-            run(env, *windows_setup)
-    else:
-        assert run(env, *windows_setup) == 1
-    monkeypatch.setattr(subprocess, "run", windows_scm.run)
-    assert recorded == [False]
-    said = _nothing_is_set_up(env, windows_scm, capsys)
-    assert f"Advisor setup failed: {STARTS[how]}" in said and "without advice" in said
-    assert "The stage is stopped again, so nothing is set up on this box." in said
-    assert run(env, *windows_setup) == 0 and run(env, "status") == 0
-
-
-def test_a_failed_windows_start_leaves_the_stage_of_another_setup_alone(
-    env, windows_scm, windows_setup, monkeypatch, capsys
-):
-    """#4052: only this setup's own stage is stopped after it."""
-
-    def command(args, **options):
-        answer = windows_scm.run(args, **options)
-        if "Start-Service" in args[-1]:
-            windows_scm.name = f"Ragon Advisor stage {'b' * 32}"
-            raise subprocess.CalledProcessError(1, args)
-        return answer
-
-    monkeypatch.setattr(subprocess, "run", command)
-    assert run(env, *windows_setup) == 1
-    assert windows_scm.running and _starts(windows_scm) == ["Start-Service"]
-    assert not AdvisorState.read(env.root).installed
-    said = capsys.readouterr().out
-    assert "set up from another profile, so it was left as it is" in said
-    assert "stopped again" not in said
-
-
-def test_a_stage_that_a_setup_stopped_is_not_set_up_while_nothing_has_loaded_again(
-    env, windows_scm, windows_setup, monkeypatch, capsys
-):
-    """#4052: the setup stopped the running stage, failed before the start, and left it on record."""
-    assert run(env, *windows_setup) == 0
-    env.keys.peer_key = "ssh-ed25519 AAAAnewpeer"
-
-    def full(*_):
-        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), "link.key")
-
-    monkeypatch.setattr(SetupSnapshot, "write_private", staticmethod(full))
-    capsys.readouterr()
-    assert run(env, *windows_setup) == 1
-    _nothing_is_set_up(env, windows_scm, capsys)
-
-
-CHANGES = ("nothing", "the peer's key", "this box's key", "a damaged file")
-
-
-def _change(env, what: str) -> None:
-    if what == "the peer's key":
-        env.keys.peer_key = "ssh-ed25519 AAAAnewpeer"
-    elif what == "this box's key":
-        env.keys.path.write_text("PRIVATE-NEW")
-        env.keys.own_public = lambda: "ssh-ed25519 AAAAnewown"
-    elif what == "a damaged file":
-        (env.root / "model/half0/w.bin").write_bytes(b"damaged")
-
-
-CHANGING = ("Start-Service", "Stop-Service", "NetFirewallRule", "/reset", "/grant:r", "create")
-
-
-@pytest.mark.parametrize("what", CHANGES)
-def test_a_repeated_windows_setup_records_that_nothing_is_set_up_before_it_changes_anything(
-    env, windows_scm, windows_setup, monkeypatch, what
-):
-    """#4052: `installed` is false on the disk from the first change until the load is proved."""
-    assert run(env, *windows_setup) == 0
-    _change(env, what)
-    seen: list[tuple[str, bool]] = []
-
-    def look(step: str) -> None:
-        seen.append((step, AdvisorState.read(env.root).installed))
-
-    def command(args, **options):
-        if any(word in " ".join(args) for word in CHANGING):
-            look(args[-1])
-        return windows_scm.run(args, **options)
-
-    opened, private = env.source.open, SetupSnapshot.write_private
-    offer, stage = WindowsPairFiles.offer, WindowsPairFiles.stage
-    env.source.open = lambda name: (look("download"), opened(name))[1]
-    monkeypatch.setattr(subprocess, "run", command)
-    monkeypatch.setattr(
-        SetupSnapshot, "write_private", staticmethod(lambda *a: (look("write"), private(*a))[1])
-    )
-    monkeypatch.setattr(
-        WindowsPairFiles, "offer", lambda *a, **k: (look("offer"), offer(*a, **k))[1]
-    )
-    monkeypatch.setattr(WindowsPairFiles, "stage", lambda *a: (look("stage"), stage(*a))[1])
-    assert run(env, *windows_setup) == 0
-    steps = {step for step, _ in seen}
-    assert {"write", "offer", "stage"} <= steps and ("download" in steps) == ("file" in what)
-    assert [step for step, installed in seen if installed] == []
-    assert AdvisorState.read(env.root).installed and run(env, "status") == 0
-
-
-STEPS = {  # each step of a setup over an existing one; how often it is passed before it fails
-    "the record": (AdvisorState, "write", 0),
-    "the stop": (WindowsServiceManager, "stop", 0),
-    "the link files": (SetupSnapshot, "write_private", 0),
-    "the new record": (AdvisorState, "write", 1),
-    "the grant": (WindowsServiceManager, "grant_model_access", 0),
-    "the service's files": (WindowsPairFiles, "stage", 0),
-    "the start": (WindowsServiceManager, "start", 0),
-    "the load": (WindowsPairFiles, "report", 0),
-    "the look whether it runs": (WindowsServiceManager, "instance", 1),
-    "the last record": (AdvisorState, "write", 3),
-}
-ENDS = ("failed before", "took effect without an answer", "interrupted")
-
-
-@pytest.mark.parametrize("case", [(s, e) for s in STEPS for e in ENDS], ids=", ".join)
-def test_a_windows_setup_over_another_one_that_ends_at_any_step(
-    env, windows_scm, windows_setup, monkeypatch, capsys, case
-):
-    """#4052: what is on the disk afterwards, that no start believes it, and that a new setup heals."""
-    (owner, name, passes), end = STEPS[case[0]], case[1]
-    assert run(env, *windows_setup) == 0
-    _change(env, "the peer's key")
-    kind, real = owner.__dict__[name], getattr(owner, name)
-    calls: list[str] = []
-
-    def step(*args, **options):
-        calls.append(name)
-        ends = len(calls) == passes + 1
-        if ends and end == "failed before":
-            raise OSError(errno.EIO, "no answer")
-        answer = real(*args, **options)
-        if ends:
-            raise KeyboardInterrupt if end == "interrupted" else OSError(errno.EIO, "no answer")
-        return answer
-
-    capsys.readouterr()
-    with monkeypatch.context() as patch:
-        patch.setattr(owner, name, staticmethod(step) if isinstance(kind, staticmethod) else step)
-        if end == "interrupted":
-            with pytest.raises(KeyboardInterrupt):
-                run(env, *windows_setup)
-        else:
-            assert run(env, *windows_setup) == 1
-    said = capsys.readouterr().out
-    assert len(calls) > passes and "Advisor is set up" not in said
-    untouched = case == ("the record", "failed before")
-    assert AdvisorState.read(env.root).installed is untouched
-    assert windows_scm.running is (case[0] == "the record")  # nothing was changed yet
-    assert (UNFINISHED in said) is (case == ("the record", "took effect without an answer"))
-    assert ("so nothing is set up on this box" in said) is (case[0] != "the record")
-    if not untouched:
-        starts = windows_scm.starts
-        assert run(env, "start") == 1 and windows_scm.starts == starts
-        assert run(env, "status") == 1 and UNFINISHED in capsys.readouterr().out
-    windows_scm.commands.clear()
-    assert run(env, *windows_setup) == 0
-    # A stage that runs on is never taken over by a setup that did not see it load.
-    stop = ["Stop-Service"] if case[0] == "the record" else _starts(windows_scm)[:-1]
-    assert _starts(windows_scm) == [*stop, "Start-Service"]
-    assert AdvisorState.read(env.root).installed and run(env, "status") == 0
-
-
-@pytest.mark.parametrize(
-    "case", [(s, e) for s in ("the offer", "the download") for e in ENDS], ids=", ".join
-)
-def test_a_windows_setup_that_ends_in_its_first_change_leaves_none_set_up(
-    env, windows_scm, windows_setup, monkeypatch, capsys, case
-):
-    """#4052: these two steps come before the stage is touched, so it runs on, and is not believed."""
-    step, end = case
-    assert run(env, *windows_setup) == 0
-    _change(env, "this box's key" if step == "the offer" else "a damaged file")
-    owner, name = (WindowsPairFiles, "offer") if step == "the offer" else (env.source, "open")
-    real = getattr(owner, name)
-
-    def ends(*args, **options):
-        if end != "failed before":
-            list(real(*args, **options) or ())  # the download gives its bytes one part at a time
-        raise KeyboardInterrupt if end == "interrupted" else OSError(errno.EIO, "no answer")
-
-    capsys.readouterr()
-    with monkeypatch.context() as patch:
-        patch.setattr(owner, name, ends)
-        if end == "interrupted":
-            with pytest.raises(KeyboardInterrupt):
-                run(env, *windows_setup)
-        else:
-            assert run(env, *windows_setup) == 1
-            assert UNFINISHED in capsys.readouterr().out
-    assert windows_scm.running and not AdvisorState.read(env.root).installed
-    assert run(env, "status") == 1 and UNFINISHED in capsys.readouterr().out
-    assert run(env, "start") == 1
-    windows_scm.commands.clear()
-    assert run(env, *windows_setup) == 0
-    assert _starts(windows_scm) == ["Stop-Service", "Start-Service"]
-    assert AdvisorState.read(env.root).installed and run(env, "status") == 0
-
-
-def test_a_windows_stage_that_does_not_stop_for_a_new_setup_is_not_set_up(
-    env, windows_scm, windows_setup, capsys
-):
-    """#4052: it runs on with the old keys, and nothing on the disk calls that a setup."""
-    assert run(env, *windows_setup) == 0
-    _change(env, "the peer's key")
-    windows_scm.fail = "Stop-Service"
-    capsys.readouterr()
-    assert run(env, *windows_setup) == 1
-    said = capsys.readouterr().out
-    assert "Could not stop" in said and "The stage still runs" in said
-    assert windows_scm.running and not AdvisorState.read(env.root).installed
-    assert run(env, "restart") == 1 and run(env, "status") == 1
-
-
-@pytest.mark.parametrize("fails", ["the download", "the peer", "nothing"])
-def test_a_stage_that_read_a_damaged_file_is_not_taken_over_by_a_later_setup(
-    env, windows_scm, windows_setup, monkeypatch, capsys, fails
-):
-    """#4052: the first setup repaired the file and ended; the second found all files whole."""
-    assert run(env, *windows_setup) == 0
-    _change(env, "a damaged file")
-    opened = env.source.open
-
-    def cut(name):
-        raise OSError(errno.EIO, "no answer")
-
-    if fails == "the download":
-        env.source.open = cut
-    env.keys.fail = fails == "the peer"
-    capsys.readouterr()
-    assert run(env, *windows_setup) == (0 if fails == "nothing" else 1)
-    if fails != "nothing":
-        assert UNFINISHED in capsys.readouterr().out
-        assert not AdvisorState.read(env.root).installed and run(env, "start") == 1
-        env.source.open, env.keys.fail = opened, False
-        windows_scm.commands.clear()
-        assert run(env, *windows_setup) == 0
-    assert _starts(windows_scm)[-2:] == ["Stop-Service", "Start-Service"]
-
-
-@pytest.mark.parametrize("fails", ["the link", "the peer"])
-def test_a_windows_setup_that_ends_before_its_first_change_keeps_the_earlier_one(
-    env, windows_scm, windows_setup, fails
-):
-    """#4052: nothing was changed, so what is set up still is."""
-    assert run(env, *windows_setup) == 0
-    before = _contents(env.root)
-    if fails == "the link":
-        env.probe.reading = LinkReading(250.0, 9000.0)
-    env.keys.fail = fails == "the peer"
-    windows_scm.commands.clear()
-    assert run(env, *windows_setup) == 1
-    assert _contents(env.root) == before and _starts(windows_scm) == []
-    assert AdvisorState.read(env.root).installed and run(env, "status") == 0
-
-
-def test_a_last_report_of_the_ended_instance_does_not_certify_the_next_one(
-    env, windows_scm, windows_setup, monkeypatch, capsys
-):
-    """#4052: the old one renewed "up" after setup had looked, ended, and the next one only runs."""
-    assert run(env, *windows_setup) == 0
-    old = windows_scm.instance
-
-    def command(args, **options):
-        if "Start-Service" in args[-1]:
-            windows_scm.tell("up", at=int(time.time()) + 5)
-            windows_scm.begin()
-        return windows_scm.run(args, **options)
-
-    monkeypatch.setattr(windows_scm, "renews", False)
-    monkeypatch.setattr(subprocess, "run", command)
-    _short_waits(monkeypatch)
-    capsys.readouterr()
-    assert run(env, *windows_setup) == 1
-    assert json.loads(_report().read_text())["instance"] == old != windows_scm.instance
-    assert "no whole and current report" in _nothing_is_set_up(env, windows_scm, capsys)
-
-
-@pytest.mark.parametrize("last", ["up", "stopped"])
-def test_setup_waits_for_the_next_instance_whatever_the_ended_one_said_last(
-    env, windows_scm, windows_setup, monkeypatch, last
-):
-    """#4052: "stopped" of the old one ends the wait as little as "up" of it does."""
-    assert run(env, *windows_setup) == 0
-    slept = []
-
-    def command(args, **options):
-        if "Start-Service" in args[-1]:
-            windows_scm.tell(last)
-            windows_scm.begin()
-        return windows_scm.run(args, **options)
-
-    def sleep(_):
-        slept.append(AdvisorState.read(env.root).installed)
-        windows_scm.tell("loaded" if len(slept) == 2 else "loading")
-
-    monkeypatch.setattr(windows_scm, "renews", False)
-    monkeypatch.setattr(subprocess, "run", command)
-    monkeypatch.setattr(windows_stage_load, "sleep", sleep)
-    assert run(env, *windows_setup) == 0
-    assert slept == [False, False] and AdvisorState.read(env.root).installed
-
-
-def test_a_windows_stage_that_goes_on_serving_is_proved_by_its_own_report(
-    env, windows_scm, windows_setup, monkeypatch
-):
-    """Nothing changed, so the same instance runs on, and setup has nothing to wait for."""
-    assert run(env, *windows_setup) == 0
-    old, slept = windows_scm.instance, []
-    monkeypatch.setattr(windows_stage_load, "sleep", slept.append)
-    assert run(env, *windows_setup) == 0
-    assert windows_scm.instance == old and slept == [] and AdvisorState.read(env.root).installed
-
-
-def test_windows_status_says_that_it_runs_to_who_may_not_see_when_it_started(
-    env, windows_scm, windows_setup, monkeypatch, capsys
-):
-    """#4052: the system refuses the time of the start; that is no reason to call the service gone."""
-    assert run(env, *windows_setup) == 0
-    asked = []
-
-    def command(args, **options):
-        done = windows_scm.run(args, **options)
-        if "Win32_Service" in args[-1]:
-            asked.append(args[-1])
-            done.stdout = done.stdout.split("-")[0] + "-\r\n"
-        return done
-
-    monkeypatch.setattr(subprocess, "run", command)
-    capsys.readouterr()
-    assert run(env, "status") == 1
-    said = capsys.readouterr().out
-    assert "Windows service: running." in said and "Stage 0 on this box: not running." in said
-    assert asked and all("try {" in script and "catch {" in script for script in asked)
-
-
-def test_windows_status_believes_no_report_of_an_ended_instance(
-    env, windows_scm, windows_setup, capsys
-):
-    """#4052: the same join of a report and "it runs" for the ten seconds after a crash."""
-    assert run(env, *windows_setup) == 0
-    windows_scm.renews = False
-    windows_scm.begin()
-    capsys.readouterr()
-    assert run(env, "status") == 1
-    said = capsys.readouterr().out
-    assert "Windows service: running." in said and "Stage 0 on this box: not running." in said
-
-
-def test_a_windows_stage_that_ends_after_a_good_report_is_not_set_up(
-    env, windows_scm, windows_setup, monkeypatch, capsys
-):
-    """#4052: a service that was killed leaves "up" there, and that is believed for ten seconds."""
-
-    def command(args, **options):
-        answer = windows_scm.run(args, **options)
-        if "Start-Service" in args[-1]:
-            windows_scm.running = False
-        return answer
-
-    monkeypatch.setattr(subprocess, "run", command)
-    assert run(env, *windows_setup) == 1
-    said = _nothing_is_set_up(env, windows_scm, capsys)
-    assert "said that it had loaded the model, but its service does not run any more" in said
-
-
-def _short_waits(monkeypatch) -> None:
-    monkeypatch.setattr(windows_stage_load, "LOAD_WAIT_S", 0.2)
-    monkeypatch.setattr(windows_stage_load, "AWAY_WAIT_S", 0.1)
-
-
-def test_the_windows_stage_state_and_its_reason_come_from_one_report(
-    env, windows_scm, windows_setup, monkeypatch, capsys
-):
-    """#4052: "down" of one report and the empty reason of the next were taken for a loaded stage."""
-    turns = iter([("starting", "")])
-    read = Path.read_text
-
-    def renewed(path, *args, **options):
-        text = read(path, *args, **options)
-        if path == _report() and '"down"' in text and (turn := next(turns, None)):
-            path.write_text(windows_scm.report(*turn))
-        return text
-
-    real = windows_scm.tell
-    monkeypatch.setattr(windows_scm, "tell", lambda *_: real("down", AWAY))
-    monkeypatch.setattr(windows_scm, "renews", False)
-    monkeypatch.setattr(Path, "read_text", renewed)
-    _short_waits(monkeypatch)
-    assert run(env, *windows_setup) == 1
-    assert next(turns, None) is None
-    assert "did not load the model" in _nothing_is_set_up(env, windows_scm, capsys)
-
-
-def _torn(scm) -> str:
-    """A shorter report written over a longer one that is not cut yet."""
-    old, new = scm.report("down", AWAY), scm.report("loaded")
-    return new + old[len(new) :]
-
-
-NO_REPORTS = {  # a file that proves no load, although it says "loaded"
-    "half written": _torn,
-    "cut off": lambda scm: scm.report("loaded")[:-9],
-    "without its time": lambda scm: scm.report("loaded", at=None),
-    "without its reason": lambda scm: scm.report("loaded", why=None),
-    "without its program": lambda scm: scm.report("loaded", build=None),
-    "without its instance": lambda scm: scm.report("loaded", instance=None),
-    "of another start with the same number": lambda scm: scm.report("loaded", instance="4711-1"),
-    "old": lambda scm: scm.report("loaded", at=int(time.time()) - 60),
-    "of the other half": lambda scm: scm.report("loaded", half=1),
-    "of another program": lambda scm: scm.report("loaded", build="0" * 64),
-    "of another model": lambda scm: scm.report("loaded", manifest="0" * 64),
-    "no object": lambda scm: "[]",
-}
-
-
-@pytest.mark.parametrize("kind", list(NO_REPORTS))
-def test_a_windows_report_that_is_not_whole_new_and_this_stages_proves_no_load(
-    env, windows_scm, windows_setup, monkeypatch, capsys, kind
-):
-    """#4052: setup looks again until its time is over, and then says that there was none."""
-    monkeypatch.setattr(windows_scm, "renews", False)
-    monkeypatch.setattr(
-        windows_scm, "tell", lambda *_: _report().write_text(NO_REPORTS[kind](windows_scm))
-    )
-    _short_waits(monkeypatch)
-    assert run(env, *windows_setup) == 1
-    said = _nothing_is_set_up(env, windows_scm, capsys)
-    assert "did not load the model (its service left no whole and current report)" in said
-
-
-def test_a_half_written_windows_report_is_read_again(env, windows_scm, windows_setup, monkeypatch):
-    monkeypatch.setattr(windows_scm, "says", "loading")
-    texts = [_torn, lambda scm: scm.report("loaded")]
-    monkeypatch.setattr(
-        windows_stage_load,
-        "sleep",
-        lambda _: _report().write_text(texts.pop(0)(windows_scm)),
-    )
-    assert run(env, *windows_setup) == 0 and not texts
-    assert AdvisorState.read(env.root).installed
-
-
-def test_the_report_of_a_windows_stage_that_ended_before_the_start_proves_no_load(
-    env, windows_scm, windows_setup, monkeypatch, capsys
-):
-    """#4052: the stage ran when setup looked, ended, and was started anew over its old report."""
-    assert run(env, *windows_setup) == 0
-    first = windows_scm.instance
-
-    def command(args, **options):
-        if "Start-Service" in args[-1]:
-            windows_scm.running = False
-        return windows_scm.run(args, **options)
-
-    capsys.readouterr()
-    monkeypatch.setattr(windows_scm, "renews", False)
-    monkeypatch.setattr(windows_scm, "tell", lambda *_: None)
-    monkeypatch.setattr(subprocess, "run", command)
-    _short_waits(monkeypatch)
-    assert run(env, *windows_setup) == 1
-    assert windows_scm.instance != first
-    assert "no whole and current report" in _nothing_is_set_up(env, windows_scm, capsys)
-
-
-def test_the_node_writes_every_field_of_the_report_that_setup_reads():
-    source = Path(__file__).parents[1] / "ragon-rs/supervisor/src/advisor_stage.rs"
-    if not source.is_file():
-        pytest.skip("a release has no sources")
-    tell = source.read_text("utf-8").split("fn tell(")[1].split("to_json()")[0]
-    for name in ("half", "state", "why", "build", "manifest", "split", "instance", "at"):
-        assert f'"{name}"' in tell
-    # Written front to back over the old text: a new instance is never read before an old state.
-    assert tell.index('"state"') < tell.index('"instance"')
-
-
-def test_the_node_says_in_these_words_that_the_peer_is_away():
-    """Setup tells by them that stage 0 has not started its engine yet."""
-    source = Path(__file__).parents[1] / "ragon-rs/supervisor/src/advisor_stage.rs"
-    if not source.is_file():
-        pytest.skip("a release has no sources")
-    assert f'"{{}} {windows_stage_load.AWAY}"' in source.read_text("utf-8")
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="only Windows can hold a folder in its place")
-@pytest.mark.parametrize("step", ["create", "/grant:r"])
-def test_windows_refuses_to_exchange_the_folder_while_the_account_gets_it(
-    env, windows_scm, windows_setup, tmp_path, monkeypatch, step
-):
-    """#4052: the tools take a path, so the folder may not leave it while they run."""
-    model, refused = env.root / "model", []
-
-    def command(args, **options):
-        if _is_step(env, step, args):
-            for folder in (model, env.root):
-                with pytest.raises(PermissionError):
-                    folder.rename(tmp_path / "moved")
-                refused.append(folder)
-        return windows_scm.run(args, **options)
-
-    monkeypatch.setattr(subprocess, "run", command)
-    assert run(env, *windows_setup) == 0
-    assert refused == [model, env.root] and windows_scm.grants == {str(model.resolve())}
 
 
 # ---- the link files, the recorded endpoint and its binding ---------------------------------
@@ -3165,6 +826,57 @@ def _node_program(name: str) -> Path:
     return WindowsServiceManager.node_folder() / name
 
 
+MACHINE_FOLDER = WindowsServiceManager.__dict__["machine_folder"]  # the fixture replaces it
+
+
+class Ace(NamedTuple):
+    """One entry of an access list, in the words Windows writes it down with."""
+
+    kind: str  # A allows, D denies; O before it: for one property; X: on a condition
+    flags: str  # OICI: what is in the folder takes it over; ID: it came from the folder above
+    rights: str
+    who: str
+    of: str = ""  # the property
+    when: str = ""  # the condition
+
+    def __str__(self) -> str:
+        when = f";{self.when}" if self.when else ""
+        return f"({self.kind};{self.flags};{self.rights};{self.of};;{self.who}{when})"
+
+    @classmethod
+    def read(cls, words: str) -> list["Ace"]:
+        """Every entry of a list that Windows would take."""
+        entries = [
+            cls(kind, flags, NAMED.get(rights, rights), WELL_KNOWN.get(who, who), of, when)
+            for kind, flags, rights, of, who, when in ACE_WORDS.findall(words)
+        ]
+        assert re.sub(ACE_WORDS, "", words) in ("D:P", "D:AI")
+        order = [("ID" in ace.flags, not ace.denies) for ace in entries]
+        assert order == sorted(order), "denied before allowed, inherited last"
+        return list(dict.fromkeys(entries))  # Windows keeps one of two equal entries
+
+    @property
+    def denies(self) -> bool:
+        return self.kind.endswith("D")
+
+    def word(self) -> str:
+        """The same entry as a word of `icacls`."""
+        name = next(name for name, mask in ICACLS_RIGHTS.items() if mask == self.rights)
+        who = "RagonJob" if self.who == LOGIN else f"*{self.who}"
+        return f"{who}:(OI)(CI){name}" if self.flags else f"{who}:({name})"
+
+
+ICACLS_RIGHTS = {"RX": "0x1200a9", "F": "FA", "M": "0x1301bf", "R,W": "0x12019f"}
+NAMED = {"0x120089": "FR", "0x1200a0": "FX"}  # what Windows has a word for, it writes as that word
+IN_CONDITION = r"(?:[^()\"]|\"[^\"]*\")"  # one character, or a quoted text
+CONDITION = rf"\({IN_CONDITION}*\)"
+for _ in range(2):  # as deep as the tests' own conditions go
+    CONDITION = rf"\((?:{IN_CONDITION}|{CONDITION})*\)"
+ACE_WORDS = re.compile(rf"\((\w+);(\w*);(\w+);([\w-]*);;([\w-]+)(?:;({CONDITION}))?\)")
+LOGIN = "S-1-5-21-7-7-7-1001"  # the account RagonJob
+WELL_KNOWN = {"SY": "S-1-5-18", "BA": "S-1-5-32-544"}
+
+
 def _report() -> Path:
     """The file in which the service says how its stage is."""
     return WindowsServiceManager.machine_path() / "pair" / "state.json"
@@ -3179,6 +891,7 @@ class FakeWindowsSCM:
     OWN = (Ace("A", "OICI", "0x120081", SID), Ace("A", "OICI", "0x1200a8", SID))
 
     def __init__(self) -> None:
+        self.observe: Callable[[list[str]], None] = lambda args: None
         self.commands: list[list[str]] = []
         self.image: str | None = None
         self.name = ""
@@ -3228,7 +941,9 @@ class FakeWindowsSCM:
 
     def set_dacl(self, path: Path, sddl: str) -> None:
         """Takes any account, registered or not, and nothing that is not in Windows' own order."""
-        self.commands.append(["SetNamedSecurityInfoW", str(path), sddl])
+        args = ["SetNamedSecurityInfoW", str(path), sddl]
+        self.observe(args)
+        self.commands.append(args)
         if self.fail == f"set {path.name}":
             raise OSError(5, "SetNamedSecurityInfoW failed: 5")
         self.access[str(path)] = Ace.read(sddl)
@@ -3245,6 +960,7 @@ class FakeWindowsSCM:
         assert check and capture_output and encoding == "utf-8" and errors == "replace"
         assert timeout == 30
         self._forget_deleted()
+        self.observe(args)
         self.commands.append(args)
         tool = Path(args[0]).name
         if tool == "sc.exe":
@@ -3277,25 +993,6 @@ class FakeWindowsSCM:
             assert command == "query"
         return ""
 
-    def _icacls(self, args):
-        if args[2] in ("/reset", "/inheritance:r"):
-            return self._folder_access(*args[1:])
-        model, operation, grant = args[1:]
-        if Path(model).name == "state.json":
-            self.opened[model] = [grant]
-            return ""
-        if operation == self.fail:
-            raise subprocess.CalledProcessError(5, args)
-        if operation == "/grant:r":
-            assert self.image is not None
-            assert grant == f"*{self.SID}:(OI)(CI)RX"
-            self.grants.add(model)
-        else:
-            assert operation == "/remove:g"
-            assert grant == f"*{self.SID}"
-            self.grants.discard(model)
-        return ""
-
     def report(self, state: str, why: str = "", **other: object) -> str:
         """The service's report as `Told::tell` in advisor_stage.rs writes it."""
         given = json.loads((WindowsServiceManager.machine_path() / "link/stage.json").read_text())
@@ -3308,6 +1005,7 @@ class FakeWindowsSCM:
     def tell(self, state: str, why: str = "", **other: object) -> None:
         """What the service leaves for `status` and the other box."""
         assert _report().exists(), "the service may make no file there"
+        assert self.opened.get(str(_report())) == [f"*{self.SID}:(R,W)"], "it may not write there"
         if not (_report().parents[1] / "link/stage.json").exists():
             return  # the service cannot read what to start, and says nothing
         _report().write_text(self.report(state, why, **other))
@@ -3336,6 +1034,10 @@ class FakeWindowsSCM:
         if "Get-ItemProperty" in script:  # one line for each property that was asked for
             asked = {"-Name ImagePath": self.image, ").DisplayName": self.name}
             return "".join(f"{value}\r\n" for name, value in asked.items() if name in script)
+        return self._service_state(script)
+
+    def _service_state(self, script: str) -> str:
+        """Applies the requested transition and returns what the service manager saw."""
         if (
             "Start-Service" in script and not self.running
         ):  # as `_transition`: a running one is left
@@ -4646,6 +2348,2344 @@ def test_windows_setup_that_stops_halfway_is_still_found_by_an_unpairing(
     NodePairing._save(record)
     assert NodePairing.forget(record, ask_node=False) == ""
     assert windows_scm.image is None
+
+
+def purge_beside(monkeypatch, root: Path, is_open: Callable[[Path], bool]) -> None:
+    """The real purge, by another program on Windows: it cannot delete the files that are open."""
+
+    def rmtree(*_, **__):
+        for path in (root / "model").rglob("*"):
+            if path.is_file() and not is_open(path):
+                path.unlink()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", rmtree)
+        assert not ModelStore(root).purge()
+
+
+def test_nothing_is_added_to_a_store_purged_during_a_download(tmp_path):
+    """#3866: Windows deletes no open file, so a purge leaves the partial one, and its folder."""
+    store = ModelStore(tmp_path, pinned())
+    source = FakeSource()
+    opened = source.open
+
+    def purged_midway(name):
+        if source.served:
+            for path in store.dir.rglob("*"):
+                if path.is_file() and path.suffix != ".part":
+                    path.unlink()
+        return opened(name)
+
+    source.open = purged_midway
+    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
+        store.fetch(source, 0)
+    assert [path for path in store.dir.rglob("*") if path.is_file()] == []
+
+
+@pytest.mark.parametrize(
+    "when", ["before the manifest", "in the first file", "after its last byte"]
+)
+def test_a_purge_by_another_program_ends_a_download_into_an_empty_store(
+    tmp_path, monkeypatch, when
+):
+    """#3866: the first download has verified nothing yet, and Windows leaves its open file."""
+    store, source = ModelStore(tmp_path, pinned()), FakeSource()
+    manifest, opened = source.manifest, source.open
+
+    def purge():
+        purge_beside(monkeypatch, tmp_path, lambda path: path.name.startswith(".w.bin."))
+
+    def manifest_purged():
+        if when == "before the manifest":
+            assert ModelStore(tmp_path).purge()
+        return manifest()
+
+    def open_purged(name):
+        if when == "in the first file":
+            purge()
+        yield from opened(name)
+        if when == "after its last byte":
+            purge()
+
+    source.manifest, source.open = manifest_purged, open_purged
+    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
+        store.fetch(source, 0)
+    assert len(source.served) <= 1 and not store.dir.exists()
+
+
+def test_a_purge_as_a_file_gets_its_name_leaves_nothing(tmp_path, monkeypatch):
+    """#3866: the purge has read the folder before the file is renamed in it, so it misses it."""
+    store = ModelStore(tmp_path, pinned())
+    owner, name = (known_folder, "rename_new")
+    if sys.platform == "win32":
+        owner, name = (windows_entry, "rename")
+    rename, purged = getattr(owner, name), []
+
+    def renamed(*args):
+        if purged or not any(Path(str(each)).name == "w.bin" for each in args):
+            return rename(*args)  # not the model file's own rename
+        purged.append(True)
+        with monkeypatch.context() as patch:
+            patch.setattr(shutil, "rmtree", lambda *a, **k: None)
+            assert not ModelStore(tmp_path).purge()
+        return rename(*args)
+
+    monkeypatch.setattr(owner, name, renamed)
+    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
+        store.fetch(FakeSource(), 0)
+    assert purged and not store.dir.exists()
+
+
+def test_a_purge_while_a_stored_file_is_read_ends_the_setup(tmp_path, monkeypatch):
+    """#3963: Windows leaves the open file; it is not the setup's own, so the next purge has it."""
+    ModelStore(tmp_path, pinned()).fetch(FakeSource(), 0)
+    store, sha256 = ModelStore(tmp_path, pinned()), ModelStore._sha256
+    read: list[Path] = []
+
+    def purged(path):
+        read.append(path)
+        purge_beside(monkeypatch, tmp_path, lambda other: other == path)
+        return sha256(path)
+
+    monkeypatch.setattr(ModelStore, "_sha256", staticmethod(purged))
+    source = FakeSource()
+    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
+        store.fetch(source, 0)
+    assert source.served == []
+    assert len(read) == 1 and [p for p in store.dir.rglob("*") if p.is_file()] == read
+    assert ModelStore(tmp_path).purge() and not store.dir.exists()
+
+
+def test_a_cancelled_download_leaves_what_a_newer_setup_stored(tmp_path):
+    """#3866: a setup that was purged deletes only its own files, not those of the next setup."""
+    store, source = ModelStore(tmp_path, pinned()), FakeSource()
+    opened = source.open
+
+    def purged_and_set_up_again(name):
+        ModelStore(tmp_path).purge()
+        ModelStore(tmp_path, pinned()).fetch(FakeSource(), 0)
+        return opened(name)
+
+    source.open = purged_and_set_up_again
+    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
+        store.fetch(source, 0)
+    left = {p.relative_to(store.dir).as_posix() for p in store.dir.rglob("*") if p.is_file()}
+    assert left == {"half0/w.bin", "common/tok.json"}
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_refused_manifest_leaves_the_model_folder_as_it_was(tmp_path, there):
+    store = ModelStore(tmp_path, "0" * 64)
+    if there:  # empty, and perhaps with access rights of its own
+        store.dir.mkdir()
+    with pytest.raises(ModelHashError):
+        store.fetch(FakeSource(), 0)
+    assert store.dir.exists() is there and not list(tmp_path.glob("model/*"))
+
+
+@pytest.mark.parametrize("corrupt", [None, "half0/w.bin"])
+def test_a_download_leaves_only_the_model(tmp_path, corrupt):
+    store = ModelStore(tmp_path, pinned())
+    with pytest.raises(ModelHashError) if corrupt else contextlib.nullcontext():
+        store.fetch(FakeSource(corrupt), 0)
+    left = {p.relative_to(store.dir).as_posix() for p in store.dir.rglob("*") if p.is_file()}
+    assert left == (set() if corrupt else {"half0/w.bin", "common/tok.json"})
+
+
+class ByHandle:
+    """Stands in for what Windows does through a handle, which this system has not.
+
+    Only the order of the steps is real, and that each acts on the entry that is open.
+    """
+
+    @staticmethod
+    def is_open(path: Path) -> bool:
+        for fd in range(512):
+            with contextlib.suppress(OSError):
+                if os.path.samestat(os.fstat(fd), path.lstat()):
+                    return True
+        return False
+
+    @staticmethod
+    def create(path: Path) -> int:
+        return os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+
+    @staticmethod
+    def take(path: Path, ours: Callable[[os.stat_result], bool]) -> int | None:
+        itself = os.O_PATH | os.O_NOFOLLOW if sys.platform == "linux" else os.O_SYMLINK
+        fd = os.open(path, itself)  # a link itself, not what it leads to
+        if ours(path.lstat()):
+            return fd
+        os.close(fd)
+        return None
+
+    @staticmethod
+    @contextlib.contextmanager
+    def held(path: Path) -> Iterator[os.stat_result]:
+        yield path.lstat()
+
+    @staticmethod
+    def settle(path: Path, fd: int) -> None:
+        assert os.path.samestat(os.fstat(fd), path.lstat())
+
+    @staticmethod
+    def rename(fd: int, path: Path, target: Path) -> None:
+        assert os.path.samestat(os.fstat(fd), path.lstat())
+        if os.path.lexists(target):
+            raise FileExistsError(errno.EEXIST, "it is there", str(target))
+        path.rename(target)
+
+    @staticmethod
+    def dispose(path: Path, fd: int) -> None:
+        assert os.path.samestat(os.fstat(fd), path.lstat())
+        path.rmdir() if path.is_dir() else path.unlink()
+
+    @classmethod
+    def delete(cls, path: Path, ours: Callable[[os.stat_result], bool]) -> None:
+        if (fd := cls.take(path, ours)) is not None:
+            try:
+                cls.dispose(path, fd)
+            finally:
+                os.close(fd)
+
+
+@pytest.fixture(params=["held open", "by name"])
+def way(monkeypatch, request) -> str:
+    """How a clean-up acts: through held folders, or through handles of the entries (Windows)."""
+    if request.param == "by name":
+        monkeypatch.setattr(known_folder, "PINS", False)
+        if sys.platform != "win32":
+            for name in ("create", "take", "held", "settle", "rename", "dispose", "delete"):
+                monkeypatch.setattr(windows_entry, name, getattr(ByHandle, name), raising=False)
+    elif not known_folder.PINS:
+        pytest.skip("Windows holds no folder open")
+    return request.param
+
+
+def _only_empty_private_folders(root: Path, said: str) -> None:
+    """What a clean-up may leave of its own: folders with nothing in them, named to the user."""
+    left = list(root.rglob(".setup-*"))
+    assert all(path.is_dir() and not list(path.iterdir()) for path in left)
+    assert all(f"{path} stays" in said for path in left)
+    assert os.name == "posix" or not left
+
+
+def _their_files(env) -> dict[str, bytes]:
+    """What `linked_model` puts behind the link: a whole model and a file of its owner."""
+    return {
+        ".setup-running.theirs.tmp": b"",
+        "notes.txt": b"keep",
+        "half0/w.bin": env.source.blobs["half0/w.bin"],
+        "common/tok.json": env.source.blobs["common/tok.json"],
+    }
+
+
+@pytest.fixture
+def linked_model(env, tmp_path, way) -> dict[str, bytes]:
+    """The model folder leads elsewhere, to a whole model and files that are not the Advisor's."""
+    theirs, files = tmp_path / "theirs", _their_files(env)
+    (theirs / "empty").mkdir(parents=True)
+    for name, data in files.items():
+        (theirs / name).parent.mkdir(exist_ok=True)
+        (theirs / name).write_bytes(data)
+    env.root.mkdir()
+    link_or_copy(env.root / "model", theirs)  # a junction where Windows refuses symbolic links
+    return files
+
+
+def _behind(folder: Path) -> dict[str, bytes]:
+    files = [path for path in folder.rglob("*") if path.is_file()]
+    return {path.relative_to(folder).as_posix(): path.read_bytes() for path in files}
+
+
+UNTRUSTED_MOUNT_POINT = 448  # Windows' ERROR_UNTRUSTED_MOUNT_POINT
+
+
+@functools.cache
+def _junctions_followed() -> bool:
+    """Whether this process may go through a folder link that this account made; asked once.
+
+    Windows refuses a junction that an ordinary account made to a program that the ssh service
+    started (WinError 448); a desktop session, and every other system, goes through it.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        link, target = Path(folder) / "link", Path(folder) / "target"
+        target.mkdir()
+        link_or_copy(link, target)  # as `linked_model` makes the model folder
+        try:
+            list(link.iterdir())
+        except OSError as error:
+            if getattr(error, "winerror", None) != UNTRUSTED_MOUNT_POINT:
+                raise
+            return False
+        finally:
+            _unlink(link)
+    return True
+
+
+def _refused_behind_the_link(env, capsys, code: int, *never: list, scm=None, behind=None) -> None:
+    """Where the system will not go through the link, the setup refused it and touched nothing.
+
+    Nothing was downloaded, loaded, registered or granted, and no step in `never` came; the link
+    is there and everything behind it is as it was (`behind`, else what `linked_model` put there);
+    the refusal names the link, why and what stays.
+    """
+    link, theirs, said = env.root / "model", env.root.parent / "theirs", capsys.readouterr().out
+    files = _their_files(env) if behind is None else behind
+    assert code == 1 and not any(never)
+    assert f"The model could not be fetched: [WinError {UNTRUSTED_MOUNT_POINT}]" in said
+    assert f"{str(link)!r}. Nothing was switched." in said
+    assert f"What stays in {env.root}: " in said and "model (a link; its contents could not" in said
+    assert env.engine.loaded_half is None and env.source.served == []
+    assert not AdvisorState.read(env.root).installed
+    assert is_link(link) and _behind(theirs) == files and (theirs / "empty").is_dir()
+    assert not list(env.root.glob(".setup-running.*"))
+    if scm is not None:
+        assert not scm.grants and scm.image is None and not scm.running and not _starts(scm)
+
+
+def test_a_purge_deletes_nothing_behind_a_linked_model_folder(env, linked_model, tmp_path, capsys):
+    """#3963: the purge refuses a link, and then nothing that it leads to may be gone."""
+    assert run(env, "remove", "--purge") == 1
+    assert "not all of the model could be deleted" in capsys.readouterr().out
+    assert _behind(tmp_path / "theirs") == linked_model
+    assert (tmp_path / "theirs/empty").is_dir()
+
+
+def test_a_setup_purged_beside_a_linked_model_folder_deletes_nothing_behind_it(
+    env, linked_model, tmp_path, monkeypatch, capsys
+):
+    """#3963: the setup that is ended cleans up after the purge, and the purge refused the link."""
+    sha256, removed = ModelStore._sha256, []
+
+    def purged(path):
+        removed.append(run(env, "remove", "--purge"))
+        return sha256(path)
+
+    monkeypatch.setattr(ModelStore, "_sha256", staticmethod(purged))
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, removed)
+        return
+    assert code == 1 and removed == [1] and CHANGED in capsys.readouterr().out
+    assert env.engine.loaded_half is None and env.source.served == []
+    assert _behind(tmp_path / "theirs") == linked_model
+    assert (tmp_path / "theirs/empty").is_dir()
+
+
+def _unlink(link: Path) -> None:
+    """Takes a link to a folder away, also a junction, and nothing behind it."""
+    try:
+        link.unlink()
+    except PermissionError:
+        link.rmdir()
+
+
+def _cancelled(env, monkeypatch, change: Callable) -> list[int]:
+    """Sets up; as the first stored file is read, `change` runs, which purges. The purges' exits."""
+    sha256, removed = ModelStore._sha256, []
+
+    def changed(path):
+        if not removed:
+            change(lambda: removed.append(run(env, "remove", "--purge")))
+        return sha256(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ModelStore, "_sha256", staticmethod(changed))
+        assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert env.engine.loaded_half is None and env.source.served == []
+    assert not AdvisorState.read(env.root).installed
+    return removed
+
+
+def _other_folder(folder: Path) -> dict[str, bytes]:
+    """Somebody's own folder: a file with the name of a model file, and an empty folder."""
+    (folder / "half0").mkdir(parents=True)
+    (folder / "empty").mkdir()
+    (folder / "half0/w.bin").write_bytes(b"mine")
+    return _behind(folder)
+
+
+@pytest.mark.parametrize("first", ["the link goes", "the purge"])
+def test_a_link_taken_away_while_a_setup_reads_keeps_the_model_behind_it(
+    env, linked_model, tmp_path, monkeypatch, capsys, first
+):
+    """#3963: without the link nothing says any more that the files were not the Advisor's."""
+    link = env.root / "model"
+
+    def change(purge):
+        if first == "the purge":
+            purge()
+        _unlink(link)
+        if first == "the link goes":
+            purge()
+
+    removed = _cancelled(env, monkeypatch, change)
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, 1, removed)
+        return
+    assert removed == [1 if first == "the purge" else 0]
+    assert _behind(tmp_path / "theirs") == linked_model
+    assert (tmp_path / "theirs/empty").is_dir() and not os.path.lexists(link)
+    out = capsys.readouterr().out
+    assert CHANGED in out and f"{link} is not the folder" in out
+
+
+def test_a_link_replaced_by_a_folder_while_a_setup_reads_keeps_both(
+    env, linked_model, tmp_path, monkeypatch, capsys
+):
+    """#3963: neither the model behind the former link nor the new folder is the setup's."""
+    link, mine = env.root / "model", {}
+
+    def change(purge):
+        purge()
+        _unlink(link)
+        mine.update(_other_folder(link))
+
+    removed = _cancelled(env, monkeypatch, change)
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, 1, removed, mine)
+        return
+    assert removed == [1]
+    assert _behind(tmp_path / "theirs") == linked_model and _behind(link) == mine
+    assert (tmp_path / "theirs/empty").is_dir() and (link / "empty").is_dir()
+    out = capsys.readouterr().out
+    assert CHANGED in out and f"{link} is not the folder" in out
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["link to another", "plain folder"])
+def test_a_model_folder_replaced_by_another_while_a_setup_reads_keeps_both(
+    env, linked_model, tmp_path, monkeypatch, capsys, linked
+):
+    """#3963: the very file that was read may lie in the new folder; it is still not the setup's."""
+    model, theirs, aside = env.root / "model", tmp_path / "theirs", tmp_path / "aside"
+    if not linked:
+        _unlink(model)
+        shutil.copytree(theirs, model)
+    whole = _behind(theirs)
+
+    def change(purge):
+        if linked:
+            purge()
+            _unlink(model)
+            _other_folder(aside)
+            link_or_copy(model, aside)
+            return
+        model.rename(aside)
+        purge()
+        (model / "half0").mkdir(parents=True)
+        (model / "empty").mkdir()
+        (aside / "half0/w.bin").rename(model / "half0/w.bin")
+
+    removed = _cancelled(env, monkeypatch, change)
+    if linked and not _junctions_followed():
+        _refused_behind_the_link(env, capsys, 1, removed)
+        return
+    assert removed == [1 if linked else 0]
+    assert _behind(theirs) == whole == linked_model
+    assert (model / "half0/w.bin").read_bytes() == (b"mine" if linked else whole["half0/w.bin"])
+    assert all((folder / "empty").is_dir() for folder in (theirs, aside, model))
+    assert linked or len(_behind(aside)) == len(whole) - 1
+    out = capsys.readouterr().out
+    assert CHANGED in out and f"{model} is not the folder" in out
+
+
+@pytest.mark.parametrize("damaged", [False, True], ids=["missing file", "damaged file"])
+@pytest.mark.parametrize("when", ["at its first byte", "after its last byte"])
+def test_a_link_taken_away_during_a_download_leaves_the_model_behind_it_as_it_was(
+    env, linked_model, tmp_path, capsys, when, damaged
+):
+    """#3963: the partial file is the setup's own and goes; no other file changes."""
+    theirs, link = tmp_path / "theirs", env.root / "model"
+    (theirs / "common/tok.json").unlink()
+    if damaged:
+        (theirs / "common/tok.json").write_bytes(b"damaged")
+    before, opened, removed = _behind(theirs), env.source.open, []
+
+    def change():
+        _unlink(link)
+        removed.append(run(env, "remove", "--purge"))
+
+    def changed(name):
+        if when == "at its first byte":
+            change()
+        yield from opened(name)
+        if when == "after its last byte":
+            change()
+
+    env.source.open = changed
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, removed, behind=before)
+        return
+    assert code == 1 and _behind(theirs) == before and (theirs / "empty").is_dir()
+    assert removed == [0] and CHANGED in capsys.readouterr().out
+    assert env.engine.loaded_half is None and not os.path.lexists(link)
+
+
+def test_a_folder_made_anew_after_a_purge_is_left_by_the_setup_that_it_ended(env, capsys):
+    """#3963: its empty folders are not the setup's, also where the system reuses their numbers."""
+    model, manifest, removed = env.root / "model", env.source.manifest, []
+    model.mkdir(parents=True)
+
+    def changed():
+        if not removed:
+            removed.append(run(env, "remove", "--purge"))
+            (model / "empty").mkdir(parents=True)
+            (model / "half0").mkdir()
+        return manifest()
+
+    env.source.manifest = changed
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert sorted(path.name for path in model.rglob("*")) == ["empty", "half0"]
+    assert removed == [0] and CHANGED in capsys.readouterr().out
+    assert env.source.served == []
+
+
+@pytest.mark.parametrize("when", ["while a file is read", "after the fetch"])
+def test_a_model_folder_exchanged_without_a_purge_ends_the_setup(
+    env, linked_model, tmp_path, monkeypatch, capsys, when
+):
+    """#3963: the engine would start with files that nobody verified."""
+    link, sha256, fetch = env.root / "model", ModelStore._sha256, ModelStore.fetch
+    mine: dict[str, bytes] = {}
+
+    def exchange():
+        if not mine:
+            _unlink(link)
+            mine.update(_other_folder(link))
+
+    def read(path):
+        if when == "while a file is read":
+            exchange()
+        return sha256(path)
+
+    def fetched(store, *args):
+        names = fetch(store, *args)
+        exchange()
+        return names
+
+    monkeypatch.setattr(ModelStore, "_sha256", staticmethod(read))
+    monkeypatch.setattr(ModelStore, "fetch", fetched)
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, mine)
+        return
+    assert code == 1 and f"{CHANGED} (model folder: {link})" in capsys.readouterr().out
+    assert env.engine.loaded_half is None and env.source.served == []
+    assert _behind(tmp_path / "theirs") == linked_model and _behind(link) == mine
+    assert (link / "empty").is_dir() and not list(env.root.glob(".setup-running.*"))
+
+
+def test_a_purge_ends_a_setup_that_reads_a_read_only_model(
+    env, read_only_model, monkeypatch, capsys
+):
+    """#3971: the purge can delete nothing there, and it still ends the setup."""
+    sha256, removed = ModelStore._sha256, []
+
+    def purged(path):
+        removed.append(run(env, "remove", "--purge"))
+        return sha256(path)
+
+    monkeypatch.setattr(ModelStore, "_sha256", staticmethod(purged))
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert removed == [1] and CHANGED in capsys.readouterr().out
+    assert env.engine.loaded_half is None and len(model_files(env)) == 2
+
+
+# ---- the last step of a clean-up, and of a start (#3963, #4052) ------------------------------
+
+
+def _exchange_at_the_last_step(monkeypatch, path: Path, moved: Path, *, again=False) -> list[str]:
+    """As a clean-up first acts on the entry `path`, somebody has just put another one there.
+
+    With `again`, somebody takes the name once more before the clean-up can put that entry back. On
+    Windows the entry is open by then, and the exchange has to be refused.
+    """
+    done: list[str] = []
+    rename = os.rename
+
+    def another(text: bytes) -> None:
+        path.write_bytes(text) if moved.is_file() else path.mkdir()
+
+    def hooked(real):
+        def call(entry, *args, **options):
+            mine = isinstance(entry, str | Path) and Path(entry).name == path.name
+            if mine and not done:
+                done.append("exchanged")
+                rename(path, moved)
+                another(b"mine")
+            real(entry, *args, **options)
+            if mine and again and done == ["exchanged"]:
+                done.append("again")
+                another(b"mine too")
+
+        return call
+
+    if sys.platform != "win32":
+        for name in ("rename", "unlink", "rmdir"):
+            monkeypatch.setattr(os, name, hooked(getattr(os, name)))
+        return done
+    dispose = windows_entry.dispose
+
+    def disposed(entry, fd):
+        if entry == path:
+            with pytest.raises(PermissionError):
+                rename(path, moved)
+            done.append("refused")
+        dispose(entry, fd)
+
+    monkeypatch.setattr(windows_entry, "dispose", disposed)
+    return done
+
+
+def _purged_as_named(env, monkeypatch, then: Callable[[], object]) -> list[int]:
+    """Purges once the first download has its name, too late to see that file; then calls `then`."""
+    go_on, removed = ModelStore._go_on, []
+
+    def purged(store):
+        if store.dir.is_dir() and env.source.served and not removed:
+            stored = store.dir / "half0/w.bin"
+            if stored.is_file() and stored.stat().st_size == len(env.source.blobs["half0/w.bin"]):
+                with monkeypatch.context() as patch:
+                    patch.setattr(shutil, "rmtree", lambda *a, **k: None)
+                    removed.append(run(env, "remove", "--purge"))
+                then()
+        go_on(store)
+
+    monkeypatch.setattr(ModelStore, "_go_on", purged)
+    return removed
+
+
+@pytest.mark.parametrize("entry", ["model/half0/w.bin", "model/half0", "model"])
+def test_an_entry_exchanged_at_its_deletion_is_kept(env, tmp_path, monkeypatch, capsys, entry):
+    """#3963: the check came first and the deletion went by the name, so it took what was there."""
+    path, moved, done = env.root / entry, tmp_path / "moved", []
+
+    def then():
+        done.append(_exchange_at_the_last_step(monkeypatch, path, moved))
+
+    removed = _purged_as_named(env, monkeypatch, then)
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    said = capsys.readouterr().out
+    assert removed == [1] and CHANGED in said
+    assert env.engine.loaded_half is None
+    if sys.platform == "win32":
+        assert done == [["refused"]] and not (env.root / "model").exists()
+        return
+    assert done == [["exchanged"]] and moved.exists()
+    if path.suffix:
+        assert path.read_bytes() == b"mine" and list(path.parent.iterdir()) == [path]
+    else:
+        assert path.is_dir() and not list(path.iterdir())
+    _only_empty_private_folders(env.root, said)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="nobody can exchange an entry that is open")
+@pytest.mark.parametrize("entry", ["model/half0/w.bin", "model/half0"])
+def test_an_exchanged_entry_whose_name_is_taken_again_is_kept_and_named(
+    env, tmp_path, monkeypatch, capsys, entry
+):
+    """#3963: putting it back may not replace anything either; the setup says where it is."""
+    path, moved = env.root / entry, tmp_path / "moved"
+    _purged_as_named(
+        env,
+        monkeypatch,
+        lambda: _exchange_at_the_last_step(monkeypatch, path, moved, again=True),
+    )
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    [kept] = (env.root / "model").rglob(".setup-*/.*.old")
+    out = capsys.readouterr().out
+    assert f"{path} was exchanged" in out and f"now at {kept}" in out
+    if path.suffix:
+        assert (kept.read_bytes(), path.read_bytes()) == (b"mine", b"mine too")
+    else:
+        assert kept.is_dir() and path.is_dir()
+
+
+def test_nobody_else_can_exchange_the_file_that_is_being_downloaded(env, capsys):
+    """#3963: until it is whole it lies in a folder that only the setup's account can open."""
+    opened, parts = env.source.open, []
+
+    def looked(name):
+        for part in env.root.rglob("*.part"):
+            parts.append(part)
+            if os.name == "posix":
+                assert part.parent.stat().st_mode & 0o777 == 0o700
+                assert not list((env.root / "model/half0").glob("*.part"))
+        yield from opened(name)
+
+    env.source.open = looked
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    assert len(parts) == 2 and len(model_files(env)) == 2
+    _only_empty_private_folders(env.root, capsys.readouterr().out)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="there is no private folder")
+@pytest.mark.parametrize("when", ["after a download", "after a purge"])
+def test_a_folder_put_in_place_of_the_private_one_is_kept(env, tmp_path, monkeypatch, capsys, when):
+    """#3963: the private folder went by its name, and an empty folder of others with it."""
+    moved, mine, removed = tmp_path / "moved", [], []
+
+    def hooked(real):
+        def call(entry, *args, **options):
+            named = Path(entry).name.startswith(".setup-")
+            if named and not mine and (after or when == "after a download"):
+                [path] = (env.root / "model").rglob(Path(entry).name)
+                mine.append((path, 0))
+                path.rename(moved)
+                path.mkdir()
+                mine[0] = (path, path.stat().st_ino)
+            return real(entry, *args, **options)
+
+        return call
+
+    after: list[int] = []
+    if when == "after a purge":
+        removed = _purged_as_named(env, monkeypatch, lambda: after.append(1))
+    with monkeypatch.context() as patch:
+        for name in ("rename", "rmdir"):
+            patch.setattr(os, name, hooked(getattr(os, name)))
+        assert run(env, "setup", "--half", "0", "--peer", "p") == (1 if removed or after else 0)
+    said = capsys.readouterr().out
+    for path, number in mine:
+        assert path.is_dir() and path.stat().st_ino == number
+    assert mine or when == "after a download"  # there it is not even tried
+    left = list(env.root.rglob(".setup-*"))
+    assert mine or (len(left) == 1 and f"{left[0]} stays" in said and not list(left[0].iterdir()))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="there is no private folder")
+def test_a_purge_that_also_took_the_private_folder_leaves_no_late_file(env, monkeypatch, capsys):
+    """#3866: the file got its name after the purge had read its folder, and could not be deleted."""
+
+    def gone():
+        for path in env.root.rglob(".setup-*"):
+            path.rmdir()
+
+    removed = _purged_as_named(env, monkeypatch, gone)
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert removed == [1] and not (env.root / "model").exists()
+    _only_empty_private_folders(env.root, capsys.readouterr().out)
+
+
+def test_a_file_exchanged_between_its_last_byte_and_its_name_is_not_stored(
+    env, way, tmp_path, monkeypatch, capsys
+):
+    """#3963: the writer was closed, and the rename took whatever had the private name by then."""
+    require, moved, done = ModelStore.require_intact, tmp_path / "moved", []
+
+    def exchanged(store):
+        require(store)
+        for part in [] if done else list(env.root.rglob(".w.bin.*.part")):
+            if way == "by name" and sys.platform != "win32" and ByHandle.is_open(part):
+                done.append("refused")  # as Windows does it
+                continue
+            try:
+                part.rename(moved)
+            except PermissionError:
+                done.append("refused")
+                continue
+            part.write_bytes(b"mine")
+            done.append("exchanged")
+
+    monkeypatch.setattr(ModelStore, "require_intact", exchanged)
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    stored = env.root / "model/half0/w.bin"
+    if way == "by name":
+        assert (code, done) == (0, ["refused"]) and not moved.exists()
+        assert stored.read_bytes() == env.source.blobs["half0/w.bin"]
+        return
+    assert (code, done) == (1, ["exchanged"]) and CHANGED in capsys.readouterr().out
+    assert not stored.exists() and moved.read_bytes() == env.source.blobs["half0/w.bin"]
+    [mine] = env.root.rglob("*.part")
+    assert mine.read_bytes() == b"mine" and env.engine.loaded_half is None
+
+
+def test_a_model_folder_exchanged_during_its_purge_is_kept(env, tmp_path, monkeypatch, capsys):
+    """#3963: the last deletion of a purge went by the name."""
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    model, moved = env.root / "model", tmp_path / "moved"
+    with monkeypatch.context() as patch:
+        done = _exchange_at_the_last_step(patch, model, moved)
+        code = run(env, "remove", "--purge")
+    if sys.platform == "win32":
+        assert (code, done) == (0, ["refused"]) and not model.exists()
+        return
+    assert done == ["exchanged"] and model.is_dir() and not list(moved.iterdir())
+    assert code == 1 and str(model) in capsys.readouterr().out
+
+
+# ---- a purge that cannot tell the setups of it (#3963, #3866) ----------------------------------
+
+RECORD = "model-purges"
+
+
+def _named(path: Path, said: str) -> bool:
+    """Whether the user is told `path`; an error of the system doubles the backslashes of Windows."""
+    return str(path) in said or str(path).replace("\\", "\\\\") in said
+
+
+def _whole_setup(env) -> dict[str, bytes]:
+    """A setup after a purge, so that the record is there too."""
+    assert run(env, "remove", "--purge") == 0 and (env.root / RECORD).is_file()
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    env.source.served.clear()
+    return _behind(env.root / "model")
+
+
+@pytest.mark.parametrize("kind", ["a file", "an empty file", "a second name", "a link", "a folder"])
+def test_a_purge_leaves_what_is_not_its_record_and_deletes_nothing(env, tmp_path, capsys, kind):
+    """#3963: it added its number to any file of that name, and it deleted the model all the same."""
+    whole, record = _whole_setup(env), env.root / RECORD
+    mine = tmp_path / "mine"
+    text = {"a file": b"mine", "an empty file": b""}.get(kind, record.read_bytes())
+    mine.write_bytes(text)
+    record.unlink(missing_ok=True)
+    if kind == "a folder":
+        record.mkdir()
+    elif kind == "a second name":
+        record.hardlink_to(mine)
+    elif kind == "a link":
+        try:
+            record.symlink_to(mine)
+        except OSError:
+            pytest.skip("this account may not make symbolic links")
+    else:
+        record.write_bytes(text)
+    capsys.readouterr()
+    assert run(env, "remove", "--purge") == 1
+    said = capsys.readouterr().out
+    assert "Nothing was removed" in said and _named(record, said)
+    assert _behind(env.root / "model") == whole and mine.read_bytes() == text
+    assert record.is_dir() if kind == "a folder" else record.read_bytes() == text
+    assert env.engine.loaded_half == 0 and AdvisorState.read(env.root).installed
+    assert run(env, "remove") == 0  # without the purge it needs no record
+
+
+def _purge_without_room(env, monkeypatch) -> int:
+    """`remove --purge` on a full disk: the record can neither be made nor added to."""
+    record, no_room = env.root / RECORD, OSError(errno.ENOSPC, "No space left on device")
+    write, os_open, create = os.write, os.open, known_folder.KnownFolder.create
+
+    def written(fd, data):
+        if record.exists() and os.path.samestat(os.fstat(fd), record.stat()):
+            raise no_room
+        return write(fd, data)
+
+    def opened(path, flags, *args, **options):
+        if flags & os.O_CREAT and Path(path).name == RECORD and not record.exists():
+            raise no_room
+        return os_open(path, flags, *args, **options)
+
+    def made(folder, name):
+        if name == RECORD:
+            raise no_room
+        return create(folder, name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", written)
+        patch.setattr(os, "open", opened)
+        patch.setattr(known_folder.KnownFolder, "create", made)
+        return run(env, "remove", "--purge")
+
+
+@pytest.fixture(params=["there", "missing"])
+def stored(env, request) -> dict[str, bytes]:
+    """A whole setup, with and without the record of an earlier purge."""
+    whole = _whole_setup(env)
+    if request.param == "missing":
+        (env.root / RECORD).unlink()
+    return whole
+
+
+def test_a_purge_that_cannot_write_its_record_deletes_nothing(env, stored, monkeypatch, capsys):
+    """#3963: the model went, and nobody had been told."""
+    assert _purge_without_room(env, monkeypatch) == 1
+    said = capsys.readouterr().out
+    assert "Nothing was removed" in said and "No space left" in said
+    assert _named(env.root / RECORD, said)  # the system's error has no path (#3963)
+    assert _behind(env.root / "model") == stored
+    assert env.engine.loaded_half == 0 and AdvisorState.read(env.root).installed
+
+
+def test_a_setup_beside_a_purge_that_cannot_write_its_record_ends_well(
+    env, stored, monkeypatch, capsys
+):
+    """#3866: the setup was not told and went on, and the model went all the same."""
+    (env.root / "model/half0/w.bin").unlink()
+    opened, removed = env.source.open, []
+
+    def during(name):
+        data = b"".join(opened(name))
+        yield data[:1]
+        removed.append(_purge_without_room(env, monkeypatch))
+        yield data[1:]
+
+    env.source.open = during
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    said = capsys.readouterr().out
+    assert removed == [1] and "Nothing was removed" in said and _named(env.root / RECORD, said)
+    assert _behind(env.root / "model") == stored
+    assert env.engine.loaded_half == 0 and AdvisorState.read(env.root).installed
+
+
+def test_a_record_exchanged_as_it_is_written_ends_the_purge(env, tmp_path, monkeypatch, capsys):
+    """#3963: the number went to a file that no setup reads, so nobody was told."""
+    whole, record = _whole_setup(env), env.root / RECORD
+    write, done = os.write, []
+
+    def written(fd, data):
+        if not done and os.path.samestat(os.fstat(fd), record.stat()):
+            done.append(True)
+            try:
+                record.rename(tmp_path / "moved")
+            except PermissionError:
+                pytest.skip("Windows lets nobody move a file that is open")
+            record.write_bytes(b"mine")
+        return write(fd, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", written)
+        assert run(env, "remove", "--purge") == 1
+    assert done and "Nothing was removed" in capsys.readouterr().out
+    assert _behind(env.root / "model") == whole and record.read_bytes() == b"mine"
+
+
+def test_a_record_that_fails_after_the_removal_began_keeps_the_model(env, monkeypatch, capsys):
+    """#3963: the second notice comes right before the deletion, and without it nothing goes."""
+    whole, turn = _whole_setup(env), AdvisorState.forget_setup
+
+    def forgotten(state):
+        (env.root / RECORD).unlink(missing_ok=True)
+        (env.root / RECORD).write_bytes(b"mine")
+        turn(state)
+
+    monkeypatch.setattr(AdvisorState, "forget_setup", forgotten)
+    assert run(env, "remove", "--purge") == 1
+    assert "the model was kept" in capsys.readouterr().out
+    assert _behind(env.root / "model") == whole and (env.root / RECORD).read_bytes() == b"mine"
+
+
+def test_a_setup_does_not_begin_while_no_purge_could_tell_it(env, capsys):
+    """#3963: a file that is not the record is not read as one, nor changed."""
+    env.root.mkdir()
+    (env.root / RECORD).write_bytes(b"mine")
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert "not the Advisor's record" in capsys.readouterr().out and env.source.served == []
+    assert (env.root / RECORD).read_bytes() == b"mine" and env.engine.loaded_half is None
+
+
+# ---- only a real folder goes, every refusal names its path, and what stays is told (#3963) -------
+
+
+def _put(kind: str, path: Path, tmp_path: Path) -> Callable[[], bool]:
+    """Puts something that is no folder at `path`; the answer tells whether it is as it was."""
+    mine = tmp_path / "mine"
+    if kind == "a file":
+        path.write_bytes(b"mine")
+        return lambda: path.is_file() and path.read_bytes() == b"mine"
+    if kind == "a link to a file":
+        mine.write_bytes(b"mine")
+    try:
+        path.symlink_to(mine)
+    except OSError:
+        pytest.skip("this account may not make symbolic links")
+    return lambda: path.is_symlink() and mine.exists() == (kind == "a link to a file")
+
+
+NO_FOLDER = ["a file", "a link to a file", "a link to nothing"]
+
+
+@pytest.mark.usefixtures("way")
+@pytest.mark.parametrize("kind", NO_FOLDER)
+def test_a_purge_keeps_what_is_no_folder_and_names_it(env, tmp_path, capsys, kind):
+    """#3963: on Windows a file that had the model folder's name was deleted with it."""
+    env.root.mkdir()
+    model = env.root / "model"
+    kept = _put(kind, model, tmp_path)
+    assert run(env, "remove", "--purge") == 1
+    said = capsys.readouterr().out
+    assert kept() and f"{model} is not a folder of its own" in said
+    assert "the model was deleted" not in said
+
+
+@pytest.mark.parametrize("kind", NO_FOLDER)
+def test_a_purge_asks_the_entry_that_it_opened(env, way, tmp_path, monkeypatch, capsys, kind):
+    """#3963: the folder is exchanged after every look at its name, right before it is opened."""
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    model, moved, kept = env.root / "model", tmp_path / "moved", []
+
+    def exchanged(real):
+        def call(path, *args, **options):
+            if Path(path).name == "model" and not kept:
+                model.rename(moved)
+                kept.append(_put(kind, model, tmp_path))
+            return real(path, *args, **options)
+
+        return call
+
+    owner, name = (os, "open") if way == "held open" else (windows_entry, "take")
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, name, exchanged(getattr(owner, name)))
+        assert run(env, "remove", "--purge") == 1
+    [as_it_was] = kept
+    assert as_it_was() and f"{model} is not a folder of its own" in capsys.readouterr().out
+    assert len([path for path in moved.rglob("*") if path.is_file()]) == 2
+
+
+@pytest.mark.usefixtures("way")
+def test_a_file_in_place_of_a_folder_of_the_model_is_never_taken_for_one(env, capsys):
+    """#3963: on Windows it was known as a folder, and an ended setup deletes its folders."""
+    model = env.root / "model"
+    model.mkdir(parents=True)
+    (model / "half0").write_bytes(b"mine")
+    with pytest.raises(NotADirectoryError):
+        known_folder.KnownFolder(model / "half0")
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert _named(model / "half0", capsys.readouterr().out)
+    assert (model / "half0").read_bytes() == b"mine" and env.engine.loaded_half is None
+
+
+@pytest.mark.usefixtures("way")
+def test_a_folder_that_a_file_replaced_is_not_deleted_as_that_folder(env):
+    """#3963: the number alone does not show a folder; a system gives it to the next entry."""
+    env.root.mkdir()
+    outer = known_folder.KnownFolder(env.root)
+    inner = outer.subfolder("half0")
+    (env.root / "half0").rmdir()
+    (env.root / "half0").write_bytes(b"mine")
+    status = (env.root / "half0").stat()
+    inner.numbers = status.st_dev, status.st_ino
+    outer.delete_folder(inner)
+    inner.close()
+    outer.close()
+    assert (env.root / "half0").read_bytes() == b"mine"
+
+
+def test_a_setup_that_cannot_read_the_record_names_it(env, monkeypatch, capsys):
+    """#3963: a read error of the system has no path either."""
+    _whole_setup(env)
+    record, read = env.root / RECORD, os.read
+
+    def broken(fd, size):
+        if os.path.samestat(os.fstat(fd), record.stat()):
+            raise OSError(errno.EIO, "Input/output error")
+        return read(fd, size)
+
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "read", broken)
+        assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    said = capsys.readouterr().out
+    assert "Input/output error" in said and _named(record, said)
+
+
+@pytest.mark.usefixtures("way")
+def test_a_full_disk_during_a_download_names_the_file(env, monkeypatch, capsys):
+    """#3963: a write error of the system has no path, and an entry of a held folder only a name."""
+
+    class Full(io.BytesIO):
+        def write(self, data):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    writer = own_file.OwnFile.writer
+
+    def full(own):
+        writer(own).close()
+        return Full()
+
+    monkeypatch.setattr(own_file.OwnFile, "writer", full)
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    said = capsys.readouterr().out
+    assert "No space left" in said and _named(env.root / "model/half0/w.bin", said)
+    assert model_files(env) == []
+
+
+def _what_is_there(env) -> set[str]:
+    """Every entry of the Advisor's folder, and in the model folder all that is not the model's."""
+    model = env.root / "model"
+    there = {path.name for path in env.root.iterdir()}
+    return there | {f"model/{path.name}" for path in model.glob(".*")}
+
+
+def test_setup_and_removal_name_everything_that_stays(env, way, capsys):
+    """#3963: a purge left its record without a word. This is the complete set, step by step."""
+    always = {"link.lock", "state.json"}
+    linked = {"link.key", "link.peers", "link.bind"}
+    own = {".setup-private"} if way == "held open" else set()  # Windows needs none
+    purged = always | own | {RECORD}
+    whole = {"model"} | {f"model/{name}" for name in own}
+    setup, remove = ("setup", "--half", "0", "--peer", "p"), ("remove",)
+    for step, stays in (
+        (setup, always | linked | whole),
+        (remove, always | whole),
+        ((*remove, "--purge"), purged),
+        ((*remove, "--purge"), purged),
+        (setup, purged | linked | whole),
+        ((*remove, "--purge"), purged),
+    ):
+        capsys.readouterr()
+        assert run(env, *step) == 0
+        assert _what_is_there(env) == stays, step
+        [line] = [
+            line for line in capsys.readouterr().out.splitlines() if f" in {env.root}: " in line
+        ]
+        named = {
+            each.split(" (")[0] for each in line.split(f" in {env.root}: ")[1][:-1].split(", ")
+        }
+        assert named == stays, step
+        assert (RECORD in stays) == ("tells a setup that still runs" in line)
+    assert not (env.root / RECORD).is_dir() and not list(env.root.glob(".setup-*/*"))
+
+
+def _closed(folder: Path, closes: list[tuple[str, str]]) -> None:
+    """The system refuses to list `folder` from now on, until the test ends."""
+    if sys.platform == "win32":
+        closes.append((str(folder), "/deny"))
+        REAL_RUN(["icacls.exe", str(folder), "/deny", "*S-1-1-0:(RD)"], check=True)
+    elif os.geteuid() == 0:
+        pytest.skip("the administrator may list every folder")
+    else:
+        closes.append((str(folder), ""))
+        folder.chmod(0o300)  # what is in it can still be reached by its name
+
+
+@pytest.fixture
+def closes() -> Iterator[list[tuple[str, str]]]:
+    folders: list[tuple[str, str]] = []
+    yield folders
+    for folder, denied in folders:
+        if denied:
+            REAL_RUN(["icacls.exe", folder, "/remove:d", "*S-1-1-0"], check=True)
+        else:
+            Path(folder).chmod(0o700)
+
+
+UNLISTED = "its contents could not be read"
+REFUSED = UNLISTED + ": {why}"
+WHAT_STAYS = {  # what lies at the name, and what the user reads in brackets behind it
+    "an empty folder of the setup": "empty; the next setup uses it again",
+    "an empty folder that others can change": "empty",
+    "a folder with something in it": "not empty",
+    "a file": "a file",
+    "a link": "a link",
+    "a folder that nobody may list": REFUSED,
+}
+
+
+@pytest.mark.parametrize(
+    "place", [".setup-private", ".setup-notes", "model/.setup-private", "model/.setup-notes"]
+)
+@pytest.mark.parametrize("what", list(WHAT_STAYS))
+def test_what_stays_is_told_as_it_was_read(env, tmp_path, capsys, closes, what, place):
+    """#3963: a file, a link and a folder that nobody may list were all said to be empty."""
+    entry = env.root / place
+    entry.parent.mkdir(parents=True)
+    if what in ("a file", "a link"):
+        if what == "a file":
+            entry.write_bytes(b"mine")
+        else:
+            (tmp_path / "mine").mkdir()
+            link_or_copy(entry, tmp_path / "mine")
+    else:
+        entry.mkdir(mode=0o700)
+    if what == "an empty folder that others can change":
+        entry.chmod(0o777)
+    if what in ("a folder with something in it", "a folder that nobody may list"):
+        (entry / "mine").write_bytes(b"mine")
+    if what == "a folder that nobody may list":
+        _closed(entry, closes)
+    told = WHAT_STAYS[what].format(why=os.strerror(errno.EACCES))
+    if what == "an empty folder of the setup" and (entry.name != PRIVATE or not known_folder.PINS):
+        told = "empty"  # no setup uses this one again
+    assert run(env, "remove") == 0
+    there = {place: f" ({told})", "link.lock": "", "state.json": ""}
+    if place.startswith("model/"):
+        there["model"] = ""
+    line = f"What stays in {env.root}: {', '.join(each + there[each] for each in sorted(there))}."
+    out = capsys.readouterr().out
+    if sys.platform == "win32":  # the system says it in the user's language
+        assert line.split(": Perm")[0] in out
+    else:
+        assert line in out.splitlines()
+
+
+@pytest.mark.parametrize("which", ["the root", "the model folder"])
+@pytest.mark.parametrize("command", ["remove", "setup"])
+def test_a_folder_that_cannot_be_listed_is_named(env, monkeypatch, capsys, closes, which, command):
+    """#3963: the folder that nobody could list was left out, as if nothing stayed in it."""
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    folder = env.root if which == "the root" else env.root / "model"
+    say = AdvisorService._say_what_stays
+
+    def closed_then(service):
+        _closed(folder, closes)
+        say(service)
+
+    monkeypatch.setattr(AdvisorService, "_say_what_stays", closed_then)
+    capsys.readouterr()
+    again = ("setup", "--half", "0", "--peer", "p") if command == "setup" else (command,)
+    assert run(env, *again) == 0
+    last = capsys.readouterr().out.splitlines()[-1]
+    why = os.strerror(errno.EACCES)
+    if which == "the root":
+        told = f"What stays in {folder} is not known: its contents could not be read: "
+        assert last.startswith(told)
+        assert sys.platform == "win32" or last == f"{told}{why}."
+    else:
+        assert last.startswith(f"What stays in {env.root}: ")
+        assert "model (its contents could not be read: " in last
+        assert sys.platform == "win32" or f"model ({REFUSED.format(why=why)})" in last
+
+
+@pytest.mark.parametrize("command", ["remove", "remove --purge"])
+def test_an_entry_that_nobody_may_look_at_ends_no_report(env, capsys, closes, command):
+    """#3963: a folder may be listed and yet refuse every look at what is in it."""
+    if sys.platform == "win32":
+        pytest.skip("Windows tells of an entry to whoever may list its folder")
+    if os.geteuid() == 0:
+        pytest.skip("the administrator may look at every entry")
+    model = env.root / "model"
+    for folder in (model / ".setup-notes", model / ".setup-private", env.root / ".setup-notes"):
+        folder.mkdir(parents=True, mode=0o700)
+        (folder / "mine").write_bytes(b"mine")
+    closes.append((str(model), ""))
+    model.chmod(0o600)
+    assert run(env, *command.split()) == (1 if "--purge" in command else 0)
+    [line] = [line for line in capsys.readouterr().out.splitlines() if f" in {env.root}: " in line]
+    why = f"it could not be read: {os.strerror(errno.EACCES)}"
+    assert f"model/.setup-notes ({why}), model/.setup-private ({why})" in line
+    assert ", .setup-notes (not empty)" in line or ": .setup-notes (not empty)" in line
+    assert "state.json" in line
+
+
+READS = {  # each read of the report: which one of which entry, and what is told when it fails
+    "a look at an entry": ("lstat", ".setup-notes", 1, "it could not be read"),
+    "the list of an entry": ("iterdir", ".setup-notes", 1, UNLISTED),
+    "the second look at an entry": ("lstat", ".setup-notes", 2, UNLISTED),
+    "a look at an entry of the model": ("lstat", "model/.setup-notes", 1, "it could not be read"),
+    "the list of an entry of the model": ("iterdir", "model/.setup-notes", 1, UNLISTED),
+    "a look at the model": ("lstat", "model", 1, "it could not be read"),
+    "the list of the model": ("iterdir", "model", 1, UNLISTED),
+    "the list of the root": ("iterdir", ".", 1, UNLISTED),
+}
+FAILURES = {
+    "it vanished": FileNotFoundError(errno.ENOENT, "gone"),
+    "it is refused": PermissionError(errno.EACCES, "refused"),
+    "it cannot be read": OSError(errno.EIO, "a broken disk"),
+    "the system gives no words": OSError("an odd one"),
+}
+
+
+@pytest.mark.parametrize("case", [(r, f) for r in READS for f in FAILURES], ids=", ".join)
+def test_no_failed_read_of_one_entry_ends_the_report(env, monkeypatch, capsys, case):
+    """#3963: every read of the report, and every way in which it can fail."""
+    (method, name, turn, told), error = READS[case[0]], FAILURES[case[1]]
+    for folder in (".setup-notes", ".setup-other", "model/.setup-notes", "model/.setup-other"):
+        (env.root / folder).mkdir(parents=True)
+    target, calls = env.root / name, []
+    real, lines = getattr(Path, method), WhatStays.lines
+
+    def fails(path):
+        if path == target:
+            calls.append(path)
+            if len(calls) == turn:
+                raise error
+        return real(path)
+
+    def told_while_it_fails(report):
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, method, fails)
+            return lines(report)
+
+    monkeypatch.setattr(WhatStays, "lines", told_while_it_fails)
+    assert run(env, "remove") == 0
+    assert len(calls) >= turn
+    out = capsys.readouterr().out
+    why = f"{told}: {error.strerror or error}"
+    vanished = isinstance(error, FileNotFoundError)
+    if name == ".":
+        assert ("What stays in" not in out) if vanished else (f"is not known: {why}." in out)
+        return
+    # With the space before it: ".setup-notes" is a part of "model/.setup-notes" too.
+    assert (f" {name} (" not in out) if vanished else (f" {name} ({why})" in out)
+    for other in (".setup-notes", ".setup-other", "model/.setup-notes", "model/.setup-other"):
+        if other != name and not other.startswith(f"{name}/"):
+            assert f" {other} (empty)" in out
+    assert "state.json" in out
+
+
+OTHER_READS = ("the record of the purges", "the list behind a link", "the gate of this profile")
+
+
+@pytest.mark.parametrize("case", [(r, f) for r in OTHER_READS for f in FAILURES], ids=", ".join)
+def test_no_other_failed_read_ends_the_report(tmp_path, monkeypatch, case):
+    """#3963: the three reads that the folders of a set-up box do not all have."""
+    read, error = case[0], FAILURES[case[1]]
+    root, behind, gate = tmp_path / "advisor", tmp_path / "behind", Path.home() / GATE_REL
+    for folder in (root / ".setup-other", behind / ".setup-notes"):
+        folder.mkdir(parents=True)
+    link_or_copy(root / "model", behind)
+    (root / "model-purges").write_text("{}")
+    owner, name, path = {
+        "the record of the purges": (PurgeRecord, "read", None),
+        "the list behind a link": (Path, "iterdir", root / "model"),
+        "the gate of this profile": (Path, "lstat", gate),
+    }[read]
+    real, calls = getattr(owner, name), []
+
+    def fails(self):
+        if path is None or self == path:
+            calls.append(self)
+            raise error
+        return real(self)
+
+    monkeypatch.setattr(owner, name, fails)
+    lines = WhatStays(root, root / "model", lambda: tmp_path / "none").lines()
+    assert calls and ".setup-other (empty)" in lines[0]
+    why, vanished = error.strerror or error, isinstance(error, FileNotFoundError)
+    unread = f"it could not be read: {why}"
+    if read == "the record of the purges":
+        assert (
+            ("model-purges" not in lines[0])
+            if vanished
+            else (f"model-purges ({unread})" in lines[0])
+        )
+    elif read == "the list behind a link":
+        assert f"model (a link{'' if vanished else f'; {UNLISTED}: {why}'})" in lines[0]
+    else:
+        assert lines[1:] == ([] if vanished else [f"What stays in {gate} is not known: {unread}."])
+
+
+@pytest.mark.parametrize("failure", list(FAILURES))
+def test_a_box_whose_folder_is_not_known_ends_no_report(
+    env, windows_scm, windows_setup, monkeypatch, capsys, failure
+):
+    """#3963: the system may not say where the folder of the box is; the profile's is told."""
+    assert run(env, *windows_setup) == 0
+    say = AdvisorService._say_what_stays
+
+    def nowhere():
+        raise FAILURES[failure]
+
+    def unknown_then(service):
+        with monkeypatch.context() as patch:
+            patch.setattr(WindowsServiceManager, "machine_path", staticmethod(nowhere))
+            say(service)
+
+    monkeypatch.setattr(AdvisorService, "_say_what_stays", unknown_then)
+    capsys.readouterr()
+    assert run(env, "remove") == 0
+    out = capsys.readouterr().out
+    why = FAILURES[failure].strerror or FAILURES[failure]
+    assert f"What stays in the Advisor's folder of this box is not known: {why}." in out
+    assert f"What stays in {env.root}: " in out
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux takes such a name")
+def test_a_name_that_no_terminal_can_show_ends_no_report(env, monkeypatch):
+    """#3963: the name is told with its odd characters written out, and adds no line."""
+    env.root.mkdir()
+    for name in (b"odd\xff", b"two\nlines"):
+        Path(os.fsdecode(os.fsencode(env.root) + b"/" + name)).touch()
+    said = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", said)
+    assert AdvisorService(env, lambda line: print(line)).remove() == 0
+    said.flush()
+    [line] = [
+        line for line in said.buffer.getvalue().decode().splitlines() if f" in {env.root}: " in line
+    ]
+    assert "odd\\udcff" in line and "two\\nlines" in line and "state.json" in line
+
+
+def test_the_folder_of_the_box_that_cannot_be_listed_is_named(
+    env, windows_scm, windows_setup, monkeypatch, capsys, closes
+):
+    """#3963: the same for the folder that every profile of the Windows box shares."""
+    machine, say = WindowsServiceManager.machine_path(), AdvisorService._say_what_stays
+
+    def closed_then(service):
+        _closed(machine, closes)
+        say(service)
+
+    monkeypatch.setattr(AdvisorService, "_say_what_stays", closed_then)
+    assert run(env, *windows_setup) == 0
+    told = f"What stays in {machine} is not known: its contents could not be read: "
+    assert told in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kind", ["another's file", "a file that nobody may read"])
+def test_a_removal_does_not_take_another_file_for_the_record_of_the_purges(env, capsys, kind):
+    """#3963: whatever had the record's name was told to be the record."""
+    record = env.root / RECORD
+    if kind == "another's file":
+        env.root.mkdir()
+        record.write_bytes(b"mine")
+        told = "not the Advisor's record of the purges"
+    else:
+        if sys.platform == "win32" or os.geteuid() == 0:
+            pytest.skip("this account may read every file of its own")
+        assert run(env, "remove", "--purge") == 0
+        record.chmod(0)
+        told = f"it could not be read: {os.strerror(errno.EACCES)}"
+    capsys.readouterr()
+    assert run(env, "remove") == 0
+    assert f"{RECORD} ({told})" in capsys.readouterr().out
+
+
+def test_the_private_folder_that_a_clean_up_leaves_is_only_called_empty_when_it_is(env, tmp_path):
+    """#3963: the same words, said where a clean-up ends."""
+    if not known_folder.PINS:
+        pytest.skip("Windows needs no such folder")
+    said = []
+    for name in ("empty", "mine"):
+        folder = tmp_path / name
+        folder.mkdir()
+        inside = os.open(folder, os.O_RDONLY)
+        place = PrivatePlace(folder, inside)
+        if name == "mine":
+            (place.path / "mine").touch()
+        said.append(place.close())
+        os.close(inside)
+    assert "stays there, empty; the next setup uses it again." in said[0]
+    assert "stays there, not empty." in said[1]
+
+
+def test_a_setup_that_a_purge_ended_names_what_stays(env, monkeypatch, capsys):
+    removed = _purged_as_named(env, monkeypatch, lambda: None)
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert removed == [1]
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert f" in {env.root}: " in last
+    assert all(name in last for name in _what_is_there(env))
+
+
+def test_a_refusal_before_the_first_change_names_nothing(env, capsys):
+    env.probe.reading = LinkReading(250.0, 9000.0)
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert f" in {env.root}: " not in capsys.readouterr().out
+
+
+def test_a_windows_removal_also_names_the_folder_of_the_box(
+    env, windows_scm, windows_setup, capsys
+):
+    """#3963: the folder that every profile of the box shares stays too."""
+    machine = WindowsServiceManager.machine_path()
+    (machine / "stage.lock").touch()
+    for step, there in (
+        (windows_setup, "link, pair, run, stage.lock"),
+        (("remove", "--purge"), "stage.lock"),
+    ):
+        capsys.readouterr()
+        assert run(env, *step) == 0
+        assert f" in {machine}: {there}." in capsys.readouterr().out
+        assert ", ".join(sorted(path.name for path in machine.iterdir())) == there
+
+
+def test_a_file_stored_by_others_during_the_download_is_not_replaced(env, capsys):
+    """#3963: the setup never saw it, so it may not take its place."""
+    opened, path = env.source.open, env.root / "model/half0/w.bin"
+
+    def stored(name):
+        yield from opened(name)
+        if name == "half0/w.bin":
+            path.write_bytes(b"mine")
+
+    env.source.open = stored
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert CHANGED in capsys.readouterr().out and env.engine.loaded_half is None
+    assert _behind(env.root / "model") == {"half0/w.bin": b"mine"}
+
+
+def test_a_setup_ended_as_it_replaces_a_damaged_file_puts_it_back(
+    env, linked_model, tmp_path, monkeypatch, capsys
+):
+    """#3963: behind a link everything is as it was, also when the new file had its name already."""
+    theirs = tmp_path / "theirs"
+    (theirs / "half0/w.bin").write_bytes(b"damaged")
+    before = _behind(theirs)
+    removed = _purged_as_named(env, monkeypatch, lambda: None)
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, removed, behind=before)
+        return
+    assert code == 1 and removed == [1] and CHANGED in capsys.readouterr().out
+    assert _behind(theirs) == before and not list(theirs.rglob(".setup-*.old"))
+
+
+def test_a_damaged_file_is_replaced_and_nothing_of_it_is_left(env):
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    whole = _behind(env.root / "model")
+    (env.root / "model/half0/w.bin").write_bytes(b"damaged")
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    assert _behind(env.root / "model") == whole
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["before", "while a setup reads"])
+def test_a_purge_keeps_the_files_that_only_look_like_its_markers(env, monkeypatch, running):
+    """#3963: a name proves nothing, so no file of the Advisor's folder goes by its name."""
+    look = env.root / ".setup-running.notes.tmp"
+    env.root.mkdir()
+    if running:
+        ModelStore(env.root, pinned()).fetch(env.source, 0)
+        env.source.served.clear()
+
+    def change(purge):
+        look.write_bytes(b"mine")
+        purge()
+
+    if running:
+        assert len(_cancelled(env, monkeypatch, change)) == 1
+    else:
+        change(lambda: run(env, "remove", "--purge"))
+    assert look.read_bytes() == b"mine"
+
+
+def test_a_file_that_took_the_name_of_a_setups_record_is_kept(env, capsys):
+    """#3963: the setup ended well and deleted the file, as it had its marker's name."""
+    assert run(env, "remove", "--purge") == 0
+    manifest, kept = env.source.manifest, []
+
+    def replaced():
+        if not kept:
+            for path in list(env.root.iterdir()):
+                if path.name.startswith((".setup-running.", "model-purges")):
+                    path.rename(path.with_name(f"moved-{len(kept)}"))
+                    path.write_bytes(b"mine")
+                    kept.append(path)
+        return manifest()
+
+    env.source.manifest = replaced
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert kept and all(path.read_bytes() == b"mine" for path in kept)
+    assert CHANGED in capsys.readouterr().out and env.engine.loaded_half is None
+
+
+def _exchanger(env) -> Callable[[], None]:
+    """Puts another folder where the linked model folder is, once."""
+    link = env.root / "model"
+
+    def exchange():
+        if not (link / "empty/exchanged").exists():
+            _unlink(link)
+            _other_folder(link)
+            (link / "empty/exchanged").mkdir()
+
+    return exchange
+
+
+def _before(owner, name: str, monkeypatch, exchange: Callable[[], None]) -> None:
+    real = getattr(owner, name)
+
+    def call(*args, **options):
+        exchange()
+        return real(*args, **options)
+
+    wrapped = staticmethod(call) if owner is SetupSnapshot else call
+    monkeypatch.setattr(owner, name, wrapped)
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["first setup", "earlier setup"])
+@pytest.mark.parametrize(
+    "step", ["the key", "the engine's name", "its stop", "the pairing files", "the services"]
+)
+def test_a_model_folder_exchanged_at_any_step_before_the_start_is_not_loaded(
+    env, linked_model, monkeypatch, capsys, step, earlier
+):
+    """#4052: the folder was checked once, and every later step took it for that one."""
+    if earlier:
+        followed = _junctions_followed()
+        assert run(env, "setup", "--half", "0", "--peer", "p") == (0 if followed else 1)
+    owner, name = {
+        "the key": (env.keys, "private_key"),
+        "the engine's name": (env.engine, "identity"),
+        "its stop": (env.engine, "unload"),
+        "the pairing files": (SetupSnapshot, "write_private"),
+        "the services": (AdvisorServeOnly, "turn_off"),
+    }[step]
+    loads: list[int] = []
+    load = env.engine.load
+    monkeypatch.setattr(env.engine, "load", lambda *args: loads.append(args[1]) or load(*args))
+    _before(owner, name, monkeypatch, _exchanger(env))
+    capsys.readouterr()
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, loads)
+        return
+    assert code == 1 and (env.root / "model/empty/exchanged").is_dir()
+    assert f"Advisor setup failed: {CHANGED}" in capsys.readouterr().out
+    assert loads == [] and _behind(env.root.parent / "theirs") == linked_model
+
+
+def test_a_model_folder_exchanged_during_the_load_ends_the_setup(
+    env, linked_model, monkeypatch, capsys
+):
+    """#4052: what the engine read then was not verified, so it does not go on running."""
+    _before(env.engine, "load", monkeypatch, _exchanger(env))
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code)
+        return
+    assert code == 1 and f"Advisor setup failed: {CHANGED}" in capsys.readouterr().out
+    assert env.engine.loaded_half is None and not AdvisorState.read(env.root).installed
+
+
+def _is_step(env, step: str, args: list[str]) -> bool:
+    """Whether `args` runs `step`; of the grants only the one on the model folder counts."""
+    models = {str(env.root / "model"), str((env.root / "model").resolve())}
+    models.add(str((env.root.parent / "theirs").resolve()))
+    return step in args and (step != "SetNamedSecurityInfoW" or args[1] in models)
+
+
+@pytest.mark.usefixtures("linked_model")
+@pytest.mark.parametrize(
+    "step",
+    ["the first look", "the pairing files", "create", "SetNamedSecurityInfoW", "the last look"],
+)
+def test_a_model_folder_exchanged_before_a_windows_stage_starts_is_not_loaded(
+    env, windows_scm, windows_setup, monkeypatch, capsys, step
+):
+    """#4052: the same refusal at every step up to the start of the service."""
+    exchange, unchanged, asked = _exchanger(env), AdvisorService._unchanged, []
+
+    def checked(service):
+        asked.append(unchanged(service))
+        return asked[-1]
+
+    def observe(args):
+        granted = any(_is_step(env, "SetNamedSecurityInfoW", each) for each in windows_scm.commands)
+        if _is_step(env, step, args) or (asked and step == "the first look") or granted:
+            exchange()
+
+    if step == "the pairing files":
+        _before(SetupSnapshot, "write_private", monkeypatch, exchange)
+    monkeypatch.setattr(AdvisorService, "_unchanged", checked)
+    windows_scm.observe = observe
+    code = run(env, *windows_setup)
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, scm=windows_scm)
+        return
+    assert code == 1
+    # Neither the account nor the registration may get the folder that took the place (#4052).
+    verified = str((env.root.parent / "theirs").resolve())
+    assert windows_scm.grants <= {verified}
+    assert windows_scm.image is None or verified in windows_scm.image
+    given = step not in ("the first look", "the pairing files")
+    assert (bool(windows_scm.grants), windows_scm.image is not None) == (given, given)
+    assert (env.root / "model/empty/exchanged").is_dir()
+    assert f"Advisor setup failed: {CHANGED}" in capsys.readouterr().out
+    assert not windows_scm.running
+    assert not any("Start-Service" in args[-1] for args in windows_scm.commands)
+    assert not AdvisorState.read(env.root).installed
+
+
+def _swapped(weight: Path) -> bool:
+    """Puts another file of the same size in the place of `weight`; False where Windows holds it."""
+    other = weight.with_name("other")
+    other.write_bytes(bytes(len(weight.read_bytes())))
+    try:
+        other.replace(weight)
+    except PermissionError:
+        return False
+    return True
+
+
+def _starts(scm) -> list[str]:
+    """The starts and stops of the service, in their order."""
+    verbs = ("Start-Service", "Stop-Service")
+    return [verb for args in scm.commands for verb in verbs if verb in args[-1]]
+
+
+@pytest.mark.usefixtures("linked_model")
+@pytest.mark.parametrize(
+    "case",
+    [(what, when) for what in ("the folder", "a file") for when in ("at the start", "in the load")],
+    ids=", ".join,
+)
+def test_a_model_exchanged_while_a_windows_stage_starts_ends_the_setup(
+    env, windows_scm, windows_setup, monkeypatch, capsys, case
+):
+    """#4052: the last look came before the start, and the service read the files after it."""
+    (what, when), done = case, []
+    exchange = _exchanger(env)
+    weight = env.root.parent / "theirs/half0/w.bin"
+
+    def exchanged():
+        if not done:
+            if what == "the folder":
+                exchange()
+            done.append("exchanged" if what == "the folder" or _swapped(weight) else "refused")
+
+    def command(args, **options):
+        answer = windows_scm.run(args, **options)
+        if when == "at the start" and "Start-Service" in args[-1]:
+            exchanged()
+        return answer
+
+    def loads(_):
+        exchanged()
+        windows_scm.tell("up")
+
+    monkeypatch.setattr(subprocess, "run", command)
+    if when == "in the load":
+        windows_scm.says = "loading"
+        monkeypatch.setattr(windows_stage_load, "sleep", loads)
+    code = run(env, *windows_setup)
+    if not _junctions_followed():
+        _refused_behind_the_link(env, capsys, code, done, scm=windows_scm)
+        return
+    said = capsys.readouterr().out
+    if done == ["refused"]:
+        assert sys.platform == "win32" and code == 0 and windows_scm.running
+        return
+    assert (code, done) == (1, ["exchanged"])
+    assert f"Advisor setup failed: {CHANGED}" in said and str(env.root / "model") in said
+    assert _starts(windows_scm)[-2:] == ["Start-Service", "Stop-Service"]
+    assert "The stage was not started" not in said and "stopped again" in said
+    assert not windows_scm.running and not AdvisorState.read(env.root).installed
+
+
+@pytest.mark.parametrize("half", [0, 1])
+def test_windows_setup_ends_well_only_once_the_stage_has_loaded(
+    env, windows_scm, monkeypatch, capsys, half
+):
+    """#4052: the service manager says "running" minutes before the model is read."""
+    said = ["starting", "loading", "loading", "loaded" if half == 0 else "listening"]
+    slept: list[float] = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        windows_scm.tell(said[len(slept)])
+
+    windows_scm.says = said[0]
+    monkeypatch.setattr(windows_stage_load, "sleep", sleep)
+    assert run(env, "setup", "--half", str(half), "--peer", "stage-peer") == 0
+    assert len(slept) == 3 and AdvisorState.read(env.root).installed and windows_scm.running
+    assert "has loaded its half" in capsys.readouterr().out
+
+
+AWAY = "stage-peer was not found on the network"
+
+
+@pytest.mark.parametrize(
+    "last",
+    [("loading", ""), ("down", AWAY), ("stopped", "the engine ended with exit code 75"), ("", "")],
+    ids=lambda last: last[0] or "nothing",
+)
+def test_windows_setup_whose_stage_does_not_load_fails_and_stops_it(
+    env, windows_scm, windows_setup, monkeypatch, capsys, last
+):
+    """#4052: also when an earlier run of the service left word that it serves."""
+    says, why = last
+    assert run(env, *windows_setup) == 0
+    windows_scm.running = False  # it was killed, so its last word is still "up"
+    tell = windows_scm.tell
+    monkeypatch.setattr(windows_scm, "tell", lambda *_: says and tell(says, why))
+    monkeypatch.setattr(windows_stage_load, "LOAD_WAIT_S", 0.2)
+    monkeypatch.setattr(windows_stage_load, "AWAY_WAIT_S", 0.1)
+    monkeypatch.setattr(windows_stage_load, "LOOK_EVERY_S", 0.01)
+    capsys.readouterr()
+    assert run(env, *windows_setup) == 1
+    out = capsys.readouterr().out
+    assert "did not load the model" in out and why in out and "without advice" in out
+    assert "so it was stopped" not in out  # that is told only once it has stopped
+    _nothing_is_set_up(env, windows_scm, capsys)
+
+
+def test_a_windows_stage_that_does_not_stop_is_told_beside_the_reason(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: the user hears both, and nothing says that the Advisor is set up."""
+    windows_scm.says, windows_scm.fail = "loading", "Stop-Service"
+    monkeypatch.setattr(windows_stage_load, "LOAD_WAIT_S", 0.0)
+    monkeypatch.setattr(windows_stage_load, "LOOK_EVERY_S", 0.01)
+    assert run(env, *windows_setup) == 1
+    said = capsys.readouterr().out
+    assert "did not load the model" in said and "The stage still runs" in said
+    assert "Advisor is set up" not in said and not AdvisorState.read(env.root).installed
+
+
+def test_an_interrupted_windows_setup_leaves_no_stage_that_nobody_checked(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    def interrupted(_):
+        raise KeyboardInterrupt
+
+    windows_scm.says = "loading"
+    monkeypatch.setattr(windows_stage_load, "sleep", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run(env, *windows_setup)
+    assert "Advisor setup failed: it was interrupted" in _nothing_is_set_up(
+        env, windows_scm, capsys
+    )
+
+
+def test_a_windows_stage_that_runs_on_a_damaged_file_starts_again_with_the_repaired_one(
+    env, windows_scm, windows_setup
+):
+    """#4052: setup fetched the file anew, and the service went on with what it had read."""
+    assert run(env, *windows_setup) == 0
+    (env.root / "model/half0/w.bin").write_bytes(b"damaged")
+    windows_scm.commands.clear()
+    assert run(env, *windows_setup) == 0
+    assert _starts(windows_scm) == ["Stop-Service", "Start-Service"] and windows_scm.running
+
+
+UNFINISHED = "The setup of this stage did not finish"
+
+
+def _nothing_is_set_up(env, scm, capsys, *, code: int = 1) -> str:
+    """What every failed start leaves: the registration, no running stage, and these answers."""
+    said = capsys.readouterr().out
+    assert not AdvisorState.read(env.root).installed
+    assert not scm.running and scm.image is not None
+    assert "Advisor is set up" not in said and "The stage has loaded" not in said
+    assert run(env, "status") == code
+    status = capsys.readouterr().out
+    assert UNFINISHED in status and "stage program is missing" not in status
+    assert run(env, "start") == 1 and not scm.running
+    assert "Set up the Windows Advisor stage first." in capsys.readouterr().out
+    return said
+
+
+STARTS = {  # how the start ends, and what the user reads of it
+    "refused": "Could not start Windows service RagonAdvisor (exit 1)",
+    "accepted and then failed": "Could not start Windows service RagonAdvisor (exit 1)",
+    "accepted without an answer": "Could not start Windows service RagonAdvisor",
+    "accepted and then interrupted": "it was interrupted",
+}
+
+
+@pytest.mark.parametrize(
+    "case", [(how, when) for how in STARTS for when in ("first", "again")], ids=", ".join
+)
+def test_a_windows_start_that_did_not_end_well_leaves_nothing_set_up(
+    env, windows_scm, windows_setup, monkeypatch, capsys, case
+):
+    """#4052: the stage could run on, recorded as set up, though nobody saw it load the model."""
+    how, when = case
+    if when == "again":
+        assert run(env, *windows_setup) == 0
+        assert run(env, "stop") == 0
+    recorded = []
+
+    def command(args, **options):
+        if "Start-Service" not in args[-1]:
+            return windows_scm.run(args, **options)
+        recorded.append(AdvisorState.read(env.root).installed)  # all that a power cut leaves
+        if how != "refused":
+            windows_scm.run(args, **options)
+        if how == "accepted without an answer":
+            raise subprocess.TimeoutExpired(args, 30)
+        if how == "accepted and then interrupted":
+            raise KeyboardInterrupt
+        raise subprocess.CalledProcessError(1, args)
+
+    capsys.readouterr()
+    monkeypatch.setattr(subprocess, "run", command)
+    if how == "accepted and then interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            run(env, *windows_setup)
+    else:
+        assert run(env, *windows_setup) == 1
+    monkeypatch.setattr(subprocess, "run", windows_scm.run)
+    assert recorded == [False]
+    said = _nothing_is_set_up(env, windows_scm, capsys)
+    assert f"Advisor setup failed: {STARTS[how]}" in said and "without advice" in said
+    assert "The stage is stopped again, so nothing is set up on this box." in said
+    assert run(env, *windows_setup) == 0 and run(env, "status") == 0
+
+
+def test_a_failed_windows_start_leaves_the_stage_of_another_setup_alone(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: only this setup's own stage is stopped after it."""
+
+    def command(args, **options):
+        answer = windows_scm.run(args, **options)
+        if "Start-Service" in args[-1]:
+            windows_scm.name = f"Ragon Advisor stage {'b' * 32}"
+            raise subprocess.CalledProcessError(1, args)
+        return answer
+
+    monkeypatch.setattr(subprocess, "run", command)
+    assert run(env, *windows_setup) == 1
+    assert windows_scm.running and _starts(windows_scm) == ["Start-Service"]
+    assert not AdvisorState.read(env.root).installed
+    said = capsys.readouterr().out
+    assert "set up from another profile, so it was left as it is" in said
+    assert "stopped again" not in said
+
+
+def test_a_stage_that_a_setup_stopped_is_not_set_up_while_nothing_has_loaded_again(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: the setup stopped the running stage, failed before the start, and left it on record."""
+    assert run(env, *windows_setup) == 0
+    env.keys.peer_key = "ssh-ed25519 AAAAnewpeer"
+
+    def full(*_):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), "link.key")
+
+    monkeypatch.setattr(SetupSnapshot, "write_private", staticmethod(full))
+    capsys.readouterr()
+    assert run(env, *windows_setup) == 1
+    _nothing_is_set_up(env, windows_scm, capsys)
+
+
+CHANGES = ("nothing", "the peer's key", "this box's key", "a damaged file")
+
+
+def _change(env, what: str) -> None:
+    if what == "the peer's key":
+        env.keys.peer_key = "ssh-ed25519 AAAAnewpeer"
+    elif what == "this box's key":
+        env.keys.path.write_text("PRIVATE-NEW")
+        env.keys.own_public = lambda: "ssh-ed25519 AAAAnewown"
+    elif what == "a damaged file":
+        (env.root / "model/half0/w.bin").write_bytes(b"damaged")
+
+
+CHANGING = ("Start-Service", "Stop-Service", "NetFirewallRule", "SetNamedSecurityInfoW", "create")
+
+
+@pytest.mark.parametrize("what", CHANGES)
+def test_a_repeated_windows_setup_records_that_nothing_is_set_up_before_it_changes_anything(
+    env, windows_scm, windows_setup, monkeypatch, what
+):
+    """#4052: `installed` is false on the disk from the first change until the load is proved."""
+    assert run(env, *windows_setup) == 0
+    _change(env, what)
+    seen: list[tuple[str, bool]] = []
+
+    def look(step: str) -> None:
+        seen.append((step, AdvisorState.read(env.root).installed))
+
+    def observe(args):
+        if any(word in " ".join(args) for word in CHANGING):
+            look(args[-1])
+
+    opened, private = env.source.open, SetupSnapshot.write_private
+    offer, stage = WindowsPairFiles.offer, WindowsPairFiles.stage
+    env.source.open = lambda name: (look("download"), opened(name))[1]
+    windows_scm.observe = observe
+    monkeypatch.setattr(
+        SetupSnapshot, "write_private", staticmethod(lambda *a: (look("write"), private(*a))[1])
+    )
+    monkeypatch.setattr(
+        WindowsPairFiles, "offer", lambda *a, **k: (look("offer"), offer(*a, **k))[1]
+    )
+    monkeypatch.setattr(WindowsPairFiles, "stage", lambda *a: (look("stage"), stage(*a))[1])
+    assert run(env, *windows_setup) == 0
+    steps = {step for step, _ in seen}
+    assert {"write", "offer", "stage"} <= steps and ("download" in steps) == ("file" in what)
+    assert [step for step, installed in seen if installed] == []
+    assert AdvisorState.read(env.root).installed and run(env, "status") == 0
+
+
+STEPS = {  # each step of a setup over an existing one; how often it is passed before it fails
+    "the record": (AdvisorState, "write", 0),
+    "the stop": (WindowsServiceManager, "stop", 0),
+    "the link files": (SetupSnapshot, "write_private", 0),
+    "the new record": (AdvisorState, "write", 1),
+    "the grant": (WindowsServiceManager, "grant_model_access", 0),
+    "the service's files": (WindowsPairFiles, "stage", 0),
+    "the start": (WindowsServiceManager, "start", 0),
+    "the load": (WindowsPairFiles, "report", 0),
+    "the look whether it runs": (WindowsServiceManager, "instance", 1),
+    "the last record": (AdvisorState, "write", 3),
+}
+ENDS = ("failed before", "took effect without an answer", "interrupted")
+
+
+@pytest.mark.parametrize("case", [(s, e) for s in STEPS for e in ENDS], ids=", ".join)
+def test_a_windows_setup_over_another_one_that_ends_at_any_step(
+    env, windows_scm, windows_setup, monkeypatch, capsys, case
+):
+    """#4052: what is on the disk afterwards, that no start believes it, and that a new setup heals."""
+    (owner, name, passes), end = STEPS[case[0]], case[1]
+    assert run(env, *windows_setup) == 0
+    _change(env, "the peer's key")
+    kind, real = owner.__dict__[name], getattr(owner, name)
+    calls: list[str] = []
+
+    def step(*args, **options):
+        calls.append(name)
+        ends = len(calls) == passes + 1
+        if ends and end == "failed before":
+            raise OSError(errno.EIO, "no answer")
+        answer = real(*args, **options)
+        if ends:
+            raise KeyboardInterrupt if end == "interrupted" else OSError(errno.EIO, "no answer")
+        return answer
+
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, name, staticmethod(step) if isinstance(kind, staticmethod) else step)
+        if end == "interrupted":
+            with pytest.raises(KeyboardInterrupt):
+                run(env, *windows_setup)
+        else:
+            assert run(env, *windows_setup) == 1
+    said = capsys.readouterr().out
+    assert len(calls) > passes and "Advisor is set up" not in said
+    untouched = case == ("the record", "failed before")
+    assert AdvisorState.read(env.root).installed is untouched
+    assert windows_scm.running is (case[0] == "the record")  # nothing was changed yet
+    assert (UNFINISHED in said) is (case == ("the record", "took effect without an answer"))
+    assert ("so nothing is set up on this box" in said) is (case[0] != "the record")
+    if not untouched:
+        starts = windows_scm.starts
+        assert run(env, "start") == 1 and windows_scm.starts == starts
+        assert run(env, "status") == 1 and UNFINISHED in capsys.readouterr().out
+    windows_scm.commands.clear()
+    assert run(env, *windows_setup) == 0
+    # A stage that runs on is never taken over by a setup that did not see it load.
+    stop = ["Stop-Service"] if case[0] == "the record" else _starts(windows_scm)[:-1]
+    assert _starts(windows_scm) == [*stop, "Start-Service"]
+    assert AdvisorState.read(env.root).installed and run(env, "status") == 0
+
+
+@pytest.mark.parametrize(
+    "case", [(s, e) for s in ("the offer", "the download") for e in ENDS], ids=", ".join
+)
+def test_a_windows_setup_that_ends_in_its_first_change_leaves_none_set_up(
+    env, windows_scm, windows_setup, monkeypatch, capsys, case
+):
+    """#4052: these two steps come before the stage is touched, so it runs on, and is not believed."""
+    step, end = case
+    assert run(env, *windows_setup) == 0
+    _change(env, "this box's key" if step == "the offer" else "a damaged file")
+    owner, name = (WindowsPairFiles, "offer") if step == "the offer" else (env.source, "open")
+    real = getattr(owner, name)
+
+    def ends(*args, **options):
+        if end != "failed before":
+            list(real(*args, **options) or ())  # the download gives its bytes one part at a time
+        raise KeyboardInterrupt if end == "interrupted" else OSError(errno.EIO, "no answer")
+
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, name, ends)
+        if end == "interrupted":
+            with pytest.raises(KeyboardInterrupt):
+                run(env, *windows_setup)
+        else:
+            assert run(env, *windows_setup) == 1
+            assert UNFINISHED in capsys.readouterr().out
+    assert windows_scm.running and not AdvisorState.read(env.root).installed
+    assert run(env, "status") == 1 and UNFINISHED in capsys.readouterr().out
+    assert run(env, "start") == 1
+    windows_scm.commands.clear()
+    assert run(env, *windows_setup) == 0
+    assert _starts(windows_scm) == ["Stop-Service", "Start-Service"]
+    assert AdvisorState.read(env.root).installed and run(env, "status") == 0
+
+
+def test_a_windows_stage_that_does_not_stop_for_a_new_setup_is_not_set_up(
+    env, windows_scm, windows_setup, capsys
+):
+    """#4052: it runs on with the old keys, and nothing on the disk calls that a setup."""
+    assert run(env, *windows_setup) == 0
+    _change(env, "the peer's key")
+    windows_scm.fail = "Stop-Service"
+    capsys.readouterr()
+    assert run(env, *windows_setup) == 1
+    said = capsys.readouterr().out
+    assert "Could not stop" in said and "The stage still runs" in said
+    assert windows_scm.running and not AdvisorState.read(env.root).installed
+    assert run(env, "restart") == 1 and run(env, "status") == 1
+
+
+@pytest.mark.parametrize("fails", ["the download", "the peer", "nothing"])
+def test_a_stage_that_read_a_damaged_file_is_not_taken_over_by_a_later_setup(
+    env, windows_scm, windows_setup, monkeypatch, capsys, fails
+):
+    """#4052: the first setup repaired the file and ended; the second found all files whole."""
+    assert run(env, *windows_setup) == 0
+    _change(env, "a damaged file")
+    opened = env.source.open
+
+    def cut(name):
+        raise OSError(errno.EIO, "no answer")
+
+    if fails == "the download":
+        env.source.open = cut
+    env.keys.fail = fails == "the peer"
+    capsys.readouterr()
+    assert run(env, *windows_setup) == (0 if fails == "nothing" else 1)
+    if fails != "nothing":
+        assert UNFINISHED in capsys.readouterr().out
+        assert not AdvisorState.read(env.root).installed and run(env, "start") == 1
+        env.source.open, env.keys.fail = opened, False
+        windows_scm.commands.clear()
+        assert run(env, *windows_setup) == 0
+    assert _starts(windows_scm)[-2:] == ["Stop-Service", "Start-Service"]
+
+
+@pytest.mark.parametrize("fails", ["the link", "the peer"])
+def test_a_windows_setup_that_ends_before_its_first_change_keeps_the_earlier_one(
+    env, windows_scm, windows_setup, fails
+):
+    """#4052: nothing was changed, so what is set up still is."""
+    assert run(env, *windows_setup) == 0
+    before = _contents(env.root)
+    if fails == "the link":
+        env.probe.reading = LinkReading(250.0, 9000.0)
+    env.keys.fail = fails == "the peer"
+    windows_scm.commands.clear()
+    assert run(env, *windows_setup) == 1
+    assert _contents(env.root) == before and _starts(windows_scm) == []
+    assert AdvisorState.read(env.root).installed and run(env, "status") == 0
+
+
+def test_a_last_report_of_the_ended_instance_does_not_certify_the_next_one(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: the old one renewed "up" after setup had looked, ended, and the next one only runs."""
+    assert run(env, *windows_setup) == 0
+    old = windows_scm.instance
+
+    def command(args, **options):
+        if "Start-Service" in args[-1]:
+            windows_scm.tell("up", at=int(time.time()) + 5)
+            windows_scm.begin()
+        return windows_scm.run(args, **options)
+
+    monkeypatch.setattr(windows_scm, "renews", False)
+    monkeypatch.setattr(subprocess, "run", command)
+    _short_waits(monkeypatch)
+    capsys.readouterr()
+    assert run(env, *windows_setup) == 1
+    assert json.loads(_report().read_text())["instance"] == old != windows_scm.instance
+    assert "no whole and current report" in _nothing_is_set_up(env, windows_scm, capsys)
+
+
+@pytest.mark.parametrize("last", ["up", "stopped"])
+def test_setup_waits_for_the_next_instance_whatever_the_ended_one_said_last(
+    env, windows_scm, windows_setup, monkeypatch, last
+):
+    """#4052: "stopped" of the old one ends the wait as little as "up" of it does."""
+    assert run(env, *windows_setup) == 0
+    slept = []
+
+    def command(args, **options):
+        if "Start-Service" in args[-1]:
+            windows_scm.tell(last)
+            windows_scm.begin()
+        return windows_scm.run(args, **options)
+
+    def sleep(_):
+        slept.append(AdvisorState.read(env.root).installed)
+        windows_scm.tell("loaded" if len(slept) == 2 else "loading")
+
+    monkeypatch.setattr(windows_scm, "renews", False)
+    monkeypatch.setattr(subprocess, "run", command)
+    monkeypatch.setattr(windows_stage_load, "sleep", sleep)
+    assert run(env, *windows_setup) == 0
+    assert slept == [False, False] and AdvisorState.read(env.root).installed
+
+
+def test_a_windows_stage_that_goes_on_serving_is_proved_by_its_own_report(
+    env, windows_scm, windows_setup, monkeypatch
+):
+    """Nothing changed, so the same instance runs on, and setup has nothing to wait for."""
+    assert run(env, *windows_setup) == 0
+    old, slept = windows_scm.instance, []
+    monkeypatch.setattr(windows_stage_load, "sleep", slept.append)
+    assert run(env, *windows_setup) == 0
+    assert windows_scm.instance == old and slept == [] and AdvisorState.read(env.root).installed
+
+
+def test_windows_status_says_that_it_runs_to_who_may_not_see_when_it_started(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: the system refuses the time of the start; that is no reason to call the service gone."""
+    assert run(env, *windows_setup) == 0
+    asked = []
+
+    def command(args, **options):
+        done = windows_scm.run(args, **options)
+        if "Win32_Service" in args[-1]:
+            asked.append(args[-1])
+            done.stdout = done.stdout.split("-")[0] + "-\r\n"
+        return done
+
+    monkeypatch.setattr(subprocess, "run", command)
+    capsys.readouterr()
+    assert run(env, "status") == 1
+    said = capsys.readouterr().out
+    assert "Windows service: running." in said and "Stage 0 on this box: not running." in said
+    assert asked and all("try {" in script and "catch {" in script for script in asked)
+
+
+def test_windows_status_believes_no_report_of_an_ended_instance(
+    env, windows_scm, windows_setup, capsys
+):
+    """#4052: the same join of a report and "it runs" for the ten seconds after a crash."""
+    assert run(env, *windows_setup) == 0
+    windows_scm.renews = False
+    windows_scm.begin()
+    capsys.readouterr()
+    assert run(env, "status") == 1
+    said = capsys.readouterr().out
+    assert "Windows service: running." in said and "Stage 0 on this box: not running." in said
+
+
+def test_a_windows_stage_that_ends_after_a_good_report_is_not_set_up(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: a service that was killed leaves "up" there, and that is believed for ten seconds."""
+
+    def command(args, **options):
+        answer = windows_scm.run(args, **options)
+        if "Start-Service" in args[-1]:
+            windows_scm.running = False
+        return answer
+
+    monkeypatch.setattr(subprocess, "run", command)
+    assert run(env, *windows_setup) == 1
+    said = _nothing_is_set_up(env, windows_scm, capsys)
+    assert "said that it had loaded the model, but its service does not run any more" in said
+
+
+def _short_waits(monkeypatch) -> None:
+    monkeypatch.setattr(windows_stage_load, "LOAD_WAIT_S", 0.2)
+    monkeypatch.setattr(windows_stage_load, "AWAY_WAIT_S", 0.1)
+
+
+def test_the_windows_stage_state_and_its_reason_come_from_one_report(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: "down" of one report and the empty reason of the next were taken for a loaded stage."""
+    turns = iter([("starting", "")])
+    read = Path.read_text
+
+    def renewed(path, *args, **options):
+        text = read(path, *args, **options)
+        if path == _report() and '"down"' in text and (turn := next(turns, None)):
+            path.write_text(windows_scm.report(*turn))
+        return text
+
+    real = windows_scm.tell
+    monkeypatch.setattr(windows_scm, "tell", lambda *_: real("down", AWAY))
+    monkeypatch.setattr(windows_scm, "renews", False)
+    monkeypatch.setattr(Path, "read_text", renewed)
+    _short_waits(monkeypatch)
+    assert run(env, *windows_setup) == 1
+    assert next(turns, None) is None
+    assert "did not load the model" in _nothing_is_set_up(env, windows_scm, capsys)
+
+
+def _torn(scm) -> str:
+    """A shorter report written over a longer one that is not cut yet."""
+    old, new = scm.report("down", AWAY), scm.report("loaded")
+    return new + old[len(new) :]
+
+
+NO_REPORTS = {  # a file that proves no load, although it says "loaded"
+    "half written": _torn,
+    "cut off": lambda scm: scm.report("loaded")[:-9],
+    "without its time": lambda scm: scm.report("loaded", at=None),
+    "without its reason": lambda scm: scm.report("loaded", why=None),
+    "without its program": lambda scm: scm.report("loaded", build=None),
+    "without its instance": lambda scm: scm.report("loaded", instance=None),
+    "of another start with the same number": lambda scm: scm.report("loaded", instance="4711-1"),
+    "old": lambda scm: scm.report("loaded", at=int(time.time()) - 60),
+    "of the other half": lambda scm: scm.report("loaded", half=1),
+    "of another program": lambda scm: scm.report("loaded", build="0" * 64),
+    "of another model": lambda scm: scm.report("loaded", manifest="0" * 64),
+    "no object": lambda scm: "[]",
+}
+
+
+@pytest.mark.parametrize("kind", list(NO_REPORTS))
+def test_a_windows_report_that_is_not_whole_new_and_this_stages_proves_no_load(
+    env, windows_scm, windows_setup, monkeypatch, capsys, kind
+):
+    """#4052: setup looks again until its time is over, and then says that there was none."""
+    monkeypatch.setattr(windows_scm, "renews", False)
+    monkeypatch.setattr(
+        windows_scm, "tell", lambda *_: _report().write_text(NO_REPORTS[kind](windows_scm))
+    )
+    _short_waits(monkeypatch)
+    assert run(env, *windows_setup) == 1
+    said = _nothing_is_set_up(env, windows_scm, capsys)
+    assert "did not load the model (its service left no whole and current report)" in said
+
+
+def test_a_half_written_windows_report_is_read_again(env, windows_scm, windows_setup, monkeypatch):
+    monkeypatch.setattr(windows_scm, "says", "loading")
+    texts = [_torn, lambda scm: scm.report("loaded")]
+    monkeypatch.setattr(
+        windows_stage_load,
+        "sleep",
+        lambda _: _report().write_text(texts.pop(0)(windows_scm)),
+    )
+    assert run(env, *windows_setup) == 0 and not texts
+    assert AdvisorState.read(env.root).installed
+
+
+def test_the_report_of_a_windows_stage_that_ended_before_the_start_proves_no_load(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: the stage ran when setup looked, ended, and was started anew over its old report."""
+    assert run(env, *windows_setup) == 0
+    first = windows_scm.instance
+
+    def command(args, **options):
+        if "Start-Service" in args[-1]:
+            windows_scm.running = False
+        return windows_scm.run(args, **options)
+
+    capsys.readouterr()
+    monkeypatch.setattr(windows_scm, "renews", False)
+    monkeypatch.setattr(windows_scm, "tell", lambda *_: None)
+    monkeypatch.setattr(subprocess, "run", command)
+    _short_waits(monkeypatch)
+    assert run(env, *windows_setup) == 1
+    assert windows_scm.instance != first
+    assert "no whole and current report" in _nothing_is_set_up(env, windows_scm, capsys)
+
+
+def test_the_node_writes_every_field_of_the_report_that_setup_reads():
+    source = Path(__file__).parents[1] / "ragon-rs/supervisor/src/advisor_stage.rs"
+    if not source.is_file():
+        pytest.skip("a release has no sources")
+    tell = source.read_text("utf-8").split("fn tell(")[1].split("to_json()")[0]
+    for name in ("half", "state", "why", "build", "manifest", "split", "instance", "at"):
+        assert f'"{name}"' in tell
+    # Written front to back over the old text: a new instance is never read before an old state.
+    assert tell.index('"state"') < tell.index('"instance"')
+
+
+def test_the_node_says_in_these_words_that_the_peer_is_away():
+    """Setup tells by them that stage 0 has not started its engine yet."""
+    source = Path(__file__).parents[1] / "ragon-rs/supervisor/src/advisor_stage.rs"
+    if not source.is_file():
+        pytest.skip("a release has no sources")
+    assert f'"{{}} {windows_stage_load.AWAY}"' in source.read_text("utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows can hold a folder in its place")
+@pytest.mark.parametrize("step", ["create", "SetNamedSecurityInfoW"])
+def test_windows_refuses_to_exchange_the_folder_while_the_account_gets_it(
+    env, windows_scm, windows_setup, tmp_path, monkeypatch, step
+):
+    """#4052: the tools take a path, so the folder may not leave it while they run."""
+    model, refused = env.root / "model", []
+
+    def observe(args):
+        if _is_step(env, step, args):
+            for folder in (model, env.root):
+                with pytest.raises(PermissionError):
+                    folder.rename(tmp_path / "moved")
+                refused.append(folder)
+
+    windows_scm.observe = observe
+    assert run(env, *windows_setup) == 0
+    assert refused == [model, env.root] and windows_scm.grants == {str(model.resolve())}
 
 
 # ---- whose stage is registered or runs here (tracker #603) ------------------------------------

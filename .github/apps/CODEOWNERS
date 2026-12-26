@@ -806,6 +806,14 @@
 /dreamference/advisor/model_changed_error.py      @dreamference/nodes
 /dreamference/advisor/own_file.py                 @dreamference/nodes
 /dreamference/advisor/process_engine.py           @dreamference/nodes
+/dreamference/advisor/named_error.py              @dreamference/nodes
+/dreamference/advisor/not_the_record_error.py     @dreamference/nodes
+/dreamference/advisor/private_place.py            @dreamference/nodes
+/dreamference/advisor/purge_record.py             @dreamference/nodes
+/dreamference/advisor/stage_refused_error.py      @dreamference/nodes
+/dreamference/advisor/what_stays.py               @dreamference/nodes
+/dreamference/advisor/windows_stage_load.py       @dreamference/nodes
+/dreamference/advisor/windows_stage_report.py     @dreamference/nodes
 /dreamference/advisor/rename_new.py               @dreamference/nodes
 /dreamference/advisor/setup_snapshot.py           @dreamference/nodes
 /dreamference/advisor/ssh_link_keys.py            @dreamference/nodes

@@ -274,6 +274,19 @@ def test_a_purge_deletes_a_checkpoint_file_that_a_cut_off_setup_left(pair, monke
     assert not (pair.env.root / "model").exists()
 
 
+@pytest.mark.parametrize("name", ["personal.txt", "part-1.safetensors"])
+def test_packing_refuses_to_retire_an_unverified_checkpoint_file(pair, name, capsys):
+    cache = pair.env.root / "model" / "checkpoint" / "model"
+    cache.mkdir(parents=True)
+    other = cache / name
+    other.write_bytes(b"keep these bytes")
+
+    assert setup(pair) == 1
+    assert str(other) in capsys.readouterr().out
+    assert other.read_bytes() == b"keep these bytes"
+    assert not pair.scm.image and not pair.scm.grants and not pair.scm.running
+
+
 def test_the_build_pins_the_packed_halves_on_windows(monkeypatch, tmp_path):
     """Tracker #3150: the source of the DGX Spark pair serves no file that the Windows engine opens."""
     monkeypatch.setattr(advisor_command, "_WINDOWS", advisor_command.sys.platform)
