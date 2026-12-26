@@ -35,8 +35,11 @@ use ragon_web_server::app_server::AppServer;
 use ragon_web_server::app_server::Launch;
 use ragon_web_server::ask;
 use ragon_web_server::policy::Policy;
+use ragon_web_server::sync_live::ANSWER_THERE;
 use ragon_web_server::sync_live::ANSWERABLE;
 use ragon_web_server::sync_live::FOLLOWED;
+use ragon_web_server::sync_live::Known;
+use ragon_web_server::sync_live::may_answer;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -60,6 +63,16 @@ const STOPPED: &str = "The turn was stopped: ";
 /// why its turn was stopped.
 fn followed(method: &str, message: &Value) -> bool {
     FOLLOWED.contains(&method) || (method == "warning" && message.pointer("/params/message").and_then(Value::as_str).is_some_and(|text| text.starts_with(STOPPED)))
+}
+
+/// One event as the hub takes it. A request says that it is whole: every connection of this agent
+/// asks for `experimentalApi`, without which the app-server leaves permissions out.
+fn posted(thread: &str, message: Value) -> Value {
+    if message.get("id").is_some() {
+        json!({ "thread": thread, "message": message, "whole": true })
+    } else {
+        json!({ "thread": thread, "message": message })
+    }
 }
 
 /// The refusal of a command about a thread kept on this device; the desktop app's host says the same.
@@ -344,6 +357,12 @@ impl Connection {
                 if self.published(&of_thread).await.is_none() {
                     return Err(KEPT.to_string());
                 }
+                // This connection asks for `experimentalApi`, so the request came whole; whether the
+                // user saw all of it is the sender's word, which an older page or hub leaves out.
+                let known = Known { whole: true, shown: command.get("shown") == Some(&Value::Bool(true)) };
+                if !may_answer(asked.get("params").unwrap_or(&Value::Null), decision, known) {
+                    return Err(ANSWER_THERE.to_string());
+                }
                 let answer = self.vet(policy, codex_home, json!({ "id": request, "result": { "decision": decision } }))?;
                 self.send_raw(answer)?;
                 Ok(Some(of_thread))
@@ -480,7 +499,7 @@ impl Host {
         while let Ok(more) = incoming.try_recv() {
             batch.push(more);
         }
-        let events: Vec<Value> = batch.into_iter().filter(|(thread, _)| self.holds(thread)).map(|(thread, message)| json!({ "thread": thread, "message": message })).collect();
+        let events: Vec<Value> = batch.into_iter().filter(|(thread, _)| self.holds(thread)).map(|(thread, message)| posted(&thread, message)).collect();
         if events.is_empty() {
             return Ok(());
         }
