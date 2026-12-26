@@ -6,11 +6,11 @@
 //! clock and a fake machine.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ragon_automations::{
-    AutomationFile, AutomationKind, AutomationStatus, AutomationStore, LoadedAutomation, NightRole, Result, RunRecord, RunState, SchedulerState,
+    AutomationError, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, LoadedAutomation, NightRole, Result, RunRecord, RunState, SchedulerState,
     Sidecar, due_between, local_date_iso, make_run_id, next_due_time, resolve_anchor_ms,
 };
 use serde::{Deserialize, Serialize};
@@ -247,18 +247,28 @@ pub struct ManualRun {
 #[derive(Default)]
 pub struct Control {
     manual: Mutex<Vec<ManualRun>>,
+    /// The loop has ended: nobody would take up another request.
+    ended: AtomicBool,
 }
 
 impl Control {
     /// Asks for a run of the automation outside its schedule, under the run id the caller names.
-    /// Returns `false` when a run of this automation is already waiting to be taken up.
+    /// Returns `false` when a run of this automation is already waiting to be taken up, or the loop has ended.
     pub fn request_run(&self, automation_id: &str, run_id: &str) -> bool {
         let Ok(mut manual) = self.manual.lock() else { return false };
-        if manual.iter().any(|queued| queued.automation_id == automation_id) {
+        if self.ended.load(Ordering::Relaxed) || manual.iter().any(|queued| queued.automation_id == automation_id) {
             return false;
         }
         manual.push(ManualRun { automation_id: automation_id.to_string(), run_id: run_id.to_string() });
         true
+    }
+
+    /// Refuses every later request and takes the ones accepted before.
+    fn end(&self) -> Vec<ManualRun> {
+        self.manual.lock().map(|mut manual| {
+            self.ended.store(true, Ordering::Relaxed);
+            std::mem::take(&mut *manual)
+        }).unwrap_or_default()
     }
 
     /// Takes the manual runs awaiting the scheduler's next tick.
@@ -301,6 +311,9 @@ struct Pending {
     /// The run has ended and this record of it could not be written yet: it only waits for that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ending: Option<Box<RunRecord>>,
+    /// The history could not be read, so nobody knows yet whether `ending` is the third skip in a row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unjudged: bool,
 }
 
 enum Decision {
@@ -337,6 +350,10 @@ pub struct Scheduler {
     /// Per automation, the time from which due times are looked for next.
     armed: HashMap<String, i64>,
     queue: Vec<Pending>,
+    /// Ends of runs whose records could not be written yet (`Pending::ending`). They share `queue.json`.
+    endings: Vec<Pending>,
+    /// Records that the first tick could not read or decode: (automation, run).
+    unread: Vec<(String, String)>,
     /// Every (automation, scheduled time) with a record: a time already in the history never fires twice.
     seen: HashSet<(String, i64)>,
     /// Times skipped for a benchmark and not yet caught up, per automation.
@@ -345,7 +362,7 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn new(store: AutomationStore, settings: Settings) -> Self {
-        Self { store, settings, booted: false, last_tick_ms: None, pruned_ms: None, armed: HashMap::new(), queue: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new() }
+        Self { store, settings, booted: false, last_tick_ms: None, pruned_ms: None, armed: HashMap::new(), queue: Vec::new(), endings: Vec::new(), unread: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new() }
     }
 
     pub fn store(&self) -> &AutomationStore {
@@ -356,91 +373,128 @@ impl Scheduler {
         &self.settings
     }
 
-    fn queue_path(&self) -> PathBuf {
-        self.store.sidecars_root().join("queue.json")
+    fn save_queue(&self) -> Result<()> {
+        let all: Vec<&Pending> = self.queue.iter().chain(&self.endings).collect();
+        let bytes = serde_json::to_vec(&all).map_err(|err| AutomationError::Json(err.to_string()))?;
+        self.store.save_scheduler_queue(&bytes).map_err(|err| self.about_the_queue("written", &err))
     }
 
-    fn save_queue(&self) {
-        let path = self.queue_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(text) = serde_json::to_string(&self.queue) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
-        }
+    /// The stored queue. One that is there and cannot be read or decoded may hold accepted requests: it is an
+    /// error, not an empty queue, and it is never written over.
+    fn stored_queue(&self) -> Result<Vec<Pending>> {
+        let Some(bytes) = self.store.load_scheduler_queue().map_err(|err| self.about_the_queue("read", &err))? else { return Ok(Vec::new()) };
+        serde_json::from_slice(&bytes).map_err(|err| {
+            let path = self.store.scheduler_queue_path();
+            AutomationError::Json(format!("{} is damaged ({err}); no automation runs until it is repaired, or moved away to start with an empty queue", path.display()))
+        })
     }
 
-    /// First tick after a start: loads the history, the queue, and marks the runs a restart
+    fn about_the_queue(&self, what: &str, err: &AutomationError) -> AutomationError {
+        AutomationError::Io(format!("{} could not be {what}: {err}", self.store.scheduler_queue_path().display()))
+    }
+
+    /// First tick after a start: loads the queue and the history, and marks the runs a restart
     /// interrupted `failed` ("interrupted"); they are never rerun (the history key blocks it).
     fn boot(&mut self, machine: &dyn Machine, now_ms: i64, report: &mut TickReport) -> Result<()> {
+        // First of all: without the queue nothing is known about the requests in it.
+        let stored = self.stored_queue()?;
+        let (records, unread) = self.store.list_runs_and_unread(None)?;
+        let (endings, mut queue): (Vec<Pending>, Vec<Pending>) = stored.into_iter().partition(|pending| pending.ending.is_some());
+        for pending in &mut queue {
+            pending.run_id.get_or_insert_with(|| make_run_id(pending.first_ms));
+            if !pending.manual {
+                self.seen.insert((pending.automation_id.clone(), pending.scheduled_ms));
+            }
+        }
+        self.endings = endings;
         let mut summaries: Vec<(String, i64)> = Vec::new();
-        let mut unwritten: Vec<Pending> = Vec::new();
-        for mut record in self.store.list_runs(None, None)? {
-            let id = record.automation_id.clone();
+        for record in records {
             if record.state == RunState::Missed && record.error.as_deref().is_some_and(|text| text.contains(MISSED_SUMMARY)) {
-                summaries.push((id.clone(), record.scheduled_at_ms));
+                summaries.push((record.automation_id.clone(), record.scheduled_at_ms));
             }
-            let in_flight = matches!(record.state, RunState::Starting | RunState::Running | RunState::NeedsApproval);
-            let ours = record.machine.as_deref().is_none_or(|machine_name| machine_name == self.settings.machine);
-            if in_flight && ours && !machine.run_alive(&record) {
-                record.state = RunState::Failed;
-                record.error = Some(REASON_INTERRUPTED.to_string());
-                record.ended_at_ms = Some(now_ms);
-                // Nobody knows the level the run ended under.
-                record.report_eligible = false;
-                if let Err(err) = self.store.save_run(&record) {
-                    report.errors.push(format!("{id}: {err}"));
-                    unwritten.push(ended(record.clone(), now_ms));
-                }
-                report.interrupted += 1;
-            }
-            let deferred = record.state == RunState::Skipped && record.skip_reason.as_deref() == Some(REASON_BENCHMARK);
-            if deferred {
-                self.deferred.entry(id.clone()).or_default().insert(record.scheduled_at_ms);
-            } else {
-                // A missed time written down in the future: the clock was ahead, and the time is still to come.
-                if record.state != RunState::Missed || record.ended_at_ms.is_none_or(|written| written <= now_ms + CLOCK_STEP_TOLERANCE_MS) {
-                    self.seen.insert((id.clone(), record.scheduled_at_ms));
-                }
-                if let Some(set) = self.deferred.get_mut(&id) {
-                    set.remove(&record.scheduled_at_ms);
-                }
-            }
+            self.take_in(record, machine, now_ms, report);
         }
         for (id, last) in summaries {
             if let Some(times) = self.deferred.get_mut(&id) {
                 times.retain(|time| *time > last);
             }
         }
-        if let Ok(text) = std::fs::read_to_string(self.queue_path())
-            && let Ok(queue) = serde_json::from_str::<Vec<Pending>>(&text)
-        {
-            for pending in queue.iter().filter(|pending| !pending.manual) {
-                self.seen.insert((pending.automation_id.clone(), pending.scheduled_ms));
-            }
-            self.queue = queue;
+        for pending in self.endings.clone() {
+            // The interrupted ones that were just added are in `seen` too.
+            self.seen.insert((pending.automation_id, pending.scheduled_ms));
         }
-        // An end that the last process could not write is in the queue and says more than "interrupted".
-        unwritten.retain(|new| !self.queue.iter().any(|old| old.ending.is_some() && old.run_id == new.run_id));
-        self.queue.extend(unwritten);
+        for run in unread {
+            report.errors.push(format!("{}: the record of {} could not be read: {}", run.automation_id, run.run_id, run.error));
+            // A damaged one is left as it is; one that could not be read is asked for again.
+            if matches!(run.error, AutomationError::Io(_)) {
+                self.unread.push((run.automation_id, run.run_id));
+            }
+        }
+        self.queue = queue;
         self.booted = true;
         Ok(())
     }
 
-    /// The time of the last tick. Without a readable `scheduler.json` it is the newest time in the
-    /// run records, so the times since then are still seen as missed.
-    fn previous_tick(&self, now_ms: i64, report: &mut TickReport) -> i64 {
-        if let Some(last) = self.last_tick_ms {
-            return last;
+    /// What the history says about one run: an interrupted one is closed, and its time does not fire again.
+    fn take_in(&mut self, mut record: RunRecord, machine: &dyn Machine, now_ms: i64, report: &mut TickReport) {
+        let id = record.automation_id.clone();
+        let in_flight = matches!(record.state, RunState::Starting | RunState::Running | RunState::NeedsApproval);
+        let ours = record.machine.as_deref().is_none_or(|machine_name| machine_name == self.settings.machine);
+        // An end that could not be written yet says more than "interrupted".
+        let ended_already = self.endings.iter().any(|pending| pending.run_id.as_deref() == Some(record.run_id.as_str()));
+        if in_flight && ours && !ended_already && !machine.run_alive(&record) {
+            record.state = RunState::Failed;
+            record.error = Some(REASON_INTERRUPTED.to_string());
+            record.ended_at_ms = Some(now_ms);
+            // Nobody knows the level the run ended under.
+            record.report_eligible = false;
+            if let Err(err) = self.store.save_run(&record) {
+                report.errors.push(format!("{id}: {err}"));
+                self.endings.push(ended(record.clone(), now_ms));
+            }
+            report.interrupted += 1;
         }
-        match self.store.load_scheduler_state() {
+        let time = record.scheduled_at_ms;
+        if record.state == RunState::Skipped && record.skip_reason.as_deref() == Some(REASON_BENCHMARK) {
+            self.deferred.entry(id).or_default().insert(time);
+            return;
+        }
+        if let Some(set) = self.deferred.get_mut(&id) {
+            set.remove(&time);
+        }
+        // A missed time written down in the future: the clock was ahead, and the time is still to come.
+        if record.state != RunState::Missed || record.ended_at_ms.is_none_or(|written| written <= now_ms + CLOCK_STEP_TOLERANCE_MS) {
+            self.seen.insert((id, time));
+        }
+    }
+
+    /// Asks again for the records that the first tick could not read.
+    fn read_the_unread(&mut self, machine: &dyn Machine, now_ms: i64, report: &mut TickReport) {
+        for (id, run_id) in std::mem::take(&mut self.unread) {
+            match self.store.load_run(&id, &run_id) {
+                Ok(record) => self.take_in(record, machine, now_ms, report),
+                Err(AutomationError::NotFound(_)) => {}
+                Err(err) => {
+                    report.errors.push(format!("{id}: the record of {run_id} could not be read: {err}"));
+                    self.unread.push((id, run_id));
+                }
+            }
+        }
+    }
+
+    /// The time of the last tick. With a damaged `scheduler.json` it is the newest time in the
+    /// run records, so the times since then are still seen as missed. The file holds nothing else, so
+    /// a damaged one is written again; one that cannot be read ends the tick.
+    fn previous_tick(&self, now_ms: i64, report: &mut TickReport) -> Result<i64> {
+        if let Some(last) = self.last_tick_ms {
+            return Ok(last);
+        }
+        Ok(match self.store.load_scheduler_state() {
             Ok(state) => state.last_tick_ms.unwrap_or(now_ms),
+            Err(err @ AutomationError::Io(_)) => return Err(err),
             Err(err) => {
                 report.errors.push(format!("scheduler.json could not be read, so the run records tell the last tick: {err}"));
-                let runs = self.store.list_runs(None, None).unwrap_or_default();
+                let runs = self.store.list_runs(None, None)?;
                 runs.iter()
                     .flat_map(|run| [Some(run.scheduled_at_ms), run.started_at_ms, run.ended_at_ms])
                     .flatten()
@@ -448,7 +502,7 @@ impl Scheduler {
                     .max()
                     .unwrap_or(now_ms)
             }
-        }
+        })
     }
 
     /// The clock was ahead at the last tick and was set back: nothing may wait for the wrong time to
@@ -456,7 +510,8 @@ impl Scheduler {
     /// written down as missed was never due, and is due again when it really comes.
     fn clock_set_back(&mut self, prev_tick: i64, now_ms: i64, report: &mut TickReport) -> Result<()> {
         let ran = self.store.list_runs(None, None)?.into_iter().filter(|run| run.state != RunState::Missed);
-        let queued = self.queue.iter().map(|pending| (pending.automation_id.clone(), pending.scheduled_ms));
+        let ending = self.endings.iter().filter(|pending| pending.ending.as_ref().is_some_and(|run| run.state != RunState::Missed));
+        let queued = self.queue.iter().chain(ending).map(|pending| (pending.automation_id.clone(), pending.scheduled_ms));
         let kept: HashSet<(String, i64)> = ran.map(|run| (run.automation_id, run.scheduled_at_ms)).chain(queued).collect();
         self.seen.retain(|time| time.1 <= now_ms || kept.contains(time));
         report.errors.push(format!("the clock went back {} s since the last tick", (prev_tick - now_ms) / 1000));
@@ -479,9 +534,11 @@ impl Scheduler {
         let mut report = TickReport::default();
         machine.refresh();
         // Read before the runs a restart interrupted are closed with the time of now.
-        let mut prev_tick = self.previous_tick(now_ms, &mut report);
+        let mut prev_tick = self.previous_tick(now_ms, &mut report)?;
         if !self.booted {
             self.boot(machine, now_ms, &mut report)?;
+        } else if !self.unread.is_empty() {
+            self.read_the_unread(machine, now_ms, &mut report);
         }
         if prev_tick > now_ms + CLOCK_STEP_TOLERANCE_MS {
             self.clock_set_back(prev_tick, now_ms, &mut report)?;
@@ -494,10 +551,8 @@ impl Scheduler {
             // the queue is emptied, and the tick time moves on so that lifting the requirement
             // does not catch up the time spent off.
             drop(control.take_requested());
-            // Only a run that ended before and whose record could not be written still waits for it.
-            let (ending, dropped): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.queue).into_iter().partition(|pending| pending.ending.is_some());
-            self.queue = ending;
-            for pending in dropped {
+            // Only the ends that could not be written before still wait for it.
+            for pending in std::mem::take(&mut self.queue) {
                 if pending.in_line
                     && let Some(run_id) = pending.run_id
                 {
@@ -506,10 +561,11 @@ impl Scheduler {
             }
             self.armed.clear();
             self.deferred.clear();
-            self.save_queue();
+            let saved = self.save_queue();
             let tick = prev_tick.max(now_ms);
             self.last_tick_ms = Some(tick);
             self.store.save_scheduler_state(&SchedulerState { last_tick_ms: Some(tick), next_due_ms: BTreeMap::new() })?;
+            saved?;
             report.next_wake_ms = now_ms + MAX_SLEEP_MS;
             return Ok(report);
         }
@@ -517,30 +573,28 @@ impl Scheduler {
         let chat_heartbeats = ragon_automations::chat_heartbeats_enabled(self.store.codex_home());
         let by_id: HashMap<&str, &LoadedAutomation> = loaded.iter().map(|automation| (automation.id.as_str(), automation)).collect();
 
+        self.write_endings(machine, &by_id, &mut report);
+
         for manual in control.take_requested() {
             // Accepted by the API under this id while another is queued: the id still gets its record.
-            let second = self.queue.iter().any(|pending| pending.manual && pending.ending.is_none() && pending.automation_id == manual.automation_id);
-            let mut pending = Pending { run_id: Some(manual.run_id), manual: true, ..new_pending(&manual.automation_id, now_ms, now_ms) };
-            if second {
-                let written = match by_id.get(manual.automation_id.as_str()).copied() {
-                    Some(automation) => self.record_skip(machine, automation, now_ms, now_ms, REASON_QUEUED, pending.run_id.clone(), &mut report),
-                    None => {
-                        self.queue.extend(self.drop_manual(machine, None, pending, now_ms, REASON_QUEUED, &mut report));
-                        continue;
-                    }
-                };
-                let Err(err) = written else { continue };
-                report.errors.push(format!("{}: {err}", manual.automation_id));
-                let mut record = self.skipped_manual(&pending, now_ms, REASON_QUEUED);
-                record.report_eligible = !machine.airgapped(by_id.get(manual.automation_id.as_str()).and_then(|automation| automation.file.as_ref()));
-                pending.ending = Some(Box::new(record));
+            let second = self.queue.iter().any(|pending| pending.manual && pending.automation_id == manual.automation_id);
+            let pending = Pending { run_id: Some(manual.run_id), manual: true, ..new_pending(&manual.automation_id, now_ms, now_ms) };
+            match by_id.get(manual.automation_id.as_str()).copied() {
+                _ if !second => self.queue.push(pending),
+                Some(automation) => self.record_skip(machine, automation, now_ms, now_ms, REASON_QUEUED, pending.run_id, &mut report),
+                None => self.drop_manual(machine, None, &pending, now_ms, REASON_QUEUED, &mut report),
             }
-            self.queue.push(pending);
         }
 
         let mut next_due: BTreeMap<String, Option<i64>> = BTreeMap::new();
         let mut fresh: Vec<Pending> = Vec::new();
         for automation in &loaded {
+            if automation.unreadable {
+                // Nobody knows its times now. They are looked for from here on once it can be read.
+                self.armed.entry(automation.id.clone()).or_insert(prev_tick);
+                report.errors.push(format!("{}: {}", automation.id, automation.validation_error.as_deref().unwrap_or_default()));
+                continue;
+            }
             // A file that parses but fails validation still has times: its runs are skipped with the reason.
             let Some(file) = automation.file.as_ref() else { continue };
             let foreign = automation.sidecar.node.as_deref().is_some_and(|node| node != self.settings.machine);
@@ -571,35 +625,20 @@ impl Scheduler {
                     continue;
                 }
             };
-            // A record that cannot be written keeps this automation's window open for the next tick,
-            // and loses nothing of the others (their due runs are in `fresh`).
             match due_between(&file.rrule, &self.settings.timezone, anchor_ms, after, now_ms, floor) {
                 Ok(due) => {
-                    let invalid = automation.validation_error.as_deref().filter(|_| !automation.is_valid());
-                    let written = match invalid {
-                        Some(problem) => match due.iter().copied().filter(|time| !self.seen.contains(&(automation.id.clone(), *time))).max() {
-                            Some(latest) => self.record_skip(machine, automation, latest, now_ms, &format!("invalid file: {problem}"), None, &mut report),
-                            None => Ok(()),
-                        },
-                        None => self.plan(machine, automation, file, anchor_ms, due, now_ms, &mut fresh, &mut report),
-                    };
-                    let armed = match written {
-                        Ok(()) => after.max(now_ms),
-                        Err(err) => {
-                            report.errors.push(format!("{}: {err}", automation.id));
-                            after
+                    self.armed.insert(automation.id.clone(), after.max(now_ms));
+                    if let Some(problem) = automation.validation_error.as_deref().filter(|_| !automation.is_valid()) {
+                        if let Some(latest) = due.iter().copied().filter(|time| !self.seen.contains(&(automation.id.clone(), *time))).max() {
+                            self.record_skip(machine, automation, latest, now_ms, &format!("invalid file: {problem}"), None, &mut report);
                         }
-                    };
-                    self.armed.insert(automation.id.clone(), armed);
-                    if invalid.is_some() {
                         continue;
                     }
+                    self.plan(machine, automation, file, anchor_ms, due, now_ms, &mut fresh, &mut report);
                 }
                 Err(err) => report.errors.push(format!("{}: {err}", automation.id)),
             }
-            if let Err(err) = self.catch_up_after_benchmark(machine, automation, file, anchor_ms, now_ms, &mut fresh, &mut report) {
-                report.errors.push(format!("{}: {err}", automation.id));
-            }
+            self.catch_up_after_benchmark(machine, automation, file, anchor_ms, now_ms, &mut fresh, &mut report);
             let horizon = now_ms.max(after);
             let next = next_due_time(&file.rrule, &self.settings.timezone, anchor_ms, horizon, floor).ok().flatten();
             next_due.insert(automation.id.clone(), next);
@@ -612,13 +651,38 @@ impl Scheduler {
         });
         self.queue.extend(fresh);
         self.admit_queue(machine, &by_id, now_ms, chat_heartbeats, &mut report);
-        self.save_queue();
-
         let tick = prev_tick.max(now_ms);
         self.last_tick_ms = Some(tick);
+        // While the queue is not on disk, the tick time there stays too: a restart then finds the due times again.
+        self.save_queue()?;
         self.store.save_scheduler_state(&SchedulerState { last_tick_ms: Some(tick), next_due_ms: next_due.clone() })?;
         report.next_wake_ms = self.next_wake(&next_due, now_ms);
         Ok(report)
+    }
+
+    /// The last step of a loop that ends: a request accepted after its last tick goes to the stored queue,
+    /// for the next start.
+    ///
+    /// # Errors
+    /// The queue could not be read or written.
+    pub(crate) fn put_away(&mut self, machine: &dyn Machine, control: &Control, now_ms: i64) -> Result<()> {
+        let requested = control.end();
+        if requested.is_empty() {
+            return Ok(());
+        }
+        if !self.booted {
+            (self.endings, self.queue) = self.stored_queue()?.into_iter().partition(|pending| pending.ending.is_some());
+        }
+        for manual in requested {
+            if self.queue.iter().any(|pending| pending.manual && pending.automation_id == manual.automation_id) {
+                let mut record = RunRecord::skipped(manual.run_id, manual.automation_id.as_str(), now_ms, now_ms, Some(self.settings.machine.clone()), REASON_QUEUED);
+                record.report_eligible = !machine.airgapped(None);
+                self.endings.push(Pending { unjudged: true, ..ended(record, now_ms) });
+            } else {
+                self.queue.push(Pending { run_id: Some(manual.run_id), manual: true, ..new_pending(&manual.automation_id, now_ms, now_ms) });
+            }
+        }
+        self.save_queue()
     }
 
     /// Once a day: run records past their 90 days (pinned ones stay) and trash past its 30.
@@ -639,6 +703,9 @@ impl Scheduler {
         for pending in &self.queue {
             wake = wake.min(if pending.wait == Wait::Model { pending.next_check_ms } else { now_ms + 5_000 });
         }
+        if !self.endings.is_empty() {
+            wake = wake.min(now_ms + 5_000);
+        }
         wake.max(now_ms + 1)
     }
 
@@ -654,23 +721,23 @@ impl Scheduler {
         now_ms: i64,
         fresh: &mut Vec<Pending>,
         report: &mut TickReport,
-    ) -> Result<()> {
+    ) {
         let due: Vec<i64> = due.into_iter().filter(|time| !self.seen.contains(&(automation.id.clone(), *time))).collect();
-        let Some((&latest, older)) = due.split_last() else { return Ok(()) };
+        let Some((&latest, older)) = due.split_last() else { return };
         let late = now_ms - latest > ON_TIME_GRACE_MS;
 
         if file.kind == AutomationKind::Heartbeat {
             // A heartbeat is never caught up: a late one is recorded and the next fires normally.
             if late {
                 let reason = format!("{REASON_MISSED_WHILE_OFF} ({} due)", due.len());
-                self.record_skip(machine, automation, latest, now_ms, &reason, None, report)?;
+                self.record_skip(machine, automation, latest, now_ms, &reason, None, report);
                 for &time in &due {
                     self.seen.insert((automation.id.clone(), time));
                 }
             } else {
                 if let Some(&last_missed) = older.last() {
                     let reason = format!("{REASON_MISSED_WHILE_OFF} ({} due)", older.len());
-                    self.record_skip(machine, automation, last_missed, now_ms, &reason, None, report)?;
+                    self.record_skip(machine, automation, last_missed, now_ms, &reason, None, report);
                     for &time in older {
                         self.seen.insert((automation.id.clone(), time));
                     }
@@ -678,32 +745,31 @@ impl Scheduler {
                 self.seen.insert((automation.id.clone(), latest));
                 fresh.push(new_pending(&automation.id, latest, now_ms));
             }
-            return Ok(());
+            return;
         }
 
-        self.record_missed_times(&automation.id, older, now_ms, report)?;
+        self.record_missed_times(&automation.id, older, now_ms, report);
         let window_ms = self.catch_up_window_ms(automation, file, anchor_ms, latest);
         let catch_up_wanted = Self::catch_up_wanted(automation);
         if late && (!catch_up_wanted || now_ms - latest > window_ms) {
-            self.record_missed(&automation.id, latest, now_ms, report)?;
-            return Ok(());
+            self.record_missed(&automation.id, latest, now_ms, report);
+            return;
         }
         if automation.sidecar.is_night()
             && automation.sidecar.role == Some(NightRole::Template)
             && let Some(last) = automation.sidecar.last_queued.as_deref()
             && local_date_iso(latest, &self.settings.timezone).ok().as_deref() == Some(last)
         {
-            self.record_skip(machine, automation, latest, now_ms, &format!("{REASON_ALREADY_QUEUED_PREFIX}{last}"), None, report)?;
-            return Ok(());
+            self.record_skip(machine, automation, latest, now_ms, &format!("{REASON_ALREADY_QUEUED_PREFIX}{last}"), None, report);
+            return;
         }
         // AU-7: one run per automation waits for the gate; a later due time while it waits is missed.
         if self.queue.iter().any(|pending| !pending.manual && pending.wait == Wait::Gate && pending.automation_id == automation.id) {
-            self.record_missed(&automation.id, latest, now_ms, report)?;
-            return Ok(());
+            self.record_missed(&automation.id, latest, now_ms, report);
+            return;
         }
         self.seen.insert((automation.id.clone(), latest));
         fresh.push(new_pending(&automation.id, latest, now_ms));
-        Ok(())
     }
 
     /// Q4: once, unless the automation says never. The `night` kind follows Night Shift's rule (§4.8):
@@ -732,18 +798,18 @@ impl Scheduler {
         now_ms: i64,
         fresh: &mut Vec<Pending>,
         report: &mut TickReport,
-    ) -> Result<()> {
-        let Some(times) = self.deferred.get(&automation.id).cloned() else { return Ok(()) };
+    ) {
+        let Some(times) = self.deferred.get(&automation.id).cloned() else { return };
         if times.is_empty() || machine.benchmark().is_some() || file.kind == AutomationKind::Heartbeat {
-            return Ok(());
+            return;
         }
-        let Some(&latest) = times.iter().next_back() else { return Ok(()) };
+        let Some(&latest) = times.iter().next_back() else { return };
         let window = self.catch_up_window_ms(automation, file, anchor_ms, latest);
         let wanted = Self::catch_up_wanted(automation);
         let older: Vec<i64> = times.iter().copied().filter(|time| *time != latest).collect();
-        self.record_missed_times(&automation.id, &older, now_ms, report)?;
+        self.record_missed_times(&automation.id, &older, now_ms, report);
         if !wanted || now_ms - latest > window {
-            self.record_missed(&automation.id, latest, now_ms, report)?;
+            self.record_missed(&automation.id, latest, now_ms, report);
         } else {
             self.seen.insert((automation.id.clone(), latest));
             fresh.push(new_pending(&automation.id, latest, now_ms));
@@ -751,31 +817,28 @@ impl Scheduler {
         if let Some(set) = self.deferred.get_mut(&automation.id) {
             set.clear();
         }
-        Ok(())
     }
 
     /// One record for each of the newest [`MAX_MISSED_RECORDS`] times and one for all before them.
-    fn record_missed_times(&mut self, id: &str, times: &[i64], now_ms: i64, report: &mut TickReport) -> Result<()> {
+    fn record_missed_times(&mut self, id: &str, times: &[i64], now_ms: i64, report: &mut TickReport) {
         let (earlier, newest) = times.split_at(times.len().saturating_sub(MAX_MISSED_RECORDS));
         if let Some(&last) = earlier.last() {
             let mut record = RunRecord::missed(make_run_id(now_ms), id, last, now_ms, Some(self.settings.machine.clone()));
             record.error = Some(format!("{} {MISSED_SUMMARY}", earlier.len()));
-            self.store.save_run(&record)?;
+            self.save_or_keep(record, now_ms, report);
             self.seen.extend(earlier.iter().map(|time| (id.to_string(), *time)));
             report.missed += earlier.len();
         }
         for time in newest {
-            self.record_missed(id, *time, now_ms, report)?;
+            self.record_missed(id, *time, now_ms, report);
         }
-        Ok(())
     }
 
-    fn record_missed(&mut self, id: &str, scheduled_ms: i64, now_ms: i64, report: &mut TickReport) -> Result<()> {
+    fn record_missed(&mut self, id: &str, scheduled_ms: i64, now_ms: i64, report: &mut TickReport) {
         let record = RunRecord::missed(make_run_id(now_ms), id, scheduled_ms, now_ms, Some(self.settings.machine.clone()));
-        self.store.save_run(&record)?;
+        self.save_or_keep(record, now_ms, report);
         self.seen.insert((id.to_string(), scheduled_ms));
         report.missed += 1;
-        Ok(())
     }
 
     /// Saves a finished result. A messenger may get it only when `/airgapped` was off as it was written.
@@ -784,28 +847,62 @@ impl Scheduler {
         self.store.save_run(record)
     }
 
-    /// A "run now" the API accepted that cannot run any more still gets its record. When that cannot be
-    /// written the request comes back, ended: it waits in the queue for its record and is not run.
-    fn drop_manual(&self, machine: &dyn Machine, automation: Option<&LoadedAutomation>, mut pending: Pending, now_ms: i64, reason: &str, report: &mut TickReport) -> Option<Pending> {
-        if !pending.manual {
-            return None;
+    /// Writes the record of something that has ended, or keeps that very record until it can be written.
+    fn save_or_keep(&mut self, record: RunRecord, now_ms: i64, report: &mut TickReport) -> bool {
+        let written = self.store.save_run(&record);
+        self.written_or_kept(ended(record, now_ms), written, report)
+    }
+
+    /// `false`: the end waits in the queue file for its record. An automation in the trash gets none any more.
+    fn written_or_kept(&mut self, ending: Pending, written: Result<()>, report: &mut TickReport) -> bool {
+        let Err(err) = written else { return true };
+        let id = &ending.automation_id;
+        if self.in_the_trash(id) {
+            report.errors.push(format!("{id}: a run ended without a record: {err}"));
+        } else {
+            report.errors.push(format!("{id}: a run ended; its record is written later: {err}"));
+            self.endings.push(ending);
         }
-        let mut record = self.skipped_manual(&pending, now_ms, reason);
-        match self.save_result(machine, automation.and_then(|automation| automation.file.as_ref()), &mut record) {
-            Ok(()) => {
-                report.skipped.push((pending.automation_id, reason.to_string()));
-                None
+        false
+    }
+
+    /// Writes the records that could not be written before, each as it was made.
+    fn write_endings(&mut self, machine: &dyn Machine, by_id: &HashMap<&str, &LoadedAutomation>, report: &mut TickReport) {
+        for _ in 0..self.endings.len() {
+            // The others stay in the list: they count as skips of the row.
+            let mut pending = self.endings.remove(0);
+            let Some(mut record) = pending.ending.take() else { continue };
+            let automation = by_id.get(record.automation_id.as_str()).copied();
+            // `/airgapped` on, at the end or now, keeps the result on this machine.
+            record.report_eligible &= !machine.airgapped(automation.and_then(|automation| automation.file.as_ref()));
+            let judged = if pending.unjudged { self.judge(&mut record) } else { Ok(()) };
+            pending.unjudged = judged.is_err();
+            let written = judged.and_then(|()| self.store.save_run(&record));
+            let skipped = (record.state == RunState::Skipped).then(|| record.skip_reason.clone().unwrap_or_default());
+            let time = (record.automation_id.clone(), record.scheduled_at_ms);
+            pending.ending = Some(record);
+            if self.written_or_kept(pending, written, report)
+                && let Some(reason) = skipped
+            {
+                if reason == REASON_BENCHMARK && automation.is_some_and(is_cron) {
+                    self.seen.remove(&time);
+                    self.deferred.entry(time.0.clone()).or_default().insert(time.1);
+                }
+                report.skipped.push((time.0, reason));
             }
-            Err(err) if self.in_the_trash(&pending.automation_id) => {
-                report.errors.push(format!("{}: run now ended ({reason}) without a record: {err}", pending.automation_id));
-                None
-            }
-            Err(err) => {
-                report.errors.push(format!("{}: run now ended ({reason}); its record is written later: {err}", pending.automation_id));
-                pending.in_line = false;
-                pending.ending = Some(Box::new(record));
-                Some(pending)
-            }
+        }
+    }
+
+    /// A "run now" the API accepted that cannot run any more still gets its record.
+    fn drop_manual(&mut self, machine: &dyn Machine, automation: Option<&LoadedAutomation>, pending: &Pending, now_ms: i64, reason: &str, report: &mut TickReport) {
+        if !pending.manual {
+            return;
+        }
+        let run_id = pending.run_id.clone().unwrap_or_else(|| make_run_id(now_ms));
+        let mut record = RunRecord::skipped(run_id, pending.automation_id.as_str(), pending.scheduled_ms, now_ms, Some(self.settings.machine.clone()), reason);
+        record.report_eligible = !machine.airgapped(automation.and_then(|automation| automation.file.as_ref()));
+        if self.save_or_keep(record, now_ms, report) {
+            report.skipped.push((pending.automation_id.clone(), reason.to_string()));
         }
     }
 
@@ -814,27 +911,35 @@ impl Scheduler {
         [self.store.automation_dir(id), self.store.sidecar_dir(id)].iter().all(|dir| matches!(dir.try_exists(), Ok(false)))
     }
 
-    fn skipped_manual(&self, pending: &Pending, now_ms: i64, reason: &str) -> RunRecord {
-        let run_id = pending.run_id.clone().unwrap_or_else(|| make_run_id(now_ms));
-        RunRecord::skipped(run_id, pending.automation_id.as_str(), pending.scheduled_ms, now_ms, Some(self.settings.machine.clone()), reason)
-    }
-
     /// Writes a skipped record (archived) and, on the third skip in a row, raises one inbox item.
-    fn record_skip(&mut self, machine: &dyn Machine, automation: &LoadedAutomation, scheduled_ms: i64, now_ms: i64, reason: &str, run_id: Option<String>, report: &mut TickReport) -> Result<()> {
+    fn record_skip(&mut self, machine: &dyn Machine, automation: &LoadedAutomation, scheduled_ms: i64, now_ms: i64, reason: &str, run_id: Option<String>, report: &mut TickReport) {
         let id = automation.id.as_str();
         let mut record = RunRecord::skipped(run_id.unwrap_or_else(|| make_run_id(now_ms)), id, scheduled_ms, now_ms, Some(self.settings.machine.clone()), reason);
-        let deferred = reason == REASON_BENCHMARK && automation.file.as_ref().is_some_and(|file| file.kind == AutomationKind::Cron);
-        if self.skip_streak(id, &record) == SKIP_STREAK - 1 {
-            record.archived = false;
-            record.error = Some(format!("skipped {SKIP_STREAK} times in a row; the last reason: {reason}"));
-        }
-        self.save_result(machine, automation.file.as_ref(), &mut record)?;
-        if deferred {
+        record.report_eligible = !machine.airgapped(automation.file.as_ref());
+        let judged = self.judge(&mut record);
+        let unjudged = judged.is_err();
+        let written = judged.and_then(|()| self.store.save_run(&record));
+        let written = self.written_or_kept(Pending { unjudged, ..ended(record, now_ms) }, written, report);
+        if written && reason == REASON_BENCHMARK && is_cron(automation) {
+            self.seen.remove(&(id.to_string(), scheduled_ms));
             self.deferred.entry(id.to_string()).or_default().insert(scheduled_ms);
         } else {
             self.seen.insert((id.to_string(), scheduled_ms));
         }
-        report.skipped.push((id.to_string(), reason.to_string()));
+        if written {
+            report.skipped.push((id.to_string(), reason.to_string()));
+        }
+    }
+
+    /// Makes the skip the notice of the inbox when it is the third in a row.
+    ///
+    /// # Errors
+    /// The history could not be read: nobody knows which skip this is.
+    fn judge(&self, record: &mut RunRecord) -> Result<()> {
+        if self.skip_streak(record)? == SKIP_STREAK - 1 {
+            record.archived = false;
+            record.error = Some(format!("skipped {SKIP_STREAK} times in a row; the last reason: {}", record.skip_reason.as_deref().unwrap_or_default()));
+        }
         Ok(())
     }
 
@@ -846,17 +951,29 @@ impl Scheduler {
     }
 
     /// How many skipped records directly precede `record` in the automation's history.
-    fn skip_streak(&self, id: &str, record: &RunRecord) -> usize {
+    /// The skips that still wait for their records count too.
+    fn skip_streak(&self, record: &RunRecord) -> Result<usize> {
         if record.skip_reason.as_deref().is_some_and(not_a_skip) {
-            return 0;
+            return Ok(0);
         }
-        let Ok(mut history) = self.store.list_runs(Some(id), None) else { return 0 };
+        let id = record.automation_id.as_str();
+        let (mut history, unread) = self.store.list_runs_and_unread(Some(id))?;
+        // A damaged record stays damaged: it is left out, or no skip could ever be written again.
+        if let Some(run) = unread.into_iter().find(|run| run.run_id != record.run_id && matches!(run.error, AutomationError::Io(_))) {
+            return Err(AutomationError::Io(format!("the record of {} could not be read: {}", run.run_id, run.error)));
+        }
+        for waiting in self.endings.iter().filter_map(|pending| pending.ending.as_deref()).filter(|run| run.automation_id == id) {
+            // It is newer than what the store holds under the same id.
+            history.retain(|run| run.run_id != waiting.run_id);
+            history.push(waiting.clone());
+        }
+        history.sort_by(|a, b| (a.scheduled_at_ms, &a.run_id).cmp(&(b.scheduled_at_ms, &b.run_id)));
         history.retain(|other| {
             other.run_id != record.run_id
                 && other.scheduled_at_ms <= record.scheduled_at_ms
                 && !other.skip_reason.as_deref().is_some_and(not_a_skip)
         });
-        history.iter().rev().take_while(|other| other.state == RunState::Skipped).count()
+        Ok(history.iter().rev().take_while(|other| other.state == RunState::Skipped).count())
     }
 
     fn decide(&self, machine: &dyn Machine, automation: &LoadedAutomation, file: &AutomationFile, pending: &Pending, now_ms: i64) -> Decision {
@@ -967,47 +1084,49 @@ impl Scheduler {
         let mut in_line: BTreeSet<String> = queue.iter().filter(|pending| pending.in_line).filter_map(|pending| pending.run_id.clone()).collect();
         let mut keep: Vec<Pending> = Vec::new();
         for mut pending in queue {
-            if let Some(record) = &mut pending.ending {
-                // `/airgapped` on, at the end or now, keeps the result on this machine.
-                let file = by_id.get(record.automation_id.as_str()).and_then(|automation| automation.file.as_ref());
-                record.report_eligible &= !machine.airgapped(file);
-                match self.store.save_run(record) {
-                    Ok(()) if record.state == RunState::Skipped => {
-                        report.skipped.push((record.automation_id.clone(), record.skip_reason.clone().unwrap_or_default()));
-                    }
-                    Ok(()) => {}
-                    Err(err) => {
-                        report.errors.push(format!("{}: {err}", record.automation_id));
-                        if !self.in_the_trash(&pending.automation_id) {
-                            keep.push(pending);
+            // Started or ended before, and only the queue on disk was older: never a second time.
+            if let Some(run_id) = pending.run_id.clone() {
+                match self.store.load_run(&pending.automation_id, &run_id) {
+                    Err(AutomationError::NotFound(_)) => {}
+                    Ok(record) => {
+                        let in_flight = matches!(record.state, RunState::Starting | RunState::Running | RunState::NeedsApproval);
+                        if in_flight && machine.run_alive(&record) {
+                            in_line.remove(&run_id);
+                        } else if in_flight {
+                            self.take_in(record, machine, now_ms, report);
                         }
+                        continue;
+                    }
+                    Err(err) => {
+                        report.errors.push(format!("{}: {run_id} waits, its record could not be read: {err}", pending.automation_id));
+                        keep.push(pending);
+                        continue;
                     }
                 }
-                continue;
             }
             let Some(automation) = by_id.get(pending.automation_id.as_str()).copied() else {
-                keep.extend(self.drop_manual(machine, None, pending, now_ms, REASON_DELETED, report));
+                self.drop_manual(machine, None, &pending, now_ms, REASON_DELETED, report);
                 continue;
             };
+            if automation.unreadable {
+                keep.push(pending);
+                continue;
+            }
             if automation.sidecar.node.as_deref().is_some_and(|node| node != self.settings.machine) {
-                keep.extend(self.drop_manual(machine, Some(automation), pending, now_ms, REASON_OTHER_MACHINE, report));
+                self.drop_manual(machine, Some(automation), &pending, now_ms, REASON_OTHER_MACHINE, report);
                 continue;
             }
             let Some(file) = automation.file.as_ref().filter(|_| automation.is_valid()) else {
                 let problem = automation.validation_error.as_deref().unwrap_or("it could not be read");
-                keep.extend(self.drop_manual(machine, Some(automation), pending, now_ms, &format!("invalid file: {problem}"), report));
+                self.drop_manual(machine, Some(automation), &pending, now_ms, &format!("invalid file: {problem}"), report);
                 continue;
             };
             if !pending.manual && file.status != AutomationStatus::Active {
                 continue;
             }
             if file.kind == AutomationKind::Heartbeat && !chat_heartbeats {
-                if pending.manual
-                    && let Err(err) = self.record_skip(machine, automation, pending.scheduled_ms, now_ms,
-                        "chat heartbeats are disabled", pending.run_id.clone(), report)
-                {
-                    report.errors.push(format!("{}: {err}", automation.id));
-                    keep.push(pending);
+                if pending.manual {
+                    self.record_skip(machine, automation, pending.scheduled_ms, now_ms, "chat heartbeats are disabled", pending.run_id.clone(), report);
                 }
                 continue;
             }
@@ -1022,7 +1141,7 @@ impl Scheduler {
                 in_line.extend(pending.run_id.clone().filter(|_| pending.in_line));
             }
             match decision {
-                Decision::Start => match self.start(machine, automation, file, &pending, now_ms, &mut keep, report) {
+                Decision::Start => match self.start(machine, automation, file, &pending, now_ms, report) {
                     Ok(runs) => {
                         if runs && let Some(run_id) = &pending.run_id {
                             in_line.remove(run_id);
@@ -1068,13 +1187,7 @@ impl Scheduler {
                     }
                     keep.push(pending);
                 }
-                Decision::Skip(reason) => {
-                    self.seen.remove(&(pending.automation_id.clone(), pending.scheduled_ms));
-                    if let Err(err) = self.record_skip(machine, automation, pending.scheduled_ms, now_ms, &reason, pending.run_id.clone(), report) {
-                        report.errors.push(format!("{}: {err}", automation.id));
-                        keep.push(pending);
-                    }
-                }
+                Decision::Skip(reason) => self.record_skip(machine, automation, pending.scheduled_ms, now_ms, &reason, pending.run_id.clone(), report),
             }
         }
         // Skipped, paused, deleted, or never started: its turn goes to the next run.
@@ -1088,7 +1201,7 @@ impl Scheduler {
 
     /// Whether the run started; a failed start is on its record. An error means nothing was started.
     #[allow(clippy::too_many_arguments)]
-    fn start(&mut self, machine: &mut dyn Machine, automation: &LoadedAutomation, file: &AutomationFile, pending: &Pending, now_ms: i64, unwritten: &mut Vec<Pending>, report: &mut TickReport) -> Result<bool> {
+    fn start(&mut self, machine: &mut dyn Machine, automation: &LoadedAutomation, file: &AutomationFile, pending: &Pending, now_ms: i64, report: &mut TickReport) -> Result<bool> {
         let run_id = pending.run_id.clone().unwrap_or_else(|| make_run_id(now_ms));
         let mut record = RunRecord::starting(run_id.clone(), automation.id.clone(), pending.scheduled_ms, now_ms, Some(self.settings.machine.clone()));
         self.store.save_run(&record)?;
@@ -1102,10 +1215,8 @@ impl Scheduler {
             record.error = Some(reason);
             record.ended_at_ms = Some(now_ms);
             // Nothing runs and the attempt is made: only its end may still have to be written.
-            if let Err(err) = self.save_result(machine, Some(file), &mut record) {
-                report.errors.push(format!("{}: {err}", automation.id));
-                unwritten.push(ended(record, now_ms));
-            }
+            let written = self.save_result(machine, Some(file), &mut record);
+            self.written_or_kept(ended(record, now_ms), written, report);
         }
         report.started.push(run_id);
         Ok(runs)
@@ -1117,6 +1228,11 @@ fn not_a_skip(reason: &str) -> bool {
     reason.starts_with(REASON_ALREADY_QUEUED_PREFIX) || [NOTE_GATE_WAIT, NOTE_POOL_UNANSWERED, NOTE_POOL_SMALL].contains(&reason)
 }
 
+/// Whether a run skipped for a benchmark is caught up after it; a heartbeat is stale by then.
+fn is_cron(automation: &LoadedAutomation) -> bool {
+    automation.file.as_ref().is_some_and(|file| file.kind == AutomationKind::Cron)
+}
+
 /// A run that has ended and whose record could not be written.
 fn ended(record: RunRecord, now_ms: i64) -> Pending {
     let pending = new_pending(&record.automation_id, record.scheduled_at_ms, now_ms);
@@ -1124,5 +1240,5 @@ fn ended(record: RunRecord, now_ms: i64) -> Pending {
 }
 
 fn new_pending(id: &str, scheduled_ms: i64, now_ms: i64) -> Pending {
-    Pending { automation_id: id.to_string(), scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: None, manual: false, gate_noted: false, pool_noted: false, in_line: false, unanswered: None, ending: None }
+    Pending { automation_id: id.to_string(), scheduled_ms, first_ms: now_ms, next_check_ms: now_ms, wait: Wait::Slot, run_id: Some(make_run_id(now_ms)), manual: false, gate_noted: false, pool_noted: false, in_line: false, unanswered: None, ending: None, unjudged: false }
 }

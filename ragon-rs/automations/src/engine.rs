@@ -18,7 +18,7 @@ use crate::definition::{
     LoadedAutomation, MAX_ID_LEN, MAX_MAX_MINUTES, MAX_PROJECTS_PER_AUTOMATION,
     MAX_STANDALONE_PROMPT_CHARS, MEMORY_WARN_BYTES, MIN_MAX_MINUTES, NO_FINDINGS_SENTINEL,
     ParsedRrule, RUN_RETENTION_DAYS, Result, RruleFreq, RruleWeekday, RunRecord, SCHEMA_VERSION,
-    SchedulerState, Sidecar, TRASH_RETENTION_DAYS,
+    SchedulerState, Sidecar, TRASH_RETENTION_DAYS, UnreadRun,
 };
 
 const KNOWN_FILE_KEYS: &[&str] = &[
@@ -2016,32 +2016,52 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn store_list(store: &AutomationStore) -> Result<Vec<LoadedAutomation>> {
-    let root = store.automations_root();
-    if !root.exists() {
-        return Ok(Vec::new());
+/// `None` when nothing is there; a file that is there and cannot be read is an error, never "nothing".
+fn if_there<T>(read: std::io::Result<T>) -> Result<Option<T>> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match read {
+        Ok(found) => Ok(Some(found)),
+        // Below something that is no folder there is no file either.
+        Err(err) if matches!(err.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(err) => Err(err.into()),
     }
+}
+
+pub(crate) fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
+    if_there(fs::read(path))
+}
+
+/// [`read_optional`] as text. Bytes that are no text make the file invalid, not unreadable.
+fn read_optional_text(path: &Path) -> Result<Option<String>> {
+    read_optional(path)?
+        .map(|bytes| {
+            String::from_utf8(bytes).map_err(|err| AutomationError::TomlParse(err.to_string()))
+        })
+        .transpose()
+}
+
+pub(crate) fn store_list(store: &AutomationStore) -> Result<Vec<LoadedAutomation>> {
+    let Some(entries) = if_there(fs::read_dir(store.automations_root()))? else {
+        return Ok(Vec::new());
+    };
     let mut ids = Vec::new();
-    for entry in fs::read_dir(&root)? {
-        let entry = entry?;
-        if entry.path().is_dir()
-            && let Some(name) = entry.file_name().to_str()
-        {
+    for entry in entries {
+        if let Some(name) = entry?.file_name().to_str() {
             ids.push(name.to_owned());
         }
     }
     ids.sort();
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
-        if store.automation_toml_path(&id).exists() {
-            out.push(load_entry_unvalidated_id(store, &id).unwrap_or_else(|err| {
-                LoadedAutomation {
-                    id: id.clone(),
-                    file: None,
-                    sidecar: Sidecar::default(),
-                    validation_error: Some(err.to_string()),
-                }
-            }));
+        match load_entry_unvalidated_id(store, &id) {
+            Ok(entry) => out.extend(entry),
+            Err(err) => out.push(LoadedAutomation {
+                id,
+                file: None,
+                sidecar: Sidecar::default(),
+                validation_error: Some(err.to_string()),
+                unreadable: matches!(err, AutomationError::Io(_)),
+            }),
         }
     }
     Ok(out)
@@ -2049,29 +2069,28 @@ pub(crate) fn store_list(store: &AutomationStore) -> Result<Vec<LoadedAutomation
 
 pub(crate) fn store_load(store: &AutomationStore, id: &str) -> Result<LoadedAutomation> {
     validate_automation_id(id)?;
-    let toml_path = store.automation_toml_path(id);
-    if !toml_path.is_file() {
-        return Err(AutomationError::NotFound(format!("automation '{id}'")));
-    }
-    load_entry_unvalidated_id(store, id)
+    load_entry_unvalidated_id(store, id)?
+        .ok_or_else(|| AutomationError::NotFound(format!("automation '{id}'")))
 }
 
-fn load_entry_unvalidated_id(store: &AutomationStore, id: &str) -> Result<LoadedAutomation> {
-    let toml_path = store.automation_toml_path(id);
-    let raw = fs::read_to_string(&toml_path)?;
-
-    let sidecar_path = store.sidecar_toml_path(id);
-    let (sidecar, sidecar_err) = if sidecar_path.is_file() {
-        let raw_sc = fs::read_to_string(&sidecar_path)?;
-        match Sidecar::parse(&raw_sc) {
+/// `None` when the folder holds no automation file.
+fn load_entry_unvalidated_id(
+    store: &AutomationStore,
+    id: &str,
+) -> Result<Option<LoadedAutomation>> {
+    let Some(raw) = read_optional_text(&store.automation_toml_path(id))? else {
+        return Ok(None);
+    };
+    // A sidecar that cannot be read may say that the automation is another machine's.
+    let (sidecar, sidecar_err) = match read_optional_text(&store.sidecar_toml_path(id))? {
+        Some(raw_sc) => match Sidecar::parse(&raw_sc) {
             Ok(sc) => (sc, None),
             Err(e) => (Sidecar::default(), Some(e.to_string())),
-        }
-    } else {
-        (Sidecar::default(), None)
+        },
+        None => (Sidecar::default(), None),
     };
 
-    match AutomationFile::parse_lenient(&raw) {
+    let loaded = match AutomationFile::parse_lenient(&raw) {
         Ok(file) => {
             let mut err = file.validate().err().map(|e| e.to_string());
             if err.is_none() && file.id != id {
@@ -2083,20 +2102,23 @@ fn load_entry_unvalidated_id(store: &AutomationStore, id: &str) -> Result<Loaded
             if err.is_none() {
                 err = sidecar_err;
             }
-            Ok(LoadedAutomation {
+            LoadedAutomation {
                 id: id.to_owned(),
                 file: Some(file),
                 sidecar,
                 validation_error: err,
-            })
+                unreadable: false,
+            }
         }
-        Err(parse_err) => Ok(LoadedAutomation {
+        Err(parse_err) => LoadedAutomation {
             id: id.to_owned(),
             file: None,
             sidecar,
             validation_error: Some(parse_err.to_string()),
-        }),
-    }
+            unreadable: false,
+        },
+    };
+    Ok(Some(loaded))
 }
 
 pub(crate) fn store_create(
@@ -2164,7 +2186,8 @@ pub(crate) fn store_update(
         let sc_text = sc.to_toml_string()?;
         atomic_write(&store.sidecar_toml_path(id), sc_text.as_bytes())?;
     }
-    load_entry_unvalidated_id(store, id)
+    load_entry_unvalidated_id(store, id)?
+        .ok_or_else(|| AutomationError::NotFound(format!("automation '{id}'")))
 }
 
 pub(crate) fn store_save_sidecar(
@@ -2366,13 +2389,20 @@ pub(crate) fn store_save_run(store: &AutomationStore, record: &RunRecord) -> Res
     validate_automation_id(&record.automation_id)?;
     validate_automation_id(&record.run_id)?;
     let _lock = store.acquire_lock()?;
-    write_run(store, record, stored_run(store, record).as_ref())
+    let stored = stored_run(store, record)?;
+    write_run(store, record, stored.as_ref())
 }
 
-/// The record as it is on disk now; call it with the store's lock held.
-fn stored_run(store: &AutomationStore, record: &RunRecord) -> Option<RunRecord> {
-    let path = store.run_record_path(&record.automation_id, &record.run_id);
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
+fn decode_run(bytes: &[u8]) -> Result<RunRecord> {
+    serde_json::from_slice(bytes).map_err(|e| AutomationError::Json(e.to_string()))
+}
+
+/// The record as it is on disk now; call it with the store's lock held. One that is there and cannot be
+/// read or decoded is an error, so nobody replaces it.
+fn stored_run(store: &AutomationStore, record: &RunRecord) -> Result<Option<RunRecord>> {
+    read_optional(&store.run_record_path(&record.automation_id, &record.run_id))?
+        .map(|bytes| decode_run(&bytes))
+        .transpose()
 }
 
 /// Writes the record, with the store's lock held. Whose a turn is stays as `stored` has it: a copy
@@ -2397,7 +2427,10 @@ fn write_run(
         record.turn_id = record.turn_id.or_else(|| stored.turn_id.clone());
         record.person_turns = stored.person_turns.clone();
     }
-    let on_disk = stored.cloned().or_else(|| stored_run(store, &record));
+    let on_disk = match stored {
+        Some(stored) => Some(stored.clone()),
+        None => stored_run(store, &record)?,
+    };
     let bytes = crate::report_index::record_bytes(store, &mut record, on_disk.as_ref())?;
     atomic_write(
         &store.run_record_path(&record.automation_id, &record.run_id),
@@ -2413,7 +2446,7 @@ pub(crate) fn store_claim_turn(
     validate_automation_id(&record.automation_id)?;
     validate_automation_id(&record.run_id)?;
     let _lock = store.acquire_lock()?;
-    let stored = stored_run(store, record);
+    let stored = stored_run(store, record)?;
     if stored
         .as_ref()
         .is_some_and(|run| run.person_turns.contains_key(turn_id))
@@ -2489,15 +2522,12 @@ pub(crate) fn store_load_run(
 ) -> Result<RunRecord> {
     validate_automation_id(automation_id)?;
     validate_automation_id(run_id)?;
-    let path = store.run_record_path(automation_id, run_id);
-    if !path.is_file() {
+    let Some(bytes) = read_optional(&store.run_record_path(automation_id, run_id))? else {
         return Err(AutomationError::NotFound(format!(
             "run '{run_id}' for automation '{automation_id}'"
         )));
-    }
-    let bytes = fs::read(&path)?;
-    let rec: RunRecord =
-        serde_json::from_slice(&bytes).map_err(|e| AutomationError::Json(e.to_string()))?;
+    };
+    let rec = decode_run(&bytes)?;
     if !run_record_matches(&rec, automation_id, run_id) {
         return Err(AutomationError::NotFound(format!(
             "run '{run_id}' for automation '{automation_id}'"
@@ -2520,16 +2550,19 @@ pub(crate) fn store_find_run(store: &AutomationStore, run_id: &str) -> Result<Ru
             }
         }
         ids.sort();
+        let mut unread = None;
         for id in ids {
-            let candidate = store.run_record_path(&id, run_id);
-            if candidate.is_file() {
-                let bytes = fs::read(&candidate)?;
-                let rec: RunRecord = serde_json::from_slice(&bytes)
-                    .map_err(|e| AutomationError::Json(e.to_string()))?;
-                if run_record_matches(&rec, &id, run_id) {
-                    return Ok(rec);
-                }
+            // A record that cannot be read is not a missing one, but another folder may hold the run.
+            match read_optional(&store.run_record_path(&id, run_id))
+                .and_then(|bytes| bytes.map(|bytes| decode_run(&bytes)).transpose())
+            {
+                Ok(Some(rec)) if run_record_matches(&rec, &id, run_id) => return Ok(rec),
+                Ok(_) => {}
+                Err(err) => unread = unread.or(Some(err)),
             }
+        }
+        if let Some(err) = unread {
+            return Err(err);
         }
     }
     Err(AutomationError::NotFound(format!("run '{run_id}'")))
@@ -2539,46 +2572,47 @@ pub(crate) fn store_list_runs(
     store: &AutomationStore,
     automation_id: Option<&str>,
     after_ms: Option<i64>,
-) -> Result<Vec<RunRecord>> {
+) -> Result<(Vec<RunRecord>, Vec<UnreadRun>)> {
     let mut ids = Vec::new();
     if let Some(id) = automation_id {
         validate_automation_id(id)?;
         ids.push(id.to_owned());
-    } else {
-        let root = store.sidecars_root();
-        if root.is_dir() {
-            for entry in fs::read_dir(&root)? {
-                let entry = entry?;
-                if entry.path().is_dir()
-                    && let Some(name) = entry.file_name().to_str()
-                {
-                    ids.push(name.to_owned());
-                }
+    } else if let Some(entries) = if_there(fs::read_dir(store.sidecars_root()))? {
+        for entry in entries {
+            if let Some(name) = entry?.file_name().to_str() {
+                ids.push(name.to_owned());
             }
         }
     }
     ids.sort();
 
     let mut records = Vec::new();
+    let mut unread = Vec::new();
     for id in ids {
-        let runs_dir = store.runs_dir(&id);
-        if !runs_dir.is_dir() {
+        let Some(entries) = if_there(fs::read_dir(store.runs_dir(&id)))? else {
             continue;
-        }
-        for entry in fs::read_dir(&runs_dir)? {
-            let entry = entry?;
-            let path = entry.path();
+        };
+        for entry in entries {
+            let path = entry?.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            // One unreadable or foreign record must not hide every other run.
-            let Ok(bytes) = fs::read(&path) else {
-                continue;
-            };
-            let Ok(rec) = serde_json::from_slice::<RunRecord>(&bytes) else {
-                continue;
-            };
             let stem = path.file_stem().and_then(|e| e.to_str()).unwrap_or("");
+            // One unreadable or foreign record must not hide every other run.
+            let rec = match read_optional(&path)
+                .and_then(|bytes| bytes.map(|bytes| decode_run(&bytes)).transpose())
+            {
+                Ok(Some(rec)) => rec,
+                Ok(None) => continue,
+                Err(error) => {
+                    unread.push(UnreadRun {
+                        automation_id: id.clone(),
+                        run_id: stem.to_owned(),
+                        error,
+                    });
+                    continue;
+                }
+            };
             if !run_record_matches(&rec, &id, stem) {
                 continue;
             }
@@ -2599,7 +2633,7 @@ pub(crate) fn store_list_runs(
             .cmp(&b.scheduled_at_ms)
             .then_with(|| a.run_id.cmp(&b.run_id))
     });
-    Ok(records)
+    Ok((records, unread))
 }
 
 pub(crate) fn store_prune_runs(store: &AutomationStore, now_ms: i64) -> Result<usize> {
@@ -2645,11 +2679,9 @@ pub(crate) fn store_prune_runs(store: &AutomationStore, now_ms: i64) -> Result<u
 }
 
 pub(crate) fn store_load_scheduler_state(store: &AutomationStore) -> Result<SchedulerState> {
-    let path = store.scheduler_state_path();
-    if !path.is_file() {
+    let Some(bytes) = read_optional(&store.scheduler_state_path())? else {
         return Ok(SchedulerState::default());
-    }
-    let bytes = fs::read(&path)?;
+    };
     serde_json::from_slice(&bytes).map_err(|e| AutomationError::Json(e.to_string()))
 }
 

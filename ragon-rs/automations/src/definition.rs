@@ -381,6 +381,17 @@ pub struct LoadedAutomation {
     pub file: Option<AutomationFile>,
     pub sidecar: Sidecar,
     pub validation_error: Option<String>,
+    /// Its files are there and could not be read: nothing is known about it, not even that it is invalid.
+    pub unreadable: bool,
+}
+
+/// A stored run record that could not be read or decoded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnreadRun {
+    pub automation_id: String,
+    /// The name of its file.
+    pub run_id: String,
+    pub error: AutomationError,
 }
 
 impl LoadedAutomation {
@@ -915,7 +926,31 @@ impl AutomationStore {
         automation_id: Option<&str>,
         after_ms: Option<i64>,
     ) -> Result<Vec<RunRecord>> {
-        crate::engine::store_list_runs(self, automation_id, after_ms)
+        crate::engine::store_list_runs(self, automation_id, after_ms).map(|(runs, _)| runs)
+    }
+
+    /// [`Self::list_runs`] and the records that are there but could not be read or decoded.
+    pub fn list_runs_and_unread(
+        &self,
+        automation_id: Option<&str>,
+    ) -> Result<(Vec<RunRecord>, Vec<UnreadRun>)> {
+        crate::engine::store_list_runs(self, automation_id, None)
+    }
+
+    pub fn scheduler_queue_path(&self) -> PathBuf {
+        self.sidecars_root().join("queue.json")
+    }
+
+    /// The scheduler's stored queue; `None` when there is none.
+    ///
+    /// # Errors
+    /// The file is there and could not be read. It says nothing then, and must not be replaced.
+    pub fn load_scheduler_queue(&self) -> Result<Option<Vec<u8>>> {
+        crate::engine::read_optional(&self.scheduler_queue_path())
+    }
+
+    pub fn save_scheduler_queue(&self, bytes: &[u8]) -> Result<()> {
+        crate::engine::atomic_write(&self.scheduler_queue_path(), bytes)
     }
 
     pub fn prune_runs(&self, now_ms: i64) -> Result<usize> {
