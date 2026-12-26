@@ -480,6 +480,20 @@ LIMIT = [
 ]
 
 
+def test_admin_lift_reports_the_credentials_left_by_an_advancing_clock(rig, monkeypatch, capsys):
+    suspended(rig)
+    deadline = rig.link("alice")["suspended"] + 30 * DAY
+    readings = iter((deadline, deadline + 1))
+    monkeypatch.setattr(rig.state, "clock", lambda: next(readings, deadline + 1))
+
+    assert lift(rig, monkeypatch) == 0
+
+    said = capsys.readouterr().out
+    assert rig.link("alice")["suspended"] is None
+    assert "Their keys and bindings work again." in said
+    assert rig.key_ok("alice") and rig.binding_ok("alice")
+
+
 @pytest.mark.parametrize(("after", "ticked", "back"), LIMIT)
 def test_an_admins_lift_brings_back_only_what_the_limit_left(
     rig, monkeypatch, capsys, after, ticked, back
