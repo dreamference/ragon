@@ -500,10 +500,7 @@ class AdvisorService:
         Returns:
             int: 0; 1 when a purge left some of the model.
         """
-        for name in LINK_FILES:
-            (self.env.root / name).unlink(missing_ok=True)
-        state.forget_setup()
-        state.write(self.env.root)
+        self._forget_setup(state)
         gone = not purge or self.store.purge()
         if not gone:
             self.say(PURGE_LEFT.format(folder=self.store.dir))
@@ -513,6 +510,12 @@ class AdvisorService:
             self.say("✅ Advisor removed; the model is kept (delete it with --purge).")
         AdvisorServeOnly(self.env.root, self.say).turn_on_again()
         return 0 if gone else 1
+
+    def _forget_setup(self, state: AdvisorState) -> None:
+        for name in LINK_FILES:
+            (self.env.root / name).unlink(missing_ok=True)
+        state.forget_setup()
+        state.write(self.env.root)
 
     def _windows_setup(self, half: int, peer: str) -> int:
         """Setup of a Windows stage: the service manager runs it, not this program's engine.
@@ -595,9 +598,11 @@ class AdvisorService:
     def _register_windows_stage(
         self, manager: WindowsServiceManager, state: AdvisorState, peer_key: str, registered: bool
     ) -> None:
-        """Records how a removal finds the stage, and then registers it if it is a new one.
+        """Records how a removal finds the stage, registers it if it is a new one, and hands it its files.
 
-        The record has the setup's id and the peer's id and key before the service exists. A stage
+        The record has the setup's id and the peer's id and key before the service exists. The
+        service's account exists only from the registration on, so all that is granted to it comes
+        after that, each time: a setup that was cut off there is completed by the next. A stage
         that runs keeps what it read when it started, so it is stopped before any of that changes:
         a setup that ends half way then leaves none running on what is no longer there.
 
@@ -623,7 +628,7 @@ class AdvisorService:
         LinkBinding.write(root, state.peer, state.url, "")
         state.write(root)
         if not registered:
-            manager.install(host, model, half, state.peer, state.setup_id)
+            self._install_windows_stage(manager, state, host)
         manager.grant_model_access(model.resolve())
         pair.stage(state, own, peer_key)
         if half == 1:
@@ -635,6 +640,29 @@ class AdvisorService:
             manager.open_link_port(engine, LINK_PORT)
         state.installed = True
         state.write(root)
+
+    def _install_windows_stage(
+        self, manager: WindowsServiceManager, state: AdvisorState, host: Path
+    ) -> None:
+        """Registers the stage, or takes back all that this box has of the setup.
+
+        Raises:
+            OSError: It is not registered.
+        """
+        model = self.store.dir
+        try:
+            manager.install(host, model, state.half or 0, state.peer, state.setup_id)
+        except OSError as error:
+            try:
+                manager.uninstall(
+                    RegisteredStage(state.setup_id, model.resolve(), Path(state.program))
+                )
+            except OSError as left:
+                raise OSError(
+                    f"{error} The setup could not be undone: {left} Run {REMOVE_HINT}."
+                ) from error
+            self._forget_setup(state)
+            raise
 
     def windows_control(self, operation: str) -> int:
         """Run a local Windows service action, allowing stop with the preview disabled.
@@ -681,7 +709,9 @@ class AdvisorService:
             own = self.env.keys.own_public()
         except (RuntimeError, IndexError, UnicodeError) as error:
             raise OSError(f"The keys of the pair could not be read: {error}") from error
-        WindowsPairFiles(manager).offer(own, peer)
+        pair = WindowsPairFiles(manager)
+        pair.offer(own, peer)
+        pair.health_file()
 
     @staticmethod
     def _not_ours(stage: OwnStage) -> str:
