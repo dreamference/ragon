@@ -52,3 +52,17 @@ def test_the_built_in_administrator_alias_is_accepted_for_that_account_only(whic
     assert not check(PRIVATE_LA, PLAIN)  # any other account does not own `LA`
     assert not check(SHARED_LA, ADMIN)  # and a world entry beside it is still refused
     assert check(PRIVATE_USER, PLAIN)  # the ordinary case is unchanged
+
+
+@pytest.mark.parametrize("which", ["pairing", "discord", "as_team"])
+def test_an_empty_or_open_access_list_is_never_private(which):
+    check = _checks()[which]
+    assert not check("", PLAIN)  # nothing read: not proof of a private file
+    assert not check("D:NO_ACCESS_CONTROL", PLAIN)  # a null DACL is open to all
+
+
+@pytest.mark.parametrize("which", ["pairing", "discord", "as_team"])
+def test_the_owner_sid_matches_whatever_its_letter_case(which):
+    check = _checks()[which]
+    assert check(f"D:PAI(A;;FA;;;{PLAIN.lower()})(A;;FA;;;SY)", PLAIN)
+    assert check(f"D:PAI(A;;FA;;;{PLAIN})(A;;FA;;;SY)", PLAIN.lower())
