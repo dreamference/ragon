@@ -1,7 +1,7 @@
 # Advisor (preview)
 
-!!! warning "This release cannot set the advisor up yet"
-    Setup needs the advisor's engine program, `ragon-glm53-pair`, and releases do not include it yet. Without it, `ragon-admin advisor setup` says that the Advisor is not available on this box and changes nothing. There are no setup steps to follow until a release includes the program.
+!!! warning "DGX Spark setup awaits the engine program"
+    Setup on DGX Spark needs the advisor's engine program, `ragon-glm53-pair`, and releases do not include it yet. Without it, `ragon-admin advisor setup` says that the Advisor is not available on this box and changes nothing. Windows nodes use a separate engine and setup procedure below.
 
 The advisor is a second, larger model that you can ask for advice when a task is stuck. It is planned to run on two nodes of your own, with one half of the model on each. It is a preview, and nothing about your sessions changes while no advisor exists.
 
@@ -58,8 +58,7 @@ A node that only announces an advisor on the network is never asked by a session
 
 ## Two Windows nodes (preview)
 
-!!! warning "This release cannot set the pair up yet"
-    Setup runs with the `ragon-admin` command, which a native Windows node does not have yet. This section describes what setup does.
+The native Windows node includes `ragon-admin` and the runtime it needs. Setup also needs the node’s engine program, `ragon-advisor-packed.exe`. After installing the node, open a new PowerShell window as administrator on each computer.
 
 Both computers need the native Ragon node, each paired with the other. The preview is off until you switch it on in `~/.config/dreamference/config.toml` on both:
 
@@ -78,6 +77,12 @@ Setup makes each computer's half of the model on that computer. It downloads the
 When setup is interrupted, start it again. It keeps the converted files that are complete and goes on with the next one. If a converted file is not exactly the expected one, setup stops and does not use it.
 
 ### Running the pair
+
+Use the paired node names in place of `FIRST` and `SECOND`. Run these commands in order:
+
+1. On the first computer, run `ragon-admin advisor setup --half 0 --peer SECOND`. It offers its half and exits when the other computer has no offer yet.
+2. On the second computer, run `ragon-admin advisor setup --half 1 --peer FIRST`.
+3. Repeat the first command on the first computer to finish the pair.
 
 Each computer then runs its half, the program `ragon-advisor-packed.exe` of the node, as the Windows service `RagonAdvisor`, under an account of its own. The service starts only when you start it, also after a restart of the computer.
 
