@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "l'enregistrement automatique est activé",
   "approvalDirty": "Enregistrez d'abord {file} ou annulez ses modifications",
   "approvalGone": "Ce diff ne contient plus de modification en attente de réponse, ou la modification ne correspond plus à l'affichage. Répondez dans le panneau Ragon.",
+  "approvalNotOffered": "Cette demande ne propose pas cette réponse, elle ne peut donc pas être donnée ici.",
   "approvalWhole": "Accepter toute la demande ?",
   "approvalAccept": "Accepter",
   "approvalDecline": "Refuser",

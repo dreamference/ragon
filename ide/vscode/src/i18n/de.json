@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "automatisches Speichern ist eingeschaltet",
   "approvalDirty": "Speichern Sie zuerst {file} oder verwerfen Sie die Änderungen darin",
   "approvalGone": "Dieses Diff enthält keine Änderung, die auf eine Antwort wartet, oder die Änderung entspricht nicht mehr der Anzeige. Antworten Sie im Ragon-Panel.",
+  "approvalNotOffered": "Diese Anfrage bietet diese Antwort nicht an, deshalb kann sie hier nicht gegeben werden.",
   "approvalWhole": "Gesamte Anfrage annehmen?",
   "approvalAccept": "Annehmen",
   "approvalDecline": "Ablehnen",

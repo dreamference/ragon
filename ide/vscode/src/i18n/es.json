@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "el Guardado automático está activado",
   "approvalDirty": "Primero guarde o revierta {file}",
   "approvalGone": "Esta diferencia no tiene ningún cambio a la espera de respuesta, o el cambio ya no es el que se muestra. Responda en el panel de Ragon.",
+  "approvalNotOffered": "Esta solicitud no ofrece esta respuesta, así que no se puede dar aquí.",
   "approvalWhole": "¿Aceptar la solicitud completa?",
   "approvalAccept": "Aceptar",
   "approvalDecline": "Rechazar",

@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "Tự động lưu đang bật",
   "approvalDirty": "Trước tiên hãy lưu {file} hoặc bỏ các chỉnh sửa trong tệp",
   "approvalGone": "Bản so sánh này không có thay đổi nào đang chờ trả lời, hoặc thay đổi không còn như hiển thị. Hãy trả lời trong bảng Ragon.",
+  "approvalNotOffered": "Yêu cầu này không cho phép câu trả lời này nên không thể trả lời như vậy tại đây.",
   "approvalWhole": "Chấp nhận toàn bộ yêu cầu?",
   "approvalAccept": "Chấp nhận",
   "approvalDecline": "Từ chối",

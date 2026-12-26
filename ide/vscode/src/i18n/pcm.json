@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "Auto Save dey on",
   "approvalDirty": "First save {file} or revert am",
   "approvalGone": "Dis diff no get any change wey dey wait for answer, or di change no be as e show again. Answer am for di Ragon panel.",
+  "approvalNotOffered": "Dis request no give chance for dis answer, so you no fit give am here.",
   "approvalWhole": "Accept di whole request?",
   "approvalAccept": "Accept am",
   "approvalDecline": "Decline am",

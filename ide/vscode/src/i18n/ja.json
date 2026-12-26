@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "自動保存がオンです",
   "approvalDirty": "先に {file} を保存するか元に戻してください",
   "approvalGone": "この差分に回答待ちの変更がないか、変更が表示されている内容と異なっています。Ragon パネルで回答してください。",
+  "approvalNotOffered": "このリクエストにはこの回答の選択肢がないため、ここでは回答できません。",
   "approvalWhole": "リクエスト全体を承諾しますか？",
   "approvalAccept": "承諾",
   "approvalDecline": "拒否",

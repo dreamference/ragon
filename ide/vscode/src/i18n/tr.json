@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "Otomatik Kaydetme açık",
   "approvalDirty": "Önce {file} dosyasını kaydedin veya değişikliklerini geri alın",
   "approvalGone": "Bu diff'te yanıt bekleyen bir değişiklik yok ya da değişiklik artık gösterildiği gibi değil. Ragon panelinde yanıt verin.",
+  "approvalNotOffered": "Bu istek bu yanıtı sunmuyor, bu yüzden burada verilemez.",
   "approvalWhole": "İsteğin tamamı kabul edilsin mi?",
   "approvalAccept": "Kabul et",
   "approvalDecline": "Reddet",
