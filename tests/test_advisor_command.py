@@ -3444,6 +3444,12 @@ def _closed(folder: Path, closes: list[tuple[str, str]]) -> None:
     if sys.platform == "win32":
         closes.append((str(folder), "/deny"))
         REAL_RUN(["icacls.exe", str(folder), "/deny", "*S-1-1-0:(RD)"], check=True)
+        try:
+            os.listdir(folder)
+        except OSError:
+            return  # refused, as the test needs
+        # measured on an elevated session: the deny does not stop the listing there
+        pytest.skip("this account may list a folder after a deny, as an elevated one does")
     elif os.geteuid() == 0:
         pytest.skip("the administrator may list every folder")
     else:
@@ -3936,6 +3942,30 @@ def _is_step(env, step: str, args: list[str]) -> bool:
     models = {str(env.root / "model"), str((env.root / "model").resolve())}
     models.add(str((env.root.parent / "theirs").resolve()))
     return step in args and (step != "SetNamedSecurityInfoW" or args[1] in models)
+
+
+@pytest.mark.usefixtures("linked_model")
+def test_a_model_folder_the_system_will_not_look_at_is_told_as_a_refused_fetch(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: the first look at an exchanged folder (WinError 448) has its own sentence."""
+    model = env.root / "model"
+    real = Path.resolve
+
+    def resolve(self, *args, **kwargs):
+        if self == model:
+            error = OSError(UNTRUSTED_MOUNT_POINT, "The path cannot be traversed", str(model))
+            raise error
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    code = run(env, *windows_setup)
+    said = capsys.readouterr().out
+    assert code == 1 and "❌ The model could not be fetched: " in said
+    assert "Nothing was switched." in said and f"What stays in {env.root}: " in said
+    assert env.engine.loaded_half is None and env.source.served == []
+    assert not windows_scm.grants and windows_scm.image is None
+    assert not AdvisorState.read(env.root).installed
 
 
 @pytest.mark.usefixtures("linked_model")

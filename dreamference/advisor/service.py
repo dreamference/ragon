@@ -639,6 +639,8 @@ class AdvisorService:
         """
         root = self.env.root
         manager = self._windows_manager(peer)
+        if not self._model_folder_can_be_looked_at():
+            return None
         self._windows_setup_allowed(manager, half, peer)
         with LinkAuthorization.lock(root, installing=True):
             peer_node, _ = self._windows_setup_allowed(manager, half, peer)
@@ -670,6 +672,21 @@ class AdvisorService:
                 return False
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
         self.say(PREVIEW_NOTE)
+        return True
+
+    def _model_folder_can_be_looked_at(self) -> bool:
+        """Whether the system lets this program look at the model folder; it says why if not.
+
+        A folder that was exchanged for one the system does not trust (WinError 448) is refused at
+        the first look; the refusal is told like the one of a download, and what stays is listed.
+        """
+        try:
+            self.store.dir.resolve()
+            self.store.dir.is_dir()
+        except OSError as error:
+            self.store.used = True  # the list of what stays is told, as after a fetch
+            self.say(f"❌ The model could not be fetched: {error}. Nothing was switched.")
+            return False
         return True
 
     def _nothing_is_set_up(self) -> None:
