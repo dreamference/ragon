@@ -1183,7 +1183,7 @@ async fn a_tab_reaches_the_app_server_through_the_policy_and_ask_threads_get_the
     assert_eq!(browser.message().await["id"], "ap-1");
     let invented = browser.call(json!({ "type": "work/send", "message": { "id": "ap-2", "result": { "decision": "approved" } } })).await;
     assert!(invented.get("error").is_some());
-    let answered = browser.call(json!({ "type": "work/send", "message": { "id": "ap-1", "result": { "decision": "approved" } } })).await;
+    let answered = browser.call(json!({ "type": "work/send", "message": { "id": "ap-1", "result": { "decision": "approved" }, "seen": { "method": "item/commandExecution/requestApproval", "params": {}, "item": null } } })).await;
     assert!(answered.get("error").is_none(), "{answered}");
     assert_eq!(next_frame(&mut app_server).await.0["id"], "ap-1");
     let twice = browser.call(json!({ "type": "work/send", "message": { "id": "ap-1", "result": { "decision": "approved" } } })).await;
@@ -3309,6 +3309,84 @@ impl ragon_web_server::public::TurnSlots for FreeTurns {
     fn found(&self, _: &ragon_web_server::public::Place, _: &str) -> bool {
         false
     }
+}
+
+/// The page may not have heard the last messages yet; the relay has.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_is_passed_on_only_for_what_its_request_asks_now() {
+    let vectors: Value = serde_json::from_str(include_str!("../vectors/approval-scope.json")).unwrap();
+    let scratch = scratch("orders");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    let cookie = sign_in(&server).await;
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+    let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+    let (sink, stream) = websocket.split();
+    let mut browser = Browser { sink, stream, next: 0 };
+
+    assert!(browser.call(json!({ "type": "work/start" })).await.get("error").is_none());
+    browser.call(json!({ "type": "work/send", "message": { "id": 1, "method": "thread/list", "params": {} } })).await;
+    let (_, reply) = next_frame(&mut app_server).await;
+    let mut accepted = 0;
+    for (index, case) in vectors["orders"].as_array().unwrap().iter().enumerate() {
+        // Request ids are never used again.
+        let id = 100 + index * 2;
+        let text = case.to_string().replace("\"f1\"", &format!("\"f-{index}\"")).replace("\"c1\"", &format!("\"c-{index}\""))
+            .replace("\"id\":7,", &format!("\"id\":{id},")).replace("\"id\":8,", &format!("\"id\":{},", id + 1)).replace("\"requestId\":7,", &format!("\"requestId\":{id},")).replace("\"requestId\":7}", &format!("\"requestId\":{id}}}"));
+        let own: Value = serde_json::from_str(&text).unwrap();
+        let answer = |seen: Option<&Value>| {
+            let mut message = json!({ "id": id, "result": { "decision": "accept" } });
+            if let Some(seen) = seen {
+                message["seen"] = seen.clone();
+            }
+            json!({ "type": "work/send", "message": message })
+        };
+        for part in ["before", "after"] {
+            for message in own[part].as_array().unwrap() {
+                reply.send(message.clone()).unwrap();
+            }
+            let tag = format!("{part}-{index}");
+            reply.send(json!({ "method": "said", "params": { "tag": tag } })).unwrap();
+            let mut over = false;
+            loop {
+                let message = browser.message().await;
+                over |= message["method"] == "serverRequest/resolved" && message["params"]["requestId"] == id;
+                if message["params"]["tag"] == tag.as_str() {
+                    break;
+                }
+            }
+            if part == "before" {
+                assert!(browser.call(answer(None)).await["error"].is_string(), "{}: without what was shown", case["name"]);
+                if case["approve"] == false {
+                    assert!(browser.call(answer(Some(&own["seen"]))).await["error"].is_string(), "{}", case["name"]);
+                }
+            } else if case["waits"] == false {
+                assert!(over, "{}", case["name"]);
+            }
+        }
+        assert!(browser.call(answer(None)).await["error"].is_string(), "{}: afterwards, without what was shown", case["name"]);
+        let answered = browser.call(answer(Some(&own["seen"]))).await;
+        assert_eq!(answered.get("error").is_none(), case["passes"] == true, "{}: {answered}", case["name"]);
+        if case["passes"] == true {
+            accepted += 1;
+            // What the card showed is for this node alone.
+            assert_eq!(next_frame(&mut app_server).await.0, json!({ "id": id, "result": { "decision": "accept" } }), "{}", case["name"]);
+        }
+    }
+    assert!(accepted > 5);
+    assert!(app_server.try_recv().is_err(), "nothing else reached the app-server");
+    let _ = stop.send(());
+    let _ = serving.await;
 }
 
 /// `GET /api/chat/settings` is what the Signal bridge, which cannot read the home folder, follows: the
