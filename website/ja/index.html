@@ -564,7 +564,7 @@ ragon</code></pre>
 <a class="platform-install" href="/docs/get-started/installation/#install-windows">インストール</a>
 </li>
 </ul>
-<div class="hardware-list"><h3>4 つのノードプラットフォーム</h3><p>64 GB 統合メモリでエントリーノード、128 GB でフルノードが動作します。Linux と Windows では、物理 32 GB のマシンは起動時に GiB 単位の平易な案内を出して拒否されます（クライアントモードを利用してください）。32 GB の Apple M5 Mac は、メモリ不足の警告付きで起動します。AMD と Apple silicon のノードはテキストとコードのみを扱い画像入力を拒否します。</p><ul>
+<div class="hardware-list"><h3>4 つのノードプラットフォーム</h3><p>64 GB 統合メモリでエントリーノード、128 GB でフルノードが動作します。Linux と Windows では、物理 32 GB のマシンは起動時に GiB 単位の平易な案内を出して拒否されます（クライアントモードを利用してください）。32 GB の Apple M5 Mac は、手動でなら（install.sh --role node）短い会話を一度に 1 つ扱う用途でインストールでき、メモリ不足の警告付きで起動します。ただし、macOS がメモリ容量を報告しない場合や、短いセッション 1 つすら空きメモリに収まらない場合を除きます。AMD と Apple silicon のノードはテキストとコードのみを扱い画像入力を拒否します。</p><ul>
 <li>NVIDIA DGX Spark（128 GB 統合メモリ、Linux、テキスト・画像入力）</li>
 <li>Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB、macOS 27.2+）</li>
 <li>AMD Ryzen AI Max 上の Windows 11（Strix Halo、64 GB または 128 GB）</li>
@@ -771,7 +771,7 @@ ragon</code></pre>
 </ul></div>
 </nav>
 </div>
-<p class="footer-trust"><a href="/en/privacy/">Ragon は何も送信しません</a></p>
+<p class="footer-trust"><a href="/en/privacy/">Ragon はテレメトリ、アナリティクス、クラッシュレポートを送信しません</a></p>
 <p class="footer-trademark">GNU AGPL v3 のもとでオープンソースです。NVIDIA、DGX、DGX Spark は NVIDIA Corporation の商標です。その他の名称は各所有者の商標です。Ragon と Dreamference はこれらと提携していません。</p>
 </footer>
 </body>

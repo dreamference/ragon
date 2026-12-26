@@ -1,6 +1,6 @@
 {
   "privacy.title": "رازداری | Ragon",
-  "privacy.description": "Ragon کیا بھیجتا ہے (کچھ نہیں) اور Ragon کی ویب سائٹ کیا سیٹ کرتی ہے۔",
+  "privacy.description": "Ragon کیا بھیجتا ہے اور کیا نہیں، اور Ragon کی ویب سائٹ کیا سیٹ کرتی ہے۔",
   "privacy.home": "ہوم",
   "privacy.heading": "رازداری",
   "privacy.intro": "دو مختلف چیزیں: آپ کی مشین پر چلنے والا پروگرام، اور یہ ویب سائٹ۔",
@@ -13,7 +13,7 @@
   "privacy.entity_label": "ذمہ دار:",
   "privacy.entity": "The Ragon project",
   "privacy.sent_heading": "Ragon کیا نہیں بھیجتا",
-  "privacy.sent": "Ragon، آپ کی مشین پر چلنے والا پروگرام، ہمیں یا کسی اور کو ٹیلی میٹری، اینالیٹکس یا کریش رپورٹس نہیں بھیجتا۔ جو وہ بھیجتا ہے، جیسے ماڈل کی درخواستیں، تلاشیں، ڈاؤن لوڈز اور اپ ڈیٹس، اس کی فہرست <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">نیٹ ورک تک کیا پہنچتا ہے، اور کب</a> میں ہے۔ Linux اور Windows پر <code>ragon audit egress</code> اسے جانچتا ہے؛ Mac نوڈ میں ایسا آڈٹ نہیں ہے۔",
+  "privacy.sent": "Ragon، آپ کی مشین پر چلنے والا پروگرام، ہمیں یا کسی اور کو ٹیلی میٹری، اینالیٹکس یا کریش رپورٹس نہیں بھیجتا۔ جو وہ بھیجتا ہے، جیسے ماڈل کی درخواستیں، تلاشیں، ڈاؤن لوڈز اور اپ ڈیٹس، اس کی فہرست <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">نیٹ ورک تک کیا پہنچتا ہے، اور کب</a> میں ہے۔ کسی ایجنٹ سیشن کی جانچ کے لیے Linux پر <code>ragon-admin audit egress</code> اور Windows پر <code>ragon audit egress</code> اسے ٹریس کر کے بتاتے ہیں کہ وہ کس سے رابطہ کرتا ہے؛ اوپر کی فہرست میں ایسے سیشن سے زیادہ چیزیں شامل ہیں۔ Mac نوڈ میں ایسا آڈٹ نہیں ہے۔",
   "privacy.set_heading": "یہ ویب سائٹ کیا سیٹ کرتی ہے",
   "privacy.set_intro": "ویب سائٹ پروگرام نہیں ہے۔ منصوبہ ہے کہ ویب سائٹ کے ہر صفحے (پہلا صفحہ، دستاویزات اور بلاگ) پر دو نیٹ ورکس کی اشتہاری کوکیز سیٹ کی جائیں، تاکہ بعد میں وزیٹرز کو Ragon کے اشتہار دکھائے جا سکیں۔ کوئی بھی اشتہار چلنے سے پہلے آڈیئنس جمع کی جاتی ہے۔",
   "privacy.set_reddit": "Reddit اشتہار: Reddit کے اشتہاری پکسل سے کوکیز _rdt_uuid اور _rdt_cid (نیٹ ورک کی فہرست کے مطابق تقریباً 90 دن)۔ Reddit کو صفحے کا پتہ اور وزیٹر کی شناخت ملتی ہے۔",

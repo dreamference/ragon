@@ -564,7 +564,7 @@ ragon</code></pre>
 <a class="platform-install" href="/docs/get-started/installation/#install-windows">Installieren</a>
 </li>
 </ul>
-<div class="hardware-list"><h3>Vier Node-Plattformen</h3><p>64 GB Unified Memory betreiben einen Einstiegs-Node, 128 GB einen vollen Node. Unter Linux und Windows werden Rechner mit physischen 32 GB beim Start mit einer klaren Meldung in GiB abgelehnt (nutzen Sie stattdessen den Client-Modus). Ein Apple-M5-Mac mit 32 GB startet stattdessen mit einer Warnung wegen knappen Speichers. AMD- und Apple-Silicon-Nodes verarbeiten nur Text und Code und lehnen Bildanfragen ab.</p><ul>
+<div class="hardware-list"><h3>Vier Node-Plattformen</h3><p>64 GB Unified Memory betreiben einen Einstiegs-Node, 128 GB einen vollen Node. Unter Linux und Windows werden Rechner mit physischen 32 GB beim Start mit einer klaren Meldung in GiB abgelehnt (nutzen Sie stattdessen den Client-Modus). Ein Apple-M5-Mac mit 32 GB lässt sich dennoch von Hand installieren (install.sh --role node), für jeweils ein kurzes Gespräch, und startet mit einer Warnung wegen knappen Speichers, es sei denn, macOS meldet keine Speichergröße oder nicht einmal eine kurze Sitzung passt in den verfügbaren Speicher. AMD- und Apple-Silicon-Nodes verarbeiten nur Text und Code und lehnen Bildanfragen ab.</p><ul>
 <li>NVIDIA DGX Spark (128 GB Unified Memory, Linux, Text- und Bildeingabe)</li>
 <li>Apple-Silicon-Mac (M5 Max und M5 Pro, 64 GB oder 128 GB, macOS 27.2+)</li>
 <li>Windows 11 auf AMD Ryzen AI Max (Strix Halo, 64 GB oder 128 GB)</li>
@@ -771,7 +771,7 @@ ragon</code></pre>
 </ul></div>
 </nav>
 </div>
-<p class="footer-trust"><a href="/en/privacy/">Ragon sendet nichts</a></p>
+<p class="footer-trust"><a href="/en/privacy/">Ragon sendet keine Telemetrie, Analysen oder Absturzberichte</a></p>
 <p class="footer-trademark">Open Source unter der GNU AGPL v3. NVIDIA, DGX und DGX Spark sind Marken der NVIDIA Corporation; andere Namen sind Marken ihrer Inhaber. Ragon und Dreamference stehen mit ihnen in keiner Verbindung.</p>
 </footer>
 </body>

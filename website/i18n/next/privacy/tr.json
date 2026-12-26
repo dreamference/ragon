@@ -1,6 +1,6 @@
 {
   "privacy.title": "Gizlilik | Ragon",
-  "privacy.description": "Ragon'un gönderdikleri (hiçbir şey) ve Ragon web sitesinin ayarladıkları.",
+  "privacy.description": "Ragon'un gönderdikleri ve göndermedikleri ile Ragon web sitesinin ayarladıkları.",
   "privacy.home": "Ana sayfa",
   "privacy.heading": "Gizlilik",
   "privacy.intro": "İki farklı şey: makinenizde çalışan program ve bu web sitesi.",
@@ -13,7 +13,7 @@
   "privacy.entity_label": "Sorumlu:",
   "privacy.entity": "The Ragon project",
   "privacy.sent_heading": "Ragon'un göndermedikleri",
-  "privacy.sent": "Makinenizdeki program olan Ragon, ne bize ne de başkasına telemetri, analiz verisi veya çökme raporu gönderir. Gönderdikleri, yani model istekleri, aramalar, indirmeler ve güncellemeler, <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">ağa neler ulaşır, ne zaman</a> bölümünde listelenir. Linux ve Windows'ta <code>ragon audit egress</code> bunu denetler; Mac düğümünde böyle bir denetim yoktur.",
+  "privacy.sent": "Makinenizdeki program olan Ragon, ne bize ne de başkasına telemetri, analiz verisi veya çökme raporu gönderir. Gönderdikleri, yani model istekleri, aramalar, indirmeler ve güncellemeler, <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">ağa neler ulaşır, ne zaman</a> bölümünde listelenir. Bir aracı oturumunu denetlemek için Linux'ta <code>ragon-admin audit egress</code>, Windows'ta <code>ragon audit egress</code> oturumu izler ve neyle bağlantı kurduğunu bildirir; yukarıdaki liste böyle bir oturumdan fazlasını kapsar. Mac düğümünde böyle bir denetim yoktur.",
   "privacy.set_heading": "Bu web sitesinin ayarladıkları",
   "privacy.set_intro": "Web sitesi program değildir. Sitenin her sayfasında (ana sayfa, belgeler ve blog) iki ağdan reklam çerezleri ayarlaması planlanıyor; böylece ziyaretçilere daha sonra Ragon reklamları gösterilebilir. Kitleler, herhangi bir reklam yayınlanmadan önce toplanır.",
   "privacy.set_reddit": "Reddit reklamı: Reddit'in reklam pikselinden gelen _rdt_uuid ve _rdt_cid çerezleri (ağın belirttiğine göre yaklaşık 90 gün). Reddit sayfa adresini ve bir ziyaretçi kimliğini alır.",

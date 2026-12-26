@@ -1,6 +1,6 @@
 {
   "privacy.title": "Sirri | Ragon",
-  "privacy.description": "Abin da Ragon ke aikawa (babu komai) da abin da shafin Ragon ke sanyawa.",
+  "privacy.description": "Abin da Ragon ke aikawa da wanda ba ya aikawa, da abin da shafin Ragon ke sanyawa.",
   "privacy.home": "Gida",
   "privacy.heading": "Sirri",
   "privacy.intro": "Abubuwa biyu daban-daban: shirin da ke aiki a na'urarka, da wannan shafin yanar gizo.",
@@ -13,7 +13,7 @@
   "privacy.entity_label": "Mai alhakin:",
   "privacy.entity": "The Ragon project",
   "privacy.sent_heading": "Abin da Ragon ba ya aikawa",
-  "privacy.sent": "Ragon, shirin da ke kan na'urarka, ba ya aika telemetry, nazari ko rahoton rushewa ba ga mu ko ga wani. Abin da yake aikawa, kamar buƙatun samfuri, bincike, saukarwa da sabuntawa, an jera shi a ƙarƙashin <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">abin da ke isa hanyar sadarwa, da lokacin</a>. A Linux da Windows, <code>ragon audit egress</code> yana duba shi; nodin Mac ba shi da wannan duba.",
+  "privacy.sent": "Ragon, shirin da ke kan na'urarka, ba ya aika telemetry, nazari ko rahoton rushewa ba ga mu ko ga wani. Abin da yake aikawa, kamar buƙatun samfuri, bincike, saukarwa da sabuntawa, an jera shi a ƙarƙashin <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">abin da ke isa hanyar sadarwa, da lokacin</a>. Don duba zaman wakili, <code>ragon-admin audit egress</code> a Linux da <code>ragon audit egress</code> a Windows suna bin sa su kuma bayyana abin da yake tuntuɓa; jerin da ke sama ya ƙunshi fiye da irin wannan zama. Nodin Mac ba shi da wannan duba.",
   "privacy.set_heading": "Abin da wannan shafin ke sanyawa",
   "privacy.set_intro": "Shafin yanar gizo ba shirin ba ne. An shirya sanya kukis na talla daga cibiyoyin sadarwa biyu a kowane shafi na yanar gizon (shafin farko, takardun bayani da blog), domin a nuna wa baƙi tallan Ragon daga baya. Ana tara masu kallo kafin kowane talla ya fara.",
   "privacy.set_reddit": "Talla ta Reddit: kukis ɗin _rdt_uuid da _rdt_cid, daga pixel ɗin talla na Reddit (bisa ga cibiyar sadarwar, kusan kwanaki 90). Reddit na karɓar adireshin shafin da lambar gane baƙo.",
