@@ -2693,7 +2693,7 @@
      "kind": "int:1..64",
      "optional": true,
      "pageOnly": false,
-     "help": "Multi-step scheduling iterations per step",
+     "help": "Refused: no engine Ragon starts takes a scheduler-step count",
      "helpKey": "server.start.numSchedulerSteps"
     },
     "maxNumBatchedTokens": {
@@ -16074,7 +16074,7 @@
     {
      "name": "--num-scheduler-steps",
      "dest": "num_scheduler_steps",
-     "help": "Multi-step scheduling iterations per step"
+     "help": "Refused: no engine Ragon starts takes a scheduler-step count"
     },
     {
      "name": "--attention-backend",

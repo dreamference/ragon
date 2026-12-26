@@ -35,8 +35,13 @@ function server(state: State) {
     risks: RISKS,
     read(action) {
       if (action === "node.user.list") {
+        // As the node answers: the group a person is in, and the limits that count (own, else the group's).
         return {
-          users: state.people.map(p => ({ username: p.username, role: p.role, created: 1_700_000_000, limits: p.limits, effectiveLimits: p.limits })),
+          users: state.people.map(p => {
+            const group = state.groups.find(g => g.members.includes(p.username));
+            const effectiveLimits = { sessions: p.limits.sessions ?? group?.sessions ?? null, tokensPerDay: p.limits.tokensPerDay ?? group?.tokensPerDay ?? null };
+            return { username: p.username, role: p.role, created: 1_700_000_000, group: group?.name ?? null, limits: p.limits, effectiveLimits };
+          }),
           removed: state.removed.map(r => ({ name: r.name, selector: r.selector, keptUntil: 1_900_000_000 })),
           keys: [], fleetLimits: none,
         };
@@ -61,7 +66,7 @@ function server(state: State) {
       else if (action === "node.user.demote") who().role = "user";
       else if (action === "node.group.set") {
         const group = String(inputs.group);
-        const next = { name: group, members: (inputs.members as string[] | undefined) ?? [], sessions: (inputs.sessions as number) ?? null, tokensPerDay: (inputs.tokensPerDay as number) ?? null };
+        const next = { name: group, members: [...new Set((inputs.members as string[] | undefined) ?? [])].sort(), sessions: (inputs.sessions as number) ?? null, tokensPerDay: (inputs.tokensPerDay as number) ?? null };
         state.groups = [...state.groups.filter(g => g.name !== group), next];
       } else if (action === "node.group.remove") state.groups = state.groups.filter(g => g.name !== inputs.group);
       return { summary: `done ${action}` };
@@ -96,6 +101,15 @@ const fresh = (): State => ({
 });
 const select = (name: string) => press(control(`accounts-people.select.${name}`));
 const usernames = (state: State) => state.people.map(p => p.username);
+/** The value the open person's card shows under a heading. */
+const cardValue = (heading: string) => Array.from(control("accounts.person-detail")!.querySelectorAll("dt")).find(dt => dt.textContent === heading)?.nextElementSibling?.textContent;
+/** A group's row in the groups table: name, members, limits. */
+const groupRow = (name: string) => {
+  const row = control(`accounts.remove-group.${name}`)?.closest("tr");
+  return row ? Array.from(row.children).slice(0, 3).map(cell => cell.textContent) : null;
+};
+/** The group cell of a person's row in the people table. */
+const groupOf = (name: string) => host.querySelector(`tr[data-person="${name}"]`)!.children[2].textContent;
 
 describe("Admin Accounts page buttons", () => {
   it("removes an account with the page's button and lists it as removed", async () => {
@@ -151,11 +165,18 @@ describe("Admin Accounts page buttons", () => {
     const n = await open(state);
     const { received } = n;
     await select("bob");
+    expect(cardValue("Effective limits")).toBe("No limit sessions · No limit tokens / UTC day");
     await typeInto(control("accounts.person-max-sessions") as HTMLInputElement, "3");
     await typeInto(control("accounts.person-max-tokens") as HTMLInputElement, "5000");
     await pressAndSettle(n, control("accounts.person-save-limits"));
     expect(received).toEqual([{ action: "node.user.limits", inputs: { name: "bob", sessions: 3, tokensPerDay: 5000 } }]);
     expect(state.people.find(p => p.username === "bob")!.limits).toEqual({ sessions: 3, tokensPerDay: 5000 });
+    // The card shows what the page read again, and a card opened anew holds the saved limits.
+    expect(cardValue("Effective limits")).toBe("3 sessions · 5000 tokens / UTC day");
+    await select("ana");
+    expect(cardValue("Effective limits")).toBe("No limit sessions · No limit tokens / UTC day");
+    expect((control("accounts.person-max-sessions") as HTMLInputElement).value).toBe("");
+    await select("bob");
     expect((control("accounts.person-max-sessions") as HTMLInputElement).value).toBe("3");
     expect((control("accounts.person-max-tokens") as HTMLInputElement).value).toBe("5000");
   });
@@ -181,28 +202,78 @@ describe("Admin Accounts page buttons", () => {
   });
 
   it("creates, changes and removes a group with the groups form and its table button", async () => {
-    const state = fresh();
+    const state = { ...fresh(), groups: [{ name: "crew", members: ["root"], sessions: 1, tokensPerDay: 100 }] };
     const n = await open(state);
     const { received } = n;
-    const form = control("accounts.groups")!;
-    await typeInto(form.querySelector<HTMLInputElement>("form input[required]")!, "team-a");
-    await act(async () => Array.from(form.querySelectorAll<HTMLInputElement>("fieldset input[type=checkbox]")).find(c => c.parentElement?.textContent?.trim() === "ana")!.click());
-    await typeInto(form.querySelectorAll<HTMLInputElement>("form input[type=number]")[0], "2");
-    await pressAndSettle(n, form.querySelector<HTMLElement>("form button"));
-    expect(received).toEqual([{ action: "node.group.set", inputs: { group: "team-a", members: ["ana"], sessions: 2 } }]);
-    expect(state.groups).toEqual([{ name: "team-a", members: ["ana"], sessions: 2, tokensPerDay: null }]);
-    expect(control("accounts.remove-group.team-a")).toBeTruthy();
+    const form = control("accounts.groups")!.querySelector("form")!;
+    const [sessions, tokens] = Array.from(form.querySelectorAll<HTMLInputElement>("input[type=number]"));
+    const fill = async (name: string, members: string[], most: string, daily: string) => {
+      await typeInto(form.querySelector<HTMLInputElement>("input[required]")!, name);
+      for (const box of Array.from(form.querySelectorAll<HTMLInputElement>("fieldset input[type=checkbox]"))) {
+        if (box.checked !== members.includes(box.parentElement!.textContent!.trim())) await act(async () => box.click());
+      }
+      await typeInto(sessions, most);
+      await typeInto(tokens, daily);
+      await pressAndSettle(n, form.querySelector<HTMLElement>("button"));
+    };
 
-    await typeInto(form.querySelector<HTMLInputElement>("form input[required]")!, "team-a");
-    await act(async () => Array.from(form.querySelectorAll<HTMLInputElement>("fieldset input[type=checkbox]")).find(c => c.parentElement?.textContent?.trim() === "bob")!.click());
-    await pressAndSettle(n, form.querySelector<HTMLElement>("form button"));
-    expect(received[1].inputs.group).toBe("team-a");
-    expect(state.groups[0].members).toEqual(expect.arrayContaining(["bob"]));
+    await fill("team-a", ["ana"], "2", "7000");
+    expect(received).toEqual([{ action: "node.group.set", inputs: { group: "team-a", members: ["ana"], sessions: 2, tokensPerDay: 7000 } }]);
+    expect(groupRow("team-a")).toEqual(["team-a", "ana", "2 sessions · 7000 tokens / day"]);
+    expect([groupOf("ana"), groupOf("bob")]).toEqual(["team-a", "—"]);
+
+    await fill("team-a", ["ana", "bob"], "4", "9000");
+    expect(received[1]).toEqual({ action: "node.group.set", inputs: { group: "team-a", members: ["ana", "bob"], sessions: 4, tokensPerDay: 9000 } });
+    expect(groupRow("team-a")).toEqual(["team-a", "ana, bob", "4 sessions · 9000 tokens / day"]);
+    expect(groupOf("bob")).toBe("team-a");
 
     await press(control("accounts.remove-group.team-a"));
     await confirm(n);
     expect(received[2]).toMatchObject({ action: "node.group.remove", inputs: { group: "team-a" } });
-    expect(state.groups).toEqual([]);
-    expect(control("accounts.remove-group.team-a")).toBeNull();
+    expect(groupRow("team-a")).toBeNull();
+    expect(groupRow("crew")).toEqual(["crew", "root", "1 sessions · 100 tokens / day"]);
+    expect([groupOf("ana"), groupOf("bob"), groupOf("root")]).toEqual(["—", "—", "crew"]);
+  });
+
+  it("turns the feedback pages with Older and goes back to the first with Newest", async () => {
+    const entry = (id: string) => ({ id, username: "ada", text: `note ${id}` });
+    const pages: Record<string, unknown> = {
+      "0": { entries: [entry("a1")], next: 8 },
+      "8": { entries: [entry("b1")], next: 16 },
+      "16": { entries: [entry("c1")], next: null },
+    };
+    const asked: string[] = [];
+    const idle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    const realFetch = globalThis.fetch;
+    localStorage.setItem("ragon.account.token", "fixture-token");
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://node.test");
+      if (url.pathname !== "/ragon/v1/feedback") return realFetch(input, init);
+      const offset = url.searchParams.get("offset") ?? "";
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-token");
+      asked.push(offset);
+      return new Response(JSON.stringify(pages[offset]), { headers: { "content-type": "application/json" } });
+    };
+    try {
+      await open(fresh());
+      await idle();
+      const feedback = () => host.querySelector('section[aria-label="Feedback"]')!;
+      const notes = () => [...feedback().querySelectorAll("li p")].map(item => item.textContent);
+      const buttons = () => [...feedback().querySelectorAll("button")].map(item => item.textContent);
+      const turn = async (label: string) => {
+        await press([...feedback().querySelectorAll("button")].find(item => item.textContent === label)!);
+        await idle();
+      };
+      expect([asked, notes(), buttons()]).toEqual([["0"], ["note a1"], ["Older feedback"]]);
+      await turn("Older feedback");
+      expect([asked, notes(), buttons()]).toEqual([["0", "8"], ["note b1"], ["Newest feedback", "Older feedback"]]);
+      await turn("Older feedback");
+      expect([asked, notes(), buttons()]).toEqual([["0", "8", "16"], ["note c1"], ["Newest feedback"]]);
+      await turn("Newest feedback");
+      expect([asked, notes(), buttons()]).toEqual([["0", "8", "16", "0"], ["note a1"], ["Older feedback"]]);
+    } finally {
+      globalThis.fetch = realFetch;
+      localStorage.removeItem("ragon.account.token");
+    }
   });
 });

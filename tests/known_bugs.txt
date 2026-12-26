@@ -10,3 +10,5 @@
 3816 desktop/ui/src/AppSend.test.tsx::lists an installed plugin in the add menu (#3529)
 3813 tests/test_ragon_commands_built.py::test_completion_offers_ragons_own_commands
 3841 ragon-docs-rs/tests/index.rs::an_arabic_line_detected_in_pieces_is_read_from_the_right
+3830 tests/test_ragon_cloud_attempts.py::test_cloud_status_prints_the_state_the_task_is_in
+3825 ragon-rs/src/compat_keys.rs::the_help_names_reload_skills

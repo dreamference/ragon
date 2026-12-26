@@ -18,9 +18,10 @@ follow at once. The tokens are kept, so every selector is computed from the same
 
 Each selector's `summary.json` has chooser v1's format, for `swe_bench_best_of.py --chooser`.
 `report.json` adds the length bias. The runs and the dataset are only read (`problem_statement`,
-`repo`, `base_commit`). Usage::
+`repo`, `base_commit`). The model gate serves no `/generate` on the public port, so this runs on the
+node itself, against the engine's own port (the public port + 10000). Usage::
 
-    .venv/bin/python scripts/swe_bench_chooser_confidence.py --server http://node-b.local:8000 \\
+    .venv/bin/python scripts/swe_bench_chooser_confidence.py --server http://127.0.0.1:18000 \\
         --runs n13-default-1,n13-default-2,n13-default-3 --out /tmp/n13-confidence \\
         --fanout /tmp/n13-o0/summary.json,/tmp/n13-o1/summary.json
 """
@@ -192,7 +193,7 @@ class ScoringServer:
     """SGLang's native endpoints: `/tokenize`, and `/generate` returning the input's log-probabilities."""
 
     def __init__(self, base: str, timeout: float = 300.0) -> None:
-        """Args: base: The server's URL (``http://<node>.local:8000``); timeout: Seconds to wait for one answer."""
+        """Args: base: The server's URL (``http://127.0.0.1:18000``); timeout: Seconds to wait for one answer."""
         self.inner = fanout_module().Server(base, timeout)
         self.model = ""
 
@@ -384,7 +385,7 @@ def run(
     todo = [t for t in judged if t.instance_id not in records]
     if todo:
         if not args.server:
-            raise SystemExit("❌ --server is required (the model server's URL, by node name)")
+            raise SystemExit("❌ --server is required (the engine's own URL on this node)")
         rows = fanout.load_rows(args.dataset, [t.instance_id for t in todo])
         server = server_factory(args.server, args.timeout)
         for task in todo:
@@ -475,9 +476,7 @@ def parser() -> argparse.ArgumentParser:
     fanout = fanout_module()
     chooser = fanout.chooser_module()
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument(
-        "--server", help="the model server's URL, by node name (http://node-b.local:8000)"
-    )
+    p.add_argument("--server", help="the engine's own URL on this node (http://127.0.0.1:18000)")
     p.add_argument("--runs", required=True, help="comma-separated run names, the single run first")
     p.add_argument(
         "--runs-dir",
