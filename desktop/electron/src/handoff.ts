@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
-import { git } from "./git";
+import { GitError, git } from "./git";
 import { parseToml } from "./toml";
 
 const MAX_FILE = 64 * 1024 * 1024;
@@ -59,8 +59,17 @@ async function project(cwd: string): Promise<Project> {
   };
 }
 
+/** Git's own answer "none" (exit 1 of a quiet lookup) is none; a git that failed any other way is not an answer. */
+async function lookup(root: string, args: string[]): Promise<string | null> {
+  const found = await git(root, args).catch((error: unknown) => {
+    if (error instanceof GitError && error.exitCode === 1) return "";
+    throw error;
+  });
+  return found.trim() || null;
+}
+
 async function commit(root: string, ref: string): Promise<string | null> {
-  return (await git(root, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"]).catch(() => "")).trim() || null;
+  return lookup(root, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"]);
 }
 
 /** What `lstat` says of a file, null when it is certain that there is none; any other failure to look is thrown. */
@@ -87,7 +96,7 @@ async function unfinished(root: string): Promise<string | null> {
 }
 
 async function branch(root: string): Promise<string | null> {
-  return (await git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => "")).trim() || null;
+  return lookup(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
 }
 
 /** The commit a chat can be handed off from; throws for a checkout in a state no handoff file carries. */
@@ -166,7 +175,9 @@ export async function interrupted(home: string): Promise<{ id: string; text: str
   const told: { id: string; text: string }[] = [];
   for (const name of await fs.readdir(home).catch(() => [] as string[])) {
     if (!OWN_FOLDER.test(name)) continue;
-    const text = await fs.readFile(path.join(home, name, INTERRUPTED), "utf8").catch(() => "");
+    const text = await fs.readFile(path.join(home, name, INTERRUPTED), "utf8").catch((error: NodeJS.ErrnoException) =>
+      // The notice is there but cannot be read: say that a handoff was cut off and where its folder is.
+      error.code === "ENOENT" ? "" : `Ragon closed in the middle of a chat handoff, and its notice could not be read. What it left is in ${path.join(home, name)}.`);
     if (text) told.push({ id: name, text });
   }
   return told;

@@ -817,7 +817,7 @@ describe("a cut-off handoff notice that cannot be read", () => {
     fs.mkdirSync(path.join(folder, "interrupted.txt"), { recursive: true });
     const told = await interrupted(source.home);
     expect(told).toHaveLength(1);
-    expect(told[0]).toContain("handoff-cut");
+    expect(told[0].text).toContain("handoff-cut");
     expect(fs.existsSync(folder)).toBe(true);
   });
 

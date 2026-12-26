@@ -135,7 +135,12 @@ export function hardenedArgs(args: string[], drivers: string[] = []): string[] {
   return [...prefix, ...args.slice(0, i + 1), ...(extra ?? []), ...args.slice(i + 1)];
 }
 
-export class GitError extends Error {}
+export class GitError extends Error {
+  /** git's own exit status when it ran and said no; absent when it could not run, timed out or was cut off. */
+  constructor(message: string, readonly exitCode?: number) {
+    super(message);
+  }
+}
 
 /** What the page shows when a Mac has only the stub `git`. */
 export const NO_COMMAND_LINE_TOOLS =
@@ -211,7 +216,8 @@ export function git(cwd: string, args: string[], input?: string, timeoutMs = 60_
     runProgram(program, hardenedArgs(args, drivers), { cwd, env: { ...gitEnv(), ...extraEnv }, maxBuffer: MAX_OUTPUT, timeout: timeoutMs, input }, (error, stdout, stderr) => {
       if (error) {
         const tooBig = (error as { code?: string }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
-        reject(new GitError(tooBig ? "the output is too large to show here" : error.killed ? cutOff(args, timeoutMs) : String(stderr || error.message).trim()));
+        const code = (error as { code?: unknown }).code;
+        reject(new GitError(tooBig ? "the output is too large to show here" : error.killed ? cutOff(args, timeoutMs) : String(stderr || error.message).trim(), typeof code === "number" && !error.killed ? code : undefined));
       } else resolve(stdout);
     });
   }));
