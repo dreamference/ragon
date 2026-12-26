@@ -14,7 +14,7 @@ import { startPrimary, type Primary } from "../e2e/replaced-primary";
 import { accountState, runRagon, signOut, trustPrimary } from "./account";
 import { type DocsCollection, docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { knowledgeCollection, knowledgeFolder } from "./knowledge";
-import { docsWorkersRun, realRagonDocs, requireRealDocs, withCleanDocsHome } from "./real-ragon";
+import { docsIndexes, realRagonDocs, requireRealDocs, withCleanDocsHome } from "./real-ragon";
 import { binName, readConfigFromRealAppServer, writeBin } from "../e2e/node-bin";
 
 const RAGON = process.env.RAGON_REAL_BIN ?? "";
@@ -23,7 +23,7 @@ if (RAGON === "" && requireRealDocs()) {
 }
 const RAGON_DOCS = RAGON !== "" ? realRagonDocs(RAGON) : null;
 const real = RAGON === "" ? describe.skip : describe;
-const withDocs = RAGON !== "" && RAGON_DOCS !== null && process.env.RAGON_REAL_DOCS === "1" && docsWorkersRun() ? describe : describe.skip;
+const withDocs = RAGON !== "" && RAGON_DOCS !== null && process.env.RAGON_REAL_DOCS === "1" && docsIndexes(RAGON_DOCS) ? describe : describe.skip;
 
 async function waitForIndexed(ragon: string, name: string, expectedIndexed: number, timeoutMs = 30_000): Promise<DocsCollection> {
   const deadline = Date.now() + timeoutMs;

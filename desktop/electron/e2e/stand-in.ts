@@ -148,21 +148,17 @@ if (process.argv[2] === "prompt") { process.stdout.write("THE ASK PROMPT"); proc
 // the chat's folder until then, and Windows deletes no folder a process works in (tracker #2712).
 if (process.argv[2] === "advise" || (process.argv[2] === "login" && process.argv[3] === "status")) process.exit(1);
 if (process.argv[2] === "docs") {
-  // When RAGON_DOCS_BIN names the real ragon-docs binary, delegate straight to it over the scratch home;
+  // When RAGON_DOCS_BIN names the real ragon-docs binary, delegate straight to it over the scratch home (it
+  // indexes with the installed model, "ragon-admin docs setup", or RAGON_DOCS_LIB_DIR and RAGON_DOCS_MODEL_DIR);
   // otherwise keep a strict stand-in (Windows e2e has no Linux ragon-docs binary).
   const realDocs = process.env.RAGON_DOCS_BIN;
   if (realDocs && fs.existsSync(realDocs)) {
-    const pathMod = require("node:path");
-    const realDir = pathMod.dirname(fs.realpathSync.native(realDocs));
-    const hasRuntime = fs.existsSync(pathMod.resolve(realDir, "..", "lib", "ragon-docs", "libonnxruntime.so"))
-      && fs.existsSync(pathMod.resolve(realDir, "..", "models", "snowflake-arctic-embed-m-v2.0-int8", "model.onnx"));
     const child = require("node:child_process").spawnSync(realDocs, process.argv.slice(3), {
       stdio: "inherit",
       env: {
         ...process.env,
         // The user's systemd, whose scopes cap the index's workers: named here, not for the app itself.
         XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || "/run/user/" + process.getuid(),
-        ...(hasRuntime ? {} : { RAGON_DOCS_TEST_EMBEDDER: "1" }),
       },
     });
     process.exit(child.status ?? 1);

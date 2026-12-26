@@ -445,8 +445,9 @@ jobs:
           # preload or Work's page.
           npm run test:bundles
       # The desktop checks below index as a release does (tracker #4126): the workers under bubblewrap,
-      # with its own AppArmor profile, in memory-capped scopes of a systemd user manager. They fail
-      # where the index cannot run; the program has no way round either.
+      # with its own AppArmor profile, in memory-capped scopes of a systemd user manager, and the
+      # pinned PDFium, ONNX Runtime and embedding model, for which nothing stands in (#4127). They
+      # fail where the index cannot run.
       - name: What the file index runs with
         run: |
           sudo apt-get update -q
@@ -456,6 +457,14 @@ jobs:
           bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
           sudo loginctl enable-linger "$(id -un)"
           sudo systemctl start "user@$(id -u).service"
+          python -m pip install 'rich>=13.0.0'
+          ragon-admin docs setup
+          python - <<'PY' >> "$GITHUB_ENV"
+          from dreamference.runner.docs_index_setup import DOCS_LIB_DIR, DOCS_MODEL_DIR
+
+          print(f"RAGON_DOCS_LIB_DIR={DOCS_LIB_DIR}")
+          print(f"RAGON_DOCS_MODEL_DIR={DOCS_MODEL_DIR}")
+          PY
       # The account and local-index calls against the ragon this build bundles, not a stand-in script
       # (fake-tests audit rows 102, 104, 106; tracker #23): a field renamed in `ragon login status --json`
       # or `ragon docs status|locate --json` fails here.
