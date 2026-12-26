@@ -4,7 +4,8 @@ import hashlib
 import os
 import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Final
 
@@ -15,6 +16,7 @@ from dreamference.advisor.model_source import ModelSource
 
 GB: Final[float] = 1e9
 WEIGHTS: Final[str] = "*.safetensors"
+MARKER: Final[str] = ".setup-running."  # a file in the model folder while a setup fetches into it
 CHANGED: Final[str] = (
     "the model files were deleted or changed while this setup ran; run the setup again"
 )
@@ -32,6 +34,8 @@ class ModelStore:
         self.dir = root / "model"
         self._trusted = manifest_sha256
         self._verified: dict[Path, tuple[int, int, int]] = {}  # each file as its hash was checked
+        self._marker: Path | None = None
+        self._last: tuple[Path, tuple[int, int, int]] | None = None  # the file read or stored last
 
     @staticmethod
     def manifest_digest(entries: list[ManifestEntry]) -> str:
@@ -82,7 +86,10 @@ class ModelStore:
         if not path.is_file():
             return False
         mark = self._mark(path)
-        if self._sha256(path) != entry.sha256:
+        self._last = path, mark
+        whole = self._sha256(path) == entry.sha256
+        self._go_on()
+        if not whole:
             return False
         self._verified[path] = mark
         return True
@@ -102,7 +109,60 @@ class ModelStore:
         except OSError:
             return False
 
-    def _need_space(self, size: int, action: str) -> None:  # action: "download" or "make"
+    @contextmanager
+    def _watched(self) -> Iterator[None]:
+        """Ends its body when a purge, by any program, runs beside it, and then leaves no file of it.
+
+        The two share no lock. The marker is a closed file, which every system deletes, and a purge
+        deletes it before it reads the folder. So a file stored before that is seen by the purge,
+        and one stored after it finds no marker and is deleted here.
+
+        Raises:
+            RuntimeError: The model was purged meanwhile.
+        """
+        self.dir.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=MARKER, suffix=".tmp", dir=self.dir)
+        os.close(fd)
+        self._marker, self._last = Path(name), None
+        try:
+            yield
+        except BaseException as error:
+            if self._purged() and isinstance(error, Exception):
+                raise RuntimeError(CHANGED) from error
+            raise
+        if self._purged():
+            raise RuntimeError(CHANGED)
+
+    def _go_on(self) -> None:
+        if self._marker is not None and not self._marker.exists():
+            raise RuntimeError(CHANGED)
+
+    def _purged(self) -> bool:
+        """Ends the watch; after a purge it deletes what this program held open, and says True.
+
+        Another setup may have begun since, so that is the one file that is still the same, and
+        folders only while they are empty.
+        """
+        assert self._marker is not None
+        marker, self._marker = self._marker, None
+        try:
+            marker.unlink()
+        except FileNotFoundError:
+            purged = True
+        else:
+            purged = False
+        with suppress(OSError):
+            if purged and self._last and self._mark(self._last[0]) == self._last[1]:
+                self._last[0].unlink()
+        folders: list[Path] = []
+        with suppress(OSError):  # the purge may still be deleting them
+            folders += [path for path in self.dir.rglob("*") if purged and path.is_dir()]
+        for folder in (*sorted(folders, reverse=True), self.dir):
+            with suppress(OSError):
+                folder.rmdir()
+        return purged
+
+    def _need_space(self, size: int) -> None:
         folder = next(path for path in (self.dir, *self.dir.parents) if path.is_dir())
         free = shutil.disk_usage(folder).free
         if size > free:
@@ -126,16 +186,20 @@ class ModelStore:
         try:
             with os.fdopen(fd, "wb") as out:
                 for chunk in source.open(entry.name):
+                    self._go_on()
                     digest.update(chunk)
                     out.write(chunk)
             if digest.hexdigest() != entry.sha256:
                 raise ModelHashError(f"hash mismatch for {entry.name}")
             # A purge beside this download: Windows leaves the open file and its folder, and the
-            # file must not be added to what the purge could not delete (#3866).
+            # file must not be added to what the purge could not delete (#3866). `_go_on` is asked
+            # again once the file has its name: a purge that began before that may have missed it.
             if not self.intact():
                 raise RuntimeError(CHANGED)
             mark = self._mark(tmp)
             tmp.replace(path)
+            self._last = path, mark
+            self._go_on()
             self._verified[path] = mark
         finally:
             tmp.unlink(missing_ok=True)
@@ -154,9 +218,13 @@ class ModelStore:
             list[str]: The names fetched.
 
         Raises:
-            RuntimeError: The disk has no room for the download (nothing was fetched), or files
-                verified before were deleted meanwhile.
+            RuntimeError: The disk has no room for the download (nothing was fetched), or the model
+                was purged or files verified before were deleted meanwhile.
         """
+        with self._watched():
+            return self._fetch(source, half, say)
+
+    def _fetch(self, source: ModelSource, half: int, say: Callable[[str], None]) -> list[str]:
         self._verified = {}
         wanted = self.wanted(source, half)
         missing = [entry for entry in wanted if not self._verify(entry)]
@@ -216,10 +284,14 @@ class ModelStore:
     def purge(self) -> bool:
         """Deletes the stored model, as far as the system lets it.
 
-        Windows deletes no file that a program has open. One refusal does not stop the rest.
+        Windows deletes no file that a program has open. One refusal does not stop the rest. A setup
+        that is fetching stops, and deletes the file that it had open itself.
 
         Returns:
             bool: True once nothing of it is left.
         """
+        for marker in self.dir.glob(f"{MARKER}*"):  # first: see `_watched`
+            with suppress(OSError):
+                marker.unlink()
         shutil.rmtree(self.dir, ignore_errors=True)
         return not os.path.lexists(self.dir)
