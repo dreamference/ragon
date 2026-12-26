@@ -939,3 +939,21 @@ def test_a_hold_until_its_owner_ends_has_no_expiry(tmp_path):
         owner.wait()
     mac_hold("wanted")
     assert not list(holds.glob("*.hold"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+def test_mac_hold_state_is_the_accounts_not_the_job_home(tmp_path):
+    """A job that exports its own HOME takes the hold where every other job sees it (tracker #2314)."""
+    job_home, real_home = tmp_path / "job", tmp_path / "real"
+    job_home.mkdir()
+    real_home.mkdir()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("MAC_HOLD_") or key == "MAC_HOLD_BIN"
+    }
+    env.update(HOME=str(job_home), MAC_HOLD_REAL_HOME=str(real_home))
+    script = ROOT / "scripts" / "macos" / "mac-hold" / "mac-hold"
+    subprocess.run(["bash", str(script), "status"], env=env, capture_output=True, text=True, timeout=60)
+    assert (real_home / ".mac-hold" / "holds").is_dir()
+    assert not (job_home / ".mac-hold").exists()
