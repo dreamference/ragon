@@ -87,7 +87,9 @@ def test_every_page_carries_the_ragon_sends_nothing_line(tmp_path: Path) -> None
     assert "{#this-website}" in (WEBSITE.parent / "docs" / "reference" / "privacy.md").read_text(
         encoding="utf-8"
     )
-    assert "Ragon sends nothing" in (WEBSITE.parent / "mkdocs.yml").read_text(encoding="utf-8")
+    assert "Ragon sends no telemetry, analytics or crash reports" in (
+        WEBSITE.parent / "mkdocs.yml"
+    ).read_text(encoding="utf-8")
 
 
 def test_the_docs_menu_and_the_front_menu_have_benchmarks_and_community(tmp_path: Path) -> None:
