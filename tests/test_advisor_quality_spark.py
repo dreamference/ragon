@@ -73,7 +73,7 @@ esac""",
     "id": "echo docker",
     "sleep": "exec /bin/sleep 0.02",
     "ssh-keygen": 'while [ "$1" != -f ]; do shift; done; echo secret > "$2"; echo "ssh-ed25519 $HOME" > "$2.pub"',
-    "nvidia-smi": ":", "ss": ":", "systemctl": "echo inactive", "ps": ":",
+    "nvidia-smi": ":", "ss": ":", "systemctl": '[ "$2" = is-active ] && echo inactive', "ps": ":",
 }  # fmt: skip
 # The installed command of the node. Nobody may use it while the GPU lock is free.
 ADMIN = """#!/bin/bash
@@ -212,7 +212,12 @@ class Spark(Kit):
 
     def __call__(self, *words: str) -> tuple[int, str]:
         (self.root / "said").write_text("")
-        code = self.start(*words).wait(200)
+        program = self.start(*words)
+        try:
+            code = program.wait(200)
+        except subprocess.TimeoutExpired:
+            program.kill()
+            code = -1
         return code, (self.root / "said").read_text()
 
     def run(self, minutes: float = 60) -> tuple[int, str]:

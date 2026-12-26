@@ -333,6 +333,7 @@ def hold(stage: int, wait: float, until: float) -> int:
     facts = json.loads((HERE / "kit.json").read_text())["spark"]
     if take_lock(wait) is None:
         tell(state="ended", why="busy: the GPU lock is taken")
+        tell(state="untouched", text="")
         return 75
     now = time.time()
     stop_at = time.monotonic() + min(facts["hold_s"], until - now) - facts["restore_s"]
@@ -390,6 +391,9 @@ def ready(stage: int) -> dict[str, Any]:
 def restore(wait: float) -> int:
     """Brings the model server back after a hold that was killed, or says that it answers."""
     if take_lock(wait) is None:
+        if not STOPPED.exists():
+            tell(state="untouched", text="the GPU lock is another job's")
+            return 0
         tell(state="not restored", text="the GPU lock is taken")
         return 1
     if STOPPED.exists():
