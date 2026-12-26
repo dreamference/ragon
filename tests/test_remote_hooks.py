@@ -532,34 +532,108 @@ def test_the_daily_renewal_reaches_the_hooks_certificate(world, monkeypatch):
     assert RemoteAccess.certificate_renew() == 1
 
 
+CLEANUP = {"name": HOOKS, "marker": "m", "removed": {}}
+
+
 @pytest.mark.parametrize(
-    ("latest", "code"),
+    ("latest", "switch", "code"),
     [
-        ({"dns_name": BOX}, 0),
-        ({"dns_name": BOX, "hooks_name": HOOKS}, 1),
-        ("{", 1),
-        ("null", 1),
-        (None, 1),
+        ("off", None, 0),
+        ({"dns_name": BOX}, '{"enabled": false}', 0),
+        ({"dns_name": BOX}, None, 0),
+        ({"dns_name": BOX, "hooks_name": HOOKS}, '{"enabled": false}', 1),
+        ("{", '{"enabled": false}', 1),
+        ("null", '{"enabled": false}', 1),
+        (None, '{"enabled": false}', 1),
+        ({"dns_name": BOX, "hooks_name": None}, '{"enabled": false}', 1),
+        ({"dns_name": BOX, "hooks_name": ""}, '{"enabled": false}', 1),
+        ({"dns_name": BOX, "hooks_name": [HOOKS]}, '{"enabled": false}', 1),
+        ({"dns_name": BOX, "hooks_cleanup": {**CLEANUP, "active": True}}, '{"enabled": false}', 1),
+        ({"dns_name": BOX, "hooks_cleanup": {**CLEANUP, "active": False}}, '{"enabled": false}', 1),
+        ({"dns_name": BOX, "hooks_cleanup": CLEANUP}, '{"enabled": false}', 1),
+        ({"dns_name": BOX, "hooks_cleanup": None}, '{"enabled": false}', 1),
+        ({"dns_name": BOX, "hooks_cleanup": "odd"}, '{"enabled": false}', 1),
+        ({"dns_name": BOX, "hooks_name": HOOKS, "hooks_cleanup": "odd"}, '{"enabled": false}', 1),
+        ({"dns_name": BOX}, '{"enabled": true}', 1),
+        ({"dns_name": BOX}, "{", 1),
+        ({"dns_name": BOX}, "null", 1),
+        ({"dns_name": BOX}, "{}", 1),
     ],
-    ids=["closed", "still-on", "broken", "not-a-record", "missing"],
+    ids=[
+        "closed-by-off",
+        "closed",
+        "closed-without-a-switch",
+        "still-on",
+        "broken",
+        "not-a-record",
+        "missing",
+        "name-null",
+        "name-empty",
+        "name-a-list",
+        "cleanup-active",
+        "cleanup-inactive",
+        "cleanup-without-a-state",
+        "cleanup-null",
+        "cleanup-a-string",
+        "name-and-cleanup-a-string",
+        "listener-on",
+        "listener-broken",
+        "listener-null",
+        "listener-without-a-state",
+    ],
 )
 def test_a_failed_hooks_renewal_is_excused_only_by_a_record_that_says_the_name_is_closed(
-    world, monkeypatch, latest, code
+    world, monkeypatch, latest, switch, code
 ):
-    """#3904: a `remote.json` that cannot be read does not show that the name was closed."""
+    """#3904: closed is a readable record in which nothing is left that can say the name is open."""
     assert RemoteHooks.on() == 0
-    file = RemoteSettings.path("remote.json")
+    file, listener = (RemoteSettings.path(name) for name in ("remote.json", "hooks.json"))
     renew = RemoteHooks.renew
 
     def meanwhile(cls, record):
+        if latest == "off":
+            assert RemoteHooks.off() == 0
+            return renew(record)
         if latest is None:
             file.unlink()
         else:
             file.write_text(latest if isinstance(latest, str) else json.dumps(latest))
+        if switch is None:
+            listener.unlink()
+        else:
+            listener.write_text(switch, encoding="utf-8")
         return renew(record)
 
     monkeypatch.setattr(RemoteHooks, "renew", classmethod(meanwhile))
     assert RemoteAccess.certificate_renew() == code
+
+
+@pytest.mark.parametrize(
+    ("cleanup", "code"),
+    [
+        ({**CLEANUP, "active": True}, 1),
+        ("odd", 1),
+        ({**CLEANUP, "active": False}, 0),
+        (CLEANUP, 0),  # what `hooks on --staging` leaves
+    ],
+    ids=["active", "a-string", "inactive", "never-opened"],
+)
+@pytest.mark.parametrize("control_plane", [False, True])
+def test_the_daily_renewal_fails_on_a_cleanup_record_that_says_open_without_the_name(
+    world, monkeypatch, capsys, cleanup, code, control_plane
+):
+    """#3904, the first read: the hooks certificate of such a record is not renewed, so it is said."""
+    renewed = []
+    monkeypatch.setattr(
+        RemoteAccess,
+        "_renew_control_plane",
+        classmethod(lambda cls, dns_name: renewed.append(dns_name) or True),
+    )
+    record = {"dns_name": BOX, "hooks_cleanup": cleanup}
+    RemoteSettings.write({**record, "public_certificate": True} if control_plane else record)
+    assert RemoteAccess.certificate_renew() == code
+    assert renewed == ([BOX] if control_plane else []), "the other certificates are renewed anyway"
+    assert ("remote hooks off" in capsys.readouterr().out) is bool(code)
 
 
 def test_the_daily_renewal_fails_on_a_record_it_cannot_read(world, capsys):

@@ -43,6 +43,9 @@ from tests.test_remote_public_web_switch import BOX, NAME, Node
 
 SPEC = Path(__file__).resolve().parent.parent / "specs" / "DREAMFERENCE_RAGON_PUBLIC_WEB.md"
 PASSWORD = "a-long-enough-password"
+SHAPES = json.loads(
+    (SPEC.parent.parent / "ragon-rs/web/vectors/served-account.json").read_text(encoding="utf-8")
+)["cases"]
 
 
 def serving_pem(name: str = NAME) -> bytes:
@@ -302,6 +305,30 @@ def test_enable_is_refused_when_the_served_account_file_names_nobody(
     (home / "web" / "served-account.json").write_text(served)
     assert page.enable() == 1 and page.untouched()
     assert "serves no account yet" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("shape", SHAPES, ids=[shape["name"] for shape in SHAPES])
+def test_enable_takes_the_account_the_page_serves_or_refuses(page: Page, shape) -> None:
+    """#2986: one table with ragon-rs/web/tests/auth_login.rs, which holds `ragon web` to it."""
+    assert shape["enable"] in (None, shape["listener"]), "never an account the page does not serve"
+    home = Path.home() / ".ragon"
+    for file, key in (
+        (home / "web" / "served-account.json", "served"),
+        (home / "auth.json", "auth"),
+    ):
+        file.unlink(missing_ok=True)
+        if (text := shape[key]) is not None:
+            for name in ("alice", "bob"):
+                text = text.replace(name.upper(), page.users[name])
+            file.write_text(text, encoding="utf-8")
+    opened = []
+    for name in ("alice", "bob"):  # each signs in with the right password
+        page.sign_in = (name, PASSWORD)
+        if page.enable() == 0:
+            opened.append(name.upper())
+        else:
+            assert opened or page.untouched()
+    assert opened == ([shape["enable"]] if shape["enable"] else [])
 
 
 def test_the_served_account_is_read_as_ragon_web_reads_it(page: Page, monkeypatch) -> None:

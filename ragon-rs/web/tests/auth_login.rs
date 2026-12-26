@@ -978,6 +978,28 @@ fn the_served_account_is_the_file_s_else_the_signed_in_entry_s() {
     assert_eq!(server::served_account_in(&state, &home).as_deref(), Some("u-2"));
 }
 
+/// The record shapes `ragon-admin web public enable` is held to as well (tracker #2986;
+/// tests/test_remote_public_web_enable.py): there it takes this account or refuses.
+#[test]
+fn the_served_account_of_every_record_shape_is_the_table_s() {
+    let table: Value = serde_json::from_str(include_str!("../vectors/served-account.json")).unwrap();
+    let dir = fresh_dir("served-shapes");
+    let _scratch = Scratch(dir.clone());
+    let cases = table["cases"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    for (number, case) in cases.iter().enumerate() {
+        let home = dir.join(number.to_string());
+        let state = home.join("web");
+        std::fs::create_dir_all(&state).unwrap();
+        for (path, text) in [(state.join("served-account.json"), &case["served"]), (home.join("auth.json"), &case["auth"])] {
+            if let Some(text) = text.as_str() {
+                std::fs::write(path, text).unwrap();
+            }
+        }
+        assert_eq!(server::served_account_in(&state, &home).as_deref(), case["listener"].as_str(), "{}", case["name"]);
+    }
+}
+
 #[tokio::test]
 async fn a_bound_bridge_keeps_its_conversation_in_the_account_s_home() {
     let (server, _dir) = server_for("bridgeconv").await;

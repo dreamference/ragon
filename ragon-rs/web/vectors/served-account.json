@@ -1,0 +1,292 @@
+{
+  "about": "The account `ragon web` serves, for one state of web/served-account.json (`served`) and auth.json (`auth`); null: no such file. `listener` is what `served_account_in` (src/server.rs) answers. `enable` is what `ragon-admin web public enable` takes: the same account, or null, a refusal, where the state is not plain. Read by tests/auth_login.rs and by tests/test_remote_public_web_enable.py, which puts real ids for ALICE and BOB.",
+  "cases": [
+    {
+      "name": "both files missing",
+      "served": null,
+      "auth": null,
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the served file names the account",
+      "served": "{\"user_id\": \"ALICE\", \"username\": \"x\"}",
+      "auth": null,
+      "listener": "ALICE",
+      "enable": "ALICE"
+    },
+    {
+      "name": "the served file goes before the sign-in",
+      "served": "{\"user_id\": \"BOB\", \"username\": \"x\"}",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "BOB",
+      "enable": "BOB"
+    },
+    {
+      "name": "the sign-in when there is no served file",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "ALICE",
+      "enable": "ALICE"
+    },
+    {
+      "name": "the sign-in when the served file is broken",
+      "served": "{",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "ALICE",
+      "enable": "ALICE"
+    },
+    {
+      "name": "the sign-in when the served file is empty",
+      "served": "",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "ALICE",
+      "enable": "ALICE"
+    },
+    {
+      "name": "NaN is no JSON",
+      "served": "{\"user_id\": \"BOB\", \"at\": NaN}",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "ALICE",
+      "enable": "ALICE"
+    },
+    {
+      "name": "the served file holds null",
+      "served": "null",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the served file holds a list",
+      "served": "[]",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the served file holds a string",
+      "served": "\"ALICE\"",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the served file holds a number",
+      "served": "0",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the served file holds an object without the id",
+      "served": "{}",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the served file holds an empty id",
+      "served": "{\"user_id\": \"\"}",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the served id is a number",
+      "served": "{\"user_id\": 7}",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "7",
+      "enable": null
+    },
+    {
+      "name": "the served id is null",
+      "served": "{\"user_id\": null}",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "null",
+      "enable": null
+    },
+    {
+      "name": "the served id is a list",
+      "served": "{\"user_id\": [\"ALICE\"]}",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "[\"ALICE\"]",
+      "enable": null
+    },
+    {
+      "name": "the served id is given twice",
+      "served": "{\"user_id\": \"ALICE\", \"user_id\": \"BOB\"}",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "BOB",
+      "enable": "BOB"
+    },
+    {
+      "name": "half a surrogate pair in the served file",
+      "served": "{\"user_id\": \"BOB\", \"username\": \"\\ud800\"}",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "ALICE",
+      "enable": null
+    },
+    {
+      "name": "a number out of range in the served file",
+      "served": "{\"user_id\": \"BOB\", \"at\": 1e999}",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "ALICE",
+      "enable": null
+    },
+    {
+      "name": "the served file is nested too deep",
+      "served": "{\"user_id\": \"BOB\", \"at\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "ALICE",
+      "enable": null
+    },
+    {
+      "name": "the sign-in is broken",
+      "served": null,
+      "auth": "{",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the sign-in holds null",
+      "served": null,
+      "auth": "null",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the sign-in holds a list",
+      "served": null,
+      "auth": "[]",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "no active entry",
+      "served": null,
+      "auth": "{\"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the active entry is null",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": null, \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the active entry is a list",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": [\"n1\"], \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the active entry does not exist",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"n2\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the active entry has no tokens",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the active entry has an empty account id",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"\"}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "the active entry has a number for an account id",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": 7}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "host names and addresses are plain keys",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"fe80::1_a.example-b\", \"entries\": {\"fe80::1_a.example-b\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "ALICE",
+      "enable": "ALICE"
+    },
+    {
+      "name": "a slash in the active key",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"a/b\", \"entries\": {\"a/b\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "a slash in the active key that leads to another account",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"a/b\", \"entries\": {\"a/b\": {\"tokens\": {\"account_id\": \"ALICE\"}}, \"a\": {\"b\": {\"tokens\": {\"account_id\": \"BOB\"}}}}}",
+      "listener": "BOB",
+      "enable": null
+    },
+    {
+      "name": "an escaped slash in the active key",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"a~1b\", \"entries\": {\"a~1b\": {\"tokens\": {\"account_id\": \"ALICE\"}}, \"a/b\": {\"tokens\": {\"account_id\": \"BOB\"}}}}",
+      "listener": "BOB",
+      "enable": null
+    },
+    {
+      "name": "an escaped tilde in the active key",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"a~0b\", \"entries\": {\"a~0b\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": null,
+      "enable": null
+    },
+    {
+      "name": "a bare tilde in the active key",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"a~b\", \"entries\": {\"a~b\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "ALICE",
+      "enable": null
+    },
+    {
+      "name": "an empty active key",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"\", \"entries\": {\"\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "ALICE",
+      "enable": null
+    },
+    {
+      "name": "a space in the active key",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"n 1\", \"entries\": {\"n 1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "ALICE",
+      "enable": null
+    },
+    {
+      "name": "a line end after the active key",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"n1\\n\", \"entries\": {\"n1\\n\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "ALICE",
+      "enable": null
+    },
+    {
+      "name": "the entries are a list",
+      "served": null,
+      "auth": "{\"version\": 2, \"active\": \"0\", \"entries\": [{\"tokens\": {\"account_id\": \"ALICE\"}}]}",
+      "listener": "ALICE",
+      "enable": null
+    },
+    {
+      "name": "half a surrogate pair in the sign-in",
+      "served": null,
+      "auth": "{\"active\": \"n1\", \"x\": \"\\ud800\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": null,
+      "enable": null
+    }
+  ]
+}
