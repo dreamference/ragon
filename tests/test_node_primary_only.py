@@ -1395,3 +1395,81 @@ def test_primary_switch_retries_a_refused_delete_beside_a_replaced_service_key(
     assert AccountsMigrate.run_primary(args, browse, lambda *_: primary_ca) == 0
     assert ServiceKey.read() == "sk-ragon-intervening" and not trust.exists()
     assert NodeSettings.read_value("retiring_primary") is None
+
+
+def test_primary_choice_reaches_disk_while_pairing_keys_are_locked(machine, added, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from dreamference.node.node_pairing import NodePairing
+
+    new = "node-22222222"
+    NodeSettings.set_pinned_primary(PRIMARY)
+    attempted = threading.Event()
+    lock = NodeServe.keys_lock
+
+    def observed_lock():
+        attempted.set()
+        return lock()
+
+    with ThreadPoolExecutor(1) as pool:
+        with lock():
+            monkeypatch.setattr(NodeServe, "keys_lock", staticmethod(observed_lock))
+            choice = pool.submit(NodeAdminRuntime.choose_primary, new)
+            assert attempted.wait(10)
+            saved = json.loads(NodeSettings.path().read_text())
+            assert saved["primary"] == new and added.tag in saved["retiring_primary"]["tags"]
+            # The in-flight writer publishes its lines after the unlocked snapshot.
+            with NodeServe.authorized_keys().open("a") as keys:
+                for tag, owner in [("b" * 16, PRIMARY), ("probe-" + "c" * 16, new)]:
+                    line = NodePairing.authorized_line(
+                        "ssh-ed25519 AAAA", f"node serve-job --key {tag}", primary=owner
+                    )
+                    keys.write(line + "\n")
+        assert choice.result(10)
+    assert NodeServe.paired_keys() == {"probe-" + "c" * 16: new}
+    assert NodeSettings.retirement() is None
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("primary", None),
+        ("primary", []),
+        ("tags", "invalid"),
+        ("tags", [None]),
+        ("certified", "false"),
+        ("files", []),
+        ("files", {"ca.pem": []}),
+    ],
+)
+def test_malformed_retirement_names_recovery(machine, field, value):
+    record = {"primary": PRIMARY, "tags": [], "certified": True, "files": {}}
+    if value is None:
+        del record[field]
+    else:
+        record[field] = value
+    NodeSettings.write_value("retiring_primary", record)
+    with NodeAdminRuntime.pin_lock() as pin, pytest.raises(OSError, match="node primary --self"):
+        NodeLeave.finish_retirement(pin)
+    assert NodeSettings.retirement() == record
+
+
+def test_retirement_on_a_primary_names_self_on_retry(machine, added, monkeypatch):
+    from dreamference.advisor.stage_stop_error import StageStopError
+
+    def busy(*args):
+        raise StageStopError("stage still running")
+
+    monkeypatch.setattr(NodeServe, "stage_ended", staticmethod(busy))
+    NodeSettings.set_self_primary()
+    NodeSettings.write_value(
+        "retiring_primary",
+        {
+            "primary": PRIMARY,
+            "certified": True,
+            "tags": [added.tag],
+            "files": {},
+        },
+    )
+    with NodeAdminRuntime.pin_lock() as pin, pytest.raises(OSError, match="node primary --self"):
+        NodeLeave.finish_retirement(pin)
