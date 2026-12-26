@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -285,6 +286,115 @@ def test_userinfo_without_a_valid_subject_cannot_supply_a_cache_scope(tmp_path, 
     auth.fetch = fetch
     result = asyncio.run(auth.check_credential("sk-ragon-fixture", []))
     assert result.get("status") == 401
+
+
+async def call_usage_gate(gate, key, identity, *, error=False):
+    finished = asyncio.Event()
+
+    async def handle(reader, writer):
+        try:
+            await gate.handle(reader, writer)
+        finally:
+            finished.set()
+
+    async with await asyncio.start_server(handle, "127.0.0.1", 0) as listener:
+        port = listener.sockets[0].getsockname()[1]
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        headers = (
+            "POST /v1/chat/completions HTTP/1.1\r\n"
+            "Host: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n"
+            f"Authorization: Bearer {key}\r\nIdempotency-Key: {identity}\r\n"
+        )
+        writer.write((headers + ("X-Test-Error: yes\r\n" if error else "") + "\r\n{}").encode())
+        await writer.drain()
+        answer = await reader.read()
+        writer.close()
+        await writer.wait_closed()
+        await finished.wait()
+    assert answer.startswith(b"HTTP/1.1 200"), answer
+    body = json.loads(answer.split(b"\r\n\r\n", 1)[1])
+    assert ("error" in body) is error
+    return body
+
+
+def test_primary_persists_raw_usage_once_through_replay_and_restart(live, tmp_path):
+    sign_in(live)
+    key = live["store"].mint_key("t-alice", "usage")
+    accounts = live["service"].auth.accounts
+    primary, secondary = tmp_path / "primary", tmp_path / "secondary"
+    for state, node in (
+        (primary, {"node_id": "one", "primary_id": "one", "secondary": False}),
+        (secondary, {"node_id": "two", "primary_id": "one", "secondary": True}),
+    ):
+        (state / "runtime").mkdir(parents=True)
+        (state / "node.json").write_text(json.dumps(node), encoding="utf-8")
+
+    original = "00000000-0000-4000-8000-000000000001"
+    fresh = "00000000-0000-4000-8000-000000000002"
+    failed = "00000000-0000-4000-8000-000000000003"
+
+    def totals(state):
+        path = state / "runtime" / "raw-usage.sqlite3"
+        assert path.is_file(), "the primary did not persist completed usage"
+        with sqlite3.connect(path) as db:
+            return db.execute(
+                "SELECT COUNT(*), SUM(new_input), SUM(cached_input), SUM(output) FROM completions"
+            ).fetchone()
+
+    async def scenario():
+        calls = 0
+
+        async def engine(reader, writer):
+            nonlocal calls
+            head = await reader.readuntil(b"\r\n\r\n")
+            await reader.readexactly(2)
+            calls += 1
+            reply = {
+                "usage": {
+                    "prompt_tokens": 23 if calls == 1 else 31,
+                    "prompt_tokens_details": {"cached_tokens": 8},
+                    "completion_tokens": 5,
+                },
+                "choices": [],
+            }
+            if b"X-Test-Error: yes" in head:
+                reply["error"] = {"message": "engine failed"}
+            body = json.dumps(reply).encode()
+            writer.write(
+                f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                + body
+            )
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        async with await asyncio.start_server(engine, "127.0.0.1", 0) as backend:
+            upstream = ("127.0.0.1", backend.sockets[0].getsockname()[1])
+
+            def gate(state):
+                return ModelGateService(("127.0.0.1", 0), upstream, str(state), accounts=accounts)
+
+            first = gate(primary)
+            assert first.nodes is None
+            await call_usage_gate(first, key, original)
+            assert totals(primary) == (1, 15, 8, 5)
+            await call_usage_gate(first, key, original)
+            assert totals(primary) == (1, 15, 8, 5)
+
+            restarted = gate(primary)
+            assert totals(primary) == (1, 15, 8, 5)
+            await call_usage_gate(restarted, key, original)
+            await call_usage_gate(restarted, key, failed, error=True)
+            assert totals(primary) == (1, 15, 8, 5)
+            await call_usage_gate(restarted, key, fresh)
+            assert totals(primary) == (2, 38, 16, 10)
+
+            await call_usage_gate(gate(secondary), key, original)
+            assert not (secondary / "runtime" / "raw-usage.sqlite3").exists()
+            assert calls == 6
+
+    asyncio.run(asyncio.wait_for(scenario(), 15))
 
 
 def test_no_credential_is_served_logged_and_counted_when_not_enforcing(live):
