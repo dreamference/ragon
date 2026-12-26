@@ -1,6 +1,7 @@
 """`web public enable`: the gates, the typed notice, the order of the steps, and the way back."""
 
 import datetime
+import errno
 import json
 import os
 import socket
@@ -305,6 +306,57 @@ def test_enable_is_refused_when_the_served_account_file_names_nobody(
     (home / "web" / "served-account.json").write_text(served)
     assert page.enable() == 1 and page.untouched()
     assert "serves no account yet" in capsys.readouterr().out
+
+
+def _unreadable(monkeypatch, file: Path, fault: str) -> None:
+    """Makes one file fail to read: a folder in its place, or a disk that answers with an error."""
+    if fault == "a-folder":
+        file.unlink(missing_ok=True)
+        file.mkdir()
+        return
+    read = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self == file:
+            raise OSError(errno.EIO, "Input/output error")
+        return read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
+@pytest.mark.parametrize("fault", ["a-folder", "disk-error", "missing", "no-json"])
+def test_enable_falls_back_to_the_sign_in_only_without_a_served_account_file(
+    page: Page, monkeypatch, capsys, fault
+) -> None:
+    """#2986: a file that could not be read does not say which account the page serves."""
+    home = Path.home() / ".ragon"
+    served = home / "web" / "served-account.json"
+    signed_in = {"tokens": {"account_id": page.users["alice"]}}
+    (home / "auth.json").write_text(json.dumps({"active": "n", "entries": {"n": signed_in}}))
+    if fault == "missing":
+        served.unlink()
+    elif fault == "no-json":
+        served.write_text("{")
+    else:
+        served.write_text(json.dumps({"user_id": page.users["bob"]}))
+        _unreadable(monkeypatch, served, fault)
+        assert page.enable() == 1 and page.untouched()
+        assert "served-account.json cannot be read" in capsys.readouterr().out
+        return
+    assert page.enable() == 0
+
+
+@pytest.mark.parametrize("fault", ["a-folder", "disk-error"])
+def test_enable_says_that_the_active_sign_in_cannot_be_read(
+    page: Page, monkeypatch, capsys, fault
+) -> None:
+    """#2986: `ragon login` is no answer to a file that is there and cannot be read."""
+    home = Path.home() / ".ragon"
+    (home / "web" / "served-account.json").unlink()
+    _unreadable(monkeypatch, home / "auth.json", fault)
+    assert page.enable() == 1 and page.untouched()
+    out = capsys.readouterr().out
+    assert "auth.json cannot be read" in out and "serves no account yet" not in out
 
 
 @pytest.mark.parametrize("shape", SHAPES, ids=[shape["name"] for shape in SHAPES])

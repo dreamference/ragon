@@ -201,6 +201,39 @@ def test_remote_remove_waits_for_the_public_route(box, monkeypatch, capsys):
     assert RemoteSettings.read() is not None
 
 
+@pytest.mark.parametrize("text", ["{", "[]", "{}", None])
+def test_the_public_route_is_not_touched_while_remote_json_cannot_be_read(box, capsys, text):
+    """#3974: the box was taken for one without remote access, and lost its hooks rule."""
+    file = RemoteSettings.path("remote.json")
+
+    def spoil():
+        file.unlink(missing_ok=True)
+        file.mkdir() if text is None else file.write_text(text, encoding="utf-8")
+
+    _remote(hooks_name=HOOKS)
+    spoil()
+    assert RemotePublicSetup.setup(NAME, box=BOX, yes=True) == 1
+    assert "remote.json cannot be read" in capsys.readouterr().out and box.uploads == []
+    assert not RemotePublicRoute.setup(BOX, NAME, KEY) and box.uploads == []
+    RemotePublicRecord.write(PublicRouteRecord(BOX, NAME))
+    assert RemotePublicSetup.remove(yes=True) == 1
+    assert "remote.json cannot be read" in capsys.readouterr().out and box.scripts == []
+    assert RemotePublicRecord.read() is not None
+    assert RemotePublicSetup.remove(yes=True, box_gone=True) == 0, "the box is not asked"
+
+
+@pytest.mark.parametrize("name", [None, "", [HOOKS], 0])
+def test_the_public_route_is_not_touched_over_a_malformed_hooks_name(box, capsys, name):
+    """#4144: it was read as no hooks name, and the box's hooks rule went."""
+    RemotePublicRecord.write(PublicRouteRecord(BOX, NAME))
+    _remote(hooks_name=name)
+    assert RemotePublicSetup.remove(yes=True) == 1
+    assert "remote hooks off" in capsys.readouterr().out
+    assert box.scripts == [] and RemotePublicRecord.read() is not None
+    RemotePublicRecord.forget()
+    assert RemotePublicSetup.setup(NAME, yes=True) == 1 and box.uploads == []
+
+
 @pytest.mark.parametrize(
     "text", ["{", "[]", '{"box": "b"}', '{"box": "b.example", "public_name": "x", "box_log": true}']
 )
