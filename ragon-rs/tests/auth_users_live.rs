@@ -66,9 +66,20 @@ fn users_actions_work_against_the_real_service() {
         removed.contains("bob") && !removed.starts_with("/users:"),
         "{removed}"
     );
+    // The password with its end blanks cut is another one.
+    assert_eq!(
+        said(&format!("remove me {}", password.trim())),
+        "/users: The password is wrong."
+    );
+    // Accounts whose names a URL would read as the caller, its parent or itself.
+    for name in ["me", "..", "."] {
+        let removed = said(&format!("remove {name} {password}"));
+        assert!(removed.starts_with(name), "{removed}");
+        assert!(!removed.starts_with("/users:"), "{removed}");
+    }
     let left = slash::command("users", "").join("\n");
     assert!(
-        left.contains("alice") && !left.contains("username=bob"),
+        left.contains("alice") && !left.contains("bob") && !left.contains("\"me\""),
         "{left}"
     );
 
