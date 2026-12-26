@@ -14,7 +14,13 @@ from dreamference.advisor.http_constants import DEFAULT_PORT, HOST
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.link_authorization import LEFT_OVER, LinkAuthorization
-from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, LinkBinding
+from dreamference.advisor.link_binding import (
+    KEY_NAME,
+    LINK_FILES,
+    NEXT_NAME,
+    PEERS_NAME,
+    LinkBinding,
+)
 from dreamference.advisor.model_changed_error import ModelChangedError
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.own_stage import OwnStage
@@ -22,6 +28,8 @@ from dreamference.advisor.process_engine import LINK_PORT
 from dreamference.advisor.registered_stage import RegisteredStage
 from dreamference.advisor.serve_only import RECORD_HERE, AdvisorServeOnly
 from dreamference.advisor.setup_snapshot import SetupSnapshot
+from dreamference.advisor.stage_layout import PAIR
+from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.stage_refused_error import StageRefusedError
 from dreamference.advisor.state import PEER_RE, AdvisorState
 from dreamference.advisor.store import ModelStore
@@ -73,6 +81,15 @@ STAGE_UNKNOWN: Final = (
     "Run: " + REMOVE_HINT
 )
 NOT_FINISHED: Final = "The setup of this stage did not finish. Run the setup again."
+OTHER_KIND: Final = (
+    "The Advisor set up on this machine has another number of machines. Remove it first: "
+    f"{REMOVE_HINT}."
+)
+THREE_NAMES: Final = "Name three different machines, in the order of their stages."
+CHAIN_OFF: Final = (
+    "Advisor (Preview): set up here with three machines, but [features] advisor_mac_chain is off, so "
+    f"no session asks it. To free its memory: {REMOVE_HINT}"
+)
 KEYS_FAILED: Final = "❌ The pair link keys could not be set up: {error}. Nothing was switched."
 READINGS: Final = 2  # a service that was replaced during a reading is read once more
 STEP_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
@@ -120,10 +137,16 @@ class AdvisorService:
                 boot target, the pairing's files and an earlier setup are put back then. On Windows
                 a setup that failed after its first change leaves nothing set up, its stage stopped.
         """
-        try:
+        with self._what_stays_is_told():
             if self.env.windows:
                 return self._windows_setup(half, peer)
-            return self._setup(half, peer, keep_desktop)
+            return self._set_up(half, [peer, ""] if half else ["", peer], keep_desktop)
+
+    @contextlib.contextmanager
+    def _what_stays_is_told(self) -> Iterator[None]:
+        """Ends a setup that got as far as the model folder with the list of what stays."""
+        try:
+            yield
         finally:
             if self.store.used:
                 self._say_what_stays()
@@ -134,12 +157,38 @@ class AdvisorService:
         for line in WhatStays(self.env.root, self.store.dir, box).lines():
             self.say(line)
 
-    def _setup(self, half: int, peer: str, keep_desktop: bool) -> int:
-        missing = self.env.engine.unavailable()
-        refusal = f"The Advisor is not available on this box: {missing}." if missing else ""
-        if not refusal and AdvisorServeOnly.holds_record():
-            refusal = RECORD_HERE
-        if refusal:
+    def setup_chain(self, machines: list[str]) -> int:
+        """Sets up the stage of this machine out of three; the same command runs on each of them.
+
+        Args:
+            machines: The names or node ids of the three machines, in the order of their stages.
+
+        Returns:
+            int: As `setup`, and 1 on the machine of stage 0 while another stage does not answer; its
+                own stage stays set up. A machine that is not one of the three stays as it is.
+        """
+        own = self.env.own_names()
+        mine = [stage for stage, name in enumerate(machines) if name in own]
+        if not mine:
+            self.say(
+                f"❌ This machine is none of {', '.join(machines)}, so it stays an ordinary node. "
+                "Nothing was changed."
+            )
+            return 1
+        if len(mine) > 1 or len(set(machines)) != len(machines):
+            self.say(f"❌ {THREE_NAMES} Nothing was changed.")
+            return 1
+        here = mine[0]
+        places = [name if stage != here else "" for stage, name in enumerate(machines)]
+        with self._what_stays_is_told():
+            return self._set_up(here, places, keep_desktop=True, own_name=machines[here])
+
+    def _set_up(
+        self, half: int, places: list[str], keep_desktop: bool, *, own_name: str = ""
+    ) -> int:
+        """Setup of stage `half`; `places` names the machine of every stage, "" for this one."""
+        layout = self.env.layout
+        if refusal := self._refusal(len(places)):
             self.say(f"❌ {refusal} Nothing was changed.")
             return 1
         beside = [places[each] for each in (half - 1, half + 1) if 0 <= each < layout.stages]
@@ -326,9 +375,11 @@ class AdvisorService:
             self._text_only(state, on=True)
         state.write(root)  # the engine reads the peer from here
         AdvisorServeOnly(root, self.say).turn_off(state)  # the model needs their memory
-        self.say("Starting this half; loading the model can take some minutes.")
+        self.say(
+            f"Starting {self.env.layout.called(half)}; loading the model can take some minutes."
+        )
         self.store.require_intact()
-        engine.load(self.store.dir, state.half or 0)
+        engine.load(self.store.dir, half)
         self.store.require_intact()  # an exchange during the load: what it read was not verified
         state.url, state.ca_file = engine.endpoint()
         LinkBinding.write(root, state.peer, state.url, state.ca_file)
@@ -544,7 +595,7 @@ class AdvisorService:
         )
         return gone
 
-    def _windows_setup(self, half: int, peer: str, executable: Path | None) -> int:
+    def _windows_setup(self, half: int, peer: str) -> int:
         """Setup of a Windows stage: the service manager runs it, not this program's engine.
 
         What may refuse is asked first, without the lock, because opening the lock of the box makes
@@ -804,11 +855,13 @@ class AdvisorService:
             state.write(root)
         state.url = f"http://{HOST}:{DEFAULT_PORT}" if half == 0 else ""
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        SetupSnapshot.write_private(root / KEY_NAME, own)
         SetupSnapshot.write_private(root / PEERS_NAME, f"{peer_key}\n".encode())
+        LinkBinding.write(root, state.peer, state.url, "")
         state.write(root)
         with self.store.held() as model:  # else the account could get another folder
-            if install is not None:
-                manager.install(install, model, state.half or 0, state.peer, state.setup_id)
+            if not registered:
+                manager.install(host, model, half, state.peer, state.setup_id)
             manager.grant_model_access(model)
         WindowsPairFiles(manager).stage(state, own, peer_key)
         if half == 1:

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -74,6 +75,7 @@ from dreamference.node.removed_nodes import MAX_REASON, RemovedNodes
 # the native Windows node on Windows, and every setup is then refused there (`NativeNode.here`).
 SERVE_JOB = "ragon-admin node serve-job --key"
 REAL_RUN = subprocess.run  # before any stand-in
+PAIR_FILES = [name for name in LINK_FILES if name != NEXT_NAME]
 TEXT = "multi-user.target"
 DESKTOP = "graphical.target"
 
@@ -2081,6 +2083,13 @@ def test_a_model_folder_exchanged_during_the_load_ends_the_setup(
     assert env.engine.loaded_half is None and not AdvisorState.read(env.root).installed
 
 
+def _is_step(env, step: str, args: list[str]) -> bool:
+    """Whether `args` runs `step`; of the grants only the one on the model folder counts."""
+    models = {str(env.root / "model"), str((env.root / "model").resolve())}
+    models.add(str((env.root.parent / "theirs").resolve()))
+    return step in args and (step != "/grant:r" or args[1] in models)
+
+
 @pytest.mark.usefixtures("linked_model")
 @pytest.mark.parametrize(
     "step", ["the first look", "the pairing files", "create", "/grant:r", "the last look"]
@@ -2096,8 +2105,8 @@ def test_a_model_folder_exchanged_before_a_windows_stage_starts_is_not_loaded(
         return asked[-1]
 
     def command(args, **options):
-        granted = any("/grant:r" in each for each in windows_scm.commands)
-        if step in args or (asked and step == "the first look") or granted:
+        granted = any(_is_step(env, "/grant:r", each) for each in windows_scm.commands)
+        if _is_step(env, step, args) or (asked and step == "the first look") or granted:
             exchange()
         return windows_scm.run(args, **options)
 
@@ -2811,7 +2820,7 @@ def test_windows_refuses_to_exchange_the_folder_while_the_account_gets_it(
     model, refused = env.root / "model", []
 
     def command(args, **options):
-        if step in args:
+        if _is_step(env, step, args):
             for folder in (model, env.root):
                 with pytest.raises(PermissionError):
                     folder.rename(tmp_path / "moved")
