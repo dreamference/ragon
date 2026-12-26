@@ -59,11 +59,12 @@ ASSET_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+~-]*"
 # A checksum list's line is a digest and a name; every Linux target's name carries this.
 SUMS_FIELDS: Final[int] = 2
 LINUX_MARK: Final[str] = "unknown-linux-gnu"
-# What a release lists and a Linux node's `install.sh --role node` never reads. The list of
-# downloads is everything else, so that a file a later release adds comes along.
+# What a release lists and a Linux node's `install.sh --role node` never reads: other systems' files,
+# desktop packages, the release notes and the package's source. Each is known by its own name, never
+# by an archive format alone, so that a file a later release adds comes along.
 NOT_FOR_A_NODE: Final[re.Pattern[str]] = re.compile(
     r"apple-darwin|pc-windows|windows|macos|^ragon-desk-|-release-notes\.json$"
-    r"|\.(dmg|exe|deb|ps1|zip|tar\.gz)$"
+    r"|\.(dmg|exe|deb|ps1)$|^dreamference-[^-]+\.tar\.gz$"
 )
 
 
@@ -253,7 +254,20 @@ class FleetBundle:
             raise OSError(
                 f"Release {tag} has no SHA256SUMS, so it cannot be installed from."
             ) from error
-        cls._fetch(tag, bundle, cls._listed_for_node(manifest, target))
+        own_list = f"ragon-{target}.sha256sums"
+        cls._fetch(tag, bundle, [own_list, *cls._listed_for_node(manifest, target)])
+        # The target's own list may name a file that the release-wide one does not.
+        if (bundle / own_list).is_file():
+            listed = cls._listed_for_node((bundle / own_list).read_bytes(), target)
+            if more := [name for name in listed if not (bundle / name).is_file()]:
+                try:
+                    cls._fetch(tag, bundle, more)
+                except OSError as error:
+                    raise OSError(f"{own_list} names {', '.join(more)}: {error}") from error
+        if missing := cls._missing(bundle, target):
+            raise OSError(
+                f"Release {tag} does not carry {', '.join(missing)}, which a node installs from."
+            )
         (bundle / "VERSION").write_text(f"{tag}\n", encoding="utf-8")
         return tag
 
@@ -292,23 +306,36 @@ class FleetBundle:
 
     @classmethod
     def _release_cached(cls, bundle: Path, target: str) -> bool:
-        """Check that the bundle has the assets needed by the offline installer."""
-        required = (
-            "VERSION",
+        """Check that an earlier download of the release ended and nothing of it is gone."""
+        return (bundle / "VERSION").is_file() and not cls._missing(bundle, target)
+
+    @classmethod
+    def _missing(cls, bundle: Path, target: str) -> list[str]:
+        """The files the offline installer needs that are not in the bundle.
+
+        This is a completeness check. The provisioner authenticates the manifest and assets.
+
+        Args:
+            bundle: The bundle's folder.
+            target: The node's release target.
+
+        Returns:
+            List[str]: Their names, each once: the fixed ones, and what either checksum list names.
+        """
+        lists = ("SHA256SUMS", f"ragon-{target}.sha256sums")
+        needed = [
             "install.sh",
-            "SHA256SUMS",
+            *lists,
             "SHA256SUMS.sig",
-            f"ragon-{target}.sha256sums",
             *(f"{name}-{target}.gz" for name in REQUIRED_BINARIES),
-        )
-        if not all((bundle / name).is_file() for name in required) or not any(
-            bundle.glob("dreamference-*.whl")
-        ):
-            return False
-        # This is a completeness check. The provisioner authenticates the manifest and assets.
-        listed = cls._listed_for_node((bundle / "SHA256SUMS").read_bytes(), target)
-        listed += cls._listed_for_node((bundle / f"ragon-{target}.sha256sums").read_bytes(), target)
-        return all((bundle / name).is_file() for name in listed)
+        ]
+        for name in lists:
+            if (bundle / name).is_file():
+                needed += cls._listed_for_node((bundle / name).read_bytes(), target)
+        missing = [name for name in dict.fromkeys(needed) if not (bundle / name).is_file()]
+        if not any(bundle.glob("dreamference-*.whl")):
+            missing.append("dreamference-*.whl")
+        return missing
 
     @classmethod
     def latest_tag(cls) -> str:

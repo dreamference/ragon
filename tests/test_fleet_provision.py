@@ -1717,3 +1717,65 @@ def test_a_file_a_later_release_adds_to_its_list_is_downloaded_too():
     assert FleetBundle._listed_for_node(listed, "aarch64-unknown-linux-gnu") == [
         "something-new.tar.zst"
     ]
+
+
+@pytest.mark.parametrize("carried", [True, False])
+@pytest.mark.parametrize(
+    "added",
+    [
+        "ragon-something-aarch64-unknown-linux-gnu.gz",
+        "ragon-sidecars-1.0.0-aarch64-unknown-linux-gnu.tar.gz",
+        "ragon-models-1.0.0-linux-aarch64.zip",
+    ],
+)
+@pytest.mark.parametrize("where", ["target", "release"])
+def test_a_file_only_one_of_the_two_lists_names_is_downloaded_or_the_bundle_is_refused(
+    tmp_path, monkeypatch, capsys, where, added, carried
+):
+    from dreamference.node import fleet_bundle as bundle_module
+    from dreamference.node.fleet_bundle import FleetBundle
+
+    target = "aarch64-unknown-linux-gnu"
+    of_target = [f"ragon-{target}.gz", f"codex-code-mode-host-{target}.gz"]
+    of_release = [*of_target, f"ragon-{target}.sha256sums", "install.sh"]
+    of_release += ["dreamference-1.0.0-py3-none-any.whl", "dreamference-1.0.0.tar.gz"]
+    of_release += [
+        "ragon-engine-macos-arm64-1.0.0.tar.gz",
+        "ragon-engine-1.0.0-windows-gfx1151.zip",
+    ]
+    (of_target if where == "target" else of_release).append(added)
+
+    def sums(names):
+        return "".join(f"{'ab' * 32}  {name}\n" for name in names).encode()
+
+    assets = dict.fromkeys(of_release, b"")
+    assets |= {"SHA256SUMS": sums(of_release), "SHA256SUMS.sig": b""}
+    assets[f"ragon-{target}.sha256sums"] = sums(of_target)
+    assets.pop(added, None)
+    if carried:
+        assets[added] = b"new"
+
+    def fake_gh(argv, **kwargs):
+        dest = Path(argv[argv.index("-D") + 1])
+        patterns = [argv[i + 1] for i, word in enumerate(argv) if word == "-p"]
+        names = {name for name in assets if any(fnmatch.fnmatchcase(name, p) for p in patterns)}
+        for name in names:
+            (dest / name).write_bytes(assets[name])
+        return subprocess.CompletedProcess(argv, 0 if names else 1, "", "" if names else "no match")
+
+    monkeypatch.setattr(bundle_module, "BUNDLE_ROOT", str(tmp_path / "bundles"))
+    monkeypatch.setattr(bundle_module.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(bundle_module.shutil, "which", lambda name: "/usr/bin/gh")
+    monkeypatch.setattr(bundle_module.subprocess, "run", fake_gh)
+    bundle = FleetBundle.from_release("1.0.0")
+    if not carried:
+        assert bundle is None
+        assert added in capsys.readouterr().out
+        assert not (tmp_path / "bundles" / "bundle-v1.0.0" / "VERSION").exists()
+        return
+    assert bundle is not None
+    assert (bundle / added).read_bytes() == b"new"
+    assert FleetBundle._release_cached(bundle, target)
+    # What only another system or a source build reads stays out.
+    assert not [path.name for path in bundle.iterdir() if "engine" in path.name]
+    assert not (bundle / "dreamference-1.0.0.tar.gz").exists()
