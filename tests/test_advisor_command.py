@@ -29,7 +29,7 @@ from dreamference.advisor import (
     StubAdvisorEngine,
     known_folder,
     link_authorization,
-    windows_access_list,
+    windows_entry,
 )
 from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAuthorization
 from dreamference.advisor.link_binding import LINK_FILES, PEERS_NAME
@@ -590,15 +590,15 @@ def test_a_purge_by_another_program_ends_a_download_into_an_empty_store(
 
 def test_a_purge_as_a_file_gets_its_name_leaves_nothing(tmp_path, monkeypatch):
     """#3866: the purge has read the folder before the file is renamed in it, so it misses it."""
-    store, replace = ModelStore(tmp_path, pinned()), Path.replace
+    store, rename = ModelStore(tmp_path, pinned()), known_folder.rename_new
 
-    def replaced(path, target):
+    def renamed(*args):
         with monkeypatch.context() as patch:
             patch.setattr(shutil, "rmtree", lambda *a, **k: None)
             assert not ModelStore(tmp_path).purge()
-        return replace(path, target)
+        rename(*args)
 
-    monkeypatch.setattr(Path, "replace", replaced)
+    monkeypatch.setattr(known_folder, "rename_new", renamed)
     with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
         store.fetch(FakeSource(), 0)
     assert not store.dir.exists()
@@ -660,11 +660,19 @@ def test_a_download_leaves_only_the_model(tmp_path, corrupt):
     assert left == (set() if corrupt else {"half0/w.bin", "common/tok.json"})
 
 
+def _delete_checked(path: Path, ours: Callable[[os.stat_result], bool]) -> None:
+    """Stands in for the deletion of Windows, which this system has not: only its order is real."""
+    if ours(path.lstat()):
+        path.rmdir() if path.is_dir() else path.unlink()
+
+
 @pytest.fixture(params=["held open", "by name"])
 def linked_model(env, tmp_path, monkeypatch, request) -> dict[str, bytes]:
     """The model folder leads elsewhere, to a whole model and files that are not the Advisor's."""
     if request.param == "by name":  # how Windows, which holds no folder open, deletes a file
         monkeypatch.setattr(known_folder, "PINS", False)
+        if sys.platform != "win32":
+            monkeypatch.setattr(windows_entry, "delete", _delete_checked)
     elif not known_folder.PINS:
         pytest.skip("Windows holds no folder open")
     theirs = tmp_path / "theirs"
@@ -995,8 +1003,6 @@ def _exchange_at_the_last_step(monkeypatch, path: Path, moved: Path, *, again=Fa
         for name in ("rename", "unlink", "rmdir"):
             monkeypatch.setattr(os, name, hooked(getattr(os, name)))
         return done
-    from dreamference.advisor import windows_entry
-
     dispose = windows_entry._dispose
 
     def disposed(entry, fd):

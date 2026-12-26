@@ -2,27 +2,25 @@
 
 import hashlib
 import os
+import secrets
 import shutil
-import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
+from itertools import pairwise
 from pathlib import Path
 from typing import Final
 
-from dreamference.advisor.known_folder import KnownFolder
+from dreamference.advisor.known_folder import KEPT, KnownFolder, Mark, mark
 from dreamference.advisor.manifest_entry import ManifestEntry
+from dreamference.advisor.model_changed_error import CHANGED, ModelChangedError
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.model_source import ModelSource
 
 GB: Final[float] = 1e9
 WEIGHTS: Final[str] = "*.safetensors"
-MARKER: Final[str] = ".setup-running."  # a file of the Advisor's folder while a setup fetches
-CHANGED: Final[str] = (
-    "the model files were deleted or changed while this setup ran; run the setup again"
-)
-KEPT: Final[str] = (
-    "{folder} is not the folder any more that this setup used, so the setup deleted nothing in it."
-)
+PURGES: Final[str] = "model-purges"  # a file of the Advisor's folder that grows with each purge
+TOKEN: Final[int] = 16
+__all__ = ["CHANGED", "ModelStore"]
 
 
 class ModelStore:
@@ -37,11 +35,12 @@ class ModelStore:
         self._root = root
         self.dir = root / "model"
         self._trusted = manifest_sha256
-        self._verified: dict[Path, tuple[int, int, int]] = {}  # each file as its hash was checked
-        self._marker: Path | None = None
+        self._verified: dict[str, Mark] = {}  # each file, by its manifest name, as it was hashed
+        self._damaged: dict[str, Mark] = {}  # the same of each file whose hash was wrong
+        self._watching = False
+        self._seen: bytes | None = None  # the record of the purges as this setup began
         self._folder: KnownFolder | None = None  # `dir` as this setup found or made it
         self._within: list[KnownFolder] = []  # from the folder of the current download up to `dir`
-        self._own: tuple[str, int] | None = None  # the file of that download: its name and number
         self._say: Callable[[str], None] = lambda line: None
 
     @staticmethod
@@ -70,35 +69,29 @@ class ModelStore:
         return path
 
     @staticmethod
-    def _sha256(path: Path) -> str:
+    def _sha256(path: Path) -> tuple[str, Mark]:
+        """The hash of a file, and how the very file that was read was when the reading began."""
         digest = hashlib.sha256()
         with path.open("rb") as handle:
+            read = mark(os.fstat(handle.fileno()))
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(chunk)
-        return digest.hexdigest()
+        return digest.hexdigest(), read
 
     def wanted(self, source: ModelSource, half: int) -> list[ManifestEntry]:
         """The manifest entries this half needs."""
         return [e for e in self.authentic(source) if e.half in (None, half)]
-
-    @staticmethod
-    def _mark(path: Path) -> tuple[int, int, int]:
-        """What changes when a file is replaced or rewritten."""
-        stat = path.stat()
-        return stat.st_ino, stat.st_size, stat.st_mtime_ns
 
     def _verify(self, entry: ManifestEntry) -> bool:
         """Whether the file is here with its hash; remembers how it was, not that it may go."""
         path = self._path(entry)
         if not path.is_file():
             return False
-        mark = self._mark(path)
-        whole = self._sha256(path) == entry.sha256
+        digest, read = self._sha256(path)
         self._go_on()
-        if not whole:
-            return False
-        self._verified[path] = mark
-        return True
+        whole = digest == entry.sha256
+        (self._verified if whole else self._damaged)[entry.name] = read
+        return whole
 
     def is_complete(self, source: ModelSource, half: int) -> bool:
         """True when every file of this half is here with its hash."""
@@ -113,62 +106,102 @@ class ModelStore:
         if self._folder and not self._folder.same():
             return False
         try:
-            return all(self._mark(path) == mark for path, mark in self._verified.items())
+            return all(
+                mark((self.dir / name).stat()) == read for name, read in self._verified.items()
+            )
         except OSError:
             return False
+
+    def require_intact(self) -> None:
+        """Asks `intact` once more, at a step that would use the files.
+
+        Raises:
+            ModelChangedError: They are not the verified ones any more.
+        """
+        if not self.intact():
+            raise ModelChangedError
 
     @contextmanager
     def _watched(self) -> Iterator[None]:
         """Ends its body when a purge, by any program, runs beside it, and then leaves no file of it.
 
-        The two share no lock. The marker is a closed file, which every system deletes, and a purge
-        deletes it before it reads the model folder. So a file stored before that is seen by the
-        purge, and one stored after it finds no marker and is deleted here (`KnownFolder` has the
-        rule). It lies beside the model folder, which may be read-only or a link to a folder with
-        files of others.
+        The two share no lock. A purge adds to its record before it reads the model folder, and the
+        body compares the record with what it was. So a file stored before that is seen by the purge,
+        and one stored after it is noticed and deleted here (`KnownFolder` has the rule). Neither
+        side has to delete a file to tell the other. The record lies beside the model folder, which
+        may be read-only or a link to a folder with files of others.
 
         Raises:
-            RuntimeError: The model was purged meanwhile.
+            ModelChangedError: The model was purged meanwhile.
         """
         self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd, name = tempfile.mkstemp(prefix=MARKER, suffix=".tmp", dir=self._root)
-        os.close(fd)
-        self._marker = Path(name)
-        self._folder, self._own, self._within = None, None, []
+        self._seen, self._watching = self._purges(), True
+        self._folder, self._within = None, []
         try:
             self._folder = KnownFolder(self.dir) if self.dir.is_dir() else None
             yield
         except BaseException as error:
-            if self._purged() and isinstance(error, Exception):
-                raise RuntimeError(CHANGED) from error
+            purged = False
+            with suppress(OSError):  # the first error counts
+                purged = self._purged()
+            if purged and isinstance(error, Exception):
+                raise ModelChangedError from error
             raise
         else:
             if self._purged():
-                raise RuntimeError(CHANGED)
+                raise ModelChangedError
         finally:
+            self._watching = False
             for folder in (self._folder, *self._within):
                 if folder:
-                    folder.close()
+                    self._close(folder)
+
+    def _purges(self) -> bytes | None:
+        """The record of the purges; None before the first one.
+
+        Raises:
+            OSError: It cannot be read, so nobody knows whether a purge ran.
+        """
+        try:
+            return (self._root / PURGES).read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def _record_purge(self) -> bool:
+        """Tells every setup that is fetching that a purge begins; False when that is impossible."""
+        if not self._root.is_dir():
+            return True  # no setup fetches: it makes the folder first
+        try:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+            flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            fd = os.open(self._root / PURGES, flags, 0o600)
+            try:
+                os.write(fd, secrets.token_bytes(TOKEN))
+            finally:
+                os.close(fd)
+        except OSError:
+            return False
+        return True
 
     def _go_on(self) -> None:
-        if self._marker is None:
-            return
-        if not self._marker.exists() or (self._folder and not self._folder.same()):
-            raise RuntimeError(CHANGED)
+        if self._watching and (
+            self._purges() != self._seen or (self._folder and not self._folder.same())
+        ):
+            raise ModelChangedError
+
+    def _close(self, folder: KnownFolder) -> None:
+        folder.close()
+        for problem in dict.fromkeys(folder.problems):
+            self._say(problem)
+        folder.problems.clear()
 
     def _purged(self) -> bool:
-        """Ends the watch; after a purge it deletes what this setup left there, and says True.
+        """Whether a purge ran; it then deletes the folders of the last download while they are empty.
 
-        That is the file that it stored last, which the purge may have missed, and the folders of
-        that file while they are empty. A purge deletes nothing behind a link, nor does this.
+        The file that the purge may have missed is gone by then (`KnownFolder.named`). A purge
+        deletes nothing behind a link, nor does this. Whatever else is left the purge itself reports.
         """
-        assert self._marker is not None
-        marker, self._marker = self._marker, None
-        try:
-            marker.unlink()
-        except FileNotFoundError:
-            pass
-        else:
+        if self._purges() == self._seen:
             return False
         folder = self._folder
         if folder is None:
@@ -177,31 +210,34 @@ class ModelStore:
             if folder.linked or os.path.lexists(self.dir):
                 self._say(KEPT.format(folder=self.dir))
         elif not folder.linked:
-            with suppress(OSError):
-                if self._own:
-                    self._within[0].delete(*self._own)
-            for within in self._within:
+            for inner, outer in pairwise(self._within):
+                outer.delete_folder(inner)
+            if self._within:
+                top = self._within[-1]
                 with suppress(OSError):
-                    within.delete_if_empty()
+                    parent = KnownFolder(top.path.parent)
+                    parent.delete_folder(top)
+                    self._close(parent)
         return True
 
     def _enter(self, parent: Path) -> KnownFolder:
         """Makes the folder of a download, inside the model folder that this setup knows."""
         self._go_on()
         for known in self._within:
-            known.close()
-        self._within, self._own = [], None
+            self._close(known)
+        self._within = []
         top = self.dir.resolve()
-        top.parent.mkdir(parents=True, exist_ok=True)
-        for path in reversed(
-            [path for path in (parent, *parent.parents) if path.is_relative_to(top)]
-        ):
-            path.mkdir(exist_ok=True)
-            self._within.insert(0, KnownFolder(path))
-            self._folder = self._folder or KnownFolder(self.dir)
+        if not parent.is_relative_to(top):  # `dir` leads elsewhere since `parent` was looked up
+            raise ModelChangedError
+        top.mkdir(parents=True, exist_ok=True)
+        self._within = [KnownFolder(top)]
+        self._folder = self._folder or KnownFolder(self.dir)
+        self._go_on()
+        if self._within[0].numbers != self._folder.numbers:
+            raise ModelChangedError
+        for name in parent.relative_to(top).parts:
+            self._within.insert(0, self._within[0].subfolder(name))
             self._go_on()
-        if not self._within:  # `dir` leads elsewhere since `parent` was looked up
-            raise RuntimeError(CHANGED)
         return self._within[0]
 
     def _need_space(self, size: int) -> None:
@@ -221,13 +257,10 @@ class ModelStore:
     def _download(self, source: ModelSource, entry: ManifestEntry, path: Path) -> None:
         """Writes one file through a temporary name; a wrong hash keeps nothing."""
         folder = self._enter(path.parent)
-        # mkstemp: an unpredictable name, created exclusively with mode 0600 (never a planted link).
-        fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".part", dir=path.parent)
-        tmp = Path(name)
-        number = tmp.lstat().st_ino
+        own = folder.create(path.name)
         digest = hashlib.sha256()
         try:
-            with os.fdopen(fd, "wb") as out:
+            with own.writer() as out:
                 for chunk in source.open(entry.name):
                     self._go_on()
                     digest.update(chunk)
@@ -238,16 +271,18 @@ class ModelStore:
             # file must not be added to what the purge could not delete (#3866). `_go_on` is asked
             # again once the file has its name: a purge that began before that may have missed it.
             self._go_on()
-            if not self.intact():
-                raise RuntimeError(CHANGED)
-            mark = self._mark(tmp)
-            tmp.replace(path)
-            self._own = path.name, number
-            self._go_on()
-            self._own, self._verified[path] = None, mark
+            self.require_intact()
+            with folder.named(own, path.name, self._damaged.get(entry.name)):
+                stored = folder.status(path.name)
+                if (stored.st_dev, stored.st_ino) != own.numbers:
+                    raise ModelChangedError
+                self._go_on()
+                self._verified[entry.name] = mark(stored)
+        except (FileExistsError, FileNotFoundError) as error:  # another file has the name, or ours
+            raise ModelChangedError from error
         finally:
-            if not folder.delete(tmp.name, number):
-                self._say(KEPT.format(folder=folder.path))
+            folder.discard(own)
+            folder.tidy()
 
     def fetch(
         self, source: ModelSource, half: int, say: Callable[[str], None] = lambda line: None
@@ -271,7 +306,7 @@ class ModelStore:
             return self._fetch(source, half, say)
 
     def _fetch(self, source: ModelSource, half: int, say: Callable[[str], None]) -> list[str]:
-        self._verified = {}
+        self._verified, self._damaged = {}, {}
         wanted = self.wanted(source, half)
         missing = [entry for entry in wanted if not self._verify(entry)]
         size = sum(entry.size for entry in missing)
@@ -283,19 +318,18 @@ class ModelStore:
             say(f"The model takes {total / GB:.1f} GB on this box; {size / GB:.1f} GB to {action}.")
             self._need_space(size + scratch, action)
         for entry in missing:
-            if not self.intact():
-                raise RuntimeError(CHANGED)
+            self.require_intact()
             self._download(source, entry, self._path(entry))
         if isinstance(source, MakingSource):
             source.finish()
         return [entry.name for entry in missing]
 
     def inventory(self) -> dict[str, int]:
-        """The name and the size of every file the last `fetch` verified, as they were hashed."""
-        root = self.dir.resolve()
-        return {
-            path.relative_to(root).as_posix(): size for path, (_, size, _) in self._verified.items()
-        }
+        """The name and the size of every file the last `fetch` verified, as they were hashed.
+
+        It asks the disk nothing: the names are those of the manifest, whatever `dir` leads to now.
+        """
+        return {name: size for name, (_, _, size, _) in self._verified.items()}
 
     def foreign(self, files: dict[str, int]) -> list[str]:
         """The weight files here that the inventory `files` does not list.
@@ -336,8 +370,6 @@ class ModelStore:
         Returns:
             bool: True once nothing of it is left.
         """
-        for marker in self._root.glob(f"{MARKER}*"):  # first: see `_watched`
-            with suppress(OSError):
-                marker.unlink()
+        told = self._record_purge()  # first: see `_watched`
         shutil.rmtree(self.dir, ignore_errors=True)
-        return not os.path.lexists(self.dir)
+        return told and not os.path.lexists(self.dir)
