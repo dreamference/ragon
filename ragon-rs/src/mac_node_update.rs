@@ -258,14 +258,20 @@ pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Re
     if running > 0 {
         bail!("{running} job(s) running or queued on this node; update when they finish (ragon server job list). Nothing was changed");
     }
-    note_update(node, new_version).context("could not write the install record; nothing was changed")?;
-    host.stop().context("could not stop the node daemon; nothing was changed")?;
     let restart = |why: String| -> anyhow::Error {
         match host.start_healthy() {
             Ok(()) => anyhow::anyhow!("{why}; the old version was started again"),
             Err(e) => anyhow::anyhow!("{why}; and the old version did not start: {e:#}"),
         }
     };
+    // Nothing of the node is written before the daemon is stopped, the record included. A stop that fails
+    // may have taken the daemon down all the same.
+    if let Err(e) = host.stop() {
+        return Err(restart(format!("could not stop the node daemon, so nothing of the node was changed: {e:#}")));
+    }
+    if let Err(e) = note_update(node, new_version) {
+        return Err(restart(format!("could not write the install record, so nothing of the node was changed: {e:#}")));
+    }
     let same = new_version == node.version;
     let mut moved = Moved::default();
     let placed = (|| -> anyhow::Result<()> {
@@ -610,11 +616,12 @@ mod tests {
         calls: RefCell<Vec<String>>,
         failing_starts: Vec<usize>,
         failing_install: bool,
+        failing_stop: bool,
     }
 
     impl<'a> Fake<'a> {
         fn new(node: &'a MacNode) -> Self {
-            Fake { node, jobs: 0, calls: RefCell::new(Vec::new()), failing_starts: Vec::new(), failing_install: false }
+            Fake { node, jobs: 0, calls: RefCell::new(Vec::new()), failing_starts: Vec::new(), failing_install: false, failing_stop: false }
         }
     }
 
@@ -625,7 +632,7 @@ mod tests {
         }
         fn stop(&self) -> anyhow::Result<()> {
             self.calls.borrow_mut().push("stop".into());
-            Ok(())
+            if self.failing_stop { bail!("bootout failed") } else { Ok(()) }
         }
         fn start_healthy(&self) -> anyhow::Result<()> {
             let number = self.calls.borrow().iter().filter(|c| c.starts_with("start")).count() + 1;
@@ -644,6 +651,22 @@ mod tests {
 
     fn calls(host: &Fake) -> Vec<String> {
         host.calls.borrow().clone()
+    }
+
+    #[test]
+    fn a_daemon_that_does_not_stop_is_started_again_and_the_record_stays_as_it_was() {
+        let (_dir, node) = node("mac-no-stop");
+        let record = node.prefix.join(crate::install_record::NAME);
+        let before = format!("{}\n", crate::install_record::HEADER);
+        std::fs::write(&record, &before).unwrap();
+        let mut host = Fake::new(&node);
+        host.failing_stop = true;
+        let error = format!("{:#}", swap(&node, &host, "0.9.11").unwrap_err());
+        assert!(error.contains("could not stop the node daemon") && error.contains("bootout failed"), "{error}");
+        assert!(error.contains("nothing of the node was changed") && error.contains("started again"), "{error}");
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(node.ragon()).unwrap(), "old");
+        assert_eq!(calls(&host), ["jobs", "stop", "start old engine-0.9.10 old"]);
     }
 
     #[test]
