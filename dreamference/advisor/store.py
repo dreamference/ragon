@@ -325,7 +325,11 @@ class ModelStore:
             folder.discard(own)
 
     def fetch(
-        self, source: ModelSource, half: int, say: Callable[[str], None] = lambda line: None
+        self,
+        source: ModelSource,
+        half: int,
+        say: Callable[[str], None] = lambda line: None,
+        before: Callable[[], None] = lambda: None,
     ) -> list[str]:
         """Fetches each missing or damaged file of this half; a bad hash keeps nothing of it.
 
@@ -333,6 +337,7 @@ class ModelStore:
             source (ModelSource): Where the files come from.
             half (int): This box's half.
             say (Callable): Gets the size of the model and of the download before it starts.
+            before (Callable): Runs once before the first file is stored; its error ends the fetch.
 
         Returns:
             list[str]: The names fetched.
@@ -343,20 +348,24 @@ class ModelStore:
         """
         self._say = say
         with self._watched():
-            return self._fetch(source, half, say)
+            return self._fetch(source, half, say, before)
 
-    def _fetch(self, source: ModelSource, half: int, say: Callable[[str], None]) -> list[str]:
+    def _fetch(
+        self,
+        source: ModelSource,
+        half: int,
+        say: Callable[[str], None],
+        before: Callable[[], None],
+    ) -> list[str]:
         self._verified, self._damaged = {}, {}
         wanted = self.wanted(source, half)
         missing = [entry for entry in wanted if not self._verify(entry)]
         size = sum(entry.size for entry in missing)
         if missing:
             total = sum(entry.size for entry in wanted)
-            action, scratch = "download", 0
-            if isinstance(source, MakingSource):
-                action, scratch = "make", source.scratch(missing)
-            say(f"The model takes {total / GB:.1f} GB on this box; {size / GB:.1f} GB to {action}.")
-            self._need_space(size + scratch, action)
+            say(f"The model takes {total / GB:.1f} GB on this box; {size / GB:.1f} GB to download.")
+            self._need_space(size)
+            before()
         for entry in missing:
             self.require_intact()
             self._download(source, entry, self._path(entry))

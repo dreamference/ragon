@@ -191,11 +191,28 @@ impl Shared {
     }
 }
 
+/// Which start of the service this is: its process and the time that began, in the system's ticks.
+/// Setup asks the service manager for the same two and takes a report for that of the running
+/// service only when they are equal (`WindowsServiceManager.instance`). Without them none is.
+#[cfg(windows)]
+fn instance() -> String {
+    let number = std::process::id();
+    crate::sidecar_run::created(number).map_or_else(String::new, |began| format!("{number}-{began}"))
+}
+
+/// Only the tests run the service elsewhere, more than once in one process.
+#[cfg(not(windows))]
+fn instance() -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    format!("{}-{now}", std::process::id())
+}
+
 /// Where the service writes how its stage is. The file is setup's: the service may change it, and may
 /// make no other beside it.
 struct Told<'a> {
     path: PathBuf,
     stage: &'a Stage,
+    instance: String,
     last: Option<(Instant, (String, String))>,
 }
 
@@ -210,6 +227,8 @@ impl Told<'_> {
         for (name, text) in [("state", &said.0), ("why", &said.1), ("build", &self.stage.build), ("manifest", &self.stage.manifest), ("split", &self.stage.split)] {
             value.set(name, Value::str(text.as_str()));
         }
+        // After the state: the text is written front to back, so whoever reads this reads that too.
+        value.set("instance", Value::str(self.instance.as_str()));
         value.set("at", Value::num(now as f64));
         let text = value.to_json();
         // Written over and cut afterwards: a reader never finds the file empty.
@@ -288,7 +307,7 @@ pub fn run(folder: &Path, words: &[String], ports: (u16, u16), find: &dyn Fn(&St
             return FAILED;
         }
     };
-    let mut told = Told { path: folder.join(PAIR).join(STATE), stage: &stage, last: None };
+    let mut told = Told { path: folder.join(PAIR).join(STATE), stage: &stage, instance: instance(), last: None };
     let shared = Arc::new(Shared {
         said: Mutex::new(("starting".into(), String::new())),
         asked: Mutex::new(None),

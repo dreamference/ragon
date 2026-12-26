@@ -2,6 +2,7 @@
 
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
@@ -17,26 +18,48 @@ RECORD: Final[str] = "tells a setup that still runs that its model was deleted"
 NOT_RECORD: Final[str] = "not the Advisor's record of the purges"
 LINK: Final[str] = "a link"
 NOT_READ: Final[str] = "it could not be read: {error}"
+BOX: Final[str] = "the Advisor's folder of this box"
+
+
+def _why(error: OSError) -> str:
+    """The system's words; an error that has none says something itself."""
+    return error.strerror or str(error)
+
+
+def _shown(name: str) -> str:
+    """The name as one word of the line: what a terminal cannot show is written out."""
+    return name if name.isprintable() else name.encode("unicode_escape").decode("ascii")
 
 
 class WhatStays:
     """Reads the folders themselves, so nothing is left out, whoever put it there.
 
     What is said of an entry is only what was read of it. What the system refuses to show is named
-    with the system's reason.
+    with the system's reason. No failed read ends the report: it is told in the place of what it would
+    have given, and an entry that is gone by then is left out.
     """
 
-    def __init__(self, root: Path, model: Path, box: Path | None) -> None:
-        """Args: root: The Advisor's folder. model: The model folder in it. box: The one of the box."""
+    def __init__(self, root: Path, model: Path, box: Callable[[], Path] | None) -> None:
+        """Binds the folders.
+
+        Args:
+            root: The Advisor's folder.
+            model: The model folder in it.
+            box: Asks the system for the folder that every profile of a Windows box shares.
+        """
         self._root = root
         self._model = model
-        self._box = box  # Windows only: every profile shares it
+        self._box = box
 
     def lines(self) -> list[str]:
         """One line for each folder with something in it, or whose contents nobody could read."""
         lines = self._folder(self._root)
         if self._box:
-            lines += self._folder(self._box) + self._gate(Path.home() / GATE_REL)
+            try:
+                lines += self._folder(self._box())
+            except OSError as error:
+                lines.append(UNKNOWN.format(folder=BOX, why=_why(error)))
+            lines += self._gate(Path.home() / GATE_REL)
         return lines
 
     def _folder(self, folder: Path) -> list[str]:
@@ -45,13 +68,14 @@ class WhatStays:
         except FileNotFoundError:
             return []
         except OSError as error:
-            why = UNREAD.format(error=error.strerror)
+            why = UNREAD.format(error=_why(error))
             return [UNKNOWN.format(folder=folder, why=why)]
         found: dict[str, str] = {}
         for name in names:
             found |= self._entry(folder / name)
         told = ", ".join(
-            f"{name} ({found[name]})" if found[name] else name for name in sorted(found)
+            f"{_shown(name)} ({found[name]})" if found[name] else _shown(name)
+            for name in sorted(found)
         )
         return [STAYS.format(folder=folder, names=told)] if found else []
 
@@ -62,7 +86,7 @@ class WhatStays:
         except FileNotFoundError:
             return []
         except OSError as error:
-            return [UNKNOWN.format(folder=gate, why=NOT_READ.format(error=error.strerror))]
+            return [UNKNOWN.format(folder=gate, why=NOT_READ.format(error=_why(error)))]
         return [STAYS.format(folder=gate.parent, names=gate.name)]
 
     def _entry(self, path: Path) -> dict[str, str]:
@@ -78,16 +102,14 @@ class WhatStays:
             return {path.name: self._own_folder(path)[0] if self._own(path.name) else ""}
         except FileNotFoundError:  # gone since the folder was listed
             return {}
+        except OSError as error:
+            return {path.name: NOT_READ.format(error=_why(error))}
 
     def _record(self) -> str:
         try:
             PurgeRecord(self._root).read()
-        except FileNotFoundError:
-            raise
         except NotTheRecordError:
             return NOT_RECORD
-        except OSError as error:
-            return NOT_READ.format(error=error.strerror)
         return RECORD
 
     def _model_folder(self) -> dict[str, str]:
@@ -98,7 +120,7 @@ class WhatStays:
             except FileNotFoundError:
                 names = []
             except OSError as error:
-                said = f"{LINK}; {UNREAD.format(error=error.strerror)}"
+                said = f"{LINK}; {UNREAD.format(error=_why(error))}"
         elif names is not None:
             said = ""
         found = {self._model.name: said}
@@ -118,6 +140,7 @@ class WhatStays:
 
         Raises:
             FileNotFoundError: It is not there any more.
+            OSError: The system refuses the look at it.
         """
         status = path.lstat()
         if stat.S_ISREG(status.st_mode):
@@ -130,7 +153,7 @@ class WhatStays:
         except FileNotFoundError:
             raise
         except OSError as error:
-            return UNREAD.format(error=error.strerror), None
+            return UNREAD.format(error=_why(error)), None
         if names is None:
             link = stat.S_ISLNK(status.st_mode) or stat.S_ISDIR(status.st_mode)  # or a junction
             return LINK if link else "not a folder", None

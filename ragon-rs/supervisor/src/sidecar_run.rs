@@ -394,7 +394,7 @@ pub fn listener_on(rows: &[(u32, u32)], port: u16) -> Option<u32> {
 }
 
 #[cfg(windows)]
-pub use win::account_sid;
+pub use win::{account_sid, created};
 
 #[cfg(windows)]
 mod win {
@@ -715,7 +715,8 @@ mod win {
         matches!((created(child), created(parent)), (Some(c), Some(p)) if c >= p)
     }
 
-    fn created(pid: u32) -> Option<u64> {
+    /// When the process began, in the system's ticks of 100 ns.
+    pub fn created(pid: u32) -> Option<u64> {
         // SAFETY: four FILETIME out-parameters; the handle is closed.
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
