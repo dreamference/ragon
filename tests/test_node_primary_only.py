@@ -1016,20 +1016,31 @@ def test_primary_change_registers_even_when_the_old_certificate_was_withdrawn(
     assert not (ClusterTls.directory() / TRUST_FILE).exists()
 
 
+def interrupt_switch(fault):
+    import errno
+
+    if fault == "exit":
+        os._exit(73)
+    if fault == "delete":
+        raise PermissionError(errno.EACCES, "refused delete")
+    raise OSError(errno.ENOSPC, "disk full")
+
+
 @contextlib.contextmanager
-def full_disk_after(monkeypatch, cut):
+def disk_fault_after(monkeypatch, cut, fault="full"):
     """Refuse each new data write after the cutoff, including writes during recovery."""
     import builtins
-    import errno
 
     real_open, real_os_open, real_replace = io.open, os.open, os.replace
     attempts = 0
 
-    def write():
+    def write(deleting=False):
         nonlocal attempts
+        if fault == "delete" and not deleting:
+            return
         attempts += 1
         if attempts > cut:
-            raise OSError(errno.ENOSPC, "disk full")
+            interrupt_switch(fault)
 
     def open_file(path, mode="r", *args, **kwargs):
         if "w" in mode or "x" in mode:
@@ -1046,11 +1057,29 @@ def full_disk_after(monkeypatch, cut):
         return real_replace(src, dst, *args, **kwargs)
 
     with monkeypatch.context() as disk:
+        install_delete_fault(disk, fault, write)
         disk.setattr(os, "replace", replace)
         disk.setattr(io, "open", open_file)
         disk.setattr(builtins, "open", open_file)
         disk.setattr(os, "open", open_fd)
         yield lambda: attempts > cut
+
+
+def install_delete_fault(disk, fault, write):
+    if fault == "full":
+        return
+    unlink, chmod = os.unlink, os.chmod
+
+    def delete(path, *args, **kwargs):
+        write(deleting=True)
+        return unlink(path, *args, **kwargs)
+
+    def set_mode(path, *args, **kwargs):
+        write()
+        return chmod(path, *args, **kwargs)
+
+    disk.setattr(os, "unlink", delete)
+    disk.setattr(os, "chmod", set_mode)
 
 
 def old_role_files(added, monkeypatch):
@@ -1067,6 +1096,35 @@ def old_role_files(added, monkeypatch):
         NodeServiceFile.render(8000, added.own, "1", state="ready", role="node", primary=PRIMARY)
     )
     return unit, advert
+
+
+def assert_membership_retired(added):
+    from dreamference.node.service_key import ServiceKey
+
+    assert NodeSettings.read_value("retiring_primary") is None
+    assert added.tag not in NodeServe.paired_keys()
+    assert added.tag not in NodeServe.token_tags()
+    assert not any(path.exists() for path in NodeLeave.files(PRIMARY) if path != ServiceKey.path())
+    assert not NodeAdminHop.primary_key_path().exists()
+    assert ServiceKey.read() == "sk-ragon-new"
+
+
+def observe_role_services(monkeypatch):
+    calls = []
+    for owner, name in [
+        (AccountsMigrate, "advertise"),
+        (AccountsService, "follow_role"),
+        (model_gate.ModelGate, "write_node_info"),
+    ]:
+        original = getattr(owner, name)
+
+        def observed(*args, original=original, name=name):
+            calls.append(name)
+            return original(*args)
+
+        monkeypatch.setattr(owner, name, staticmethod(observed))
+
+    return calls
 
 
 def test_primary_change_with_a_persistently_full_disk(
@@ -1101,19 +1159,7 @@ def test_primary_change_with_a_persistently_full_disk(
     assert home.parent == tmp_path.parent and home.name.startswith("home")
     shutil.copytree(home, tmp_path / "saved")
     monkeypatch.setattr(AccountsSecondary, "ask", lambda *_: (200, {"key": "sk-ragon-new"}))
-    calls = []
-    for owner, name in [
-        (AccountsMigrate, "advertise"),
-        (AccountsService, "follow_role"),
-        (model_gate.ModelGate, "write_node_info"),
-    ]:
-        original = getattr(owner, name)
-
-        def observed(*args, original=original, name=name):
-            calls.append(name)
-            return original(*args)
-
-        monkeypatch.setattr(owner, name, staticmethod(observed))
+    calls = observe_role_services(monkeypatch)
 
     cut = 0
     while True:
@@ -1122,7 +1168,7 @@ def test_primary_change_with_a_persistently_full_disk(
         (machine.state / "node.json").write_bytes(before[machine.state / "node.json"])
         machine.published = LOOPBACK
         calls.clear()
-        with full_disk_after(monkeypatch, cut) as failed:
+        with disk_fault_after(monkeypatch, cut) as failed:
             result = AccountsMigrate.pin_named(
                 new, added.own, lambda: [entry], lambda *_: primary_ca
             )
@@ -1142,6 +1188,11 @@ def test_primary_change_with_a_persistently_full_disk(
             assert not (ClusterTls.directory() / TRUST_FILE).exists()
             assert {"advertise", "follow_role", "write_node_info"} <= set(calls)
             assert result == 1 and "ragon-admin" in out
+        # Retry on the disk that failed, before starting the next independent cut.
+        assert (
+            AccountsMigrate.pin_named(new, added.own, lambda: [entry], lambda *_: primary_ca) == 0
+        )
+        assert_membership_retired(added)
         cut += 1
 
 
@@ -1191,3 +1242,110 @@ def test_switch_records_retirement_with_the_new_role(machine, added, monkeypatch
     assert record["primary"] == PRIMARY and record["certified"] is True
     assert added.tag in record["tags"]
     assert "retiring_primary" not in committed[-1]
+
+
+@pytest.mark.parametrize("next_choice", ["same", "third", "self", "leave"])
+def test_open_retirement_precedes_the_next_role_command(machine, added, monkeypatch, next_choice):
+    from dreamference.advisor.stage_stop_error import StageStopError
+
+    new = "22222222-3333-4444-8555-666666666666"
+    NodeSettings.set_pinned_primary(PRIMARY)
+    keys = NodeServe.authorized_keys()
+    keys.write_text(keys.read_text().replace(f" primary={PRIMARY}", ""))
+    assert NodeServe.paired_keys()[added.tag] == ""
+    with monkeypatch.context() as fault:
+
+        def busy(*args):
+            raise StageStopError("stage still running")
+
+        fault.setattr(NodeServe, "stage_ended", staticmethod(busy))
+        with pytest.raises(OSError, match=added.tag):
+            NodeAdminRuntime.choose_primary(new)
+        assert added.tag in NodeSettings.read_value("retiring_primary")["tags"]
+        assert added.tag not in NodeServe.token_tags()
+        if next_choice == "leave":
+            with NodeAdminRuntime.pin_lock() as pin, pytest.raises(OSError, match=added.tag):
+                NodeLeave.leave(pin, added.tag)
+        else:
+            target = {"same": new, "third": PRIMARY, "self": None}[next_choice]
+            args = SimpleNamespace(primary_self=target is None, primary_id=target)
+            assert (
+                AccountsMigrate.run_primary(
+                    args, browse=lambda: pytest.fail("browsed before cleanup")
+                )
+                == 1
+            )
+        assert NodeSettings.pinned_primary() == new
+    # The new pairing's key and token now share the same files as the retiring pairing.
+    replacement = member_key("BBBB", new, added.own)
+    assert NodeServe.authorize(replacement)
+    new_tag = NodeServe.key_tag(replacement)
+    assert new_tag in NodeServe.token_tags()
+    NodeAdminRuntime.choose_primary(new)
+    assert NodeSettings.read_value("retiring_primary") is None
+    assert NodeServe.paired_keys() == {new_tag: new}
+    assert NodeServe.token_tags() == {new_tag}
+    assert NodeAdminRuntime.read_pin(NodeAdminHop.primary_key_path())[0] == new
+
+
+def interrupted_child(command, monkeypatch, cut):
+    pid = os.fork()
+    if pid == 0:
+        try:
+            with disk_fault_after(monkeypatch, cut, "exit"):
+                os._exit(command())
+        finally:
+            os._exit(74)
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    assert code in (0, 73), (cut, code)
+    return code == 73
+
+
+@pytest.mark.parametrize("fault", ["delete", "exit"])
+def test_primary_retirement_resumes_on_the_interrupted_disk(
+    machine, added, monkeypatch, tmp_path, primary_ca, fault
+):
+    import shutil
+    from pathlib import Path
+
+    from dreamference.accounts.accounts_secondary import AccountsSecondary
+    from dreamference.node.service_key import ServiceKey
+
+    if fault == "exit" and not hasattr(os, "fork"):
+        pytest.skip("the interrupted command runs in a child process")
+    new = "22222222-3333-4444-8555-666666666666"
+    args = SimpleNamespace(primary_self=False, primary_id=new)
+    entry = {"node": new, "address": "primary.example", "auth": "primary"}
+    NodeSettings.set_pinned_primary(PRIMARY)
+    ServiceKey.write("sk-ragon-old")
+    old_role_files(added, monkeypatch)
+    for path in NodeLeave.files(PRIMARY):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    home = Path.home()
+    assert home.parent == tmp_path.parent and home.name.startswith("home")
+    initial = tmp_path / "before-switch"
+    shutil.copytree(home, initial)
+    monkeypatch.setattr(AccountsSecondary, "ask", lambda *_: (200, {"key": "sk-ragon-new"}))
+
+    def command():
+        return AccountsMigrate.run_primary(args, lambda: [entry], lambda *_: primary_ca)
+
+    for cut in range(256):
+        # Each independent interruption starts at the old role. The retry uses the interrupted HOME.
+        shutil.rmtree(home)
+        shutil.copytree(initial, home)
+        if fault == "exit":
+            interrupted = interrupted_child(command, monkeypatch, cut)
+        else:
+            with disk_fault_after(monkeypatch, cut, fault) as failed:
+                result = command()
+            interrupted = failed()
+            if NodeSettings.read_value("retiring_primary"):
+                assert result == 1
+        assert command() == 0, (fault, cut)
+        assert_membership_retired(added)
+        if not interrupted:
+            break
+    else:
+        pytest.fail("the switch never finished")

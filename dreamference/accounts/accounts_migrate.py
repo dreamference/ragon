@@ -114,9 +114,21 @@ class AccountsMigrate:
         if args.primary_self and args.primary_id:
             cls._say("❌ Give a node id or --self, not both.")
             return 2
+        if args.primary_self or args.primary_id:
+            from dreamference.node.node_leave import NodeLeave
+
+            try:
+                NodeLeave.resume_switch()
+            except OSError as error:
+                cls._say(f"❌ {error}")
+                return 1
         own = NodeIdentity.read()
         if args.primary_self:
-            cls.choose_primary(None)
+            try:
+                cls.choose_primary(None)
+            except OSError as error:
+                cls._say(f"❌ {error}")
+                return 1
             cls.advertise()
             cls.follow_role()
             cls.provision_service_key(own)

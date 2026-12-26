@@ -116,6 +116,19 @@ class NodeSettings:
         return data if isinstance(data, dict) else {}
 
     @classmethod
+    def retirement(cls) -> dict[str, Any] | None:
+        """Reads the pending retirement without treating an unreadable role as a finished switch."""
+        settings = cls._read_role_object(warn=False)
+        if settings is None:
+            raise OSError(f"Could not check the previous primary's retirement in {cls.path()}")
+        record = settings.get("retiring_primary")
+        if record is None:
+            return None
+        if not isinstance(record, dict):
+            raise OSError("The previous primary's retirement record cannot be read.")
+        return record
+
+    @classmethod
     def _write(cls, changes: dict[str, Any]) -> None:
         """Merges `changes` into the file (a None value drops the key) and replaces it atomically."""
         waited, followed = cls.unpaired(), cls.pinned_primary()
@@ -135,18 +148,29 @@ class NodeSettings:
     @classmethod
     def _replace(cls, changes: dict[str, Any]) -> dict[str, Any]:
         """Commits the settings before callers reconcile the running services."""
-        data = cls._raw()
-        for key, value in changes.items():
-            if value is None:
-                data.pop(key, None)
-            else:
-                data[key] = value
+        from dreamference.config.file_lock import FileLock
+
         path = cls.path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text(json.dumps(data, indent=2) + "\n")
-        Path(staging).replace(path)
-        return data
+        # Another service can update the advertisement without owning the Admin pin lock.
+        # Serialize the merge as well as the rename so it cannot erase or resurrect a retirement.
+        with path.with_suffix(".lock").open("a+b") as lock:
+            FileLock.lock(lock)
+            try:
+                data = json.loads(path.read_text())
+            except FileNotFoundError:
+                data = {}
+            if not isinstance(data, dict):
+                raise ValueError(f"{path} does not contain node settings")
+            for key, value in changes.items():
+                if value is None:
+                    data.pop(key, None)
+                else:
+                    data[key] = value
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            staging.write_text(json.dumps(data, indent=2) + "\n")
+            staging.replace(path)
+            return data
 
     @classmethod
     def put_back(cls) -> None:
@@ -348,12 +372,12 @@ class NodeSettings:
         cls._write({"auth": AUTH_PRIMARY, "primary": None, PAIRING_ID: None, UNPAIRED: None})
 
     @classmethod
-    def set_pinned_primary(cls, node_id: str, replacing: bool = False) -> None:
+    def set_pinned_primary(cls, node_id: str, retiring: dict[str, Any] | None = None) -> None:
         """Makes this node a secondary of the primary with `node_id`."""
         changes: dict[str, Any] = {"auth": None, "primary": node_id, "former_primary": None}
-        if replacing:
+        if retiring is not None:
             # One rename commits the choice and ends the old pairing. Advertise after cleanup.
-            cls._replace({**changes, PAIRING_ID: None})
+            cls._replace({**changes, PAIRING_ID: None, "retiring_primary": retiring})
         else:
             cls._write(changes)
 

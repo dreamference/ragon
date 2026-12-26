@@ -108,6 +108,7 @@ class NodeAdminRuntime:
         from dreamference.node.node_leave import NodeLeave
         from dreamference.node.node_primary_only import CLOSED, NodePrimaryOnly
 
+        NodeLeave.finish_retirement(path)
         follows = NodeSettings.pinned_primary()
         same = (
             (not NodeSettings.auth_primary() and follows == primary)

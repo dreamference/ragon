@@ -9,7 +9,9 @@ Named files are deleted, never a folder: the folders also hold the owner's own s
 settings and models. Afterwards the machine is a node that is not paired (OP39).
 """
 
+import hashlib
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -25,6 +27,7 @@ from dreamference.node.cluster_tls import (
 from dreamference.node.node_certificate_receiver import PENDING_KEY, NodeCertificateReceiver
 from dreamference.node.node_settings import PAIRING_ID, NodeSettings
 
+UNKNOWN_PRIMARY: Final = "unknown"
 OTHER_PAIRING: Final[str] = "this node was paired again since"
 # Short, for the primary shows the end of what the node said, and asks again by itself.
 STAGE_UNPROVEN: Final[str] = (
@@ -93,30 +96,91 @@ class NodeLeave:
         from dreamference.node.node_serve import NodeServe
 
         waited = NodeSettings.unpaired()
-        NodeSettings.set_pinned_primary(primary, replacing=True)
-        pending: list[str] = []
-        for path in (*cls.files(former), pin):
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as error:
-                pending.append(f"remove {path} ({error})")
-        if certified:
-            # Provisional SSH keys hand over only when the replacement pairing confirms.
-            try:
-                NodeServe.revoke_all()
-            except OSError as error:
-                tags = ", ".join(NodeServe.paired_keys())
-                pending.append(
-                    f"old SSH pairing cleanup ({error}); run `ragon-admin node authorize"
-                    f" --revoke-push TAG` for each remaining tag ({tags})"
-                )
-        if waited:
-            try:
+        files = {
+            path.name: stamp
+            for path in (*cls.files(former), pin)
+            if (stamp := cls._stamp(path)) is not None
+        }
+        with NodeServe.keys_lock():
+            keys = NodeServe.paired_keys()
+            tokens = NodeServe.token_tags()
+            tags = sorted(tag for tag in keys.keys() | tokens if keys.get(tag) != primary)
+            record = {
+                "primary": former or UNKNOWN_PRIMARY,
+                "certified": certified,
+                "tags": tags,
+                "files": files,
+            }
+            NodeSettings.set_pinned_primary(primary, retiring=record)
+        try:
+            cls.finish_retirement(pin)
+        finally:
+            if waited:
                 NodeSettings.waiting_changed()
+
+    @staticmethod
+    def _stamp(path: Path) -> str | None:
+        """Identifies the credential at the switch without storing its contents."""
+        try:
+            with path.open("rb") as handle:
+                info = os.fstat(handle.fileno())
+                digest = hashlib.sha256(handle.read()).hexdigest()
+                return f"{info.st_dev}:{info.st_ino}:{digest}"
+        except FileNotFoundError:
+            return None
+
+    @classmethod
+    def resume_switch(cls) -> None:
+        """Resumes an interrupted role choice before discovery of another primary."""
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        if NodeSettings.retirement() is not None:
+            with NodeAdminRuntime.pin_lock() as pin:
+                cls.finish_retirement(pin)
+
+    @classmethod
+    def finish_retirement(cls, pin: Path) -> None:
+        """Under the pin lock, finish the previous switch before another role decision."""
+        from dreamference.node.node_serve import NodeServe
+
+        record = NodeSettings.retirement()
+        if record is None:
+            return
+        former = record["primary"]
+        target = NodeSettings.pinned_primary()
+        faults = cls._retire_files(pin, former, record["files"])
+        # Provisional keys hand over when the new pairing confirms (#1559).
+        for tag in record["tags"] if record["certified"] else []:
+            try:
+                NodeServe.retire_tag(tag, target)
+            except (OSError, ValueError) as error:
+                faults.append(f"{tag} ({error})")
+        try:
+            if not faults:
+                NodeSettings.write_value("retiring_primary", None)
+                return
+        except OSError as error:
+            faults.append(str(error))
+        tags = ", ".join(record["tags"]) or "no SSH tag"
+        raise OSError(
+            f"Previous primary {former} may still be let in ({tags}): {', '.join(faults)}. "
+            f"Run `ragon-admin node primary {target}` again."
+        )
+
+    @classmethod
+    def _retire_files(cls, pin: Path, former: str, stamps: dict[str, str]) -> list[str]:
+        faults = []
+        paths = [*cls.files("" if former == UNKNOWN_PRIMARY else former), pin]
+        for path in paths:
+            stamp = stamps.get(path.name)
+            try:
+                if stamp and cls._stamp(path) == stamp:
+                    path.unlink(missing_ok=True)
+                if stamp and cls._stamp(path) == stamp:
+                    faults.append(path.name)
             except OSError as error:
-                pending.append(f"restart this node's web service ({error})")
-        if pending:
-            raise OSError(", ".join(pending))
+                faults.append(f"{path.name} ({error})")
+        return faults
 
     @classmethod
     def leave(cls, pin: Path, key_tag: str) -> None:
@@ -135,6 +199,7 @@ class NodeLeave:
         """
         from dreamference.node.node_serve import NodeServe
 
+        cls.finish_retirement(pin)
         with NodeServe.stage_ended(key_tag):
             cls._forget_cluster(pin)
             NodeSettings.set_pairing("")
@@ -193,6 +258,7 @@ class NodeLeave:
         try:
             sent = json.loads(source.read(MAX_BYTES))
             with NodeAdminRuntime.pin_lock() as pin:
+                cls.finish_retirement(pin)
                 # Without a pin and a role this node has left already, but for the caller's own
                 # SSH key, which any caller may give up (`unpair`).
                 if (

@@ -743,6 +743,45 @@ class NodeServe:
             return True
 
     @classmethod
+    def token_tags(cls) -> set[str]:
+        """Reads the tags with a wipe token while the caller owns the keys lock."""
+        try:
+            lines = cls.wipe_tokens().read_text().splitlines()
+        except FileNotFoundError:
+            return set()
+        return {line.partition(" ")[0] for line in lines if line}
+
+    @classmethod
+    def retire_tag(cls, tag: str, primary: str | None) -> None:
+        """Retires the token and SSH line independently, preserving the replacement pairing."""
+        with cls.keys_lock():
+            keys = cls.paired_keys()
+            if tag in keys and keys[tag] == primary:
+                return
+            failures = []
+            try:
+                cls._drop_wipe_token(tag, remove_empty=True)
+            except OSError as error:
+                failures.append(str(error))
+        if tag in keys:
+            try:
+                cls._retire_key(tag, primary)
+            except OSError as error:
+                failures.append(str(error))
+        with cls.keys_lock():
+            keys = cls.paired_keys()
+            if tag in keys and keys[tag] == primary:
+                return
+            if tag in keys or tag in cls.token_tags():
+                raise OSError(", ".join(failures) or "pairing is still authorized")
+
+    @classmethod
+    def _retire_key(cls, tag: str, primary: str | None) -> None:
+        with cls.stage_ended(tag), cls.keys_lock():
+            if cls.paired_keys().get(tag) != primary:
+                cls._drop_authorized_key(tag)
+
+    @classmethod
     def revoke_all(cls) -> int:
         """Removes every pairing key of this node, staged ones included; the user's own lines stay.
 
@@ -789,14 +828,16 @@ class NodeServe:
         return True
 
     @classmethod
-    def _drop_wipe_token(cls, tag: str) -> None:
+    def _drop_wipe_token(cls, tag: str, *, remove_empty: bool = False) -> None:
         with cls.keys_lock():
             path = cls.wipe_tokens()
             if not path.is_file():
                 return
             lines = path.read_text().splitlines(keepends=True)
             kept = [line for line in lines if not line.startswith(f"{tag} ")]
-            if kept != lines:
+            if remove_empty and kept != lines and not kept:
+                path.unlink()
+            elif kept != lines:
                 staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
                 staging.write_text("".join(kept))
                 staging.chmod(0o600)
