@@ -11,6 +11,7 @@ import json
 import sys
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Final
 
 from dreamference.accounts.accounts_error import AccountsError
@@ -77,11 +78,18 @@ class AccountsMigrate:
         """Changes the role and reports when the previous Admin pairing was cleared."""
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
+        with NodeAdminRuntime.pin_lock() as pin:
+            cls._choose_under_lock(primary, pin)
+
+    @classmethod
+    def _choose_under_lock(cls, primary: str | None, pin: Path) -> None:
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
         try:
             former = NodeAdminRuntime.followed()
         except ValueError:
             former = ""
-        if NodeAdminRuntime.choose_primary(primary):
+        if NodeAdminRuntime.choose_under_lock(primary, pin):
             remedy = f" Pair this node again from {primary}." if primary else ""
             cls._say(f"Admin pairing from the old primary is cleared.{remedy}")
         # From here on the node follows the new one, and refuses nothing that would say this.
@@ -224,6 +232,7 @@ class AccountsMigrate:
                 fetched, belongs to another node, or differs from the pinned one.
         """
         from dreamference.accounts.accounts_secondary import AccountsSecondary
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
         from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
         name = entry.get("name") or entry.get("node") or "?"
@@ -239,19 +248,20 @@ class AccountsMigrate:
             fingerprint = ModelGateTls.fingerprint(pem)
         except (OSError, ValueError) as error:
             raise AccountsError(f"The CA of {name} could not be pinned: {error}.") from error
-        path = AccountsSecondary.ca_path(node_id)
-        if path.is_file() and path.read_bytes().strip() != pem.strip():
-            raise AccountsError(
-                f"The certificate of {name} has changed. If the node was set up again, remove"
-                f" {path} and run this again."
-            )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.is_file():  # What a pin now gone had proven counts for nothing.
-            AccountsSecondary.machine_ca_path(node_id).unlink(missing_ok=True)
-        path.write_bytes(pem)
-        cls.register_node_key(entry, node_id)
-        cls.choose_primary(node_id)
-        ClusterName.remember(entry.get(CLUSTER_RECORD))
+        with NodeAdminRuntime.pin_lock() as pin:
+            path = AccountsSecondary.ca_path(node_id)
+            if path.is_file() and path.read_bytes().strip() != pem.strip():
+                raise AccountsError(
+                    f"The certificate of {name} has changed. If the node was set up again, remove"
+                    f" {path} and run this again."
+                )
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.is_file():  # What a pin now gone had proven counts for nothing.
+                AccountsSecondary.machine_ca_path(node_id).unlink(missing_ok=True)
+                ModelGateTls.write_private(path, pem)
+            cls._choose_under_lock(node_id, pin)
+            cls.register_node_key(entry, node_id)
+            ClusterName.remember(entry.get(CLUSTER_RECORD))
         cls.advertise()
         cls.follow_role()
         return fingerprint

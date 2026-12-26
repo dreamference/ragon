@@ -130,7 +130,7 @@ class NodePrimaryOnly:
 
         if GATE_DIR.is_dir():
             tried(ModelGate.write_node_info)
-        if on != closed:
+        if on != closed or reconcile:
             tried(NodeSettings.advertise)  # as a node of that primary, or as a machine of its own
         tried(move_search, SEARCH_LEFT_OPEN if on else SEARCH_LEFT_CLOSED)
         if not faults and (moved or on != closed):

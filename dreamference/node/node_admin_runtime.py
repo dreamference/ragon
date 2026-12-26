@@ -99,48 +99,64 @@ class NodeAdminRuntime:
     @classmethod
     def choose_primary(cls, primary: str | None) -> bool:
         """Sets the chosen role. Clears prior Admin trust before a role change can take effect."""
+        with cls.pin_lock() as path:
+            return cls.choose_under_lock(primary, path)
+
+    @classmethod
+    def choose_under_lock(cls, primary: str | None, path: Path) -> bool:
+        """Changes the local membership while the caller owns the Admin pin lock."""
         from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
         from dreamference.node.node_leave import NodeLeave
         from dreamference.node.node_primary_only import CLOSED, NodePrimaryOnly
 
-        with cls.pin_lock() as path:
-            follows = NodeSettings.pinned_primary()
-            same = (
-                (not NodeSettings.auth_primary() and follows == primary)
-                if primary
-                else (NodeSettings.auth_primary() and not follows)
-            )
+        follows = NodeSettings.pinned_primary()
+        same = (
+            (not NodeSettings.auth_primary() and follows == primary)
+            if primary
+            else (NodeSettings.auth_primary() and not follows)
+        )
+        cleared = False
+        bound = ""
+        if path.exists():
+            try:
+                bound, _ = cls.read_pin(path)
+            except ValueError:
+                bound = ""
+            if primary and primary == bound and NodeSettings.primary_unchosen():
+                same = True
+            cleared = not same or bool(primary and bound and bound != primary)
+        certified = NodePrimaryOnly.on() or NodeSettings.read_value(CLOSED) is True
+        if primary and certified and (cleared or not same):
+            former = bound or follows or cls._primary_from_pairing_keys()
+            if former != primary:
+                NodeLeave.change_primary(path, former, primary)
+                return True
+            same = True
             cleared = False
-            if path.exists():
-                try:
-                    bound, _ = cls.read_pin(path)
-                except ValueError:
-                    bound = ""
-                if primary and primary == bound and NodeSettings.primary_unchosen():
-                    same = True
-                cleared = not same or bool(primary and bound and bound != primary)
-            if (
-                primary is None
-                and not same
-                and (
-                    cleared
-                    or follows
-                    or NodeSettings.unpaired()
-                    or NodePrimaryOnly.on()
-                    or NodeSettings.read_value(CLOSED) is True
-                )
-            ):
-                NodeLeave.end_for_primary(path)
-            elif cleared:
-                NodeCertificateReceiver.remove()  # the old primary's port closes with its trust
-                path.unlink()
-            if cleared or not same:
-                NodeSettings.set_pairing("")
-            if primary:
-                NodeSettings.set_pinned_primary(primary)
-            else:
-                NodeSettings.set_self_primary()
-            return cleared
+        if (
+            primary is None
+            and not same
+            and (cleared or follows or NodeSettings.unpaired() or certified)
+        ):
+            NodeLeave.end_for_primary(path)
+        elif cleared:
+            NodeCertificateReceiver.remove()  # the old primary's port closes with its trust
+            path.unlink()
+        if cleared or not same:
+            NodeSettings.set_pairing("")
+        if primary:
+            NodeSettings.set_pinned_primary(primary)
+        else:
+            NodeSettings.set_self_primary()
+        return cleared
+
+    @staticmethod
+    def _primary_from_pairing_keys() -> str:
+        """A roleless member that lost its Admin pin may still have the primary's named SSH key."""
+        from dreamference.node.node_serve import NodeServe
+
+        named = {name for name in NodeServe.paired_keys().values() if name}
+        return named.pop() if len(named) == 1 else ""
 
     @staticmethod
     def followed() -> str:

@@ -513,6 +513,15 @@ def test_a_paired_node_that_gives_no_answer_on_the_link_is_not_verified(provisio
 # -- a machine of its own that `ragon-admin node add` paired (ragon-tracker #3746) --------------------
 
 
+def member_key(body, primary, member):
+    der = (
+        rsa.generate_private_key(65537, 2048)
+        .public_key()
+        .public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    )
+    return f"ssh-ed25519 {body} {PIN_COMMENT}:{primary}:{member}:{base64.b64encode(der).decode()}"
+
+
 @pytest.fixture
 def added(machine, monkeypatch, capsys):
     """What `node add` on the primary leaves on a machine that waited for nobody.
@@ -522,13 +531,8 @@ def added(machine, monkeypatch, capsys):
     """
     monkeypatch.setattr(AccountsService, "follow_role", classmethod(lambda cls: False))
     NodeSettings._write({"advertise": True})
-    der = (
-        rsa.generate_private_key(65537, 2048)
-        .public_key()
-        .public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-    )
     own = NodeIdentity.ensure()
-    key = f"ssh-ed25519 AAAA {PIN_COMMENT}:{PRIMARY}:{own}:{base64.b64encode(der).decode()}"
+    key = member_key("AAAA", PRIMARY, own)
     tag = NodeServe.key_tag(key)
     assert NodeServe.authorize(key) and NodeServe.serve("info", key_tag=tag) == 0
     assert not NodePrimaryOnly.on(), "without the certificate the pairing is half done"
@@ -877,21 +881,26 @@ def primary_ca(tmp_path_factory):
     ).read_bytes()
 
 
+@pytest.fixture(params=[False, True], ids=["roleless", "secondary"])
+def certified_member(added, request):
+    if request.param:
+        NodeSettings.set_pinned_primary(PRIMARY)
+    return added
+
+
 @pytest.mark.parametrize(
     "missing",
     [None, "pin", NODE_FILE, "node.key", TRUST_FILE, PAIRED_FILE, "service-key", "ports_closed"],
 )
-@pytest.mark.parametrize("secondary", [False, True])
 def test_switch_primary_ends_the_certified_pairing(
-    machine, added, gate, monkeypatch, primary_ca, missing, secondary
+    machine, certified_member, gate, monkeypatch, primary_ca, missing
 ):
     from dreamference.accounts.accounts_secondary import AccountsSecondary
     from dreamference.node.service_key import ServiceKey
     from dreamference.vllm_server.model_gate_report import ModelGateReport
 
     new = "22222222-3333-4444-8555-666666666666"
-    if secondary:
-        NodeSettings.set_pinned_primary(PRIMARY)
+    added = certified_member
     folder = ClusterTls.directory()
     (folder / "node.key").touch()
     ServiceKey.write("sk-ragon-old")
@@ -940,7 +949,7 @@ def test_switch_primary_ends_the_certified_pairing(
             await listener.wait_closed()
 
     asyncio.run(close_existing_listener())
-    assert NodeServe.authorize(added.key.replace(PRIMARY, new))
+    assert NodeServe.authorize(member_key("BBBB", new, added.own))
     assert NodeAdminRuntime.read_pin(pin)[0] == new
 
 

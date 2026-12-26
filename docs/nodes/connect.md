@@ -246,6 +246,10 @@ signing key, it cannot verify the removal. The primary reports that the node did
 keeps its pairing key. To make the node a primary of its own, run `ragon-admin node primary --self`
 on that machine.
 
+To move a paired node to another primary, run `ragon-admin node primary <new-primary>` on the node,
+then pair it from the new primary. The change removes the old pairing and registers a service key
+with the new primary. Choosing the same primary again keeps the existing pairing.
+
 ### What goes away in 0.9.13
 
 `ragon-admin node add`, `ragon-admin node provision` and pairing a node through `ragon-admin remote

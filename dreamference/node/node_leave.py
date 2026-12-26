@@ -64,27 +64,52 @@ class NodeLeave:
         ]
 
     @classmethod
-    def clear_credentials(cls, pin: Path) -> None:
+    def clear_credentials(cls, pin: Path, primary: str = "") -> None:
         """Deletes the old cluster's credentials while the caller still holds its pin lock."""
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
-        primary = NodeSettings.pinned_primary()
+        primary = primary or NodeSettings.pinned_primary() or ""
         if not primary and pin.is_file():
             try:
                 primary = NodeAdminRuntime.read_pin(pin)[0]
             except ValueError:
-                primary = None
-        for path in cls.files(primary or ""):
+                primary = ""
+        for path in cls.files(primary):
             path.unlink(missing_ok=True)
 
     @classmethod
-    def end_for_primary(cls, pin: Path) -> None:
-        """Ends incoming pairings before a local promotion or a move's final seal."""
+    def end_for_primary(cls, pin: Path, former: str = "") -> None:
+        """Ends incoming pairings before switching primaries, promoting or sealing a move."""
         from dreamference.node.node_serve import NodeServe
 
         NodeServe.revoke_all()
-        cls.clear_credentials(pin)
+        cls.clear_credentials(pin, former)
         pin.unlink(missing_ok=True)
+
+    @classmethod
+    def change_primary(cls, pin: Path, former: str, primary: str) -> None:
+        """Ends a certified membership under the pin lock, restoring it if the change fails."""
+        from dreamference.node.node_serve import NodeServe
+        from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+        paths = [
+            *cls.files(former),
+            pin,
+            NodeSettings.path(),
+            NodeServe.authorized_keys(),
+            NodeServe.wipe_tokens(),
+        ]
+        before = {path: path.read_bytes() for path in paths if path.is_file()}
+        try:
+            cls.end_for_primary(pin, former)
+            NodeSettings.set_pairing("")
+            NodeSettings.set_pinned_primary(primary)
+        except BaseException:
+            for path, data in before.items():
+                if not path.is_file() or path.read_bytes() != data:
+                    ModelGateTls.write_private(path, data)
+            NodeSettings.put_back()
+            raise
 
     @classmethod
     def leave(cls, pin: Path, key_tag: str) -> None:
