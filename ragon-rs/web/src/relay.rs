@@ -993,11 +993,10 @@ impl Tab {
             // Held until the answer is sent: an approval is for what its card showed (`seen`), by the
             // last message the server wrote. A refused one leaves the request waiting.
             let asked = self.shared.asked.lock().unwrap_or_else(|p| p.into_inner());
-            // A phone bridge writes its question from the request and sends no `seen`. It too grants no
-            // permissions beside a word of refusal.
+            // A phone bridge writes its question from the request and sends no `seen`. Its answer too holds
+            // only the fields that the request that waits takes.
             let bridge = self.shared.bridge && message.get("seen").is_none();
-            let mixed = |why: &str| why == MISFIT && message.pointer("/result/permissions").is_some();
-            if let Some(refused) = asked.refusal(&message).filter(|why| !bridge || mixed(why)) {
+            if let Some(refused) = asked.refusal(&message).filter(|why| !bridge || *why == MISFIT) {
                 return Err(refused.into());
             }
             let mut answer = message;

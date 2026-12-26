@@ -7,7 +7,7 @@
   const APPROVALS = ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"];
   // The agent's other questions: this page has no form for them, so it says that the session waits.
   const ELSEWHERE = ["item/permissions/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request"];
-  const MAX_FRAME = 1 << 20, MAX_THREADS = 64, MAX_PENDING = 128, MAX_LOG = 64 << 10, MAX_ITEMS = 64;
+  const MAX_FRAME = 1 << 20, MAX_THREADS = 64, MAX_PENDING = 128, MAX_LOG = 64 << 10, MAX_ITEMS = 64, MAX_ENDED = 16384;
   let connection = null, stopped = "";
   // The public front's CSRF value: it goes with everything that changes something and, as a
   // subprotocol, with the socket. The other routes have none.
@@ -171,9 +171,17 @@
   // says, readable or null, and its state, running, over or unreadable (none was told by a list of
   // changes alone). An approval keeps what its item said when it was asked: the agent fixes what it
   // will do before it asks, so a later message can only withdraw that; then only declining stays
-  // possible. The relay follows the same connection and checks an approval again as it passes it on.
-  const items = new Map(), asked = new Map();
-  let changes = 0;
+  // possible. One that is over begins again only as the same kind of item that says what it said last
+  // (`last`). An item there is no place for is kept in `ended` by its id and how it is closed; when not
+  // even that is possible (`lost`), one that is not known may be over. The relay follows the same
+  // connection and checks an approval again as it passes it on.
+  const items = new Map(), ended = new Map(), asked = new Map();
+  let changes = 0, lost = false;
+  const only = (state) => ({ evidence: null, state, kind: "other", last: null });
+  const knownOf = (key) => items.get(key) ?? (ended.has(key) ? only(ended.get(key)) : lost ? only("unreadable") : undefined);
+  const kindOf = (item) => item.type === "commandExecution" ? "command" : item.type === "fileChange" ? "changes" : "other";
+  const misses = (method, kind) => kind !== (method === "item/fileChange/requestApproval" ? "changes" : "command");
+  const isClosed = (state) => state === "over" || state === "unreadable";
   const idOf = (v) => typeof v === "string" ? v : "";
   // The only place that decides whether an item can be read; undefined for a kind no request asks about.
   function evidenceOf(item) {
@@ -190,27 +198,37 @@
     over: "The agent says that this step is already over, so it can only be declined.",
     unreadable: "The agent did not say that this step is in progress, so it can only be declined.",
   };
-  const UNREAD = { evidence: null, state: "unreadable" };
   function end(key) { if (asked.delete(key)) changes++; }
   // News of the item these requests are about: what they showed goes when it says otherwise, and one that is closed stays so.
-  function withdraw(from, evidence, closed) {
+  function withdraw(from, evidence, closed, kind) {
     for (const entry of asked.values()) {
       if (!from(entry)) continue;
-      const otherwise = entry.evidence && !same(entry.evidence, evidence), closes = closed && !entry.closed;
+      const why = closed ?? (kind && misses(entry.method, kind) ? "unreadable" : undefined);
+      const otherwise = entry.evidence && !same(entry.evidence, evidence), closes = why && !entry.closed;
       if (otherwise) entry.evidence = null;
-      if (closes) entry.closed = closed;
+      if (closes) entry.closed = why;
       if (otherwise || closes) changes++;
     }
   }
+  function forget(key, state) {
+    if (!ended.has(key) && ended.size >= MAX_ENDED) lost = true;
+    else ended.set(key, state);
+  }
   function keep(key, known) {
     items.delete(key); items.set(key, known);
-    if (items.size > MAX_ITEMS) items.delete(items.keys().next().value);
+    if (items.size <= MAX_ITEMS) return;
+    // The oldest that is not in progress goes first.
+    const gone = [...items].find(([, { state }]) => state !== "running")?.[0] ?? items.keys().next().value, { state } = items.get(gone);
+    items.delete(gone);
+    forget(gone, isClosed(state) ? state : "unreadable");
   }
   // Nothing is known any more of the items this names; an empty name is any.
   function unread(t, turn, item) {
     const about = (of, on, id) => (!t || of === t) && (!turn || !on || on === turn) && (!item || !id || id === item);
-    for (const key of items.keys()) if (about(...JSON.parse(key))) items.set(key, UNREAD);
-    if (t && turn && item) keep(JSON.stringify([t, turn, item]), UNREAD);
+    const not = (known) => ({ ...known, evidence: null, state: "unreadable" });
+    for (const [key, known] of items) if (about(...JSON.parse(key))) items.set(key, not(known));
+    const key = JSON.stringify([t, turn, item]);
+    if (t && turn && item) keep(key, not(knownOf(key) ?? only()));
     withdraw((e) => about(e.thread, e.turn, e.item), null, "unreadable");
   }
   // `said`: the state its message gives the item ("over", or "none" for a list of changes), where the item's own does not count.
@@ -218,18 +236,35 @@
     const id = isObject(item) ? idOf(item.id) : "";
     // One that does not say whose it is may be about any.
     if (!t || !turn || !id) return unread(t, turn, id);
-    const key = JSON.stringify([t, turn, id]), known = items.get(key);
-    const read = evidenceOf(item);
-    if (read === undefined && known === undefined) return;
-    let evidence = read ?? null;
-    let state = said === "none" ? known?.state : said ?? (read === undefined ? "unreadable" : stateOf(item));
-    if (snapshot && known !== undefined) {
+    const key = JSON.stringify([t, turn, id]), known = knownOf(key), typed = typeof item.type === "string";
+    // One that does not say its kind is taken for the one it was.
+    const kind = typed ? kindOf(item) : known?.kind ?? "other";
+    const about = (e) => e.thread === t && e.turn === turn && e.item === id;
+    if (typed && kind === "other" && (!known || known.kind === "other")) {
+      if (!known) forget(key);
+      return withdraw(about, null, isClosed(known?.state) ? known.state : undefined, kind);
+    }
+    let evidence = evidenceOf(item) ?? null;
+    let state = said === "none" ? known?.state : said ?? stateOf(item);
+    let last = evidence ?? known?.last ?? null;
+    // Whether this can be the one that was known: what it says now is what it said last, or cannot be read.
+    const itself = known && known.last !== null && (evidence === null || same(known.last, evidence));
+    if (known && known.kind !== kind) {
+      // Another kind of item under the id is another operation.
+      state = known.state === "over" || state === "over" ? "over" : "unreadable";
+      last = null;
+    } else if (known && snapshot) {
       if (!same(known.evidence, evidence)) evidence = null;
       // From before what is known, or after: an end stays one, and nothing else makes up for a state that is not known.
       if (known.state !== undefined && known.state !== state) state = known.state === "over" || state === "over" ? "over" : "unreadable";
+      last = itself ? known.last : null;
+    } else if (isClosed(known?.state)) {
+      // It begins again only as what it was: the agent asks again about a command that the sandbox refused.
+      if (state === "running" && !(itself && evidence)) state = known.state;
+      last = itself ? known.last : null;
     }
-    keep(key, { evidence, state });
-    withdraw((e) => e.thread === t && e.turn === turn && e.item === id, evidence, state === "running" ? undefined : state);
+    keep(key, { evidence, state, kind, last });
+    withdraw(about, evidence, isClosed(state) ? state : undefined, kind);
   }
   // Takes in one message. Returns the ids of the approvals a newer request took the place of.
   function take(m) {
@@ -254,12 +289,12 @@
       if (other === key || !named || e.thread !== t || e.turn !== turn || e.named !== named) continue;
       end(other); ended.push(JSON.parse(other));
     }
-    const known = t && turn && item ? items.get(JSON.stringify([t, turn, item])) : undefined, now = known?.evidence;
+    const known = t && turn && item ? knownOf(JSON.stringify([t, turn, item])) : undefined, now = known?.evidence;
     // Sent again as it was (a session opened again): what was withdrawn stays so.
     const evidence = again && before.evidence !== undefined ? (same(before.evidence, now) ? before.evidence : null) : now;
     // The agent says that a change began before it asks about it: one it only listed is not known to be in progress.
     const state = known?.state ?? (known && method === "item/fileChange/requestApproval" ? "unreadable" : undefined);
-    const closed = (again ? before.closed : undefined) ?? (state === "running" ? undefined : state);
+    const closed = (again ? before.closed : undefined) ?? (isClosed(state) ? state : known && misses(method, known.kind) ? "unreadable" : undefined);
     if (!again || !same(before.evidence, evidence) || before.closed !== closed) changes++;
     asked.set(key, { method, params: p, thread: t, turn, item, named, evidence, closed });
     return ended;

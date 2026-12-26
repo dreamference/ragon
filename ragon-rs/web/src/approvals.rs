@@ -21,8 +21,11 @@ const FILE_CHANGE: &str = "item/fileChange/requestApproval";
 const PERMISSIONS: &str = "item/permissions/requestApproval";
 const APPROVALS: &[&str] = &[COMMAND, FILE_CHANGE, PERMISSIONS, "execCommandApproval", "applyPatchApproval"];
 const PATCHED: &str = "item/fileChange/patchUpdated";
-/// Items kept for the requests that may name them: the newest.
+/// Items kept with what they say, for the requests that may name them: the newest, and those in
+/// progress before the others.
 const MAX_ITEMS: usize = 256;
+/// Items kept by their id alone, once they are not among those: that one is over must not be forgotten.
+const MAX_ENDED: usize = 65536;
 
 /// The refusal of an approval of what is not asked any more; the desktop app says the same.
 pub const CHANGED: &str = "this request has changed since it was shown";
@@ -42,14 +45,56 @@ enum State {
     Unreadable,
 }
 
+/// The kinds of item a request asks about, and every other one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Command,
+    Changes,
+    Other,
+}
+
+impl Kind {
+    /// `None` when the item does not say it.
+    fn of(item: &Value) -> Option<Self> {
+        item.get("type").and_then(Value::as_str).map(|name| match name {
+            "commandExecution" => Self::Command,
+            "fileChange" => Self::Changes,
+            _ => Self::Other,
+        })
+    }
+
+    /// Whether a request of this method cannot be about such an item. One for permissions can be about any.
+    fn misses(self, method: &str) -> bool {
+        (method == COMMAND && self != Self::Command) || (method == FILE_CHANGE && self != Self::Changes)
+    }
+}
+
 /// What is known of an item: what it says, and its state; none was told by a list of changes alone.
 #[derive(Clone)]
 struct Known {
     evidence: Evidence,
     state: Option<State>,
+    kind: Kind,
+    /// What it said when it could last be read: one that is over begins again only as this; `None`: as nothing.
+    last: Evidence,
 }
 
-const UNREAD: Known = Known { evidence: None, state: Some(State::Unreadable) };
+impl Known {
+    /// An item of which only this much is known.
+    fn only(state: Option<State>) -> Self {
+        Self { evidence: None, state, kind: Kind::Other, last: None }
+    }
+
+    /// The same item, once a message about it could not be read.
+    fn unread(self) -> Self {
+        Self { evidence: None, state: Some(State::Unreadable), ..self }
+    }
+
+    /// Its state, when that is not in progress.
+    fn closed(&self) -> Option<State> {
+        self.state.filter(|state| *state != State::Running)
+    }
+}
 
 /// What a message says of the state of its item.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,6 +141,11 @@ impl Ended {
 pub struct Asked {
     /// The newest message of each item, oldest first.
     items: Vec<(Key, Known)>,
+    /// The items that `items` has no place for, each with how it is closed; `None` for one of another
+    /// kind than a request asks about.
+    ended: HashMap<Key, Option<State>>,
+    /// Not even all ids could be kept: an item that is not known may be one that is over.
+    lost: bool,
     /// The approvals waiting, by request id (JSON text), whatever their thread.
     waiting: HashMap<String, Waiting>,
 }
@@ -136,17 +186,16 @@ fn operation(change: &Value) -> Option<Value> {
     Some(said)
 }
 
-/// What an item says; `None` for a kind no request asks about. The only place that decides whether
-/// an item can be read.
-fn evidence_of(item: &Value) -> Option<Evidence> {
-    match item.get("type").and_then(Value::as_str) {
-        Some("commandExecution") => Some(item.get("command").filter(|command| command.is_string()).map(|command| json!({ "command": command }))),
-        Some("fileChange") => {
-            let changes = item.get("changes").and_then(Value::as_array).filter(|changes| !changes.is_empty());
-            Some(changes.and_then(|changes| changes.iter().map(operation).collect::<Option<Vec<Value>>>()).map(|changes| json!({ "changes": changes })))
+/// What an item says; `None` when it cannot be read, or is of a kind no request asks about. The only
+/// place that decides whether an item can be read.
+fn evidence_of(item: &Value) -> Evidence {
+    match Kind::of(item)? {
+        Kind::Command => item.get("command").filter(|command| command.is_string()).map(|command| json!({ "command": command })),
+        Kind::Changes => {
+            let changes = item.get("changes").and_then(Value::as_array).filter(|changes| !changes.is_empty())?;
+            changes.iter().map(operation).collect::<Option<Vec<Value>>>().map(|changes| json!({ "changes": changes }))
         }
-        Some(_) => None,
-        None => Some(None),
+        Kind::Other => None,
     }
 }
 
@@ -185,8 +234,7 @@ fn refuses(method: &str, answer: &Value) -> bool {
 
 impl Asked {
     pub fn clear(&mut self) {
-        self.items.clear();
-        self.waiting.clear();
+        *self = Self::default();
     }
 
     /// Takes in one message of the server, in the order they came. Returns the approvals that a newer
@@ -205,8 +253,9 @@ impl Asked {
         Vec::new()
     }
 
-    fn known(&self, key: &Key) -> Option<&Known> {
-        self.items.iter().find(|(of, _)| of == key).map(|(_, known)| known)
+    fn known(&self, key: &Key) -> Option<Known> {
+        let kept = self.items.iter().find(|(of, _)| of == key).map(|(_, known)| known.clone());
+        kept.or_else(|| self.ended.get(key).map(|state| Known::only(*state))).or_else(|| self.lost.then(|| Known::only(Some(State::Unreadable))))
     }
 
     fn ask(&mut self, id: &Value, method: &str, params: &Value) -> Vec<Ended> {
@@ -232,10 +281,12 @@ impl Asked {
                 !replaced
             });
         }
-        let known = self.known(&item).cloned();
+        let named = !item.0.is_empty() && !item.1.is_empty() && !item.2.is_empty();
+        let known = if named { self.known(&item) } else { None };
         // The app-server says that a change began before it asks about it: one it only listed is not known to be in progress.
         let state = known.as_ref().and_then(|known| known.state.or((method == FILE_CHANGE).then_some(State::Unreadable)));
-        let closed = before.as_ref().and_then(|before| before.closed).or(state.filter(|state| *state != State::Running));
+        let missed = known.as_ref().is_some_and(|known| known.kind.misses(method)).then_some(State::Unreadable);
+        let closed = before.as_ref().and_then(|before| before.closed).or(state.filter(|state| *state != State::Running)).or(missed);
         let now = known.map(|known| known.evidence);
         // Sent again as it was (a thread opened again): what was withdrawn stays so.
         let evidence = match before.and_then(|before| before.evidence) {
@@ -304,35 +355,70 @@ impl Asked {
             return self.unread(thread, turn, id);
         }
         let key: Key = (thread.to_string(), turn.to_string(), id.to_string());
-        let known = self.known(&key).cloned();
-        let read = evidence_of(item);
-        if read.is_none() && known.is_none() {
-            return;
+        let known = self.known(&key);
+        // One that does not say its kind is taken for the one it was.
+        let typed = Kind::of(item);
+        let kind = typed.or(known.as_ref().map(|known| known.kind)).unwrap_or(Kind::Other);
+        if typed == Some(Kind::Other) && known.as_ref().is_none_or(|known| known.kind == Kind::Other) {
+            if known.is_none() {
+                self.forget(key.clone(), None);
+            }
+            return self.withdraw(|entry| entry.key == key, &None, known.and_then(|known| known.closed()), Some(kind));
         }
+        let mut evidence = evidence_of(item);
         let mut state = match said {
             Said::Nothing => known.as_ref().and_then(|known| known.state),
             Said::End => Some(State::Over),
-            Said::Status | Said::Snapshot => Some(if read.is_some() { state_of(item) } else { State::Unreadable }),
+            Said::Status | Said::Snapshot => Some(state_of(item)),
         };
-        let mut evidence = read.flatten();
-        if let Some(known) = known.filter(|_| said == Said::Snapshot) {
-            if known.evidence != evidence {
-                evidence = None;
-            }
-            // An end stays one, and nothing else makes up for a state that is not known.
-            if known.state.is_some() && known.state != state {
-                state = Some(if known.state == Some(State::Over) || state == Some(State::Over) { State::Over } else { State::Unreadable });
+        let mut last = evidence.clone().or(known.as_ref().and_then(|known| known.last.clone()));
+        if let Some(known) = known {
+            let over = known.state == Some(State::Over) || state == Some(State::Over);
+            // Whether this can be the one that was known: what it says now is what it said last, or cannot be read.
+            let itself = known.last.is_some() && (evidence.is_none() || known.last == evidence);
+            if known.kind != kind {
+                // Another kind of item under the id is another operation.
+                state = Some(if over { State::Over } else { State::Unreadable });
+                last = None;
+            } else if said == Said::Snapshot {
+                if known.evidence != evidence {
+                    evidence = None;
+                }
+                // An end stays one, and nothing else makes up for a state that is not known.
+                if known.state.is_some() && known.state != state {
+                    state = Some(if over { State::Over } else { State::Unreadable });
+                }
+                last = known.last.filter(|_| itself);
+            } else if let Some(closed) = known.closed() {
+                // It begins again only as what it was: the server asks again about a command that the sandbox refused.
+                if state == Some(State::Running) && !(itself && evidence.is_some()) {
+                    state = Some(closed);
+                }
+                last = known.last.filter(|_| itself);
             }
         }
-        self.keep(key.clone(), Known { evidence: evidence.clone(), state });
-        self.withdraw(|entry| entry.key == key, &evidence, state.filter(|state| *state != State::Running));
+        let known = Known { evidence: evidence.clone(), state, kind, last };
+        let closed = known.closed();
+        self.keep(key.clone(), known);
+        self.withdraw(|entry| entry.key == key, &evidence, closed, Some(kind));
     }
 
     fn keep(&mut self, key: Key, known: Known) {
         self.items.retain(|(of, _)| *of != key);
         self.items.push((key, known));
         if self.items.len() > MAX_ITEMS {
-            self.items.remove(0);
+            let gone = self.items.iter().position(|(_, known)| known.state != Some(State::Running)).unwrap_or(0);
+            let (key, known) = self.items.remove(gone);
+            self.forget(key, Some(known.closed().unwrap_or(State::Unreadable)));
+        }
+    }
+
+    /// Keeps no more of an item than its id and how it is closed.
+    fn forget(&mut self, key: Key, state: Option<State>) {
+        if self.ended.len() < MAX_ENDED || self.ended.contains_key(&key) {
+            self.ended.insert(key, state);
+        } else {
+            self.lost = true;
         }
     }
 
@@ -341,22 +427,24 @@ impl Asked {
         let about = |(of, on, id): &Key| {
             (thread.is_empty() || of == thread) && (turn.is_empty() || on.is_empty() || on == turn) && (item.is_empty() || id.is_empty() || id == item)
         };
-        self.items.iter_mut().filter(|(key, _)| about(key)).for_each(|(_, known)| *known = UNREAD);
+        self.items.iter_mut().filter(|(key, _)| about(key)).for_each(|(_, known)| *known = known.clone().unread());
         let key: Key = (thread.to_string(), turn.to_string(), item.to_string());
         if !thread.is_empty() && !turn.is_empty() && !item.is_empty() {
-            self.keep(key, UNREAD);
+            let known = self.known(&key).unwrap_or(Known::only(None));
+            self.keep(key, known.unread());
         }
-        self.withdraw(|entry| about(&entry.key), &None, UNREAD.state);
+        self.withdraw(|entry| about(&entry.key), &None, Some(State::Unreadable), None);
     }
 
     /// News of the item these requests are about: what they showed goes when it says otherwise, and
-    /// one that is closed stays so.
-    fn withdraw(&mut self, from: impl Fn(&Waiting) -> bool, evidence: &Evidence, closed: Option<State>) {
+    /// one that is closed stays so. `kind`: what the item is, when the news says it.
+    fn withdraw(&mut self, from: impl Fn(&Waiting) -> bool, evidence: &Evidence, closed: Option<State>, kind: Option<Kind>) {
         for entry in self.waiting.values_mut().filter(|entry| from(entry)) {
             if entry.evidence.as_ref().is_some_and(|shown| shown != evidence) {
                 entry.evidence = Some(None);
             }
-            entry.closed = entry.closed.or(closed);
+            let missed = kind.is_some_and(|kind| kind.misses(&entry.method)).then_some(State::Unreadable);
+            entry.closed = entry.closed.or(closed).or(missed);
         }
     }
 
