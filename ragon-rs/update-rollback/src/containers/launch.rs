@@ -242,6 +242,47 @@ pub(super) fn put_back(
     Ok(left)
 }
 
+/// For the last run of the undo: an entry goes whose place still has the container that it would replace, and
+/// that one stays. An entry whose place is empty is all that is known of its container, so it never goes here.
+/// Returns what is lost.
+pub(super) fn give_up(
+    data: &Path,
+    state: &Path,
+    docker: Tool,
+    left: &mut Left,
+) -> Result<Vec<String>> {
+    let path = state.join(WANTED);
+    let mut lost = Vec::new();
+    if left.missing.is_empty() {
+        return Ok(lost);
+    }
+    // A Docker that does not answer says nothing about a container.
+    docker(&["version"])?;
+    let mut wanted = read::<Kept>(&path)?.unwrap_or_default();
+    for found in all(data)? {
+        let made = wanted.containers.get(&found.name);
+        if made.is_some_and(|made| made.replaces.as_ref() == Some(&found.id)) {
+            wanted.containers.remove(&found.name);
+            let why = left.missing.remove(&found.name).unwrap_or_default();
+            lost.push(format!(
+                "{why}. This was the last try, and the container that is there stays"
+            ));
+        }
+    }
+    if wanted.containers.is_empty() {
+        files::forget(&path)?;
+    } else {
+        write(&path, &wanted)?;
+    }
+    for why in left.missing.values_mut() {
+        why.push_str(&format!(
+            ". It is tried again at every start of Docker. To do without it, remove {}",
+            path.display()
+        ));
+    }
+    Ok(lost)
+}
+
 fn named(data: &Path, name: &str) -> Result<Option<Container>> {
     Ok(all(data)?.into_iter().find(|found| found.name == name))
 }

@@ -452,8 +452,11 @@ impl Machine<'_> {
             let may = || crate::entry(&layout).map(|_| ());
             return containers::start(data, &layout.state, self.docker_tool, may);
         }
-        let given = containers::give_back(data, &layout.state, self.docker_tool, &self.boot()?);
+        let mut lost = Vec::new();
+        let boot = self.boot()?;
+        let given = containers::give_back(data, &layout.state, self.docker_tool, &boot, &mut lost);
         let mut unsure = containers::unsure(data, &layout.state)?;
+        unsure.extend(lost);
         let done = given.map_err(|why| {
             unsure.insert(0, why);
             unsure.join("\n")

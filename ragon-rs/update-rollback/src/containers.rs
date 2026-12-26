@@ -311,12 +311,29 @@ pub(crate) fn open(data: &Path, state: &Path, account: Option<&str>, first: bool
 /// A container that is being made at this moment can still get the policy `no`, because a record was there
 /// when somebody asked. So this counts as done only in another `boot`, and until then the service stays.
 /// Returns whether it is done; then [`forget`] is next. Repeatable. [`unsure`] has to be asked before that.
-pub(crate) fn give_back(data: &Path, state: &Path, docker: Tool, boot: &str) -> Result<bool> {
+///
+/// A container that a return of the version still has to make is made first, and this is not done before. What
+/// [`launch::give_up`] drops at the last run is in `lost`.
+pub(crate) fn give_back(
+    data: &Path,
+    state: &Path,
+    docker: Tool,
+    boot: &str,
+    lost: &mut Vec<String>,
+) -> Result<bool> {
     let path = state.join(UNDONE);
     let mut undone = read_undone(state)?;
+    let done = !undone.boot.is_empty() && undone.boot != boot;
+    let mut left = launch::put_back(data, state, docker, || Ok(()))?;
+    if done {
+        lost.extend(launch::give_up(data, state, docker, &mut left)?);
+    }
     let mut notes = Notes::read(state)?;
     let mut faults = Vec::new();
     for found in all(data)? {
+        if left.missing.contains_key(&found.name) {
+            continue;
+        }
         let again = undone.failed.contains(&found.id);
         if undone.containers.contains(&found.id) && !again || undone.unsure(&found).is_some() {
             continue;
@@ -352,16 +369,19 @@ pub(crate) fn give_back(data: &Path, state: &Path, docker: Tool, boot: &str) -> 
         write(&path, &undone)?;
     }
     said(&faults)?;
-    let done = !undone.boot.is_empty() && undone.boot != boot;
-    undone.boot = boot.into();
-    write(&path, &undone)?;
+    left.faults.extend(left.missing.into_values());
+    // The last run is still to come if this one was to be it and has left something.
+    if !done || left.faults.is_empty() {
+        undone.boot = boot.into();
+        write(&path, &undone)?;
+    }
+    said(&left.faults)?;
     // Until here the node monitor asks again for one that did not start.
     for name in [ASK, TRIES] {
         files::forget(&state.join(name))?;
     }
     // Best effort: a tag that stays keeps an image and nothing else.
-    let _ = files::forget(&state.join(launch::WANTED))
-        .and_then(|()| launch::forget(state, None, docker));
+    let _ = launch::forget(state, None, docker);
     Ok(done)
 }
 

@@ -2735,6 +2735,24 @@ fn a_pending_start_counts_for_the_policy() {
     assert_eq!(linux.started(), (vec![], Ok(())));
 }
 
+/// #2025: a run is stopped when the other container is gone and its own not made yet. The undo makes it.
+#[test]
+fn the_undo_makes_a_container_whose_return_was_interrupted() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    replaced_server(&linux, |_| {});
+    MAKES_NONE.set(true);
+    linux.started().1.unwrap_err();
+    assert_eq!(linux.names(), Vec::<String>::new());
+    linux.leave().unwrap();
+    let made = "new-dreamference-vllm-8000";
+    assert_eq!(linux.names(), [made]);
+    assert!(linux.policy(made).contains("unless-stopped"));
+    linux.boots();
+    assert_eq!(linux.started().1, Ok(()));
+    linux.leaves_nothing();
+}
+
 /// The service finishes one return between the two notes of the next change: nothing is made twice, and what
 /// the update stops comes back.
 #[test]
@@ -2802,4 +2820,182 @@ fn a_stop_by_a_person_wins_over_what_was_written_down() {
     linux.goes_to(&linux.generation("new"), "0.9.13");
     docker(&["stop", "b1"]).unwrap();
     assert_eq!(linux.started(), (vec![], Ok(())));
+}
+
+/// What cannot be made again does not keep the undo from its end while the container that has its place is there.
+#[test]
+fn the_undo_gives_a_container_up_in_the_next_boot() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    replaced_server(&linux, |server| {
+        change(server, "config.v2.json", |config| {
+            config["MountPoints"] = serde_json::json!({
+                "/state": {"Type": "volume", "Name": "gone", "Destination": "/state", "RW": true}});
+        });
+    });
+    for _ in 0..2 {
+        let why = linux.started().1.unwrap_err();
+        assert!(why.contains("its volume gone cannot be used"), "{why}");
+    }
+    linux.leave().unwrap_err();
+    assert!(linux.layout().state.join("containers.wanted").exists());
+    assert_eq!(linux.names(), ["d1"]);
+    linux.boots();
+    // A Docker that does not answer is no reason.
+    DOCKER_RUNS.set(false);
+    linux.started().1.unwrap_err();
+    DOCKER_RUNS.set(true);
+    assert!(linux.layout().state.join("containers.wanted").exists());
+    let why = linux.started().1.unwrap_err();
+    assert!(why.contains("This was the last try"), "{why}");
+    assert!(linux.policy("d1").contains("always"));
+    linux.leaves_nothing();
+}
+
+/// #2025: what was removed and cannot be made in the next boot either is not forgotten: its entry is all that is
+/// known of it.
+#[test]
+fn the_undo_keeps_a_missing_container_on_the_list_until_it_is_made() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    replaced_server(&linux, |_| {});
+    let wanted = linux.layout().state.join("containers.wanted");
+    MAKES_NONE.set(true);
+    linux.started().1.unwrap_err();
+    MAKES_NONE.set(true);
+    linux.leave().unwrap_err();
+    for _ in 0..2 {
+        linux.boots();
+        MAKES_NONE.set(true);
+        let why = linux.started().1.unwrap_err();
+        assert!(
+            why.contains("tried again") && !why.contains("last try"),
+            "{why}"
+        );
+        assert!(wanted.exists() && linux.names().is_empty());
+    }
+    assert_eq!(linux.started().1, Ok(()));
+    let made = "new-dreamference-vllm-8000";
+    assert_eq!(linux.names(), [made]);
+    assert!(linux.policy(made).contains("unless-stopped"));
+    linux.leaves_nothing();
+}
+
+/// #2025: the same for one that is there and does not start.
+#[test]
+fn the_undo_keeps_a_container_on_the_list_until_it_has_started() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Stable);
+    let ours = linux.container("b1", "dreamference-matrix", "no");
+    let image = |image: &str| {
+        change(&ours, "config.v2.json", |config| {
+            config["Image"] = image.into();
+        });
+    };
+    change(&ours, "config.v2.json", |config| {
+        config["Image"] = "sha256:one".into();
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "unless-stopped"});
+        config["State"]["Running"] = true.into();
+    });
+    linux
+        .machine()
+        .keep_containers(&linux.layout(), &linux.generation("0.9.13"))
+        .unwrap();
+    docker(&["stop", "b1"]).unwrap();
+    linux.goes_to(&linux.generation("new"), "0.9.13");
+    image("gone");
+    linux.leave().unwrap_err();
+    linux.boots();
+    linux.started().1.unwrap_err();
+    image("sha256:one");
+    assert_eq!(
+        linux.started(),
+        (vec!["dreamference-matrix".to_string()], Ok(()))
+    );
+    assert!(linux.policy("b1").contains("unless-stopped"));
+    linux.leaves_nothing();
+}
+
+/// With a real Docker, which has no other container of ours: only in a machine made for it, as root. The return
+/// is interrupted when the other container is gone, then the set-up is undone.
+#[test]
+#[ignore = "needs a Docker of its own and root: DOCKER_IMAGE names an image with a volume at /state"]
+fn a_real_docker_gives_the_volume_back_after_an_interrupted_return() {
+    fn stops_at_make(args: &[&str]) -> Result<String> {
+        if args[0] == "make" {
+            return Err("interrupted".into());
+        }
+        real(args)
+    }
+    fn real(args: &[&str]) -> Result<String> {
+        let folders = Folders {
+            generations: PathBuf::new(),
+            state: PathBuf::new(),
+        };
+        (Machine::new(&folders, &Place::new(Installed::default(), None)).docker_tool)(args)
+    }
+    let image = std::env::var("DOCKER_IMAGE").unwrap();
+    let linux = Linux::new();
+    let data = Machine::new(&linux.folders, &linux.place).docker;
+    let machine = |docker_tool| Machine {
+        docker: data.clone(),
+        docker_tool,
+        ..linux.machine()
+    };
+    let name = "dreamference-real";
+    let said = |args: &[&str]| real(args).unwrap().trim().to_string();
+    let run = || {
+        let label = "ragon.restart=unless-stopped";
+        said(&[
+            "run",
+            "-d",
+            "--restart=no",
+            "--label",
+            label,
+            "--name",
+            name,
+            &image,
+        ])
+    };
+    assert_eq!(said(&["ps", "-aq"]), "", "this Docker is in use");
+    linux.record(State::Stable);
+    machine(real).prepare_rescue(&linux.layout()).unwrap();
+    let old = run();
+    said(&["exec", name, "/bin/sh", "-c", "echo kept > /state/mark"]);
+    let layout = linux.layout();
+    let id = linux.generation("0.9.13");
+    machine(real).keep_containers(&layout, &id).unwrap();
+    said(&["stop", "-t", "0", name]);
+    said(&["rm", name]);
+    let other = run();
+    let folder = layout.generation("0.9.13");
+    machine(real)
+        .start(&folder, &Launch::default())
+        .unwrap_err();
+
+    let why = machine(stops_at_make).start_containers().unwrap_err();
+    assert!(why.contains("interrupted"), "{why}");
+    assert_eq!(said(&["ps", "-aq"]), "");
+    fs::remove_file(layout.record()).unwrap();
+    machine(real).start_containers().unwrap();
+    let now = said(&[
+        "inspect",
+        "--format",
+        "{{.Id}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}}",
+        name,
+    ]);
+    assert!(now.ends_with(" true unless-stopped"), "{now}");
+    assert!(!now.starts_with(&old) && !now.starts_with(&other));
+    assert_eq!(
+        said(&[
+            "exec",
+            name,
+            "/bin/sh",
+            "-c",
+            "read a < /state/mark; echo $a"
+        ]),
+        "kept"
+    );
+    said(&["rm", "-f", "-v", name]);
 }
