@@ -43,7 +43,7 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
-use ragon_remote_node::node_account::{InstalledNode, Unsure};
+use ragon_remote_node::node_account::Unsure;
 use ragon_remote_node::primary_only::{self, Places, Said, certified};
 pub use ragon_supervisor::followed_primary::{Installed, service_primary, service_primary_in};
 use ragon_supervisor::followed_primary::{each_says, installed_now, usual_places};
@@ -82,12 +82,24 @@ fn role_beside(node: Option<String>, home: &Path) -> Role {
 /// The primary's id when this machine is a node without Python that serves its primary alone, as
 /// [`primary_only::primary`] says it; empty when it is not known which. Asked at each request.
 fn node_primary(home: &Path, installed: fn() -> Installed) -> Option<String> {
-    let primary = match supervised() {
-        Some(folder) => primary_only::primary(folder),
-        None => told(installed(), home, &usual_places(), cfg!(any(windows, target_os = "macos"))),
-    }?;
+    let without_python = cfg!(any(windows, target_os = "macos"));
+    let primary = started_or_told(supervised(), installed, home, &usual_places(), without_python)?;
     say_unread(primary.as_ref().err());
     Some(primary.unwrap_or_default())
+}
+
+/// Whom the service that started this server follows, else what [`told`] finds. When it is not known which
+/// service that was, all of them together decide as for a server that none started; when nothing is
+/// known of any, not even whether there are others, it is not known.
+fn started_or_told(
+    supervised: Option<Result<PathBuf, Unsure>>, installed: fn() -> Installed, home: &Path, usual: &Places, without_python: bool,
+) -> Option<Result<String, String>> {
+    match supervised {
+        Some(Ok(folder)) => primary_only::primary(&folder),
+        Some(Err(Unsure::Unread(reason))) => Some(Err(reason)),
+        Some(Err(several)) => told(Err(several), home, usual, without_python),
+        None => told(installed(), home, usual, without_python),
+    }
 }
 
 /// What a server that no service started learns of its node: from the installed service, which is
@@ -119,44 +131,56 @@ fn say_unread(reason: Option<&String>) {
     }
 }
 
-/// [`service_folder`], looked up once.
-fn supervised() -> Option<&'static PathBuf> {
+/// [`service_folder`], looked up until it is known.
+fn supervised() -> Option<Result<PathBuf, Unsure>> {
     static SUPERVISED: OnceLock<Option<PathBuf>> = OnceLock::new();
-    SUPERVISED.get_or_init(service_folder).as_ref()
+    if let Some(known) = SUPERVISED.get() {
+        return known.clone().map(Ok);
+    }
+    let found = service_folder();
+    if !matches!(found, Some(Err(_))) {
+        let _ = SUPERVISED.set(found.clone().and_then(Result::ok));
+    }
+    found
 }
 
 /// The state folder of the supervisor whose sidecars have their data in `node_dir`: that of the
 /// service that started this server; without one, the folder a service has there by default.
-pub(crate) fn state_folder_in(node_dir: &Path) -> PathBuf {
-    supervised().cloned().unwrap_or_else(|| node_dir.join("node"))
+///
+/// # Errors
+/// A service started this server, and it is not known which.
+pub(crate) fn state_folder_in(node_dir: &Path) -> Result<PathBuf, Unsure> {
+    supervised().unwrap_or_else(|| Ok(node_dir.join("node")))
 }
 
 /// The state folder of the service that started this server; None for a server that no supervisor
 /// started. The supervisor names it to its sidecars; one from before 0.9.12 names only the folder it is in.
-fn service_folder() -> Option<PathBuf> {
+fn service_folder() -> Option<Result<PathBuf, Unsure>> {
     let root = node_sidecars::node_dir_from(std::env::var_os(node_sidecars::NODE_DIR_VAR))?;
-    if let Some(state) = node_sidecars::node_dir_from(std::env::var_os(STATE_DIR_VAR)) {
-        return Some(state);
+    match node_sidecars::node_dir_from(std::env::var_os(STATE_DIR_VAR)) {
+        Some(state) => Some(Ok(state)),
+        None => Some(state_folder(&root, installed_now())),
     }
-    let installed = match InstalledNode::find() {
-        Ok(node) => node.map(|node| node.state).into_iter().collect(),
-        Err(unsure) => {
-            let nodes = if let Unsure::Several { nodes: Some(nodes), .. } = &unsure { &nodes[..] } else { &[] };
-            let folders: Vec<_> = nodes.iter().map(|node| node.state.clone()).collect();
-            eprintln!("ragon web: the node's folder is taken for {}: {unsure}", state_folder(&root, folders.clone()).display());
-            folders
-        }
-    };
-    Some(state_folder(&root, installed))
 }
 
-/// The folder of the one `installed` service that is in `root`, whatever its name; else the folder a
-/// service has there by default.
-fn state_folder(root: &Path, installed: Vec<PathBuf>) -> PathBuf {
-    let mut there = installed.into_iter().filter(|state| state.parent() == Some(root));
-    match (there.next(), there.next()) {
-        (Some(state), None) => state,
-        _ => root.join("node"),
+/// The folder of the one `installed` service that is in `root`, whatever its name. Where all of them are
+/// known and none is there, the supervisor is no installed service, and has the folder of the usual name.
+///
+/// # Errors
+/// Two services are in `root`, or not all of them are known: one may be another's folder.
+pub fn state_folder(root: &Path, installed: Installed) -> Result<PathBuf, Unsure> {
+    let (nodes, unsure) = match installed {
+        Ok(places) => (places.into_iter().map(|places| places.state).collect(), None),
+        Err(Unsure::Several { reason, nodes: Some(nodes) }) => {
+            (nodes.iter().map(|node| node.state.clone()).collect::<Vec<_>>(), Some(Unsure::Several { reason, nodes: Some(nodes) }))
+        }
+        Err(unsure) => return Err(unsure),
+    };
+    let mut there = nodes.into_iter().filter(|state| state.parent() == Some(root));
+    match (there.next(), there.next(), unsure) {
+        (Some(_), Some(_), Some(unsure)) => Err(unsure),
+        (Some(state), ..) => Ok(state),
+        (None, ..) => Ok(root.join("node")),
     }
 }
 
@@ -482,11 +506,39 @@ mod tests {
     #[test]
     fn the_services_folder_is_found_whatever_its_name() {
         let root = Path::new("/srv/ragon");
-        let (other, elsewhere) = (root.join("other-node"), PathBuf::from("/elsewhere/node"));
-        assert_eq!(state_folder(root, vec![other.clone()]), other);
-        assert_eq!(state_folder(root, vec![]), root.join("node"));
-        assert_eq!(state_folder(root, vec![elsewhere.clone()]), root.join("node"), "not the service that started this server");
-        assert_eq!(state_folder(root, vec![elsewhere, other.clone()]), other, "one of two services");
+        let (one, other, elsewhere) = (root.join("node"), root.join("other-node"), PathBuf::from("/elsewhere/node"));
+        let found = |installed: Installed| state_folder(root, installed);
+        let only = |state: &PathBuf| found(Ok(Some(Places::only(state))));
+        assert_eq!(only(&other), Ok(other.clone()));
+        assert_eq!(found(Ok(None)), Ok(one.clone()));
+        assert_eq!(only(&elsewhere), Ok(one.clone()), "not the service that started this server");
+        let several = |nodes: Option<[&PathBuf; 2]>| {
+            let node = |state: &PathBuf| FoundNode { name: "a".into(), program: "/x/ragon".into(), state: state.clone() };
+            Unsure::Several { reason: "two".into(), nodes: nodes.map(|nodes| nodes.map(node).to_vec()) }
+        };
+        assert_eq!(found(Err(several(Some([&elsewhere, &other])))), Ok(other.clone()), "one of two services");
+        // Tracker #2182: the folder `node` was taken, which may be the other service's.
+        for unsure in [several(Some([&one, &other])), several(None), Unsure::Unread("closed".into())] {
+            assert_eq!(found(Err(unsure.clone())), Err(unsure));
+        }
+    }
+
+    /// Tracker #2182: whom a server follows whose service is not known, beside a folder `node` that says one
+    /// is paired, or that nobody is.
+    #[test]
+    fn a_server_of_an_unknown_service_does_not_go_by_the_usual_folder() {
+        let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for usual in [Holds::Nobody, Holds::Primary] {
+            let nodes = vec![service(root.path(), "node", usual), service(root.path(), "two", Holds::Nobody)];
+            let places = Places::only(&nodes[0].state);
+            let follows = |unsure| started_or_told(Some(Err(unsure)), || panic!("looked up already"), home.path(), &places, true);
+            let closed = |found: &Option<Result<String, String>>| matches!(found, Some(Err(_)));
+            for unsure in [Unsure::Unread("closed".into()), Unsure::Several { reason: "closed".into(), nodes: None }] {
+                assert!(closed(&follows(unsure.clone())), "{unsure:?}, {usual:?}");
+            }
+            let two = follows(Unsure::Several { reason: "two".into(), nodes: Some(nodes) });
+            assert_eq!(closed(&two), matches!(usual, Holds::Primary), "open only when both follow nobody: {two:?}");
+        }
     }
 
     /// Tracker #1744: the service names its primary while a shell asks for it. The shell finds that, or

@@ -1415,7 +1415,9 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     crate::admin::runtime::install(&server, &environment.home);
     let supervised = node_dir.is_some();
     if let Some(node_dir) = node_dir.clone() {
-        let state_dir = crate::primary_only::state_folder_in(&node_dir);
+        let state_dir = crate::primary_only::state_folder_in(&node_dir)
+            .inspect_err(|unsure| eprintln!("ragon web: the node's voice, images and forge stay off, for it is not known which service started this server: {unsure}"))
+            .ok();
         server.set_supervised(crate::node_sidecars::Supervisor { node_dir, state_dir });
     }
     // The certificate first, then the listeners: a Windows node serving the LAN serves it over

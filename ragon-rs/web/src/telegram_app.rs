@@ -210,7 +210,7 @@ fn bot_token(
 pub(crate) fn supervised_running(user_home: &Path) -> bool {
     const ID: &str = "bridge-telegram";
     telegram_node_dir().is_some_and(|node| {
-        crate::node_sidecars::find(&crate::primary_only::state_folder_in(&node), ID).is_some_and(|sidecar| sidecar.running())
+        crate::primary_only::state_folder_in(&node).is_ok_and(|state| crate::node_sidecars::find(&state, ID).is_some_and(|sidecar| sidecar.running()))
             && secret_token(&node.join(ID), Some(&node), Some(user_home)).is_some()
     })
 }
