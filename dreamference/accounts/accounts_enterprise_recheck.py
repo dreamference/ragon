@@ -619,7 +619,7 @@ class AccountsEnterpriseRecheck:
                 continue
             # Judged again inside: an admin may have lifted it since the list was read.
             with self.links.writing() as db:
-                keys, bindings = self.links.revoke_overdue(db, row["user_id"])
+                keys, bindings = self.links.revoke_overdue(db, row["user_id"]) or (0, 0)
             if keys or bindings:
                 self.audit(row["username"], "-", f"revoked-keys-{keys}-bindings-{bindings}")
             total += keys + bindings
