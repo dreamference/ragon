@@ -1,12 +1,11 @@
 // A time limit on a `ragon` call must end the program, not only the shell Windows starts a `.cmd` with (#3743).
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { execTimed } from "../../shared/server";
-import { descendants, groupLeft, parseListed } from "../../shared/tree";
 import { setDefault } from "./airgapped";
 import { command } from "./platform";
 import { nodeScript } from "./test-ragon";
@@ -31,15 +30,17 @@ describe("a time limit on a call through a shell", () => {
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   afterEach(() => Object.defineProperty(process, "platform", platform));
 
-  it.skipIf(process.platform === "win32")("asks for the whole tree to be ended on Windows", async () => {
+  // There is no PowerShell here to hold the program in a job, as on a Windows that forbids it.
+  const windows = () => Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+
+  it.skipIf(process.platform === "win32")("asks for the whole tree to be ended where Windows does not hold it", async () => {
     const killTree = vi.fn((pid: number) => {
       process.kill(pid, "SIGKILL");
       return true;
     });
+    windows();
     const answered = new Promise<{ killed?: boolean } | null>((resolve) => {
-      execTimed("sleep 30", [], { timeout: 100, shell: true }, (error) => resolve(error), killTree);
-      // The shell is already started; only the way it is ended is Windows'.
-      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+      execTimed("/bin/sleep", ["30"], { timeout: 500, shell: false }, (error) => resolve(error), killTree);
     });
     expect((await answered)?.killed).toBe(true);
     expect(killTree).toHaveBeenCalledTimes(1);
@@ -48,9 +49,9 @@ describe("a time limit on a call through a shell", () => {
   // The launcher ends with 0 but something it started still holds its output: no error from `execFile`.
   it.skipIf(process.platform === "win32")("reports failure past the limit after the shell already ended well", async () => {
     const killTree = vi.fn(() => true);
+    windows();
     const answered = new Promise<{ error: { killed?: boolean; message: string } | null; stdout: string }>((resolve) => {
-      execTimed("sleep 5 & echo ready", [], { timeout: 500, shell: true }, (error, stdout) => resolve({ error, stdout }), killTree);
-      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+      execTimed("/bin/sh", ["-c", "sleep 5 & echo ready"], { timeout: 500, shell: false }, (error, stdout) => resolve({ error, stdout }), killTree);
     });
     const { error, stdout } = await answered;
     expect(stdout.trim()).toBe("ready");
@@ -69,6 +70,7 @@ describe("a time limit on a call through a shell", () => {
     it.each([
       ["while the launcher still runs", "sleep 30 & echo $!; wait"],
       ["after the launcher ended well", "sleep 30 & echo $!"],
+      ["behind a program between that ended at once", "(sleep 30 & echo $!) &"],
     ])("%s", async (_when, script) => {
       const { error, pid } = await timed(script, 500);
       try {
@@ -77,6 +79,40 @@ describe("a time limit on a call through a shell", () => {
         expect(await gone(pid)).toBe(true);
       } finally {
         if (running(pid)) process.kill(pid, "SIGKILL");
+      }
+    }, 15_000);
+
+    it("also what was started long after the launcher ended", async () => {
+      // Each link starts the next one and ends: none of them lives as long as the launcher's group.
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-timed-"));
+      const link = path.join(dir, "link.sh");
+      const pids = path.join(dir, "pids");
+      fs.writeFileSync(link, `echo $$ >> '${pids}'\nsleep 0.1\n/bin/sh '${link}' &\n`);
+      const last = () => Number(fs.readFileSync(pids, "utf8").trim().split("\n").pop());
+      try {
+        const { error } = await timed(`/bin/sh '${link}' &`, 6000);
+        expect(error?.killed).toBe(true);
+        const [count, pid] = [fs.readFileSync(pids, "utf8").length, last()];
+        expect(await gone(pid)).toBe(true);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(fs.readFileSync(pids, "utf8")).toHaveLength(count);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }, 15_000);
+
+    it("and signals no group whose leader it has seen end", async () => {
+      // The program ends its leader, so the number may be another program's before the limit.
+      const kill = vi.spyOn(process, "kill");
+      let pid = 0;
+      try {
+        const answer = await timed(`[ $PPID = ${process.pid} ] || kill -9 $PPID; sleep 30 & echo $!`, 1000);
+        pid = answer.pid;
+        expect(answer.error).not.toBeNull();
+        expect(kill.mock.calls.filter(([target]) => target < 0)).toEqual([]);
+      } finally {
+        kill.mockRestore();
+        if (pid && running(pid)) process.kill(pid, "SIGKILL");
       }
     }, 15_000);
 
@@ -117,48 +153,6 @@ describe("a time limit on a call through a shell", () => {
   });
 });
 
-describe("what an ended launcher left", () => {
-  const second = 1_000_000;
-  // The launcher had the id 100 from second 10 to second 20.
-  const launcher = { pid: 100, from: 10 * second, to: 20 * second };
-  const one = (pid: number, parent: number, start: number) => ({ pid, parent, start: start * second });
-  const ids = (...args: Parameters<typeof descendants>) => descendants(...args).map(({ pid }) => pid);
-
-  it("is found through the parent's id, and through each child's", () => {
-    expect(ids([one(203, 202, 40), one(202, 201, 30), one(201, 100, 11), one(300, 4, 12)], launcher)).toEqual([201, 202, 203]);
-  });
-
-  it("is not what a later or an earlier program with the same id started", () => {
-    expect(ids([one(100, 4, 25), one(201, 100, 26), one(202, 100, 5)], launcher)).toEqual([]);
-    // The id was given away at once: the later program's own start is the bound.
-    expect(ids([one(100, 4, 20.005), one(201, 100, 20.01), one(202, 100, 19)], launcher)).toEqual([202]);
-    // A child whose own id was an older program's, which had started 301.
-    expect(ids([one(201, 100, 15), one(301, 201, 12)], launcher)).toEqual([201]);
-  });
-
-  it("is still known when the program between has ended, but not by its number alone", () => {
-    const known = [one(201, 100, 11), one(202, 201, 12)];
-    expect(ids([one(202, 201, 12), one(203, 202, 30)], launcher, known)).toEqual([202, 203]);
-    expect(ids([one(201, 4, 50), one(202, 4, 50)], launcher, known)).toEqual([]);
-  });
-
-  it("reads the list Windows prints", () => {
-    expect(parseListed("4 0 1798254000000000\r\nnoise\r\n201 100 1798254000123456\r\n")).toEqual([
-      { pid: 4, parent: 0, start: 1798254000000000 }, { pid: 201, parent: 100, start: 1798254000123456 },
-    ]);
-  });
-
-  it("is a group only while a member is as old as the launcher and none has its id", () => {
-    const ended = Date.parse("Sat Dec 26 03:00:10 2026");
-    const old = "  201   100 Sat Dec 26 03:00:09 2026\n";
-    expect(groupLeft(old + "  202   100 Sat Dec 26 03:05:00 2026\n", 100, ended)).toBe(true);
-    expect(groupLeft("  201   999 Sat Dec 26 03:00:09 2026\n", 100, ended)).toBe(false);
-    expect(groupLeft("  202   100 Sat Dec 26 03:05:00 2026\n", 100, ended)).toBe(false);
-    expect(groupLeft(old + "  100   100 Sat Dec 26 03:04:00 2026\n", 100, ended)).toBe(false);
-    expect(groupLeft("", 100, ended)).toBe(false);
-  });
-});
-
 describe("the answer of a call with a time limit", () => {
   const answer = (script: string, options: { maxBuffer?: number; file?: string } = {}) =>
     new Promise<{ error: (Error & { code?: unknown; killed?: boolean }) | null; stdout: string; stderr: string }>((resolve) =>
@@ -174,6 +168,26 @@ describe("the answer of a call with a time limit", () => {
   it("names a program that is not there", async () => {
     expect((await answer("", { file: path.join(ROOT, "no-such-program") })).error).toMatchObject({ code: "ENOENT" });
   });
+
+  it.skipIf(process.platform === "win32")("names a file that may not be run, and the signal that ended a program", async () => {
+    expect((await answer("", { file: path.join(ROOT, "AGENTS.md") })).error).toMatchObject({ code: "EACCES" });
+    const { error } = await answer("process.kill(process.pid, 'SIGTERM'); setInterval(() => {}, 1000)");
+    expect(error).toMatchObject({ code: undefined, signal: "SIGTERM", killed: false });
+  });
+
+  it.each(["stdout", "stderr"] as const)("counts the bytes of %s, not its characters (#4082)", async (name) => {
+    const print = (times: number) => `process.${name}.write('é'.repeat(${times}))`;
+    const over = await answer(print(60), { maxBuffer: 100 });
+    // As `execFile` answers.
+    const node = await new Promise<{ code?: unknown } | null>((resolve) =>
+      execFile(process.execPath, ["-e", print(60)], { maxBuffer: 100 }, (error) => resolve(error)));
+    expect(node?.code).toBe("ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+    expect(over.error?.code).toBe(node?.code);
+    expect(over[name]).toBe("é".repeat(50));
+    expect((await answer(print(60), { maxBuffer: 99 }))[name]).toBe("é".repeat(49));
+    const full = await answer(print(50), { maxBuffer: 100 });
+    expect([full.error, full[name]]).toEqual([null, "é".repeat(50)]);
+  }, 60_000);
 
   it("is an error when there is more output than asked for", async () => {
     const { error, stdout } = await answer("process.stdout.write('x'.repeat(5000)); setInterval(() => {}, 1000)", { maxBuffer: 100 });
@@ -250,4 +264,86 @@ describe.runIf(process.platform === "win32")("the time limit of a call to a real
     expect(pid).toBeGreaterThan(0);
     expect(await gone(pid)).toBe(true);
   }, 70_000);
+
+  it("leaves no grandchild where the program between ended at once", async () => {
+    const hang = hanging().replace(/\.cmd$/, ".js");
+    const between = path.join(dir, "between.cmd");
+    fs.writeFileSync(between, `@start "" /b "${process.execPath}" "${hang}"\r\n@exit\r\n`);
+    expect(await within(40_000, timed(leaving(`cmd.exe /d /c "${between}"`), 8000))).toBe("error");
+    const pid = childPid();
+    expect(pid).toBeGreaterThan(0);
+    expect(await gone(pid)).toBe(true);
+  }, 60_000);
+
+  it("leaves no grandchild that was started long after the shell ended", async () => {
+    const hang = hanging().replace(/\.cmd$/, ".js");
+    const between = path.join(dir, "between.cmd");
+    fs.writeFileSync(between, `@ping -n 4 127.0.0.1 >nul\r\n@start "" /b "${process.execPath}" "${hang}"\r\n@exit\r\n`);
+    expect(await within(40_000, timed(leaving(`cmd.exe /d /c "${between}"`), 9000))).toBe("error");
+    const pid = childPid();
+    expect(pid).toBeGreaterThan(0);
+    expect(await gone(pid)).toBe(true);
+  }, 60_000);
+
+  it("leaves nothing that was started just before the limit, long after the shell ended", async () => {
+    const hang = hanging().replace(/\.cmd$/, ".js");
+    const link = path.join(dir, "link.cmd");
+    const log = path.join(dir, "log");
+    // Each link starts the next one and ends at once, up to the limit and past it: no list of programs holds the next one.
+    fs.writeFileSync(link, `@if not exist "${link}" exit\r\n@echo x>>"${log}"\r\n@start "" /b cmd.exe /d /c "${link}"\r\n@exit\r\n`);
+    try {
+      // The links hold no output; the program that hangs does.
+      const run = leaving(`cmd.exe /d /c "${link}" >nul 2>&1\r\n@start "" /b "${process.execPath}" "${hang}"`);
+      expect(await within(40_000, timed(run, 9000))).toBe("error");
+      const written = fs.readFileSync(log, "utf8").length;
+      expect(written).toBeGreaterThan(3);
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      expect(fs.readFileSync(log, "utf8")).toHaveLength(written);
+    } finally {
+      // Ends the chain where the limit did not.
+      fs.rmSync(link, { force: true });
+    }
+  }, 70_000);
+
+  it("leaves a program alone that a run in time started", async () => {
+    const hang = hanging().replace(/\.cmd$/, ".js");
+    const ragon = path.join(dir, "leaves.cmd");
+    fs.writeFileSync(ragon, `@start "" /b "${process.execPath}" "${hang}" >nul 2>&1 <nul\r\n@ping -n 4 127.0.0.1 >nul\r\n@exit /b 0\r\n`);
+    expect(await within(40_000, timed(command(ragon, []), 30_000))).toBe("success");
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const pid = childPid();
+    expect(pid).toBeGreaterThan(0);
+    expect(running(pid)).toBe(true);
+  }, 60_000);
+
+  it("gives the program its arguments, folder, environment and input, and its answer back", async () => {
+    dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon timed é-")));
+    const args = ["", "a b", 'q"uote', "back\\", 'slash\\"q', "é%PATH%", "^&|<>"];
+    const script = path.join(dir, "say.js");
+    fs.writeFileSync(script, `let n = 0; process.stdin.on("data", (d) => { n += d.length; }).on("end", () => {
+      process.stdout.write(JSON.stringify([process.argv.slice(2), process.cwd(), process.env.RAGON_TIMED, process.env.PSModulePath ?? null, n]));
+      process.stderr.write("why é"); process.exitCode = 3; });\n`);
+    const env: NodeJS.ProcessEnv = { ...process.env, RAGON_TIMED: "é b" };
+    for (const name of Object.keys(env)) if (name.toUpperCase() === "PSMODULEPATH") delete env[name];
+    env.PSModulePath = "C:\\only here";
+    const said = await new Promise<unknown[]>((resolve) =>
+      execTimed(process.execPath, [script, ...args], { timeout: 30_000, shell: false, windowsHide: true, cwd: dir, env, stdin: "ignore" },
+        (error, stdout, stderr) => resolve([error?.code, stdout, stderr])));
+    expect(said).toEqual([3, JSON.stringify([args, dir, "é b", "C:\\only here", 0]), "why é"]);
+  }, 40_000);
+
+  it("still runs the program where Windows does not start the one that would hold it", async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-timed-"));
+    const root = process.env.SystemRoot;
+    const env = { ...process.env };
+    process.env.SystemRoot = dir;
+    try {
+      const said = await new Promise<unknown[]>((resolve) =>
+        execTimed(process.execPath, ["-e", "process.stdout.write('ran'); process.exitCode = 3"], { timeout: 10_000, shell: false, windowsHide: true, env },
+          (error, stdout) => resolve([error?.code, stdout])));
+      expect(said).toEqual([3, "ran"]);
+    } finally {
+      process.env.SystemRoot = root;
+    }
+  }, 20_000);
 });
