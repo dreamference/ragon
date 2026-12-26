@@ -210,6 +210,12 @@ pub trait Host {
     fn hold(&mut self) -> Result<()>;
     /// Stop every service and prove it by its lock.
     fn stop(&mut self) -> Result<()>;
+    /// Write down, so that it survives loss of power, that the containers of `to` run from now on (§3). Called
+    /// before [`Host::start`]. After an error nothing of that version has been started, and the operation does
+    /// not end on it. Repeatable.
+    fn hand_over(&mut self, _layout: &Layout, _to: &Generation) -> Result<()> {
+        Ok(())
+    }
     /// Start the services of the generation in `folder`, closed to work, from its launch record.
     fn start(&mut self, folder: &Path, launch: &Launch) -> Result<()>;
     fn healthy(&mut self) -> bool;

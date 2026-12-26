@@ -38,6 +38,8 @@ thread_local! {
     static TAGS: RefCell<BTreeSet<String>> = RefCell::default();
     /// What was started, by name.
     static STARTED: RefCell<Vec<String>> = RefCell::default();
+    /// The files whose content was flushed to the disk, as they were then.
+    static FLUSHED: RefCell<BTreeMap<PathBuf, Vec<u8>>> = RefCell::default();
     /// What another program does before the first check of a file.
     static MEANWHILE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::default();
 }
@@ -439,6 +441,21 @@ unsafe extern "C" fn rename(from: *const libc::c_char, to: *const libc::c_char) 
         }
         libc::renameat(libc::AT_FDCWD, from, libc::AT_FDCWD, to)
     }
+}
+
+/// The same place: remembers what is on the disk from then on.
+///
+/// # Safety
+/// As `fsync` of the C library.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn fsync(file: libc::c_int) -> libc::c_int {
+    if let Ok(path) = fs::read_link(format!("/proc/self/fd/{file}"))
+        && path.is_file()
+        && let Ok(bytes) = fs::read(&path)
+    {
+        FLUSHED.with_borrow_mut(|flushed| flushed.insert(path, bytes));
+    }
+    unsafe { libc::syscall(libc::SYS_fsync, file) as libc::c_int }
 }
 
 fn systemctl(args: &[&str]) -> Result<String> {
@@ -2218,10 +2235,7 @@ impl Linux {
         let mut leaves: serde_json::Value = serde_json::from_slice(&record).unwrap();
         leaves["installed"]["id"] = left.into();
         fs::write(layout.record(), leaves.to_string()).unwrap();
-        // The containers are all that a real machine can start.
-        self.machine()
-            .start(&layout.generation(&to.id), &Launch::default())
-            .unwrap_err();
+        self.machine().hand_over(&layout, to).unwrap();
         fs::write(layout.record(), record).unwrap();
     }
 
@@ -2699,8 +2713,7 @@ fn an_update_waits_for_a_run_that_puts_containers_back() {
     };
     let why = machine().keep_containers(&layout, &old).unwrap_err();
     assert!(why.contains("at work on the containers"), "{why}");
-    let folder = layout.generation("0.9.13");
-    let why = machine().start(&folder, &Launch::default()).unwrap_err();
+    let why = machine().hand_over(&layout, &old).unwrap_err();
     assert!(why.contains("at work on the containers"), "{why}");
     assert!(!layout.state.join("containers.wanted").exists());
 }
@@ -3003,6 +3016,48 @@ fn a_policy_that_a_person_took_away_wins_over_what_was_written_down() {
     assert!(!linux.layout().state.join("containers.wanted").exists());
 }
 
+/// #4156: the list of a version cannot be written. That is said before anything of the version is started.
+#[test]
+fn a_list_that_cannot_be_written_is_an_error_of_its_own() {
+    let linux = Linux::new();
+    let wanted = waits_for_its_start(&linux);
+    fs::remove_file(&wanted).unwrap();
+    fs::create_dir(&wanted).unwrap();
+    fs::write(wanted.join("in-the-way"), "").unwrap();
+    let (layout, new) = (linux.layout(), linux.generation("new"));
+    let why = linux.machine().hand_over(&layout, &new).unwrap_err();
+    assert!(why.contains("containers.wanted"), "{why}");
+    assert_eq!(STARTED.take(), Vec::<String>::new());
+    fs::remove_dir_all(&wanted).unwrap();
+    linux.machine().hand_over(&layout, &new).unwrap();
+    assert_eq!(linux.started().0, ["dreamference-matrix"]);
+}
+
+/// The version that was left has made a container that the other one does not know. That it stays down is on the
+/// disk before the record lets anything start.
+#[test]
+fn what_stays_down_is_on_the_disk_before_the_version_is_back() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Stable);
+    let old = linux.generation("0.9.13");
+    linux
+        .machine()
+        .keep_containers(&linux.layout(), &old)
+        .unwrap();
+    let more = linux.container("d5", "dreamference-more", "no");
+    change(&more, "config.v2.json", |config| {
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
+    });
+    FLUSHED.take();
+    linux.goes_to(&old, "new");
+    let stops = linux.layout().state.join("containers.stopped");
+    let text = fs::read(&stops).unwrap();
+    assert!(String::from_utf8_lossy(&text).contains("dreamference-more"));
+    assert_eq!(FLUSHED.take().get(&stops), Some(&text));
+    assert_eq!(linux.started(), (vec![], Ok(())));
+}
+
 /// Docker makes what a list says, with every right. One that a user could have written is not read, and the lock
 /// stays as it was.
 #[test]
@@ -3034,13 +3089,12 @@ fn a_list_of_containers_that_a_user_could_have_written_is_refused() {
         trusted,
         ..linux.machine()
     };
-    let old = linux.generation("0.9.13");
+    let (old, new) = (linux.generation("0.9.13"), linux.generation("new"));
     let mut open = machine(no_wanted as fn(&Path) -> Result<()>);
     for why in [
         open.start_containers().unwrap_err(),
         open.keep_containers(&layout, &old).unwrap_err(),
-        open.start(&layout.generation("new"), &Launch::default())
-            .unwrap_err(),
+        open.hand_over(&layout, &new).unwrap_err(),
     ] {
         assert!(why.contains("containers.wanted is open"), "{why}");
     }
@@ -3048,8 +3102,7 @@ fn a_list_of_containers_that_a_user_could_have_written_is_refused() {
     let mut open = machine(no_kept);
     for why in [
         open.kept_launch(&layout, &old).unwrap_err(),
-        open.start(&layout.generation("new"), &Launch::default())
-            .unwrap_err(),
+        open.hand_over(&layout, &new).unwrap_err(),
     ] {
         assert!(why.contains("containers.json is open"), "{why}");
     }
@@ -3109,10 +3162,7 @@ fn a_real_docker_gives_the_volume_back_after_an_interrupted_return() {
     said(&["stop", "-t", "0", name]);
     said(&["rm", name]);
     let other = run();
-    let folder = layout.generation("0.9.13");
-    machine(real)
-        .start(&folder, &Launch::default())
-        .unwrap_err();
+    machine(real).hand_over(&layout, &id).unwrap();
 
     let why = machine(stops_at_make).start_containers().unwrap_err();
     assert!(why.contains("interrupted"), "{why}");

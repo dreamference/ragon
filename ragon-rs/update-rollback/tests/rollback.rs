@@ -918,3 +918,76 @@ fn a_version_comes_back_only_with_the_images_it_was_left_with() {
     assert!(matches!(machine.rollback(), Ok(Outcome::Returned(_))));
     assert_eq!(machine.containers, own("sha256:other"));
 }
+
+/// #4156: the containers of the target cannot be written down, so nothing of it was started. That is no failed
+/// health check: the rollback from a broken version does not end on it, and nothing is deleted.
+#[test]
+fn a_rollback_whose_containers_cannot_be_written_down_does_not_end_on_its_target() {
+    let own = |id: &str| {
+        let images = BTreeMap::from([("engine".to_string(), id.to_string())]);
+        Some(Launch {
+            images,
+            ..Launch::default()
+        })
+    };
+    let prepare = |root: &std::path::Path| {
+        let mut machine = Machine::new(root);
+        machine.images.insert("sha256:own".into());
+        machine.containers = own("sha256:own");
+        machine.update(true, N1).unwrap();
+        machine.containers = own("sha256:other");
+        machine.sick.insert(N1.into());
+        machine.log.clear();
+        machine
+    };
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = prepare(root.path());
+    machine.no_hand_over = 1;
+    let result = machine.rollback();
+    assert!(
+        matches!(&result, Ok(Outcome::Returned(why)) if why.contains("could not be written down")),
+        "{result:?}"
+    );
+    machine.assert_installed(N1, &[N, N1]);
+    assert_eq!(machine.containers, own("sha256:other"));
+    assert!(!machine.log.contains(&format!("start {N}")));
+    // The way back is still there.
+    assert_eq!(machine.rollback().unwrap(), Outcome::Done);
+    machine.assert_installed(N, &[N]);
+    assert_eq!(machine.containers, own("sha256:own"));
+
+    // The version that was left cannot take its own back either: the operation stays open, with both.
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = prepare(root.path());
+    machine.no_hand_over = 2;
+    let why = machine.rollback().unwrap_err();
+    assert!(why.contains("Both versions are kept"), "{why}");
+    let record = machine.record();
+    assert_eq!((record.state, record.returning), (State::Held, true));
+    assert!(record.leftovers.is_empty() && machine.running.is_none());
+    for id in [N, N1] {
+        assert!(machine.layout.generation(id).exists(), "{id}");
+        let saved = machine.layout.state.join("saved").join(id);
+        assert!(saved.join("kept").exists(), "{id}");
+    }
+    machine.boot();
+    assert!(matches!(machine.resume(), Ok(Outcome::Returned(_))));
+    machine.assert_installed(N1, &[N, N1]);
+    assert_eq!(machine.containers, own("sha256:other"));
+}
+
+/// #4156: the same after the rollback was interrupted twice, when it would end on its target.
+#[test]
+fn an_interrupted_rollback_does_not_end_on_a_version_without_its_containers() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(&root.path().join("machine"));
+    machine.sick.insert(N1.into());
+    let checking = |record: &ragon_update_rollback::Record| record.state == State::Checking;
+    crash_when(&mut machine, Machine::rollback, checking);
+    crash_when(&mut machine, Machine::resume, |record| {
+        checking(record) && record.retries == 1
+    });
+    machine.no_hand_over = 1;
+    assert!(matches!(machine.resume(), Ok(Outcome::Returned(_))));
+    machine.assert_installed(N1, &[N, N1]);
+}

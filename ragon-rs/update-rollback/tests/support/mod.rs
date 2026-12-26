@@ -48,6 +48,8 @@ pub struct Machine {
     pub log: Vec<String>,
     /// What gives the containers back after an undo.
     pub containers_left: Result<()>,
+    /// How many times the containers of a version cannot be written down.
+    pub no_hand_over: u32,
     /// Lose power at this effect: 0 before the first one, 1 after it, 2 before the second one...
     pub crash_at: Option<usize>,
     pub effects: usize,
@@ -194,6 +196,7 @@ impl Machine {
             open: false,
             alerts: Vec::new(),
             log: Vec::new(),
+            no_hand_over: 0,
             containers_left: Ok(()),
             crash_at: None,
             effects: 0,
@@ -710,6 +713,20 @@ impl Host for Machine {
         self.effect("stopped");
         Ok(())
     }
+    fn hand_over(&mut self, layout: &Layout, to: &Generation) -> Result<()> {
+        self.effect("hand over");
+        assert!(self.running.is_none(), "a version runs: {:?}", self.log);
+        if self.no_hand_over > 0 {
+            self.no_hand_over -= 1;
+            return Err("no room for the list".into());
+        }
+        if let Some(kept) = self.kept(&to.id) {
+            assert_eq!(layout.state, self.layout.state);
+            self.containers = Some(kept);
+        }
+        self.effect("handed over");
+        Ok(())
+    }
     fn start(&mut self, folder: &Path, launch: &Launch) -> Result<()> {
         self.effect("start");
         assert!(
@@ -729,10 +746,6 @@ impl Host for Machine {
         );
         self.log.push(format!("start {version}"));
         self.running = Some(version);
-        let id = folder.file_name().unwrap().to_str().unwrap();
-        if let Some(kept) = self.kept(id) {
-            self.containers = Some(kept);
-        }
         self.effect("started");
         Ok(())
     }

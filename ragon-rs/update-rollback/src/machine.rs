@@ -819,23 +819,23 @@ impl Host for Machine<'_> {
         self.admitted = None;
         self.with_services(|services| services.stop())
     }
-    /// The containers are written down first: `ragon-containers.service` puts them in place when the
-    /// record is stable.
+    /// `ragon-containers.service` puts them in place when the record is stable.
+    #[cfg(target_os = "linux")]
+    fn hand_over(&mut self, layout: &Layout, to: &Generation) -> Result<()> {
+        let Some(data) = &self.docker else {
+            return Ok(());
+        };
+        // The service stops at the next container, now that the record refuses. The one that it is at can
+        // take longer than usual, and without the list the version has not its own containers.
+        let _held = self.lock_containers_for(self.lock_patience * 3)?;
+        // Until the end of the operation the record names the version that is left.
+        let left = Record::read(layout)?.ok_or(NOT_SET_UP)?.installed.id;
+        let [folder, left] = [&to.id, &left].map(|id| layout.saved(id));
+        self.is_own(&folder.join(launch::KEPT))?;
+        self.is_own(&left.join(launch::KEPT))?;
+        launch::want(data, layout, &folder, &left)
+    }
     fn start(&mut self, folder: &Path, _launch: &Launch) -> Result<()> {
-        #[cfg(target_os = "linux")]
-        if let Some(data) = &self.docker {
-            // The service stops at the next container, now that the record refuses. The one that it is at can
-            // take longer than usual, and without the list the version has not its own containers.
-            let _held = self.lock_containers_for(self.lock_patience * 3)?;
-            let layout = self.place.layout(self.folders);
-            let id = folder.file_name().unwrap_or_default().to_string_lossy();
-            // Until the end of the operation the record names the version that is left.
-            let left = Record::read(&layout)?.ok_or(NOT_SET_UP)?.installed.id;
-            let [folder, left] = [&*id, &left].map(|id| layout.saved(id));
-            self.is_own(&folder.join(launch::KEPT))?;
-            self.is_own(&left.join(launch::KEPT))?;
-            launch::want(data, &layout.state, &folder, &left)?;
-        }
         self.admitted = Some(self.with_services(|services| services.start(folder))?);
         Ok(())
     }

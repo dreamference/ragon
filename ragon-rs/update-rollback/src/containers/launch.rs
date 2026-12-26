@@ -5,7 +5,7 @@
 
 use super::{ASK, Container, LABEL, LEFT, Notes, SECONDS, STOPPED, Tool, Tries, all, limit, read};
 use crate::files::{self, Launch, Model, at};
-use crate::{Generation, Result};
+use crate::{Generation, Layout, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -128,7 +128,8 @@ pub(crate) fn launch(folder: &Path) -> Result<Option<Launch>> {
 
 /// The version of `folder` runs its own containers from now on, and a new version those of the one that
 /// is `left`. Repeatable.
-pub(crate) fn want(data: &Path, state: &Path, folder: &Path, left: &Path) -> Result<()> {
+pub(crate) fn want(data: &Path, layout: &Layout, folder: &Path, left: &Path) -> Result<()> {
+    let state = &layout.state;
     let left = read::<Kept>(&left.join(KEPT))?;
     let Some(mut kept) = read::<Kept>(&folder.join(KEPT))?.or_else(|| left.clone()) else {
         return Ok(());
@@ -161,7 +162,10 @@ pub(crate) fn want(data: &Path, state: &Path, folder: &Path, left: &Path) -> Res
             unknown.extend(line);
         }
     }
-    write(&state.join(WANTED), &kept)?;
+    let path = state.join(WANTED);
+    let bytes = bytes(&path, &kept)?;
+    files::with_room(&layout.reserve(), || files::write_private(&path, &bytes))
+        .map_err(|error| at(&path, error))?;
     if unknown.is_empty() {
         return Ok(());
     }
@@ -170,7 +174,12 @@ pub(crate) fn want(data: &Path, state: &Path, folder: &Path, left: &Path) -> Res
         .append(true)
         .create(true)
         .open(&path)
-        .and_then(|mut file| file.write_all(unknown.as_bytes()))
+        .and_then(|mut file| {
+            file.write_all(unknown.as_bytes())?;
+            // The record that lets containers start comes next, and it survives loss of power.
+            file.sync_all()
+        })
+        .and_then(|()| crate::os::sync_folder(state))
         .map_err(|error| at(&path, error))
 }
 
@@ -641,8 +650,12 @@ fn strings(list: &Value) -> Vec<String> {
         .collect()
 }
 
+fn bytes(path: &Path, kept: &Kept) -> Result<Vec<u8>> {
+    serde_json::to_vec_pretty(kept).map_err(|error| at(path, error))
+}
+
 fn write(path: &Path, kept: &Kept) -> Result<()> {
-    let bytes = serde_json::to_vec_pretty(kept).map_err(|error| at(path, error))?;
+    let bytes = bytes(path, kept)?;
     files::write_private(path, &bytes).map_err(|error| at(path, error))
 }
 
