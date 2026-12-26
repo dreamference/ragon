@@ -930,6 +930,14 @@ def held(box):
 
 
 @pytest.mark.usefixtures("airgap_off")
+def test_a_stop_leaves_the_guard_of_a_server_that_another_command_starts(box, held, guard):
+    """That server has its guard before its container, so docker lists none yet."""
+    guard.watches = SERVER
+    box.set_containers({OTHER_PORT: "running"})
+    VLLMServerManager(host="http://localhost:8011").stop_server(port=8011)
+    assert box.states() == {OTHER_PORT: "exited"} and guard.watches == SERVER
+
+
 def test_a_launch_waits_for_the_remove_that_asked_for_it(box, held, monkeypatch):
     """`advisor remove` starts the server while it still holds the lock."""
     box.set_containers({})
@@ -942,8 +950,10 @@ def test_a_launch_waits_for_the_remove_that_asked_for_it(box, held, monkeypatch)
 def test_a_launch_that_waits_too_long_refuses_and_creates_nothing(box, held, monkeypatch, capsys):
     box.set_containers({SERVER: "exited"})
     monkeypatch.setattr("dreamference.advisor.serve_only.ADMISSION_WAIT_S", 0.3)
+    began = time.monotonic()
     with pytest.raises(SystemExit) as end:
         launch_for_real(monkeypatch)
+    assert time.monotonic() - began < 6  # two tries of a second each, and not the holder's minute
     assert end.value.code == 1 and "Another command" in capsys.readouterr().out
     assert box.states() == {SERVER: "exited"}
 
@@ -960,6 +970,31 @@ def test_a_server_that_a_setup_stopped_while_it_loaded_stays_on_record(box, monk
     monkeypatch.setattr(Cli, "_wait_for_model_server", answers_and_is_stopped)
     box.server_start()
     assert SERVER in AdvisorState.read(box.root).services_off
+
+
+def test_an_answer_that_a_setup_overtook_takes_no_server_off_the_record(box):
+    """The setup held the lock while the `server start` waited to say that the server answers."""
+    AdvisorState(services_off=[SERVER]).write(box.root)
+    box.set_containers({SERVER: "running"})
+    says = threading.Thread(target=AdvisorServeOnly().server_answers, args=(8000,))
+    with LinkAuthorization.lock(box.root):
+        says.start()
+        says.join(0.5)  # it waits for the lock
+        assert says.is_alive() and box.setup() == 0
+    says.join(30)
+    assert not says.is_alive()
+    assert AdvisorState.read(box.root).services_off[0] == SERVER
+
+
+def test_a_server_that_answers_no_more_stays_on_record(box):
+    """A setup stopped it after its answer, failed and began to start it again."""
+    AdvisorState(services_off=[SERVER]).write(box.root)
+    box.answers = False
+    AdvisorServeOnly().server_answers(8000)
+    assert AdvisorState.read(box.root).services_off == [SERVER]
+    box.answers = True
+    AdvisorServeOnly().server_answers(8000)
+    assert AdvisorState.read(box.root).services_off == []
 
 
 def test_a_server_that_a_setup_stopped_hands_over_to_no_other_engine(box, monkeypatch):
@@ -1006,8 +1041,22 @@ def test_a_setup_over_a_record_that_cannot_be_read_says_what_is_lost(advisor, ca
     assert "`ragon-admin server start`" in out and "set-default graphical.target" in out
 
 
+def test_a_failed_setup_over_a_record_that_cannot_be_read_starts_again_what_it_stopped(
+    box, monkeypatch, capsys
+):
+    box.root.mkdir(parents=True, exist_ok=True)
+    (box.root / "state.json").write_text("{")
+    box.set_containers({SEARCH: "running"})
+    monkeypatch.setattr(box.engine, "load", Mock(side_effect=RuntimeError("the engine ended")))
+    assert box.setup() == 1
+    assert box.states() == {SEARCH: "running"}
+    capsys.readouterr()
+    run(box.env, "status")
+    assert "cannot be read" not in capsys.readouterr().out and not AdvisorServeOnly.on()
+
+
 def test_a_diffusion_service_does_not_start_beside_a_half(advisor, monkeypatch):
-    advisor.set_containers({})
+    advisor.set_containers({DIFFUSION: "exited"})
     manager = DiffusionServerManager(host="http://localhost:8001")
     monkeypatch.setattr(manager, "resolve_docker_image", lambda *_: "image")
     monkeypatch.setattr(manager, "require_everything_here", lambda *_: None)
@@ -1016,7 +1065,7 @@ def test_a_diffusion_service_does_not_start_beside_a_half(advisor, monkeypatch):
     monkeypatch.setattr(manager, "build_launch_command", lambda *_, **__: command)
     with pytest.raises(SystemExit):
         manager.start_server("model", "main", port=8001)
-    assert advisor.states() == {}
+    assert advisor.states() == {DIFFUSION: "exited"}
 
 
 def test_a_failed_second_setup_loads_no_half_beside_a_model_server(box, monkeypatch, capsys):

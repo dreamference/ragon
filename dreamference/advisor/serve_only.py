@@ -412,13 +412,23 @@ class AdvisorServeOnly:
     def server_answers(self, port: int) -> None:
         """Takes the model server of `port` off the record, for the `server start` that saw it answer.
 
-        Not on an advisor machine: there a setup stopped it since.
+        It is asked again once no setup can run: one may have stopped it since.
         """
-        if not self.on(self.root):
-            self.forget_server(port)
+        self._drop_server(port, lambda: not self.on(self.root) and self._answers(port))
 
     def forget_server(self, port: int) -> None:
-        """Takes the model server of `port` off the record: it answers, or a person removed it.
+        """Takes the model server of `port` off the record, because a person removed it."""
+        self._drop_server(port, lambda: True)
+
+    @staticmethod
+    def _answers(port: int) -> bool:
+        from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+        manager = VLLMServerManager(host=f"http://localhost:{port}")
+        return bool(manager.check_health(HEALTH_TIMEOUT_S))
+
+    def _drop_server(self, port: int, allowed: Callable[[], bool]) -> None:
+        """Takes one model server off the record if that is `allowed`, asked under the lock.
 
         Never raises. The servers of other ports stay on record, and their commands are named.
         """
@@ -430,6 +440,8 @@ class AdvisorServeOnly:
         with contextlib.suppress(RuntimeError, *ERRORS):
             with LinkAuthorization.lock(self.root):
                 state = AdvisorState.read(self.root)
+                if not allowed():
+                    return
                 state.services_off = [each for each in state.services_off if each != name]
                 state.write(self.root)
             self._say_servers(state.services_off)
@@ -521,12 +533,11 @@ class AdvisorServeOnly:
             OSError: The command did not start.
         """
         from dreamference.node.emergency import RESTART_LOG, start_server
-        from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
         port = name.removeprefix(MODEL_SERVER)
         if self._state(name) == RUNNING:
             self._guard_what_runs()
-            if VLLMServerManager(host=f"http://localhost:{port}").check_health(HEALTH_TIMEOUT_S):
+            if self._answers(int(port)):
                 return False
             self.say(f"💡 The model server on port {port} runs and does not answer yet.")
             return True

@@ -2880,9 +2880,17 @@ class VLLMServerManager:
         """Ends the watch over an engine that is gone, whichever process started it.
 
         One that still runs, or of which docker says nothing, stays guarded, and so does the server
-        of another port.
+        of another port. While another command starts one, its guard is there before its container:
+        the lock of that start tells, and a busy one leaves the guard alone.
         """
-        running = PsiGuardUnit.guard_what_runs()
+        from dreamference.advisor.link_authorization import LinkAuthorization
+        from dreamference.advisor.serve_only import ADMISSION_TRY_S, AdvisorServeOnly
+
+        try:
+            with LinkAuthorization.lock(AdvisorServeOnly.home(), wait_s=ADMISSION_TRY_S):
+                running = PsiGuardUnit.guard_what_runs()
+        except OSError:
+            return
         if running is None or container_name in running:
             return
         if self.watchdog is not None:
