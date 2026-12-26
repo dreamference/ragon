@@ -116,6 +116,23 @@ fn doctor_and_the_notifier_look_in_the_same_places() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn notify_continues_after_an_unavailable_interpreter() {
+    let home = Home::new("notify-interpreter");
+    let later = home.0.join("later");
+    std::fs::create_dir(&later).unwrap();
+    let first = home.0.join("notify");
+    put_program(&first);
+    std::fs::write(&first, "#!/no/such/interpreter\n").unwrap();
+    let second = later.join("notify");
+    put_program(&second);
+    std::fs::write(second, "#!/bin/sh\n: > called\n").unwrap();
+    let path = std::env::join_paths([&home.0, &later]).unwrap();
+    let sent = home.run("notify-test", "notify", Some(path));
+    assert!(sent.status.success() && home.0.join("called").exists(), "{sent:?}");
+}
+
 /// A program that takes any argument and succeeds.
 fn put_program(file: &Path) {
     #[cfg(windows)]

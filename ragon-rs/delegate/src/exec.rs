@@ -397,10 +397,32 @@ mod tree {
         }
     }
 
+    #[cfg(test)]
+    std::thread_local! {
+        static BAD_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn unreadable_process_information_is_a_cleanup_error() {
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        prepare(&mut cmd).unwrap();
+        let mut child = cmd.spawn().unwrap();
+        let mut tree = Tree::of(&child).unwrap();
+        BAD_READ.set(true);
+        let result = tree.end();
+        BAD_READ.set(false);
+        child.wait().unwrap();
+        assert!(format!("{result:?}").contains("cannot verify timeout cleanup"), "{result:?}");
+    }
+
     /// Every process but those that have ended and wait for their parent.
     #[cfg(target_os = "linux")]
     fn table() -> Vec<Process> {
-        let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+        let root = "/proc";
+        #[cfg(test)]
+        let root = if BAD_READ.get() { "/dev/null" } else { root };
+        let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
         entries
             .flatten()
             .filter_map(|entry| {
@@ -554,6 +576,8 @@ mod tree {
             let mut info = T::default();
             let size = size_of::<T>() as i32;
             // SAFETY: the buffer is as large as stated, and `T` is made of plain numbers.
+            #[cfg(test)]
+            let flavor = if super::BAD_READ.get() { -1 } else { flavor };
             let filled = unsafe { proc_pidinfo(pid, flavor, 0, (&raw mut info).cast(), size) };
             (filled == size).then_some(info)
         }
