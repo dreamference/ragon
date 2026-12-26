@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
 import { shownChanges, type ShownChange } from "../../../desktop/shared/shown-changes";
+import { FILE_CHANGE, offeredFileAnswers, REFUSING, resolves, wholeFileRequest } from "./answers";
 import { diffPathKey, type DiffDocuments, type ShownProposal } from "./diff";
 import { fillText } from "./strings";
 
@@ -16,12 +17,6 @@ const MAX_ITEMS = 1024;
 const MAX_COMPARE = 5 * 1024 * 1024;
 
 type RequestId = string | number;
-
-const FILE_CHANGE = "item/fileChange/requestApproval";
-
-/** The answers a file change takes (`FileChangeApprovalDecision`): the two that allow something, and the refusals. */
-const APPROVING = ["accept", "acceptForSession"];
-const REFUSING = ["decline", "cancel"];
 
 interface Pending {
   id: RequestId;
@@ -60,31 +55,6 @@ interface ChangeItem {
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
-}
-
-/** The fields of a file change request (`item/fileChange/requestApproval`); another request's fields are not known here. */
-const REQUEST_FIELDS = ["threadId", "turnId", "itemId", "startedAtMs", "reason", "grantRoot", "availableDecisions"];
-
-/** Whether an object has only these fields; one that is null says nothing. */
-function onlyFields(value: Record<string, unknown>, known: readonly string[]): boolean {
-  return Object.entries(value).every(([key, entry]) => known.includes(key) || entry === null || entry === undefined);
-}
-
-/** Whether every field of a request is known and can be read. */
-function wholeRequest(params: Record<string, unknown>): boolean {
-  const { reason = null, grantRoot = null } = params;
-  return onlyFields(params, REQUEST_FIELDS) && (reason === null || typeof reason === "string") &&
-    (grantRoot === null || (typeof grantRoot === "string" && grantRoot.trim() !== ""));
-}
-
-/**
- * The approving answers a request offers by its own list. A request without a list is an older server's,
- * which takes each. A list with a member that is not known offers none: what it means is not known either.
- */
-function offeredBy(list: unknown): readonly string[] {
-  if (list === undefined || list === null) return APPROVING;
-  if (!Array.isArray(list) || !list.every((answer) => [...APPROVING, ...REFUSING].includes(answer))) return [];
-  return APPROVING.filter((answer) => list.includes(answer));
 }
 
 /** One item of one turn of one thread, the way `DiffSession` names a turn. */
@@ -135,7 +105,7 @@ function parseChanges(raw: unknown, cwd: string | null): Change[] | null {
     const move = kind?.move_path ?? kind?.movePath ?? null;
     if (typeof entry?.path !== "string" || (move !== null && typeof move !== "string")) return null;
     const files = [entry.path, move ?? entry.path];
-    if (files.some((file) => !file || file.includes("\0") || (!path.isAbsolute(file) && !cwd))) return null;
+    if (!files.every((file) => resolves(file, cwd))) return null;
     const [source, target] = files.map((file) => path.resolve(cwd ?? "", file));
     const plain = (kind?.type === "add" || (kind?.type === "update" && move === null)) && Boolean(entry.diff);
     changes.push({ source, target, plain });
@@ -224,9 +194,9 @@ export class ApprovalSession {
       params,
       arrival,
       item,
-      whole: wholeRequest(params),
+      whole: wholeFileRequest(params),
       more: Boolean(params.reason) || Boolean(params.grantRoot),
-      offered: offeredBy(params.availableDecisions),
+      offered: offeredFileAnswers(params.availableDecisions),
       stale: item === null || !this.items.has(item),
     });
     this.changed();

@@ -148,8 +148,8 @@ export const STATE_LIMIT = "app-server state limit exceeded";
  * the folder of each thread the server named. A new child starts with a new filter (`reset`).
  */
 export class PolicyFilter {
-  private readonly pending = new WaitingRequests();
   private readonly places = new Map<string, string>();
+  private readonly pending = new WaitingRequests((thread) => this.placeOf(thread));
 
   constructor(private readonly policy: Policy = POLICY) {}
 
@@ -199,14 +199,16 @@ export class PolicyFilter {
 
   /**
    * One protocol message from the panel, vetted by the shared policy against this child's pending requests. An
-   * answer says in `seen` which request its card showed, and only a refusal goes without; that is read here and not sent on.
+   * answer has the form its request's method takes and says in `seen` which request its card showed; only a refusal goes
+   * without (answers.ts). That is read here and not sent on.
    */
   fromPanel(message: unknown, prompts: PromptSource): FromPanel {
     try {
       let bare = message;
       if (isObject(message) && typeof message.method !== "string" && "id" in message) {
         const { seen, ...answer } = message;
-        if (!this.pending.takes(JSON.stringify(message.id), answer, seen)) throw new Error(stringsFor(env.language).approvalReplaced);
+        const refused = this.pending.refusal(JSON.stringify(message.id), answer, seen);
+        if (refused) throw new Error(stringsFor(env.language)[refused]);
         bare = answer;
       }
       const waiting = new Set(this.pending.keys());

@@ -1,0 +1,292 @@
+// What an answer to each request of a `ragon app-server` child looks like: one table, read by one
+// function (`judge`), the last step before the child gets the answer (waiting.ts, policy.ts).
+//
+// The server reads an answer by the method of its request and drops the fields it does not know, so a
+// word of refusal beside a grant would still grant. An answer therefore passes only when it is, whole,
+// one of the forms its own method takes: a refusal, which always may be given, or a positive answer to
+// the very request its card showed, that the request offers. Anything else is refused.
+//
+// Which requests are understood whole is held to ragon-rs/web/vectors/approval-scope.json, as the
+// panel's cards are.
+
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { shownChanges, type ShownChange } from "../../../desktop/shared/shown-changes";
+
+type Json = Record<string, unknown>;
+const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
+const absent = (value: unknown): value is null | undefined => value === null || value === undefined;
+const named = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+const textOrNone = (value: unknown): boolean => absent(value) || typeof value === "string";
+/** Whether a part of a request has only these fields; one that is null says nothing. */
+const only = (value: Json, known: readonly string[]): boolean => Object.entries(value).every(([key, entry]) => known.includes(key) || absent(entry));
+/** Whether an answer has no field but these, not even an empty one. */
+const holds = (value: Json, fields: readonly string[]): boolean => Object.entries(value).every(([key, entry]) => fields.includes(key) || entry === undefined);
+
+export const FILE_CHANGE = "item/fileChange/requestApproval";
+
+/** What the item of a request said when the request came: its command, or its files and whether the host can name each of them. */
+export type Evidence = { command: string } | { changes: ShownChange[]; resolved: boolean };
+
+/** A request as it waits, as far as an answer is held to it. */
+export interface Asked {
+  arrival: string;
+  method: string;
+  params: unknown;
+  /** Null once a later message said otherwise; undefined when it was not known, or could not be read. */
+  evidence: Evidence | null | undefined;
+  /** The folder of its thread; null when the server never named it. */
+  folder: string | null;
+  /** The server does not wait for it any more. */
+  over: boolean;
+}
+
+/** Why an answer is not sent, by the text the user gets; null when it is. */
+export type Refused = "approvalReplaced" | "approvalUnshown" | "approvalNotOffered" | null;
+
+/** Whether the host can tell which file a path names. */
+export function resolves(file: string, folder: string | null): boolean {
+  return file !== "" && !file.includes("\0") && (path.isAbsolute(file) || (folder !== null && path.isAbsolute(folder)));
+}
+
+/** Whether the host can name every file of a list. */
+export function resolvesAll(changes: readonly ShownChange[], folder: string | null): boolean {
+  return changes.every((change) => [change.path, change.kind.move_path ?? change.path].every((file) => resolves(file, folder)));
+}
+
+/** The answers a file change takes (`FileChangeApprovalDecision`): the two that allow something, and the refusals. */
+export const APPROVING = ["accept", "acceptForSession"];
+export const REFUSING = ["decline", "cancel"];
+
+const COMMON = ["threadId", "turnId", "itemId", "startedAtMs", "reason"];
+const LEGACY = ["conversationId", "callId", "reason"];
+
+/** Whether every field of a file change request is known and can be read. */
+export function wholeFileRequest(params: Json): boolean {
+  return only(params, [...COMMON, "grantRoot", "availableDecisions"]) && textOrNone(params.reason) && (absent(params.grantRoot) || named(params.grantRoot));
+}
+
+/**
+ * The approving answers a file change request offers by its own list. A request without a list is an older
+ * server's, which takes each. A list with a member that is not known offers none: what it means is not known either.
+ */
+export function offeredFileAnswers(list: unknown): readonly string[] {
+  if (absent(list)) return APPROVING;
+  if (!Array.isArray(list) || !list.every((answer) => [...APPROVING, ...REFUSING].includes(answer))) return [];
+  return APPROVING.filter((answer) => list.includes(answer));
+}
+
+/** The places the server has a name for. */
+const SPECIAL = ["root", "minimal", "project_roots", "tmpdir", "slash_tmp"];
+
+function knownPlace(place: unknown): boolean {
+  if (!isObject(place)) return false;
+  if (place.type === "path") return only(place, ["type", "path"]) && typeof place.path === "string" && place.path !== "";
+  if (place.type === "glob_pattern") return only(place, ["type", "pattern"]) && typeof place.pattern === "string" && place.pattern !== "";
+  if (place.type !== "special" || !only(place, ["type", "value"]) || !isObject(place.value)) return false;
+  const { kind, subpath } = place.value;
+  return only(place.value, ["kind", "subpath"]) && SPECIAL.includes(kind as string) && (absent(subpath) || (kind === "project_roots" && typeof subpath === "string"));
+}
+
+/** Whether a permission profile (`additionalPermissions`, `permissions`) is understood whole. */
+function knownPermissions(profile: unknown): boolean {
+  if (absent(profile)) return true;
+  if (!isObject(profile) || !only(profile, ["network", "fileSystem"])) return false;
+  const { network, fileSystem } = profile;
+  if (!absent(network) && !(isObject(network) && only(network, ["enabled"]) && (absent(network.enabled) || typeof network.enabled === "boolean"))) return false;
+  if (absent(fileSystem)) return true;
+  if (!isObject(fileSystem) || !only(fileSystem, ["read", "write", "entries", "globScanMaxDepth"])) return false;
+  const { entries, globScanMaxDepth } = fileSystem;
+  return [fileSystem.read, fileSystem.write].every((list) => absent(list) || (Array.isArray(list) && list.every((file) => typeof file === "string" && file !== ""))) &&
+    (absent(globScanMaxDepth) || typeof globScanMaxDepth === "number") &&
+    (absent(entries) || (Array.isArray(entries) && entries.every((entry) =>
+      isObject(entry) && only(entry, ["path", "access"]) && ["read", "write", "deny"].includes(entry.access as string) && knownPlace(entry.path))));
+}
+
+const COMMAND_FIELDS = [
+  ...COMMON, "kind", "approvalId", "environmentId", "networkApprovalContext", "command", "cwd", "additionalPermissions",
+  "commandActions", "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments", "availableDecisions",
+];
+
+function wholeCommandRequest(params: Json, { evidence }: Asked): boolean {
+  const { kind, networkApprovalContext: network, availableDecisions } = params;
+  if (!only(params, COMMAND_FIELDS) || !["reason", "command", "cwd", "environmentId"].every((field) => textOrNone(params[field]))) return false;
+  if (!absent(kind) && kind !== "command" && kind !== "writeStdin") return false;
+  if (!absent(availableDecisions) && !Array.isArray(availableDecisions)) return false;
+  if (!absent(network) && !(isObject(network) && only(network, ["host", "protocol"]) && named(network.host) &&
+    ["http", "https", "socks5Tcp", "socks5Udp"].includes(network.protocol as string))) return false;
+  const command = params.command || (evidence && "command" in evidence ? evidence.command : null);
+  return knownPermissions(params.additionalPermissions) && (named(command) || !absent(network));
+}
+
+/** Whether a decision that keeps a rule is one the server can read whole. */
+function knownRule(decision: unknown): boolean {
+  if (!isObject(decision) || Object.keys(decision).length !== 1) return false;
+  const { acceptWithExecpolicyAmendment: prefix, applyNetworkPolicyAmendment: host } = decision;
+  if (isObject(prefix)) {
+    const words = prefix.execpolicy_amendment;
+    return holds(prefix, ["execpolicy_amendment"]) && Array.isArray(words) && words.length > 0 && words.every((word) => typeof word === "string");
+  }
+  const rule = isObject(host) && holds(host, ["network_policy_amendment"]) ? host.network_policy_amendment : null;
+  return isObject(rule) && holds(rule, ["host", "action"]) && named(rule.host) && (rule.action === "allow" || rule.action === "deny");
+}
+
+/** A listed decision without the empty fields the panel leaves out of its answer. */
+function bare(value: unknown): unknown {
+  return isObject(value) ? Object.fromEntries(Object.entries(value).filter(([, entry]) => !absent(entry)).map(([key, entry]) => [key, bare(entry)])) : value;
+}
+
+/** Whether a command request offers this approving decision: by its own list, or, without one, each plain one and the rules it proposes. */
+function offersCommand(params: Json, decision: unknown): boolean {
+  if (!APPROVING.includes(decision as string) && !knownRule(decision)) return false;
+  const proposed = Array.isArray(params.proposedNetworkPolicyAmendments) ? (params.proposedNetworkPolicyAmendments as unknown[]) : [];
+  const offered = Array.isArray(params.availableDecisions) ? (params.availableDecisions as unknown[]) : [
+    ...APPROVING,
+    { acceptWithExecpolicyAmendment: { execpolicy_amendment: params.proposedExecpolicyAmendment } },
+    ...proposed.map((rule) => ({ applyNetworkPolicyAmendment: { network_policy_amendment: rule } })),
+  ];
+  return offered.some((entry) => isDeepStrictEqual(bare(entry), decision));
+}
+
+/** The files of the older request, as the newer one lists them; null when an entry cannot be read. */
+function olderChanges(files: unknown): ShownChange[] | null {
+  if (!isObject(files)) return null;
+  return shownChanges(Object.entries(files).map(([file, change]) => {
+    if (!isObject(change)) return null;
+    const { content, unified_diff, ...kind } = change;
+    const [diff, other] = change.type === "update" ? [unified_diff, content] : [content, unified_diff];
+    return absent(other) ? { path: file, kind, diff } : null;
+  }), "with texts");
+}
+
+const texts = (value: unknown): value is string[] => Array.isArray(value) && value.every((entry) => typeof entry === "string");
+/** One part of a tool's answer: its type and the one field that goes with it. */
+const PART: Record<string, string> = { inputText: "text", inputImage: "imageUrl", inputAudio: "audioUrl" };
+
+interface Form {
+  /** The fields its answer has in the protocol. */
+  fields: readonly string[];
+  /** Whether the answer refuses and does nothing else. */
+  refuses(result: Json): boolean;
+  /** For an approval: whether the request is understood whole, so that a card can have shown it. */
+  whole?(params: Json, asked: Asked): boolean;
+  /** Whether it is a positive answer the request offers. */
+  offers(result: Json, params: Json): boolean;
+}
+
+const decides = (whole: Form["whole"], offers: (params: Json, decision: unknown) => boolean): Form => ({
+  fields: ["decision"],
+  refuses: ({ decision }) => REFUSING.includes(decision as string),
+  whole,
+  offers: ({ decision }, params) => offers(params, decision),
+});
+
+const decidesOlder = (whole: Form["whole"]): Form => ({
+  fields: ["decision"],
+  refuses: ({ decision }) => decision === "abort" ||
+    (isObject(decision) && holds(decision, ["denied"]) && isObject(decision.denied) && holds(decision.denied, ["rejection"]) && typeof decision.denied.rejection === "string"),
+  whole,
+  offers: ({ decision }) => decision === "approved" || decision === "approved_for_session",
+});
+
+/** The answers by the method of their request. A method that is not here takes only an error. */
+const FORMS = new Map<string, Form>([
+  ["item/commandExecution/requestApproval", decides(wholeCommandRequest, offersCommand)],
+  [FILE_CHANGE, decides(
+    (params, { evidence }) => wholeFileRequest(params) && (evidence === null || (evidence !== undefined && "changes" in evidence && evidence.resolved)),
+    (params, decision) => offeredFileAnswers(params.availableDecisions).includes(decision as string),
+  )],
+  ["item/permissions/requestApproval", {
+    fields: ["permissions", "scope"],
+    // The empty profile: what the card's Deny sends.
+    refuses: ({ permissions, scope }) => isObject(permissions) && holds(permissions, []) && (scope === undefined || scope === "turn"),
+    whole: (params) => only(params, [...COMMON, "environmentId", "cwd", "permissions"]) &&
+      ["reason", "environmentId", "cwd"].every((field) => textOrNone(params[field])) && isObject(params.permissions) && knownPermissions(params.permissions),
+    // The card grants for the turn, each part as it was asked for.
+    offers: ({ permissions, scope }, { permissions: wanted }) => scope === "turn" && isObject(permissions) && isObject(wanted) &&
+      Object.entries(permissions).every(([part, value]) => !absent(value) && Object.hasOwn(wanted, part) && isDeepStrictEqual(value, wanted[part])),
+  }],
+  ["execCommandApproval", decidesOlder((params) =>
+    only(params, [...LEGACY, "approvalId", "command", "cwd", "parsedCmd"]) && textOrNone(params.reason) && textOrNone(params.cwd) &&
+    texts(params.command) && named(params.command.join(" ")))],
+  ["applyPatchApproval", decidesOlder((params, { folder }) => {
+    const changes = olderChanges(params.fileChanges);
+    return only(params, [...LEGACY, "fileChanges", "grantRoot"]) && textOrNone(params.reason) && (absent(params.grantRoot) || named(params.grantRoot)) &&
+      changes !== null && resolvesAll(changes, folder);
+  })],
+  ["mcpServer/elicitation/request", {
+    fields: ["action", "content", "_meta"],
+    refuses: ({ action, content, _meta }) => REFUSING.includes(action as string) && absent(content) && absent(_meta),
+    // `_meta` can ask to keep an answer for later, which no card shows. A form is filled in with the fields it has, a link with none.
+    offers: ({ action, content, _meta }, { mode, requestedSchema }) => {
+      if (action !== "accept" || !absent(_meta) || !(absent(content) || isObject(content))) return false;
+      if (mode === "url") return holds(content ?? {}, []);
+      const fields = isObject(requestedSchema) && isObject(requestedSchema.properties) ? Object.keys(requestedSchema.properties) : [];
+      return ["form", "openai/form", "openaiForm"].includes(mode as string) && holds(content ?? {}, fields);
+    },
+  }],
+  ["item/tool/requestUserInput", {
+    fields: ["answers"],
+    refuses: () => false,
+    offers: ({ answers }, { questions }) => {
+      const asked = Array.isArray(questions) ? questions.map((question) => (isObject(question) ? question.id : null)) : [];
+      return isObject(answers) && Object.entries(answers).every(([id, answer]) => asked.includes(id) && isObject(answer) && holds(answer, ["answers"]) && texts(answer.answers));
+    },
+  }],
+  ["item/tool/call", {
+    fields: ["contentItems", "success"],
+    refuses: () => false,
+    offers: ({ contentItems, success }) => typeof success === "boolean" && Array.isArray(contentItems) && contentItems.every((part) =>
+      isObject(part) && Object.hasOwn(PART, part.type as string) && holds(part, ["type", PART[part.type as string]]) && typeof part[PART[part.type as string]] === "string"),
+  }],
+  ["currentTime/read", {
+    fields: ["currentTimeAt"],
+    refuses: () => false,
+    offers: ({ currentTimeAt }) => Number.isSafeInteger(currentTimeAt),
+  }],
+]);
+
+/** Whether an error is one, and nothing else: it refuses whatever was asked. */
+function isError(error: unknown): boolean {
+  return isObject(error) && holds(error, ["code", "message", "data"]) && Number.isInteger(error.code) && typeof error.message === "string";
+}
+
+/** Whether what a card showed is this request, as it still stands. */
+function sameRequest(asked: Asked, form: Form | undefined, seen: unknown): boolean {
+  if (asked.over || !isObject(seen) || seen.arrival !== asked.arrival) return false;
+  // A question or a tool call has nothing to approve: its value is enough, but what is said beside it has to be true.
+  if ((form?.whole || "method" in seen) && seen.method !== asked.method) return false;
+  return !(form?.whole || "params" in seen) || isDeepStrictEqual(seen.params, asked.params);
+}
+
+/** Whether what a card showed of the request's item is what the item said. */
+function sameItem({ method, params, evidence }: Asked, seen: Json): boolean {
+  const item = isObject(seen.item) ? seen.item : null;
+  if (method === FILE_CHANGE) {
+    const shown = item && shownChanges(item.changes, "without texts");
+    return isDeepStrictEqual(shown, evidence && "changes" in evidence ? evidence.changes : undefined);
+  }
+  if (method !== "item/commandExecution/requestApproval") return true;
+  const said = (isObject(params) && params.command) || (evidence && "command" in evidence ? evidence.command : null);
+  // Without a command in the request, the card had it from the item, or asked about the host alone.
+  if (item && "command" in item) return item.command === said;
+  return isObject(params) && (named(params.command) || !absent(params.networkApprovalContext));
+}
+
+/**
+ * Whether an answer may go to the request that waits: null, or why not. `answer` is the whole frame for the
+ * child, `seen` what its card says it showed. Asked last, whatever is switched on in the editor.
+ */
+export function judge(asked: Asked, answer: Json, seen: unknown): Refused {
+  const failed = answer.error !== undefined;
+  if (!holds(answer, ["id", failed ? "error" : "result"])) return "approvalNotOffered";
+  if (failed) return isError(answer.error) ? null : "approvalNotOffered";
+  const form = FORMS.get(asked.method);
+  const result = isObject(answer.result) && form && holds(answer.result, form.fields) ? answer.result : null;
+  if (result && form?.refuses(result)) return null;
+  if (!sameRequest(asked, form, seen)) return "approvalReplaced";
+  const params = isObject(asked.params) ? asked.params : {};
+  if (form?.whole && !form.whole(params, asked)) return "approvalUnshown";
+  if (!sameItem(asked, seen as Json)) return "approvalReplaced";
+  return result && form?.offers(result, params) ? null : "approvalNotOffered";
+}
