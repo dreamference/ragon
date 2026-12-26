@@ -342,14 +342,17 @@ def test_a_record_with_another_count_is_refused(files, count: object) -> None:
     assert _refused(_compare(files), "was changed by something else than its own run")
 
 
-def test_the_gate_makes_an_answer_again_that_its_record_does_not_count(minis, files) -> None:  # noqa: F811
+@pytest.mark.parametrize("cut", [False, True])
+def test_the_gate_makes_an_answer_again_that_its_record_does_not_count(minis, files, cut) -> None:  # noqa: F811
     """The last answer is wrong, so a gate that kept it would fail."""
     _ready(minis, files)
     assert _block(minis, files)[0] == 0
     rows = _rows(files["out"])
     _write(files["out"], rows[:-1])
     _record(files, "out", _hashed(minis))
-    _write(files["out"], [*rows[:-1], rows[-1] | {"ids": [1, 3]}])
+    last = json.dumps(rows[-1] | {"ids": [1, 3]}) + "\n"
+    with files["out"].open("a") as file:
+        file.write(last[:40] if cut else last)
     assert _compare(files)[0] == 2
     code, said = _block(minis, files)
     assert (code, said[-2:]) == (0, ["120 of 120 answers are the same; 120 were given.", "PASS"])
