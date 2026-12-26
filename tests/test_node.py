@@ -2934,6 +2934,32 @@ def test_a_jobs_own_commands_start_gits_bash(job_node, monkeypatch):
     assert [argv[0] for argv in started] == ["/git/bin/bash"] * 3
 
 
+@pytest.mark.parametrize("part", ["setup", "command", "test"])
+def test_a_job_that_needs_bash_starts_nothing_with_only_the_wsl_launcher(
+    job_node, monkeypatch, part
+):
+    """#3873: the job says what is missing instead of failing in the launcher of WSL."""
+    from types import SimpleNamespace
+
+    from dreamference.node import NodeJob
+
+    started, found = [], {"bash": "C:\\Windows\\System32\\bash.exe"}
+    monkeypatch.setattr("dreamference.git_bash.shutil", SimpleNamespace(which=found.get))
+    monkeypatch.setattr("dreamference.git_bash.WINDOWS_OS", os.name)
+    monkeypatch.setattr(
+        NodeJob, "_run", classmethod(lambda cls, argv, sink, tree: started.append(argv) or 0)
+    )
+    changes = {"command": ["python3", "-c", "pass"]}
+    changes[part] = ["bash", "-c", "true"] if part == "command" else "true"
+    request = job_request(id="20151002-1305-eee", commit=job_node["commit"], **changes)
+    job = NodeJob.submit(request, "/x")
+    assert NodeJob.execute(job["id"]) == 1
+    record = NodeJob.read(job["id"])
+    assert started == []
+    assert record["status"] == "failed" and record["exit_code"] is None
+    assert "Git for Windows" in record["note"] and "runner error" not in record["note"]
+
+
 def test_a_setup_cannot_make_the_node_write_through_a_link_it_left(job_node, tmp_path):
     from dreamference.node import NodeJob
 
