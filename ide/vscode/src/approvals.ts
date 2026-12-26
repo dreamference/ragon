@@ -324,31 +324,34 @@ export class ApprovalSession {
   }
 
   /**
-   * The unsaved files among the item's own; every unsaved file when the item's files are not known. The disk is asked
-   * only to compare with an unsaved file, and never on a server that just the child names: that can take long, and the
-   * server learns of it. A file there is not known, until the change has `landed` on it.
+   * The unsaved files among the item's own, and every unsaved file when that is not known: the item's files are not, or
+   * one is on a server the editor has nothing open on. The disk is asked only to compare with an unsaved file, and
+   * never on such a server: that can take long, and the server learns of it.
    */
-  private dirtyIn(item: string | null, landed = false): vscode.Uri[] {
+  private dirtyIn(item: string | null): { own: vscode.Uri[]; unknown: vscode.Uri[] } {
     const dirty = dirtyFiles(this.on);
-    if (!dirty.size) return [];
+    if (!dirty.size) return { own: [], unknown: [] };
     const changes = item === null ? null : this.items.get(item)?.changes;
-    if (!changes) return [...dirty.values()];
-    const named = changes.flatMap(({ source, target }) => [source, target]);
+    const named = changes?.flatMap(({ source, target }) => [source, target]) ?? [];
     const open = [...dirty.keys(), ...(vscode.workspace.workspaceFolders ?? []).map(({ uri }) => uri.fsPath)];
     const servers = new Set([null, ...open.map(serverOf)]);
-    if (!landed && !named.every((file) => servers.has(serverOf(file)))) return [...dirty.values()];
-    const files = new Set(named.map((file) => canonicalFile(this.on, file)));
-    return [...dirty].filter(([file]) => files.has(file)).map(([, uri]) => uri);
+    const near = named.filter((file) => servers.has(serverOf(file)));
+    const files = new Set(near.map((file) => canonicalFile(this.on, file)));
+    return {
+      own: [...dirty].filter(([file]) => files.has(file)).map(([, uri]) => uri),
+      unknown: changes && near.length === named.length ? [] : [...dirty.values()],
+    };
   }
 
   private dirtyBlock(item: string | null): string | null {
-    const [first] = this.dirtyIn(item);
+    const { own, unknown } = this.dirtyIn(item);
+    const [first] = [...own, ...unknown];
     return first ? fillText(this.documents.strings.approvalDirty, { file: vscode.workspace.asRelativePath(first) }) : null;
   }
 
   /** A change landed on a file with unsaved edits: the editor keeps them, and the user hears of it. */
   private async warnLanded(item: string): Promise<void> {
-    const dirty = this.dirtyIn(item, true);
+    const dirty = this.dirtyIn(item).own;
     if (!dirty.length) return;
     const names = dirty.map((uri) => vscode.workspace.asRelativePath(uri));
     const choice = await vscode.window.showWarningMessage(
