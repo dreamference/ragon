@@ -55,12 +55,12 @@ SSH: Final = (
 
 
 class EndError(Exception):
-    """The hold ends here; `not_now` when nothing was wrong."""
+    """The hold ends here: `wrong`, `not now` (a box is in use) or `well` (its time is over)."""
 
-    def __init__(self, why: str, not_now: bool = False) -> None:
+    def __init__(self, why: str, how: str = "wrong") -> None:
         """Why."""
         super().__init__(why)
-        self.not_now = not_now
+        self.how = how
 
 
 def say(text: str) -> None:
@@ -361,8 +361,10 @@ class Hold:
                 last = word
                 del missing[stage]
             elif word.get("state") == "ended":
-                why = f"stage {stage}: {word['why']}, exit code {word.get('rc')}"
-                raise EndError(why, not_now=word["why"].startswith("busy"))
+                why = word["why"]
+                # `time` may come from stage 1 first: it was locked first.
+                how = {"time": "well", "busy": "not now"}.get(why.split(":")[0], "wrong")
+                raise EndError(f"stage {stage}: {why}, exit code {word.get('rc')}", how)
         return last
 
     def work(self) -> None:
@@ -402,7 +404,7 @@ class Hold:
             self.work()
         except EndError as why:
             say(f"the hold ends: {why}")
-            how = "not now" if why.not_now else "wrong"
+            how = why.how
         finally:
             for line in self.lines.values():
                 line.close()
