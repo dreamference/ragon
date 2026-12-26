@@ -914,12 +914,63 @@ pub(crate) fn recorded_app(install_dir: &Path) -> anyhow::Result<Option<PathBuf>
 /// The installers' record of the desktop app, when this is a Mac or Windows and the app is still
 /// where it says. A record whose app is gone (removed by the user) is deleted, so the app is not
 /// brought back.
+///
+/// With root's rights the record counts only if root alone can have written it: the update would remove
+/// and replace what it names. In a user's folder it is a hint, so it stays, and so does the app.
 pub(crate) fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
+    installed_app_with(install_dir, root())
+}
+
+/// Root's user id, when this process has root's rights.
+#[cfg(unix)]
+fn root() -> Option<u32> {
+    // SAFETY: geteuid only reads this process's own user id.
+    (unsafe { libc::geteuid() } == 0).then_some(0)
+}
+
+/// Windows has no such user; an elevated update there is the user's own.
+#[cfg(not(unix))]
+fn root() -> Option<u32> {
+    None
+}
+
+/// The app's record for an update with root's rights: only one that nobody but `root` can write, replace or
+/// have put there, itself or a folder above it. `write` opens it for the update's own line as well.
+#[cfg(unix)]
+fn roots_record(file: &Path, root: u32, write: bool) -> anyhow::Result<std::fs::File> {
+    ragon_update_rollback::open_owned_file(file, root, write).map_err(anyhow::Error::msg)
+}
+
+#[cfg(not(unix))]
+fn roots_record(file: &Path, _root: u32, _write: bool) -> anyhow::Result<std::fs::File> {
+    bail!("{} is not opened with root's rights on this system", file.display())
+}
+
+/// [`installed_app`] with root's user id when the update has root's rights.
+fn installed_app_with(install_dir: &Path, root: Option<u32>) -> Option<(PathBuf, AppRecord)> {
     if !(cfg!(target_os = "macos") || cfg!(windows) || cfg!(target_os = "linux")) {
         return None;
     }
     let file = install_dir.parent()?.join(APP_RECORD);
-    let record = parse_app_record(&std::fs::read_to_string(&file).ok()?)?;
+    let text = match root {
+        None => std::fs::read_to_string(&file).ok()?,
+        // No record, no app: nothing to say. One that cannot be looked at is judged below.
+        Some(_) if std::fs::symlink_metadata(&file).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {
+            return None;
+        }
+        Some(root) => match roots_record(&file, root, false).and_then(|opened| Ok(std::io::read_to_string(opened)?)) {
+            Ok(text) => text,
+            Err(_) => {
+                println!(
+                    "ℹ️  The desktop app was left as it is: {} is not root's alone to change, so this update does not \
+                     take the app's place from it. Run `ragon update` again without sudo to update the app",
+                    file.display()
+                );
+                return None;
+            }
+        },
+    };
+    let record = parse_app_record(&text)?;
     if !record.path.exists() {
         println!(
             "ℹ️  The desktop app is no longer at {}; `ragon update` stops updating it",
@@ -1881,9 +1932,31 @@ fn place_plugin_mirror(staged: Option<(PathBuf, PathBuf)>) {
 
 /// Installs the staged desktop app, if any, records its release, and removes the work folder.
 fn finish_app(staged: Option<(PathBuf, PathBuf, AppRecord)>, work: &Path, tag: &str) -> anyhow::Result<()> {
+    finish_app_with(staged, work, tag, root())
+}
+
+/// [`finish_app`] with root's user id when the update has root's rights.
+fn finish_app_with(
+    staged: Option<(PathBuf, PathBuf, AppRecord)>,
+    work: &Path,
+    tag: &str,
+    root: Option<u32>,
+) -> anyhow::Result<()> {
     let Some((staged, record_file, record)) = staged else {
         let _ = std::fs::remove_dir_all(work);
         return Ok(());
+    };
+    // With root's rights the record is judged again, before the app is touched: the download took a while.
+    let opened = match root.map(|root| roots_record(&record_file, root, true)).transpose() {
+        Ok(opened) => opened,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(work);
+            return Err(error.context(format!(
+                "the desktop app was not updated (it stays as it was): {} is not root's alone to change. Run \
+                 `ragon update` again without sudo to update the app",
+                record_file.display()
+            )));
+        }
     };
     println!("📦 Updating the desktop app at {}", record.path.display());
     let installed = if staged.extension() == Some(OsStr::new("dmg")) {
@@ -1899,8 +1972,12 @@ fn finish_app(staged: Option<(PathBuf, PathBuf, AppRecord)>, work: &Path, tag: &
          one-line installer",
     )?;
     let updated = AppRecord { path: record.path, version: tag.to_string() };
-    std::fs::write(&record_file, format_app_record(&updated))
-        .with_context(|| format!("could not write {}", record_file.display()))?;
+    let line = format_app_record(&updated);
+    match opened {
+        Some(mut file) => file.set_len(0).and_then(|()| std::io::Write::write_all(&mut file, line.as_bytes())),
+        None => std::fs::write(&record_file, line),
+    }
+    .with_context(|| format!("could not write {}", record_file.display()))?;
     println!("✅ Desktop app {tag} installed at {}", updated.path.display());
     Ok(())
 }
@@ -2987,6 +3064,88 @@ mod tests {
     }
 
     use super::*;
+
+    /// Tracker #4169: with root's rights the record of the user's folder is a hint, never an order. The
+    /// second argument is who counts as root.
+    #[cfg(unix)]
+    #[test]
+    fn root_takes_the_apps_place_only_from_a_record_that_root_alone_can_change() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().canonicalize().unwrap();
+        let mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(&folder, 0o755);
+        let bin = folder.join("bin");
+        let app = folder.join("Ragon.app");
+        let file = folder.join(APP_RECORD);
+        let record = |path: &Path| {
+            std::fs::write(&file, format_app_record(&AppRecord { path: path.into(), version: "v0.9.10".into() })).unwrap();
+            mode(&file, 0o644);
+        };
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+        let me = std::fs::metadata(&folder).unwrap().uid();
+        let somebody_else = me + 1;
+        // This test's own home (test_home.rs), where the temporary files are: by some umasks the group may write it.
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        for home in temp.ancestors().take(2).filter(|_| temp.with_file_name("test-case").is_file()) {
+            mode(home, 0o700);
+        }
+        let place = |admin| installed_app_with(&bin, admin).map(|(_, record)| record.path);
+
+        record(&app);
+        assert_eq!(place(None), Some(app.clone()), "the user's own update takes it");
+        assert_eq!(place(Some(me)), Some(app.clone()), "a record that only root can change counts");
+        assert_eq!(place(Some(somebody_else)), None, "the record is somebody else's");
+        mode(&file, 0o666);
+        assert_eq!(place(Some(me)), None, "everybody can write the record");
+        mode(&file, 0o644);
+        mode(&folder, 0o777);
+        assert_eq!(place(Some(me)), None, "everybody can put another record there");
+        mode(&folder, 0o1777);
+        assert_eq!(place(Some(me)), None, "everybody can put a record there when it is gone");
+        mode(&folder, 0o755);
+        let through = folder.join("through");
+        std::os::unix::fs::symlink(&folder, &through).unwrap();
+        let seen = installed_app_with(&through.join("bin"), Some(me));
+        assert_eq!(seen.map(|(_, record)| record.path), None, "a link leads to the record");
+        std::fs::remove_file(&through).unwrap();
+
+        // The download takes minutes: the record is judged again before the app is replaced.
+        let setup = folder.join("work").join("setup");
+        let staged = |setup_does: &str| {
+            std::fs::create_dir_all(folder.join("work")).unwrap();
+            std::os::unix::fs::symlink(setup_does, &setup).unwrap();
+            let (file, record) = installed_app_with(&bin, None).unwrap();
+            Some((setup.clone(), file, record))
+        };
+        let finish = |staged| finish_app_with(staged, &folder.join("work"), "v0.9.12", Some(me));
+        let written = || parse_app_record(&std::fs::read_to_string(&file).unwrap()).unwrap().version;
+        let ready = staged("/usr/bin/false");
+        mode(&file, 0o666);
+        let why = finish(ready).expect_err("everybody can write the record now").to_string();
+        assert!(why.contains(APP_RECORD), "not what the setup said, which was not run: {why}");
+        assert!(!folder.join("work").exists());
+        assert_eq!(written(), "v0.9.10");
+        mode(&file, 0o644);
+        finish(staged("/usr/bin/true")).unwrap();
+        assert_eq!(written(), "v0.9.12");
+
+        // A record that does not count is not removed either, and a link is not followed.
+        record(&folder.join("gone"));
+        assert_eq!(place(Some(somebody_else)), None);
+        assert!(file.exists(), "the record is the user's to remove");
+        let other = folder.join("other");
+        std::fs::rename(&file, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &file).unwrap();
+        assert_eq!(place(Some(me)), None);
+        assert!(file.is_symlink() && other.exists());
+        std::fs::remove_file(&file).unwrap();
+        record(&folder.join("gone"));
+        assert_eq!(place(None), None);
+        assert!(!file.exists(), "the user's own update forgets an app that is gone");
+    }
+
 
     #[test]
     fn homebrew_owns_updates_only_when_its_marker_is_present() {

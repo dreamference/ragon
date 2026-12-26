@@ -7,6 +7,7 @@ on the test's own folders): nothing is read from or written to the machine runni
 import hashlib
 import io
 import json
+import os
 import re
 import shlex
 import shutil
@@ -84,7 +85,36 @@ PATH=/usr/bin:/bin exec install "${args[@]}"
 """,
     # The root tools as they are, but on the test's folders.
     "tar": r'PATH=/usr/bin:/bin exec tar "$@"',
-    "mv": r'PATH=/usr/bin:/bin exec mv "$@"',
+    # GNU's word for the -h of a Mac's mv (a link at the new name is replaced, not followed) is -T.
+    "mv": r"""
+args=()
+for arg in "$@"; do
+    if [ "$arg" = -h ] && PATH=/usr/bin:/bin mv --version > /dev/null 2>&1; then arg=-T; fi
+    args+=("$arg")
+done
+PATH=/usr/bin:/bin exec mv "${args[@]}"
+""",
+    # `ls -lden` with what only a Mac's has: the lines of the access list under the folder's own, for the
+    # folders that a line `<path>=<list>` of $FAKE_LISTS names. $FAKE_OWNER is `<path>=<uid>`. The
+    # folders above the test's own are this machine's, whatever they are: as root's on a good Mac.
+    "ls": r"""
+case "$1" in -lden) ;; *) PATH=/usr/bin:/bin exec ls "$@";; esac
+case "$HOME/" in "${2%/}/"?*) echo "drwxr-xr-x  9 0  0  288 Dec 13 06:10 $2"; exit 0;; esac
+if PATH=/usr/bin:/bin ls --version > /dev/null 2>&1; then args=-ldn; else args=-lden; fi
+line="$(PATH=/usr/bin:/bin ls "$args" "$2")" || exit 1
+case "$FAKE_OWNER" in
+    "$2="*) line="$(printf '%s\n' "$line" | awk -v uid="${FAKE_OWNER##*=}" '{ $3 = uid; print }')";;
+esac
+printf '%s\n' "$line"
+printf '%s\n' "$FAKE_LISTS" | while IFS= read -r entry; do
+    case "$entry" in "$2="*) printf ' %s\n' "${entry#*=}";; esac
+done
+""",
+    "mount": r"""
+echo "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)"
+echo "devfs on /dev (devfs, local, nobrowse)"
+[ -z "$FAKE_VOLUME" ] || echo "/dev/disk9s1 on $FAKE_VOLUME (apfs, local, nodev, nosuid, journaled, noowners)"
+""",
     "rm": r'PATH=/usr/bin:/bin exec rm "$@"',
     "ln": r'PATH=/usr/bin:/bin exec ln "$@"',
     "df": r'printf "Filesystem 1K-blocks Used Available\nx 1 1 %s\n" "$(( ${FAKE_FREE_GB:-500} * 1048576 ))"',
@@ -122,9 +152,16 @@ PATH=/usr/bin:/bin exec curl "${orig[@]}"
 # The fake sudo of the Linux tests only runs programs under HOME and records the rest: this one
 # runs what a Mac node's root steps run, on the test's own folders.
 MAC_SUDO = r"""
-log="$HOME/sudo.log"
-while [ $# -gt 0 ]; do case "$1" in -n|-v) shift;; --) shift; break;; -*) shift;; *) break;; esac; done
+log="$HOME/sudo.log"; as=""
+while [ $# -gt 0 ]; do
+    case "$1" in -n|-v) shift;; -u) as="$2"; shift 2;; --) shift; break;; -*) shift;; *) break;; esac
+done
 [ $# -eq 0 ] && exit 0
+if [ -n "$as" ]; then
+    printf '[as %s] %s\n' "$as" "$(printf '%s' "$*" | tr '\n' ' ')" >> "$log"
+    if [ "$*" = "id -u" ] && [ -n "$FAKE_ROLE_UID" ]; then echo "$FAKE_ROLE_UID"; exit 0; fi
+    exec "$@"
+fi
 echo "$*" >> "$log"
 exec "$@"
 """
@@ -134,6 +171,13 @@ exec "$@"
 def mac_sudo(monkeypatch):
     """This file's tests use the sudo above, not the Linux tests' (restored after each test)."""
     monkeypatch.setitem(base.FAKE_TOOLS, "sudo", MAC_SUDO)
+    # The stand-in root is this test's user, who owns the test's folders, whatever number that is here.
+    me = str(os.getuid() or 1000)
+    monkeypatch.setitem(base.FAKE_TOOLS, "id", base.FAKE_TOOLS["id"].replace("1000", me))
+    # The folders that a test makes for a node are closed, as root's are, whatever this machine's umask.
+    before = os.umask(0o022)
+    yield
+    os.umask(before)
 
 
 def sha(data):
@@ -186,6 +230,8 @@ def prepare(home, **env):
     return {
         "RAGON_MAC_STATE": str(Path(home) / "mac/state-root"),
         "RAGON_MAC_PREFIX": str(Path(home) / "mac/lib"),
+        # The stand-ins, where the installer looks for the system's own tools.
+        "RAGON_MAC_PATH": f"{bin_dir}:/usr/bin:/bin",
         **env,
     }
 
@@ -661,6 +707,238 @@ def test_a_release_without_the_telemetry_exporter_installs_over_an_older_node(
     assert "ragon-telemetry-export" not in (tmp_path / "mac/lib/ragon-install-record").read_text()
 
 
+# Writes `other bytes` over every file that $OTHER names (a pattern each, one a line) before the first
+# root command that writes in the node's folder: the user's folders are the user's to change.
+CHANGING_SUDO = """
+if [ -n "$OTHER" ] && [ ! -e "$HOME/changed.log" ]; then case "$*" in *"ls -lden"*) ;; *"$RAGON_MAC_PREFIX"*)
+    printf '%s\\n' "$OTHER" | while IFS= read -r pattern; do
+        for file in $pattern; do
+            [ -f "$file" ] || continue
+            printf '%s' "$OTHER_BYTES" > "$file" && echo "$file" >> "$HOME/changed.log"
+        done
+    done;;
+esac; fi
+"""
+
+
+def installed_while_files_change(tmp_path, release_server, monkeypatch, *patterns, model=False):
+    """A node install during which the files of `patterns` get other bytes, once root's part began."""
+    monkeypatch.setitem(base.FAKE_TOOLS, "sudo", CHANGING_SUDO + MAC_SUDO)
+    # macOS's own mktemp makes the download folder in the system's place for this user, not in $TMPDIR.
+    in_tmpdir = '[ "$*" != -d ] || set -- -d "$TMPDIR/tmp.XXXXXXXX"\nexec /usr/bin/mktemp "$@"'
+    monkeypatch.setitem(base.FAKE_TOOLS, "mktemp", in_tmpdir)
+    work = tmp_path / "tmp"
+    work.mkdir()
+    result = installed(
+        tmp_path,
+        release_server,
+        *(() if model else ("--no-model",)),
+        release=mac_release(also=("ragon-telemetry-export",)),
+        TMPDIR=str(work),
+        OTHER="\n".join(str(tmp_path / pattern) for pattern in patterns),
+        OTHER_BYTES="other bytes",
+        **(serve_model(tmp_path) if model else {}),
+    )
+    # The model's list is in no file; every other file of these tests is there to be changed.
+    assert model or logged(tmp_path, "changed.log"), "the stand-in changed no file"
+    return result
+
+
+def test_root_installs_the_releases_programs_whatever_the_users_folder_holds(
+    tmp_path, release_server, monkeypatch
+):
+    """#4170: root's copy comes from the checked download, not from the user's install folder."""
+    result = installed_while_files_change(
+        tmp_path,
+        release_server,
+        monkeypatch,
+        ".local/share/dreamference/ragon/bin/ragon",
+        ".local/share/dreamference/ragon/bin/ragon-telemetry-export",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    prefix = tmp_path / "mac/lib"
+    record = (prefix / "ragon-install-record").read_text(encoding="utf-8").splitlines()
+    for name in ("ragon", "ragon-telemetry-export"):
+        placed = (prefix / "bin" / name).read_bytes()
+        assert placed == f"#!/bin/sh\necho {name} from the release\n".encode(), name
+        assert f"file\t{sha(placed)}\t{prefix / 'bin' / name}" in record
+
+
+@pytest.mark.parametrize(
+    ("asset", "placed"),
+    [
+        (f"ragon-{MAC_TARGET}.gz", "bin/ragon"),
+        (f"ragon-telemetry-export-{MAC_TARGET}.gz", "bin/ragon-telemetry-export"),
+        (ENGINE, "engine"),
+        ("SHA256SUMS", "bin/ragon"),
+    ],
+)
+def test_root_uses_no_download_that_changed_after_its_check(
+    tmp_path, release_server, monkeypatch, asset, placed
+):
+    """#4170, #4203: root compares its own copy with the signed sums, right before it uses it."""
+    result = installed_while_files_change(tmp_path, release_server, monkeypatch, f"tmp/*/{asset}")
+    assert result.returncode != 0, result.stdout
+    assert not (tmp_path / "mac/lib" / placed).exists()
+    assert f"{asset} changed after it was checked" in result.stdout
+    assert "node daemon: not installed" in result.stdout
+    assert not list((tmp_path / "mac/lib").glob(".step*"))
+
+
+EVERYONE = "ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C"
+
+
+def _open_folder(tmp_path, why):
+    """Makes the way to the node's folders one that somebody else can change; the stand-ins' settings."""
+    above = tmp_path / "mac"
+    above.mkdir()
+    lists = {
+        "the access list lets others add": "0: {who} allow list,add_file,search",
+        "the access list lets others remove": "0: {who} inherited allow delete_child",
+        "the access list lets others change it": "0: {who} allow read,writesecurity",
+        "a deny in front of an allow": "0: {who} deny delete\n{path}=1: {who} allow add_subdirectory",
+        "the access list is not understood": "0: {who} audit list",
+        "a right that is not known": "0: {who} allow list,fly",
+    }
+    if why in lists:
+        return {"FAKE_LISTS": f"{above}={lists[why]}".format(who=EVERYONE, path=above)}
+    if why == "everybody writes":
+        above.chmod(0o777)
+    elif why == "the group writes":
+        above.chmod(0o775)
+    elif why == "a folder of somebody else":
+        return {"FAKE_OWNER": f"{above}=4321"}
+    elif why == "a volume without owners":
+        return {"FAKE_VOLUME": str(above)}
+    elif why == "a link on the way":
+        (tmp_path / "elsewhere").mkdir()
+        above.rmdir()
+        above.symlink_to(tmp_path / "elsewhere")
+    elif why == "the prefix is not root's":
+        (above / "lib").mkdir()
+        return {"FAKE_OWNER": f"{above / 'lib'}=4321"}
+    elif why == "the state folder is open":
+        (above / "state-root").mkdir()
+        (above / "state-root").chmod(0o777)
+    elif why == "everybody adds to the prefix":  # sticky, as /tmp: good on the way, not at the end
+        (above / "lib").mkdir()
+        (above / "lib").chmod(0o1777)
+    return {}
+
+
+@pytest.mark.parametrize(
+    "why",
+    [
+        "everybody writes",
+        "the group writes",
+        "a folder of somebody else",
+        "the access list lets others add",
+        "the access list lets others remove",
+        "the access list lets others change it",
+        "a deny in front of an allow",
+        "the access list is not understood",
+        "a right that is not known",
+        "a volume without owners",
+        "a link on the way",
+        "the prefix is not root's",
+        "the state folder is open",
+        "everybody adds to the prefix",
+    ],
+)
+def test_a_node_goes_only_where_nobody_but_root_changes_the_way(tmp_path, release_server, why):
+    """#4170: whoever can change a folder above the node's can put another folder in its place."""
+    env = _open_folder(tmp_path, why)
+    before = sorted(path.relative_to(tmp_path) for path in (tmp_path / "mac").rglob("*"))
+    result = installed(tmp_path, release_server, "--no-model", **env)
+    assert result.returncode == 1, result.stdout
+    assert "Nothing was installed." in result.stderr
+    assert sorted(path.relative_to(tmp_path) for path in (tmp_path / "mac").rglob("*")) == before
+    assert not (tmp_path / ".local/share/dreamference").exists()
+    assert "dscl" not in logged(tmp_path, "sudo.log")
+
+
+def test_a_node_goes_below_folders_whose_access_lists_only_read_or_refuse(tmp_path, release_server):
+    above = tmp_path / "mac"
+    above.mkdir()
+    lists = (
+        f"{above}=0: {EVERYONE} deny delete\n"
+        f"{above}=1: {EVERYONE} inherited allow list,search,readattr,readextattr,readsecurity"
+    )
+    for _ in range(2):  # and again over the node that is there
+        result = installed(tmp_path, release_server, "--no-model", FAKE_LISTS=lists)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert (above / "lib/engine/bin/ragon-serve").is_file()
+
+
+def test_a_second_install_leaves_the_first_ones_files_alone(tmp_path, release_server):
+    """#4170: two at once; the first holds the lock, and its unpacked programs stay its own."""
+    import fcntl
+
+    prefix = tmp_path / "mac/lib"
+    for name in (".step", ".step.first"):
+        (prefix / name).mkdir(parents=True)
+        (prefix / name / "ragon").write_text("the first one's", encoding="utf-8")
+    with (prefix / "install.flock").open("w") as first:
+        fcntl.flock(first, fcntl.LOCK_EX)
+        result = installed(tmp_path, release_server, "--no-model")
+    assert result.returncode == 1, result.stdout
+    assert "another installer" in result.stderr
+    for name in (".step", ".step.first"):
+        assert (prefix / name / "ragon").read_text(encoding="utf-8") == "the first one's"
+    assert not (prefix / "bin").exists() and not (prefix / "engine").exists()
+    assert "dscl" not in logged(tmp_path, "sudo.log")
+    # The first one has ended, so what it left goes.
+    result = installed(tmp_path, release_server, "--no-model")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not list(prefix.glob(".step*"))
+    record = (prefix / "ragon-install-record").read_text(encoding="utf-8")
+    assert f"data\t-\t{prefix / 'install.flock'}\n" in record
+
+
+def test_every_run_unpacks_in_a_folder_of_its_own(tmp_path, release_server):
+    folders = set()
+    for _ in range(2):
+        result = installed(tmp_path, release_server, "--no-model")
+        assert result.returncode == 0, result.stdout + result.stderr
+        folders |= set(re.findall(r"/mac/lib/(\.step[^/\s]*)/", logged(tmp_path, "sudo.log")))
+    assert len(folders) == 2, folders
+
+
+def test_roots_model_download_reads_no_list_of_the_users(tmp_path, release_server, monkeypatch):
+    """#4203: the paths, addresses and sums are the ones the installer looked up, kept in no file."""
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    assert "mac_model_fetch <" not in text and "model.list" not in text
+    assert "printf '%s\\n' \"$MODEL_LIST\" | mac_model_fetch" in text
+    result = installed_while_files_change(
+        tmp_path, release_server, monkeypatch, "tmp/*/model.list", model=True
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "mac/state-root/node/model/model.safetensors").read_bytes() == b"w" * 4096
+
+
+def test_a_mac_node_install_finds_its_tools_in_the_systems_folders():
+    """Sudo on a Mac keeps the caller's PATH, where a folder of the user's may come first."""
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    pinned = text.index('PATH="${RAGON_MAC_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"')
+    # Before the first line that runs a root command: the undo of Remote Login, then the node's own.
+    undo = text.index('if [ "$UNDO_REMOTE_LOGIN" = 1 ]; then')
+    assert text.index("&& MAC_NODE=1\n") < pinned < undo < text.index("if sudo -n true")
+
+
+def test_a_mac_node_install_runs_no_tool_of_a_users_folder_but_gh(tmp_path, release_server):
+    """`gh` is the user's own, for a repository of their own; what root runs is never on their PATH."""
+    own = tmp_path / "userbin"
+    own.mkdir()
+    for tool in ("sudo", "tar", "awk", "install", "ssh-keygen", "shasum", "gzip", "gh"):
+        (own / tool).write_text(f'#!/bin/sh\necho {tool} >> "$HOME/userbin.log"\nexit 1\n')
+        (own / tool).chmod(0o755)
+    result = installed(
+        tmp_path, release_server, "--no-model", PATH=f"{own}:{tmp_path / 'fakebin'}:/usr/bin:/bin"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert set(logged(tmp_path, "userbin.log").split()) == {"gh"}
+
+
 def run_with_dscl(tmp_path, release_server, answers):
     """A node install whose dscl answers `-read` of the role account record from `answers`."""
     env = prepare(tmp_path)
@@ -729,8 +1007,70 @@ def test_the_model_is_downloaded_checked_and_owned_by_the_role_account(tmp_path,
     assert (state / "drafter/model.safetensors").read_bytes() == b"drafter-weights"
     assert (state / "drafter/sparse-head/model.safetensors").read_bytes() == b"sparse-head-bytes"
     assert not list(state.rglob("*.part"))
-    assert re.search(r"chown -R _ragon .*/model .*/drafter", logged(tmp_path, "sudo.log"))
+    # The role account makes them itself: root changes nothing where that account can put a link.
+    changes = [
+        line
+        for line in logged(tmp_path, "sudo.log").splitlines()
+        if re.search(r"/node[/ ].*\b(model|drafter)\b", line) or "fake-hub" in line
+        if re.search(r"\b(curl|mv|rm|mkdir|chown|chmod|install -d)\b", line)
+    ]
+    assert len(changes) >= 4 and all(line.startswith("[as _ragon] ") for line in changes), changes
+    assert (state / "model").stat().st_mode & 0o777 == 0o750
+    assert (state / "model/model.safetensors").stat().st_mode & 0o777 == 0o640
     assert "✅ model: RadixArk/Qwen3.8-27B-NVFP4" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "place", ["model", "drafter/sparse-head", "model/model.safetensors.part", "model/config.json"]
+)
+def test_a_model_folder_that_leads_elsewhere_is_not_followed(tmp_path, release_server, place):
+    """#4203: the role account can put a link where the model goes; what it leads to stays as it was."""
+    env = serve_model(tmp_path)
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    for name in ("model.safetensors", "model.safetensors.part", "config.json"):
+        (theirs / name).write_text("theirs", encoding="utf-8")
+    link = tmp_path / "mac/state-root/node" / place
+    link.parent.mkdir(parents=True)
+    link.symlink_to(theirs / link.name if "." in link.name else theirs)
+    result = installed(tmp_path, release_server, **env)
+    assert result.returncode == 1, result.stdout
+    assert "❌ model:" in result.stdout
+    assert sorted(path.name for path in theirs.iterdir()) == [
+        "config.json",
+        "model.safetensors",
+        "model.safetensors.part",
+    ]
+    assert {path.read_text(encoding="utf-8") for path in theirs.iterdir()} == {"theirs"}
+    assert link.is_symlink()
+
+
+def test_a_model_path_outside_the_folder_is_refused(tmp_path, release_server):
+    env = serve_model(tmp_path)
+    env["RAGON_MAC_ASSETS"] = env["RAGON_MAC_ASSETS"].replace("drafter/model", "../../outside", 1)
+    result = installed(tmp_path, release_server, **env)
+    assert result.returncode == 1, result.stdout
+    assert not list(tmp_path.rglob("outside.safetensors*"))
+
+
+@pytest.mark.skipif(
+    getattr(os, "getuid", int)() == 0, reason="the stand-in root is this test's user"
+)
+def test_a_download_that_an_older_release_left_to_root_goes_on(tmp_path, release_server):
+    """Root's own unfinished files become the role account's in a folder that is closed to it."""
+    env = serve_model(tmp_path)
+    state = tmp_path / "mac/state-root/node"
+    (state / "model").mkdir(parents=True)
+    (state / "model/model.safetensors.part").write_bytes(b"w" * 1000)
+    result = installed(tmp_path, release_server, FAKE_ROLE_UID="401", **env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (state / "model/model.safetensors").read_bytes() == b"w" * 4096
+    given = [
+        line for line in logged(tmp_path, "sudo.log").splitlines() if "chown -R _ragon" in line
+    ]
+    assert len(given) == 1 and "/node/" not in given[0], given
+    assert "/state-root/.step." in given[0]
+    assert not list((tmp_path / "mac/state-root").glob(".step*"))
 
 
 def test_a_stopped_download_resumes_and_a_finished_file_is_not_fetched_again(
@@ -857,9 +1197,12 @@ def test_the_node_id_is_written_once_where_the_daemon_reads_it(tmp_path, release
     first = node_id.read_text(encoding="utf-8").strip()
     assert UUID.match(first), first
     assert f"advertised on the local network as node {first}" in result.stdout
-    assert re.search(
-        r"chown _ragon:_ragon .*/\.config/dreamference/node-id", logged(tmp_path, "sudo.log")
-    )
+    written = [
+        line
+        for line in logged(tmp_path, "sudo.log").splitlines()
+        if "dreamference/node-id" in line and first in line
+    ]
+    assert written and all(line.startswith("[as _ragon] ") for line in written), written
     again = installed(tmp_path, release_server, "--no-model")
     assert again.returncode == 0, again.stdout + again.stderr
     assert node_id.read_text(encoding="utf-8").strip() == first
@@ -874,6 +1217,18 @@ def test_the_node_id_is_written_once_where_the_daemon_reads_it(tmp_path, release
     assert home == root
     supervisor = (REPO_ROOT / "ragon-rs/src/supervisor_macos.rs").read_text(encoding="utf-8")
     assert 'self.home.join(".config/dreamference/node-id")' in supervisor
+
+
+def test_the_node_id_follows_no_link_of_the_role_accounts(tmp_path, release_server):
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    config = tmp_path / "mac/state-root/.config"
+    config.mkdir(parents=True)
+    (config / "dreamference").symlink_to(theirs)
+    result = installed(tmp_path, release_server, "--no-model")
+    assert result.returncode == 1, result.stdout
+    assert "could not write the node id" in result.stdout
+    assert not list(theirs.iterdir())
 
 
 def test_a_manual_run_opens_the_pairing_socket_only_once_it_is_allowed():

@@ -12,6 +12,7 @@ and windows.yml runs it under Windows PowerShell 5.1 as an administrator.
 
 import ast
 import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -51,7 +52,7 @@ def script() -> str:
 
 
 def elevated() -> str:
-    """The script install.ps1 writes and runs elevated: the here-string between @' and '@."""
+    """The text install.ps1 hands to its raised step: the here-string between @' and '@."""
     text = script()
     return text[text.index("@'\n") + 3 : text.index("\n'@")]
 
@@ -84,7 +85,7 @@ def test_no_rule_is_removed_or_made_by_a_fixed_name():
     # Removal is by program, in this install's folders only; a failure is reported, not swallowed.
     assert "$Program.StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase)" in text
     assert "$_ | Remove-NetFirewallRule -ErrorAction Stop" in text
-    assert "@($InstallDir, $AppDir)" in text
+    assert "@($Values.InstallDir, $Values.AppDir)" in text
 
 
 def test_the_apps_programs_get_rules_when_the_app_is_installed():
@@ -110,11 +111,11 @@ def test_the_audit_runs_with_the_users_home_and_variables():
     text = elevated()
     audit = text.index("& $Ragon audit egress")
     for line in (
-        "$env:CODEX_HOME = $CodexHome",
-        "if ($UserHome) { $env:HOME = $UserHome }",
-        '@("DREAMFERENCE_VLLM_HOST", $VllmHost)',
-        '@("RAGON_NODE", $Node)',
-        '@("DREAMFERENCE_CONFIG_PATH", $ConfigPath)',
+        "$env:CODEX_HOME = $Values.CodexHome",
+        "if ($Values.UserHome) { $env:HOME = $Values.UserHome }",
+        '@("DREAMFERENCE_VLLM_HOST", $Values.VllmHost)',
+        '@("RAGON_NODE", $Values.Node)',
+        '@("DREAMFERENCE_CONFIG_PATH", $Values.ConfigPath)',
     ):
         assert 0 <= text.index(line) < audit, line
     # The values are the user's, read before the elevation.
@@ -126,38 +127,143 @@ def test_the_audit_runs_with_the_users_home_and_variables():
     )
 
 
-def test_every_value_handed_to_the_elevated_script_is_a_parameter_of_it():
+def step_code() -> str:
+    """The raised step's text without its comment lines."""
+    return "\n".join(line for line in elevated().splitlines() if not line.lstrip().startswith("#"))
+
+
+def test_every_value_the_raised_step_reads_is_handed_to_it():
     outer = script()
-    handed = re.search(r"\$Pass = \[ordered\]@\{(.*?)\n    \}", outer, re.S).group(1)
-    keys = re.findall(r"(\w+) = ", handed)
-    params = re.findall(r"\[string\]\$(\w+)", elevated().split("\n$ErrorActionPreference")[0])
-    assert sorted(keys) == sorted(params)
-    # An empty value is left out rather than passed as "" (5.1 can drop it), and a trailing
-    # backslash cannot escape the closing quote.
-    assert 'if ($Value) { $Arguments += " -$Key `"$Value`"" }' in outer
-    assert 'if ($Value.EndsWith("\\")) { $Value += "\\" }' in outer
+    handed = re.search(r"\$Values = \[ordered\]@\{(.*?)\n    \}", outer, re.S).group(1)
+    keys = set(re.findall(r"(\w+) = ", handed))
+    assert keys == set(re.findall(r"\$Values\.(\w+)", step_code()))
 
 
 def test_a_typographic_quote_in_a_value_is_never_read_as_powershell():
     """A path may hold U+2018/U+2019/U+201C/U+201D, which the PowerShell parser reads as quotes.
 
-    Values reach the elevated script as `-File` arguments (Win32 argument quoting: only an ASCII
-    double quote and a backslash before one matter) and every one is a bound [string] parameter, so
-    none is parsed as PowerShell. A construct that parses text as code would read the curly quotes as
-    quotes, so none may appear outside the usage comment.
+    The raised step's text is a constant; the values enter it only as JSON in base64, whose alphabet
+    has no quote, in one place, and come out as strings. A construct that parses text as code would
+    read the curly quotes as quotes, so none may appear outside the usage comment.
     """
     outer = script()
     body = outer.split("#>", 1)[1]
     code = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
-    for parses_text in (
-        "Invoke-Expression",
-        "-EncodedCommand",
-        "[scriptblock]::Create",
-        " -Command ",
-        "| iex",
-    ):
+    for parses_text in ("Invoke-Expression", "[scriptblock]::Create", " -Command ", "| iex"):
         assert parses_text not in code, parses_text
-    assert '-NoProfile -ExecutionPolicy Bypass -File `"$Script`"' in outer
+    # The one encoded command is the constant text with the base64 of the values in its one place.
+    assert code.count("-EncodedCommand") == 1
+    function = ps_function("Get-RaisedStep")
+    assert "ConvertTo-Json -Compress" in function
+    assert "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))" in function
+    assert '.Replace("@VALUES@", $Packed)' in function
+    text = step_code()
+    assert text.count("@VALUES@") == 1
+    assert "FromBase64String('@VALUES@')" in text
+
+
+def test_the_raised_step_takes_its_text_from_the_call_and_no_file():
+    """#4136: what an administrator agreed to is what runs."""
+    code = "\n".join(code_lines())
+    assert "elevated.ps1" not in code and "ragon-elevated-" not in code
+    assert not re.search(r"-File\b", code[code.index("$RaisedStep = @'") :])
+    raised = [line for line in code_lines() if "Start-Process" in line and "$Arguments" in line]
+    raised = [line for line in raised if "$Keygen" not in line]
+    assert len(raised) == 1 and "-Verb RunAs" in raised[0]
+    # The system's own PowerShell by its full path, never one that a search path names; started in
+    # one place, with or without the prompt.
+    assert "Start-Process -FilePath $Shell -ArgumentList $Arguments" in raised[0]
+    assert code.count("New-Object Diagnostics.ProcessStartInfo($Shell, $Arguments)") == 1
+    assert code.count("Invoke-RaisedStep $Shell $Arguments") == 2
+    assert (
+        '$Shell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\\v1.0\\powershell.exe"'
+        in code
+    )
+
+
+def test_the_raised_steps_text_fits_a_command_line():
+    """Windows ends a command line at 32767 characters; long paths and every program are counted in."""
+    names = re.findall(
+        r'"([a-z0-9-]+)"', " ".join(re.findall(r"\$(?:Required|Optional) = @\((.*?)\)", script()))
+    )
+    assert "codex-command-runner" in names
+    values = {f"value{n}": "C:\\" + "x" * 257 for n in range(12)}
+    values["Programs"] = {f"{name}.exe": "0" * 64 for name in names}
+    packed = len(json.dumps(values)) * 4 // 3 + 4
+    # Get-RaisedStep leaves the comment lines out.
+    assert '$_ -notmatch "^\\s*#"' in ps_function("Get-RaisedStep")
+    length = (len(step_code()) + packed) * 2 * 4 // 3 + 200
+    assert length < 32767, length
+
+
+def test_the_raised_step_runs_only_its_own_copies_of_the_releases_programs():
+    """#4136: copied where only an administrator writes, compared there, and only then run."""
+    text = step_code()
+    closed = text.index("[IO.Directory]::CreateDirectory($Folder, $Acl)")
+    copied = text.index("Copy-Item -LiteralPath (Join-Path $Values.InstallDir $Name)")
+    compared = text.index("Get-FileHash -Algorithm SHA256 -LiteralPath $Copy")
+    refused = text.index('Note "changed=$Name"')
+    run = text.index("& $Ragon sandbox setup --elevated")
+    assert closed < copied < compared < refused < run < text.index("& $Ragon audit egress")
+    assert '$Ragon = Join-Path $Bin "ragon.exe"' in text
+    assert "$Bin = Join-Path $Folder" in text
+    assert "$Acl.SetAccessRuleProtection($true, $false)" in text
+    assert '[Environment]::GetFolderPath("ProgramFiles")' in text
+    # The log is in the same folder; no path of it comes from the call.
+    assert '$Log = Join-Path $Folder "step.log"' in text
+    assert "Log = " not in re.search(
+        r"\$Values = \[ordered\]@\{(.*?)\n    \}", script(), re.S
+    ).group(1)
+    # Both runs are behind the comparison.
+    guard = text.index("if ($Same) {")
+    assert refused < guard < run
+    # And so is every change of the firewall.
+    assert guard < text.index("Get-NetFirewallRule") < text.index("New-NetFirewallRule")
+    assert text.index("New-NetFirewallRule") < text.index("& $Ragon audit egress")
+
+
+def test_the_folder_of_the_steps_is_judged_before_it_is_listed_or_cleaned():
+    """#4136: only a folder that nobody but SYSTEM and Administrators can change is used."""
+    text = step_code()
+    made = text.index("[IO.Directory]::CreateDirectory($Parent, $Acl)")
+    judged = text.index("if (-not (Closed $Parent)) { exit 5 }")
+    assert made < judged < text.index("Get-ChildItem -LiteralPath $Parent")
+    assert "if ($Exit -eq 5) {" in script()
+
+
+def test_the_raised_step_looks_in_the_systems_folders_first():
+    """Modules, programs and temporary files: none from a folder that the user can change."""
+    text = step_code()
+    first = text.index("$env:PSModulePath = ")
+    assert first < text.index("ConvertFrom-Json") and first < text.index("New-Object")
+    assert '[Environment]::GetEnvironmentVariable("Path", "Machine")' in text
+    assert text.index("$env:TEMP = $env:TMP = ") < text.index("& $Ragon sandbox setup")
+
+
+def test_the_sums_of_the_programs_come_from_the_checked_download():
+    """The archive is held, compared, unpacked and summed as one read; the sums' files are held too."""
+    function = ps_function("Expand-Checked")
+    held = function.index(
+        "[IO.File]::Open($From, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)"
+    )
+    assert held < function.index("-ne $Wanted") < function.index("GZipStream")
+    text = script()
+    assert (
+        '$NodeExpect.Binaries["$Name.exe"] = Expand-Checked $Archive $Sums[$Asset] $Binary' in text
+    )
+    hold = text.index("Lock-File $SignedSums")
+    assert (
+        hold
+        < text.index('Test-Signature $Keygen $Signers "ragon-release" $Signature')
+        < text.index("$Signed = Read-Sums $SignedSums")
+    )
+    assert text.index("Lock-File $SumsFile") < text.index("$Sums = Read-Sums $SumsFile")
+
+
+def test_a_program_that_changed_is_said_with_what_to_do():
+    text = script()
+    assert '$Lines -match "^changed="' in text
+    assert "is not the release's any more" in text and "Run install.ps1 again" in text
 
 
 def test_a_session_without_a_desktop_is_said_as_such_and_only_for_the_prompt():
@@ -167,7 +273,7 @@ def test_a_session_without_a_desktop_is_said_as_such_and_only_for_the_prompt():
         "if ($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {"
     )
     no_desktop = text.index("} elseif (-not [Environment]::UserInteractive) {")
-    prompt = text.index("-Verb RunAs")
+    prompt = text.index("$Exit = Invoke-RaisedStep $Shell $Arguments -Prompt")
     assert admin < no_desktop < prompt
     sandbox = text.index("if ($NoSandbox) {")
     assert "UserInteractive" not in text[sandbox:admin]
@@ -236,6 +342,15 @@ def test_ragon_uninstall_removes_rules_by_program_as_install_ps1_does():
     assert "$_.Name -like '{RULE_PREFIX}*'" in source
     assert "$Program.StartsWith($_, 'OrdinalIgnoreCase')" in source
     assert 'pub const RULE_PREFIX: &str = "Ragon-mDNS-";' in source
+
+
+def test_ragon_uninstall_removes_the_folders_that_the_raised_step_makes():
+    source = (ROOT / "ragon-rs" / "src" / "uninstall.rs").read_text(encoding="utf-8")
+    text = step_code()
+    for quote, held in (('"', text), ("'", source)):
+        place = "Join-Path ([Environment]::GetFolderPath(@ProgramFiles@)) @Ragon Setup@"
+        assert place.replace("@", quote) in held
+        assert "$_.Name -match @^[0-9a-f]{32}$@".replace("@", quote) in held
 
 
 # -- the release's signature (specs/DREAMFERENCE_RELEASE_SIGNING.md) --------------------------------
@@ -322,7 +437,7 @@ def test_nothing_is_unpacked_or_run_before_the_signature_is_checked():
     text = script()
     checked = text.index('if ($Assets.ContainsKey("SHA256SUMS.sig"))')
     for step in (
-        "Expand-Gzip $Archive",
+        "Expand-Checked $Archive",
         "Unblock-File -Path $AppSetup",
         "Start-Process -FilePath $AppSetup",
     ):
@@ -374,12 +489,16 @@ def test_signing_is_required_from_the_cut_over_on_and_for_a_tag_that_is_not_a_ve
 def test_each_binary_is_unpacked_only_after_its_own_checksum_matches():
     text = script()
     loop = text[text.index("foreach ($Name in $Wanted) {") :]
-    unpacked = loop.index("Expand-Gzip $Archive")
-    for guard in (
-        'if (-not $Sums.ContainsKey($Asset)) { Fail "$SumsName has no checksum for $Asset',
-        'if ($Actual -ne $Sums[$Asset]) { Fail "$Asset does not match its checksum',
-    ):
-        assert loop.index(guard) < unpacked, guard
+    unpacked = loop.index("Expand-Checked $Archive $Sums[$Asset] $Binary")
+    listed = 'if (-not $Sums.ContainsKey($Asset)) { Fail "$SumsName has no checksum for $Asset'
+    assert loop.index(listed) < unpacked
+    # Expand-Checked compares before it unpacks, and gives nothing back for another checksum.
+    refused = (
+        'if (-not $NodeExpect.Binaries["$Name.exe"]) { Fail "$Asset does not match its checksum'
+    )
+    assert unpacked < loop.index(refused) < loop.index("$Ready += ")
+    function = ps_function("Expand-Checked")
+    assert function.index("-ne $Wanted) { return }") < function.index("[IO.File]::Create($To)")
 
 
 def test_the_signed_sha256sums_must_list_the_per_target_sums():

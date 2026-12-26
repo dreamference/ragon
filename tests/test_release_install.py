@@ -611,6 +611,7 @@ def run_install(
     env = {
         "HOME": str(home),
         "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "RAGON_MAC_PATH": f"{fake_bin}:/usr/bin:/bin",
         "RAGON_PCI_DEVICES": str(pci_dir),
         "RAGON_RELEASE_API": server.url,
         "RAGON_RELEASE_REPO": "test/ragon",

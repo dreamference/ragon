@@ -54,6 +54,8 @@ pub mod units;
 pub use adopt::{Adopt, set_up};
 pub use engine::{Engine, NOT_SET_UP, OFF, Outcome, Plan, Stage, Update, WATCHDOG_WINDOW_S};
 pub use files::{Change, Launch, Manifest, Model, atomic_write, build};
+#[cfg(unix)]
+pub use os::open_owned_file;
 pub use os::{is_administrator, only_administrators_write};
 pub use outside::{UpdateLock, before_update, ignored, is_set_up, may_change, open_paths};
 pub use platform::{Folders, Installed, SIDECAR_MODELS, sidecar_models};
