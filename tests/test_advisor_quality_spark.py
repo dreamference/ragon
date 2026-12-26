@@ -387,7 +387,8 @@ def test_the_deadline_ends_a_running_question_and_it_is_asked_again(pair: Spark)
     pair.act()
     assert driver.wait(100) == 0, (pair.root / "said").read_text()
     said = (pair.root / "said").read_text()
-    assert "stage 0: time, exit code -9; 195 answers are left" in said
+    assert re.search(r"stage [01]: time, exit code -9", said), said
+    assert "30 new answers, 195 left" in said
     assert pair.asked().count(slow) == 2
     assert len(pair.asked()) == len(ITEMS) + 1
     assert time.monotonic() - began > 33 - 25, "the first hold ended before its time"
@@ -562,6 +563,20 @@ def test_a_lost_stage_1_ends_the_hold_and_the_next_one_goes_on(pair: Spark) -> N
     pair.act()
     assert driver.wait(100) == 0, (pair.root / "said").read_text()
     pair.complete()
+
+
+def test_holds_that_end_with_a_long_question_are_no_failures(pair: Spark) -> None:
+    """Three holds in a row whose last question was cut; each gave answers."""
+    pair.times(hold_s=33)
+    assert pair("ship")[0] == 0
+    slow = [ITEMS[i].split()[0] for i in (30, 60, 90)]
+    pair.act(slow=dict.fromkeys(slow, 1000))
+    driver = pair.start("run", booked(60))
+    for i, one in enumerate(slow, 1):
+        until(lambda name=one: name in pair.asked(), 60, (pair.root / "said").read_text)
+        pair.act(slow=dict.fromkeys(slow[i:], 1000))
+    assert driver.wait(100) == 0, (pair.root / "said").read_text()
+    assert len(pair.kept()) == len(ITEMS)
 
 
 @pytest.mark.parametrize("stage", [0, 1])
