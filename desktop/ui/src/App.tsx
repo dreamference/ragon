@@ -1054,7 +1054,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       client.request("config/read", cwd ? { cwd } : {}),
       client.request("configRequirements/read", undefined).catch(() => null),
     ]);
-    return resolveAutomationPermissions({ config: config as Record<string, unknown>, requirements: requirements as Record<string, unknown> | null, airgappedOn: airgap?.level === "on" });
+    return resolveAutomationPermissions({ config: config as Record<string, unknown>, requirements, airgappedOn: airgap?.level === "on" });
   }, [client, airgap?.level]);
   useEffect(() => { if (!scheduledOpen) setAutomationAsked(null); }, [scheduledOpen]);
 

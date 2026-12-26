@@ -280,18 +280,22 @@ export interface ResolvedAutomationPermissions {
 /**
  * Computes the unattended run permissions from `config/read`, `configRequirements/read`, and the
  * machine's `/airgapped` state, alongside upstream's advice (§0.2, §1.1 row 17, §5, §9).
+ * `requirements` is the whole answer, or null when the question failed; left out, it was not asked yet.
  */
 export function resolveAutomationPermissions(options: {
   config?: Record<string, unknown> | null;
-  requirements?: Record<string, unknown> | null;
+  requirements?: unknown;
   airgappedOn?: boolean;
 }): ResolvedAutomationPermissions {
   const cfg = (options.config?.config && typeof options.config.config === "object"
     ? (options.config.config as Record<string, unknown>)
     : options.config) ?? {};
-  const reqRoot = (options.requirements?.requirements && typeof options.requirements.requirements === "object"
-    ? (options.requirements.requirements as Record<string, unknown>)
-    : options.requirements) ?? {};
+  // As the runner reads it (automations-runner/src/permissions.rs): only `{requirements: null}` says that
+  // there are none, and an answer of any other shape allows nothing.
+  const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+  const answer = options.requirements === undefined ? { requirements: null } : options.requirements;
+  const understood = isObject(answer) && (answer.requirements === null || isObject(answer.requirements));
+  const reqRoot = understood && isObject(answer.requirements) ? answer.requirements : {};
 
   const rawMode = typeof cfg.sandbox_mode === "string" && cfg.sandbox_mode ? cfg.sandbox_mode : "workspace-write";
   const wsWrite = cfg.sandbox_workspace_write && typeof cfg.sandbox_workspace_write === "object"
@@ -308,21 +312,18 @@ export function resolveAutomationPermissions(options: {
     sandbox = `workspace-write (${netOn ? "network on" : "network off"})`;
   }
 
-  const allowedApprovals = Array.isArray(reqRoot.allowedApprovalPolicies)
-    ? (reqRoot.allowedApprovalPolicies.filter((v) => typeof v === "string") as string[])
-    : null;
-  const neverAllowed = allowedApprovals === null || allowedApprovals.includes("never");
+  const approvals = reqRoot.allowedApprovalPolicies ?? null;
+  const neverAllowed = understood
+    && (approvals === null || (Array.isArray(approvals) && approvals.every((v) => typeof v === "string") && approvals.includes("never")));
   const userApproval = typeof cfg.approval_policy === "string" && cfg.approval_policy ? cfg.approval_policy : "on-request";
   const approvalPolicy = neverAllowed ? "never" : `${userApproval} (fallback; requirements disallow "never")`;
 
-  // As the runner reads it: under either spelling, on only when every one that is there is a real
-  // `true`; requirements that are not an object cannot be read and allow nothing.
+  // Under either spelling, on only when every one that is there is a real `true`.
   const featReqs = reqRoot.featureRequirements ?? {};
   const automationsDisabledByRequirements =
-    typeof featReqs !== "object" ||
-    ["in_app_local_automation", "inAppLocalAutomation"].some(
-      (key) => key in featReqs && (featReqs as Record<string, unknown>)[key] !== true,
-    );
+    !understood ||
+    !isObject(featReqs) ||
+    ["in_app_local_automation", "inAppLocalAutomation"].some((key) => key in featReqs && featReqs[key] !== true);
   const elevatedRisk = rawMode === "danger-full-access";
   const airgappedBlocked = elevatedRisk && Boolean(options.airgappedOn);
 
