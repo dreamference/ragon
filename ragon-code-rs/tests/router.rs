@@ -82,6 +82,23 @@ fn committed_edits_count_too() {
     assert!(out.contains("heuristic (text) shapes/extra.py:3"), "{out}");
 }
 
+/// Records that the graph was indexed at HEAD, with `path` as it is now.
+fn graph_reindexed_after(f: &common::Fixture, path: &str) {
+    let head = git(&f.repo.root, &["rev-parse", "HEAD"]);
+    let stamp = ragon_code::manifest::FileStamp::of(&f.repo.root.join(path)).unwrap();
+    rusqlite::Connection::open(&f.graph_db)
+        .unwrap()
+        .execute(
+            "UPDATE file_hashes SET sha256 = ?1, mtime_ns = ?2, size = ?3 WHERE rel_path = ?4",
+            rusqlite::params![stamp.sha256, stamp.mtime_ns, stamp.size as i64, path],
+        )
+        .unwrap();
+    let dir = f.repo.scip_dir();
+    let mut graph = ragon_code::manifest::GraphSnapshot::load(&dir).unwrap();
+    graph.commit = Some(head);
+    graph.save(&dir).unwrap();
+}
+
 #[test]
 fn a_file_stale_for_scip_but_fresh_for_the_graph_is_still_searched() {
     // The graph has been re-indexed since report.py changed, and still has no edge for
@@ -90,19 +107,7 @@ fn a_file_stale_for_scip_but_fresh_for_the_graph_is_still_searched() {
     let f = fixture();
     f.append("shapes/report.py", "\n# edited after the SCIP snapshot\n");
     f.commit("edit report");
-    let head = git(&f.repo.root, &["rev-parse", "HEAD"]);
-    let stamp = ragon_code::manifest::FileStamp::of(&f.repo.root.join("shapes/report.py")).unwrap();
-    rusqlite::Connection::open(&f.graph_db)
-        .unwrap()
-        .execute(
-            "UPDATE file_hashes SET sha256 = ?1, mtime_ns = ?2, size = ?3 WHERE rel_path = 'shapes/report.py'",
-            rusqlite::params![stamp.sha256, stamp.mtime_ns, stamp.size as i64],
-        )
-        .unwrap();
-    let dir = f.repo.scip_dir();
-    let mut graph = ragon_code::manifest::GraphSnapshot::load(&dir).unwrap();
-    graph.commit = Some(head);
-    graph.save(&dir).unwrap();
+    graph_reindexed_after(&f, "shapes/report.py");
     let (_, out) = f.run(&["refs", "geometry.Circle.area"]);
     assert!(
         out.contains("changed since snapshot: 1 files, all searched"),
@@ -319,11 +324,15 @@ fn output_is_bounded_and_pages_are_stable() {
 /// files are on the page without it and gone with it (tracker #3496).
 #[test]
 fn exact_only_drops_the_text_rows_and_keeps_the_exact_ones() {
+    // report.py changed and the graph has been re-indexed since, the SCIP snapshot has not: its
+    // calls are graph rows. extra.py is in neither: its calls are text rows.
     let f = fixture();
     f.append(
         "shapes/report.py",
         "\n\ndef extra():\n    return make_circle(2.0)\n",
     );
+    f.commit("edit report");
+    graph_reindexed_after(&f, "shapes/report.py");
     f.write(
         "shapes/extra.py",
         "from shapes.geometry import make_circle\n\nCIRCLE = make_circle(5.0)\n",
@@ -334,6 +343,11 @@ fn exact_only_drops_the_text_rows_and_keeps_the_exact_ones() {
     assert!(
         all.contains("heuristic (text) shapes/extra.py:3"),
         "the fixture has no text row to drop: {all}"
+    );
+    assert!(
+        all.lines()
+            .any(|l| l.starts_with("heuristic shapes/report.py:")),
+        "the fixture has no graph row to drop: {all}"
     );
     let (code, only) = f.run(&["refs", "make_circle", "--exact-only"]);
     assert_eq!(code, 0, "{only}");
