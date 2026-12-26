@@ -1232,14 +1232,44 @@ def test_windows_setup_whose_registration_fails_leaves_nothing_behind(
     windows_scm.fail = "create"
     assert run(env, *windows_setup) == 1
     assert "Could not install Windows service RagonAdvisor (exit 5)." in capsys.readouterr().out
-    assert _pair_folders() == [] and not windows_scm.grants
+    assert _pair_folders() == []
+    assert (
+        bool(windows_scm.grants) == earlier
+    )  # this setup granted nothing, so it takes nothing back
     assert not any((env.root / name).exists() for name in LINK_FILES)
     state = AdvisorState.read(env.root)
     assert state.half is None and not state.setup_id and not state.installed
     assert model_files(env), "a repeat needs no second download"
     assert run(env, "status") == 3
     windows_scm.fail = None
+    assert run(env, "remove") == 0 and not windows_scm.grants
     assert run(env, *windows_setup) == 0 and run(env, "status") == 0
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["refused", "refused but registered"])
+@pytest.mark.parametrize(
+    "there",
+    [[*FakeWindowsSCM.OWN], [FakeWindowsSCM.OWN[0]], [FakeWindowsSCM.OWN[1], FakeWindowsSCM.READS]],
+    ids=["both", "the first", "the second and another"],
+)
+def test_windows_failed_registration_takes_nothing_off_the_model_folder(
+    env, windows_scm, windows_setup, monkeypatch, there, listed
+):
+    """Setup grants the access after the registration, so entries like its own were there before."""
+    model = (env.root / "model").resolve()
+    model.mkdir(parents=True)
+    windows_scm.access[str(model)] = list(there)
+    register = WindowsServiceManager.install
+
+    def refused(manager, *args):
+        if listed:
+            register(manager, *args)
+        raise OSError("refused")
+
+    monkeypatch.setattr(WindowsServiceManager, "install", refused)
+    assert run(env, *windows_setup) == 1
+    assert windows_scm.image is None and _pair_folders() == []
+    assert windows_scm.access[str(model)] == there
 
 
 def test_windows_setup_that_cannot_be_undone_is_finished_by_a_remove(
@@ -1481,25 +1511,44 @@ def test_windows_removal_needs_no_model_folder(env, windows_scm, windows_setup, 
         [FakeWindowsSCM.READS],
         [SERVICE_CHANGES],
         [PLAIN_READ._replace(rights="0x120197"), FakeWindowsSCM.OWN[1]],
+        [FakeWindowsSCM.READS, FakeWindowsSCM.OWN[1]],  # what `icacls /grant (RX)` leaves
     ],
-    ids=["into one", "with somebody else's", "one of them"],
+    ids=["into one", "with somebody else's", "one of them", "one into the same"],
 )
 @pytest.mark.parametrize("again", [False, True], ids=["removal", "setup and removal"])
 def test_windows_entries_that_a_tool_joined_stay_and_are_named(
     env, windows_scm, windows_setup, joined, again, capsys
 ):
-    """Nothing tells such an entry from somebody else's, so it is not setup's to take away."""
+    """Nothing tells such an entry from somebody else's, so it is not setup's to take away.
+
+    One of the two that was left over is setup's mark again once a setup adds the other.
+    """
     model = str((env.root / "model").resolve())
     assert run(env, *windows_setup) == 0
     windows_scm.access[model] = list(joined)
     if again:
         assert run(env, *windows_setup) == 0
         assert {*windows_scm.access[model]} == {*joined, *windows_scm.OWN}
-        joined = joined[:1]
+        joined = [each for each in joined if each not in windows_scm.OWN]
     assert run(env, "remove") == 0
     assert windows_scm.access[model] == joined
     said = capsys.readouterr().out
     assert STAYS in said and model in said
+
+
+@pytest.mark.parametrize("there", [1, 2], ids=["one of the two", "both"])
+def test_windows_removal_takes_entries_like_setups_own_whoever_wrote_them(
+    env, windows_scm, windows_setup, there
+):
+    """The two are the mark that setup goes by, no proof of who wrote them.
+
+    They name only the service's account, which goes with the service, so nobody loses an access.
+    """
+    model = (env.root / "model").resolve()
+    model.mkdir(parents=True)
+    windows_scm.access[str(model)] = [SERVICE_DENIED, *windows_scm.OWN[:there], PLAIN_READ]
+    assert run(env, *windows_setup) == 0 and run(env, "remove") == 0
+    assert windows_scm.access[str(model)] == [SERVICE_DENIED, PLAIN_READ]
 
 
 def test_windows_removal_from_another_profile_without_the_service_says_where_to_run_it(
