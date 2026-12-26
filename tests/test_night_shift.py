@@ -4167,6 +4167,36 @@ def test_the_window_end_records_no_run_for_a_task_still_at_work(tmp_path, status
     )
 
 
+@pytest.mark.parametrize(
+    ("status", "state", "error"), [("stalled", "failed", "stalled"), ("done", "done", None)]
+)
+def test_the_window_end_replaces_an_old_stored_sent_failure(tmp_path, status, state, error):
+    # Bug #2719: a real failure of the same second replaces the "sent" one, and the pin stays.
+    second = "2026-12-05T01:00:00Z"
+    old = {"error": "sent", "read": True, "archived": True, "pinned": True}
+    run = _record_twice(
+        tmp_path,
+        _recorded_task("stalled", (second, "stalled")),
+        old,
+        _recorded_task(status, (second, "sent"), (second, status)),
+    )
+    assert (run["state"], run.get("error")) == (state, error)
+    assert (run["pinned"], run["read"], run["archived"]) == (True, False, False)
+
+
+def test_the_window_end_leaves_an_old_stored_sent_failure_of_a_task_still_away(tmp_path):
+    # Bug #2719: the person's marks wait on it for the result; the API does not show it.
+    second = "2026-12-05T01:00:00Z"
+    old = {"error": "sent", "read": True, "archived": True, "pinned": True}
+    run = _record_twice(
+        tmp_path,
+        _recorded_task("stalled", (second, "stalled")),
+        old,
+        _recorded_task("sent", (second, "sent")),
+    )
+    assert {key: run[key] for key in old} == old
+
+
 def test_a_task_without_history_ends_when_its_file_was_written(tmp_path):
     # Bug #2807: with no time in the history the API takes the task file's mtime, not the clock.
     from dreamference.night_shift.night_shift_automations import NightShiftAutomations
