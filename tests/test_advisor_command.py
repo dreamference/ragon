@@ -1971,6 +1971,8 @@ HEALTH = [
     (0, "loading", "", "loading the model", "not connected", 1),
     (0, "stopped", "the engine ended with exit code 75", "not running (the engine", "", 1),
     (1, "listening", "", "ready, and waiting for stage 0", "status` there says how it is", 0),
+    (1, "up", "", "ready, and connected to the other half", "status` there says how it is", 0),
+    (1, "down", "it ended", "ready, and waiting for stage 0 (it ended)", "", 0),
     (1, "loading", "", "loading the model", "", 1),
 ]
 
