@@ -402,7 +402,9 @@ pub fn listener_on(rows: &[(u32, u32)], port: u16) -> Option<u32> {
 #[cfg(windows)]
 pub use win::account_sid;
 #[cfg(windows)]
-pub(crate) use win::{access, dacl, find_sid, folder_acl};
+pub(crate) use win::{find_sid, folder_acl};
+#[cfg(all(windows, test))]
+pub(crate) use win::dacl;
 
 #[cfg(windows)]
 mod win {
