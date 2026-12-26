@@ -12,16 +12,22 @@
 //! succeeds, writes the new passwords file into the `.sandbox-secrets` of every user on this PC who
 //! already has one (their `~\.ragon`), in place, so that file keeps its own ACL. Nobody who
 //! had not set up learns the passwords: only files that exist are rewritten, and only when they
-//! name the same two accounts. A folder or file that is a link or junction is skipped, so a user
-//! cannot point the administrator's write somewhere else. A `CODEX_HOME` outside `~\.ragon`
+//! name the same two accounts. Each file is opened once, and that one open file is checked, read and
+//! written: a file reached through a link or junction, or with a second name, is refused, so a user
+//! cannot point the administrator's write somewhere else, not even between the check and the write. A `CODEX_HOME` outside `~\.ragon`
 //! is not found; such a user runs setup again.
 //!
 //! The accounts' network filters are the machine's too, and each user's `.sandbox\setup_marker.json`
 //! says which ones that user's Codex believes in place. So the new settings go into the marker first:
 //! an air-gapped command then sees that they are not its own and has them closed again (tracker
-//! #2833). A user whose marker cannot be brought up to date does not get the passwords either, and
+//! #2833). A user whose marker cannot be checked and brought up to date does not get the passwords either, and
 //! so cannot log on past a filter nobody told them about.
 
+use std::fs::File;
+use std::io;
+use std::io::Read;
+use std::io::Seek;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -63,29 +69,159 @@ fn accounts(text: &[u8]) -> Option<(String, String)> {
     Some((name("offline")?, name("online")?))
 }
 
-/// Whether `path` or any of its parents below `stop` is a link or junction.
-fn through_a_link(path: &Path, stop: &Path) -> bool {
-    path.ancestors()
-        .take_while(|here| *here != stop)
-        .any(|here| std::fs::symlink_metadata(here).map(|meta| meta.file_type().is_symlink()).unwrap_or(true))
+/// Another user's file, opened once: what was checked is what is read and written, whatever its name
+/// comes to mean meanwhile.
+struct Held {
+    path: PathBuf,
+    file: File,
+}
+
+impl Held {
+    /// The file at `below` in `profiles`, or `None` when there is none. An error when it is not a plain
+    /// file of that place alone: reached through a link, known by a second name, or not to be told.
+    fn open(profiles: &Path, below: &Path) -> io::Result<Option<Self>> {
+        let Some(file) = open_below(profiles, below)? else { return Ok(None) };
+        Ok(Some(Self { path: profiles.join(below), file }))
+    }
+
+    fn read(&mut self) -> io::Result<Vec<u8>> {
+        let mut text = Vec::new();
+        self.file.rewind()?;
+        self.file.read_to_end(&mut text)?;
+        Ok(text)
+    }
+
+    /// Replaces the text in place, so the file keeps its ACL.
+    fn write(&mut self, text: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(meanwhile) = MEANWHILE.get() {
+            meanwhile(&self.path);
+        }
+        self.file.set_len(0)?;
+        self.file.rewind()?;
+        self.file.write_all(text)
+    }
+}
+
+/// Opens each folder from the one before it, so that no link is followed on the way.
+#[cfg(unix)]
+fn open_below(profiles: &Path, below: &Path) -> io::Result<Option<File>> {
+    use std::os::fd::AsRawFd;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let mut here = File::open(profiles)?;
+    let mut parts = below.iter().peekable();
+    while let Some(part) = parts.next() {
+        let name = std::ffi::CString::new(part.as_bytes())?;
+        let kind = if parts.peek().is_some() { libc::O_RDONLY | libc::O_DIRECTORY } else { libc::O_RDWR | libc::O_NONBLOCK };
+        // SAFETY: an open folder and a NUL-terminated name.
+        let next = unsafe { libc::openat(here.as_raw_fd(), name.as_ptr(), kind | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+        if next < 0 {
+            let err = io::Error::last_os_error();
+            return if err.kind() == io::ErrorKind::NotFound { Ok(None) } else { Err(err) };
+        }
+        // SAFETY: just opened, and owned by nothing else.
+        here = unsafe { File::from_raw_fd(next) };
+    }
+    let meta = here.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(io::Error::other("it is not a plain file with one name"));
+    }
+    Ok(Some(here))
+}
+
+/// Opens the file so that nobody else can write, move or delete it, then asks Windows where it is.
+#[cfg(windows)]
+fn open_below(profiles: &Path, below: &Path) -> io::Result<Option<File>> {
+    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(profiles.join(below));
+    let file = match opened {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            // Not there, unless a link on the way leads nowhere just now.
+            let mut here = profiles.to_path_buf();
+            for part in below {
+                here.push(part);
+                match std::fs::symlink_metadata(&here) {
+                    Ok(meta) if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {}
+                    Ok(_) => return Err(io::Error::other("it is reached through a link")),
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    Err(err) => return Err(err),
+                }
+            }
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
+    // SAFETY: plain data, for which zero is a valid value.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open and `info` is valid for the call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0 || info.nNumberOfLinks != 1 {
+        return Err(io::Error::other("it is not a plain file with one name"));
+    }
+    let folder = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(profiles)?;
+    if place(&file)?.to_lowercase() != Path::new(&place(&folder)?).join(below).to_string_lossy().to_lowercase() {
+        return Err(io::Error::other("it is reached through a link"));
+    }
+    Ok(Some(file))
+}
+
+/// Where an open file or folder really is, without links or short names.
+#[cfg(windows)]
+fn place(file: &File) -> io::Result<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut wide = vec![0u16; 32_768];
+    // SAFETY: the handle is open and the buffer is as long as said.
+    let length = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle() as _, wide.as_mut_ptr(), wide.len() as u32, 0) } as usize;
+    match length {
+        0 => Err(io::Error::last_os_error()),
+        length if length >= wide.len() => Err(io::Error::other("its place has too long a name")),
+        length => String::from_utf16(&wide[..length]).map_err(io::Error::other),
+    }
 }
 
 /// The other users' passwords files under `profiles` (each `<profile>\.ragon\…`) that name the
-/// same accounts as `source`, skipping `source_home` and anything reached through a link.
-pub fn targets(profiles: &Path, source_home: &Path, source: &[u8]) -> Vec<PathBuf> {
-    let Some(wanted) = accounts(source) else { return Vec::new() };
+/// same accounts as `source`, held open, and a line for each that cannot be used. Skips `source_home`.
+fn targets(profiles: &Path, source_home: &Path, source: &[u8]) -> (Vec<Held>, Vec<String>) {
+    let (mut found, mut failed) = (Vec::new(), Vec::new());
+    let Some(wanted) = accounts(source) else { return (found, failed) };
     let source_file = SECRETS_FILE.iter().fold(source_home.to_path_buf(), |path, part| path.join(part));
-    let Ok(entries) = std::fs::read_dir(profiles) else { return Vec::new() };
-    let mut found: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .map(|profile| SECRETS_FILE.iter().fold(profile.join(".ragon"), |path, part| path.join(part)))
-        .filter(|file| file.is_file() && !same_file(file, &source_file))
-        .filter(|file| !through_a_link(file, profiles))
-        .filter(|file| std::fs::read(file).ok().and_then(|text| accounts(&text)).as_ref() == Some(&wanted))
-        .collect();
-    found.sort();
-    found
+    let Ok(entries) = std::fs::read_dir(profiles) else { return (found, failed) };
+    for entry in entries.flatten() {
+        let below = SECRETS_FILE.iter().fold(Path::new(&entry.file_name()).join(".ragon"), |path, part| path.join(part));
+        let path = profiles.join(&below);
+        if !path.is_file() || same_file(&path, &source_file) {
+            continue;
+        }
+        let text = Held::open(profiles, &below).and_then(|held| held.map(|mut held| Ok((held.read()?, held))).transpose());
+        match text {
+            Ok(Some((text, held))) if accounts(&text).as_ref() == Some(&wanted) => found.push(held),
+            Ok(_) => {}
+            Err(err) => failed.push(format!("{}: {err}", path.display())),
+        }
+    }
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    failed.sort();
+    (found, failed)
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -101,38 +237,22 @@ thread_local! {
     static MEANWHILE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
-fn write_in_place(file: &Path, text: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    #[cfg(test)]
-    if let Some(meanwhile) = MEANWHILE.get() {
-        meanwhile(file);
-    }
-    // Truncating, so the file keeps its ACL.
-    std::fs::OpenOptions::new().write(true).truncate(true).open(file)?.write_all(text)
-}
-
-/// Brings the marker in `home` up to the network settings of `source`, the marker of the setup that
-/// just ran. A home without a readable marker needs none: its next command runs the setup anyway.
-fn share_network(source: Option<&serde_json::Value>, home: &Path, profiles: &Path) -> std::io::Result<()> {
-    let file = MARKER_FILE.iter().fold(home.to_path_buf(), |path, part| path.join(part));
-    let text = match std::fs::read(&file) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err),
-    };
-    let Ok(serde_json::Value::Object(mut marker)) = serde_json::from_slice(&text) else { return Ok(()) };
-    if through_a_link(&file, profiles) {
-        return Err(std::io::Error::other("its setup marker is reached through a link"));
-    }
+/// Brings the marker in `home`, below `profiles`, up to the network settings of `source`, the marker of
+/// the setup that just ran. A home without a marker needs none: its next command runs the setup anyway.
+fn share_network(source: Option<&serde_json::Value>, profiles: &Path, home: &Path) -> io::Result<()> {
+    let below = MARKER_FILE.iter().fold(home.to_path_buf(), |path, part| path.join(part));
+    let why = |err: io::Error| io::Error::new(err.kind(), format!("its setup marker cannot be used: {err}"));
+    let Some(mut held) = Held::open(profiles, &below).map_err(why)? else { return Ok(()) };
+    let mut marker: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&held.read().map_err(why)?).map_err(|err| why(err.into()))?;
     let before = marker.clone();
     for field in NETWORK_FIELDS {
-        let value = source.and_then(|source| source.get(field)).ok_or_else(|| std::io::Error::other("this setup's network settings could not be read"))?;
+        let value = source.and_then(|source| source.get(field)).ok_or_else(|| io::Error::other("this setup's network settings could not be read"))?;
         marker.insert(field.to_string(), value.clone());
     }
     if marker == before {
         return Ok(());
     }
-    write_in_place(&file, &serde_json::to_vec_pretty(&marker)?)
+    held.write(&serde_json::to_vec_pretty(&marker)?)
 }
 
 /// Gives what the setup in `codex_home` just made to every other user under `profiles` set up before.
@@ -143,13 +263,14 @@ pub fn share(profiles: &Path, codex_home: &Path) -> (usize, Vec<String>) {
     let marker_file = MARKER_FILE.iter().fold(codex_home.to_path_buf(), |path, part| path.join(part));
     let marker = std::fs::read(marker_file).ok().and_then(|text| serde_json::from_slice(&text).ok());
     let mut written = 0;
-    let mut failed = Vec::new();
-    for file in targets(profiles, codex_home, &source) {
+    let (found, mut failed) = targets(profiles, codex_home, &source);
+    for mut passwords in found {
         // `<home>/.sandbox-secrets/sandbox_users.json`.
-        let Some(home) = file.ancestors().nth(SECRETS_FILE.len()) else { continue };
-        match share_network(marker.as_ref(), home, profiles).and_then(|()| write_in_place(&file, &source)) {
+        let home = passwords.path.ancestors().nth(SECRETS_FILE.len()).and_then(|home| home.strip_prefix(profiles).ok());
+        let Some(home) = home.map(Path::to_path_buf) else { continue };
+        match share_network(marker.as_ref(), profiles, &home).and_then(|()| passwords.write(&source)) {
             Ok(()) => written += 1,
-            Err(err) => failed.push(format!("{}: {err}", file.display())),
+            Err(err) => failed.push(format!("{}: {err}", passwords.path.display())),
         }
     }
     (written, failed)
@@ -193,6 +314,11 @@ pub fn run(user_args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The files that would get the passwords.
+    fn targets(profiles: &Path, source_home: &Path, source: &[u8]) -> Vec<PathBuf> {
+        super::targets(profiles, source_home, source).0.into_iter().map(|held| held.path).collect()
+    }
 
     fn args(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_string).collect()
