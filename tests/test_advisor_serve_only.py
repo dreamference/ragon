@@ -939,12 +939,12 @@ def test_a_launch_waits_for_the_remove_that_asked_for_it(box, held, monkeypatch)
 
 
 @pytest.mark.usefixtures("airgap_off")
-def test_a_launch_that_waits_too_long_refuses_and_creates_nothing(box, held, monkeypatch):
+def test_a_launch_that_waits_too_long_refuses_and_creates_nothing(box, held, monkeypatch, capsys):
     box.set_containers({SERVER: "exited"})
     monkeypatch.setattr("dreamference.advisor.serve_only.ADMISSION_WAIT_S", 0.3)
     with pytest.raises(SystemExit) as end:
         launch_for_real(monkeypatch)
-    assert "Another command" in str(end.value)
+    assert end.value.code == 1 and "Another command" in capsys.readouterr().out
     assert box.states() == {SERVER: "exited"}
 
 
@@ -991,14 +991,19 @@ def test_a_record_that_cannot_be_read_admits_no_model_server(advisor, capsys):
     assert record.read_text() == "{" and advisor.states() == {SEARCH: "running"}
     assert advisor.env.system.default_target() == "multi-user.target"
     assert run(advisor.env, "text-only", "off") == 1 and record.read_text() == "{"
-    assert advisor.setup() == 1 and record.read_text() == "{"
-    assert "`ragon-admin advisor remove`" in capsys.readouterr().out
     assert run(advisor.env, "status") == 3
     assert "`ragon-admin advisor remove`" in capsys.readouterr().out
     assert run(advisor.env, "remove") == 0
     out = capsys.readouterr().out  # what the record named is lost, so the person is told
     assert "`ragon-admin server start`" in out and "set-default graphical.target" in out
     assert advisor.server_start() == 0
+
+
+def test_a_setup_over_a_record_that_cannot_be_read_says_what_is_lost(advisor, capsys):
+    (advisor.root / "state.json").write_text("{")
+    assert advisor.setup() == 0 and AdvisorServeOnly.on()
+    out = capsys.readouterr().out
+    assert "`ragon-admin server start`" in out and "set-default graphical.target" in out
 
 
 def test_a_diffusion_service_does_not_start_beside_a_half(advisor, monkeypatch):

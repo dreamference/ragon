@@ -79,10 +79,12 @@ WAITING: Final = (
     f"`{REMOVE_HINT}` starts it again."
 )
 LOST: Final = (
-    "The record of the setup could not be read, so what it stopped is not known. Start the model server "
-    "with `ragon-admin server start`."
+    "The record of the earlier setup cannot be read, so what it stopped is not known. Once this machine "
+    "has no half of the advisor model, `ragon-admin server start` starts the model server."
 )
-LOST_DESKTOP: Final = "The desktop comes back with `sudo systemctl set-default graphical.target`."
+LOST_DESKTOP: Final = (
+    "A desktop that it turned off comes back with `sudo systemctl set-default graphical.target`."
+)
 CUT_OFF: Final = (
     f"A setup was cut off here, or one still runs. If none runs, `{REMOVE_HINT}` starts again what it "
     "stopped."
@@ -191,6 +193,7 @@ class AdvisorService:
         with LinkAuthorization.lock(self.env.root):
             if not self._unchanged():
                 return 1
+            self._say_lost()
             state = AdvisorState.read(self.env.root)
             chain = machines if layout.stages > PAIR.stages else None
             state.begin_setup(half, peer["name"], peer["node"], link, chain)
@@ -201,8 +204,6 @@ class AdvisorService:
 
     def _refusal(self, stages: int) -> str:
         """Why a setup with that many machines cannot start here; "" when it can."""
-        if AdvisorState.damaged(self.env.root):
-            return UNREADABLE  # it may name services that are off, and a setup would write over it
         recorded = AdvisorState.read(self.env.root)
         kept = stages if recorded.half is None else recorded.layout().stages
         if not stages == self.env.layout.stages == kept:
@@ -548,16 +549,18 @@ class AdvisorService:
         state = AdvisorState.read(self.env.root)
         if self.env.windows:
             return self._windows_remove(state, purge, box_held=box_held)
-        damaged = AdvisorState.damaged(self.env.root)
+        self._say_lost()
         self.env.engine.unload()
         if state.previous_target:
             self._text_only(state, on=False)
-        done = self._forget(state, purge)
-        if damaged:
+        return self._forget(state, purge)
+
+    def _say_lost(self) -> None:
+        """Before a record that cannot be read is replaced: says what nobody can put back from it."""
+        if AdvisorState.damaged(self.env.root):
             self.say(f"⚠️  {LOST}")
             if self.env.layout.text_only:
                 self.say(LOST_DESKTOP)
-        return done
 
     def _forget(self, state: AdvisorState, purge: bool) -> int:
         """Records that nothing is set up here; deletes the model with `purge`.
