@@ -24,7 +24,7 @@ const CLIENT = { clientInfo: { name: "browser-servers-test", title: null, versio
 const NAMESPACE = ["--user", "--map-root-user", "--pid", "--fork", "--mount-proc", "--kill-child"];
 const NAMESPACES = process.platform === "linux" && spawnSync("unshare", [...NAMESPACE, "true"]).status === 0;
 
-type Answer = { id?: unknown; result?: { thread?: { id?: string } }; error?: unknown };
+type Answer = { id?: unknown; result?: { exitCode?: number; thread?: { id?: string } }; error?: unknown };
 
 /** The desktop app's side of one window: the app's own server class, and the messages it hands to the page. */
 class Window {
@@ -42,7 +42,7 @@ class Window {
     busyChanged: () => {},
   });
 
-  private async ask(method: string, params: object): Promise<Answer> {
+  async ask(method: string, params: object): Promise<Answer> {
     const id = ++this.ids;
     const answered = new Promise<Answer>((resolve) => this.answers.set(id, resolve));
     await this.server.send({ id, method, params });
@@ -137,6 +137,25 @@ describe.skipIf(!ragon)("the browser mention with several app-servers in one hom
     expect(window.server.browserStatus().chats.includes(thread), "what the window is told of this chat").toBe(has);
     return has;
   }
+
+  it("keeps the window identity through startup and out of child processes", () => inHome(true, async (work) => {
+    const home = process.env.CODEX_HOME!;
+    fs.writeFileSync(path.join(home, ".env"), [
+      `RAGON_APP_SERVER_INSTANCE=${"a".repeat(32)}`,
+      `CODEX_RAGON_APP_SERVER_INSTANCE=${"b".repeat(32)}`,
+    ].join("\n"));
+    const window = await desktop();
+    expect(await offered(window, work, "@Browser after startup")).toBe(DRIVES);
+    const child = await window.ask("command/exec", {
+      cwd: work,
+      command: [process.execPath, "-e", "process.exit(process.env.CODEX_RAGON_APP_SERVER_INSTANCE === undefined ? 0 : 1)"],
+    });
+    expect(child.result?.exitCode).toBe(0);
+    if (!DRIVES) {
+      const dir = path.join(home, "browser");
+      expect(fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => name.startsWith("app-server.")) : []).toEqual([]);
+    }
+  }), 180_000);
 
   it("stays with the first window when an editor starts a server after it", () => inHome(true, async (work) => {
     const first = await desktop();
