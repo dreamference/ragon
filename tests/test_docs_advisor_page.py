@@ -106,3 +106,19 @@ def test_the_page_on_three_macs_promises_nothing_and_quotes_the_product() -> Non
     assert lost in page and lost in hook
     assert "stays an ordinary node" in page and "stays an ordinary node" in service
     assert "not answering" in page and "set up differently; run its setup again" in service
+
+
+def test_the_setup_page_promises_an_earlier_setup_back_only_where_setup_restores_it() -> None:
+    """#4052: after a failed step Linux and macOS put an earlier setup back; Windows does not."""
+    dev = (REPO / "docs" / "dev" / "advisor.md").read_text(encoding="utf-8")
+    service = (REPO / "dreamference" / "advisor" / "service.py").read_text(encoding="utf-8")
+    [setup] = [line for line in dev.splitlines() if line.startswith("Setup reports success only")]
+    unix, windows = service.split("    def _windows_setup(")
+
+    assert "self._undo(" in unix and "self._undo(" not in windows
+    promises = [part for part in re.split(r"(?<=[.:]) ", setup) if "put back" in part]
+    assert promises == [
+        "On Linux and macOS the boot target, the pairing files and an earlier setup are then put back."
+    ]
+    assert "On Windows an earlier setup is not: " in setup
+    assert "nothing is set up on that box until a setup succeeds" in setup
