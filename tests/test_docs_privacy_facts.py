@@ -161,12 +161,34 @@ ACCESS = {
         *EXPOSURE,
         ("this machine only", "on a node that shares it", "node enable", "https://ragon.local"),
     ),
+    "privacy: port 443 stays open": (
+        *EXPOSURE,
+        ("(port 443)", "neither `--no-web` nor `node disable` closes"),
+    ),
     "privacy: search is shared once the node is advertised": (
         *EXPOSURE,
         (
             "**Web search** answers this machine only until you advertise the node",
             "anyone on your network can search through a DGX Spark or Linux node, with no sign-in",
             "Image search, voice input and the Google service stay on the machine",
+            "the installer does that by itself unless you pass `--no-advertise`",
+        ),
+    ),
+    "privacy: a node that waits for its first primary": (
+        *EXPOSURE,
+        (
+            "**A DGX Spark or Linux node that waits for its first primary**",
+            "advertised or not",
+            "its web search answers only the node itself",
+            "it serves no model and no web UI",
+        ),
+    ),
+    "privacy: the networks of a Windows node": (
+        *EXPOSURE,
+        (
+            "**A Windows node:**",
+            "firewall rules",
+            "its model and web UI only on networks set to Private or Domain in Windows, not on Public ones",
         ),
     ),
     "privacy: the model by default": (
@@ -191,7 +213,7 @@ ACCESS = {
         (
             "**A node of a cluster is different:**",
             "its model answers only the node itself and the cluster's primary",
-            "so does the web search of a DGX Spark or Linux node",
+            "the web search of a DGX Spark or Linux node only the node itself",
             "A node that joined with an earlier version stays open until",
         ),
     ),
@@ -223,8 +245,28 @@ ACCESS = {
         (
             "A node that belongs to a cluster is different",
             "its model answers only the node itself and the cluster's primary",
-            "so does the web search of a DGX Spark or Linux node",
+            "the web search of a DGX Spark or Linux node only the node itself",
         ),
+    ),
+    "connect: a node that waits for its first primary": (
+        *ENABLE,
+        (
+            "A DGX Spark or Linux node that still waits for its first primary shares nothing",
+            "its web search answers only the node itself",
+        ),
+    ),
+    "connect: the networks of a Windows node": (
+        *ENABLE,
+        ("only on networks set to Private or Domain in Windows, not on Public ones",),
+    ),
+    "connect: port 443 stays open": (
+        *ENABLE,
+        ("port 443", "`--no-web` and `ragon-admin node disable` close port 3100", "not port 443"),
+    ),
+    "windows: the networks its installer opens": (
+        "nodes/windows.md",
+        "What works",
+        ("set to Private or Domain in Windows, not on Public ones",),
     ),
     "connect: a node from an earlier version": (
         *ENABLE,
@@ -259,6 +301,9 @@ NEVER = {
     "a link signs the browser in": r"sign this machine's browser in|a link that works once",
     "nothing is encrypted": r"nothing is encrypted on",
     "enabling opens the model": r"can then use the model",
+    "--no-web closes the web page": r"leaves port 3100 closed|Keep the web UI on this machine",
+    "ragon web answers this machine only": r"in a browser, on this machine only",
+    "node disable closes the web page": r"put the web UI and web search back on this machine",
 }
 
 

@@ -553,9 +553,59 @@ def test_enable_says_that_a_browser_signs_in_to_the_web_page(machine, monkeypatc
     monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(lambda cls, *a, **k: True))
     assert NodeAdvertiser.enable() is True
     _, notice = capsys.readouterr().out.split("🌐")
-    assert "signs in with a Ragon username and password" in notice
-    assert "`ragon login`" in notice
+    for words in (
+        "the one account that this `ragon web` serves",
+        "username and password or, where the administrator has set it up, with company sign-in",
+        "`ragon login`",
+        "--no-web` closes port 3100 to the network, not port 443",
+    ):
+        assert words in " ".join(notice.split()), words
     assert "pair" not in notice  # `ragon web pair` gives a browser no code any more
+
+
+@pytest.mark.parametrize("state", ["alone", "waiting", "member", "earlier member"])
+def test_enable_says_who_can_use_the_node_as_it_is(machine, monkeypatch, capsys, state):
+    """The printed notice names what this node opens, not what another one does (tracker #3918)."""
+    from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls
+    from dreamference.node.node_settings import LOOPBACK
+
+    monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(lambda cls, *a, **k: True))
+    monkeypatch.setattr(NodeSettings, "primary_name", classmethod(lambda cls: "spark-1"))
+    if state == "waiting":
+        NodeSettings.set_unpaired()
+    elif state != "alone":
+        NodeSettings.set_pinned_primary("ab" * 16)
+    if state == "member":
+        ClusterTls.directory().mkdir(parents=True, exist_ok=True)
+        for name in (NODE_FILE, TRUST_FILE):
+            (ClusterTls.directory() / name).touch()
+    assert NodeAdvertiser.enable() is True
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Nothing is encrypted" not in out
+    shared = "Anyone on the local network can now search the web through this node, with no sign-in"
+    opened = NodeSettings.search_bind_address() != LOOPBACK
+    assert (shared in out) is opened is (state in ("alone", "earlier member"))
+    if opened:
+        assert "By default they can also send prompts to its model" in out
+        assert (
+            "`https://` addresses are encrypted; `http://` addresses and the web search are not"
+            in out
+        )
+    if state == "member":
+        assert "its model answers only this machine and the primary" in out
+        assert "its web search only this machine" in out
+    if state == "waiting":
+        assert "accepts no client" in out
+
+
+def test_disable_names_the_ports_it_closes(machine, monkeypatch, capsys):
+    """Port 443 serves the web page whatever `node disable` does (tracker #4040)."""
+    monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(lambda cls, *a, **k: True))
+    NodeServiceFile.service_path.write_text("x", encoding="utf-8")
+    assert NodeAdvertiser.disable() is True
+    out = capsys.readouterr().out
+    assert "port 3100" in out and "not port 443" in out
+    assert "the web UI and SearXNG are on this machine only" not in out
 
 
 def test_disable_without_root_still_stops_the_advertisement(machine, monkeypatch, capsys):
@@ -629,7 +679,7 @@ def test_status_says_what_clients_see(machine, monkeypatch):
     )
     text = NodeAdvertiser.status()
     assert "Advertised: yes" in text and "state=ready" in text
-    assert "Web UI (ragon web, port 3100): the local network, paired devices only" in text
+    assert "Web UI (ragon web, port 3100): the local network, after signing in" in text
     assert "gx10-1a2b at 192.168.50.105:8000 state=ready version=0.9.0 (this node)" in text
     assert "SearXNG published on: 0.0.0.0" in text
 
