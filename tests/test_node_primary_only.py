@@ -837,3 +837,14 @@ def test_a_promoted_node_drops_its_old_pairing(machine, added, monkeypatch, way,
     assert NodeSettings.read_value("unpaired") is None
     assert NodeSettings.read_value("ports_closed") is not True
     assert not json.loads((machine.state / "node.json").read_text()).get("secondary")
+
+
+def test_update_with_a_lost_port_record_keeps_a_closed_member_with_people(machine, added):
+    from dreamference.accounts.accounts_store import AccountsStore
+
+    AccountsStore(AccountsStore.default_path()).create_user("member", "correct horse battery")
+    NodeSettings.write_value("ports_closed", None)
+    assert ClusterUpgrade.decide() == NO_DOOR
+    ClusterUpgrade.tell()
+    assert NodePrimaryOnly.on() and not NodeSettings.auth_primary()
+    assert NodeSettings.read_value("ports_closed") is True
