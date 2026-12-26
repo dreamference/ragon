@@ -111,5 +111,22 @@
   "noAnswer": "Ragonがメッセージに応答しませんでした",
   "tooManyRequests": "応答待ちのリクエストが多すぎます",
   "couldNotStart": "{command} を起動できませんでした: {message}",
-  "frameLimit": "Ragonからのメッセージが大きすぎました"
+  "frameLimit": "Ragonからのメッセージが大きすぎました",
+  "approvalUnshown": "このカードはリクエスト全体を表示できないため、ここでは承認できません。",
+  "cardNotWhole": "全体を表示できないため、ここでは承認できません: {fields}",
+  "cardOtherField": "その他の項目 {name}: {value}",
+  "cardCut": "…（省略）",
+  "cardNetworkOn": "ネットワークアクセス: オン（すべてのホスト）",
+  "cardNetworkOff": "ネットワークアクセス: オフ",
+  "cardMayRead": "読み取り可: {places}",
+  "cardMayWrite": "書き込み可: {places}",
+  "cardMayNotOpen": "開くことは不可: {places}",
+  "cardGlobDepth": "パターンの適用範囲: フォルダー {depth} 階層まで",
+  "cardPattern": "{pattern}（パターン）",
+  "placeRoot": "ディスク全体",
+  "placeMinimal": "システム自体のファイル",
+  "placeProjects": "プロジェクトのフォルダー",
+  "placeTmpdir": "一時フォルダー（$TMPDIR）",
+  "cardStdin": "種類: 実行中のプログラムへの入力",
+  "cardEnvironment": "環境: {environment}"
 }

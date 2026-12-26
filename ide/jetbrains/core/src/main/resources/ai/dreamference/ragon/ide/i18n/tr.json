@@ -111,5 +111,22 @@
   "noAnswer": "Ragon mesaja yanıt vermedi",
   "tooManyRequests": "Çok fazla istek yanıt bekliyor",
   "couldNotStart": "{command} başlatılamadı: {message}",
-  "frameLimit": "Ragon’dan gelen bir mesaj çok büyüktü"
+  "frameLimit": "Ragon’dan gelen bir mesaj çok büyüktü",
+  "approvalUnshown": "Bu kart isteğin tamamını gösteremiyor, bu yüzden burada kabul edilemez.",
+  "cardNotWhole": "Tamamı gösterilmediği için burada kabul edilemez: {fields}",
+  "cardOtherField": "Diğer alan {name}: {value}",
+  "cardCut": "… (kesildi)",
+  "cardNetworkOn": "Ağ erişimi: açık, her sunucuya",
+  "cardNetworkOff": "Ağ erişimi: kapalı",
+  "cardMayRead": "Okuyabilir: {places}",
+  "cardMayWrite": "Yazabilir: {places}",
+  "cardMayNotOpen": "Açamaz: {places}",
+  "cardGlobDepth": "Kalıpların derinliği: {depth} klasör",
+  "cardPattern": "{pattern} (kalıp)",
+  "placeRoot": "tüm disk",
+  "placeMinimal": "sistemin kendi dosyaları",
+  "placeProjects": "projenin klasörleri",
+  "placeTmpdir": "geçici klasör ($TMPDIR)",
+  "cardStdin": "Tür: zaten çalışan bir program için girdi",
+  "cardEnvironment": "Ortam: {environment}"
 }

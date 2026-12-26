@@ -111,5 +111,22 @@
   "noAnswer": "O Ragon não respondeu à mensagem",
   "tooManyRequests": "Há solicitações demais aguardando resposta",
   "couldNotStart": "não foi possível iniciar {command}: {message}",
-  "frameLimit": "uma mensagem do Ragon era grande demais"
+  "frameLimit": "uma mensagem do Ragon era grande demais",
+  "approvalUnshown": "Este cartão não consegue mostrar o pedido inteiro, por isso não pode ser aceito aqui.",
+  "cardNotWhole": "Não mostrado por inteiro, por isso não pode ser aceito aqui: {fields}",
+  "cardOtherField": "Outro campo {name}: {value}",
+  "cardCut": "… (cortado)",
+  "cardNetworkOn": "Acesso à rede: ligado, a qualquer host",
+  "cardNetworkOff": "Acesso à rede: desligado",
+  "cardMayRead": "Pode ler: {places}",
+  "cardMayWrite": "Pode gravar: {places}",
+  "cardMayNotOpen": "Não pode abrir: {places}",
+  "cardGlobDepth": "Os padrões alcançam: {depth} níveis de pastas",
+  "cardPattern": "{pattern} (padrão)",
+  "placeRoot": "o disco inteiro",
+  "placeMinimal": "os arquivos do próprio sistema",
+  "placeProjects": "as pastas do projeto",
+  "placeTmpdir": "a pasta temporária ($TMPDIR)",
+  "cardStdin": "Tipo: entrada para um programa que já está em execução",
+  "cardEnvironment": "Ambiente: {environment}"
 }

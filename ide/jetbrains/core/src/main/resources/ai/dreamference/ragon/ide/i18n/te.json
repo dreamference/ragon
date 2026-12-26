@@ -111,5 +111,22 @@
   "noAnswer": "Ragon సందేశానికి జవాబు ఇవ్వలేదు",
   "tooManyRequests": "చాలా ఎక్కువ అభ్యర్థనలు జవాబు కోసం వేచి ఉన్నాయి",
   "couldNotStart": "{command} ను ప్రారంభించలేకపోయాం: {message}",
-  "frameLimit": "Ragon నుండి వచ్చిన ఒక సందేశం చాలా పెద్దది"
+  "frameLimit": "Ragon నుండి వచ్చిన ఒక సందేశం చాలా పెద్దది",
+  "approvalUnshown": "ఈ కార్డ్ అభ్యర్థన మొత్తాన్ని చూపలేదు, కాబట్టి దీన్ని ఇక్కడ అంగీకరించలేరు.",
+  "cardNotWhole": "పూర్తిగా చూపలేదు, కాబట్టి ఇక్కడ అంగీకరించలేరు: {fields}",
+  "cardOtherField": "ఇతర ఫీల్డ్ {name}: {value}",
+  "cardCut": "… (కత్తిరించబడింది)",
+  "cardNetworkOn": "నెట్‌వర్క్ యాక్సెస్: ఆన్, ఏ హోస్ట్‌కైనా",
+  "cardNetworkOff": "నెట్‌వర్క్ యాక్సెస్: ఆఫ్",
+  "cardMayRead": "చదవవచ్చు: {places}",
+  "cardMayWrite": "రాయవచ్చు: {places}",
+  "cardMayNotOpen": "తెరవకూడదు: {places}",
+  "cardGlobDepth": "ప్యాటర్న్‌ల పరిధి: {depth} ఫోల్డర్ల లోతు",
+  "cardPattern": "{pattern} (ప్యాటర్న్)",
+  "placeRoot": "మొత్తం డిస్క్",
+  "placeMinimal": "సిస్టమ్ స్వంత ఫైళ్లు",
+  "placeProjects": "ప్రాజెక్ట్ ఫోల్డర్లు",
+  "placeTmpdir": "తాత్కాలిక ఫోల్డర్ ($TMPDIR)",
+  "cardStdin": "రకం: ఇప్పటికే నడుస్తున్న ప్రోగ్రామ్‌కు ఇన్‌పుట్",
+  "cardEnvironment": "ఎన్విరాన్‌మెంట్: {environment}"
 }

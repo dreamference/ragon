@@ -33,7 +33,8 @@ class ApprovalsTest {
             "type" to "fileChange", "id" to id, "status" to status,
             "changes" to listOf(mapOf("path" to path, "kind" to mapOf("type" to "update"), "diff" to diff)))))
     private fun request(rid: Any = 7, item: String = "i1", method: String = "item/fileChange/requestApproval"): Map<String, Any?> =
-        mapOf("id" to rid, "method" to method, "params" to mapOf("threadId" to "th", "turnId" to "t1", "itemId" to item, "command" to "ls", "cwd" to "/work/p"))
+        mapOf("id" to rid, "method" to method, "params" to mapOf("threadId" to "th", "turnId" to "t1", "itemId" to item) +
+            if (method == "item/commandExecution/requestApproval") mapOf("command" to "ls", "cwd" to "/work/p") else emptyMap())
     private fun patchUpdated(path: String, patch: String = diff) = mapOf(
         "method" to "item/fileChange/patchUpdated",
         "params" to mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1",

@@ -111,5 +111,22 @@
   "noAnswer": "لم يرد Ragon على الرسالة",
   "tooManyRequests": "طلبات كثيرة جدًا تنتظر الرد",
   "couldNotStart": "تعذر بدء {command}: ‏{message}",
-  "frameLimit": "كانت إحدى رسائل Ragon كبيرة جدًا"
+  "frameLimit": "كانت إحدى رسائل Ragon كبيرة جدًا",
+  "approvalUnshown": "لا تستطيع هذه البطاقة عرض الطلب كاملاً، لذا لا يمكن قبوله هنا.",
+  "cardNotWhole": "لم يُعرض كاملاً، لذا لا يمكن قبوله هنا: {fields}",
+  "cardOtherField": "حقل آخر {name}: {value}",
+  "cardCut": "… (مقطوع)",
+  "cardNetworkOn": "الوصول إلى الشبكة: مفعّل، إلى أي مضيف",
+  "cardNetworkOff": "الوصول إلى الشبكة: معطّل",
+  "cardMayRead": "يمكنه قراءة: {places}",
+  "cardMayWrite": "يمكنه الكتابة في: {places}",
+  "cardMayNotOpen": "لا يمكنه فتح: {places}",
+  "cardGlobDepth": "تصل الأنماط إلى عمق {depth} من المجلدات",
+  "cardPattern": "{pattern} (نمط)",
+  "placeRoot": "القرص بأكمله",
+  "placeMinimal": "ملفات النظام نفسه",
+  "placeProjects": "مجلدات المشروع",
+  "placeTmpdir": "المجلد المؤقت ($TMPDIR)",
+  "cardStdin": "النوع: إدخال لبرنامج قيد التشغيل بالفعل",
+  "cardEnvironment": "البيئة: {environment}"
 }
