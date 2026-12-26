@@ -564,7 +564,7 @@ ragon</code></pre>
 <a class="platform-install" href="/docs/get-started/installation/#install-windows">安装</a>
 </li>
 </ul>
-<div class="hardware-list"><h3>四大节点平台</h3><p>64 GB 统一内存可运行入门节点，128 GB 可运行完整节点。物理内存为 32 GB 的机器会在启动时以清晰的 GiB 提示拒绝运行（请改用客户端模式）。AMD 与 Apple silicon 节点仅处理文本和代码并拒绝图片请求。</p><ul>
+<div class="hardware-list"><h3>四大节点平台</h3><p>64 GB 统一内存可运行入门节点，128 GB 可运行完整节点。在 Linux 和 Windows 上，物理内存为 32 GB 的机器会在启动时以清晰的 GiB 提示拒绝运行（请改用客户端模式）。32 GB 的 Apple M5 Mac 仍可手动安装（install.sh --role node），一次只进行一个简短对话，启动时会给出内存偏小的警告；但如果 macOS 未报告内存大小，或可用内存连一个简短会话都放不下，则不会启动。AMD 与 Apple silicon 节点仅处理文本和代码并拒绝图片请求。</p><ul>
 <li>NVIDIA DGX Spark（128 GB 统一内存，Linux，支持文本与图片输入）</li>
 <li>Apple silicon Mac（M5 Max 与 M5 Pro，64 GB 或 128 GB，macOS 27.2+）</li>
 <li>AMD Ryzen AI Max 上的 Windows 11（Strix Halo，64 GB 或 128 GB）</li>
@@ -776,7 +776,7 @@ ragon</code></pre>
 </ul></div>
 </nav>
 </div>
-<p class="footer-trust"><a href="/en/privacy/">Ragon 不发送任何数据</a></p>
+<p class="footer-trust"><a href="/en/privacy/">Ragon 不发送分析数据和崩溃报告，默认也不发送遥测</a></p>
 <p class="footer-trademark">依据 GNU AGPL v3 开源。NVIDIA、DGX 和 DGX Spark 是 NVIDIA Corporation 的商标；其他名称为其所有者的商标。Ragon 和 Dreamference 与它们没有关联。</p>
 </footer>
 </body>

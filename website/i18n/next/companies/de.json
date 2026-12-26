@@ -55,7 +55,7 @@
   "companies.page_f_other_rollout": "Zentraler Rollout unter Linux und Mac sowie Windows-Gruppenrichtlinie",
   "companies.page_f_policy": "Zentrale Richtlinie dafür, was der Agent tun darf, pro Gruppe festgelegt",
   "companies.page_f_local": "Das Modell und Ihre Sitzungen bleiben auf Ihrer eigenen Hardware",
-  "companies.page_f_telemetry": "Die eigenen Programme von Ragon senden keine Telemetrie",
+  "companies.page_f_telemetry": "Die eigenen Programme von Ragon senden standardmäßig keine Telemetrie",
   "companies.page_f_audit": "Ein Netzwerk-Audit, das Sie selbst ausführen können (Linux- und Windows-Knoten)",
   "companies.page_f_airgap": "Ein Air-Gap-Schalter, der den Befehlen des Agenten das Netzwerk entzieht und die eingebauten Web- und Mail-Werkzeuge abschaltet",
   "companies.page_f_backups": "Sicherungen von Konten, Einstellungen und Sitzungen",

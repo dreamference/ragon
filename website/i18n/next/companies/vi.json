@@ -55,7 +55,7 @@
   "companies.page_f_other_rollout": "Triển khai tập trung trên Linux và Mac, và Windows Group Policy",
   "companies.page_f_policy": "Chính sách tập trung về những gì tác tử được phép làm, đặt theo nhóm",
   "companies.page_f_local": "Mô hình và các phiên của bạn nằm trên phần cứng của chính bạn",
-  "companies.page_f_telemetry": "Các chương trình của Ragon không gửi dữ liệu đo từ xa",
+  "companies.page_f_telemetry": "Theo mặc định, các chương trình của Ragon không gửi dữ liệu đo từ xa",
   "companies.page_f_audit": "Kiểm tra mạng mà bạn có thể tự chạy (nút Linux và Windows)",
   "companies.page_f_airgap": "Một công tắc cách ly chặn mạng đối với các lệnh của tác tử và tắt các công cụ web và thư tích hợp sẵn",
   "companies.page_f_backups": "Sao lưu tài khoản, cài đặt và phiên",

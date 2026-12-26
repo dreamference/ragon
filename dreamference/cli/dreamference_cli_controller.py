@@ -5671,43 +5671,52 @@ class DreamferenceCLIController:
         """
         cls.display_header()
         try:
-            cls._download_models(args, config)
+            complete = cls._download_models(args, config)
         except AirgapRefusalError as refusal:
             sys.exit(str(refusal))
-        sys.exit(0)
+        # `init` and `node enable` go by this code (#2679).
+        sys.exit(0 if complete else 1)
 
     @classmethod
-    def _download_models(cls, args: argparse.Namespace, config: DreamferenceConfig) -> None:
+    def _download_models(cls, args: argparse.Namespace, config: DreamferenceConfig) -> bool:
         """Download what `model download` asks for.
 
         Args:
             args: The parsed `model download` arguments.
             config: The resolved configuration (token, default model, draft model).
+
+        Returns:
+            bool: False when something that was asked for is not there afterwards.
         """
         auto_t = getattr(args, "tensorize", False)
         if getattr(args, "all", False):
-            download_all_models(hf_token=config.hf_token, auto_tensorize=auto_t)
-        else:
-            target_model = args.model or config.model
-            if target_model and not ModelMatrixRegistry.is_offered(target_model):
-                print(f"❌ '{target_model}' is not a model Ragon offers.")
-                sys.exit(1)
-            if target_model:
-                # At the registry's pinned commits, the recipe's drafter included: what
-                # `server start` serves, so it fetches nothing more.
-                download_model_with_drafter(
-                    target_model, hf_token=config.hf_token, auto_tensorize=auto_t
-                )
-                if config.draft_model:
+            results = download_all_models(hf_token=config.hf_token, auto_tensorize=auto_t)
+            return all(results.values())
+        target_model = args.model or config.model
+        if target_model and not ModelMatrixRegistry.is_offered(target_model):
+            print(f"❌ '{target_model}' is not a model Ragon offers.")
+            sys.exit(1)
+        if target_model:
+            # At the registry's pinned commits, the recipe's drafter included: what
+            # `server start` serves, so it fetches nothing more.
+            complete = download_model_with_drafter(
+                target_model, hf_token=config.hf_token, auto_tensorize=auto_t
+            )
+            if config.draft_model:
+                # The draft model is fetched even after a failed main model.
+                complete = (
                     download_model(
                         config.draft_model, hf_token=config.hf_token, auto_tensorize=auto_t
                     )
-            else:
-                print(
-                    "⚠️  No model specified. Use --model <model_name> or initialize config "
-                    "with 'ragon-admin init "
-                    "--model <model_name>'"
+                    and complete
                 )
+            return complete
+        print(
+            "⚠️  No model specified. Use --model <model_name> or initialize config "
+            "with 'ragon-admin init "
+            "--model <model_name>'"
+        )
+        return True
 
     @classmethod
     def _handle_audit(cls, args: argparse.Namespace) -> None:
