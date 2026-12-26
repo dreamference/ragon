@@ -3052,7 +3052,7 @@ def test_a_user_who_is_no_administrator_is_refused_only_while_a_stage_is_registe
 
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(denied))
     lock = WindowsServiceManager.machine_path() / link_authorization.BOX_LOCK_NAME
-    lock.touch(0)  # nor is the file in it theirs to open
+    lock.chmod(0)  # nor is the file in it theirs to open
     asked = []
     monkeypatch.setattr(
         NodePairing,
