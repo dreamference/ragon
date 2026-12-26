@@ -259,6 +259,13 @@ pub fn encoded(script: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
+/// The PowerShell of the system folder `system`, about to run `script`.
+pub fn system_powershell(_system: &Path, script: &str) -> std::process::Command {
+    let mut shell = std::process::Command::new("powershell.exe");
+    shell.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(script)]);
+    shell
+}
+
 /// Exit codes of [`elevation_script`].
 pub const ELEVATED_DONE: i32 = 0;
 pub const ELEVATED_FAILED: i32 = 1;
@@ -1369,8 +1376,7 @@ mod platform {
         let _ = std::fs::remove_file(&log);
         let script = cleanup_script(std::process::id(), bin, &remaining, parent.as_deref(), purge.as_deref(), &log);
         let spawn = |flags: u32| {
-            std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(&script)])
+            system_powershell(Path::new(""), &script)
                 .current_dir(std::env::temp_dir())
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -1393,8 +1399,7 @@ mod platform {
 
     /// Runs `command` with Administrator rights through [`elevation_script`].
     fn run_elevated(command: &str) -> Result<(), String> {
-        let status = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(&elevation_script(command))])
+        let status = system_powershell(Path::new(""), &elevation_script(command))
             .status()
             .map_err(|error| format!("could not start PowerShell ({error})"))?;
         match status.code() {
@@ -1705,6 +1710,19 @@ mod tests {
         assert_eq!(script.matches("$Shell ").count(), 3, "{script}");
         let inner = format!("$env:PSModulePath = Join-Path $PSHOME 'Modules'; $ErrorActionPreference = 'Stop'; try {{ Remove-Thing; exit {ELEVATED_DONE} }} catch {{ exit {ELEVATED_FAILED} }}");
         assert!(script.contains(&encoded(&inner)));
+    }
+
+    /// #4205: a name alone is looked up beside ragon.exe and in the user's Path.
+    #[test]
+    fn the_powershell_that_removes_things_is_the_systems_own() {
+        let system = Path::new("the").join("system32");
+        let shell = system_powershell(&system, "Remove-Thing");
+        let home = system.join("WindowsPowerShell").join("v1.0");
+        assert_eq!(Path::new(shell.get_program()), home.join("powershell.exe"));
+        let modules = home.join("Modules");
+        assert_eq!(shell.get_envs().collect::<Vec<_>>(), [(std::ffi::OsStr::new("PSModulePath"), Some(modules.as_os_str()))]);
+        let arguments: Vec<_> = shell.get_args().collect();
+        assert_eq!(arguments, ["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded("Remove-Thing")]);
     }
 
     #[test]
