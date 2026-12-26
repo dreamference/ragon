@@ -157,7 +157,7 @@ pub fn overlay_name(home: &Path) -> Option<String> {
 /// both `remote.json` and `node-id` are in `node_dir`, elsewhere under `home`.
 pub fn overlay_name_in(home: &Path, windows: bool, node_dir: Option<&Path>) -> Option<String> {
     let text = std::fs::read_to_string(remote_record(home, windows, node_dir)).ok()?;
-    let value = serde_json::from_str::<Value>(&text).ok()?;
+    let value = crate::admin::wire_json::value(text.as_bytes())?;
     if value.get("node_peer") != Some(&Value::Bool(true)) {
         return None;
     }

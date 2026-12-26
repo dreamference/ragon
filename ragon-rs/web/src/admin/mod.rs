@@ -47,7 +47,7 @@ mod telemetry_export;
 pub(crate) mod text;
 mod traces;
 pub mod warm_worker;
-mod wire_json;
+pub mod wire_json;
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
