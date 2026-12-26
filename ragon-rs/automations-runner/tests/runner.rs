@@ -30,6 +30,7 @@ thread_local! {
 }
 
 struct FakeHost {
+    no_browser: bool,
     desk_work: bool,
     airgapped: bool,
 }
@@ -42,6 +43,7 @@ impl Host for FakeHost {
         AIRGAPPED_CHAT.with(|chat| chat.get() == Some(thread))
     }
     fn desk_work_enabled(&self, _codex_home: &Path) -> bool { self.desk_work }
+    fn can_drive_browser(&self) -> bool { !self.no_browser }
     fn now_ms(&self) -> i64 {
         1_800_000_000_000
     }
@@ -412,7 +414,7 @@ fn ms(limit: u64) -> Duration {
 }
 
 fn go(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, airgapped: bool, wait: Option<Duration>) -> (ragon_automations::RunRecord, Log, bool) {
-    go_with_host(fx, auto, stub, &FakeHost { airgapped, desk_work: fx.desk_work }, wait)
+    go_with_host(fx, auto, stub, &FakeHost { airgapped, desk_work: fx.desk_work, no_browser: false }, wait)
 }
 
 fn go_with_host(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, host: &dyn Host, wait: Option<Duration>) -> (ragon_automations::RunRecord, Log, bool) {
@@ -900,7 +902,7 @@ fn a_run_id_the_store_would_refuse_never_starts() {
         limits: Limits::new(None, None),
         deadline_override: None,
     };
-    let rec = run(&input, &FakeHost { airgapped: false, desk_work: false }, |_, _, _| Ok(Client::new(transport)));
+    let rec = run(&input, &FakeHost { airgapped: false, desk_work: false, no_browser: false }, |_, _, _| Ok(Client::new(transport)));
     assert_eq!(rec.state, RunState::Failed);
     assert!(rec.error.as_deref().unwrap().contains("invalid run id"));
     assert!(!fx.codex_home.join("x").exists());
@@ -973,7 +975,7 @@ fn a_worktree_is_removed_when_the_run_cannot_start_the_turn() {
         limits: Limits::new(None, None),
         deadline_override: None,
     };
-    let rec = run(&input, &FakeHost { airgapped: false, desk_work: false }, |_, _, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })));
+    let rec = run(&input, &FakeHost { airgapped: false, desk_work: false, no_browser: false }, |_, _, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })));
     assert_eq!(rec.state, RunState::Failed);
     assert!(rec.worktree.is_none());
     assert!(rec.branch.is_none());
@@ -1026,7 +1028,7 @@ fn a_removed_automation_is_skipped_without_recreating_its_folder_or_worktree() {
         limits: Limits::new(None, None),
         deadline_override: None,
     };
-    let rec = run(&input, &FakeHost { airgapped: false, desk_work: false }, |_, _, _| {
+    let rec = run(&input, &FakeHost { airgapped: false, desk_work: false, no_browser: false }, |_, _, _| {
         fx.store.remove_to_trash("daily-check", 1_800_000_000_000).unwrap();
         Ok(Client::new(transport))
     });
@@ -1126,6 +1128,18 @@ fn the_unattended_browser_is_opt_in_and_airgap_wins() {
 }
 
 #[test]
+fn a_machine_that_cannot_drive_a_browser_gets_no_unattended_browser() {
+    // #2960: every call of a declared browser tool would fail there.
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "Read the status page.", RunMode::Local);
+    set_bridge_browser(&fx, true);
+    let host = FakeHost { airgapped: false, desk_work: false, no_browser: true };
+    let (record, _, _) = go_with_host(&fx, &auto, Stub::new(Turn::BrowserEvents(Vec::new())), &host, None);
+    assert_eq!(record.state, RunState::Done);
+    assert_eq!(LAST_UNATTENDED_BROWSER.with(|value| value.get()), Some(false));
+}
+
+#[test]
 fn browser_denials_are_listed_in_the_report_and_the_run_is_flagged() {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Cron, "Read the status page.", RunMode::Local);
@@ -1219,7 +1233,7 @@ fn run_with_child_frames(
         echo '{"method":"item/completed","params":{"threadId":"thr1","item":{"type":"agentMessage","text":"Finished"}}}'
         echo '{"method":"turn/completed","params":{"threadId":"thr1","turn":{"id":"turn1","status":"completed"}}}'
     "#;
-    run(&input, &FakeHost { airgapped: false, desk_work: false }, |cwd, _, unattended_browser| {
+    run(&input, &FakeHost { airgapped: false, desk_work: false, no_browser: false }, |cwd, _, unattended_browser| {
         assert_eq!(unattended_browser, browser_on);
         let argv = ["sh".into(), "-ec".into(), script.into(), "app-server-stub".into(), events.clone().into_os_string()];
         ChildTransport::spawn(&argv, &[], cwd).map(Client::new).map_err(|e| e.to_string())
@@ -1355,7 +1369,7 @@ fn go_over_a_pipe(events: &[Value]) -> ragon_automations::RunRecord {
         limits: Limits::new(None, None),
         deadline_override: Some(Duration::from_secs(60)),
     };
-    run(&input, &FakeHost { airgapped: false, desk_work: false }, |cwd, _, _| {
+    run(&input, &FakeHost { airgapped: false, desk_work: false, no_browser: false }, |cwd, _, _| {
         ChildTransport::spawn(&argv, &[], cwd).map(Client::new).map_err(|e| e.to_string())
     })
 }
@@ -1693,7 +1707,7 @@ fn a_chat_left_at_never_by_a_killed_runner_gets_its_policy_back_at_the_next_star
         deadline_override: None,
     };
     let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run(&input, &FakeHost { airgapped: false, desk_work: false }, |_, _, _| {
+        run(&input, &FakeHost { airgapped: false, desk_work: false, no_browser: false }, |_, _, _| {
             Ok(Client::new(KilledRunner { server, turn_started: false, dead: false }))
         })
     }));
@@ -2019,7 +2033,7 @@ fn in_run_automation_update_enforces_self_only_rule() {
     };
     let rec = run(
         &input,
-        &FakeHost { airgapped: false, desk_work: false },
+        &FakeHost { airgapped: false, desk_work: false, no_browser: false },
         |_, _, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })),
     );
     assert_eq!(rec.state, RunState::Done);
@@ -2469,7 +2483,7 @@ fn in_run_heartbeat_ignores_foreign_thread_requests_and_refuses_cwds() {
     };
     let rec = run(
         &input,
-        &FakeHost { airgapped: false, desk_work: false },
+        &FakeHost { airgapped: false, desk_work: false, no_browser: false },
         |_, _, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })),
     );
     assert_eq!(rec.state, RunState::Done);
@@ -2498,7 +2512,7 @@ fn heartbeat_skips_when_the_connector_finds_no_live_app_server() {
         limits: Limits::new(None, None),
         deadline_override: None,
     };
-    let rec = run(&input, &FakeHost { airgapped: false, desk_work: false }, |_, _, _| {
+    let rec = run(&input, &FakeHost { airgapped: false, desk_work: false, no_browser: false }, |_, _, _| {
         Err::<Client<ChannelTransport>, _>("no live app-server".to_owned())
     });
     assert_eq!(rec.state, RunState::Skipped, "error: {:?}", rec.error);
@@ -2821,7 +2835,7 @@ fn with_best_of(fx: &Fixture, best_of: Option<u32>) -> LoadedAutomation {
 
 /// Runs `run_attempts` with one stub turn per attempt; returns the record and the connects made.
 fn go_attempts(fx: &Fixture, auto: &LoadedAutomation, turns: Vec<Turn>, wait: Option<Duration>) -> (ragon_automations::RunRecord, usize) {
-    go_attempts_with_host(fx, auto, turns, &FakeHost { airgapped: false, desk_work: false }, wait)
+    go_attempts_with_host(fx, auto, turns, &FakeHost { airgapped: false, desk_work: false, no_browser: false }, wait)
 }
 
 fn go_attempts_with_host(fx: &Fixture, auto: &LoadedAutomation, turns: Vec<Turn>, host: &dyn Host, wait: Option<Duration>) -> (ragon_automations::RunRecord, usize) {
