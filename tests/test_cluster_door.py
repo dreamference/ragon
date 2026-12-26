@@ -1040,6 +1040,8 @@ class Docker:
             code = 1
         elif verb == "inspect":
             out = self.gates[name]["image"]
+            if ".Args" in command[3]:
+                out += " " + json.dumps(self.gates[name]["args"])
         elif verb in ("stop", "start"):
             self.gates[name]["up"] = verb == "start"
         return subprocess.CompletedProcess(command, code, out, "")
@@ -1086,6 +1088,15 @@ def test_the_model_port_is_closed_only_while_the_door_answers(docker, monkeypatc
     assert "clients use the door" in capsys.readouterr().out
     NodeSettings.write_value("primary", "99999999-2222-4333-8444-555555555555")
     assert ClusterDoorSetup.close_model_port() == 1
+
+
+@pytest.mark.parametrize("base_only", [True, False])
+def test_a_gate_that_read_no_adapter_list_is_replaced_by_one_that_reads_none(docker, base_only):
+    """ragon-tracker#2212: the engine stays, so what the gate was told about it stays too."""
+    docker.gates[GATE]["args"] = ["--base-only"] if base_only else ["--old"]
+    assert ClusterDoorSetup.close_model_port() == 0
+    assert "--local-only" in docker.gates[GATE]["args"]
+    assert ("--base-only" in docker.gates[GATE]["args"]) is base_only
 
 
 def test_closing_the_model_port_restarts_the_forge_that_asked_it(docker, monkeypatch):

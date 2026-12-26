@@ -14,13 +14,10 @@ import json
 import os
 import secrets
 import shutil
-import time
-from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, suppress
 from pathlib import Path, PurePosixPath
-from typing import IO, Any, ClassVar, Final
+from typing import Any, ClassVar, Final
 
-from dreamference.config.file_lock import FileLock
 from dreamference.hardware.adapter_installer import AdapterInstaller
 from dreamference.hardware.adapter_store import AdapterStore
 from dreamference.hardware.adapter_verifier import AdapterVerifier
@@ -30,6 +27,13 @@ from dreamference.hardware.model_matrix_registry import (
     ModelMatrixRegistry,
 )
 from dreamference.link_or_copy import NO_SYMLINKS, hard_link_or_copy
+from dreamference.vllm_server.adapter_generations import (
+    HUB_LOCK,
+    LIBRARY_DIR,
+    LIBRARY_LOCK,
+    TOKEN,
+    AdapterGenerations,
+)
 from dreamference.vllm_server.model_gate_adapters import (
     ENGINE_FIELD,
     ENGINE_RAGON,
@@ -45,11 +49,15 @@ GIB: Final[float] = float(1024**3)
 DEFAULT_MAX_LOADED: Final[int] = 8
 LIBRARY_PREFIX: Final[str] = "lora."
 WINDOWS_OS: Final[str] = "nt"
-# Where Windows refuses symbolic links: the gate's own library, and its name in the container.
-OWN_LIBRARY: Final[str] = "adapter-library"
+# Where the hub cannot be the library: the gate's own (`adapter_generations.py`), in the container.
 CONTAINER_OWN_LIBRARY: Final[str] = "/ragon-adapters"
 LIBRARY_FIELD: Final[str] = "library"  # in the gate's list: the folder of the start that wrote it
-LOCK_POLL_S: Final[float] = 0.1
+# How long a start waits for another one's copies, for the hub's names and for the list.
+LIBRARY_WAIT_S: Final[float] = 300.0
+HUB_WAIT_S: Final[float] = 30.0
+LIST_WAIT_S: Final[float] = 10.0
+# What only a launch line with adapters has, on either engine.
+ADAPTERS_FLAG: Final[str] = "--lora-paths"
 
 
 def say(message: str) -> None:
@@ -207,31 +215,42 @@ class AdapterServing:
         return f"{LIBRARY_PREFIX}{entry['name']}"
 
     @classmethod
-    def link_library(cls, adapters: list[dict[str, object]]) -> None:
+    def link_library(cls, adapters: list[dict[str, object]]) -> bool:
         """Links each adapter's snapshot into the hub under its library name.
 
         ragon-serve takes one name per adapter and loads only what resolves inside
         `--lora-library`. A snapshot sits two folders down and its files link to `blobs` beside
         them, so the library has to be the hub and each adapter needs a name at its top. The links
-        are relative, so they resolve in the container as they do here; links of adapters no longer
-        served go first.
+        are relative, so they resolve in the container as they do here. Links that lead nowhere go
+        first; any other name there stays, as another gate's engine may read it. Under the hub's
+        lock only.
 
         Args:
             adapters: The adapters this start serves.
+
+        Returns:
+            bool: False when a name is taken by something else; the hub is then not this start's
+            library.
 
         Raises:
             OSError: A link cannot be made, or a snapshot is outside the hub the container sees.
         """
         hub = ModelDownloader.get_hf_cache_dir()
         for stale in hub.glob(f"{LIBRARY_PREFIX}*"):
-            if stale.is_symlink():
+            if stale.is_symlink() and not stale.exists():
                 stale.unlink()
         for entry in adapters:
             snapshot = str(entry["snapshot"])
             if Path(snapshot).is_absolute() or PurePosixPath(snapshot).is_absolute():
                 raise OSError(f"{entry['name']} is outside the hub")
             target = str(Path(snapshot)) if os.name == WINDOWS_OS else snapshot
-            (hub / cls.library_name(entry)).symlink_to(target, target_is_directory=True)
+            link = hub / cls.library_name(entry)
+            try:
+                link.symlink_to(target, target_is_directory=True)
+            except FileExistsError:
+                if not (link.is_symlink() and link.resolve() == (hub / snapshot).resolve()):
+                    return False
+        return True
 
     @classmethod
     def listed_library(cls) -> Path | None:
@@ -240,13 +259,54 @@ class AdapterServing:
         Returns:
             Path | None: The folder; None where the hub is the library, as everywhere but on
             Windows without the right to make symbolic links.
+
+        Raises:
+            OSError: The list names something that is not a library of this gate.
         """
         try:
             record = json.loads((cls.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
-            folder = cls.gate_dir() / OWN_LIBRARY / str(record[LIBRARY_FIELD])
+            token = record[LIBRARY_FIELD]
         except (OSError, ValueError, KeyError, TypeError):
             return None
-        return folder if folder.is_dir() else None
+        if not isinstance(token, str) or TOKEN.fullmatch(token) is None:
+            raise OSError(f"{LIST_FILE} names a library that is not this gate's")
+        folder = cls.gate_dir() / LIBRARY_DIR / token
+        if not folder.is_dir():
+            return None
+        AdapterGenerations.check(cls.gate_dir(), folder)
+        return folder
+
+    @classmethod
+    def library_for(cls, answer: bool | Path) -> Path | None:
+        """The library of the gate's own a launch line mounts.
+
+        Args:
+            answer: `launch_answer()`'s for a start; True for a rebuild (the drift check), which
+                takes what the gate's list says.
+
+        Returns:
+            Path | None: The folder; None where the hub is the library.
+        """
+        if not isinstance(answer, Path):
+            return cls.listed_library()
+        return None if answer == ModelDownloader.get_hf_cache_dir() else answer
+
+    @classmethod
+    def launch_answer(cls, prepared: bool | Path) -> bool | Path:
+        """`prepare()`'s answer for the launch line, which then never looks at the gate's list.
+
+        Args:
+            prepared: What `prepare()` returned.
+
+        Returns:
+            bool | Path: The same, with the hub named where it is the library.
+        """
+        return ModelDownloader.get_hf_cache_dir() if prepared is True else prepared
+
+    @classmethod
+    def served_by(cls, command: list[str]) -> bool:
+        """Whether a launch line gives its engine adapters; the gate in front does as it says."""
+        return ADAPTERS_FLAG in command
 
     @classmethod
     def library_mounts(cls, library: Path | None) -> list[str]:
@@ -256,52 +316,64 @@ class AdapterServing:
             library: The start's library, or None where the hub is it.
 
         Returns:
-            list[str]: The mount, or nothing.
+            list[str]: The mount and the label that names it, or nothing.
+
+        Raises:
+            OSError: The folder is not a library of this gate.
         """
-        return ["-v", f"{library}:{CONTAINER_OWN_LIBRARY}:ro"] if library else []
+        if library is None:
+            return []
+        return AdapterGenerations.mount(cls.gate_dir(), library, CONTAINER_OWN_LIBRARY)
 
     @classmethod
-    @contextmanager
-    def _locked(cls) -> Iterator[None]:
-        """Holds this gate's adapter lock: one start at a time writes its library and list."""
-        cls.gate_dir().mkdir(parents=True, exist_ok=True)
-        path = cls.gate_dir() / f"{OWN_LIBRARY}.lock"
-        with path.open("a+", encoding="utf-8") as handle:
-            cls._wait_for(handle)
-            try:
-                yield
-            finally:
-                FileLock.unlock(handle)
+    def _locked(cls, wait_s: float) -> AbstractContextManager[None]:
+        """Holds this gate's library lock: one start at a time fills a library or sweeps."""
+        return AdapterGenerations.held(
+            cls.gate_dir() / LIBRARY_LOCK,
+            wait_s,
+            lambda: say("⏳ Another start is preparing its adapters; waiting for it."),
+        )
 
     @classmethod
-    def _list_stamp(cls) -> tuple[int, int] | None:
+    def _list_locked(cls) -> AbstractContextManager[None]:
+        """Holds the lock of this gate's list, for one look at it and one change."""
+        return AdapterGenerations.held(cls.gate_dir() / f"{LIST_FILE}.lock", LIST_WAIT_S)
+
+    @classmethod
+    def _list_stamp(cls) -> tuple[int, int, int] | None:
         """What changes when the gate's list is written again; None without one."""
         try:
             status = (cls.gate_dir() / LIST_FILE).stat()
         except OSError:
             return None
-        return status.st_ino, status.st_mtime_ns
+        return status.st_ino, status.st_mtime_ns, status.st_size
 
     @classmethod
     def sweep_libraries(cls, keep: object = None) -> None:
-        """Removes libraries no engine reads any more: earlier starts' and unfinished ones.
+        """Removes the libraries no start, no container and not the gate's list uses.
 
-        Called once the old engine is gone, never before. The list's library stays. A folder that
-        cannot be removed stays for the next start.
+        Called once the old engine is gone. It never waits: while another start holds the lock, and
+        for a folder that cannot be removed, the next start sweeps.
 
         Args:
             keep: `prepare()`'s answer for this start; its library stays too.
         """
-        root = cls.gate_dir() / OWN_LIBRARY
-        if not root.is_dir():
+        if not (cls.gate_dir() / LIBRARY_DIR).is_dir():
             return
-        try:
-            with cls._locked():
-                kept = (cls.listed_library(), keep)
-                for folder in [each for each in root.iterdir() if each not in kept]:
-                    shutil.rmtree(folder, ignore_errors=True)
-        except OSError:
-            return
+        with (
+            suppress(OSError),
+            AdapterGenerations.held(cls.gate_dir() / LIBRARY_LOCK, 0),
+        ):
+            AdapterGenerations.sweep(cls.gate_dir(), (cls.listed_library(), keep))
+
+    @classmethod
+    def release(cls, prepared: object) -> None:
+        """Ends this start's hold on its library, once its engine's container is there or never will.
+
+        Args:
+            prepared: `prepare()`'s answer.
+        """
+        AdapterGenerations.release(prepared)
 
     @classmethod
     def _links_refused(cls) -> bool:
@@ -319,9 +391,9 @@ class AdapterServing:
             return False
         hub = ModelDownloader.get_hf_cache_dir()
         hub.mkdir(parents=True, exist_ok=True)
-        probe = hub / f".{OWN_LIBRARY}.{os.getpid()}"
+        probe = hub / f".{LIBRARY_DIR}.{os.getpid()}"
         try:
-            probe.symlink_to(OWN_LIBRARY)
+            probe.symlink_to(LIBRARY_DIR)
         except OSError as error:
             if getattr(error, "winerror", None) in NO_SYMLINKS:
                 return True
@@ -346,29 +418,21 @@ class AdapterServing:
         Raises:
             OSError: They cannot be served; this library is not left.
         """
-        root = cls.gate_dir() / OWN_LIBRARY
+        root = cls.gate_dir() / LIBRARY_DIR
         token = secrets.token_hex(8)
         unfinished, folder = root / f".{token}.part", root / token
         try:
+            AdapterGenerations.lease(cls.gate_dir(), token)
             for entry in adapters:
                 cls._copy_files(entry, unfinished / cls.library_name(entry))
             unfinished.replace(folder)
             cls._publish_ragon(model_key, adapters, token)
-        except OSError:
+        except BaseException:
             shutil.rmtree(unfinished, ignore_errors=True)
             shutil.rmtree(folder, ignore_errors=True)
+            AdapterGenerations.release(folder)
             raise
         return folder
-
-    @staticmethod
-    def _wait_for(handle: IO[str]) -> None:
-        """Takes the lock however long its holder copies; `lock()` waits ten seconds on Windows."""
-        while True:
-            try:
-                FileLock.lock(handle, wait=False)
-                return
-            except BlockingIOError:
-                time.sleep(LOCK_POLL_S)
 
     @classmethod
     def _copy_files(cls, entry: dict[str, object], folder: Path) -> None:
@@ -516,23 +580,17 @@ class AdapterServing:
             launch must then serve none); where the library is the gate's own, that folder, for
             the launch line; True otherwise.
         """
+        before = cls._list_stamp()  # A list that is written later is another start's.
         adapters = cls.launch_adapters(model_key) if gated else []
         recipe = ModelMatrixRegistry.get_launch_overrides(model_key, engine)
         if adapters and cls.ragon_serves(recipe):
             # No patch of an image's Python: the engine serves adapters itself.
-            library, locked, before = None, False, cls._list_stamp()
             try:
-                # Nothing is cleared or published without the lock: what another start has just
-                # published is its own.
-                with cls._locked():
-                    locked = True
+                with cls._locked(LIBRARY_WAIT_S):
                     library = cls._place_and_publish(model_key, adapters)
             except OSError as error:
                 say(f"⚠️  Adapters are not served at this start: {error}.")
-                # Without the lock, the list is cleared only if nobody has written it since this
-                # start came: it is then an earlier one's, and would name adapters this engine lacks.
-                if not locked and cls._list_stamp() == before:
-                    cls.clear()
+                cls._withdraw_list(before)
                 return False
             say(
                 f"🧩 Adapters served behind the gate: {', '.join(str(e['name']) for e in adapters)}"
@@ -540,17 +598,21 @@ class AdapterServing:
             return library or True
         lora = recipe.get("lora")
         if not adapters or not isinstance(lora, dict):
-            cls.clear()
+            cls._withdraw_list(before)
             return True
         # One file with the recipe's own patch and the adapters' (the launch mounts it).
         problem = SGLangRuntimePatcher.prepare(
             docker_image, SGLangRuntimePatcher.for_launch(recipe, lora=True)
         )
+        if problem is None:
+            try:
+                cls.publish(ModelMatrixRegistry.resolve_hf_repo(model_key), adapters, lora)
+            except OSError as error:
+                problem = str(error)
         if problem:
             say(f"⚠️  Adapters are not served at this start: {problem}.")
-            cls.clear()
+            cls._withdraw_list(before)
             return False
-        cls.publish(ModelMatrixRegistry.resolve_hf_repo(model_key), adapters, lora)
         names = ", ".join(str(entry["name"]) for entry in adapters)
         say(f"🧩 Adapters served behind the gate: {names}")
         return True
@@ -567,17 +629,19 @@ class AdapterServing:
             Path | None: The library in the gate's own folder, or None where the hub is it.
 
         Raises:
-            OSError: They cannot be served; no list is left, as the engine serves the base alone.
+            OSError: They cannot be served; nothing was published.
         """
-        try:
-            if cls._links_refused():
-                return cls._fill_own_library(model_key, adapters)
-            cls.link_library(adapters)
-            cls._publish_ragon(model_key, adapters)
-        except OSError:
-            cls.clear()
-            raise
+        if cls._links_refused() or not cls._linked_in_hub(adapters):
+            return cls._fill_own_library(model_key, adapters)
+        cls._publish_ragon(model_key, adapters)
         return None
+
+    @classmethod
+    def _linked_in_hub(cls, adapters: list[dict[str, object]]) -> bool:
+        """`link_library()` under the hub's lock, which every gate that uses this hub takes."""
+        lock = ModelDownloader.get_hf_cache_dir().joinpath(*HUB_LOCK)
+        with AdapterGenerations.held(lock, HUB_WAIT_S):
+            return cls.link_library(adapters)
 
     @classmethod
     def _publish_ragon(
@@ -624,7 +688,8 @@ class AdapterServing:
                 for entry in adapters
             },
         }
-        cls._write(record)
+        with cls._list_locked():
+            cls._write(record)
 
     @classmethod
     def withdraw(cls, name: str) -> None:
@@ -632,14 +697,20 @@ class AdapterServing:
 
         Args:
             name: The adapter's name.
+
+        Raises:
+            OSError: The list cannot be changed; the adapter is still on it.
         """
-        try:
-            record = json.loads((cls.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        if cls._list_stamp() is None:
             return
-        adapters = record.get("adapters") if isinstance(record, dict) else None
-        if isinstance(adapters, dict) and adapters.pop(name, None) is not None:
-            cls._write(record)
+        with cls._list_locked():
+            try:
+                record = json.loads((cls.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return
+            adapters = record.get("adapters") if isinstance(record, dict) else None
+            if isinstance(adapters, dict) and adapters.pop(name, None) is not None:
+                cls._write(record)
 
     @classmethod
     def _write(cls, record: dict[str, Any]) -> None:
@@ -650,30 +721,50 @@ class AdapterServing:
         """
         path = cls.gate_dir() / LIST_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, FILE_MODE)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(record, handle, indent=2, sort_keys=True)
-        staging.replace(path)
-
-    @classmethod
-    def clear(cls) -> None:
-        """Removes the gate's list: the server serves no adapters."""
+        staging = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
         try:
-            (cls.gate_dir() / LIST_FILE).unlink()
-        except OSError:
-            return
+            descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(record, handle, indent=2, sort_keys=True)
+            staging.replace(path)
+        finally:
+            with suppress(OSError):
+                staging.unlink(missing_ok=True)
 
     @classmethod
-    def gate_mounts(cls) -> list[str]:
+    def _withdraw_list(cls, before: tuple[int, int, int] | None) -> None:
+        """Removes the list this start found when it came: its engine serves the base alone.
+
+        A list written since then is another start's and stays. One that cannot be removed stays
+        too; this start's gate is told not to read it (`ModelGate.start`).
+
+        Args:
+            before: `_list_stamp()` when the start came.
+        """
+        if before is None:
+            return
+        try:
+            with cls._list_locked():
+                if cls._list_stamp() == before:
+                    (cls.gate_dir() / LIST_FILE).unlink()
+        except OSError as error:
+            say(f"⚠️  The adapter list of an earlier start stays, unread by the gate: {error}.")
+
+    @classmethod
+    def gate_mounts(cls, served: bool | None = None) -> list[str]:
         """The gate's extra mount while adapters are served: the hub cache, read-only.
 
         The gate hashes an adapter's files there before it loads one.
 
+        Args:
+            served: Whether the engine was given adapters; None asks the gate's list.
+
         Returns:
             list[str]: Volume options, or nothing.
         """
-        if not (cls.gate_dir() / LIST_FILE).is_file():
+        if served is None:
+            served = (cls.gate_dir() / LIST_FILE).is_file()
+        if not served:
             return []
         return [
             "-v",

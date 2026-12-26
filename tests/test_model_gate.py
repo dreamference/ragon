@@ -979,7 +979,9 @@ def _quiet_start(monkeypatch, mgr, gate_starts):
     monkeypatch.setattr(
         ModelGate,
         "start",
-        classmethod(lambda cls, port, image: events.append(("gate", port)) or gate_starts),
+        classmethod(
+            lambda cls, port, image, adapters=None: events.append(("gate", port)) or gate_starts
+        ),
     )
     monkeypatch.setattr(
         ModelGate, "remove", classmethod(lambda cls, port: events.append(("remove gate", port)))

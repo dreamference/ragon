@@ -196,7 +196,7 @@ def test_a_failed_docker_run_takes_down_the_gate_and_the_watchdog(monkeypatch, b
     monkeypatch.setattr(
         "dreamference.vllm_server.psi_watchdog.MemoryPressureWatchdog", _FakeWatchdog
     )
-    monkeypatch.setattr(ModelGate, "start", classmethod(lambda cls, port, image: True))
+    monkeypatch.setattr(ModelGate, "start", classmethod(lambda cls, port, image, adapters: True))
     stopped = []
     monkeypatch.setattr(ModelGate, "stop", classmethod(lambda cls, port: stopped.append(port)))
 

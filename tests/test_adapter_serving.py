@@ -11,17 +11,20 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import threading
 import time
+import types
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar, Final
 
 import pytest
-from test_model_gate import stop_gate
+from test_model_gate import _quiet_start, stop_gate
 
+from dreamference.config import file_lock
 from dreamference.hardware.adapter_installer import AdapterInstaller
 from dreamference.hardware.adapter_store import AdapterStore
 from dreamference.hardware.adapter_verifier import AdapterVerifier
@@ -32,7 +35,7 @@ from dreamference.hardware.model_matrix_registry import (
     QWEN38_LORA_RECIPE,
     ModelMatrixRegistry,
 )
-from dreamference.vllm_server import adapter_serving
+from dreamference.vllm_server import adapter_serving, model_gate_service
 from dreamference.vllm_server import model_gate_compat as gate_compat
 from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.model_gate import ModelGate
@@ -938,8 +941,36 @@ def test_prepare_for_ragon_serve_links_the_adapters_into_the_library(verified):
     assert listed["path"] == AdapterServing.container_path(entry)
 
 
+def prepare():
+    return AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon")
+
+
 def start() -> bool:
-    return bool(AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon"))
+    """A start that got as far as the launch and then ended."""
+    answer = prepare()
+    AdapterServing.release(answer)
+    return bool(answer)
+
+
+@pytest.fixture(autouse=True)
+def engines(monkeypatch):
+    """The engine containers `docker ps -a` lists, by name: the command each was started with."""
+    there, real = {}, subprocess.run
+
+    def run(command, *args, **kwargs):
+        if list(command[:3]) != ["docker", "ps", "-a"]:
+            return real(command, *args, **kwargs)
+        label = flag(command, "--filter").removeprefix("label=")
+        found = [
+            part.removeprefix(f"{label}=")
+            for started in there.values()
+            for part in started
+            if part.startswith(f"{label}=")
+        ]
+        return subprocess.CompletedProcess(command, 0, "\n".join(found), "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return there
 
 
 def published(name="rust"):
@@ -1287,6 +1318,380 @@ def test_two_gates_on_one_hub_have_a_library_each(
         assert published().is_file() and published().is_relative_to(gate_dir)
 
 
+def in_threads(first, second, entered, go_on):
+    """Runs `first` until `entered`, then `second` for a while, then both to their ends."""
+    results = {}
+    workers = [
+        threading.Thread(target=lambda n=name, c=call: results.update({n: c()}), name=name)
+        for name, call in (("first", first), ("second", second))
+    ]
+    workers[0].start()
+    try:
+        assert entered.wait(10)
+        workers[1].start()
+        workers[1].join(0.5)
+    finally:
+        go_on.set()
+        for worker in workers:
+            if worker.ident:
+                worker.join(20)
+    return results
+
+
+def test_a_folder_that_cannot_be_listed_is_still_published_whole(
+    verified, ordinary_account, monkeypatch
+):
+    """#2007: the files are taken from the adapter's list, so a skipped scan loses none."""
+    names = ("adapter_model.safetensors", "adapter_config.json", "extra/tokens.json")
+    source = AdapterInstaller.folder_of(install(files=dict.fromkeys(names, "sha256:" + "0" * 64)))
+    (source / "extra").mkdir()
+    for name in names[1:]:
+        (source / name).write_text(f"what {name} holds")
+
+    def denied(real):
+        def scan(path=".", *args):
+            if not isinstance(path, int) and pathlib.Path(os.fsdecode(path)).is_relative_to(source):
+                refused(errno.EACCES)
+            return real(path, *args)
+
+        return scan
+
+    for name in ("scandir", "listdir"):
+        monkeypatch.setattr(os, name, denied(getattr(os, name)))
+    with pytest.raises(PermissionError):
+        os.scandir(source)
+    assert start() is True
+    library = published().parent
+    for name in names:
+        assert (library / name).is_file(), f"{name} is published nowhere"
+        assert (library / name).read_bytes() == (source / name).read_bytes()
+
+
+def test_a_list_published_while_an_old_one_is_withdrawn_stays(
+    verified, ordinary_account, monkeypatch
+):
+    """#2016, #2212: the look at the list and its removal are one step for every other start."""
+    install()
+    assert start() is True
+    old = published()
+    removing, go_on = threading.Event(), threading.Event()
+    real_open, real_unlink = pathlib.Path.open, pathlib.Path.unlink
+
+    def is_first():
+        return threading.current_thread().name == "first"
+
+    def opening(path, *args, **kwargs):
+        if path.name == "adapter-library.lock" and is_first():
+            refused(errno.EACCES)
+        return real_open(path, *args, **kwargs)
+
+    def unlink(path, *args, **kwargs):
+        if path.name == LIST_FILE and is_first():
+            removing.set()
+            assert go_on.wait(10)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "open", opening)
+    monkeypatch.setattr(pathlib.Path, "unlink", unlink)
+    assert in_threads(start, start, removing, go_on) == {"first": False, "second": True}
+    assert (AdapterServing.gate_dir() / LIST_FILE).is_file(), "the second start's list is gone"
+    assert published().is_file() and published() != old
+
+
+@pytest.fixture
+def two_gates(monkeypatch, tmp_path):
+    """Two gates with one hub: the second thread, or whoever sets `now`, is the second gate."""
+    now = {"gate": "one"}
+
+    def gate_dir(_cls):
+        second = threading.current_thread().name == "second"
+        return tmp_path / ("two" if second else now["gate"])
+
+    monkeypatch.setattr(AdapterServing, "gate_dir", classmethod(gate_dir))
+    return now
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="it needs the right to make symbolic links")
+def test_two_gates_take_turns_at_the_names_in_their_hub(verified, monkeypatch, two_gates):
+    """#2016: one lock per hub, whichever gate the start is for."""
+    install()
+    linking, go_on = threading.Event(), threading.Event()
+    real = os.symlink
+
+    def symlink(*args, **kwargs):
+        if threading.current_thread().name == "first":
+            linking.set()
+            assert go_on.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(os, "symlink", symlink)
+    assert in_threads(start, start, linking, go_on) == {"first": True, "second": True}
+    for two_gates["gate"] in ("one", "two"):
+        assert (AdapterServing.gate_dir() / LIST_FILE).is_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="it needs the right to make symbolic links")
+@pytest.mark.parametrize("other", ["another version", "another adapter"])
+def test_a_gate_never_changes_a_name_another_gate_serves(verified, two_gates, other):
+    """#2016: the first gate's engine reads `lora.rust` whenever it loads the adapter again."""
+    hub = ModelDownloader.get_hf_cache_dir()
+    served = AdapterInstaller.folder_of(install())
+    assert start() is True
+    two_gates["gate"] = "two"
+    if other == "another adapter":
+        AdapterStore.drop("rust")
+        install("cpp")
+    else:
+        newer = AdapterInstaller.folder_of(install(commit="3" * 40))
+    assert start() is True
+    assert (hub / "lora.rust").resolve() == served.resolve()
+    if other == "another version":
+        # The name is taken, so this gate serves its version from a library of its own.
+        assert published().samefile(newer / published().name)
+        assert flag(launch_line(), "--lora-library") == "/ragon-adapters"
+
+
+def quiet_server(monkeypatch, engines, meanwhile=lambda: None):
+    """`server start` with a stand-in for docker; answers with the gate's commands it ran."""
+    mgr, gates = VLLMServerManager(), []
+    listing = subprocess.run
+    _quiet_start(monkeypatch, mgr, gate_starts=True)
+    monkeypatch.delattr(mgr, "build_launch_command")
+
+    def gate_start(_cls, *args):
+        gates.append(ModelGate.run_command(*args))
+        return True
+
+    def docker(command, *args, **kwargs):
+        if command[:3] == ["docker", "ps", "-a"]:
+            return listing(command, *args, **kwargs)
+        if command[:2] == ["docker", "run"]:
+            meanwhile()
+            engines[flag(command, "--name")] = command
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(ModelGate, "start", classmethod(gate_start))
+    monkeypatch.setattr(subprocess, "run", docker)
+    return mgr, gates
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_an_engines_library_stays_whole_from_its_preparation_to_its_removal(
+    verified, ordinary_account, monkeypatch, engines
+):
+    """#2211: a start on another port publishes and sweeps before the first one's engine runs."""
+    source = AdapterInstaller.folder_of(install()) / "adapter_model.safetensors"
+    chosen = []
+
+    def another_start():
+        chosen.append(published())
+        answer = prepare()
+        AdapterServing.sweep_libraries(answer)
+        AdapterServing.release(answer)
+        assert chosen[0].is_file(), "the other start removed the library this engine is given"
+
+    mgr, _ = quiet_server(monkeypatch, engines, another_start)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8001, background=False)
+    (name, command) = next(iter(engines.items()))
+    assert f"{chosen[0].parent.parent}:/ragon-adapters:ro" in command
+    AdapterServing.sweep_libraries()
+    assert chosen[0].read_bytes() == source.read_bytes(), "its engine still runs"
+    del engines[name]
+    AdapterServing.sweep_libraries()
+    assert not chosen[0].exists() and published().is_file()
+
+
+def test_a_killed_start_and_a_silent_docker_decide_what_a_sweep_removes(
+    verified, ordinary_account, monkeypatch
+):
+    """#2211: the lease ends with its process; what Docker does not answer is not guessed."""
+    install()
+    assert start() is True
+    generation = own_folder() / ("a" * 16)
+    generation.mkdir()
+    code = (
+        "import sys, pathlib\n"
+        "from dreamference.vllm_server.adapter_generations import AdapterGenerations\n"
+        "AdapterGenerations.lease(pathlib.Path(sys.argv[1]), 'a' * 16)\n"
+        "print('leased', flush=True)\n"
+        "sys.stdin.read()\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", code, str(AdapterServing.gate_dir())],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        cwd=pathlib.Path(__file__).parent.parent,
+    )
+    try:
+        assert child.stdout.readline().strip() == "leased"
+        AdapterServing.sweep_libraries()
+        assert generation.is_dir(), "its start still runs"
+    finally:
+        child.kill()
+        child.communicate()
+    for answer in (OSError("no docker"), subprocess.TimeoutExpired("docker", 1), None):
+
+        def silent(command, *_args, answer=answer, **_kwargs):
+            if answer is not None:
+                raise answer
+            return subprocess.CompletedProcess(command, 1, "", "cannot connect")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "run", silent)
+            AdapterServing.sweep_libraries()
+        assert generation.is_dir(), "removed although Docker did not answer"
+    AdapterServing.sweep_libraries()
+    assert not generation.exists() and published().is_file()
+    assert not list((AdapterServing.gate_dir() / "adapter-library.starts").iterdir())
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("why", ["preparation fails", "nothing to serve"])
+def test_the_gate_of_a_base_only_engine_reads_no_list_an_earlier_start_left(
+    verified, ordinary_account, monkeypatch, engines, why
+):
+    """#2212: neither the lock nor the list can be touched; the gate goes by this start's answer."""
+    install()
+    assert start() is True
+    if why == "nothing to serve":
+        AdapterStore.drop("rust")
+    real_open, real_unlink = pathlib.Path.open, pathlib.Path.unlink
+
+    def opening(path, *args, **kwargs):
+        if path.name.endswith(".lock"):
+            refused(errno.EACCES)
+        return real_open(path, *args, **kwargs)
+
+    def unlink(path, *args, **kwargs):
+        if path.name == LIST_FILE:
+            refused(errno.EACCES)
+        return real_unlink(path, *args, **kwargs)
+
+    mgr, gates = quiet_server(monkeypatch, engines)
+    with monkeypatch.context() as patch:
+        patch.setattr(pathlib.Path, "open", opening)
+        patch.setattr(pathlib.Path, "unlink", unlink)
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=False)
+    (engine,) = engines.values()
+    assert "--lora-paths" not in engine
+    assert (AdapterServing.gate_dir() / LIST_FILE).is_file(), "the case needs the old list"
+    hub = f"{ModelDownloader.get_hf_cache_dir()}:{ModelDownloader.CONTAINER_HF_HUB_DIR}:ro"
+    assert hub not in gates[0], "the gate mounts the hub for adapters its engine lacks"
+    # The gate itself, given that command line, on that folder.
+    seen = []
+
+    async def serve(service):
+        seen.append(service.adapters.listing())
+
+    monkeypatch.setattr(ModelGateService, "serve", serve)
+    line = ["--listen", "127.0.0.1:0", "--upstream", "127.0.0.1:9"]
+    line += ["--state", str(AdapterServing.gate_dir())]
+    model_gate_service.main(line)
+    assert seen.pop() is not None, "without the flag the old list would be served"
+    model_gate_service.main([*line, *(part for part in gates[0] if part == "--base-only")])
+    assert seen == [None], "the gate advertises adapters its engine lacks"
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_the_gate_of_an_engine_with_adapters_reads_their_list(
+    verified, ordinary_account, monkeypatch, engines
+):
+    install()
+    mgr, gates = quiet_server(monkeypatch, engines)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=False)
+    (engine,) = engines.values()
+    assert flag(engine, "--lora-paths") == "rust=lora.rust"
+    hub = f"{ModelDownloader.get_hf_cache_dir()}:{ModelDownloader.CONTAINER_HF_HUB_DIR}:ro"
+    assert hub in gates[0] and "--base-only" not in gates[0]
+
+
+@pytest.mark.parametrize("number", [errno.EACCES, errno.EIO])
+@pytest.mark.parametrize("step", ["base only", "with adapters"])
+def test_a_start_ends_where_windows_never_grants_a_lock(
+    verified, ordinary_account, monkeypatch, step, number
+):
+    """#1706: old adapter state must not hold up a start, with adapters or without."""
+    install()
+    assert start() is True
+    over = threading.Event()
+
+    def locking(_fileno, mode, _length):
+        if mode != 0 and not over.is_set():
+            refused(number)
+
+    fake = types.SimpleNamespace(LK_UNLCK=0, LK_LOCK=1, LK_NBLCK=2, locking=locking)
+    monkeypatch.setattr(file_lock, "fcntl", None)
+    monkeypatch.setattr(file_lock, "msvcrt", fake)
+    for name in ("LIBRARY_WAIT_S", "LIST_WAIT_S"):
+        monkeypatch.setattr(adapter_serving, name, 0.2, raising=False)
+    if step == "base only":
+        AdapterStore.drop("rust")
+    answers = []
+
+    def run():
+        answers.append(prepare())
+        AdapterServing.sweep_libraries(answers[0])
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    try:
+        worker.join(5)
+        assert not worker.is_alive(), "the start still waits for the lock"
+    finally:
+        over.set()
+        worker.join(10)
+    assert answers == [step == "base only"]
+
+
+@pytest.mark.parametrize("named", ["../../outside", "", "earlier", "absolute", "a link"])
+def test_a_library_the_list_names_is_mounted_only_when_it_is_the_gates_own(
+    verified, ordinary_account, tmp_path, named
+):
+    """#4059: the record is a file; a folder it names is checked like a new one."""
+    install()
+    assert start() is True
+    outside = AdapterServing.gate_dir().parent / "outside"
+    for folder in (outside, own_folder() / "earlier"):
+        folder.mkdir()
+    if named == "a link":
+        if sys.platform == "win32":
+            pytest.skip("the test itself needs a symbolic link")
+        named = "b" * 16
+        subprocess.run(["ln", "-s", str(outside), str(own_folder() / named)], check=True)
+    path = AdapterServing.gate_dir() / LIST_FILE
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["library"] = str(outside) if named == "absolute" else named
+    path.write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(OSError, match="this gate"):
+        launch_line()
+
+
+def test_a_removal_does_not_bring_back_the_list_of_before(verified, monkeypatch):
+    """#2016: `adapter remove` changes the list a start may be writing at the same moment."""
+    entries = [install(), install("cpp", commit="4" * 40)]
+    recipe = {"max_loaded_loras": 2}
+    AdapterServing.publish(BASE, entries[:1], recipe)
+    writing, go_on = threading.Event(), threading.Event()
+    real = AdapterServing._write
+
+    def write(record):
+        if threading.current_thread().name == "first":
+            writing.set()
+            assert go_on.wait(10)
+        real(record)
+
+    monkeypatch.setattr(AdapterServing, "_write", write)
+    in_threads(
+        lambda: AdapterServing.withdraw("rust"),
+        lambda: AdapterServing.publish(BASE, entries[1:], recipe),
+        writing,
+        go_on,
+    )
+    record = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
+    assert list(record["adapters"]) == ["cpp"]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="it needs the right to make symbolic links")
 def test_where_links_work_the_hub_is_the_library_as_before(verified, monkeypatch):
     install()
@@ -1297,6 +1702,7 @@ def test_where_links_work_the_hub_is_the_library_as_before(verified, monkeypatch
         LIST_FILE,
         KEY_FILE,
         "adapter-library.lock",
+        "adapters.json.lock",
     }
     # The same on Windows once the right is there; a library of an earlier start goes.
     monkeypatch.setattr(adapter_serving, "WINDOWS_OS", os.name)

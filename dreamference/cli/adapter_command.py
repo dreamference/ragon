@@ -306,7 +306,11 @@ class AdapterCommand:
         if AdapterStore.get(args.name) is None:
             print(f"❌ No adapter named {args.name} is installed (`ragon-admin adapter list`).")
             return 1
-        AdapterServing.withdraw(args.name)
+        try:
+            AdapterServing.withdraw(args.name)
+        except OSError as error:
+            print(f"❌ {args.name} is not removed: the gate's list still names it: {error}")
+            return 1
         try:
             AdapterInstaller.remove(args.name)
         except ValueError as error:

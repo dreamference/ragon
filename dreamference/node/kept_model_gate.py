@@ -22,15 +22,17 @@ LOOK_S: Final[float] = 0.25
 class KeptModelGate:
     """One gate, stopped and set aside."""
 
-    def __init__(self, port: int, image: str) -> None:
+    def __init__(self, port: int, image: str, adapters: bool | None = None) -> None:
         """Remembers a gate; `take` is the way to one.
 
         Args:
             port: The model server's public port.
             image: The image the gate ran in.
+            adapters: What its replacement is told about adapters; False when it read no list.
         """
         self.port = port
         self.image = image
+        self.adapters = adapters
         self.name = ModelGate.container_name(port)
         self.aside = self.name + SUFFIX
         self.code = {path: path.read_bytes() for path in model_gate.GATE_DIR.glob("*.py")}
@@ -52,10 +54,12 @@ class KeptModelGate:
             Self | None: The kept gate; None when there is none or Docker refused, and then the
             gate runs as before.
         """
-        image = cls.docker("inspect", "-f", "{{.Config.Image}}", ModelGate.container_name(port))
-        if not image:
+        shape = "{{.Config.Image}} {{json .Args}}"
+        found = cls.docker("inspect", "-f", shape, ModelGate.container_name(port))
+        if not found:
             return None
-        kept = cls(port, image)
+        image, _, arguments = found.partition(" ")
+        kept = cls(port, image, False if model_gate.BASE_ONLY_FLAG in arguments else None)
         cls.docker("rm", "-f", kept.aside)
         # Stopped before it is renamed: cut off in between, `server start` still finds it.
         if (
