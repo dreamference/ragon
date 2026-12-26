@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from psi_threads import write_record
 
 from dreamference.hardware.hardware_telemetry import HardwareTelemetry
 from dreamference.vllm_server import DEFAULT_VLLM_IMAGE, psi_watchdog
@@ -185,3 +186,89 @@ def test_an_engine_whose_id_cannot_be_written_down_is_not_started(monkeypatch):
 def test_without_a_guard_the_launch_is_as_it_was(monkeypatch):
     _, runs, _ = _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], DockerClient())
     _docker_run(runs)  # Exactly the words of the launch: no record without PSI.
+
+
+def _inaccessible(kind):
+    """A place for the record that cannot be used; root may write to a closed folder, so none is only closed."""
+    folder = Path.home() / ".local/state/ragon/containers"
+    folder.parent.mkdir(parents=True)
+    if kind == "a file in the way":
+        folder.write_text("in the way")
+    elif kind == "a link":
+        folder.symlink_to(folder.parent / "nowhere")
+    else:  # The record's own place is a folder, which no unlink removes.
+        (folder / f"{NAME}.cid" / "x").mkdir(parents=True)
+        (folder / f"{NAME}.cid.old").write_text("in the way")
+
+
+KINDS = ["a file in the way", "a link", "a folder as record"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_without_psi_a_start_needs_no_place_for_the_record(monkeypatch, kind):
+    """Bug #4265: the old engine was removed, and then the start failed over a file that nobody reads."""
+    _inaccessible(kind)
+    _, runs, _ = _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], DockerClient())
+    _docker_run(runs)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_record_that_cannot_be_made_stops_the_start_before_the_old_engine_goes(monkeypatch, kind):
+    _inaccessible(kind)
+    ran = []
+
+    def docker(argv):
+        ran.append(argv[1])
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    with pytest.raises(SystemExit, match="The engine was not started"):
+        _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], docker, (0.0, 0.0))
+    assert "rm" not in ran and "run" not in ran
+
+
+def test_the_old_record_is_gone_before_the_old_engine_is(monkeypatch):
+    record, seen = write_record("0c" * 32, NAME), []
+    client = DockerClient()
+
+    def docker(argv):
+        if argv[:3] == ["docker", "rm", "-f"] and argv[3] == NAME:
+            seen.append(record.exists())
+        return client(argv)
+
+    mgr, _, _ = _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], docker, (0.0, 0.0))
+    mgr.watchdog.stop()
+    assert seen == [False] and record.read_text() == client.made[-1]
+    assert [path.name for path in record.parent.iterdir()] == [record.name]
+
+
+def test_an_old_engine_that_stays_keeps_its_record(monkeypatch):
+    """Docker would not remove it, so it runs on and its guard must still know it."""
+    record = write_record("0c" * 32, NAME)
+
+    def docker(argv):
+        failed = argv[1] == "rm"
+        out = "0c0c" if argv[1] == "ps" else ""
+        return subprocess.CompletedProcess(argv, int(failed), stdout=out, stderr="busy")
+
+    with pytest.raises(SystemExit, match="could not be removed"):
+        _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], docker, (0.0, 0.0))
+    assert record.read_text() == "0c" * 32
+    assert [path.name for path in record.parent.iterdir()] == [record.name]
+
+
+def test_a_reading_that_comes_only_after_the_old_engine_went_still_gives_a_record(monkeypatch):
+    """PSI may be unreadable once; the guard that starts a moment later needs the ID all the same."""
+    write_record("0c" * 32, NAME)
+    client, removed = DockerClient(), []
+
+    def docker(argv):
+        if argv[:2] == ["docker", "rm"]:
+            removed.append(argv)
+            monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 0.0))
+        return client(argv)
+
+    mgr, _, _ = _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], docker)
+    try:
+        assert removed and _guarded(mgr.watchdog) == client.made[-1]
+    finally:
+        mgr.watchdog.stop()
