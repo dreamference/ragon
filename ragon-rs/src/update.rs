@@ -1001,6 +1001,8 @@ struct ReleaseSource {
     running: Option<&'static str>,
     /// The installation and its record of update rollback (update_rollback.rs).
     here: Option<crate::update_rollback::Here>,
+    /// Where the kept versions are, also when `here` is `None`.
+    generations: Option<PathBuf>,
     /// Whether the installed desktop app is running; production asks the machine ([`app_is_running`]).
     app_running: fn() -> bool,
     /// A test's release target and nodes; production finds them itself.
@@ -1018,6 +1020,9 @@ impl ReleaseSource {
             offer_prerelease: false,
             running: RAGON_VERSION,
             here: crate::update_rollback::here_for_update()?,
+            generations: ragon_update_rollback::Folders::here()
+                .ok()
+                .map(|folders| folders.generations),
             app_running: app_is_running,
             target: None,
             mac_node: None,
@@ -1068,6 +1073,15 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             std::env::consts::OS
         );
     };
+    if stage.is_none()
+        && let Some(generations) = &source.generations
+    {
+        let exe = match &source.install_dir {
+            Some(dir) => dir.canonicalize()?.join(installed_name("ragon")),
+            None => std::env::current_exe()?.canonicalize()?,
+        };
+        crate::update_rollback::refuse_kept_version(&exe, generations)?;
+    }
     // With `stage` the installed node is in the copy, and its old folder stays as it is.
     let live = source.install_dir.is_none() && stage.is_none();
     let installed_node = || live.then(crate::node_update::installed).flatten();
@@ -4877,6 +4891,7 @@ mod windows_candidate {
             offer_prerelease: false,
             running: Some(running.leak()),
             here: None,
+            generations: None,
             app_running: || false,
             target: None,
             mac_node: None,

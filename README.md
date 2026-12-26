@@ -33,7 +33,7 @@ Runs on DGX Spark, Linux and Windows 11 on AMD Ryzen AI Max, and Apple silicon M
 <img src="images/readme/plate-acemagic.svg" alt="ACEMAGIC" width="128" height="72">
 <img src="images/readme/plate-bosgame.svg" alt="BOSGAME" width="128" height="72">
 
-**Documentation:** [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/)
+**Documentation:** [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/) · [Read the whitepaper (PDF)](https://dreamference.ai/papers/ragon.pdf)
 
 </div>
 
@@ -213,7 +213,7 @@ Read the docs: [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/)
 
 ### Four node platforms
 
-64 GB unified memory runs an entry node; 128 GB runs a full node. Physical 32 GB machines are refused at start with a plain message in GiB (use client mode instead). AMD and Apple silicon nodes serve text and code only and refuse image requests.
+64 GB unified memory runs an entry node; 128 GB runs a full node. On Linux and Windows, physical 32 GB machines are refused at start with a plain message in GiB (use client mode instead). An Apple M5 Mac with 32 GB can still be installed by hand (install.sh --role node), for one short conversation at a time, and starts with a small-memory warning, unless macOS reports no memory size or not even one short session fits in the available memory. AMD and Apple silicon nodes serve text and code only and refuse image requests.
 
 - NVIDIA DGX Spark (128 GB unified memory, Linux, text and image input)
 - Apple silicon Mac (M5 Max and M5 Pro, 64 GB or 128 GB, macOS 27.2+)
@@ -285,7 +285,7 @@ On DGX Spark: DGX OS 7 or Ubuntu 24.04, Docker with the NVIDIA Container Toolkit
 <details>
 <summary><b>Does anything ever go out to the internet?</b></summary>
 
-Only what you or the helper ask for: a web search through a search service that runs on your own machine, and the downloads on first use. With `/airgapped on`, all of it is off.
+Only what you or the helper ask for: a web search through a search service that runs on your own machine, and the downloads on first use. With `/airgapped on`, the agent's sandboxed commands have no network, and web search and page fetch are off. It does not turn off everything: [see what the air gap does not cover](https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions).
 
 </details>
 
@@ -365,14 +365,16 @@ Ragon stays free and open source. Companies that want someone to answer can buy 
 | Plan | Price | What you get |
 |---|---|---|
 | Community | Free | Questions and bug reports go to the [public issue tracker](https://github.com/dreamference/ragon/issues). No reply time is promised. |
-| Business | 2,400 USD per node per year. Billed yearly. Minimum 15,000 USD a year. Introductory price. A node is a machine that serves the model. Users and client computers are unlimited. | Support in business hours, with a reply within one working day. Security notices, and long-term support from the 1.0 release. Available from the 0.9.13 release. |
-| Enterprise | From 4,800 USD per node per year. Minimum 50,000 USD a year. Terms agreed in writing. | Faster replies, a named engineer, and help with roll-out and company sign-in, as agreed. Available from the 0.9.13 release. |
+| Business | 5,000 USD a month. Billed yearly (60,000 USD a year). Up to 40 nodes. Introductory price. A node is a machine that serves the model. Users and client computers are unlimited. | Support in business hours, with a first reply within four business hours. Long-term support from the 1.0 release. Signed support agreement, security notices, and 15 months of fixes per long-term release line. A video call for serious problems. Business hours are Monday to Friday, 09:00 to 17:00 UTC. Available from the 0.9.13 release. |
+| Enterprise | From 10,000 USD a month. Billed yearly (from 120,000 USD a year). Larger clusters and your own terms, agreed in writing. | One business hour for serious problems. A named engineer. A first reply within one business hour when nobody can use the node, and within four business hours for other requests. Available from the 0.9.13 release. |
 
 The email address is on the [product site](https://ragon.dreamference.ai/#companies).
 
 Plans, the feature table with what is planned for which release, reply times, deployment and sizing are on the [For companies page](https://ragon.dreamference.ai/en/companies/).
 
 The company papers: [support terms](https://dreamference.ai/legal/support-terms/), [data processing](https://dreamference.ai/legal/data-processing/), [licences](https://dreamference.ai/legal/licences/) and [lifecycle](https://dreamference.ai/legal/lifecycle/).
+
+[Read the technology whitepaper](https://dreamference.ai/papers/ragon.pdf) (PDF).
 
 ## Your code stays on your desk, and you can check that it does
 
@@ -383,7 +385,7 @@ The company papers: [support terms](https://dreamference.ai/legal/support-terms/
 
 Ragon by Dreamference: private AI that runs on your own hardware.
 
-[Ragon sends nothing](https://ragon.dreamference.ai/en/privacy/)
+[Ragon sends no analytics or crash reports, and no telemetry by default](https://ragon.dreamference.ai/en/privacy/)
 
 Open source under the GNU AGPL v3. NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation; other names are trademarks of their owners. Ragon and Dreamference are not connected with them. Maker logo sources and trademark notices: [NOTICE](website/assets/brands/NOTICE.md).
 

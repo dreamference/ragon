@@ -38,5 +38,7 @@
   "top.d_proof": "各项数字及其出处。",
   "top.discussions": "讨论",
   "top.d_issues": "报告问题或请求新功能。",
-  "top.d_discussions": "提出问题，或分享你如何使用 Ragon。"
+  "top.d_discussions": "提出问题，或分享你如何使用 Ragon。",
+  "top.whitepaper": "白皮书（PDF）",
+  "top.d_whitepaper": "技术白皮书"
 }

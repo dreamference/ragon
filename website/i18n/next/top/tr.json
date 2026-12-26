@@ -38,5 +38,7 @@
   "top.d_proof": "Sayılar ve her birinin kaynağı.",
   "top.discussions": "Tartışmalar",
   "top.d_issues": "Bir hatayı bildirin veya özellik isteyin.",
-  "top.d_discussions": "Bir soru sorun veya Ragon'u nasıl kullandığınızı paylaşın."
+  "top.d_discussions": "Bir soru sorun veya Ragon'u nasıl kullandığınızı paylaşın.",
+  "top.whitepaper": "Teknik inceleme (PDF)",
+  "top.d_whitepaper": "Teknoloji teknik incelemesi"
 }

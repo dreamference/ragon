@@ -3,6 +3,9 @@
 // window while the app-server has not yet answered `config/read`, and never with Settings opened.
 // Slash commands typed in the composer (test gaps #3329 #3334 #3341 #3343 #3348): /copy, /resume, /side,
 // /pet and /project, each run in the desktop app's window up to what it does.
+// The second `describe` is the whole window's shortcuts over its tabs, panels and menus (tracker #3082,
+// #3154, #3123, #3099, #3146): a key pressed on the page, and what changes on screen and in the saved
+// preferences. The packaged app gets the same keys in desktop/electron/e2e/shortcuts.e2e.ts.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -108,6 +111,231 @@ async function sendFirstTask() {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
   return server;
 }
+
+/** The files of the opened folder; a tab is named by its file. */
+const FILES = ["one.txt", "two.txt", "three.txt", "four.txt", "five.txt", "six.txt", "seven.txt", "eight.txt", "nine.txt"];
+
+/**
+ * The main process and the app-server behind it for the shortcuts, answering at once: the folder holds `FILES`
+ * and no repository; `written` holds every preference the window saves, and `asked` every request it makes.
+ */
+function fakeDesktop() {
+  const written: Record<string, unknown>[] = [];
+  const asked: string[] = [];
+  const answers: Record<string, unknown> = {
+    "thread/list": { data: [THREAD], nextCursor: null },
+    "thread/resume": { thread: THREAD },
+    "thread/read": { thread: THREAD },
+    "thread/turns/list": { data: [], nextCursor: null, backwardsCursor: null },
+    "permissionProfile/list": { data: [] },
+    "model/list": { data: [] },
+    "config/read": { config: {} },
+    "configRequirements/read": { requirements: null },
+    "collaborationMode/list": { data: [] },
+  };
+  window.electronBridge = {
+    sendMessageFromView: async (message: { type: string; message?: unknown; values?: unknown }) => {
+      if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
+      if (message.type === "work/target") return { cwd: FOLDER };
+      if (message.type === "prefs/read") return { welcomed: true };
+      if (message.type === "prefs/write") {
+        written.push((message.values ?? {}) as Record<string, unknown>);
+        return message.values;
+      }
+      if (message.type === "env/list") return { found: [], problems: [] };
+      if (message.type === "terminal/list") return [];
+      // The folder is in no repository and no editor is installed: what the Review tab asks for as it opens.
+      if (message.type === "git/repos" || message.type === "editors/list") return [];
+      if (message.type === "work/send") {
+        const request = message.message as Request;
+        if (request.id === undefined || !request.method) return undefined;
+        asked.push(request.method);
+        const result = request.method === "fs/readDirectory"
+          ? { entries: FILES.map((fileName) => ({ fileName, isDirectory: false, isFile: true })) }
+          : request.method === "fs/readFile" ? { dataBase64: btoa("The first line.\n") } : answers[request.method] ?? {};
+        queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", {
+          data: { channel: "work://message", payload: { id: request.id, result } },
+        })));
+        return undefined;
+      }
+      return null;
+    },
+  } as unknown as typeof window.electronBridge;
+  return { written, asked };
+}
+
+/** A key pressed on the page, as the browser reports it: a letter upper case under Shift. */
+const press = (key: string, mods: { ctrl?: boolean; alt?: boolean; shift?: boolean } = {}) => act(async () => {
+  document.body.dispatchEvent(new KeyboardEvent("keydown", {
+    key: mods.shift ? key.toUpperCase() : key, ctrlKey: Boolean(mods.ctrl), altKey: Boolean(mods.alt), shiftKey: Boolean(mods.shift),
+    bubbles: true, cancelable: true,
+  }));
+});
+
+/** The window opened in Work on the folder: ready once it has asked the server for the folder's skills. */
+async function openWindow() {
+  const server = fakeDesktop();
+  await act(async () => root.render(<App />));
+  await vi.waitFor(() => {
+    expect(host.querySelector(".composer textarea")).not.toBeNull();
+    expect(server.asked).toContain("skills/list");
+  });
+  return server;
+}
+
+/** The labels of the tab area's tabs, in the order of the strip. */
+const tabs = () => [...host.querySelectorAll('.tab-area .tab-strip [role="tab"]')].map((tab) => tab.querySelector(".tab-label")?.textContent ?? "");
+/** The tab bodies on screen: the front tab's alone, by its name. */
+const front = () => [...host.querySelectorAll('.tab-area [role="tabpanel"]')]
+  .filter((body) => !body.hasAttribute("hidden")).map((body) => body.getAttribute("aria-label"));
+/** The bottom panel, when it is open. */
+const panel = () => host.querySelector('.bottom-panel[aria-label="Bottom panel"]');
+
+/** Shows the folder's tree (Ctrl+Shift+E) when it is hidden, then opens each named file in a tab of its own, the last in front. */
+async function openFiles(...names: string[]) {
+  if (!host.querySelector(".file-tree")) await press("e", { ctrl: true, shift: true });
+  // The tree lists the folder by name; the tabs open in the order the files are clicked.
+  const files = await vi.waitFor(() => {
+    const found = new Map<string | null, HTMLButtonElement>();
+    for (const button of host.querySelectorAll<HTMLButtonElement>(".file-tree .tree-row.file")) found.set(button.getAttribute("title"), button);
+    expect([...found.keys()].sort()).toEqual(FILES.map((name) => `${FOLDER}/${name}`).sort());
+    return found;
+  });
+  await act(async () => { for (const name of names) files.get(`${FOLDER}/${name}`)!.click(); });
+  await vi.waitFor(() => expect(tabs()).toEqual(names));
+}
+
+describe("the whole window's shortcuts over its tabs, panels and menus", () => {
+  // The tab strip and the command menu scroll their selected row into view, which happy-dom cannot: TabArea's own
+  // test stands in for the method the same way.
+  const scrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  beforeEach(() => { Element.prototype.scrollIntoView = () => {}; });
+  afterEach(() => {
+    if (scrollIntoView) Object.defineProperty(Element.prototype, "scrollIntoView", scrollIntoView);
+    else delete (Element.prototype as unknown as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+
+  it("opens the projects menu with Ctrl+Alt+Shift+O, with the chat's project alone in it (#3099)", async () => {
+    await openWindow();
+    const options = () => [...host.querySelectorAll('[role="dialog"][aria-label="Command menu"] li[role="option"]')]
+      .map((option) => [option.querySelector(".kind")?.textContent, option.querySelector(".command-label")?.textContent, option.querySelector(".command-detail")?.textContent]);
+    expect(host.querySelector('[role="dialog"][aria-label="Command menu"]')).toBeNull();
+
+    // The command menu (Ctrl+Shift+P) is the same list with every command in it.
+    await press("p", { ctrl: true, shift: true });
+    await vi.waitFor(() => expect(options().map((option) => option[0])).toContain("Command"));
+
+    await press("o", { ctrl: true, alt: true, shift: true });
+    await vi.waitFor(() => expect(options()).toEqual([["Project", "project", FOLDER]]));
+  });
+
+  it("opens the bottom panel with Ctrl+J, and closes it with the next Ctrl+J (#3123)", async () => {
+    const { written } = await openWindow();
+    expect(panel()).toBeNull();
+    await press("j", { ctrl: true });
+    await vi.waitFor(() => expect(panel()).not.toBeNull());
+    await press("j", { ctrl: true });
+    await vi.waitFor(() => expect(panel()).toBeNull());
+    expect(written.filter((values) => "bottomPanel" in values)).toEqual([{ bottomPanel: true }, { bottomPanel: false }]);
+  });
+
+  it("toggles the bottom panel for its own command: chosen in the command menu, then asked for by the app menu (#3123)", async () => {
+    const { written } = await openWindow();
+    expect(panel()).toBeNull();
+    // Ctrl+J has its own copy of the switch in the key listener; the command itself is what the command menu's
+    // entry runs, and what the main process asks for from the menu bar's Toggle Bottom Panel.
+    await press("p", { ctrl: true, shift: true });
+    const entry = await vi.waitFor(() => {
+      const found = [...host.querySelectorAll('[role="dialog"][aria-label="Command menu"] li[role="option"]')]
+        .find((option) => option.querySelector(".command-label")?.textContent === "Toggle bottom panel");
+      expect(found).toBeDefined();
+      return found!;
+    });
+    await act(async () => { entry.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })); });
+    await vi.waitFor(() => expect(panel()).not.toBeNull());
+    expect(host.querySelector('[role="dialog"][aria-label="Command menu"]')).toBeNull();
+
+    await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "command", payload: "bottomPanel" } })); });
+    await vi.waitFor(() => expect(panel()).toBeNull());
+    expect(written.filter((values) => "bottomPanel" in values)).toEqual([{ bottomPanel: true }, { bottomPanel: false }]);
+  });
+
+  it("moves the window to the next layout with Ctrl+Alt+Shift+B: beside, full, hidden, beside (#3154)", async () => {
+    const { written } = await openWindow();
+    const layouts = () => written.filter((values) => "layout" in values).map((values) => values.layout);
+    const classes = () => host.querySelector(".work.view-work")!.classList;
+    const checked = () => [...host.querySelectorAll('[role="radiogroup"][aria-label="Layout"] [role="radio"]')].map((radio) => radio.getAttribute("aria-checked"));
+    expect(classes().contains("review-open")).toBe(false);
+
+    // No tab was open: the Review tab opens with the first layout, the tabs in full.
+    await press("b", { ctrl: true, alt: true, shift: true });
+    await vi.waitFor(() => expect(classes().contains("tabs-full")).toBe(true));
+    expect(layouts()).toEqual(["tabs"]);
+    expect(tabs()).toEqual(["Review"]);
+    expect(checked()).toEqual(["false", "true", "false"]);
+
+    // The chat alone: the tab area is gone, the tabs stay open.
+    await press("b", { ctrl: true, alt: true, shift: true });
+    await vi.waitFor(() => expect(layouts()).toEqual(["tabs", "chat"]));
+    expect(host.querySelector(".tab-area")).toBeNull();
+    expect(classes().contains("review-open")).toBe(false);
+
+    // Back beside the chat.
+    await press("b", { ctrl: true, alt: true, shift: true });
+    await vi.waitFor(() => expect(host.querySelector(".tab-area")).not.toBeNull());
+    expect(layouts()).toEqual(["tabs", "chat", "split"]);
+    expect(classes().contains("review-open")).toBe(true);
+    expect(classes().contains("tabs-full")).toBe(false);
+    expect(tabs()).toEqual(["Review"]);
+    expect(checked()).toEqual(["true", "false", "false"]);
+  });
+
+  it("closes every tab but the front one with Ctrl+Alt+W (#3082)", async () => {
+    await openWindow();
+    await openFiles("one.txt", "two.txt", "three.txt");
+    expect(front()).toEqual(["three.txt"]);
+    await press("2", { ctrl: true });
+    await vi.waitFor(() => expect(front()).toEqual(["two.txt"]));
+
+    await press("w", { ctrl: true, alt: true });
+    await vi.waitFor(() => expect(tabs()).toEqual(["two.txt"]));
+    expect(front()).toEqual(["two.txt"]);
+    expect(host.querySelectorAll('.tab-area [role="tabpanel"]')).toHaveLength(1);
+    // The file tree is no tab: it stays.
+    expect(host.querySelector(".file-tree")).not.toBeNull();
+  });
+
+  it("closes the bottom panel with the other tabs in Work, and it is the first surface Ctrl+Shift+T brings back (#3082)", async () => {
+    const { written } = await openWindow();
+    await openFiles("one.txt", "two.txt", "three.txt");
+    await press("j", { ctrl: true });
+    await vi.waitFor(() => expect(panel()).not.toBeNull());
+    await press("1", { ctrl: true });
+    await vi.waitFor(() => expect(front()).toEqual(["one.txt"]));
+
+    await press("w", { ctrl: true, alt: true });
+    await vi.waitFor(() => expect(tabs()).toEqual(["one.txt"]));
+    await vi.waitFor(() => expect(panel()).toBeNull());
+    expect(written).toContainEqual({ bottomPanel: false });
+
+    await press("t", { ctrl: true, shift: true });
+    await vi.waitFor(() => expect(panel()).not.toBeNull());
+    expect(tabs()).toEqual(["one.txt"]);
+  });
+
+  it("brings the Nth tab to the front with Ctrl+1 to Ctrl+9 (#3146)", async () => {
+    await openWindow();
+    await openFiles(...FILES);
+    const selected = () => [...host.querySelectorAll('.tab-area .tab-strip [role="tab"]')]
+      .flatMap((tab, index) => (tab.getAttribute("aria-selected") === "true" ? [index] : []));
+    expect(front()).toEqual(["nine.txt"]);
+    for (const n of [1, 5, 9, 2, 8, 3, 7, 4, 6]) {
+      await press(String(n), { ctrl: true });
+      await vi.waitFor(() => expect(front()).toEqual([FILES[n - 1]]));
+      expect(selected()).toEqual([n - 1]);
+    }
+  });
+});
 
 describe("Command review on the first task after a start", () => {
   it("waits for the switch, then sends the saved choice", async () => {

@@ -1205,6 +1205,193 @@ fn user_launchagent_starts_and_removes_the_stand_in() {
     eprintln!("LaunchAgent registered, status 0 -> 3 -> 0; bootout removed registration and child, status 3");
 }
 
+/// `--host`: the server is started on a second loopback address, and `status` probes that address,
+/// not the default one.
+#[cfg(not(target_os = "macos"))] // macOS has no 127.0.0.2 unless root adds it.
+#[test]
+fn server_start_and_status_use_the_host_that_was_typed() {
+    let dir = state_dir("host");
+    let port = free_port();
+    let _stop = Stop(&dir, port);
+    let mut command = server_command(&dir, port, &["start", "--wait", "20", "--host", "127.0.0.2"]);
+    command.args(engine_args(port, &["--host", "127.0.0.2"]));
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "start --host 127.0.0.2: {}", String::from_utf8_lossy(&out.stderr));
+    let out = server(&dir, port, &["status", "--host", "127.0.0.2"], false);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains(&format!("\nurl: http://127.0.0.2:{port}/v1/models\nprobe: ok\n")), "{text}");
+}
+
+/// `--start-timeout`: an engine that does not answer within it is killed and reported.
+#[test]
+fn an_engine_that_never_answers_is_given_up_after_the_start_timeout() {
+    let dir = state_dir("starttimeout");
+    let port = free_port();
+    // The stand-in does not listen while this file is there.
+    let hold = dir.join("hold");
+    std::fs::write(&hold, "hold\n").unwrap();
+    let _stop = Stop(&dir, port);
+    let mut command = server_command(&dir, port, &["start", "--wait", "5", "--start-timeout", "1"]);
+    command.args(engine_args(port, &["--hold-file", hold.to_str().unwrap()]));
+    let out = command.output().unwrap();
+    // `start` exits 0 while the supervisor runs; what it prints must not call the engine healthy.
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("\nstate: healthy\n"), "{text}");
+    wait_until_or(
+        10,
+        "the start timeout",
+        || std::fs::read_to_string(dir.join("status.txt")).unwrap_or_default(),
+        || field(&dir, "last_error").as_deref() == Some("start timeout: the engine never answered the probe"),
+    );
+}
+
+/// `server job` on a Mac: a job is submitted, run, read and another one cancelled (job_drills.rs
+/// is compiled out there). `RAGON_JOB_TEST_LAUNCHER` names a built `ragon` to go through instead;
+/// under `RAGON_RELEASE_GATE` it must, or the launcher's Mac dispatch would go unrun.
+#[cfg(target_os = "macos")]
+#[test]
+fn server_job_submits_runs_reads_and_cancels_on_a_mac() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let ragon = std::env::var("RAGON_JOB_TEST_LAUNCHER").unwrap_or_else(|_| {
+        let gated = std::env::var_os("RAGON_RELEASE_GATE").is_some();
+        assert!(!gated, "the release gate runs this through the built ragon: set RAGON_JOB_TEST_LAUNCHER");
+        SUPERVISOR.to_string()
+    });
+    let dir = state_dir("macjob");
+    let git = |at: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=drill", "-c", "user.email=drill@example.invalid"])
+            .args(args)
+            .current_dir(at)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let work = dir.join("work");
+    let jobs = dir.join("jobs");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(jobs.join("repos")).unwrap();
+    git(&work, &["init", "-q"]);
+    std::fs::write(work.join("README"), "demo\n").unwrap();
+    git(&work, &["add", "README"]);
+    git(&work, &["commit", "-q", "-m", "init"]);
+    let commit = git(&work, &["rev-parse", "HEAD"]);
+    git(&dir, &["clone", "-q", "--bare", "work", "jobs/repos/demo.git"]);
+
+    let job = |words: &[&str], stdin: &str| {
+        let mut child = Command::new(&ragon)
+            .args(["server", "job"])
+            .args(words)
+            .arg("--jobs-dir")
+            .arg(&jobs)
+            .env("HOME", &dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "server job {words:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let submit = |id: &str| {
+        let request = format!(
+            r#"{{"id": "{id}", "repo": "demo", "commit": "{commit}", "command": ["/bin/echo", "drill-job-output"], "memory": "1G"}}"#
+        );
+        job(&["submit"], &request)
+    };
+    let status = |id: &str| {
+        let text = job(&["status", id], "");
+        ragon_supervisor::json::parse(&text).unwrap().get("status").and_then(|v| v.as_str().map(str::to_owned)).unwrap()
+    };
+
+    let (first, second) = ("20261125-2000-0a1", "20261125-2000-0a2");
+    submit(first);
+    assert_eq!(status(first), "queued");
+    // Without the sandbox, which has its own drill (mac_sandbox.rs).
+    job(&["runner", "--once", "--sandbox", "none"], "");
+    assert_eq!(status(first), "done");
+    let log = job(&["logs", first], "");
+    assert!(log.contains("drill-job-output"), "the job's output is not in its log: {log:?}");
+
+    submit(second);
+    job(&["cancel", second], "");
+    assert_eq!(status(second), "cancelled");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Real LaunchDaemon drill: `server stop` unloads an installed service and it stays stopped.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "installs a temporary LaunchDaemon: needs passwordless sudo"]
+fn server_stop_unloads_an_installed_launchd_service() {
+    use ragon_supervisor::macos_launchd::{Daemon, Kind, parse_print_pid, plist, plist_path, service_target};
+
+    fn sudo(args: &[&str]) -> Output {
+        Command::new("/usr/bin/sudo").arg("-n").args(args).output().unwrap()
+    }
+
+    struct Installed {
+        dir: PathBuf,
+        target: String,
+        plist: String,
+    }
+
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            let _ = sudo(&["/bin/launchctl", "bootout", &self.target]);
+            let _ = sudo(&["/bin/rm", "-f", &self.plist]);
+            let _ = sudo(&["/bin/rm", "-rf", self.dir.to_str().unwrap()]);
+        }
+    }
+
+    let user = Command::new("/usr/bin/id").arg("-un").output().unwrap();
+    let user = String::from_utf8_lossy(&user.stdout).trim().to_string();
+    // Not under the per-user temporary folder, which a system daemon may not reach.
+    let dir = PathBuf::from(format!("/private/tmp/ragon-daemon-stop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = drill_service_name(&dir);
+    let port = free_port();
+    let port_text = port.to_string();
+    let state = dir.to_str().unwrap();
+    let common = ["--name", &name, "--state-dir", state, "--port", &port_text];
+    let mut words = vec![SUPERVISOR.to_string(), "server".into(), "run".into()];
+    words.extend(common.map(String::from));
+    words.extend(engine_args(port, &[]));
+    let daemon = Daemon { user_name: user, ..Daemon::new(&name, words, state) };
+    let staged = dir.join("staged.plist");
+    std::fs::write(&staged, plist(&daemon)).unwrap();
+    let installed = Installed {
+        dir: dir.clone(),
+        target: service_target(Kind::Daemon, &name),
+        plist: plist_path(Kind::Daemon, &name).display().to_string(),
+    };
+    let print = || Command::new("/bin/launchctl").args(["print", &installed.target]).output().unwrap();
+    assert_eq!(print().status.code(), Some(113), "the drill's label must be absent");
+    let put = sudo(&["/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "644", staged.to_str().unwrap(), &installed.plist]);
+    assert!(put.status.success(), "{put:?}");
+    let loaded = sudo(&["/bin/launchctl", "bootstrap", "system", &installed.plist]);
+    assert!(loaded.status.success(), "{loaded:?}");
+    wait_until(30, "the installed service's healthy engine", || healthy_pid(&dir).is_some());
+    let engine = healthy_pid(&dir).unwrap();
+    let supervisor = parse_print_pid(&String::from_utf8_lossy(&print().stdout)).unwrap();
+
+    let mut stop = vec![SUPERVISOR, "server", "stop"];
+    stop.extend(common);
+    let out = sudo(&stop);
+    assert!(out.status.success(), "server stop: {}", String::from_utf8_lossy(&out.stderr));
+
+    assert_eq!(print().status.code(), Some(113), "launchd still has the service after `server stop`");
+    assert!(!alive(supervisor) && !alive(engine), "supervisor {supervisor} or engine {engine} still runs");
+    let status = server_command(&dir, port, &["status"]).output().unwrap();
+    assert_eq!(status.status.code(), Some(3), "{}", String::from_utf8_lossy(&status.stdout));
+}
+
 /// Unix: SIGTERM (launchd's stop) is a clean stop: the engine first, then exit 0.
 #[cfg(unix)]
 #[test]

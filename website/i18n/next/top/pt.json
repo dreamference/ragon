@@ -38,5 +38,7 @@
   "top.d_proof": "Os números, com a origem de cada um.",
   "top.discussions": "Discussões",
   "top.d_issues": "Relate um bug ou peça um recurso.",
-  "top.d_discussions": "Faça uma pergunta ou conte como você usa o Ragon."
+  "top.d_discussions": "Faça uma pergunta ou conte como você usa o Ragon.",
+  "top.whitepaper": "Whitepaper (PDF)",
+  "top.d_whitepaper": "Whitepaper de tecnologia"
 }

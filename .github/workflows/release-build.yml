@@ -948,6 +948,9 @@ jobs:
           PY
           )"
           export RAGON_DOCS_LIB_DIR
+          # Ignored elsewhere because it needs PDFium.
+          ~/.cargo/bin/cargo test --release --locked --test index -- --exact --ignored \
+            the_ocr_page_cap_leaves_the_later_pages_of_a_long_scan_unread
           ~/.cargo/bin/cargo test --release --locked
       # The file index never sends file contents off the machine: the built ragon-docs indexes and
       # searches a fixture under real strace, and the audit fails on any connect or send to a
@@ -977,6 +980,8 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           # The binary the build above made, not any other: it must exist and be executable.
           test -x "$bin/ragon-docs"
+          # The tests' memory inputs (the `test-host` feature) are not in the program that ships.
+          ! grep -aq RAGON_DOCS_TEST_MEM "$bin/ragon-docs" || { echo "ragon-docs was built with test-host" >&2; exit 1; }
           # Exit 0 only when the fixture was indexed and found in traced worker scopes with no destination.
           ragon-admin audit egress --docs --ragon-docs-bin "$bin/ragon-docs" | tee "$audit_out"
           grep -Fq 'Docs egress audit: pass' "$audit_out"
@@ -1126,7 +1131,7 @@ jobs:
           grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/live-sync.log" || { echo "::error::the live sync test did not run"; exit 1; }
       # Tracker #225: the words of a running Advisor consult reach a window of the app-server, a stop
       # reaches the pair, and with the switch off the answer comes whole. The pair is a stand-in. A
-      # missing binary fails under the release gate, and anything but the 53 cases on the count.
+      # missing binary fails under the release gate, and anything but the 54 cases on the count.
       # Fifty of them are tracker #1810, #1829, #1859 and #1900: the by-hand question with a terminal that
       # has no room, or just enough, and what a skip still lets through.
       - name: Advisor words against the built ragon
@@ -1134,7 +1139,16 @@ jobs:
           set -o pipefail
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_advisor_stream_real_app_server.py 2>&1 | tee "$RUNNER_TEMP/advisor-stream.log"
-          grep -q '^53 passed in ' "$RUNNER_TEMP/advisor-stream.log" || { echo "::error::not all 53 advisor cases passed"; exit 1; }
+          grep -q '^54 passed in ' "$RUNNER_TEMP/advisor-stream.log" || { echo "::error::not all 54 advisor cases passed"; exit 1; }
+      # Tracker #3855: the browser tools of a phone chat, the output digest, Ragon's own settings and print
+      # mode, each against the built ragon. A skip, like anything else but "N passed", fails the release.
+      - name: Built ragon tests of the model's input, settings and print mode
+        run: |
+          set -o pipefail
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_browser_turns_built.py tests/test_ragon_old_outputs_built.py \
+            tests/test_home_settings.py tests/test_ragon_compat_offline.py 2>&1 | tee "$RUNNER_TEMP/built-ragon.log"
+          tail -n 1 "$RUNNER_TEMP/built-ragon.log" | grep -Eq '^[0-9]+ passed(, [0-9]+ warnings?)? in ' || { echo "::error::a built ragon test did not run or did not pass"; exit 1; }
       # The six crates the export excludes from its workspace (each declares its own `[workspace]`),
       # tested by their own manifests in the export: the two automations binaries carry the contract
       # environment the export wrote to their `.cargo/config.toml`.

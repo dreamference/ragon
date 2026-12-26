@@ -6,7 +6,6 @@ a failed `python3 -m venv` takes nothing away from it, whoever put it there.
 Everything runs in the test's own folder, with stand-ins for python3, sudo and mountpoint.
 """
 
-import fcntl
 import os
 import shutil
 import sys
@@ -338,6 +337,7 @@ exec {shutil.which("curl")} "$@"
 
 
 def test_a_second_install_in_the_same_folder_stops_at_once(install, tmp_path, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
     monkeypatch.setitem(base.FAKE_TOOLS, "python3", WORKING_PYTHON3)
     venv = tmp_path / "venv"
     venv.mkdir()

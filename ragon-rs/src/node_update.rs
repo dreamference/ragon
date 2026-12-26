@@ -239,7 +239,6 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
         }
     }
     refuse_busy(host)?;
-    host.stop().context("could not stop the service; nothing was changed")?;
     let (current, previous) = (install.current(), install.previous());
     let restart = |why: String| -> anyhow::Error {
         match host.start_healthy() {
@@ -247,6 +246,10 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
             Err(e) => anyhow::anyhow!("{why}; and the old version did not start: {e}"),
         }
     };
+    // The stop has parts: the model server may be down already when a later one fails.
+    if let Err(e) = host.stop() {
+        return Err(restart(format!("could not stop the service, so no file was changed: {e:#}")));
+    }
     if previous.exists() {
         if let Err(e) = std::fs::remove_dir_all(&previous) {
             return Err(restart(format!("could not remove the older rollback folder: {e}")));
@@ -339,6 +342,20 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
     }
 }
 
+/// Stops this box's half of an Advisor pair: it runs from `current`, and Windows renames no folder
+/// with a running program in it. It is not started again, as the two halves run one engine program
+/// and setup compares it.
+#[cfg(windows)]
+fn stop_advisor() -> anyhow::Result<()> {
+    use ragon_supervisor::{advisor_stage::SERVICE, windows_service};
+
+    if windows_service::query(SERVICE).context("the Advisor's service")?.is_some_and(|found| found.state != "stopped") {
+        windows_service::stop(SERVICE, std::time::Duration::from_secs(60)).context("the Advisor's service did not stop")?;
+        eprintln!("The Advisor was stopped for the update. Update the other box too, then run `ragon-admin advisor setup` again on both.");
+    }
+    Ok(())
+}
+
 /// The real host: the node's own `ragon server ...` commands, run from `current`.
 pub struct CommandHost<'a> {
     pub install: &'a NodeInstall,
@@ -374,7 +391,12 @@ impl NodeHost for CommandHost<'_> {
     fn stop(&self) -> anyhow::Result<()> {
         let state = self.install.state_dir.display().to_string();
         let output = self.server(&["stop", "--name", &self.install.service, "--state-dir", &state])?;
-        if output.status.success() { Ok(()) } else { bail!("ragon server stop: {}", String::from_utf8_lossy(&output.stderr).trim()) }
+        if !output.status.success() {
+            bail!("ragon server stop: {}", String::from_utf8_lossy(&output.stderr).trim())
+        }
+        #[cfg(windows)]
+        stop_advisor()?;
+        Ok(())
     }
 
     fn start_healthy(&self) -> anyhow::Result<()> {
@@ -793,6 +815,8 @@ mod tests {
         jobs: usize,
         /// Starts that fail, by call number (1-based).
         failing_starts: Vec<usize>,
+        /// The model server is stopped and a later part of the stop fails, as the Advisor's service.
+        failing_stop: bool,
         /// Renames that fail, by call number (1-based).
         failing_renames: Vec<usize>,
         renames: RefCell<usize>,
@@ -814,7 +838,7 @@ mod tests {
         }
         fn stop(&self) -> anyhow::Result<()> {
             self.calls.borrow_mut().push("stop".into());
-            Ok(())
+            if self.failing_stop { bail!("the Advisor's service did not stop") } else { Ok(()) }
         }
         fn start_healthy(&self) -> anyhow::Result<()> {
             let number = self.calls.borrow().iter().filter(|c| c.starts_with("start")).count() + 1;
@@ -892,6 +916,7 @@ mod tests {
             install,
             jobs,
             failing_starts: failing.to_vec(),
+            failing_stop: false,
             failing_renames: Vec::new(),
             renames: RefCell::new(0),
             calls: RefCell::new(Vec::new()),
@@ -999,6 +1024,18 @@ mod tests {
         assert_eq!(std::fs::read(install.models().join("whisper/ggml-small.bin")).unwrap(), b"model v1");
         assert!(!install.models().join(".rollback").exists());
         assert!(!install.current().join("bin/sidecars").exists(), "the old tree has no sidecars");
+    }
+
+    #[test]
+    fn a_stop_that_fails_half_way_starts_the_old_version_again() {
+        let install = node("stop-half-way");
+        let mut host = host(&install, 0, &[]);
+        host.failing_stop = true;
+        let error = format!("{:#}", swap(&install, &host, "v0.9.11").unwrap_err());
+        assert_eq!(*host.calls.borrow(), vec!["jobs", "stop", "start old"], "the model server was stopped already");
+        assert!(error.contains("the Advisor's service did not stop") && error.contains("the old version was started again"), "{error}");
+        assert!(!error.contains("nothing was changed"), "{error}");
+        assert!(install.staging().is_dir(), "nothing was swapped");
     }
 
     #[test]

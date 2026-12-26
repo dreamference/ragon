@@ -7,6 +7,7 @@
   "hero.requirements": "Periksa apakah komputer Anda dapat menjalankan Ragon",
   "hero.intro": "Ragon menjalankan AI di mesin Anda sendiri, tanpa akun cloud.",
   "hero.github": "GitHub",
+  "hero.whitepaper": "Baca buku putih",
   "hero.label": "Mesin AI lokal yang siap pakai. Sepenuhnya kompatibel dengan Claude dan Codex.",
   "hero.platforms": "Berjalan sepenuhnya di DGX Spark, Mac Apple silicon, atau PC AMD Ryzen AI Max milik Anda."
 }

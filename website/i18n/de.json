@@ -109,7 +109,7 @@
  "faq.summary08": "Was brauche ich außer der Maschine?",
  "faq.p09": "Auf DGX Spark: DGX OS 7 oder Ubuntu 24.04, Docker mit dem NVIDIA Container Toolkit, Python 3 und Git. Unter Linux mit AMD Ryzen AI Max Ubuntu 24.04 samt Firmware-GPU-Speicherreservierung und Docker; auf Apple-Silicon-Macs macOS 27.2 oder neuer; unter Windows 11 mit AMD Ryzen AI Max PowerShell. <code>ragon-admin host check</code> zeigt, was fehlt.",
  "faq.summary10": "Gelangt jemals etwas ins Internet?",
- "faq.p11": "Nur, was du oder der Agent anfordert, etwa eine Websuche über SearXNG auf deinem eigenen Rechner, sowie die Downloads beim ersten Mal. <code>/airgapped on</code> schaltet alles davon ab.",
+ "faq.p11": "Nur, was du oder der Agent anfordert, etwa eine Websuche über SearXNG auf deinem eigenen Rechner, sowie die Downloads beim ersten Mal. Mit <code>/airgapped on</code> haben die Befehle des Agenten in der Sandbox kein Netz, und Websuche sowie Seitenabruf sind aus. Es wird aber nicht alles abgeschaltet: <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions\">was das Air Gap nicht abdeckt</a>.",
  "faq.summary12": "Welches Modell läuft darauf?",
  "faq.p13": "Qwen3.8-27B, bereitgestellt von unserer Engine ragon-serve mit einem kleinen Vorschlagshelfer namens drafter (NVFP4 auf DGX Spark; HIP auf AMD Ryzen AI Max sowie Metal mit standardmäßig aktiven Q4-Projektionen und Neural Engine auf Apple Silicon; SGLang bleibt auf DGX Spark als Fallback). Paged-KV, echter Fork und strukturierte Ausgabe sind eingebaut, und --auto-prefix bleibt standardmäßig aus.",
  "cta.h201": "Behalte deinen Code auf deinem Schreibtisch",
