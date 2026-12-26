@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  accountView, checkForm, dismissible, ENGLISH, isGate, refusalText, say, validUsername,
+  accountView, behindTheGate, checkForm, dismissible, gateShut, ENGLISH, isGate, refusalText, say, validUsername,
   type AccountState, type AccountView, type SignInAnswer,
 } from "./account";
 import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, pressTrust, ReplacedDialog, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
@@ -51,6 +51,27 @@ describe("which face the window shows", () => {
     expect(faces.map(dismissible)).toEqual([false, false, true, true]);
     expect(isGate({ kind: "signedIn", user: "ann", role: null })).toBe(false);
     expect(isGate({ kind: "none" })).toBe(false);
+  });
+});
+
+describe("the one rule of the account gate (#4314)", () => {
+  it("is shut while nobody is signed in, and only a note opens by being put away", () => {
+    const rows: [AccountState | null, boolean[]][] = [
+      // In front; put away; in a pop-out.
+      [state(), [true, true, true]],
+      [state({ setup: true }), [true, true, true]],
+      [state({ setup: true, local: false }), [true, false, false]],
+      [state({ reachable: false, accounts: false, error: "x" }), [true, false, false]],
+      [state({ signedIn: true, user: "ann" }), [false, false, false]],
+      [state({ accounts: false }), [false, false, false]],
+      [null, [false, false, false]],
+    ];
+    for (const [account, shut] of rows) expect([gateShut(account, false, false), gateShut(account, true, false), gateShut(account, false, true)]).toEqual(shut);
+  });
+
+  it("lets reading and stopping through, and nothing that carries words or starts work", () => {
+    expect(["initialize", "thread/list", "thread/read", "config/read", "model/list", "thread/resume", "turn/interrupt"].filter((method) => !behindTheGate(method))).toEqual([]);
+    expect(["thread/start", "turn/start", "turn/steer", "thread/queue/add", "review/start", "thread/shellCommand", "command/exec", "project/create", "config/value/write", "some/newMethod"].filter(behindTheGate)).toEqual([]);
   });
 });
 

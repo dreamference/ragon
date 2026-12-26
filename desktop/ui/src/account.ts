@@ -65,6 +65,27 @@ export const isGate = (view: AccountView) => view.kind !== "none" && view.kind !
 /** The face that cannot be put away: the agent answers nobody until someone signs in. */
 export const dismissible = (view: AccountView) => view.kind === "remoteSetup" || view.kind === "unreachable" || view.kind === "passwordUnavailable" || view.kind === "replaced";
 
+/**
+ * Whether the account gate stands in front of the window (#4314): the one rule that commands (keys, menu, command menu), links
+ * and the requests to the app-server ask. `popout`: a pop-out draws no dialog, so there only the faces that cannot be put away count.
+ */
+export function gateShut(state: AccountState | null, putAway: boolean, popout: boolean): boolean {
+  const view = accountView(state);
+  return isGate(view) && !(dismissible(view) && (putAway || popout));
+}
+
+/** What still goes to the app-server behind the gate: the start-up, reading, and ending what runs. Anything else, a new method too, does not. */
+const BEHIND_THE_GATE: ReadonlySet<string> = new Set([
+  "initialize", "thread/resume", "thread/unsubscribe", "thread/goal/get", "thread/search", "fs/getMetadata", "fs/readDirectory", "fs/readFile", "fs/watch", "fs/unwatch",
+  "turn/interrupt", "thread/backgroundTerminals/clean", "thread/backgroundTerminals/terminate", "command/exec/terminate", "process/kill",
+]);
+export const behindTheGate = (method: string): boolean => BEHIND_THE_GATE.has(method) || /\/(list|read)$/.test(method);
+
+/** What the user is told when something waits for a sign-in. */
+export const SIGN_IN_FIRST = "Sign in first: nothing was sent or opened.";
+/** And when the account could not be read: who would be sending is not known, so nothing is sent. */
+export const ACCOUNT_UNREAD = "It could not be read which account is signed in, so nothing was sent. Try again in a moment.";
+
 /** The English table, for a launcher too old to send its own and for a key it lacks. */
 export const ENGLISH: Record<string, string> = {
   AccountLabel: "Account",
