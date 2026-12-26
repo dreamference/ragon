@@ -288,7 +288,7 @@ def test_userinfo_without_a_valid_subject_cannot_supply_a_cache_scope(tmp_path, 
     assert result.get("status") == 401
 
 
-async def call_usage_gate(gate, key, identity, *, error=False):
+async def call_usage_gate(gate, key, identity, *, error=False, reply_bytes=None):
     finished = asyncio.Event()
 
     async def handle(reader, writer):
@@ -307,7 +307,10 @@ async def call_usage_gate(gate, key, identity, *, error=False):
         )
         writer.write((headers + ("X-Test-Error: yes\r\n" if error else "") + "\r\n{}").encode())
         await writer.drain()
-        answer = await reader.read()
+        if reply_bytes is None:
+            answer = await reader.read()
+        else:
+            answer = await reader.readuntil(b"\r\n\r\n") + await reader.readexactly(reply_bytes)
         writer.close()
         await writer.wait_closed()
         await finished.wait()
@@ -317,7 +320,16 @@ async def call_usage_gate(gate, key, identity, *, error=False):
     return body
 
 
-def test_primary_persists_raw_usage_once_through_replay_and_restart(live, tmp_path):
+def raw_usage_totals(state):
+    path = state / "runtime" / "raw-usage.sqlite3"
+    assert path.is_file(), "the primary did not persist completed usage"
+    with sqlite3.connect(path) as db:
+        return db.execute(
+            "SELECT COUNT(*), SUM(new_input), SUM(cached_input), SUM(output) FROM completions"
+        ).fetchone()
+
+
+def test_primary_counts_each_engine_completion_through_replay_and_restart(live, tmp_path):
     sign_in(live)
     key = live["store"].mint_key("t-alice", "usage")
     accounts = live["service"].auth.accounts
@@ -332,14 +344,6 @@ def test_primary_persists_raw_usage_once_through_replay_and_restart(live, tmp_pa
     original = "00000000-0000-4000-8000-000000000001"
     fresh = "00000000-0000-4000-8000-000000000002"
     failed = "00000000-0000-4000-8000-000000000003"
-
-    def totals(state):
-        path = state / "runtime" / "raw-usage.sqlite3"
-        assert path.is_file(), "the primary did not persist completed usage"
-        with sqlite3.connect(path) as db:
-            return db.execute(
-                "SELECT COUNT(*), SUM(new_input), SUM(cached_input), SUM(output) FROM completions"
-            ).fetchone()
 
     async def scenario():
         calls = 0
@@ -378,21 +382,70 @@ def test_primary_persists_raw_usage_once_through_replay_and_restart(live, tmp_pa
             first = gate(primary)
             assert first.nodes is None
             await call_usage_gate(first, key, original)
-            assert totals(primary) == (1, 15, 8, 5)
+            assert raw_usage_totals(primary) == (1, 15, 8, 5)
             await call_usage_gate(first, key, original)
-            assert totals(primary) == (1, 15, 8, 5)
+            assert raw_usage_totals(primary) == (2, 38, 16, 10)
 
             restarted = gate(primary)
-            assert totals(primary) == (1, 15, 8, 5)
+            assert raw_usage_totals(primary) == (2, 38, 16, 10)
             await call_usage_gate(restarted, key, original)
             await call_usage_gate(restarted, key, failed, error=True)
-            assert totals(primary) == (1, 15, 8, 5)
+            assert raw_usage_totals(primary) == (3, 61, 24, 15)
             await call_usage_gate(restarted, key, fresh)
-            assert totals(primary) == (2, 38, 16, 10)
+            assert raw_usage_totals(primary) == (4, 84, 32, 20)
 
             await call_usage_gate(gate(secondary), key, original)
             assert not (secondary / "runtime" / "raw-usage.sqlite3").exists()
             assert calls == 6
+
+    asyncio.run(asyncio.wait_for(scenario(), 15))
+
+
+@pytest.mark.parametrize("extra_bytes", [0, 1, None], ids=["complete", "short", "close-delimited"])
+def test_primary_counts_only_complete_usage_when_client_disconnects_first(
+    live, tmp_path, extra_bytes
+):
+    sign_in(live)
+    key = live["store"].mint_key("t-alice", "usage")
+    state = tmp_path / "primary"
+    (state / "runtime").mkdir(parents=True)
+    (state / "node.json").write_text(
+        json.dumps({"node_id": "one", "primary_id": "one", "secondary": False}), encoding="utf-8"
+    )
+    reply = {"usage": {"prompt_tokens": 23, "completion_tokens": 5}, "choices": []}
+    body = json.dumps(reply).encode()
+
+    async def engine(reader, writer):
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            await reader.readexactly(2)
+            length = (
+                b""
+                if extra_bytes is None
+                else f"Content-Length: {len(body) + extra_bytes}\r\n".encode()
+            )
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" + length + b"\r\n" + body
+            )
+            await writer.drain()
+            # Hold the response open until the gate closes the engine connection.
+            await reader.read()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def scenario():
+        async with await asyncio.start_server(engine, "127.0.0.1", 0) as backend:
+            upstream = ("127.0.0.1", backend.sockets[0].getsockname()[1])
+            gate = ModelGateService(
+                ("127.0.0.1", 0), upstream, str(state), accounts=live["service"].auth.accounts
+            )
+            identity = "00000000-0000-4000-8000-000000000001"
+            assert await call_usage_gate(gate, key, identity, reply_bytes=len(body)) == reply
+            if extra_bytes == 0:
+                assert raw_usage_totals(state) == (1, 23, 0, 5)
+            else:
+                assert not (state / "runtime" / "raw-usage.sqlite3").exists()
 
     asyncio.run(asyncio.wait_for(scenario(), 15))
 
