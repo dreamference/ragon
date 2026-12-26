@@ -1045,6 +1045,8 @@ mod tests {
         failing_end: bool,
         /// Another account's program runs from the folder.
         foreign_program: bool,
+        /// What runs on the machine, as the web crate's own rule looks at it.
+        running: Option<Running>,
         /// The state of the Advisor's service, None when it cannot be read.
         advisor: std::cell::Cell<Option<&'static str>>,
         /// The states it goes through once its start was accepted; None: the start is refused.
@@ -1055,6 +1057,61 @@ mod tests {
         told: RefCell<Vec<String>>,
         /// What was done to the web pages, each after the last call before it.
         page_calls: RefCell<Vec<String>>,
+    }
+
+    use ragon_web_server::page_process::{Answer, Facts, Held, Listed, Machine, node::Node};
+
+    /// A machine on which one program runs, from this path; its links are the disk's own.
+    #[derive(Clone)]
+    struct Running(PathBuf);
+
+    impl Held for Running {
+        fn facts(&self) -> std::io::Result<Facts> {
+            Ok(Facts { started: 500, parent: 1, owner: "S-1-5-21-1".into(), image: self.0.clone() })
+        }
+        fn gone(&self) -> bool {
+            false
+        }
+        fn end(&self, _wait: Duration) -> std::io::Result<()> {
+            panic!("it was ended")
+        }
+    }
+
+    impl Machine for Running {
+        fn hold(&self, pid: u32) -> std::io::Result<Option<Box<dyn Held>>> {
+            Ok((pid == 10).then(|| Box::new(self.clone()) as Box<dyn Held>))
+        }
+        fn processes(&self) -> std::io::Result<Vec<Listed>> {
+            Ok(vec![Listed { pid: 10, parent: 1, started: 500, name: "ragon.exe".into() }])
+        }
+        fn account(&self) -> std::io::Result<String> {
+            Ok("S-1-5-21-1".into())
+        }
+        fn listens(&self, _pid: u32, _port: u16) -> std::io::Result<bool> {
+            Ok(false)
+        }
+        fn answers(&self, _state: &Path, _port: u16) -> Option<Answer> {
+            None
+        }
+        fn programs(&self, _root: &Path) -> std::io::Result<std::collections::BTreeSet<String>> {
+            Ok(["ragon.exe".to_string()].into())
+        }
+    }
+
+    impl Running {
+        fn look(&self, install: &NodeInstall) -> anyhow::Result<()> {
+            let node = Node {
+                root: &install.root,
+                state: &install.root.join("web"),
+                task: None,
+                services: &|| Ok(Vec::new()),
+                own: 1,
+                machine: self,
+                shell: &|_| panic!("no task is asked about"),
+                pause: Duration::ZERO,
+            };
+            node.look().map(drop).map_err(anyhow::Error::msg)
+        }
     }
 
     impl FakeHost<'_> {
@@ -1080,6 +1137,9 @@ mod tests {
             Ok(())
         }
         fn check_pages(&self) -> anyhow::Result<()> {
+            if let Some(running) = &self.running {
+                return running.look(self.install);
+            }
             if self.foreign_program { bail!("programs run from the node's folder") } else { Ok(()) }
         }
         fn end_pages(&self, pages: &mut Vec<Page>) -> anyhow::Result<()> {
@@ -1200,6 +1260,7 @@ mod tests {
             failing_restore: false,
             failing_end: false,
             foreign_program: false,
+            running: None,
             advisor: std::cell::Cell::new(Some("absent")),
             advisor_start: None,
             advisor_next: RefCell::default(),
@@ -1326,6 +1387,33 @@ mod tests {
         assert_eq!(why, "nothing was changed: programs run from the node's folder");
         assert_eq!(*host.calls.borrow(), ["jobs"], "the service runs on");
         assert!(host.page_calls.borrow().is_empty() && install.staging().is_dir());
+    }
+
+    /// A page runs from the node's folder through a link that cannot be followed, so that nobody can say
+    /// whether it is the node's: the update stops before the service does.
+    #[cfg(unix)]
+    #[test]
+    fn a_page_behind_a_link_that_cannot_be_followed_stops_the_update_before_anything_stops() {
+        let install = node("pages-alias");
+        // Beside the node's folder: the path itself names none of it.
+        let link = install.root.with_extension("link");
+        for (target, goes_on) in [(install.current(), false), (link.clone(), false), (install.root.with_extension("apart"), true)] {
+            let _ = std::fs::remove_file(&link);
+            std::fs::create_dir_all(install.root.with_extension("apart").join("bin")).unwrap();
+            std::fs::write(install.root.with_extension("apart").join("bin/ragon.exe"), "").unwrap();
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let mut host = host(&install, 0, &[]);
+            host.running = Some(Running(link.join("bin/ragon.exe")));
+            let outcome = swap(&install, &host, "v0.9.11");
+            assert_eq!(outcome.is_ok(), goes_on, "{outcome:?}");
+            if let Err(why) = outcome {
+                let why = format!("{why:#}");
+                assert!(why.starts_with("nothing was changed: ") && why.contains("process 10 ("), "{why}");
+                assert_eq!(why.contains("it may be one of the folder: the real place of"), target == link, "{why}");
+                assert_eq!(*host.calls.borrow(), ["jobs"], "the service runs on");
+                assert!(host.page_calls.borrow().is_empty() && install.staging().is_dir());
+            }
+        }
     }
 
     #[test]
