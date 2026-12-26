@@ -46,24 +46,50 @@ export interface Asked {
 /** Why an answer is not sent, by the text the user gets; null when it is. */
 export type Refused = "approvalReplaced" | "approvalUnshown" | "approvalNotOffered" | null;
 
-/** A Windows path that says itself where it starts: at the root of a drive, or on a share of a server. */
-const STARTS = /^(?:[a-z]:[\\/]|[\\/]{2}(?!\.+[\\/])[^\\/?]+[\\/](?!\.+(?:[\\/]|$))[^\\/?]+)/i;
-/** What else begins like a share or a device: `\\?\`, `\\.\`, `\??\`, a server without a share. */
-const DEVICE = /^[\\/](?:[\\/]|\?\?[\\/])/;
+// A path of a Windows request, whole. What does not match names no file that is known, whatever is wrong with it:
+//
+//   path    = start [parts]               one that says itself where it starts
+//           | parts | sep [parts]         from the folder of the thread, or the root that folder is under
+//           | drive ":" parts             the same, only when that folder is on the same drive
+//   start   = drive ":" sep | sep sep server sep share (sep | end)
+//   parts   = part { sep {sep} part } {sep}
+//   part    = "." | ".." | name
+//   server  = label { "." label }         and a name; label: letters, digits, "-", "_", "$"
+//   share   = a name of at most 80, without [ ] + = ; , and none of the shares that are no files
+//   name    = 1 to 255 characters, none of < > : " / \ | ? *, no control character or half a character,
+//             no "." or space at the end, not a device
+//   drive   = A to Z, a to z              sep = "\" | "/"
+//
+// Each part is read as it is written, before any step back could take it out of the path.
+// Names: "Naming Files, Paths, and Namespaces" of the Windows documentation; shares: MS-FSCC "Share name", MS-DTYP "UNC".
 
-/** Whether one name of a Windows path is not the name of a file as it is written: a device, a stream, or a name Windows shortens. */
-export const windowsAlias = (name: string): boolean =>
-  /[:<>|?*"]|[. ]$|^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name);
+/** What Windows opens as a device in every folder, also with an ending or with spaces before it. */
+const DEVICE = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$|clock\$) *(?:\.|$)/i;
+const isName = (name: string): boolean =>
+  name.length <= 255 && /^[^\x00-\x1f<>:"/\\|?*\p{Cs}]*[^\x00-\x1f<>:"/\\|?*\p{Cs}. ]$/u.test(name) && !DEVICE.test(name);
+const isServer = (name: string): boolean => isName(name) && /^[\p{L}\p{M}\p{Nd}_$-]+(?:\.[\p{L}\p{M}\p{Nd}_$-]+)*$/u.test(name);
+/** `pipe`, `mailslot` and `IPC$` lead to other programs, not to files. */
+const isShare = (name: string): boolean => isName(name) && name.length <= 80 && !/[[\]+=;,]|^(?:pipe|mailslot|ipc\$)$/i.test(name);
+const areParts = (parts: string): boolean => parts.split(/[\\/]+/).every((part) => part === "" || part === "." || part === ".." || isName(part));
 
-/** The one Windows file a path names. `isAbsolute` is no test for it: it takes a path without its drive, which Node then finds by the folder of the process. */
+/** Whether a Windows path says itself where it starts, at the root of a drive or on a share, and is one as a whole. */
+function isWhole(file: string): boolean {
+  const start = /^(?:[A-Za-z]:[\\/]|[\\/]{2}([^\\/]+)[\\/]([^\\/]+)(?:[\\/]|$))/.exec(file);
+  if (!start) return false;
+  const [root, server, share] = start;
+  return (server === undefined || (isServer(server) && isShare(share))) && areParts(file.slice(root.length));
+}
+
+/** The one Windows file a path names. Node's own reading is no test for it: it finds a path without its drive by the folder of the process, and takes any text for a server and a share. */
 function windowsFile(file: string, folder: string | null): string | null {
-  if (!STARTS.test(file)) {
-    if (DEVICE.test(file) || folder === null || !STARTS.test(folder)) return null;
-    // `C:a.txt` starts in a folder of that drive; only the thread's own is known. `C:` alone is read in two ways.
-    if (/^[a-z]:/i.test(file) && (file.length === 2 || file.slice(0, 2).toLowerCase() !== folder.slice(0, 2).toLowerCase())) return null;
-  }
-  const named = STARTS.test(file) ? path.win32.resolve(file) : path.win32.resolve(folder!, file);
-  return named.slice(path.win32.parse(named).root.length).split("\\").some(windowsAlias) ? null : named;
+  if (isWhole(file)) return path.win32.resolve(file);
+  if (folder === null || !isWhole(folder)) return null;
+  const drive = /^[A-Za-z]:/.exec(file)?.[0] ?? "";
+  const parts = file.slice(drive.length);
+  // `C:a.txt` starts in a folder of that drive; only the thread's own is known. `C:` alone is read in two ways.
+  if (drive && (parts === "" || drive.toLowerCase() !== folder.slice(0, 2).toLowerCase())) return null;
+  // Two separators in front are the start of a share, which was no whole one.
+  return !/^[\\/]{2}/.test(parts) && areParts(parts) ? path.win32.resolve(folder, file) : null;
 }
 
 /** The one file (or folder) a path of a request names, from the folder of its thread; null when that is not certain. */

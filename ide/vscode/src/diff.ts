@@ -8,7 +8,7 @@ import { codexHome } from "../../../desktop/electron/src/bridge";
 import { parseToml } from "../../../desktop/electron/src/toml";
 import { applyForwardChange, applyReverseChange, fullTextRange, moveTargetOf, type FileUpdateChange } from "./diff-patch";
 import { fillText, stringsFor, type Strings } from "./strings";
-import { windowsAlias } from "./answers";
+import { fileNamed } from "./answers";
 import type { ApprovalSession } from "./approvals";
 
 export const BEFORE_SCHEME = "ragon-before";
@@ -16,6 +16,8 @@ export const PROPOSED_SCHEME = "ragon-proposed";
 export const OPEN_DIFF_COMMAND = "ragon.openNativeDiff";
 export const UNDO_TURN_COMMAND = "ragon.undoTurnChanges";
 
+/** The paths of this child are Windows paths. */
+const WINDOWS = process.platform === "win32";
 const MAX_FILES = 32;
 const MAX_TURNS = 8;
 const MAX_TEXT = 256 * 1024;
@@ -124,11 +126,10 @@ function resolveFile(root: string, cwd: string, raw: string): string | null {
   // Reject traversal and editor/Windows aliases before path.resolve can erase them.
   const parts = raw.split(/[\\/]/);
   if (parts.some((part) => part === ".." || /^\.git[. ]*$/i.test(part))) return null;
-  if (process.platform === "win32") {
-    const tail = raw.slice(path.parse(raw).root.length);
-    if (raw.startsWith("\\\\") || tail.split(/[\\/]/).some(windowsAlias)) return null;
-  }
-  const file = diffPathKey(path.resolve(cwd, raw));
+  if (WINDOWS && raw.startsWith("\\\\")) return null;
+  const named = fileNamed(raw, cwd, WINDOWS);
+  if (named === null) return null;
+  const file = diffPathKey(named);
   return relativeInside(root, file) && !file.split(path.sep).some((part) => /^\.git[. ]*$/i.test(part)) ? file : null;
 }
 
@@ -394,11 +395,11 @@ export class DiffSession {
     if (typeof id !== "string") return;
     const key = JSON.stringify([thread, id]);
     if (frame.method === "turn/started") {
-      const cwd = this.placeOf(thread);
-      if (!cwd || !path.isAbsolute(cwd) || relativeInside(this.root, path.resolve(cwd)) === null) return;
+      const cwd = fileNamed(this.placeOf(thread) ?? "", null, WINDOWS);
+      if (cwd === null || relativeInside(this.root, cwd) === null) return;
       if (this.turns.size >= MAX_TURNS) return;
       this.turns.set(key, {
-        id, cwd, items: new Map(), invalid: false, diffRoot: diffRootOf(diffPathKey(path.resolve(cwd))), diff: "", absent: new Set(),
+        id, cwd, items: new Map(), invalid: false, diffRoot: diffRootOf(diffPathKey(cwd)), diff: "", absent: new Set(),
       });
       return;
     }
