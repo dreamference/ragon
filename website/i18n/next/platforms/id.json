@@ -8,7 +8,7 @@
   "platforms.any_heading": "Empat platform node",
   "platforms.any_note": "Memori terpadu 64 GB menjalankan node pemula; 128 GB menjalankan node penuh. Di Linux dan Windows, mesin fisik 32 GB ditolak saat mulai disertai pesan jelas dalam GiB (gunakan mode klien). Mac Apple M5 dengan 32 GB masih dapat dipasang secara manual (install.sh --role node), untuk satu percakapan pendek pada satu waktu, dan mulai dengan peringatan memori kecil, kecuali jika macOS tidak melaporkan ukuran memori atau satu sesi pendek pun tidak muat di memori yang tersedia. Node AMD dan Apple silicon hanya melayani teks serta kode dan menolak permintaan gambar.",
   "platforms.type0": "NVIDIA DGX Spark (memori terpadu 128 GB, Linux, input teks dan gambar)",
-  "platforms.type1": "Mac Apple silicon (M5 Max dan M5 Pro, 64 GB atau 128 GB, macOS 27.2+)",
+  "platforms.type1": "Mac Apple silicon (M3 atau lebih baru dengan 48 GB atau lebih; kecepatan penuh pada M5; macOS 27.2+)",
   "platforms.type2": "Windows 11 di AMD Ryzen AI Max (Strix Halo, 64 GB atau 128 GB)",
   "platforms.type3": "Linux di AMD Ryzen AI Max (Strix Halo, 64 GB atau 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark dan mesin yang kompatibel",

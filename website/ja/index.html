@@ -566,7 +566,7 @@ ragon</code></pre>
 </ul>
 <div class="hardware-list"><h3>4 つのノードプラットフォーム</h3><p>64 GB 統合メモリでエントリーノード、128 GB でフルノードが動作します。Linux と Windows では、物理 32 GB のマシンは起動時に GiB 単位の平易な案内を出して拒否されます（クライアントモードを利用してください）。32 GB の Apple M5 Mac は、手動でなら（install.sh --role node）短い会話を一度に 1 つ扱う用途でインストールでき、メモリ不足の警告付きで起動します。ただし、macOS がメモリ容量を報告しない場合や、短いセッション 1 つすら空きメモリに収まらない場合を除きます。AMD と Apple silicon のノードはテキストとコードのみを扱い画像入力を拒否します。</p><ul>
 <li>NVIDIA DGX Spark（128 GB 統合メモリ、Linux、テキスト・画像入力）</li>
-<li>Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB、macOS 27.2+）</li>
+<li>Apple silicon Mac（M3 以降で 48 GB 以上、M5 でフルスピード、macOS 27.2+）</li>
 <li>AMD Ryzen AI Max 上の Windows 11（Strix Halo、64 GB または 128 GB）</li>
 <li>AMD Ryzen AI Max 上の Linux（Strix Halo、64 GB または 128 GB、Ubuntu 24.04）</li>
 </ul></div>
@@ -611,7 +611,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>よくある質問</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>DGX Spark は必要ですか？</summary><p>DGX Spark がモデルを実行します。Ragon は AMD Ryzen AI Max 搭載 Linux（64 GB または 128 GB）でもモデルを実行します。物理 32 GB マシンは GiB 表示で拒否されます。Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB）と AMD Ryzen AI Max 搭載 Windows 11（Strix Halo、64 GB または 128 GB）はサポートされています。任意の Linux、macOS、Windows 11 PC からクライアント接続できます（Windows は <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell インストールスクリプト</a>を使用）。</p></details>
+<details class="faq-item"><summary>DGX Spark は必要ですか？</summary><p>DGX Spark がモデルを実行します。Ragon は AMD Ryzen AI Max 搭載 Linux（64 GB または 128 GB）でもモデルを実行します。物理 32 GB マシンは GiB 表示で拒否されます。Apple silicon Mac（M3 以降で 48 GB 以上、M5 でフルスピード）と AMD Ryzen AI Max 搭載 Windows 11（Strix Halo、64 GB または 128 GB）はサポートされています。任意の Linux、macOS、Windows 11 PC からクライアント接続できます（Windows は <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell インストールスクリプト</a>を使用）。</p></details>
 <details class="faq-item"><summary>本当に費用はかからないのですか？</summary><p>プログラムもモデルの重みも無料です。Ragon は AGPL のもとでオープンソースです（<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">GitHub で LICENSE を読む</a>）。費用はマシンと、その消費電力だけです。</p></details>
 <details class="faq-item"><summary>マシン以外に何が必要ですか？</summary><p>DGX Spark では DGX OS 7 または Ubuntu 24.04、NVIDIA Container Toolkit 付き Docker、Python 3、Git。AMD Ryzen AI Max の Linux ではファームウェア GPU メモリ確保済みの Ubuntu 24.04 と Docker。Apple silicon Mac では macOS 27.2 以降、AMD Ryzen AI Max の Windows 11 では PowerShell（Docker 不要）。不足項目は <code>ragon-admin host check</code> で確認できます。</p></details>
 <details class="faq-item"><summary>インターネットに何か送信されますか？</summary><p>あなたやアシスタントが要求したものだけです。マシン上で動くプライベート検索サービスを経由した Web 検索と、初回利用時のダウンロードです。<code>/airgapped on</code> にすると、サンドボックス内で実行されるエージェントのコマンドはネットワークを使えず、Web 検索とページ取得もオフになります。すべてが止まるわけではありません。<a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">エアギャップの対象外となるものを確認してください</a>。</p></details>

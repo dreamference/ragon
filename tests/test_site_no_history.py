@@ -313,7 +313,7 @@ def test_platform_and_machine_labels_are_plain_supported_names() -> None:
         (WEBSITE / "i18n" / "next" / "platforms" / "en.json").read_text(encoding="utf-8")
     )
     assert plat_en["platforms.type1"] == (
-        "Apple silicon Mac (M5 Max and M5 Pro, 64 GB or 128 GB, macOS 27.2+)"
+        "Apple silicon Mac (M3 or later with 48 GB or more; full speed on M5; macOS 27.2+)"
     )
     assert plat_en["platforms.type2"] == (
         "Windows 11 on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB)"
@@ -432,3 +432,30 @@ def test_no_result_is_called_in_final_testing(code: str) -> None:
     page = html.unescape((WEBSITE / code / "index.html").read_text(encoding="utf-8"))
     found += [f"built page: {match.group()}" for match in wording.finditer(page)]
     assert not found, "\n".join(found)
+
+
+def test_every_text_on_which_macs_can_be_a_node_says_what_the_installer_accepts() -> None:
+    """The front page named M5 Max and M5 Pro only; install.sh takes more Macs (tracker #3361)."""
+    install = (ROOT / "install.sh").read_text(encoding="utf-8")
+    limits = dict(
+        re.findall(r"^(MAC_(?:FULL_SPEED_CHIP|MIN_CHIP|SLOWER_MIN_GB))=(\d+)", install, re.M)
+    )
+    wanted = (
+        f"M{limits['MAC_MIN_CHIP']}",
+        f"{limits['MAC_SLOWER_MIN_GB']} GB",
+        f"M{limits['MAC_FULL_SPEED_CHIP']}",
+    )
+    texts = {}
+    for folder, key in (("platforms", "platforms.type1"), ("faq", "faq.a1")):
+        for path in sorted((WEBSITE / "i18n" / "next" / folder).glob("*.json")):
+            texts[f"{folder}/{path.name}"] = json.loads(path.read_text(encoding="utf-8"))[key]
+    assert len(texts) == 40
+    for page, mark in (
+        ("docs/index.md", "Apple silicon Macs ("),
+        ("docs/get-started/installation.md", "Apple silicon Macs ("),
+    ):
+        text = " ".join((ROOT / page).read_text(encoding="utf-8").split())
+        texts[page] = text[text.index(mark) :].split(")")[0]
+
+    for name, text in texts.items():
+        assert all(word in text for word in wanted), (name, text)
