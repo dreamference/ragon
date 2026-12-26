@@ -1241,10 +1241,11 @@ def test_a_start_that_fails_before_the_lock_leaves_the_other_starts_list(
         return found
 
     def opening(path, *args, **kwargs):
-        if path.name == "adapter-library.lock":
-            if second != [None]:  # not the other start's own open
-                the_other_start_wins()
-                refused(errno.ENOSPC)
+        if path.name == "adapter-library.lock" and second != [
+            None
+        ]:  # not the other start's own open
+            the_other_start_wins()
+            refused(errno.ENOSPC)
         return real_open(path, *args, **kwargs)
 
     monkeypatch.setattr(pathlib.Path, "exists", exists)

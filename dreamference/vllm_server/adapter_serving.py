@@ -29,7 +29,7 @@ from dreamference.hardware.model_matrix_registry import (
     ENGINE_FEATURE_ADAPTERS,
     ModelMatrixRegistry,
 )
-from dreamference.link_or_copy import NO_SYMLINKS
+from dreamference.link_or_copy import NO_SYMLINKS, hard_link_or_copy
 from dreamference.vllm_server.model_gate_adapters import (
     ENGINE_FIELD,
     ENGINE_RAGON,
@@ -391,12 +391,7 @@ class AdapterServing:
             if not (source.is_relative_to(hub) and target.is_relative_to(folder)):
                 raise OSError(f"{entry['name']}: {relative} is outside the hub")
             target.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                if not os.access(source, os.W_OK):
-                    raise PermissionError("Windows would not delete a read-only link again")
-                target.hardlink_to(source)
-            except OSError:
-                shutil.copyfile(source, target)
+            hard_link_or_copy(target, source)
 
     @classmethod
     def ragon_args(
