@@ -2690,7 +2690,7 @@ async fn a_supervised_nodes_forge_link_needs_the_native_forge_running_with_its_c
     let node_dir = env._dir.0.join("node-dir");
     std::fs::create_dir_all(node_dir.join("node")).unwrap();
     let state = node_dir.join("node").join("sidecars-state.json");
-    let state_dir = node_dir.join("node");
+    let state_dir = Some(node_dir.join("node"));
     env.server.set_supervised(ragon_web_server::node_sidecars::Supervisor { node_dir: node_dir.clone(), state_dir });
     let (_desk_id, desk_secret) = auth::add_device(&env.server.config.state_dir, "desk").unwrap();
     let control_cookie: &'static str = Box::leak(format!("{}={desk_secret}", auth::DEVICE_COOKIE).into_boxed_str());

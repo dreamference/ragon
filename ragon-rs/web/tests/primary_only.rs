@@ -983,6 +983,50 @@ fn a_server_finds_the_sidecars_of_the_service_that_started_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Tracker #2182: a supervisor from before 0.9.12 does not name its state folder. Where the installed
+/// services do not tell which of them it is, its server asked the voice of the service in `node`.
+#[tokio::test]
+async fn a_server_of_an_older_supervisor_asks_no_other_services_voice() {
+    use ragon_remote_node::node_account::{FoundNode, Unsure};
+    use ragon_web_server::node_sidecars::Supervisor;
+    let dir = scratch("older-supervisor");
+    let root = dir.join("root");
+    let node = |name: &str| FoundNode { name: name.into(), program: "/x/ragon".into(), state: root.join(name) };
+    for service in ["node", "two"] {
+        let own = root.join(service);
+        std::fs::create_dir_all(&own).unwrap();
+        let card = format!(r#"[{{"id":"voice","state":"running","port":{}}},{{"id":"forge","state":"running","port":1}}]"#, voice_that_says(service));
+        std::fs::write(own.join(ragon_supervisor::sidecar_run::STATE), card).unwrap();
+    }
+    let several = |nodes| Err(Unsure::Several { reason: "two nodes are installed".into(), nodes });
+    let cases = [
+        ("no service", Ok(None), Some("node")),
+        ("the only one", Ok(Some(Places::only(&root.join("two")))), Some("two")),
+        ("two known ones", several(Some(vec![node("node"), node("two")])), None),
+        ("one is closed", several(None), None),
+        ("no look at them", Err(Unsure::Unread("closed".into())), None),
+    ];
+    for (case, installed, asked) in cases {
+        let server = Server::new(Config::for_test(&dir, dir.join(".ragon"), 3100)).unwrap();
+        let state_dir = primary_only::state_folder(&root, installed).ok();
+        server.set_supervised(Supervisor { node_dir: root.clone(), state_dir });
+        let request = Request::builder().method("POST").uri("/api/transcribe").header(header::HOST, "127.0.0.1:3100");
+        let request = request.header(header::ORIGIN, "http://127.0.0.1:3100").header(header::CONTENT_TYPE, "audio/webm");
+        let mut request = request.header(header::COOKIE, format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session())).body(Body::from("sound")).unwrap();
+        request.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>("127.0.0.1:40000".parse().unwrap()));
+        let answer = server::router(server.clone()).oneshot(request).await.unwrap();
+        let status = answer.status();
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+        let body = String::from_utf8_lossy(&body);
+        match asked {
+            Some(service) => assert!(status == StatusCode::OK && body.contains(&format!(r#""text":"{service}""#)), "{case}: {status} {body}"),
+            None => assert!(status == StatusCode::SERVICE_UNAVAILABLE && body.contains("not running on this node"), "{case}: {status} {body}"),
+        }
+        assert_eq!(server.forge_url().is_some_and(|url| !url.is_empty()), asked.is_some(), "{case}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Sends a recording to be written down; the whole answer.
 fn record(port: u16, cookie: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();

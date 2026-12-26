@@ -32,8 +32,9 @@ const POLL: Duration = Duration::from_millis(250);
 pub struct Supervisor {
     /// `RAGON_NODE_DIR`, with a data folder for each sidecar.
     pub node_dir: PathBuf,
-    /// Its state folder, with [`STATE_FILE`]; one service of several in `node_dir` has its own.
-    pub state_dir: PathBuf,
+    /// Its state folder, with [`STATE_FILE`]; one service of several in `node_dir` has its own. None when
+    /// it is not known which is its: no sidecar is reached then.
+    pub state_dir: Option<PathBuf>,
 }
 
 /// One sidecar as the supervisor reports it.

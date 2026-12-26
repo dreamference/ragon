@@ -382,7 +382,7 @@ impl Server {
     /// the node has none), else the configured one.
     pub fn forge_url(&self) -> Option<String> {
         match self.supervisor.get() {
-            Some(supervisor) => Some(crate::node_sidecars::forge_url(&supervisor.state_dir)),
+            Some(supervisor) => Some(supervisor.state_dir.as_deref().map(crate::node_sidecars::forge_url).unwrap_or_default()),
             None => self.config.forge_url.clone(),
         }
     }
@@ -2028,6 +2028,12 @@ async fn docs_change(
     }
 }
 
+/// Where the voice of `supervisor` listens, started when it was not; None also when its state folder is not known.
+async fn supervised_voice(server: &Server, supervisor: &crate::node_sidecars::Supervisor) -> Option<String> {
+    let state_dir = supervisor.state_dir.as_deref()?;
+    crate::node_sidecars::running_addr(&server.config.launch.ragon, state_dir, "voice", crate::node_sidecars::START_WAIT).await
+}
+
 /// The microphone's recording, turned into text by the speech-to-text service on this machine
 /// (§7). The text goes back to the page, which puts it in the composer; nothing is sent to the model.
 async fn transcribe(State(server): State<Arc<Server>>, request: Request) -> Response {
@@ -2056,7 +2062,7 @@ async fn transcribe(State(server): State<Arc<Server>>, request: Request) -> Resp
     // On a supervised node voice is where the supervisor's state says, once it says running; it may
     // start on demand (a 64 GB node). The recording stays here until then.
     let speech_addr = match server.supervisor.get() {
-        Some(supervisor) => match crate::node_sidecars::running_addr(&server.config.launch.ragon, &supervisor.state_dir, "voice", crate::node_sidecars::START_WAIT).await {
+        Some(supervisor) => match supervised_voice(&server, supervisor).await {
             Some(addr) => addr,
             None => {
                 return json_response(
