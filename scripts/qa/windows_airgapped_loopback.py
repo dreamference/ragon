@@ -29,11 +29,15 @@ STUB = Path(__file__).resolve().parents[2] / ".github" / "scripts" / "stub_model
 PROBE = """
 $ErrorActionPreference = "Continue"
 function Reach($Name, $Family, $Kind, $Address, $Port) {{
+  # Without a socket nothing was asked of the endpoint, so no error here is a refusal.
   try {{
     $Protocol = if ($Kind -eq "Stream") {{ "Tcp" }} else {{ "Udp" }}
     $S = New-Object Net.Sockets.Socket $Family, $Kind, $Protocol
     if ($Family -eq "InterNetworkV6") {{ $S.DualMode = $true }}
-    $S.Connect([Net.IPAddress]::Parse($Address), $Port)
+    $To = [Net.IPAddress]::Parse($Address)
+  }} catch {{ "$Name had no socket: $($_.Exception.GetBaseException().Message)"; return }}
+  try {{
+    $S.Connect($To, $Port)
     $null = $S.Send([Text.Encoding]::ASCII.GetBytes($Name + "`n"))
     Start-Sleep -Milliseconds 200; $S.Close(); "$Name sent"
   }} catch {{
