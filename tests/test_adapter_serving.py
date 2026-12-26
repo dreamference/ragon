@@ -6,6 +6,7 @@ comes from a replaced `docker` call, and the engine behind the gate is a stand-i
 
 import asyncio
 import errno
+import gc
 import hashlib
 import json
 import os
@@ -37,6 +38,7 @@ from dreamference.hardware.model_matrix_registry import (
 )
 from dreamference.vllm_server import adapter_serving, model_gate_service
 from dreamference.vllm_server import model_gate_compat as gate_compat
+from dreamference.vllm_server.adapter_generations import AdapterGenerations
 from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_adapters import (
@@ -1561,6 +1563,18 @@ def test_an_engines_library_stays_whole_from_its_preparation_to_its_removal(
     assert not chosen[0].exists() and published(port=8001).is_file()
 
 
+@pytest.mark.filterwarnings("ignore::ResourceWarning")
+def test_the_hold_on_a_library_is_in_its_starts_answer(verified, ordinary_account):
+    """#2016: nothing but the answer keeps it, so it ends with the answer, released or not."""
+    install()
+    answer = prepare()
+    folder, token = AdapterServing.gate_dir(), answer.library.name
+    assert AdapterGenerations.leased(folder, token)
+    del answer
+    gc.collect()
+    assert not AdapterGenerations.leased(folder, token)
+
+
 def test_a_killed_start_and_a_silent_docker_decide_what_a_sweep_removes(
     verified, ordinary_account, monkeypatch
 ):
@@ -1572,7 +1586,7 @@ def test_a_killed_start_and_a_silent_docker_decide_what_a_sweep_removes(
     code = (
         "import sys, pathlib\n"
         "from dreamference.vllm_server.adapter_generations import AdapterGenerations\n"
-        "AdapterGenerations.lease(pathlib.Path(sys.argv[1]), 'a' * 16)\n"
+        "held = AdapterGenerations.lease(pathlib.Path(sys.argv[1]), 'a' * 16)\n"
         "print('leased', flush=True)\n"
         "sys.stdin.read()\n"
     )
