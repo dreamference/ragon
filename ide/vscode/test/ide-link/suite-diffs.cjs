@@ -107,11 +107,11 @@ exports.run = async function run() {
     await vscode.commands.executeCommand("workbench.action.newGroupRight");
     await open(3);
     await shows([["decline"], ["decline"]], "two diffs of several files, the right one active");
+    await vscode.commands.executeCommand("workbench.action.focusFirstEditorGroup");
+    await shows([["decline"], ["decline"]], "two diffs of several files, the left one active");
     await press(1, "Decline");
     await delay(500);
     assert.deepEqual(answers(), [], "a press that could be for either diff answers nothing");
-    await vscode.commands.executeCommand("workbench.action.focusFirstEditorGroup");
-    await shows([["decline"], ["decline"]], "two diffs of several files, the left one active");
 
     // A diff of one file has an address of its own, and one diff of several files is no longer in doubt.
     await vscode.commands.executeCommand("workbench.action.focusSecondEditorGroup");
