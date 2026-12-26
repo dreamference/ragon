@@ -1351,11 +1351,32 @@ mod tests {
 
         fn set_list(&self, place: &Path, sddl: &str) -> Result<(), String> {
             self.done.borrow_mut().push(place.into());
-            let mut kept = self.kept.borrow_mut();
-            let list = &mut kept.get_mut(place).unwrap().1;
-            // Entries only go: each that stays is spelled in the text.
-            list.entries
-                .retain(|e| sddl.contains(&format!("{:#x};;;{})", e.mask, e.sid)));
+            let (head, entries) = sddl.split_once('(').unwrap_or((sddl, ")"));
+            // Whatever the text names is let in, as on Windows: also somebody who was not before.
+            let entries = entries.trim_end_matches(')').split(")(");
+            let entries = entries.filter(|text| !text.is_empty()).map(|text| {
+                let field: Vec<&str> = text.split(';').collect();
+                let flag = |(name, bit): (&str, u8)| if field[1].contains(name) { bit } else { 0 };
+                Entry {
+                    kind: u8::from(field[0] == "D"),
+                    flags: [
+                        ("OI", 1),
+                        ("CI", 2),
+                        ("NP", 4),
+                        ("IO", 8),
+                        ("ID", INHERITED),
+                    ]
+                    .map(flag)
+                    .iter()
+                    .sum(),
+                    sid: field[5].into(),
+                    mask: u32::from_str_radix(field[2].trim_start_matches("0x"), 16).unwrap(),
+                }
+            });
+            self.kept.borrow_mut().get_mut(place).unwrap().1 = List {
+                protected: head.starts_with("D:P"),
+                entries: entries.collect(),
+            };
             Ok(())
         }
 
@@ -1437,6 +1458,40 @@ mod tests {
                     let node = node.owned(&place, owner);
                     node.refuses(reach(), &[owner, says, &place.display().to_string()]);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn rule_nobody_is_let_in_anew_not_even_the_nodes_own_accounts() {
+        for reach in BOTH {
+            let node = Drawn::new("rule-anew");
+            let (file, sub) = (node.home.join("file"), node.home.join("sub"));
+            // Neither names all three of the node's accounts, and one lets the service only read.
+            let few = |entries: Vec<Entry>| List {
+                protected: true,
+                entries,
+            };
+            let kept = [
+                (
+                    &file,
+                    vec![entry(0, SID_ADMINISTRATORS, FULL), entry(0, SERVICE, READ)],
+                ),
+                (&sub, vec![entry(3, SID_SYSTEM, FULL)]),
+            ];
+            for (place, entries) in &kept {
+                node.kept.borrow_mut().get_mut(*place).unwrap().1 = few(entries.clone());
+                // Closing it is what writes its list anew.
+                node.lets(place, true, entry(0, USERS, READ));
+            }
+            node.prepare(reach()).unwrap();
+            for (place, entries) in kept {
+                assert_eq!(
+                    node.kept.borrow()[place].1,
+                    few(entries),
+                    "{}",
+                    place.display()
+                );
             }
         }
     }
