@@ -33,11 +33,17 @@ from dreamference.advisor import (
     windows_entry,
     windows_stage_load,
 )
-from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAuthorization
+from dreamference.advisor.link_authorization import (
+    GATE_REL,
+    LEFT_OVER,
+    STATE_REL,
+    LinkAuthorization,
+)
 from dreamference.advisor.link_binding import LINK_FILES, NEXT_NAME, PEERS_NAME, LinkBinding
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.private_place import PRIVATE, PrivatePlace
+from dreamference.advisor.purge_record import PurgeRecord
 from dreamference.advisor.serve_only import AdvisorServeOnly
 from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.setup_snapshot import SetupSnapshot
@@ -1770,6 +1776,48 @@ def test_no_failed_read_of_one_entry_ends_the_report(env, monkeypatch, capsys, c
         if other != name and not other.startswith(f"{name}/"):
             assert f" {other} (empty)" in out
     assert "state.json" in out
+
+
+OTHER_READS = ("the record of the purges", "the list behind a link", "the gate of this profile")
+
+
+@pytest.mark.parametrize("case", [(r, f) for r in OTHER_READS for f in FAILURES], ids=", ".join)
+def test_no_other_failed_read_ends_the_report(tmp_path, monkeypatch, case):
+    """#3963: the three reads that the folders of a set-up box do not all have."""
+    read, error = case[0], FAILURES[case[1]]
+    root, behind, gate = tmp_path / "advisor", tmp_path / "behind", Path.home() / GATE_REL
+    for folder in (root / ".setup-other", behind / ".setup-notes"):
+        folder.mkdir(parents=True)
+    link_or_copy(root / "model", behind)
+    (root / "model-purges").write_text("{}")
+    owner, name, path = {
+        "the record of the purges": (PurgeRecord, "read", None),
+        "the list behind a link": (Path, "iterdir", root / "model"),
+        "the gate of this profile": (Path, "lstat", gate),
+    }[read]
+    real, calls = getattr(owner, name), []
+
+    def fails(self):
+        if path is None or self == path:
+            calls.append(self)
+            raise error
+        return real(self)
+
+    monkeypatch.setattr(owner, name, fails)
+    lines = WhatStays(root, root / "model", lambda: tmp_path / "none").lines()
+    assert calls and ".setup-other (empty)" in lines[0]
+    why, vanished = error.strerror or error, isinstance(error, FileNotFoundError)
+    unread = f"it could not be read: {why}"
+    if read == "the record of the purges":
+        assert (
+            ("model-purges" not in lines[0])
+            if vanished
+            else (f"model-purges ({unread})" in lines[0])
+        )
+    elif read == "the list behind a link":
+        assert f"model (a link{'' if vanished else f'; {UNLISTED}: {why}'})" in lines[0]
+    else:
+        assert lines[1:] == ([] if vanished else [f"What stays in {gate} is not known: {unread}."])
 
 
 @pytest.mark.parametrize("failure", list(FAILURES))
