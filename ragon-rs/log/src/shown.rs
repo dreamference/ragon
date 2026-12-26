@@ -62,7 +62,7 @@ pub fn literal(text: &str) -> String {
 
 /// One field of a card: `literal`, on one line.
 pub fn field(text: &str) -> String {
-    literal(text).replace('\n', "\\n")
+    literal(text).replace('\n', "\\n").replace('\t', "\\t")
 }
 
 /// Text of several lines, `literal`, with a mark on each that no field of a card begins with.
@@ -154,6 +154,7 @@ mod tests {
     #[test]
     fn a_field_is_one_line_and_opens_no_block() {
         assert_eq!(field("a\r\nStatus: x\n```\n~~~~"), "a\\r\\nStatus: x\\n\\u{60}\\u{60}\\u{60}\\n\\u{7e}\\u{7e}\\u{7e}\\u{7e}");
+        assert_eq!(field("a\tb"), "a\\tb");
     }
 
     #[test]
