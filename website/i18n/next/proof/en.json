@@ -4,7 +4,7 @@
   "proof.stat1.value": "0",
   "proof.stat1.label": "phone-home connections",
   "proof.stat2.value": "262K",
-  "proof.stat2.label": "tokens of context",
+  "proof.stat2.label": "tokens of context at most",
   "proof.stat3.value": "$0",
   "proof.stat3.label": "per token"
 }

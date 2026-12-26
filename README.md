@@ -241,7 +241,7 @@ The egress check, audit egress, counts the node's outbound connections, and the 
 
 | **0** | **262K** | **$0** |
 |:---:|:---:|:---:|
-| phone-home connections | tokens of context | per token |
+| phone-home connections | tokens of context at most | per token |
 
 <!-- comparison:begin -->
 

@@ -74,7 +74,7 @@ def test_proof_number_strip_has_three_cells_in_order() -> None:
     strings = _strings()
     assert [strings[f"proof.stat{n}.value"] for n in (1, 2, 3)] == ["0", "262K", "$0"]
     assert strings["proof.stat1.label"] == "phone-home connections"
-    assert strings["proof.stat2.label"] == "tokens of context"
+    assert strings["proof.stat2.label"] == "tokens of context at most"
     assert strings["proof.stat3.label"] == "per token"
 
 
