@@ -95,8 +95,18 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What another program does to a file's folder just before that file is written.
+    static MEANWHILE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
 fn write_in_place(file: &Path, text: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    #[cfg(test)]
+    if let Some(meanwhile) = MEANWHILE.get() {
+        meanwhile(file);
+    }
     // Truncating, so the file keeps its ACL.
     std::fs::OpenOptions::new().write(true).truncate(true).open(file)?.write_all(text)
 }
@@ -290,7 +300,116 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[cfg(unix)]
+    /// A folder that is another name of `target`: a symbolic link, on Windows a junction.
+    fn link_folder(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+    }
+
+    const OPEN: &str = r#""proxy_ports":[3128],"allow_local_binding":false"#;
+
+    /// `<root>/p/bob` has just been set up, `<root>/p/alice` was before, and `<root>/elsewhere` holds
+    /// files of the same names that belong to neither.
+    fn two_users(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("ragon-sandbox-share-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        secrets(&root.join("p").join("bob"), FILE);
+        marker(&root.join("p").join("bob"), OPEN);
+        let (alice, elsewhere) = (root.join("p").join("alice"), root.join("elsewhere"));
+        for profile in [&alice, &elsewhere] {
+            secrets(profile, OLD);
+            marker(profile, CLOSED);
+        }
+        (root, alice.join(".ragon"), elsewhere.join(".ragon"))
+    }
+
+    fn texts(home: &Path) -> [String; 2] {
+        [SECRETS_FILE, MARKER_FILE].map(|file| std::fs::read_to_string(file.iter().fold(home.to_path_buf(), |path, part| path.join(part))).unwrap())
+    }
+
+    /// Only one object may be checked and written: between a check of a name and a second look at it,
+    /// the name can come to mean another file (tracker #2833).
+    #[test]
+    fn a_folder_replaced_after_the_check_does_not_move_the_write() {
+        let mut moved = Vec::new();
+        for (name, folder) in [("marker", MARKER_FILE[0]), ("secrets", SECRETS_FILE[0])] {
+            let (root, alice, elsewhere) = two_users(&format!("swap-{name}"));
+            let before = texts(&elsewhere);
+            // Made before: only the renames happen in between.
+            link_folder(&elsewhere.join(folder), &alice.join(format!("{folder}.link")));
+            MEANWHILE.set(Some(|file| {
+                let folder = file.parent().unwrap();
+                let beside = |end: &str| PathBuf::from(format!("{}{end}", folder.display()));
+                // Windows refuses this while a file in the folder is held.
+                if beside(".link").symlink_metadata().is_ok() && std::fs::rename(folder, beside(".aside")).is_ok() {
+                    std::fs::rename(beside(".link"), folder).unwrap();
+                }
+            }));
+            let shared = share(&root.join("p"), &root.join("p").join("bob").join(".ragon"));
+            MEANWHILE.set(None);
+            if texts(&elsewhere) != before {
+                moved.push((name, shared));
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        assert!(moved.is_empty(), "written elsewhere: {moved:?}");
+    }
+
+    #[test]
+    fn a_file_with_a_second_name_elsewhere_is_not_written() {
+        for file in [SECRETS_FILE, MARKER_FILE] {
+            let (root, alice, elsewhere) = two_users(&format!("hard-link{}", file[0]));
+            let before = texts(&elsewhere);
+            let [own, outside] = [&alice, &elsewhere].map(|home| home.join(file[0]).join(file[1]));
+            std::fs::remove_file(&own).unwrap();
+            std::fs::hard_link(&outside, &own).unwrap();
+            let (written, failed) = share(&root.join("p"), &root.join("p").join("bob").join(".ragon"));
+            assert_eq!((written, failed.len()), (0, 1), "{failed:?}");
+            assert_eq!(texts(&elsewhere), before);
+            assert_eq!(texts(&alice)[0], OLD);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn a_marker_that_cannot_be_judged_keeps_the_passwords_back() {
+        let cases: [(&str, fn(&Path, &Path)); 4] = [
+            ("not-json", |alice, _| std::fs::write(alice.join(".sandbox").join("setup_marker.json"), "not json").unwrap()),
+            ("a-folder", |alice, _| {
+                let file = alice.join(".sandbox").join("setup_marker.json");
+                std::fs::remove_file(&file).unwrap();
+                std::fs::create_dir(file).unwrap();
+            }),
+            ("behind-a-link", |alice, elsewhere| {
+                std::fs::remove_dir_all(alice.join(".sandbox")).unwrap();
+                link_folder(&elsewhere.join(".sandbox"), &alice.join(".sandbox"));
+            }),
+            // The marker is not there now, and is again as soon as the link has a target.
+            ("behind-a-dead-link", |alice, elsewhere| {
+                std::fs::remove_dir_all(alice.join(".sandbox")).unwrap();
+                let gone = elsewhere.join("gone");
+                std::fs::create_dir(&gone).unwrap();
+                link_folder(&gone, &alice.join(".sandbox"));
+                std::fs::remove_dir(gone).unwrap();
+            }),
+        ];
+        for (name, change) in cases {
+            let (root, alice, elsewhere) = two_users(name);
+            let before = texts(&elsewhere);
+            change(&alice, &elsewhere);
+            let (written, failed) = share(&root.join("p"), &root.join("p").join("bob").join(".ragon"));
+            assert_eq!((written, failed.len()), (0, 1), "{name}: {failed:?}");
+            assert_eq!(std::fs::read_to_string(alice.join(".sandbox-secrets").join("sandbox_users.json")).unwrap(), OLD, "{name}");
+            assert_eq!(texts(&elsewhere), before, "{name}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
     #[test]
     fn a_marker_behind_a_link_is_not_written_and_that_user_gets_no_passwords() {
         let root = std::env::temp_dir().join(format!("ragon-sandbox-share-marker-link-{}", std::process::id()));
@@ -301,14 +420,13 @@ mod tests {
         let passwords = secrets(&alice, OLD);
         let outside = marker(&elsewhere, CLOSED);
         let before = std::fs::read_to_string(&outside).unwrap();
-        std::os::unix::fs::symlink(elsewhere.join(".ragon").join(".sandbox"), alice.join(".ragon").join(".sandbox")).unwrap();
+        link_folder(&elsewhere.join(".ragon").join(".sandbox"), &alice.join(".ragon").join(".sandbox"));
         assert_eq!(share(&root.join("p"), &bob.join(".ragon")).0, 0);
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), before);
         assert_eq!(std::fs::read_to_string(&passwords).unwrap(), OLD);
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_folder_reached_through_a_link_is_skipped() {
         let root = std::env::temp_dir().join(format!("ragon-sandbox-share-link-{}", std::process::id()));
@@ -318,7 +436,7 @@ mod tests {
         let elsewhere = root.join("elsewhere");
         secrets(&elsewhere, OLD);
         std::fs::create_dir_all(profiles.join("linked")).unwrap();
-        std::os::unix::fs::symlink(elsewhere.join(".ragon"), profiles.join("linked").join(".ragon")).unwrap();
+        link_folder(&elsewhere.join(".ragon"), &profiles.join("linked").join(".ragon"));
         assert!(targets(&profiles, &root.join("admin").join(".ragon"), FILE.as_bytes()).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
