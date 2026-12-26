@@ -632,11 +632,13 @@ pub(crate) fn take(file: File, path: &Path) -> Result<Lock> {
     }
 }
 
-/// Allocate `bytes` on disk, so that they can be given back when the disk is full.
+/// Allocate `bytes` on disk, so that they can be given back when the disk is full. The file is always a new one:
+/// a link or a second name that somebody has put there before the folder was closed goes, and the file behind it
+/// stays as it is.
 pub(crate) fn preallocate(path: &Path, bytes: u64) -> Result<()> {
     let work = || -> io::Result<()> {
-        let file =
-            os::private(OpenOptions::new().create(true).truncate(true).write(true)).open(path)?;
+        remove_file(path)?;
+        let file = os::private(OpenOptions::new().create_new(true).write(true)).open(path)?;
         os::allocate(&file, bytes)?;
         file.sync_all()
     };
@@ -677,6 +679,26 @@ mod tests {
         });
         written.unwrap();
         assert!(!reserve.exists());
+    }
+
+    /// Tracker #1957.
+    #[test]
+    fn the_preallocated_part_is_never_the_file_of_somebody_else() {
+        let folder = tempfile::tempdir().unwrap();
+        let [reserve, other] = ["reserve", "other"].map(|name| folder.path().join(name));
+        fs::write(&other, "theirs").unwrap();
+        fs::hard_link(&other, &reserve).unwrap();
+        preallocate(&reserve, 8192).unwrap();
+        assert_eq!(fs::read_to_string(&other).unwrap(), "theirs");
+        assert_eq!(fs::metadata(&reserve).unwrap().len(), 8192);
+        // Once more, now that it is ours.
+        preallocate(&reserve, 4096).unwrap();
+        assert_eq!(fs::metadata(&reserve).unwrap().len(), 4096);
+        // What cannot be a reserve is refused and kept.
+        fs::remove_file(&reserve).unwrap();
+        fs::create_dir(&reserve).unwrap();
+        preallocate(&reserve, 8192).unwrap_err();
+        assert!(reserve.is_dir());
     }
 
     #[test]

@@ -197,6 +197,24 @@ fn assert_starts(machine: &Machine, version: &str) {
     }
 }
 
+/// Tracker #1957: somebody has put a link into the state folder before the set-up closes it.
+#[cfg(unix)]
+#[test]
+fn the_set_up_does_not_follow_a_link_at_the_name_of_the_preallocated_file() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = linux_node(root.path());
+    let theirs = root.path().join("notes");
+    fs::write(&theirs, "theirs").unwrap();
+    let reserve = machine.layout.state.join("reserve");
+    fs::create_dir_all(&machine.layout.state).unwrap();
+    std::os::unix::fs::symlink(&theirs, &reserve).unwrap();
+    assert_eq!(machine.adopt(true), Ok(Outcome::Restart));
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), "theirs");
+    let made = fs::symlink_metadata(&reserve).unwrap();
+    assert!(made.is_file());
+    assert_eq!(made.len(), machine.layout.reserve_bytes);
+}
+
 /// Rollback was never set up, or all of it is gone again.
 fn assert_untouched(machine: &Machine) {
     assert!(!machine.guarded && !machine.closed && machine.firewall().is_empty());
