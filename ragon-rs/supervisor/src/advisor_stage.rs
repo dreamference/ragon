@@ -448,3 +448,60 @@ fn error(why: &str) -> String {
 fn reply(caller: &mut TcpStream, status: &str, body: &str) -> io::Result<()> {
     write!(caller, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn stalled_input_ends_the_engine_and_names_the_delivery_deadline() {
+        let root = std::env::temp_dir().join(format!("advisor-input-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(RUN)).unwrap();
+        let program = root.join("stage");
+        let body = b"#!/bin/sh\necho $$ > \"$0.pid\"\necho '{\"state\":\"up\"}'\nexec cat >/dev/null\n";
+        std::fs::write(&program, body).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let stage = Stage {
+            half: 1, model: root.clone(), peer: "peer".into(), node: "node".into(),
+            engine: program, build: format!("{:x}", sha2::Sha256::digest(body)),
+            manifest: "model".into(), split: "24".into(),
+        };
+        let path = root.join(STATE);
+        File::create(&path).unwrap();
+        let shared = Arc::new(Shared {
+            said: Mutex::new(("starting".into(), String::new())), asked: Mutex::new(None),
+            engine: Mutex::new(None), busy: Mutex::new(0), callers: AtomicUsize::new(0),
+        });
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let service = scope.spawn(|| {
+                let mut told = Told { path, stage: &stage, last: None };
+                serve(&root, &stage, (0, 0), &|_| None, &stop, &shared, &mut told)
+            });
+            let start = Instant::now();
+            while !shared.up() && !service.is_finished() && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(LOOK_EVERY);
+            }
+            // Hold the writer so a normal question cannot be delivered. No network or model is involved.
+            let writer = lock(&shared.engine);
+            let caller = scope.spawn(|| shared.ask(1, Value::Array(Vec::new()), 1));
+            let start = Instant::now();
+            while !service.is_finished() && start.elapsed() < Duration::from_secs(13) {
+                std::thread::sleep(LOOK_EVERY);
+            }
+            let ended_on_its_own = service.is_finished();
+            let pid = std::fs::read_to_string(root.join("stage.pid")).unwrap_or_default();
+            let alive = !pid.trim().is_empty() && Command::new("kill").args(["-0", pid.trim()]).output().unwrap().status.success();
+            stop.store(true, Ordering::SeqCst);
+            drop(writer);
+            let result = service.join().unwrap();
+            let caller = caller.join().unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
+            assert!(ended_on_its_own && !alive, "engine still running after 13 seconds: exited={ended_on_its_own}, alive={alive}");
+            assert!(result.unwrap_err().contains("10 seconds"));
+            assert!(caller.unwrap_err().contains("10 seconds"));
+        });
+    }
+}
