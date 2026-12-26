@@ -296,7 +296,11 @@ impl GitFolders {
         let common = real(&own, &read(own.join("commondir"))?)?;
         let back = own.join(read(own.join("gitdir"))?.trim());
         if back.file_name() != Some(".git".as_ref())
-            || back.parent().and_then(|dir| dir.canonicalize().ok()).as_deref() != Some(worktree)
+            || back
+                .parent()
+                .and_then(|dir| dir.canonicalize().ok())
+                .as_deref()
+                != Some(worktree)
         {
             return Err(said(format!("{} names another worktree", own.display())));
         }
@@ -779,7 +783,11 @@ pub(crate) mod tests {
         for (exit, waits) in [(Some(0), "0"), (None, "30")] {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            let then = if exit.is_some() { "ping -n 2" } else { "ping -n 31" };
+            let then = if exit.is_some() {
+                "ping -n 2"
+            } else {
+                "ping -n 31"
+            };
             let windows = format!("{behind} & {then} 127.0.0.1 >nul & exit 0");
             let leaves: &[&str] = if cfg!(windows) {
                 &["cmd", "/d", "/c", &windows]
@@ -791,7 +799,12 @@ pub(crate) mod tests {
             let mut spec = RunSpec::new(leaves, &dir, if exit.is_some() { 20 } else { limit });
             spec.disposable = true;
             let out = SystemRunner.run(&spec).unwrap();
-            assert_eq!((out.exit, out.timed_out), (exit, exit.is_none()), "{}", out.output);
+            assert_eq!(
+                (out.exit, out.timed_out),
+                (exit, exit.is_none()),
+                "{}",
+                out.output
+            );
             assert!(dir.join("started").exists(), "it ran");
             std::thread::sleep(Duration::from_millis(3000));
             assert!(!dir.join("late").exists(), "it wrote after the run");

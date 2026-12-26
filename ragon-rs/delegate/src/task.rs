@@ -405,7 +405,9 @@ impl Ledger {
     }
 
     fn in_folder(state: &Path) -> Self {
-        Self { path: state.join("ledger.jsonl") }
+        Self {
+            path: state.join("ledger.jsonl"),
+        }
     }
 
     pub fn append(&self, record: &Value) -> Result<(), String> {
@@ -875,7 +877,10 @@ pub fn execute(
     let ledger = Ledger::in_folder(&state.path);
     let started = std::time::Instant::now();
     let id = new_id();
-    let main = git_dirs.as_ref().ok().map(|dirs| dirs.main().unwrap_or(&dirs.common));
+    let main = git_dirs
+        .as_ref()
+        .ok()
+        .map(|dirs| dirs.main().unwrap_or(&dirs.common));
     let repo_hash = fnv(&main.unwrap_or(&wt).display().to_string());
     let refuse = |why: String| -> Result<TaskResult, String> {
         let _ = ledger.append(&json!({"kind": "task", "id": id, "ts": now(), "class": req.class,
@@ -998,7 +1003,13 @@ pub fn execute(
     }
 
     // 1. The model works.
-    let running = |name: &str| state.path.join("running").join(format!("{name}.pid")).exists();
+    let running = |name: &str| {
+        state
+            .path
+            .join("running")
+            .join(format!("{name}.pid"))
+            .exists()
+    };
     let left = work.left_behind(&running);
     if !left.is_empty() {
         r.notes.push(format!(
@@ -1008,7 +1019,9 @@ pub fn execute(
         ));
     }
     let made = state.folder("tasks").and_then(|tasks| {
-        tasks.make_folder(&id, false).map_err(|e| format!("the folder of the task: {e}"))
+        tasks
+            .make_folder(&id, false)
+            .map_err(|e| format!("the folder of the task: {e}"))
     });
     tri!(made);
     let task_dir = state.path.join("tasks").join(&id);
@@ -1179,7 +1192,8 @@ pub fn execute(
                 Ok(taken_over) => match shown(runner, &wt, &taken) {
                     Ok(()) => {
                         if let Err(e) = taken_over.keep() {
-                            r.notes.push(format!("the changes are in the worktree, but {e}"));
+                            r.notes
+                                .push(format!("the changes are in the worktree, but {e}"));
                         }
                     }
                     Err(e) => {
@@ -3292,7 +3306,10 @@ mod tests {
         });
         std::fs::create_dir_all(w.wt.join("cache/deep")).unwrap();
         link_folder(&w.wt.join("lib"), &w.wt.join("cache/deep/plain"));
-        let r = play(&mut w, &env, &["jobs/ci.yml"], |wt| put(wt, "jobs/ci.yml", "x\n")).unwrap();
+        let r = play(&mut w, &env, &["jobs/ci.yml"], |wt| {
+            put(wt, "jobs/ci.yml", "x\n")
+        })
+        .unwrap();
         assert!(r.pass, "{} {:?}", r.reason, r.notes);
         git_in(&w.wt, &["reset", "-q", "--hard"]);
         link_folder(&w.wt.join("jobs"), &w.wt.join("cache/guarded"));
@@ -3308,7 +3325,10 @@ mod tests {
             .unwrap();
             refused_whole(&w, &r, "excluded", path);
         }
-        let r = play(&mut w, &env, &["lib/plain.sh"], |wt| put(wt, "lib/plain.sh", "x\n")).unwrap();
+        let r = play(&mut w, &env, &["lib/plain.sh"], |wt| {
+            put(wt, "lib/plain.sh", "x\n")
+        })
+        .unwrap();
         assert!(r.pass, "{} {:?}", r.reason, r.notes);
     }
 
@@ -3404,7 +3424,11 @@ mod tests {
                 let kept = all_below(&w.wt).into_iter();
                 let mut kept = kept.filter(|(p, _)| p.to_string_lossy().contains(".ragon-task-"));
                 assert!(kept.any(|(_, held)| held == "x = 0\n"), "{:?}", r.notes);
-                assert!(r.notes.join(" ").contains("is in .ragon-task-"), "{:?}", r.notes);
+                assert!(
+                    r.notes.join(" ").contains("is in .ragon-task-"),
+                    "{:?}",
+                    r.notes
+                );
             }
         }
     }
@@ -3419,7 +3443,10 @@ mod tests {
         let r = play_beside(&mut w, &env, |_| {});
         assert!(r.pass, "{} {:?}", r.reason, r.notes);
         assert_eq!(text(&w.wt, &own), "mine\n");
-        assert!(!w.wt.join("src/deep").exists(), "it went with its last file");
+        assert!(
+            !w.wt.join("src/deep").exists(),
+            "it went with its last file"
+        );
         let left = all_below(&w.wt).into_iter().map(|(path, _)| path);
         let left = left.filter(|p| p.to_string_lossy().contains(".ragon-task-"));
         assert_eq!(left.count(), 1, "only the one that was there");
@@ -3471,7 +3498,10 @@ mod tests {
         // One that is not there is left out: git was told so.
         git_in(&w.wt, &["update-index", "--force-remove", &name]);
         git_in(&w.wt, &["commit", "-q", "-m", "without it"]);
-        git_in(&w.wt, &["update-index", "--skip-worktree", "tests/test_a.py"]);
+        git_in(
+            &w.wt,
+            &["update-index", "--skip-worktree", "tests/test_a.py"],
+        );
         std::fs::remove_file(w.wt.join("tests/test_a.py")).unwrap();
         put(&w.wt, "tests/test_a.py", "x = 0\n");
         let r = play(&mut w, &env, &["src/"], |wt| put(wt, "src/a.py", "x = 1\n")).unwrap();
@@ -3507,7 +3537,11 @@ mod tests {
         let victim = outside.join("worktrees/victim");
         put(&victim, "precious", "mine\n");
         put(&state, "work/old/kept", "mine\n");
-        put(&state, "work/old/a.git-folder", &victim.display().to_string());
+        put(
+            &state,
+            "work/old/a.git-folder",
+            &victim.display().to_string(),
+        );
         put(&state, "work/older/kept", "mine\n");
         put(&state, "running/old.pid", "999999999");
         put(&state, "running/note", "mine\n");
@@ -3528,7 +3562,11 @@ mod tests {
         assert_eq!(all_below(&outside), before.1);
         assert_eq!(text(&state, "work/old/kept"), "mine\n");
         assert_eq!(text(&state, "running/note"), "mine\n");
-        assert!(r.notes.join(" ").contains("whose server was ended"), "{:?}", r.notes);
+        assert!(
+            r.notes.join(" ").contains("whose server was ended"),
+            "{:?}",
+            r.notes
+        );
         assert_eq!(git_in(&w.wt, &["worktree", "list"]).lines().count(), 2);
     }
 
@@ -3553,7 +3591,9 @@ mod tests {
         let base = w.wt.parent().unwrap().to_path_buf();
         put(&w.wt, ".git", "gitdir: ../main/.git/worktrees/wt\n");
         env.open_to_all = vec![base.join("main")];
-        let e = play(&mut w, &env, &["src/"], |_| {}).map(|r| r.reason).unwrap_err();
+        let e = play(&mut w, &env, &["src/"], |_| {})
+            .map(|r| r.reason)
+            .unwrap_err();
         assert!(e.contains("the repository"), "{e}");
         env.open_to_all.clear();
         let r = play(&mut w, &env, &["src/"], |wt| put(wt, "src/a.py", "x = 1\n")).unwrap();
@@ -3561,8 +3601,15 @@ mod tests {
         git_in(&w.wt, &["checkout", "-q", "HEAD", "--", "src"]);
         // Its record names another worktree: which one is meant is unknown.
         put(&base, "main/.git/worktrees/wt/gitdir", "/nowhere/.git\n");
-        let e = play(&mut w, &env, &["src/"], |_| {}).map(|r| r.reason).unwrap_err();
+        let e = play(&mut w, &env, &["src/"], |_| {})
+            .map(|r| r.reason)
+            .unwrap_err();
         assert!(e.contains("is unknown"), "{e}");
-        assert_eq!(std::fs::read_dir(env.state_dir().join("work")).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_dir(env.state_dir().join("work"))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 }

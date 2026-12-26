@@ -305,17 +305,27 @@ mod system {
         FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile, NtSetInformationFile,
     };
     use windows_sys::Win32::Foundation::{
-        HANDLE, RtlNtStatusToDosError, STATUS_DIRECTORY_NOT_EMPTY, UNICODE_STRING,
+        GENERIC_ALL, GENERIC_WRITE, HANDLE, LocalFree, PSID, RtlNtStatusToDosError,
+        STATUS_DIRECTORY_NOT_EMPTY, UNICODE_STRING,
+    };
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+        GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER,
+        TokenUser, WinAnonymousSid, WinAuthenticatedUserSid, WinBuiltinAdministratorsSid,
+        WinBuiltinGuestsSid, WinBuiltinUsersSid, WinInteractiveSid, WinLocalSystemSid, WinWorldSid,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-        FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
-        GetFileInformationByHandle, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, SYNCHRONIZE,
+        FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
+        GetFileInformationByHandle, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, READ_CONTROL, SYNCHRONIZE,
+        WRITE_DAC, WRITE_OWNER,
     };
     use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
     use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     use super::{Folder, Id, Kind, kind_of, single, there};
 
@@ -332,6 +342,7 @@ mod system {
         | FILE_ADD_SUBDIRECTORY
         | FILE_READ_ATTRIBUTES
         | FILE_WRITE_ATTRIBUTES
+        | READ_CONTROL
         | SYNCHRONIZE;
     /// Without the right to delete: while a folder is open it stays where it is.
     const STAYS: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
@@ -556,9 +567,116 @@ mod system {
             self.0.set_permissions(like)
         }
 
-        /// Windows keeps a user's folder from the others by what it inherits.
+        /// Whether it is this user's (or the system's) and not every user's to write.
         pub fn is_own(&self) -> Result<()> {
+            let (mut owner, mut rights) = (null_mut(), null_mut());
+            let mut all = null_mut();
+            // SAFETY: `owner` and `rights` lead into `all`, which `Freed` keeps to the end.
+            let said = unsafe {
+                GetSecurityInfo(
+                    self.0.as_raw_handle() as HANDLE,
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                    &mut owner,
+                    null_mut(),
+                    &mut rights,
+                    null_mut(),
+                    &mut all,
+                )
+            };
+            if said != 0 {
+                return Err(Error::from_raw_os_error(said as i32));
+            }
+            let _all = Freed(all);
+            let system = [WinLocalSystemSid, WinBuiltinAdministratorsSid];
+            if owner.is_null() || !(is_one_of(owner, &system) || is_me(owner)?) {
+                return Err(Error::other("it belongs to another user"));
+            }
+            // Without a list everything is allowed to everyone.
+            if rights.is_null() {
+                return Err(Error::other("every user may write in it"));
+            }
+            // SAFETY: the list is valid, see above.
+            for at in 0..u32::from(unsafe { (*rights).AceCount }) {
+                let mut entry = null_mut();
+                // SAFETY: as above; `entry` leads into the list.
+                if unsafe { GetAce(rights, at, &mut entry) } == 0 {
+                    return Err(Error::last_os_error());
+                }
+                // SAFETY: every entry starts with this header.
+                match unsafe { (*entry.cast::<ACE_HEADER>()).AceType } {
+                    ALLOWS | ALLOWS_IF => {}
+                    DENIES | DENIES_IF => continue,
+                    _ => return Err(Error::other("who may write in it cannot be told")),
+                }
+                let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+                // SAFETY: both kinds that allow start as this one does.
+                let (mask, who) = unsafe { ((*entry).Mask, (&raw mut (*entry).SidStart).cast()) };
+                if mask & WRITES != 0 && is_one_of(who, &EVERYONE) {
+                    return Err(Error::other("every user may write in it"));
+                }
+            }
             Ok(())
+        }
+    }
+
+    const ALLOWS: u8 = 0;
+    const DENIES: u8 = 1;
+    const ALLOWS_IF: u8 = 9;
+    const DENIES_IF: u8 = 10;
+    /// Every right that changes what is in a folder, or who may.
+    const WRITES: u32 = FILE_ADD_FILE
+        | FILE_ADD_SUBDIRECTORY
+        | FILE_DELETE_CHILD
+        | DELETE
+        | WRITE_DAC
+        | WRITE_OWNER
+        | GENERIC_WRITE
+        | GENERIC_ALL;
+    /// The groups every user is in.
+    const EVERYONE: [i32; 6] = [
+        WinWorldSid,
+        WinAuthenticatedUserSid,
+        WinBuiltinUsersSid,
+        WinInteractiveSid,
+        WinBuiltinGuestsSid,
+        WinAnonymousSid,
+    ];
+
+    /// Memory the system gave, given back.
+    struct Freed(*mut c_void);
+
+    impl Drop for Freed {
+        fn drop(&mut self) {
+            // SAFETY: it came from the system and is given back once.
+            unsafe { LocalFree(self.0) };
+        }
+    }
+
+    fn is_one_of(who: PSID, known: &[i32]) -> bool {
+        // SAFETY: `who` is valid while its descriptor is kept.
+        known
+            .iter()
+            .any(|kind| unsafe { IsWellKnownSid(who, *kind) } != 0)
+    }
+
+    fn is_me(who: PSID) -> Result<bool> {
+        let mut token: HANDLE = 0;
+        // SAFETY: plain system calls; the token is closed by `File`, the answer is as aligned as
+        // the structure at its start asks, and its name lies within it.
+        unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(Error::last_os_error());
+            }
+            let _token = File::from_raw_handle(token as _);
+            let mut user = [0u64; 32];
+            let size = std::mem::size_of_val(&user) as u32;
+            let mut used = 0;
+            let to = user.as_mut_ptr().cast();
+            if GetTokenInformation(token, TokenUser, to, size, &mut used) == 0 {
+                return Err(Error::last_os_error());
+            }
+            Ok(EqualSid(who, (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) != 0)
         }
     }
 
@@ -646,6 +764,29 @@ mod tests {
             assert!(at.kind(name).is_err(), "{name:?}");
         }
         assert!(at.kind(&"a".repeat(5000)).is_err(), "no name for nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_every_user_may_write_is_not_ones_own() {
+        let dir = scratch("everyone");
+        let at = Folder::open(&dir).unwrap();
+        at.is_own().unwrap();
+        at.make_folder("below", true).unwrap().is_own().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o777)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let everyone = "*S-1-1-0:(M)";
+            let mut icacls = std::process::Command::new("icacls");
+            let out = icacls.arg(&dir).args(["/grant", everyone]).output();
+            assert!(out.unwrap().status.success());
+        }
+        let e = Folder::open(&dir).unwrap().is_own().unwrap_err();
+        assert!(e.to_string().contains("every user"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
