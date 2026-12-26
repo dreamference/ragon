@@ -1045,6 +1045,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $pin = Get-Content -Raw .github/release-engine-windows.json | ConvertFrom-Json
+          $want = @{}
+          foreach ($p in $pin.files.PSObject.Properties) { $want[$p.Name.ToLowerInvariant()] = $p.Value.ToLowerInvariant() }
+          # Without this program no node can set the Advisor up. Only a dry run may still package the
+          # engine of a release that did not have it.
+          $advisor = 'ragon-advisor-packed.exe'
           # The pin names the release it was signed off for; a release or release candidate (0.9.10,
           # 0.9.10-rc.2) must match it. A dry run carries setup.py's X.Y.Z-dev.<run>, not the
           # release's number, so it packages the pinned engine under its own version and says so.
@@ -1052,14 +1057,11 @@ jobs:
           if ($env:RAGON_VERSION -match '-dev\.') {
             Write-Output "::notice::dry run $($env:RAGON_VERSION): packaging the engine pinned for $($pin.version)"
           } elseif ($pin.version -ne $base) {
-            Write-Output "::error::.github/release-engine-windows.json pins the engine of $($pin.version), not $base"
+            # Both faults at once: a new version number alone would not make such a pin complete.
+            $lacks = if ($want.ContainsKey($advisor)) { '' } else { ", and does not name $advisor, which a release needs" }
+            Write-Output "::error::.github/release-engine-windows.json pins the engine of $($pin.version), not $base$lacks"
             exit 1
           }
-          $want = @{}
-          foreach ($p in $pin.files.PSObject.Properties) { $want[$p.Name.ToLowerInvariant()] = $p.Value.ToLowerInvariant() }
-          # Without this program no node can set the Advisor up. Only a dry run may still package the
-          # engine of a release that did not have it.
-          $advisor = 'ragon-advisor-packed.exe'
           $older = $env:RAGON_VERSION -match '-dev\.' -and [version]$pin.version -lt [version]'0.9.12'
           $without = $older -and -not $want.ContainsKey($advisor)
           if ($without) {
@@ -1075,13 +1077,14 @@ jobs:
           }
           # The staged files: exactly the pinned ones, each with its pinned SHA-256.
           $staged = @(Get-ChildItem -LiteralPath $in -File)
+          $missing = @($pin.files.PSObject.Properties.Name | Where-Object { $staged.Name -notcontains $_ })
+          if ($missing) { Write-Output "::error::$in lacks $($missing -join ', '), which the pin names"; exit 1 }
           foreach ($f in $staged) {
             $key = $f.Name.ToLowerInvariant()
             if (-not $want.ContainsKey($key)) { Write-Output "::error::$in holds $($f.Name), which the pin does not name"; exit 1 }
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash.ToLowerInvariant()
             if ($hash -ne $want[$key]) { Write-Output "::error::$($f.Name) is $hash, the pin is $($want[$key])"; exit 1 }
           }
-          if ($staged.Count -ne $want.Count) { Write-Output "::error::$in holds $($staged.Count) files, the pin names $($want.Count)"; exit 1 }
           $work = Join-Path $env:RUNNER_TEMP 'ragon-engine'
           if (Test-Path $work) { Remove-Item -Recurse -Force $work }
           & ./scripts/package_windows_engine.ps1 -BuildDir $in -Version $env:RAGON_VERSION `
