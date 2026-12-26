@@ -138,6 +138,7 @@ def test_d2_the_gradle_wrapper_jar_matches_its_pin_and_the_build_checks_it_first
 REQUIREMENT_FILES = {
     "build-clients.yml": "build-clients.txt",
     "adapter-sign.yml": "adapter-sign.txt",
+    "mac-preview.yml": "build-clients.txt",
 }
 
 
@@ -166,7 +167,9 @@ def test_d13_the_job_installs_from_a_hashed_requirements_file_only(workflow, req
     assert not re.search(r"pip install \"?(rich|requests|toml|pyyaml|huggingface_hub|ruff)", text)
 
 
-@pytest.mark.parametrize("requirements", [*REQUIREMENT_FILES.values(), "launcher-tests.txt"])
+@pytest.mark.parametrize(
+    "requirements", [*REQUIREMENT_FILES.values(), "launcher-tests.txt", "windows-builder.txt"]
+)
 def test_d13_every_requirement_is_exact_and_hashed(requirements):
     body = (ROOT / ".github" / "ci-requirements" / requirements).read_text()
     entries = re.findall(r"^(\S+) \\\n((?:    --hash=sha256:[0-9a-f]{64}(?: \\)?\n)+)", body, re.M)
