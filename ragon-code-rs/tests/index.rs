@@ -811,6 +811,7 @@ fn scip_go_indexes_offline_and_refuses_a_toolchain_download() {
 
 /// scip-clang from the install or, where nothing installs it (no upstream linux-arm64 build), from
 /// `RAGON_CODE_TEST_SCIP_CLANG` (a path outside the home directory, which the sandbox hides).
+#[cfg(target_os = "linux")]
 fn clang_tools() -> Option<plan::Tools> {
     let tools = plan::Tools::find();
     let scip_clang = tools
@@ -824,7 +825,9 @@ fn clang_tools() -> Option<plan::Tools> {
     })
 }
 
+// Linux only: scip-clang is run under bubblewrap, which only Linux has.
 #[test]
+#[cfg(target_os = "linux")]
 fn scip_clang_gives_exact_definitions_and_references_for_c() {
     let _env = env();
     let Some(tools) = clang_tools() else {

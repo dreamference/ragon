@@ -72,11 +72,20 @@ fn built_ragon() -> Option<PathBuf> {
 #[test]
 fn a_session_start_runs_the_index_session_and_sends_its_block() {
     let Some(ragon) = built_ragon() else { return };
-    let dir = std::env::temp_dir().join(format!("ragon-code-session-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    // The test's own folder, removed when it is dropped.
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
     let (home, work) = (dir.join("home"), dir.join("work"));
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(&work).unwrap();
+    let (runtime, config) = (dir.join("runtime"), dir.join("config"));
+    let (state, cache, tmp) = (dir.join("state"), dir.join("cache"), dir.join("tmp"));
+    for folder in [&home, &work, &runtime, &config, &state, &cache, &tmp] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Stands in for the docs helper, so that no real one or its socket is touched.
+    let docs_stub = dir.join("ragon-docs");
+    std::fs::write(&docs_stub, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&docs_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     // Records `session`'s arguments and directory, and answers `prompt-block`.
     let stub = dir.join("ragon-code");
     let started = dir.join("session-started");
@@ -105,16 +114,18 @@ fn a_session_start_runs_the_index_session_and_sends_its_block() {
         .args(["exec", "--skip-git-repo-check", "-C"])
         .arg(&work)
         .arg("hello")
-        .current_dir(&dir)
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", &home)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("XDG_CONFIG_HOME", &config)
+        .env("XDG_STATE_HOME", &state)
+        .env("XDG_CACHE_HOME", &cache)
+        .env("TMPDIR", &tmp)
         .env("DREAMFERENCE_VLLM_HOST", format!("http://127.0.0.1:{port}"))
         .env("RAGON_CODE_BIN", &stub)
-        .env_remove("DREAMFERENCE_RAGON_CODE_TOOLS")
-        .env_remove("DREAMFERENCE_CONFIG_PATH")
-        .env_remove("CODEX_HOME")
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("CODEX_API_KEY")
-        .env_remove("RAGON_UPSTREAM_TESTS")
+        .env("RAGON_DOCS_BIN", &docs_stub)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(std::fs::File::create(dir.join("stderr")).unwrap())
@@ -149,5 +160,4 @@ fn a_session_start_runs_the_index_session_and_sends_its_block() {
         instructions.contains(&format!("STUB-INDEX-BLOCK for {work}: use the `code_*` tools.")),
         "the index block is not in the instructions"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
