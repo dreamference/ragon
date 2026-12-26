@@ -4333,7 +4333,8 @@ def test_a_release_fleet_bundle_refreshes_incomplete_caches_and_installs_offline
         (cache / "fit.sh").unlink()
         assert FleetBundle.build("release=9.9.9") == cache
         assert FleetBundle.build("release=9.9.9") == cache
-    assert len(downloads) == 2
+    # Each download is two calls: the signed list, then what it names.
+    assert len(downloads) == 4
 
     server = release_server({})
     result = run_install(
