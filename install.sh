@@ -449,6 +449,7 @@ mac_ssh_consent() (
 # nothing that blocks the undo. The file itself stays.
 mac_change_remote_login() (
     local target="$1" lock="$MAC_PREFIX/remote-login.flock" state
+    mac_sound "$MAC_PREFIX" >> "$LOG" || return 1
     { mac_root touch "$lock" && mac_root chmod 0644 "$lock"; } || return 1
     { exec 9< "$lock"; } 2>> "$LOG" || return 1
     lockf -s -t 0 9 2>> "$LOG" || { echo "another installer is changing Remote Login" >> "$LOG"; return 1; }
@@ -683,15 +684,16 @@ free_id() {
 # from $MAC_STATE/.config/dreamference/node-id and advertises the node with it (§4.4); without it
 # nothing is advertised. Written once: clients remember a node by its id.
 mac_node_id() {
-    local dir="$MAC_STATE/.config/dreamference" id
-    id="$($SUDO cat "$dir/node-id" 2>/dev/null < /dev/null | head -n 1 | tr -d '[:space:]')"
+    local id
+    mac_root install -d -m 0755 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/.config" || return 1
+    id="$(mac_file .config size dreamference/node-id)" || return 1
+    if [ -n "$id" ]; then
+        id="$(mac_file .config read dreamference/node-id | head -n 1 | tr -d '[:space:]')" || return 1
+    fi
     if [ -z "$id" ]; then
         id="$({ uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid; } | tr 'A-Z' 'a-z' | tr -d '[:space:]')"
         [ -n "$id" ] || return 1
-        mac_root install -d -m 0755 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/.config" "$dir" \
-            && $SUDO sh -c 'printf "%s\n" "$1" > "$2"' sh "$id" "$dir/node-id" >> "$LOG" 2>&1 < /dev/null \
-            && mac_root chown "$MAC_ROLE_USER:$MAC_ROLE_USER" "$dir/node-id" \
-            && mac_root chmod 0644 "$dir/node-id" || return 1
+        mac_file .config write dreamference/node-id "$id" || return 1
     fi
     printf '%s\n' "$id"
 }
@@ -746,9 +748,7 @@ mac_note_dirs() {  # <root> <path>: the folders of <path> below <root>
     mac_note_new dir "${dirs[@]}"
 }
 mac_record_begin() {
-    local made=0 older=0 lines
-    if mac_absent "$MAC_PREFIX"; then made=1; fi
-    mac_root install -d -m 0755 -o root -g wheel "$MAC_PREFIX" || return 1
+    local older=0 lines
     if mac_absent "$MAC_RECORD"; then
         # A node of a release that kept no record: the uninstaller leaves and names what that release made.
         if ! mac_absent "$MAC_PREFIX/engine" || ! mac_absent "$MAC_PREFIX/bin/ragon"; then older=1; fi
@@ -761,7 +761,7 @@ mac_record_begin() {
         && printf '%s\n' "$lines" | record_put "$MAC_RECORD" $SUDO 2>> "$LOG" || return 1
     MAC_RECORDED=1
     if [ "$older" = 1 ]; then mac_note older - "$MAC_PREFIX" || return 1; fi
-    if [ "$made" = 1 ]; then mac_note dir - "$MAC_PREFIX" || return 1; fi
+    if [ "$MAC_PREFIX_MADE" = 1 ]; then mac_note dir - "$MAC_PREFIX" || return 1; fi
     mac_note root prefix "$MAC_PREFIX" && mac_note root state "$MAC_STATE" && mac_note root library "$MAC_LIBRARY"
 }
 # mac_note_state: the node's folders and what the daemon will write in them.
@@ -813,13 +813,155 @@ mac_note_settings() {
 # Every change outside the home folder goes through "$SUDO" (asked for once), logged.
 mac_root() { $SUDO "$@" >> "$LOG" 2>&1 < /dev/null; }
 
+# Root's own folders: nobody but root may be able to change one, or put another in its place, so every
+# folder from / down is root's, closed to others and no link. What cannot be read is a no. A folder where
+# all may add but only the owner removes (/tmp's) is good on the way to one that is there, not at the end.
+# An access list may refuse, or allow reading; a volume that ignores owners has nothing to trust.
+MAC_SOUND='
+own="$(id -u)" && volumes="$(mount)" && [ -n "$volumes" ] || { echo "the volumes of this Mac cannot be read"; exit 1; }
+no() { printf "%s %s\n" "$at" "$1"; exit 1; }
+for path in "$@"; do
+    at="$path"; shared=0
+    case "$path/" in *//*|*/../*|*/./*|*"
+"*) no "is no plain path" ;; /*) ;; *) no "is no full path" ;; esac
+    at=""; rest="$path"
+    while :; do
+        at="${at%/}/${rest%%/*}"
+        if [ ! -e "$at" ] && [ ! -L "$at" ]; then
+            [ "$shared" = 0 ] || no "is not there yet, and everybody can make it"
+            break
+        fi
+        list="$(LC_ALL=C ls -lden "$at")" && [ -n "$list" ] || no "cannot be read"
+        why="$(printf "%s\n" "$list" | awk -v own="$own" "
+            NR == 1 {
+                kind = substr(\$1, 1, 1); marked = \$1 ~ /[+]\$/
+                if (kind == \"l\") why = \"is a link\"
+                else if (kind != \"d\") why = \"is no folder\"
+                else if (\$3 != 0 && \$3 != own) why = \"belongs to user \" \$3 \", not to root\"
+                else if (substr(\$1, 6, 1) != \"-\" || substr(\$1, 9, 1) != \"-\")
+                    why = substr(\$1, 10, 1) ~ /[tT]/ ? \"shared\" : \"can be changed by others than root\"
+                next
+            }
+            {
+                lines++
+                if (\$(NF - 1) == \"deny\") next
+                bad = \$(NF - 1) != \"allow\"
+                n = split(\$NF, right, \",\")
+                for (i = 1; i <= n; i++)
+                    if (right[i] !~ /^(list|search|read|execute|readattr|readextattr|readsecurity|file_inherit|directory_inherit|limit_inherit|only_inherit)\$/) bad = 1
+                if (bad) listed = \"has an access list that lets others than root change it\"
+            }
+            END {
+                if (NR == 0 || (marked && !lines)) listed = \"has an access list that cannot be read\"
+                print (listed != \"\" && (why == \"\" || why == \"shared\")) ? listed : why
+            }")" || no "cannot be checked"
+        shared=0
+        case "$why" in
+            "") ;;
+            shared) [ "$at" != "$path" ] || no "can be changed by others than root"; shared=1 ;;
+            *) no "$why" ;;
+        esac
+        printf "%s\n" "$volumes" | AT="$at" awk "
+            /[(,] *noowners *[,)]/ && (index(\$0, \" on \" ENVIRON[\"AT\"] \" (\") || index(\$0, \" on /System/Volumes/Data (\")) { bad = 1 }
+            END { exit bad }" || no "is on a volume that ignores owners"
+        [ "$at" != "$path" ] || break
+        if [ "$at" = / ]; then rest="${path#/}"; else rest="${path#"$at"/}"; fi
+    done
+done'
+# mac_sound <folder>...: 0 when they are root's own, else 1 with the reason.
+mac_sound() {
+    local why
+    if why="$($SUDO sh -c "$MAC_SOUND" sh "$@" 2>> "$LOG" < /dev/null)"; then return 0; fi
+    printf '%s\n' "${why:-$1 cannot be checked}"
+    return 1
+}
+# mac_folder <folder>: root's folder, and those that are missing on the way to it.
+mac_folder() {
+    local at="" rest="${1#/}/"
+    mac_sound "$1" >> "$LOG" || return 1
+    while [ -n "$rest" ]; do
+        at="$at/${rest%%/*}"; rest="${rest#*/}"
+        if [ -z "$rest" ] || mac_absent "$at"; then
+            mac_root install -d -m 0755 -o root -g wheel "$at" || return 1
+        fi
+    done
+}
+
+# One installer at a time changes the node: the lock is the kernel's, on an open file, and ends with this
+# process. It comes before the record, and what is beside it is cleaned up only by who holds it.
+MAC_PREFIX_MADE=0  # 1: this run made the folder
+mac_lock() {
+    local lock="$MAC_PREFIX/install.flock"
+    if mac_absent "$MAC_PREFIX"; then MAC_PREFIX_MADE=1; fi
+    mac_folder "$MAC_PREFIX" && mac_root touch "$lock" && mac_root chmod 0644 "$lock" \
+        && { exec 8< "$lock"; } 2>> "$LOG" || fail "$MAC_PREFIX could not be made ready for the node, see $LOG. The node on this Mac is as it was."
+    lockf -s -t 0 8 2>> "$LOG" || fail "another installer is changing the node on this Mac. Run this again when it is done; the node is as it was."
+    mac_root sh -c 'rm -rf "$1/.step" "$1/.step."* "$2/.step."*' sh "$MAC_PREFIX" "$MAC_STATE"
+}
+mac_unlock() { exec 8<&-; }
+
+# The role account can change its own folders at any time, so root opens, makes and gives away nothing in
+# them: that account does it itself, and could do no more there than it can anyway.
+mac_role() { (cd / && sudo -n -u "$MAC_ROLE_USER" -H "$@"); }
+MAC_FILE='
+umask "$2"; cd "$1" || exit 1
+do="$3"; path="$4"
+for file in "$path" "$path.part"; do
+    case "/$file/" in *//*|*/../*|*/./*) printf "%s is no path below %s\n" "$path" "$1" >&2; exit 1 ;; esac
+    at=""; rest="$file/"
+    while [ -n "$rest" ]; do
+        at="$at${rest%%/*}"; rest="${rest#*/}"
+        [ ! -L "$at" ] || { printf "%s/%s is a link; it was not followed\n" "$1" "$at" >&2; exit 1; }
+        at="$at/"
+    done
+done
+folder() { case "$path" in */*) mkdir -p "${path%/*}" ;; esac; }
+case "$do" in
+    size) [ ! -f "$path" ] || wc -c < "$path" | tr -d " " ;;
+    read) cat "$path" ;;
+    drop) rm -f "$path" ;;
+    folder) folder ;;
+    write) folder && printf "%s\n" "$5" > "$path" ;;
+    # A part that root left can be replaced here, not continued.
+    fetch) { [ ! -e "$path.part" ] || [ -w "$path.part" ] || rm -f "$path.part"; } \
+        && curl -fL --retry 3 -C - -o "$path.part" "$5" ;;
+    keep) [ ! -d "$path" ] && mv -f "$path.part" "$path" ;;
+esac'
+# mac_file <node or .config> <what> <path in it> [<text or address>]: as the role account, through no link.
+mac_file() {
+    local mask=027
+    [ "$1" != .config ] || mask=022
+    mac_role sh -c "$MAC_FILE" sh "$MAC_STATE/$1" "$mask" "${@:2}" 2>> "$LOG" < /dev/null
+}
+# An older release downloaded as root and gave the files away at the end, so a download that was stopped
+# is root's. It changes hands in a folder that is closed to the role account, if it is all plain files of
+# root's; else it goes back as it is, and the role account says what it cannot use.
+mac_adopt() {
+    local name step root role odd
+    root="$($SUDO id -u < /dev/null)" && role="$(mac_role id -u < /dev/null)" && [ -n "$root" ] && [ -n "$role" ] || return 1
+    [ "$root" != "$role" ] || return 0
+    for name in model drafter; do
+        [ -n "$($SUDO find "$MAC_STATE/node/$name" -prune -type d -user "$root" 2>/dev/null < /dev/null)" ] || continue
+        step="$($SUDO mktemp -d "$MAC_STATE/.step.XXXXXX" 2>> "$LOG" < /dev/null)" && [ -n "$step" ] \
+            && mac_root mv "$MAC_STATE/node/$name" "$step/$name" || return 1
+        odd="$($SUDO find "$step/$name" \( ! -user "$root" -o ! -type d ! -type f -o -type f -links +1 \) 2>> "$LOG" < /dev/null)" \
+            || odd=unread
+        if [ -z "$odd" ]; then
+            mac_root chown -R "$MAC_ROLE_USER:$MAC_ROLE_USER" "$step/$name" \
+                && mac_root chmod -R u=rwX,g=rX,o= "$step/$name" || return 1
+        fi
+        mac_root mv -h "$step/$name" "$MAC_STATE/node/$name" && mac_root rmdir "$step" || return 1
+    done
+}
+
 # What root installs was downloaded and checked in a folder that the user can change, so root takes a
 # copy into a closed folder of its own, compares that with the signed sums there, and uses only that.
-MAC_STEP="$MAC_PREFIX/.step"
+# The folder is this run's alone.
+MAC_STEP=""
 MAC_STEP_ON=0  # 1: the folder is made, and the sums in it are checked
 MAC_SUMS=""
 mac_step_begin() {
-    mac_root rm -rf "$MAC_STEP" && mac_root mkdir -m 0700 "$MAC_STEP" || return 1
+    MAC_STEP="$($SUDO mktemp -d "$MAC_PREFIX/.step.XXXXXX" 2>> "$LOG" < /dev/null)" && [ -n "$MAC_STEP" ] || return 1
     if [ "$RELEASE_SIGNED" = 1 ]; then
         mac_copy SHA256SUMS && mac_copy SHA256SUMS.sig \
             && printf '%s\n' "$SIGNERS" | $SUDO tee "$MAC_STEP/signers" > /dev/null 2>> "$LOG" || return 1
@@ -832,7 +974,11 @@ mac_step_begin() {
     fi
     MAC_STEP_ON=1
 }
-mac_step_end() { mac_root rm -rf "$MAC_STEP"; MAC_STEP_ON=0; }
+mac_step_end() {
+    MAC_STEP_ON=0
+    [ -n "$MAC_STEP" ] || return 0
+    mac_root rm -rf "$MAC_STEP" && MAC_STEP=""
+}
 mac_copy() { $SUDO sh -c 'umask 077; cat "$1" > "$2"' sh "$WORK/$1" "$MAC_STEP/$1" 2>> "$LOG" < /dev/null; }
 # mac_take <asset>: root's own copy of a download, in $MAC_STEP. The sum is the signed one, or, of a
 # release or bundle without a signature, the one it was checked against (CHECKED_SUMS).
@@ -912,35 +1058,33 @@ mac_model_needed() {  # reads the list on stdin
     echo "$total"
 }
 
-# mac_model_fetch: downloads what is missing into the state folder as root, each file to .part, resumed
+# mac_model_fetch: the role account downloads what is missing into its folder, each file to .part, resumed
 # where a stopped run left it, checked against its sha256 (the Hub's LFS id, the registry's) and only
 # then renamed. A .part that is too big or does not match is removed, so the next run starts it again.
-# Owned by the role account at the end.
 mac_model_fetch() {
     local dir="$MAC_STATE/node" path url sha size got have
     while IFS=$'\t' read -r path url sha size; do
-        if [ "$(mac_size "$dir/$path")" = "$size" ] && { [ "$sha" = - ] || [ "$(mac_sha "$dir/$path")" = "$sha" ]; }; then
+        have="$(mac_file node size "$path")" || return 1
+        if [ "$have" = "$size" ] && { [ "$sha" = - ] || [ "$(mac_file node read "$path" | sha256 /dev/stdin)" = "$sha" ]; }; then
             continue
         fi
         mac_note_dirs "$dir" "$(dirname "$dir/$path")" && mac_note_new data "$dir/$path.part" || return 1
-        mac_root install -d -m 0750 "$(dirname "$dir/$path")" || return 1
-        have="$(mac_size "$dir/$path.part")"
-        if [ -n "$have" ] && [ "$have" -gt "$size" ]; then mac_root rm -f "$dir/$path.part"; fi
+        mac_file node folder "$path" || return 1
+        have="$(mac_file node size "$path.part")" || return 1
+        if [ -n "$have" ] && [ "$have" -gt "$size" ]; then mac_file node drop "$path.part" || return 1; fi
         say "   ↓ $path ($((size / 1048576)) MB)"
-        mac_root curl -fL --retry 3 -C - -o "$dir/$path.part" "$url" || {
+        mac_file node fetch "$path" "$url" >> "$LOG" || {
             # A .part that is already whole answers a resume with an error: it is checked below.
-            [ "$(mac_size "$dir/$path.part")" = "$size" ] || return 1
+            [ "$(mac_file node size "$path.part")" = "$size" ] || return 1
         }
-        [ "$(mac_size "$dir/$path.part")" = "$size" ] || { mac_root rm -f "$dir/$path.part"; return 1; }
-        got="$(mac_sha "$dir/$path.part")"
+        [ "$(mac_file node size "$path.part")" = "$size" ] || { mac_file node drop "$path.part"; return 1; }
+        got="$(mac_file node read "$path.part" | sha256 /dev/stdin)"
         if [ "$sha" != - ]; then
-            [ "$got" = "$sha" ] || { mac_root rm -f "$dir/$path.part"; echo "$path: sha256 $got, expected $sha" >> "$LOG"; return 1; }
+            [ "$got" = "$sha" ] || { mac_file node drop "$path.part"; echo "$path: sha256 $got, expected $sha" >> "$LOG"; return 1; }
         fi
         mac_note file "$got" "$dir/$path" || return 1
-        mac_root mv "$dir/$path.part" "$dir/$path" || return 1
+        mac_file node keep "$path" || return 1
     done
-    mac_root chown -R "$MAC_ROLE_USER" "$dir/model" "$dir/drafter" \
-        && mac_root chmod -R u=rwX,g=rX,o= "$dir/model" "$dir/drafter"
 }
 
 MAC_NODE=0
@@ -1064,7 +1208,7 @@ WORK="$(mktemp -d)"
 KEEPALIVE=""
 MOUNTED=""
 cleanup() {
-    if [ "$MAC_STEP_ON" = 1 ]; then mac_step_end || true; fi
+    if [ -n "$MAC_STEP" ]; then mac_step_end || true; fi
     if [ -n "$MOUNTED" ]; then hdiutil detach "$MOUNTED" -force -quiet 2>/dev/null || true; fi
     rm -rf "$WORK"
     if [ -n "$KEEPALIVE" ]; then kill "$KEEPALIVE" 2>/dev/null || true; fi
@@ -1437,6 +1581,11 @@ https://github.com/$REPO/releases/latest/download/install.sh && bash install.sh\
         ( while kill -0 "$$" 2>/dev/null; do sudo -n -v 2>/dev/null || true; sleep 50; done ) >/dev/null 2>&1 &
         KEEPALIVE=$!
     fi
+fi
+if [ "$MAC_NODE" = 1 ]; then
+    mkdir -p "$LOG_DIR"
+    why="$(mac_sound "$MAC_PREFIX/bin" "$MAC_STATE" "$MAC_LIBRARY/Application Support/Ragon")" \
+        || fail "a node's programs run as root, so they go only where nobody but root can change a folder on the way: $why. Make it root's (\`sudo chown root:wheel\`, \`sudo chmod go-w\`; \`ls -lde\` shows an access list) and run this again. Nothing was installed."
 fi
 
 # "Add to my cluster" of an earlier run on a Mac: done with when the Mac was paired since.
@@ -2329,8 +2478,10 @@ if [ "$MAC_NODE" = 1 ]; then
 
     # The engine and a root-owned ragon: the daemon runs nothing a user can rewrite.
     MAC_BROKEN=""
-    if mac_record_begin && mac_note_new dir "$MAC_PREFIX/bin" && mac_note_new data "$MAC_PREFIX/remote-login.flock" \
-        && mac_root install -d -m 0755 -o root -g wheel "$MAC_PREFIX" "$MAC_PREFIX/bin" \
+    mac_lock
+    if mac_record_begin && mac_note data - "$MAC_PREFIX/install.flock" \
+        && mac_note_new dir "$MAC_PREFIX/bin" && mac_note_new data "$MAC_PREFIX/remote-login.flock" \
+        && mac_folder "$MAC_PREFIX/bin" \
         && mac_step_begin && mac_program ragon \
         && case " $INSTALLED " in
             # The daemon's Admin and supervisor look for it beside its ragon; an older release has none.
@@ -2342,20 +2493,18 @@ if [ "$MAC_NODE" = 1 ]; then
         step failed "ragon for the node daemon: could not copy it into $MAC_PREFIX/bin, see $LOG"
     fi
     engine_version="${ENGINE#ragon-engine-macos-arm64-}"; engine_version="${engine_version%.tar.gz}"
-    staged="$MAC_PREFIX/.engine-$engine_version.new"
-    if mac_root rm -rf "$staged" \
-        && mac_take "$ENGINE" \
+    staged="$MAC_STEP/engine"; engine_dir="$MAC_PREFIX/engine-$engine_version"
+    if mac_take "$ENGINE" \
         && mac_root install -d -m 0755 -o root -g wheel "$staged" \
         && mac_root tar -xzf "$MAC_STEP/$ENGINE" -C "$staged" \
         && mac_note_engine "$staged" \
         && mac_root chown -R root:wheel "$staged" \
-        && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.old" \
-        && { [ ! -e "$MAC_PREFIX/engine-$engine_version" ] \
-            || mac_root mv "$MAC_PREFIX/engine-$engine_version" "$MAC_PREFIX/.engine-$engine_version.old"; } \
-        && mac_root mv "$staged" "$MAC_PREFIX/engine-$engine_version" \
+        && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.new" "$MAC_PREFIX/.engine-$engine_version.old" \
+        && { [ ! -e "$engine_dir" ] || mac_root mv "$engine_dir" "$staged.old"; } \
+        && { mac_root mv "$staged" "$engine_dir" \
+            || { [ ! -e "$engine_dir" ] && mac_root mv "$staged.old" "$engine_dir"; false; }; } \
         && mac_note link "engine-$engine_version" "$MAC_PREFIX/engine" \
-        && mac_root ln -sfn "engine-$engine_version" "$MAC_PREFIX/engine" \
-        && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.old"; then
+        && mac_root ln -sfn "engine-$engine_version" "$MAC_PREFIX/engine"; then
         step done "engine $engine_version in $MAC_PREFIX/engine, checked against SHA256SUMS, root-owned"
     else
         MAC_BROKEN="$MAC_BROKEN engine"
@@ -2366,8 +2515,9 @@ if [ "$MAC_NODE" = 1 ]; then
     # The role account runs the daemon and has no shell; a re-run keeps what exists.
     if mac_account "$MAC_ROLE_USER" "Ragon node" /usr/bin/false "$MAC_STATE/node" \
         && mac_note_state \
-        && mac_root install -d -m 0755 -o root -g wheel "$MAC_STATE" \
-        && mac_root install -d -m 0750 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/node" "$MAC_STATE/node/logs"; then
+        && mac_folder "$MAC_STATE" \
+        && mac_root install -d -m 0750 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/node" \
+        && mac_file node folder logs/x && mac_adopt; then
         step done "account $MAC_ROLE_USER (hidden, no password, no shell) and $MAC_STATE"
     else
         MAC_BROKEN="$MAC_BROKEN account"
@@ -2375,7 +2525,9 @@ if [ "$MAC_NODE" = 1 ]; then
     fi
 
     MAC_MODEL_OK=0
-    if [ "$MODEL" = 1 ]; then
+    if [ "$MODEL" = 1 ] && [ "${MAC_BROKEN#*account}" != "$MAC_BROKEN" ]; then
+        step failed "model: not downloaded without the account $MAC_ROLE_USER; run this again"
+    elif [ "$MODEL" = 1 ]; then
         say "📥 Downloading the model into $MAC_STATE/node (resumable; run this again if it stops) ..."
         if printf '%s\n' "$MODEL_LIST" | mac_model_fetch; then
             MAC_MODEL_OK=1
@@ -2439,6 +2591,7 @@ if [ "$MAC_NODE" = 1 ]; then
         step failed "sidecar daemons: this engine payload has no sidecars/ (search, speech and image search not installed); use a release that packs them"
     fi
 
+    mac_unlock
     # Offer this only once the node can be used, with no pending install failure.
     case " ${STEPS[*]} " in
         *' failed|'*) ;;
