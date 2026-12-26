@@ -127,12 +127,12 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     const withFleetDialog = render(h(AdminShell, { session: admin, transport, modes: null }));
     expect(withFleetDialog).toContain("Run status across canary as one job with one line per node.");
     await controller.confirmPending();
-    expect(calls.at(-1)).toEqual({ node: "primary", action: "fleet.run", inputs: { action: "status", inputs: {}, tag: "canary" } });
+    expect(calls.at(-1)).toEqual({ primary: "primary", node: "primary", action: "fleet.run", inputs: { action: "status", inputs: {}, tag: "canary" } });
     expect(transport.jobs("primary")[0].log).toEqual(["Node 19: status ok", "Node 42: status ok"]);
     controller.setFleetAction("host.check");
     expect(controller.requestFleetRun({ nodes: ["node-19", "node-42"] })).toBe(true);
     await controller.confirmPending();
-    expect(calls.at(-1)).toEqual({ node: "primary", action: "fleet.run",
+    expect(calls.at(-1)).toEqual({ primary: "primary", node: "primary", action: "fleet.run",
       inputs: { action: "host.check", inputs: {}, nodes: ["node-19", "node-42"] } });
     expect(transport.jobs("primary").at(-1)?.log).toEqual(["Node 19: host.check ok", "Node 42: host.check ok"]);
   });
@@ -170,7 +170,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     const confirmClean = render(h(AdminShell, { session: admin, transport, modes: null }));
     expect(confirmClean).toContain("Clean caches on Node 02. User data is untouched.");
     await controller.confirmPending();
-    expect(calls[0]).toEqual({ node: "node-02", action: "storage.clean", inputs: { node: "node-02", kind: "caches" } });
+    expect(calls[0]).toEqual({ primary: "primary", node: "node-02", action: "storage.clean", inputs: { node: "node-02", kind: "caches" } });
     expect(render(h(AdminShell, { session: admin, transport, modes: null }))).not.toContain('data-problem-kind="disk-full"');
 
     // Risky fix (`update.run`) over the overlay receives `stepUp: required`, asks for password, then runs.
@@ -181,10 +181,10 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     expect(stepUpHtml).toContain("This action needs your password again.");
     expect(stepUpHtml).toContain('type="password"');
     await controller.confirmPending("admin-secret");
-    expect(calls[1]).toEqual({ node: "node-02", action: "update.run", inputs: {} });
+    expect(calls[1]).toEqual({ primary: "primary", node: "node-02", action: "update.run", inputs: {} });
     expect(controller.requestFix("backup-failed:node-02")).toBe(true);
     await controller.confirmPending();
-    expect(calls[2]).toEqual({ node: "node-02", action: "backup.now", inputs: { nodes: ["node-02"] } });
+    expect(calls[2]).toEqual({ primary: "primary", node: "node-02", action: "backup.now", inputs: { nodes: ["node-02"] } });
     expect(render(h(AdminShell, { session: admin, transport, modes: null }))).not.toContain('data-problem-kind="update-failed"');
   });
 
@@ -200,12 +200,12 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     expect(calls).toHaveLength(0);
     expect(render(h(AdminShell, { session: admin, transport, modes: null }))).toContain("Add tag night-pool to Node 01.");
     await controller.confirmPending();
-    expect(calls[0]).toEqual({ node: "primary", action: "fleet.tag.set", inputs: { node: "node-01", tag: "night-pool" } });
+    expect(calls[0]).toEqual({ primary: "primary", node: "primary", action: "fleet.tag.set", inputs: { node: "node-01", tag: "night-pool" } });
     expect(controller.snapshot().tags).toContain("night-pool");
 
     expect(controller.requestTagRemove("node-01", "night-pool")).toBe(true);
     await controller.confirmPending();
-    expect(calls[1]).toEqual({ node: "primary", action: "fleet.tag.remove", inputs: { node: "node-01", tag: "night-pool" } });
+    expect(calls[1]).toEqual({ primary: "primary", node: "primary", action: "fleet.tag.remove", inputs: { node: "node-01", tag: "night-pool" } });
     expect(controller.snapshot().tags).not.toContain("night-pool");
   });
 
