@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import power
@@ -35,6 +36,8 @@ def identity(path):
         data[k] for k in ("model", "release", "meter_id", "launch_argv", "sessions", "batch")
     ):
         raise ValueError("missing rig identity")
+    if not 0 < data["close_utc"] - data["open_utc"] <= 12 * 3600:
+        raise ValueError("invalid booking interval")
     return data
 
 
@@ -45,6 +48,8 @@ def complete(path, paths, identity_sha):
 
 
 def collect(args, data, identity_sha):
+    if not data["open_utc"] <= time.time() < data["close_utc"]:
+        raise ValueError("outside booking")
     base = args.out / args.phase
     base.mkdir()
     with replay.request(args.server, "/v1/models") as response:
@@ -70,8 +75,13 @@ def collect(args, data, identity_sha):
 
 def phase_summary(phase, paths, data):
     raw = [[json.loads(line) for line in path.read_text().splitlines()] for path in paths]
+    for journal in raw:
+        for row in journal:
+            finish = row["utc"] + (summarize.elapsed(row) if "end" in row else 0)
+            if not data["open_utc"] <= row["utc"] <= finish <= data["close_utc"]:
+                raise ValueError("record outside booking")
     if phase == "curve":
-        return summarize.seats(raw[0])
+        return {**summarize.seats(raw[0]), "start_utc": min(r["utc"] for r in raw[0])}
     return summarize.power(raw[1], phase, data["meter_id"], raw[0])
 
 
@@ -96,6 +106,8 @@ def report(out, data, identity_sha):
         < hours["one"]["start_utc"]
         < hours["one"]["end_utc"]
         < hours["several"]["start_utc"]
+        < hours["several"]["end_utc"]
+        < result["start_utc"]
     ):
         raise ValueError("power windows overlap or out of order")
     return dict(identity=data, curve=result, wall=hours, annual=summarize.annual(hours))
