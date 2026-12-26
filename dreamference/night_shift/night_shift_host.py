@@ -14,13 +14,17 @@ import re
 import subprocess
 import urllib.request
 from collections.abc import Iterator
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR
 from dreamference.runner.codex_installer import CodexInstaller
 
+# Windows' own taskkill: a bare name is looked up in the working folder before the system's.
+TASKKILL: Final[str] = str(
+    PureWindowsPath(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "taskkill.exe"
+)
 # Environment marker on every process a night run starts, so the run never mistakes its own
 # `ragon exec` sessions for someone working interactively.
 NIGHT_RUN_ENV: Final[str] = "RAGON_NIGHT_RUN"

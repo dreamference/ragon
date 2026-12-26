@@ -1871,7 +1871,7 @@ class AdminRunner:
                 return {"ok": False, "local": True, "refused": kind, "summary": message}
             with contextlib.suppress(ValueError, OSError):
                 AdminJobs.index_record(record)
-            return {"ok": True, "local": True, "record": AdminJobs.present(record)}
+            return {"local": True, **AdminJobs.cancel_answer(record)}
         return {"ok": False, "local": False, "refused": "no_job", "summary": cls._text("no_job")}
 
     @classmethod

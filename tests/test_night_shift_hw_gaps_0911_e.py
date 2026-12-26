@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+from pathlib import PureWindowsPath
 
 import pytest
 
@@ -80,7 +81,11 @@ def test_terminate_without_killpg_uses_taskkill_then_kills(monkeypatch):
     proc = Proc()
     monkeypatch.setattr(night_shift_task_run.subprocess, "run", fake_run)
     _run()._terminate(proc, "unit")
-    assert calls == [["taskkill", "/F", "/T", "/PID", "4242"]]
+    # By its full path: Windows looks for a bare name in the working folder first.
+    assert calls == [[night_shift_task_run.TASKKILL, "/F", "/T", "/PID", "4242"]]
+    program = PureWindowsPath(night_shift_task_run.TASKKILL)
+    assert program.is_absolute()
+    assert program.parts[-2:] == ("System32", "taskkill.exe")
     assert proc.killed and proc.waited
 
 

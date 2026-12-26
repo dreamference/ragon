@@ -1,6 +1,7 @@
-import { realpathSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
-import { describe, expect, it } from "vitest";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Tasks, type TaskEvent } from "./tasks";
 
@@ -117,4 +118,58 @@ describe("Tasks.stop", () => {
     await Promise.all(ids.map(exited));
     expect(tasks.count).toBe(0);
   });
+});
+
+// A `taskkill` in the app's own working folder: Windows looks for a bare name there before PATH.
+describe("Tasks.stop on Windows", () => {
+  const started = process.cwd();
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const folders: string[] = [];
+  const folder = () => {
+    const made = realpathSync(mkdtempSync(path.join(os.tmpdir(), "ragon-tasks-")));
+    folders.push(made);
+    return made;
+  };
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    Object.defineProperty(process, "platform", platform);
+    process.chdir(started);
+    for (const made of folders.splice(0)) rmSync(made, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  it.skipIf(windows)("starts the system's taskkill by its full path, not one of the working folder", async () => {
+    const [root, work] = [folder(), folder()];
+    const said = path.join(root, "said");
+    const program = (name: string) => `#!/bin/sh\necho "${name} $*" >> '${said}'\nkill "$2"\n`;
+    // One file whose name has the backslashes of the Windows path in it.
+    const system = `${root}\\System32\\taskkill.exe`;
+    folders.push(system);
+    writeFileSync(system, program("system"), { mode: 0o755 });
+    for (const name of ["taskkill", "taskkill.exe"]) writeFileSync(path.join(work, name), program("planted"), { mode: 0o755 });
+    process.chdir(work);
+    vi.stubEnv("SystemRoot", root);
+    vi.stubEnv("PATH", `${work}${path.delimiter}${process.env.PATH}`);
+    const { tasks, exited } = make();
+    const id = tasks.run("long", "exec sleep 30", cwd);
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    tasks.stop(id);
+    await exited(id);
+    expect(readFileSync(said, "utf8")).toMatch(/^system \/pid \d+ \/t \/f\n$/);
+  });
+
+  it.runIf(windows)("does not start a taskkill.exe of the working folder", async () => {
+    const work = folder();
+    const planted = path.join(work, "taskkill.exe");
+    // Node itself: it ends at once on taskkill's arguments, and nothing is stopped.
+    copyFileSync(process.execPath, planted);
+    process.chdir(work);
+    const { tasks, exited } = make();
+    const id = tasks.run("long", hold, cwd);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const from = Date.now();
+    tasks.stop(id);
+    await exited(id);
+    expect(Date.now() - from).toBeLessThan(15_000);
+    expect(existsSync(planted)).toBe(true);
+  }, 40_000);
 });

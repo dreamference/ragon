@@ -738,4 +738,4 @@ pub mod node;
 pub mod windows;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::policy::{AdminCatalogue, AdminLists, POLICY_JSON, Policy};
+use super::job_runner::{self, Ending, Files};
 use super::{job_process, telemetry_export};
 
 const MAX_REQUEST_BYTES: usize = 1_048_576;
@@ -215,7 +216,7 @@ pub(super) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<(
     std::fs::rename(&tmp, path)
 }
 
-fn atomic_write_json(path: &Path, value: &Value) -> std::io::Result<()> {
+pub(super) fn atomic_write_json(path: &Path, value: &Value) -> std::io::Result<()> {
     let mut text = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
     text.push(b'\n');
     atomic_write_bytes(path, &text)
@@ -297,6 +298,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     let home = resolve_home_env();
     let mut read_worker = false;
     let mut job_id: Option<String> = None;
+    let mut work_id: Option<String> = None;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -311,6 +313,14 @@ pub fn run_cli(args: &[String]) -> i32 {
                 job_id = Some(val.clone());
                 idx += 2;
             }
+            // What `--job` starts and holds (job_runner.rs).
+            "--work" => {
+                let Some(val) = args.get(idx + 1) else {
+                    return 2;
+                };
+                work_id = Some(val.clone());
+                idx += 2;
+            }
             _ if let Some(val) = args[idx].strip_prefix("--job=") => {
                 job_id = Some(val.to_string());
                 idx += 1;
@@ -318,7 +328,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             _ => return 2,
         }
     }
-    if read_worker && job_id.is_some() {
+    if usize::from(read_worker) + usize::from(job_id.is_some()) + usize::from(work_id.is_some()) > 1 {
         return 1;
     }
     if read_worker {
@@ -329,6 +339,15 @@ pub fn run_cli(args: &[String]) -> i32 {
         return run_read_worker_io(&home, &mut reader, &mut writer);
     }
     if let Some(id) = job_id {
+        return run_job(&home, &id);
+    }
+    if let Some(id) = work_id {
+        if !valid_hex_len(&id, 16)
+            || !read_json_file(&jobs_dir(&home).join(format!("{id}.json"))).is_some_and(|record| is_open(&record))
+        {
+            return 1;
+        }
+        let Ok(_lives) = job_runner::begin(&Files::new(jobs_dir(&home), &id)) else { return 1 };
         return execute_job(&home, &id);
     }
     let mut buf = Vec::new();
@@ -2747,6 +2766,49 @@ fn spawn_detached_job(home: &Path, job_id: &str) {
     let _ = execute_job(home, job_id);
 }
 
+fn is_open(record: &Value) -> bool {
+    matches!(record.get("state").and_then(Value::as_str), Some("queued" | "running"))
+}
+
+/// The job's program: this one again, held by the runner.
+#[cfg(not(test))]
+fn work_command(home: &Path, job_id: &str) -> std::io::Result<Command> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.args(["admin-exec", "--work", job_id]).current_dir(home);
+    Ok(command)
+}
+
+#[cfg(test)]
+fn work_command(home: &Path, _job_id: &str) -> std::io::Result<Command> {
+    Ok(cancel_tests::work(home))
+}
+
+/// `--job`: runs the job's program where a cancel can end it with all that it started, and writes down
+/// the end of one that left no result.
+fn run_job(home: &Path, job_id: &str) -> i32 {
+    if !valid_hex_len(job_id, 16) {
+        return 1;
+    }
+    let rec_path = jobs_dir(home).join(format!("{job_id}.json"));
+    let open = || read_json_file(&rec_path).is_some_and(|record| is_open(&record));
+    let ran = work_command(home, job_id).and_then(|command| job_runner::run(&Files::new(jobs_dir(home), job_id), open, command));
+    let (code, why) = match &ran {
+        Ok(ran) => match ran.code {
+            Some(code) => (code, format!("The job's program ended without a result (exit code {code}).")),
+            None => return 0,
+        },
+        Err(err) => (1, format!("The job's program could not be run: {err}.")),
+    };
+    if let Some(mut record) = read_json_file(&rec_path).filter(is_open) {
+        record["state"] = json!("failed");
+        record["ended"] = json!(now_iso_utc());
+        record["result"] = json!({ "ok": false, "summary": why });
+        let _ = atomic_write_json(&rec_path, &record);
+        let _ = upsert_index_entry(home, &record);
+    }
+    code
+}
+
 pub fn execute_job(home: &Path, job_id: &str) -> i32 {
     if !valid_hex_len(job_id, 16) {
         return 1;
@@ -2856,22 +2918,71 @@ fn job_cancel_with(home: &Path, request: &Value, end: impl FnOnce(&job_process::
     else {
         return refused(BAD_REQUEST_MSG, "request");
     };
+    cancel_job(home, id, || job_runner::end(Files::new(jobs_dir(home), id)), end, atomic_write_json)
+}
+
+/// Ends the job with `end` and marks it with `write`. It is shown as cancelled only when that is written
+/// down; an answer that something failed also says what was stopped by then. A job that no runner holds
+/// is ended through `held` only while the process its `.pid` file names is held (job_process.rs).
+fn cancel_job(
+    home: &Path,
+    id: &str,
+    end: impl FnOnce() -> Result<Ending, String>,
+    held: impl FnOnce(&job_process::Held) -> Result<(), &'static str>,
+    write: impl FnOnce(&Path, &Value) -> std::io::Result<()>,
+) -> Value {
     let rec_path = jobs_dir(home).join(format!("{id}.json"));
     let Some(mut rec) = read_json_file(&rec_path) else {
         return refused(NO_JOB_MSG, "no_job");
     };
-    if matches!(
-        rec.get("state").and_then(Value::as_str),
-        Some("queued" | "running")
-    ) {
-        let process = std::fs::read_to_string(jobs_dir(home).join(format!("{id}.pid"))).ok();
-        if let Err(why) = job_process::stop(process.as_deref(), end) {
-            return refused(why, "not_stopped");
+    let mut did = "The job has ended.".to_string();
+    if is_open(&rec) {
+        let mut ending = match end() {
+            Ok(ending) => ending,
+            Err(why) => return refused(&why, "cancel"),
+        };
+        // No runner has begun (one that is just starting, or one of a version before): nothing is
+        // stopped or called cancelled unless the recorded process is held first.
+        if ending.outcome == job_runner::Outcome::Unproven {
+            let process = std::fs::read_to_string(jobs_dir(home).join(format!("{id}.pid"))).ok();
+            let mut stopped = false;
+            let ended = job_process::stop(process.as_deref(), |one| {
+                stopped = true;
+                held(one)
+            });
+            if let Err(why) = ended {
+                return refused(why, "not_stopped");
+            }
+            ending.outcome = if stopped { job_runner::Outcome::Ended } else { job_runner::Outcome::Gone };
         }
-        rec["state"] = json!("cancelled");
-        rec["ended"] = json!(now_iso_utc());
-        let _ = atomic_write_json(&rec_path, &rec);
-        let _ = upsert_index_entry(home, &rec);
+        did = ending.outcome.did();
+        // It may have finished just before.
+        let Some(latest) = read_json_file(&rec_path) else {
+            return refused(&format!("{did} The record of the job could not be read again, so the job is not marked as cancelled."), "cancel");
+        };
+        rec = latest;
+        if is_open(&rec) {
+            rec["state"] = json!("cancelled");
+            rec["ended"] = json!(now_iso_utc());
+            rec["result"] = match ending.outcome {
+                job_runner::Outcome::Ended => Value::Null,
+                _ => json!({ "summary": format!("The job was cancelled. {did}") }),
+            };
+            let marked = write(&rec_path, &rec).and_then(|()| match read_json_file(&rec_path) {
+                Some(now) if now["state"] == "cancelled" => Ok(()),
+                _ => Err(std::io::Error::other("it does not read back")),
+            });
+            if let Err(err) = marked {
+                return refused(&format!("{did} The job could not be marked as cancelled ({err}), so it is still shown as running. Cancel it again."), "cancel");
+            }
+        }
+        ending.marked();
+    }
+    let listed = load_index(home).into_iter().find(|row| row["id"].as_str() == Some(id));
+    if listed.is_none_or(|row| row["state"] != rec["state"])
+        && let Err(err) = upsert_index_entry(home, &rec)
+    {
+        return refused(&format!("{did} The job has ended, but the list of jobs could not be updated ({err}). Cancel it again."), "cancel");
     }
     json!({ "ok": true, "local": true, "record": scrub_job_record(rec) })
 }
@@ -2964,6 +3075,9 @@ fn job_bundle_op(home: &Path, request: &Value) -> Value {
         "sha256": meta["sha256"],
     })
 }
+
+#[cfg(test)]
+mod cancel_tests;
 
 #[cfg(test)]
 mod tests {

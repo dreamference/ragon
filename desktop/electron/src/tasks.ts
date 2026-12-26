@@ -8,6 +8,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 
+import { taskkillPath } from "../../shared/server";
 import { taskShell } from "./platform";
 
 export interface TaskEvent {
@@ -57,7 +58,7 @@ export class Tasks {
     if (!child?.pid) return;
     // Windows has no process groups to signal: taskkill ends the task's whole tree.
     if (process.platform === "win32") {
-      spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore", windowsHide: true }).on("error", () => child.kill());
+      spawn(taskkillPath(), ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore", windowsHide: true }).on("error", () => child.kill());
       return;
     }
     try {

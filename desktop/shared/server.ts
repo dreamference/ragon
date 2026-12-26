@@ -58,14 +58,18 @@ export function restartDelay(policy: RestartPolicy, attempt: number): number {
   return Math.min(cap, policy.delayMs * 2 ** Math.max(0, attempt - 1));
 }
 
+/** Windows' own taskkill, by its full path: a bare name is looked up in the working folder before PATH. */
+export function taskkillPath(env: NodeJS.ProcessEnv = process.env): string {
+  return `${env.SystemRoot ?? "C:\\Windows"}\\System32\\taskkill.exe`;
+}
+
 /**
  * Ends a Windows process and everything it started; false where that could not be done. Windows has
  * no process groups to signal. Waited for, so the tree is gone when `stop` returns, also as the app
- * quits. taskkill is named by its full path: Node looks in the working folder before PATH.
+ * quits.
  */
 export function taskkillTree(pid: number): boolean {
-  const taskkill = `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\taskkill.exe`;
-  return spawnSync(taskkill, ["/pid", String(pid), "/t", "/f"], { stdio: "ignore", windowsHide: true, timeout: 5000 }).status === 0;
+  return spawnSync(taskkillPath(), ["/pid", String(pid), "/t", "/f"], { stdio: "ignore", windowsHide: true, timeout: 5000 }).status === 0;
 }
 
 /** Ends `child`; where it was started through a shell on Windows, with everything under that shell. */
