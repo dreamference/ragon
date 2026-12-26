@@ -387,7 +387,9 @@ impl Runner for LocalRuntime {
                 let said = result["summary"].as_str().filter(|text| !text.trim().is_empty());
                 return Err(said.map_or_else(unread, |text| ChoicesError::Failed(text.to_owned())));
             };
-            Ok(Some(items.iter().filter_map(|item| item["id"].as_str().map(str::to_owned)).collect()))
+            // One row without its value, and what the node offers is not known.
+            let values: Option<Vec<String>> = items.iter().map(|item| item["id"].as_str().map(str::to_owned)).collect();
+            values.map(Some).ok_or_else(unread)
         })
     }
 
