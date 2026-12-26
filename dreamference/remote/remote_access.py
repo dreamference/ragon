@@ -1041,8 +1041,8 @@ class RemoteAccess:
                 return 1
             if record is not None and RemoteHooks.open_without_name(record):
                 print(
-                    "❌ remote.json has a hooks cleanup record but no hooks name, so the hooks "
-                    "certificate is not renewed: run `ragon-admin remote hooks off`."
+                    "❌ remote.json has a hooks cleanup record but no hooks name, or one of them is "
+                    "malformed, so no hooks certificate is renewed: run `ragon-admin remote hooks off`."
                 )
                 failed = True
             elif record is None or not (

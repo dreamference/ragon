@@ -38,6 +38,8 @@ NO_TERMINAL: Final[str] = "an account's password has to be checked first, at a t
 NO_JSON: Final[object] = object()  # what `_json` answers for no file or no JSON; `null` is JSON
 MAX_DEPTH: Final[int] = 64  # serde_json, `ragon web`'s reader, gives up at 128
 MAX_BITS: Final[int] = 64  # it reads a longer whole number as a float, or not at all
+MAX_DIGITS: Final[int] = 20  # of such a number, with its sign; Python itself refuses thousands
+ODD: Final[object] = object()  # stands for what the file says and a decoded value would not show
 # A node's id, a host name or an address: nothing in it means anything in a JSON pointer.
 PLAIN_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._:%-]+")
 SURROGATE: Final[re.Pattern[str]] = re.compile("[\ud800-\udfff]")
@@ -65,6 +67,8 @@ class PublicWebAccounts:
     @classmethod
     def _plain(cls, value: object, depth: int = 0) -> bool:
         """Whether `ragon web` takes this for JSON too: it refuses what Python lets through here."""
+        if value is ODD:
+            return False
         if isinstance(value, dict | list):
             inner = [*value, *value.values()] if isinstance(value, dict) else value
             return depth < MAX_DEPTH and all(cls._plain(item, depth + 1) for item in inner)
@@ -81,8 +85,21 @@ class PublicWebAccounts:
         def refuse(constant: str) -> None:
             raise ValueError(constant)  # NaN and Infinity, which are no JSON for `ragon web`
 
+        def members(pairs: list[tuple[str, Any]]) -> object:
+            # Of a member given twice only the last is kept, and `ragon web` may refuse the first.
+            found = dict(pairs)
+            return found if len(found) == len(pairs) else ODD
+
+        def whole(digits: str) -> object:
+            return int(digits) if len(digits) <= MAX_DIGITS else ODD
+
         try:
-            value = json.loads(path.read_text(encoding="utf-8"), parse_constant=refuse)
+            value = json.loads(
+                path.read_text(encoding="utf-8"),
+                parse_constant=refuse,
+                parse_int=whole,
+                object_pairs_hook=members,
+            )
         except (OSError, ValueError):
             return NO_JSON
         except RecursionError:

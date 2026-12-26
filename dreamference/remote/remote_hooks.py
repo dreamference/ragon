@@ -34,7 +34,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TypeGuard
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.service_key import is_private_path
@@ -450,20 +450,44 @@ class RemoteHooks:
         return isinstance(settings, dict) and settings.get("enabled") is False
 
     @staticmethod
-    def open_without_name(record: dict[str, Any]) -> bool:
-        """Whether a record without a hooks name has a cleanup record that does not say closed.
+    def _name_of(holder: object, key: str) -> str | None:
+        """The hooks name that `remote.json` or its cleanup record holds; None for anything else."""
+        name = holder.get(key) if isinstance(holder, dict) else None
+        return name if isinstance(name, str) and name else None
+
+    @classmethod
+    def _can_restore(cls, journal: object) -> TypeGuard[dict[str, Any]]:
+        """Whether a cleanup record has all that `off` puts back: what `on` writes, `active` aside."""
+        return (
+            isinstance(journal, dict)
+            and cls._name_of(journal, "name") is not None
+            and isinstance(journal.get("marker"), str)
+            and isinstance(removed := journal.get("removed"), dict)
+            and all(isinstance(item, dict) for item in removed.values())
+        )
+
+    @classmethod
+    def open_without_name(cls, record: dict[str, Any]) -> bool:
+        """Whether a record without a hooks name holds anything that does not say closed.
+
+        A key that is there counts, whatever it holds: an empty list or null is malformed, not absent.
 
         Args:
             record: `remote.json`.
 
         Returns:
-            bool: True for a contradictory record: its certificate is not renewed, and only
-            `hooks off` clears it. A cleanup record that was never active (`on --staging`) is none.
+            bool: True for a contradictory or malformed record: its certificate is not renewed, and
+            only `hooks off` clears it. A whole cleanup record that is not active is none; one that
+            never was (`on --staging`) has no `active`.
         """
-        journal = record.get(JOURNAL)
-        if record.get(RECORD_KEY) or not journal:
+        if cls._name_of(record, RECORD_KEY):
             return False
-        return not isinstance(journal, dict) or bool(journal.get("active"))
+        if RECORD_KEY in record:
+            return True
+        journal = record.get(JOURNAL)
+        return JOURNAL in record and not (
+            cls._can_restore(journal) and journal.get("active", False) is False
+        )
 
     @classmethod
     def confirmed_closed(cls) -> bool:
@@ -712,8 +736,14 @@ class RemoteHooks:
             int: 0 when everything is closed; 1 while anything remains (`off` can be repeated).
         """
         with cls.lock():
-            journal = (RemoteSettings.read() or {}).get(JOURNAL)
-            if journal and not (isinstance(journal, dict) and journal.get("name")):
+            record = RemoteSettings.read() or {}
+            journal = record.get(JOURNAL)
+            broken = journal and not (isinstance(journal, dict) and journal.get("name"))
+            if not cls._name_of(record, RECORD_KEY):  # then only the cleanup record can give it
+                broken = (RECORD_KEY in record or JOURNAL in record) and not cls._name_of(
+                    journal, "name"
+                )
+            if broken:
                 _say("❌ The hooks cleanup record in remote.json is broken; nothing was changed.")
                 return 1
             return cls._off()
@@ -722,7 +752,7 @@ class RemoteHooks:
     def _off(cls) -> int:
         record = RemoteSettings.read() or {}
         journal = record.get(JOURNAL)
-        name = record.get(RECORD_KEY) or (journal and journal.get("name"))
+        name = cls._name_of(record, RECORD_KEY) or cls._name_of(journal, "name")
         if not name:
             _say("The hooks name is not on.")
             return 0
@@ -739,7 +769,9 @@ class RemoteHooks:
                 left.append("the listener's files")
             cls.restart_listener()
         restored = (
-            HooksCertificate.restore(name, journal) if journal else cls._records_are_gone(name)
+            cls._can_restore(journal) and HooksCertificate.restore(name, journal)
+            if journal
+            else cls._records_are_gone(name)
         )
         if not restored:
             left.append("the DNS and CAA records")
@@ -889,8 +921,11 @@ class RemoteHooks:
             journal = current_record.get(JOURNAL)
             if current_record.get(RECORD_KEY) and not journal:
                 _say(f"❌ {current_record[RECORD_KEY]}: {cls.reopen_hint(current_record)}.")
-            if current_record.get(RECORD_KEY) != record.get(RECORD_KEY) or not (
-                isinstance(journal, dict) and journal.get("active")
+            if (
+                current_record.get(RECORD_KEY) != record.get(RECORD_KEY)
+                or not cls._can_restore(journal)
+                or journal["name"] != current_record.get(RECORD_KEY)
+                or journal.get("active") is not True
             ):
                 return False
             return cls._renew(current_record)
