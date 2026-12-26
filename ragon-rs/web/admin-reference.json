@@ -2539,7 +2539,7 @@
      "kind": "model",
      "optional": true,
      "pageOnly": false,
-     "help": "Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, llama-3.3-70b)",
+     "help": "Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, qwen3.8-flash-next-nvfp4-mtp)",
      "helpKey": "server.start.model"
     },
     "port": {
@@ -16020,7 +16020,7 @@
     {
      "name": "--model",
      "dest": "model",
-     "help": "Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, llama-3.3-70b)"
+     "help": "Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, qwen3.8-flash-next-nvfp4-mtp)"
     },
     {
      "name": "--port",

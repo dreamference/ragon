@@ -64,6 +64,7 @@
 /tests/admin_storage_driver.js @dreamference/quality
 /tests/test_admin_storage_browser.py @dreamference/quality
 /tests/test_work_composer_browser.py @dreamference/quality
+/tests/test_browser_turns_built.py                  @dreamference/quality
 /tests/test_browser_runtime_folder.py @dreamference/quality
 /tests/work_composer_driver.js @dreamference/quality
 /tests/test_phone_page_browser.py @dreamference/quality
@@ -1201,6 +1202,7 @@
 /tests/test_release_build_local_session_resume_gate.py  @dreamference/quality
 /tests/test_local_session_resume_built.py               @dreamference/quality
 /tests/test_release_build_messenger_round_trip_gate.py  @dreamference/quality
+/tests/test_release_build_built_ragon_gate.py            @dreamference/quality
 /tests/test_release_build_live_sync_gate.py             @dreamference/quality
 /tests/test_release_build_desk_sandbox_gate.py          @dreamference/quality
 /tests/test_release_build_real_chromium_gate.py          @dreamference/quality

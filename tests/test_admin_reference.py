@@ -20,3 +20,40 @@ def test_docs_admin_reference_matches_the_cli(monkeypatch):
     assert module.generate() == committed, (
         "docs/reference/admin.md is out of date: run `.venv/bin/python scripts/gen_admin_reference.py`"
     )
+
+
+def _help_strings(parser) -> list[str]:
+    """Every help string of the parser and of all its subparsers."""
+    import argparse
+
+    found = []
+    for action in parser._actions:
+        if action.help:
+            found.append(action.help)
+        if isinstance(action, argparse._SubParsersAction):
+            for sub in action.choices.values():
+                found.extend(_help_strings(sub))
+    return found
+
+
+def _named_examples(text: str) -> list[str]:
+    """The names listed after `examples:` in a help text."""
+    import re
+
+    names = []
+    for match in re.finditer(r"examples?: ([^)|\n]+)", text):
+        names.extend(name.strip(" `.") for name in match.group(1).split(","))
+    return [name for name in names if name]
+
+
+def test_models_named_as_examples_in_the_help_and_the_reference_are_in_the_registry():
+    """Bug #3705: the `--model` help offered a model the registry does not have."""
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+
+    texts = _help_strings(DreamferenceCLIController.build_parser())
+    texts.append(pathlib.Path(ROOT, "docs", "reference", "admin.md").read_text(encoding="utf-8"))
+    named = [name for text in texts for name in _named_examples(text)]
+    assert named, "the --model help names no example models any more; adjust this test"
+    unknown = sorted({name for name in named if name not in ModelMatrixRegistry.MATRIX})
+    assert not unknown, f"examples that the model registry does not list: {unknown}"
