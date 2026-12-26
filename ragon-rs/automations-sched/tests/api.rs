@@ -1732,6 +1732,32 @@ async fn a_run_accepted_as_the_scheduler_ends_is_not_lost() {
     }
 }
 
+// Bug #2682: the same while the queue can neither be read nor written: the request ends with a record that says so.
+#[tokio::test]
+async fn a_run_accepted_while_the_queue_cannot_be_read_has_its_record_after_the_end() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    let root = home.join("ragon-automations");
+    std::fs::create_dir_all(root.join("queue.json")).unwrap();
+    let (prepared, api) = ragon_automations_sched::serve::prepare_on("linux", home.clone(), home.clone(), Arc::new(|| false));
+    let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
+    assert_eq!(ask(&api, "POST", "/api/automations", paused("was-paused")).status, 201);
+    let answer = ask(&api, "POST", "/api/automations/was-paused/run", Value::Null);
+    assert_eq!(answer.status, 202, "{:?}", answer.body);
+    handle.stop();
+    let mut left = 500;
+    while ragon_automations_sched::host::scheduler_runs(&root) {
+        left -= 1;
+        assert!(left > 0, "the scheduler does not end");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(root.join("queue.json").is_dir());
+    let record = std::fs::read_to_string(root.join(format!("was-paused/runs/{}.json", answer.body["run_id"].as_str().unwrap()))).expect("a record of the accepted run");
+    let record: Value = serde_json::from_str(&record).unwrap();
+    assert_eq!((&record["state"], &record["archived"]), (&json!("skipped"), &json!(false)), "{record}");
+    assert!(record["error"].as_str().is_some_and(|why| why.contains("queue.json")), "{record}");
+}
+
 // Bug #2661: a scheduler that has ended is admitted no more: nothing is saved, resumed or accepted to run.
 #[tokio::test]
 async fn windows_says_nothing_runs_again_once_the_scheduler_has_ended() {

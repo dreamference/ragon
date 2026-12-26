@@ -2489,6 +2489,30 @@ fn an_automation_file_that_cannot_be_read_for_a_moment_loses_neither_a_request_n
 }
 
 #[test]
+fn a_waiting_run_whose_record_cannot_be_read_waits_until_it_can() {
+    for ran in [true, false] {
+        let mut rig = rig(HOURLY);
+        rig.machine.running = 1;
+        rig.control.request_run("watch", "run-first");
+        rig.tick(T0 + MIN);
+        if ran {
+            let mut record = RunRecord::skipped("run-first".to_string(), "watch", T0 + MIN, T0 + MIN, Some("box-a".to_string()), "node busy");
+            record.state = RunState::Done;
+            rig.store.save_run(&record).unwrap();
+        }
+        let path = rig.store.run_record_path("watch", "run-first");
+        let aside = put_aside(&path);
+        rig.machine.running = 0;
+        rig.tick(T0 + 2 * MIN);
+        assert!(rig.machine.started.is_empty(), "ran {ran}: nobody knows yet whether it ran");
+        put_back(&path, &aside);
+        rig.tick(T0 + 3 * MIN);
+        assert_eq!(rig.machine.started.len(), usize::from(!ran), "ran {ran}");
+        assert_eq!(rig.records().len(), 1, "ran {ran}");
+    }
+}
+
+#[test]
 fn an_interrupted_run_whose_record_cannot_be_read_at_the_start_is_closed_later() {
     let mut rig = rig(HOURLY);
     rig.control.request_run("watch", "run-cut");
