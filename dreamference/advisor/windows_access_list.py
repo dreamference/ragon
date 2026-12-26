@@ -17,7 +17,9 @@ CHANGES: Final = "0x1301bf"  # read, write, execute and delete
 READS_AND_WRITES: Final = "0x12019f"
 # `READS` in two parts, for a folder that is the user's. Windows adds up what the entries of an account
 # allow. Neither part is a right that a tool writes (read is 0x120089, execute 0x1200a0), so the two
-# show by themselves that setup made them.
+# are the mark that a removal goes by. They are no proof of who wrote them: equal ones that somebody
+# wrote by hand go too. Nobody loses an access by that, for they name only the service's account,
+# which goes with the service.
 _READS_IN_TWO: Final = ("0x120081", "0x1200a8")
 # Of each kind there is one for all rights, one for one property (O) and one on a condition (X, Z).
 _DENIES: Final = ("D", "OD", "XD")
