@@ -363,6 +363,18 @@ fn node_still_due(
         || node_lacks_exporter(node, tag) && exporter
 }
 
+/// What the node in a copy of the installed version lacks of its own release: the telemetry exporter, and,
+/// for a Windows node (its programs in `bin`), the sidecars. With a copy kept (`ragon update
+/// --set-up-rollback`) the node's old folder is not the install, so this is the only node to look at.
+fn copy_lacks(node: &Path) -> (bool, bool) {
+    let bin = node.join("bin");
+    if !bin.is_dir() {
+        return (!node.join(EXPORT_COMMAND).is_file(), false);
+    }
+    let sidecars = crate::node_update::described_sidecars(&bin).map_or(true, |(ids, _)| ids.is_empty());
+    (!bin.join(format!("{EXPORT_COMMAND}.exe")).is_file(), sidecars)
+}
+
 fn say_current(decision: &Decision, latest: &str) {
     match decision {
         Decision::UpToDate => println!("✅ Ragon {latest} is the latest release."),
@@ -1166,11 +1178,17 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         test_before_version();
         mend_version(install_dir, &exe_name, named).await;
     }
+    // The copy is of the running version, so it is looked at only when that is the latest release.
+    let (copy_exporter, copy_sidecars) = stage
+        .and_then(Path::parent)
+        .map(|copy| copy.join("node"))
+        .filter(|node| version_decision == Decision::UpToDate && node.is_dir())
+        .map_or((false, false), |node| copy_lacks(&node));
     if should_short_circuit_before_manifest(
         &version_decision,
         sibling_missing,
         app.is_some(),
-        has_node(&node),
+        has_node(&node) || copy_exporter || copy_sidecars,
     ) {
         say_current(&version_decision, latest);
         return Ok(None);
@@ -1236,7 +1254,8 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
 
     // The node kept for the signed sums: on the release without sidecars or the exporter, it is updated
     // only when the release has them: one without would be installed again in every run.
-    let lacks_exporter = mac.as_ref().is_some_and(|mac| !mac_node_older(mac, tag))
+    let lacks_exporter = copy_exporter
+        || mac.as_ref().is_some_and(|mac| !mac_node_older(mac, tag))
         || node
             .as_ref()
             .is_some_and(|node| node_lacks_exporter(node, tag));
@@ -1244,7 +1263,12 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     let node = node.filter(|node| node_still_due(node, tag, &assets, &all_sums, exporter));
     let mac = mac.filter(|mac| mac_node_older(mac, tag) || exporter);
     let has_node = |node: &Option<crate::node_update::NodeInstall>| node.is_some() || mac.is_some();
-    if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), has_node(&node)) {
+    let sidecar_archive = crate::node_update::sidecar_asset(tag);
+    let copy_due = copy_exporter && exporter
+        || copy_sidecars
+            && (assets.contains_key(sidecar_archive.as_str())
+                || parse_sums(&String::from_utf8_lossy(&all_sums)).contains_key(&sidecar_archive));
+    if should_short_circuit_before_manifest(&version_decision, sibling_missing, app.is_some(), has_node(&node) || copy_due) {
         say_current(&version_decision, latest);
         return Ok(None);
     }
@@ -1287,10 +1311,10 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
                 "⬆️  Ragon {latest} is missing {missing_command}; installing release {tag}"
             );
             binaries_due = true;
-        } else if app.is_none() && !has_node(&node) && !mirror_wanted {
+        } else if app.is_none() && !has_node(&node) && !mirror_wanted && !copy_due {
             println!("✅ Ragon {latest} is the latest release.");
             return Ok(None);
-        } else if app.is_none() && !has_node(&node) {
+        } else if app.is_none() && !has_node(&node) && mirror_wanted {
             println!("⬆️  Ragon {latest} has no plugin mirror; adding the release's {PLUGIN_MIRROR_ASSET}");
         } else {
             println!(
@@ -1298,6 +1322,11 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
                 if has_node(&node) { "the node" } else { "the desktop app" }
             );
         }
+    }
+
+    if copy_due {
+        println!("⬆️  the node is on {latest} without all of its programs; installing the release's again");
+        binaries_due = true;
     }
 
     // The desktop app, downloaded and checked against the signed SHA256SUMS with everything else,
@@ -4546,6 +4575,18 @@ mod tests {
         assert_eq!(sums.get("ragon-x.gz").map(String::as_str), Some("abcd"));
         assert_eq!(sums.get("other.gz").map(String::as_str), Some("ef01"));
         assert_eq!(sums.len(), 2);
+    }
+
+    #[test]
+    fn a_windows_node_in_the_copy_is_seen_without_its_exporter_or_sidecars() {
+        let copy = tempfile::tempdir().unwrap();
+        let node = copy.path().join("node");
+        std::fs::create_dir_all(node.join("bin/sidecars")).unwrap();
+        assert_eq!(copy_lacks(&node), (true, true));
+        std::fs::write(node.join("bin").join(format!("{EXPORT_COMMAND}.exe")), "x").unwrap();
+        assert_eq!(copy_lacks(&node), (false, true));
+        std::fs::write(node.join("bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        assert_eq!(copy_lacks(&node), (false, false));
     }
 
     #[test]

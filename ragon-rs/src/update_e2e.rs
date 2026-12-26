@@ -961,6 +961,71 @@ mod through_the_record {
         assert_eq!(version_of(&node.at("generations").join(OLD).join("node")), OLD);
     }
 
+    /// A Mac node on the client's own release without its telemetry exporter, on a machine that keeps its
+    /// previous version: the update changes the copy, so it is the copy's node that is looked at (#3731).
+    #[test]
+    fn a_mac_node_in_the_copy_gets_the_exporter_its_release_has() {
+        const MAC: &str = "aarch64-apple-darwin";
+        let mut node = Node::installed();
+        let prefix = node.at("node");
+        for folder in ["bin", "engine-0.9.10"] {
+            std::fs::create_dir_all(prefix.join(folder)).unwrap();
+        }
+        std::fs::write(prefix.join("bin/ragon"), program(&format!("ragon {OLD}"))).unwrap();
+        std::fs::set_permissions(prefix.join("bin/ragon"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(prefix.join("engine-0.9.10/server"), OLD).unwrap();
+        symlink("engine-0.9.10", prefix.join("engine")).unwrap();
+        node.node = Some(prefix);
+        node.adopt();
+
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("server"), OLD).unwrap();
+        let tar = std::process::Command::new("tar").args(["-czf", "-", "-C"]).arg(folder.path()).arg("server").output().unwrap();
+        let tag = format!("v{OLD}");
+        let release = |exporter: bool| {
+            let mut assets: Vec<(String, Vec<u8>)> = vec![
+                (format!("ragon-{MAC}.gz"), gz(&program(&format!("ragon {OLD}")))),
+                (format!("{CODE_MODE_HOST}-{MAC}.gz"), gz(&program("code mode host"))),
+                (format!("{RESCUE_COMMAND}-{MAC}.gz"), gz(&rescue_program())),
+            ];
+            if exporter {
+                assets.push((format!("{EXPORT_COMMAND}-{MAC}.gz"), gz(&program("the release's exporter"))));
+            }
+            let sums = |assets: &[(String, Vec<u8>)]| -> String { assets.iter().map(|(name, body)| format!("{}  {name}\n", hex_sha256(body))).collect() };
+            let of_target = sums(&assets);
+            assets.push((format!("ragon-{MAC}.sha256sums"), of_target.into_bytes()));
+            assets.push((crate::mac_node_update::engine_asset(&tag), tar.stdout.clone()));
+            let signed = sums(&assets);
+            publish(&tag, false, &node.key, assets, signed)
+        };
+        let update = |release: Served| {
+            let source = ReleaseSource {
+                api: release.api,
+                install_dir: Some(node.at("share/ragon/bin")),
+                extra_keys: parse_keys_for_test(&node.key),
+                offer_prerelease: false,
+                running: Some(OLD),
+                here: Some(node.here()),
+                app_running: || false,
+                target: Some(MAC.into()),
+                mac_node: None,
+            };
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(update_release_from(source))
+        };
+
+        // A release without the exporter changes nothing.
+        let before = node.files();
+        update(release(false)).unwrap();
+        assert_eq!(node.files(), before);
+
+        update(release(true)).unwrap();
+        let again = node.at("generations").join(format!("{OLD}-2"));
+        assert_eq!(std::fs::read(again.join("node").join(EXPORT_COMMAND)).unwrap(), program("the release's exporter"));
+        let kept = node.kept();
+        update(release(true)).unwrap();
+        assert_eq!(node.kept(), kept, "the second run found something due");
+    }
+
     /// `ragon-admin` typed by a person and the desktop app both start at an old path, where the fence keeps
     /// the version of the set-up (§7 of the spec).
     #[test]
