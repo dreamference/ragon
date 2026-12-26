@@ -212,6 +212,11 @@ NAMED_COMMIT = re.compile(
     r"(?P<commit>[0-9a-f]{40}|[0-9a-f]{7,39}(?=[…`\"]))(?![0-9a-f])"
 )
 
+# What a document records of the past: a commit that was right then and that the Hub no longer has.
+HISTORY = {
+    ("docs/dev/flash-next-feasibility.md", "6c01ac378d22f6652c9f392c87700496eca8e5dc"),
+}
+
 
 def commits_named_beside(text: str, repos: set[str]) -> list[tuple[int, str, str]]:
     """Each (line, repository, commit) of `text`, for a commit that follows the name of one of `repos`."""
@@ -244,7 +249,7 @@ def test_every_place_that_names_a_pinned_models_commit_names_the_registrys():
         name = path.relative_to(ROOT).as_posix()
         for line, repo, commit in commits_named_beside(path.read_text("utf-8"), set(pins)):
             seen.add(repo)
-            if not pins[repo].startswith(commit):
+            if not pins[repo].startswith(commit) and (name, commit) not in HISTORY:
                 wrong.append(f"{name}:{line}: {repo} at {commit}")
     assert seen == set(pins), "a pinned model whose commit no file names: the search is broken"
     assert not wrong, "\n".join(wrong)
