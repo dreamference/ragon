@@ -72,7 +72,7 @@ The closed list of operations is `def`, `refs`, `callers`, `impl`, `outline` (`n
 
 ## The exact tools: `run_test`, `git_log`, `diff_stat`
 
-Same discipline as `lookup` (`ragon-rs/delegate/src/tools.rs`): a closed list, every argument checked before a process starts, a timeout, bounded output, and a read-back where one exists. All process work goes through the `Runner` trait (`exec.rs`), so the unit tests script `git`, the runners, `ruff`, `systemctl` and `ragon exec` and need no network, toolchain or model.
+Same discipline as `lookup` (`ragon-rs/delegate/src/tools.rs`): a closed list, every argument checked before a process starts, a timeout, bounded output, and a read-back where one exists. All process work goes through the `Runner` trait (`exec.rs`), so the unit tests script `git`, the runners, `ruff`, `systemctl` and `ragon exec` and need no network, toolchain or model. At the timeout everything the command started ends with it, also a program that left its process group or lost its parent; on macOS a program that began a session of its own and lost its parent at once cannot be found, and the output of a timed-out command says so there.
 
 ```bash
 ragon-delegate run_test pytest tests/test_x.py::test_y --worktree ../wt          # runner: pytest | cargo | npm
