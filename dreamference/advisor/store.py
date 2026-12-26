@@ -16,7 +16,9 @@ from dreamference.advisor.manifest_entry import ManifestEntry
 from dreamference.advisor.model_changed_error import CHANGED, ModelChangedError
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.model_source import ModelSource
+from dreamference.advisor.named_error import naming
 from dreamference.advisor.not_the_record_error import NotTheRecordError
+from dreamference.advisor.own_file import OwnFile
 from dreamference.advisor.purge_record import PurgeRecord
 
 GB: Final[float] = 1e9
@@ -39,6 +41,7 @@ class ModelStore:
         self._verified: dict[str, Mark] = {}  # each file, by its manifest name, as it was hashed
         self._damaged: dict[str, Mark] = {}  # the same of each file whose hash was wrong
         self._watching = False
+        self.used = False  # whether a `fetch` began, which may leave something in `root`
         self._record = PurgeRecord(root)
         self._seen: bytes | None = None  # the record of the purges as this setup began
         self._folder: KnownFolder | None = None  # `dir` as this setup found or made it
@@ -121,31 +124,38 @@ class ModelStore:
             ModelChangedError: They are not the verified ones any more.
         """
         if not self.intact():
-            raise ModelChangedError
+            raise ModelChangedError(self.dir)
+
+    def _hold(self, path: Path, holds: contextlib.ExitStack) -> os.stat_result:
+        """Keeps the folder `path` and its verified files where they are, where a system can."""
+        if known_folder.PINS:
+            return path.stat()
+        status = holds.enter_context(windows_entry.held(path))
+        for name in self._verified:
+            holds.enter_context(windows_entry.held(path / name))
+        return status
 
     @contextmanager
     def held(self) -> Iterator[Path]:
-        """The path of the verified folder itself, for steps that give it to an account.
+        """The path of the verified folder itself, for steps that give it to an account or load it.
 
-        It has no link in it. Windows lets nobody put another folder there before the body ends.
+        It has no link in it. Before the body ends Windows lets nobody put another folder there, nor
+        another file in place of a verified one.
 
         Raises:
             ModelChangedError: The model is not the verified one any more.
             OSError: The system refuses.
         """
-        try:
-            path = self.dir.resolve(strict=True)
-            with (
-                contextlib.nullcontext() if known_folder.PINS else windows_entry.held(path) as here
-            ):
-                status = here or path.stat()
-                numbers = status.st_dev, status.st_ino
-                if self._folder is None or numbers != self._folder.numbers:
-                    raise ModelChangedError
-                self.require_intact()
-                yield path
-        except FileNotFoundError as error:
-            raise ModelChangedError from error
+        with contextlib.ExitStack() as holds:
+            try:
+                path = self.dir.resolve(strict=True)
+                status = self._hold(path, holds)
+            except FileNotFoundError as error:
+                raise ModelChangedError(self.dir) from error
+            if self._folder is None or (status.st_dev, status.st_ino) != self._folder.numbers:
+                raise ModelChangedError(self.dir)
+            self.require_intact()
+            yield path
 
     @contextmanager
     def _watched(self) -> Iterator[None]:
@@ -160,6 +170,7 @@ class ModelStore:
         Raises:
             ModelChangedError: The model was purged meanwhile.
         """
+        self.used = True
         self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
             self._seen = self._record.read()  # a file that is not the record ends the setup here
@@ -175,11 +186,11 @@ class ModelStore:
             with suppress(OSError):  # the first error counts
                 purged = self._purged()
             if purged and isinstance(error, Exception):
-                raise ModelChangedError from error
+                raise ModelChangedError(self.dir) from error
             raise
         else:
             if self._purged():
-                raise ModelChangedError
+                raise ModelChangedError(self.dir)
         finally:
             self._watching = False
             for folder in (self._folder, *self._within):
@@ -210,7 +221,7 @@ class ModelStore:
         if self._watching and (
             self._purges() != self._seen or (self._folder and not self._folder.same())
         ):
-            raise ModelChangedError
+            raise ModelChangedError(self.dir)
 
     def _close(self, folder: KnownFolder) -> None:
         folder.close()
@@ -254,13 +265,13 @@ class ModelStore:
         self._within = []
         top = self.dir.resolve()
         if not parent.is_relative_to(top):  # `dir` leads elsewhere since `parent` was looked up
-            raise ModelChangedError
+            raise ModelChangedError(self.dir)
         top.mkdir(parents=True, exist_ok=True)
         self._within = [KnownFolder(top)]
         self._folder = self._folder or KnownFolder(self.dir)
         self._go_on()
         if self._within[0].numbers != self._folder.numbers:
-            raise ModelChangedError
+            raise ModelChangedError(self.dir)
         for name in parent.relative_to(top).parts:
             self._within.insert(0, self._within[0].subfolder(name))
             self._go_on()
@@ -275,18 +286,27 @@ class ModelStore:
                 f"has {free / GB:.1f} GB free"
             )
 
+    def _write(self, source: ModelSource, entry: ManifestEntry, own: OwnFile, path: Path) -> str:
+        """Writes what the source sends, whose errors are not the file's; the hash of it all."""
+        digest, out = hashlib.sha256(), own.writer()
+        try:
+            for chunk in source.open(entry.name):
+                self._go_on()
+                digest.update(chunk)
+                with naming(path):
+                    out.write(chunk)
+        finally:
+            with naming(path):
+                out.close()
+        return digest.hexdigest()
+
     def _download(self, source: ModelSource, entry: ManifestEntry, path: Path) -> None:
         """Writes one file through a temporary name; a wrong hash keeps nothing."""
         folder = self._enter(path.parent)
-        own = folder.create(path.name)
-        digest = hashlib.sha256()
+        with naming(path):
+            own = folder.create(path.name)
         try:
-            with own.writer() as out:
-                for chunk in source.open(entry.name):
-                    self._go_on()
-                    digest.update(chunk)
-                    out.write(chunk)
-            if digest.hexdigest() != entry.sha256:
+            if self._write(source, entry, own, path) != entry.sha256:
                 raise ModelHashError(f"hash mismatch for {entry.name}")
             # A purge beside this download: Windows leaves the open file and its folder, and the
             # file must not be added to what the purge could not delete (#3866). `_go_on` is asked
@@ -296,11 +316,11 @@ class ModelStore:
             with folder.named(own, path.name, self._damaged.get(entry.name)):
                 stored = folder.status(path.name)
                 if (stored.st_dev, stored.st_ino) != own.numbers:
-                    raise ModelChangedError
+                    raise ModelChangedError(self.dir)
                 self._go_on()
                 self._verified[entry.name] = mark(stored)
         except (FileExistsError, FileNotFoundError) as error:  # another file has the name, or ours
-            raise ModelChangedError from error
+            raise ModelChangedError(self.dir) from error
         finally:
             folder.discard(own)
 
