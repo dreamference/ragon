@@ -673,7 +673,7 @@ def test_a_secret_that_cannot_be_written_fails_the_node_files_and_leaves_none(
         classmethod(lambda cls, name: (tmp_path / "c", tmp_path / "k")),
     )
     monkeypatch.setattr(
-        RemoteHooks, "_read_file", staticmethod(lambda path, limit, private=False: "x")
+        RemoteHooks, "_read_file", staticmethod(lambda path, limit, private=False: "{}")
     )
     monkeypatch.setattr(
         RemoteSettings, "write_private", classmethod(lambda cls, n, t: written.append(n))
@@ -913,6 +913,61 @@ def _listener():
 
 def _hooks_records(world):
     return [{k: v for k, v in r.items() if k != "id"} for r in world.records if r["name"] == HOOKS]
+
+
+LATER = {
+    "future_option": {"values": [False, None, 0]},
+    "future_off": False,
+}  # a later version's fields
+
+
+@pytest.mark.parametrize("peer", [{}, {"node_peer": True, "peer_check_pending": True}])
+@pytest.mark.parametrize("box_only", [False, True])
+def test_setup_preserves_unknown_fields_only_for_the_same_box(setup_world, box_only, peer):
+    RemoteSettings.write({"dns_name": BOX, "box_only": not peer, **peer, **LATER})
+    assert RemoteAccess.setup(BOX, yes=True, box_only=box_only) == 0
+    record = _record()
+    assert {key: record.get(key) for key in LATER} == LATER
+    if not box_only:
+        assert record["node_peer"] is True
+        assert not {"box_only", "peer_check_pending"} & set(record), (
+            "this version's own are rebuilt"
+        )
+    assert RemoteAccess.setup(OTHER_BOX, yes=True, box_only=box_only) == 0
+    assert not set(LATER) & set(_record())
+
+
+def test_listener_rewrites_preserve_unknown_fields(world):
+    switch = RemoteSettings.path("hooks.json")
+    switch.write_text(json.dumps({"enabled": False, **LATER}), encoding="utf-8")
+    assert RemoteHooks.on() == 0
+    opened = {"enabled": True, "name": HOOKS, "port": 3110, **LATER}
+    assert json.loads(switch.read_text(encoding="utf-8")) == opened
+    assert RemoteHooks.off() == 0
+    assert json.loads(switch.read_text(encoding="utf-8")) == {"enabled": False, **LATER}
+
+
+def test_the_rollback_of_a_rerun_preserves_the_listeners_unknown_fields(setup_world, monkeypatch):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    opened = json.loads(switch.read_text(encoding="utf-8"))
+    switch.write_text(json.dumps({**opened, **LATER}), encoding="utf-8")
+    monkeypatch.setattr(
+        RemoteTunnel, "install", classmethod(lambda cls, dns_name, hooks=False: not hooks)
+    )
+    assert RemoteAccess.setup(BOX, yes=True) == 1
+    assert json.loads(switch.read_text(encoding="utf-8")) == {"enabled": False, **LATER}
+
+
+@pytest.mark.parametrize("damaged", [b"{", b"[]", b"\xff", b"[" * 4000, b" " * 70000])
+def test_a_damaged_listener_switch_refuses_on_and_never_stops_off(world, damaged, caplog):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    switch.write_bytes(damaged)
+    assert RemoteHooks.write_node_files(HOOKS) is False
+    assert switch.read_bytes() == damaged and "hooks.json" in caplog.text
+    assert RemoteHooks.off() == 0
+    assert json.loads(switch.read_text(encoding="utf-8")) == {"enabled": False}
 
 
 @pytest.mark.parametrize("box_only", [False, True])

@@ -68,6 +68,8 @@ RECORD_KEY: Final[str] = "hooks_name"
 # `--pem` and `--pfx` bundles.
 LEGO_SUFFIXES: Final[frozenset[str]] = frozenset({"crt", "key", "issuer.crt", "json", "pem", "pfx"})
 SETTINGS_FILE: Final[str] = "hooks.json"
+SETTINGS_KEYS: Final[frozenset[str]] = frozenset({"enabled", "name", "port"})
+SETTINGS_LIMIT: Final[int] = 4096  # bytes; the listener reads no more (ragon-rs/chat/src/hooks.rs)
 CERT_FILE: Final[str] = "hooks_cert.pem"
 KEY_FILE: Final[str] = "hooks_key.pem"
 SECRET_FILE: Final[str] = "hooks_secret"
@@ -251,6 +253,44 @@ class RemoteHooks:
         return secret
 
     @classmethod
+    def _switch_extras(cls) -> dict[str, Any]:
+        """The fields of the listener's switch that this version does not know (none without a file).
+
+        Raises:
+            ValueError: The file is there and cannot be read as a JSON object.
+        """
+        try:
+            settings = json.loads(
+                cls._read_file(RemoteSettings.path(SETTINGS_FILE), SETTINGS_LIMIT)
+            )
+        except FileNotFoundError:
+            return {}
+        except (OSError, RecursionError) as error:
+            raise ValueError(f"{SETTINGS_FILE} cannot be read") from error
+        if not isinstance(settings, dict):
+            raise ValueError(f"{SETTINGS_FILE} holds no object")
+        return {key: value for key, value in settings.items() if key not in SETTINGS_KEYS}
+
+    @staticmethod
+    def _write_switch(extras: dict[str, Any], **fields: str | int) -> None:
+        """Writes the listener's switch: this version's fields, and the unknown ones it had."""
+        RemoteSettings.write_private(
+            SETTINGS_FILE, json.dumps(extras | fields, sort_keys=True) + "\n"
+        )
+
+    @classmethod
+    def _write_switch_off(cls) -> None:
+        """Writes the switch off, whatever the file holds: a damaged one never keeps the listener on.
+
+        Raises:
+            OSError: It cannot be written.
+        """
+        extras: dict[str, Any] = {}
+        with suppress(ValueError):
+            extras = cls._switch_extras()
+        cls._write_switch(extras, enabled=False)
+
+    @classmethod
     def write_node_files(cls, name: str) -> bool:
         """Puts lego's certificate and key where `ragon chat serve` reads them, and switches the listener on.
 
@@ -263,6 +303,14 @@ class RemoteHooks:
         Returns:
             bool: True when the files are written.
         """
+        try:
+            extras = cls._switch_extras()
+        except ValueError:
+            LOG.error(
+                f"❌ {SETTINGS_FILE} is damaged, so the hooks listener was not switched on: "
+                "`ragon-admin remote hooks off` writes it anew."
+            )
+            return False
         certificate, key = RemotePublicCertificate.files(name)
         try:
             RemoteSettings.write_private(CERT_FILE, cls._read_file(certificate, 256 * 1024))
@@ -272,11 +320,7 @@ class RemoteHooks:
             return False
         try:
             cls.make_secret()
-            RemoteSettings.write_private(
-                SETTINGS_FILE,
-                json.dumps({"enabled": True, "name": name, "port": HOOKS_PORT}, sort_keys=True)
-                + "\n",
-            )
+            cls._write_switch(extras, enabled=True, name=name, port=HOOKS_PORT)
         except OSError:
             LOG.error("❌ the hooks listener's secret or setting could not be written.")
             cls.remove_node_files()
@@ -293,7 +337,7 @@ class RemoteHooks:
         left = False
         # The switch first: a listener that reads `enabled: false` opens nothing even if a delete fails.
         try:
-            RemoteSettings.write_private(SETTINGS_FILE, json.dumps({"enabled": False}) + "\n")
+            cls._write_switch_off()
         except OSError:
             left = True
         for name in (CERT_FILE, KEY_FILE, SECRET_FILE):
@@ -474,7 +518,7 @@ class RemoteHooks:
     def _switch_listener_off(cls) -> bool:
         """Closes the node's end alone: the certificate, its key and the path secret stay for `on`."""
         try:
-            RemoteSettings.write_private(SETTINGS_FILE, json.dumps({"enabled": False}) + "\n")
+            cls._write_switch_off()
         except OSError:
             return False
         cls.restart_listener()
