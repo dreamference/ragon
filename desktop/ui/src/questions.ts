@@ -17,6 +17,8 @@ export interface Question {
   isOther: boolean;
   isSecret: boolean;
   options: QuestionOption[] | null;
+  /** The agent sent a choice list with a row that is not an object: the list is not shown in part. */
+  optionsUnreadable: boolean;
 }
 
 /** The label `ragon` gives the free answer beside a question's options. */
@@ -34,16 +36,23 @@ const isObject = (value: unknown): value is Json => typeof value === "object" &&
 /** The request's questions, read defensively (an older server may leave fields out). */
 export function readQuestions(params: unknown): Question[] {
   const list = isObject(params) && Array.isArray(params.questions) ? params.questions : [];
-  return list.filter(isObject).filter((question) => typeof question.id === "string").map((question) => ({
-    id: String(question.id),
-    header: typeof question.header === "string" ? question.header : "",
-    question: typeof question.question === "string" ? question.question : "",
-    isOther: question.isOther === true,
-    isSecret: question.isSecret === true,
-    options: Array.isArray(question.options) && question.options.length
-      ? question.options.filter(isObject).map((option) => ({ label: String(option.label ?? ""), description: typeof option.description === "string" ? option.description : "" }))
-      : null,
-  }));
+  return list.filter(isObject).filter((question) => typeof question.id === "string").map((question) => {
+    const rows = Array.isArray(question.options) ? question.options : [];
+    // One row that is not an object makes the whole list unreadable: a shorter list would offer a
+    // choice the agent did not mean as the only ones.
+    const optionsUnreadable = !rows.every(isObject);
+    return {
+      id: String(question.id),
+      header: typeof question.header === "string" ? question.header : "",
+      question: typeof question.question === "string" ? question.question : "",
+      isOther: question.isOther === true,
+      isSecret: question.isSecret === true,
+      optionsUnreadable,
+      options: rows.length && !optionsUnreadable
+        ? rows.filter(isObject).map((option) => ({ label: String(option.label ?? ""), description: typeof option.description === "string" ? option.description : "" }))
+        : null,
+    };
+  });
 }
 
 /** Whether a question shows a field for words: no options, or "other" chosen. */

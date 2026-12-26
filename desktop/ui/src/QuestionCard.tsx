@@ -18,6 +18,7 @@ export function QuestionCard(props: { params: unknown; onAnswer: (result: unknow
         return (
           <fieldset key={question.id} className="question">
             <legend>{question.header ? <strong>{question.header}</strong> : null} {question.question}</legend>
+            {question.optionsUnreadable ? <p className="warn">The choices of this question could not be read; answer in your own words.</p> : null}
             {choices.map((option) => (
               <label key={option.label} className="question-option">
                 <input type="radio" name={name} checked={draft?.choice === option.label} onChange={() => set(question.id, { choice: option.label })} />
