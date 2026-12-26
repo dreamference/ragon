@@ -17,7 +17,6 @@
   "accept": "Accept",
   "decline": "Decline",
   "openDiff": "Open diff",
-  "wantsChange": "Ragon wants to change {files}",
   "wantsChangeFiles": "Ragon wants to change files",
   "wantsRun": "Ragon wants to run {command}",
   "diffNow": "Now",
@@ -128,5 +127,10 @@
   "placeProjects": "the project's folders",
   "placeTmpdir": "the temporary folder ($TMPDIR)",
   "cardStdin": "Kind: input for a program that is already running",
-  "cardEnvironment": "Environment: {environment}"
+  "cardEnvironment": "Environment: {environment}",
+  "cardCreate": "Create: {file}",
+  "cardDelete": "Delete: {file}",
+  "cardChange": "Change: {file}",
+  "cardMove": "Move from: {from}\nMove to: {to}",
+  "approvalNotOffered": "This request does not offer to be accepted once, so it cannot be accepted here."
 }

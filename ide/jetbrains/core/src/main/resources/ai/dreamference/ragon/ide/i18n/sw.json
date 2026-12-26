@@ -17,7 +17,6 @@
   "accept": "Kubali",
   "decline": "Kataa",
   "openDiff": "Fungua diff",
-  "wantsChange": "Ragon inataka kubadilisha {files}",
   "wantsChangeFiles": "Ragon inataka kubadilisha faili",
   "wantsRun": "Ragon inataka kuendesha {command}",
   "diffNow": "Sasa",
@@ -128,5 +127,10 @@
   "placeProjects": "folda za mradi",
   "placeTmpdir": "folda ya muda ($TMPDIR)",
   "cardStdin": "Aina: ingizo kwa programu ambayo tayari inaendeshwa",
-  "cardEnvironment": "Mazingira: {environment}"
+  "cardEnvironment": "Mazingira: {environment}",
+  "cardCreate": "Unda: {file}",
+  "cardDelete": "Futa: {file}",
+  "cardChange": "Badilisha: {file}",
+  "cardMove": "Hamisha kutoka: {from}\nHamisha hadi: {to}",
+  "approvalNotOffered": "Ombi hili halitoi chaguo la kukubaliwa mara moja tu, kwa hivyo haliwezi kukubaliwa hapa."
 }

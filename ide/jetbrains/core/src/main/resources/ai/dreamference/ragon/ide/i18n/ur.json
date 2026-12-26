@@ -17,7 +17,6 @@
   "accept": "قبول کریں",
   "decline": "مسترد کریں",
   "openDiff": "ڈف کھولیں",
-  "wantsChange": "Ragon {files} تبدیل کرنا چاہتا ہے",
   "wantsChangeFiles": "Ragon فائلیں تبدیل کرنا چاہتا ہے",
   "wantsRun": "Ragon {command} چلانا چاہتا ہے",
   "diffNow": "اب",
@@ -128,5 +127,10 @@
   "placeProjects": "پروجیکٹ کے فولڈر",
   "placeTmpdir": "عارضی فولڈر ($TMPDIR)",
   "cardStdin": "قسم: پہلے سے چلتے پروگرام کے لیے اِن پٹ",
-  "cardEnvironment": "ماحول: {environment}"
+  "cardEnvironment": "ماحول: {environment}",
+  "cardCreate": "بنانا: {file}",
+  "cardDelete": "حذف کرنا: {file}",
+  "cardChange": "تبدیل کرنا: {file}",
+  "cardMove": "یہاں سے منتقل کرنا: {from}\nیہاں منتقل کرنا: {to}",
+  "approvalNotOffered": "یہ درخواست صرف ایک بار قبول کرنے کا اختیار نہیں دیتی، اس لیے اسے یہاں قبول نہیں کیا جا سکتا۔"
 }

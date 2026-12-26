@@ -38,7 +38,7 @@ class ApprovalsTest {
     private fun patchUpdated(path: String, patch: String = diff) = mapOf(
         "method" to "item/fileChange/patchUpdated",
         "params" to mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1",
-            "changes" to listOf(mapOf("path" to path, "kind" to "update", "diff" to patch))),
+            "changes" to listOf(mapOf("path" to path, "kind" to mapOf("type" to "update"), "diff" to patch))),
     )
 
     private fun withApprovalDetails(message: Map<String, Any?>, vararg details: Pair<String, Any?>) =
@@ -114,7 +114,7 @@ class ApprovalsTest {
         val p = r.c.pendingCommandApprovals().single()
         assertEquals("ls", p.command); assertEquals("/work/p", p.cwd)
         assertEquals("alreadyResolved", (r.c.answerFromDiff("th", "c1", "accept", 9, 1) as AnswerResult.Lost).reason)
-        assertTrue(r.c.answerCommand(ApprovalIdentity(9, "th", "t1", "c1"), "decline") is AnswerResult.Won)
+        assertTrue(r.c.answerCommand(p, "decline") is AnswerResult.Won)
         assertEquals(listOf<Pair<Any, Any>>(9 to "decline"), r.host.sent)
     }
 
@@ -198,7 +198,7 @@ class ApprovalsTest {
         assertEquals(ApprovalKind.COMMAND, card.kind)
         assertEquals(listOf("Ragon requests network access to packages.example.test:443 (https)", "Reason: Fetch dependencies"),
             ApprovalText.cardLines(card))
-        assertTrue(r.c.answerCommand(ApprovalIdentity(9, "th", "t1", "c1"), "accept") is AnswerResult.Won)
+        assertTrue(r.c.answerCommand(card, "accept") is AnswerResult.Won)
     }
 
     @Test fun proposedAndBeforeViews() {
@@ -339,8 +339,8 @@ class ApprovalsTest {
     @Test fun malformedEntryInvalidatesTheEntireBatch() {
         val r = Rig()
         r.c.handleServerMessage(request())
-        val valid = mapOf("path" to "f.txt", "kind" to "update", "diff" to diff)
-        for (invalid in listOf(null, mapOf("path" to "x", "kind" to "update"), valid + ("kind" to mapOf("type" to "update", "movePath" to 9)))) {
+        val valid = mapOf("path" to "f.txt", "kind" to mapOf("type" to "update"), "diff" to diff)
+        for (invalid in listOf(null, mapOf("path" to "x", "kind" to mapOf("type" to "update")), valid + ("kind" to mapOf("type" to "update", "movePath" to 9)))) {
             r.c.handleServerMessage(mapOf("method" to "item/fileChange/patchUpdated", "params" to
                 mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1", "changes" to listOf(valid, invalid))))
             assertTrue(r.c.pendingFileApprovals().single().acceptDisabled)

@@ -17,7 +17,6 @@
   "accept": "Karɓa",
   "decline": "Ƙi",
   "openDiff": "Buɗe diff",
-  "wantsChange": "Ragon yana son canza {files}",
   "wantsChangeFiles": "Ragon yana son canza fayiloli",
   "wantsRun": "Ragon yana son gudanar da {command}",
   "diffNow": "Yanzu",
@@ -128,5 +127,10 @@
   "placeProjects": "manyan fayilolin aikin",
   "placeTmpdir": "babban fayil na wucin gadi ($TMPDIR)",
   "cardStdin": "Nau'i: shigarwa ga shirin da yake gudana tuni",
-  "cardEnvironment": "Muhalli: {environment}"
+  "cardEnvironment": "Muhalli: {environment}",
+  "cardCreate": "Ƙirƙira: {file}",
+  "cardDelete": "Goge: {file}",
+  "cardChange": "Canza: {file}",
+  "cardMove": "Matsar daga: {from}\nMatsar zuwa: {to}",
+  "approvalNotOffered": "Wannan buƙatar ba ta ba da damar karɓa sau ɗaya ba, don haka ba za a iya karɓar ta a nan ba."
 }

@@ -37,7 +37,7 @@ class ApprovalScopeTest {
         fun ask(method: String, extra: Map<String, Any?>): PendingApproval {
             val ids = mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1", "startedAtMs" to 1)
             val base = if (method.startsWith("item/fileChange")) {
-                val change = mapOf("path" to "f.txt", "kind" to "update", "diff" to "@@ -1,2 +1,2 @@\n a\n-b\n+B\n")
+                val change = mapOf("path" to "f.txt", "kind" to mapOf("type" to "update"), "diff" to "@@ -1,2 +1,2 @@\n a\n-b\n+B\n")
                 c.handleServerMessage(mapOf("method" to "item/started", "params" to ids + ("item" to
                     mapOf("type" to "fileChange", "id" to "i1", "status" to "inProgress", "changes" to listOf(change)))))
                 ids
@@ -47,7 +47,7 @@ class ApprovalScopeTest {
         }
 
         fun accept(card: PendingApproval): AnswerResult =
-            if (card.kind == ApprovalKind.COMMAND) c.answerCommand(ApprovalIdentity(7, "th", "t1", "i1"), "accept")
+            if (card.kind == ApprovalKind.COMMAND) c.answerCommand(card, "accept")
             else c.answerFileChange(card, "accept")
     }
 
@@ -134,7 +134,7 @@ class ApprovalScopeTest {
             assertTrue(card.acceptDisabled)
             assertEquals("unshown", (rig.accept(card) as AnswerResult.Lost).reason)
             assertTrue(rig.sent.isEmpty())
-            val declined = if (method == command) rig.c.answerCommand(ApprovalIdentity(7, "th", "t1", "i1"), "decline")
+            val declined = if (method == command) rig.c.answerCommand(card, "decline")
                 else rig.c.answerFileChange(card, "decline")
             assertTrue(declined is AnswerResult.Won)
         }

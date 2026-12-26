@@ -70,7 +70,7 @@ class ApprovalCardTest {
 
     @Test fun aCardDrawnOverUnsavedEditsIsAcceptedOnceTheFileIsSaved() = onEdt {
         val rig = Rig()
-        val change = mapOf("path" to "f.txt", "kind" to "update", "diff" to "@@ -1,2 +1,2 @@\n a\n-b\n+B\n")
+        val change = mapOf("path" to "f.txt", "kind" to mapOf("type" to "update"), "diff" to "@@ -1,2 +1,2 @@\n a\n-b\n+B\n")
         val ids = mapOf("threadId" to "th", "turnId" to "t1")
         rig.coordinator.handleServerMessage(mapOf("method" to "item/started", "params" to ids + ("item" to
             mapOf("type" to "fileChange", "id" to "i1", "status" to "inProgress", "changes" to listOf(change)))))

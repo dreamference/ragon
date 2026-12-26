@@ -17,7 +17,6 @@
   "accept": "Chấp nhận",
   "decline": "Từ chối",
   "openDiff": "Mở diff",
-  "wantsChange": "Ragon muốn thay đổi {files}",
   "wantsChangeFiles": "Ragon muốn thay đổi các tệp",
   "wantsRun": "Ragon muốn chạy {command}",
   "diffNow": "Hiện tại",
@@ -128,5 +127,10 @@
   "placeProjects": "các thư mục của dự án",
   "placeTmpdir": "thư mục tạm ($TMPDIR)",
   "cardStdin": "Loại: đầu vào cho chương trình đang chạy",
-  "cardEnvironment": "Môi trường: {environment}"
+  "cardEnvironment": "Môi trường: {environment}",
+  "cardCreate": "Tạo: {file}",
+  "cardDelete": "Xóa: {file}",
+  "cardChange": "Thay đổi: {file}",
+  "cardMove": "Di chuyển từ: {from}\nDi chuyển đến: {to}",
+  "approvalNotOffered": "Yêu cầu này không cho phép chấp nhận một lần nên không thể chấp nhận tại đây."
 }

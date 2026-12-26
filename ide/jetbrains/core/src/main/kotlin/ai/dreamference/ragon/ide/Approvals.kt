@@ -62,6 +62,8 @@ data class PendingApproval(
     val itemId: String,
     val reason: String?,
     val files: List<String> = emptyList(),
+    /** What happens to each file, in words, one entry for each change. */
+    val operations: List<String> = emptyList(),
     val grantRoot: String? = null,
     val command: String? = null,
     val cwd: String? = null,
@@ -69,8 +71,10 @@ data class PendingApproval(
     val networkProtocol: String? = null,
     val revision: Int? = null,
     internal val requestToken: Any = Any(),
+    /** The request as it came. A command card is read from it again when the item it names changes. */
+    internal val params: Map<String, Any?> = emptyMap(),
     val dirtyFiles: List<String> = emptyList(),
-    /** Accept waits for the change details. Unsaved edits do not set it: they are checked when Accept is pressed. */
+    /** Accept waits for the change details and needs a request that is shown whole and offers it. Unsaved edits do not set it: they are checked when Accept is pressed. */
     val acceptDisabled: Boolean = false,
     val dirtyMessage: String? = null,
     /** What else the request asks for, and what of it the card cannot show whole. */
@@ -125,11 +129,12 @@ object ApprovalText {
                 "staleDiff" -> "staleDiff"
                 "sessionLimit" -> "sessionLimit"
                 "unshown" -> "approvalUnshown"
+                "notOffered" -> "approvalNotOffered"
                 else -> "approvalRefused"
             },
         )
 
-    fun saveOrRevertFirst(file: String) = Messages.text("saveOrRevertFirst", "file" to file)
+    fun saveOrRevertFirst(file: String) = Messages.text("saveOrRevertFirst", "file" to ApprovalScope.plainLine(file))
     fun undoSkippedNote(skipped: List<UndoSkipped>) =
         Messages.text("notUndone", "list" to skipped.joinToString("; ") { "${it.path} (${it.reason})" })
     val NO_ACTIVE_THREAD get() = Messages.text("noActiveThread")
@@ -142,13 +147,14 @@ object ApprovalText {
         approval.dirtyMessage?.let { add(it) }
         if (approval.scope.unshown.isNotEmpty()) {
             add(Messages.text("cardNotWhole", "fields" to approval.scope.unshown.joinToString()))
+        } else if (approval.scope.refusal("accept") != null) {
+            add(Messages.text("approvalNotOffered"))
         }
         when {
-            approval.kind == ApprovalKind.FILE_CHANGE ->
-                add(
-                    if (approval.files.isEmpty()) Messages.text("wantsChangeFiles")
-                    else Messages.text("wantsChange", "files" to approval.files.joinToString()),
-                )
+            approval.kind == ApprovalKind.FILE_CHANGE -> {
+                add(Messages.text("wantsChangeFiles"))
+                addAll(approval.operations)
+            }
             host != null -> {
                 val protocol = approval.networkProtocol?.let { " ($it)" }.orEmpty()
                 add(Messages.text("wantsNetwork", "host" to "$host$protocol"))
@@ -161,6 +167,19 @@ object ApprovalText {
         approval.reason?.let { add(Messages.text("cardReason", "reason" to ApprovalScope.plainLine(it))) }
         approval.grantRoot?.let { add(Messages.text("cardGrant", "root" to ApprovalScope.plainLine(it))) }
         addAll(approval.scope.lines)
+    }
+
+    /** One change in words. `name` gives the name of a path as the card shows it. */
+    fun operation(change: FileUpdateChange, name: (String) -> String): String {
+        val path = ApprovalScope.plainLine(name(change.path))
+        return when (change.kind) {
+            PatchKind.Add -> Messages.text("cardCreate", "file" to path)
+            PatchKind.Delete -> Messages.text("cardDelete", "file" to path)
+            is PatchKind.Update -> when (val to = UnifiedDiff.moveTargetOf(change.kind)) {
+                null -> Messages.text("cardChange", "file" to path)
+                else -> Messages.text("cardMove", "from" to path, "to" to ApprovalScope.plainLine(name(to)))
+            }
+        }
     }
 
     val MORE_DETAILS get() = Messages.text("moreDetails")
@@ -191,6 +210,17 @@ class ApprovalCoordinator(
     private val pendingFiles = LinkedHashMap<String, PendingApproval>()
     private val pendingCommands = LinkedHashMap<String, PendingApproval>()
     private val items = LinkedHashMap<String, FileChangeRecord>()
+
+    /** The command of an item, and the turn it is of (null: its newest message did not say, so it stands for any). */
+    private class CommandRecord(val turnId: String?, val command: ItemCommand)
+
+    /** The `commandExecution` items, by [itemKey]: a network request names one and leaves its command out. */
+    private val commands = LinkedHashMap<String, CommandRecord>()
+    /** The ones whose text is held, oldest first. */
+    private val commandTexts = LinkedHashMap<String, Int>()
+    private var commandChars = 0L
+    /** Set when an item could not be kept: from then on a request that names an unknown item is not shown whole. */
+    private var commandsLost = false
     private val threadCwd = HashMap<String, String>()
     /** The thread the server spoke of last: the one "Review changes" and "Undo" act on when none is named. */
     @Volatile var lastThread: String? = null
@@ -202,7 +232,7 @@ class ApprovalCoordinator(
     private fun itemKey(thread: String, item: String) = "$thread\u0000$item"
 
     fun pendingFileApprovals(): List<PendingApproval> = synchronized(lock) { pendingFiles.values.map(::fileCard) }
-    fun pendingCommandApprovals(): List<PendingApproval> = synchronized(lock) { pendingCommands.values.toList() }
+    fun pendingCommandApprovals(): List<PendingApproval> = synchronized(lock) { pendingCommands.values.map(::commandCard) }
     fun item(threadId: String, itemId: String): FileChangeRecord? = synchronized(lock) { items[itemKey(threadId, itemId)] }
     fun setThreadCwd(threadId: String, cwd: String) = synchronized(lock) {
         if (threadId !in threadCwd && threadCwd.size >= 1024) overloaded = true
@@ -215,6 +245,12 @@ class ApprovalCoordinator(
     private fun changePaths(record: FileChangeRecord): List<String> = record.changes.flatMap { change ->
         listOfNotNull(change.path, UnifiedDiff.moveTargetOf(change.kind))
     }.distinct()
+
+    private fun operation(change: FileUpdateChange, threadId: String): String =
+        ApprovalText.operation(change) { resolve(it, threadId)?.displayPath ?: it }
+
+    private fun operations(record: FileChangeRecord?, approval: PendingApproval): List<String> =
+        record?.changes.orEmpty().map { operation(it, approval.threadId) }
 
     /** Every path a record's changes touch (and move to) that resolves inside the project. */
     private fun touched(record: FileChangeRecord): List<ResolvedFile> =
@@ -240,27 +276,49 @@ class ApprovalCoordinator(
             dirty.isNotEmpty() -> ApprovalText.saveOrRevertFirst(dirty.first().displayPath)
             else -> null
         }
-        return approval.copy(files = files, revision = record?.revision, dirtyFiles = dirty.map { it.displayPath },
-            acceptDisabled = !checkable || approval.scope.unshown.isNotEmpty(), dirtyMessage = message)
+        return approval.copy(files = files, operations = operations(record, approval), revision = record?.revision,
+            dirtyFiles = dirty.map { it.displayPath },
+            acceptDisabled = !checkable || approval.scope.refusal("accept") != null, dirtyMessage = message)
+    }
+
+    /** A command request as it is now: with the command of the item it names, when it has none of its own. */
+    private fun commandCard(approval: PendingApproval): PendingApproval {
+        val own = text(approval.params, "command")
+        val known = commands[itemKey(approval.threadId, approval.itemId)]
+        val item = when {
+            own != null -> null
+            known == null -> if (commandsLost) ItemCommand(null) else null
+            known.turnId == null || known.turnId == approval.turnId -> known.command
+            else -> null
+        }
+        val scope = ApprovalScope.of("item/commandExecution/requestApproval", approval.params, item)
+        return approval.copy(command = own ?: item?.text, scope = scope,
+            acceptDisabled = overloaded || scope.refusal("accept") != null)
     }
 
     // ── what the server sends ─────────────────────────────────────────────────────────────────
 
+    private fun onlyKeys(value: Map<String, Any?>, vararg known: String) = value.all { (key, v) -> key in known || v == null }
+
+    /** The change list, or none at all when any part of any entry is not understood: the rest would pass for the whole. */
     private fun parseChanges(value: Any?): List<FileUpdateChange> {
         val entries = value as? List<*> ?: return emptyList()
         if (entries.size > 256) return emptyList()
         return entries.map { entry ->
-            val o = Json.asObject(entry) ?: return emptyList()
+            val o = Json.asObject(entry)?.takeIf { onlyKeys(it, "path", "kind", "diff") } ?: return emptyList()
             val path = (o["path"] as? String)?.takeIf { it.isNotBlank() } ?: return emptyList()
             val diff = o["diff"] as? String ?: return emptyList()
             if (path.length > 4096 || diff.length > 1024 * 1024) return emptyList()
-            val k = Json.asObject(o["kind"])
-            val kind = when (k?.get("type") ?: o["kind"]) {
-                "add" -> PatchKind.Add
-                "delete" -> PatchKind.Delete
+            val k = Json.asObject(o["kind"]) ?: return emptyList()
+            // Only an update can also move the file.
+            val kind = when (k["type"]) {
+                "add" -> if (onlyKeys(k, "type")) PatchKind.Add else return emptyList()
+                "delete" -> if (onlyKeys(k, "type")) PatchKind.Delete else return emptyList()
                 "update" -> {
-                    val move = k?.get("movePath") ?: k?.get("move_path")
+                    if (!onlyKeys(k, "type", "move_path", "movePath")) return emptyList()
+                    val move = k["move_path"] ?: k["movePath"]
                     if (move != null && (move !is String || move.isBlank())) return emptyList()
+                    if (k["movePath"] != null && k["movePath"] != move) return emptyList()
                     PatchKind.Update(move as? String)
                 }
                 else -> return emptyList()
@@ -271,12 +329,38 @@ class ApprovalCoordinator(
 
     private fun ingestItem(params: Map<String, Any?>) {
         val item = Json.asObject(params["item"]) ?: return
-        if (item["type"] != "fileChange") return
         val id = item["id"] as? String ?: return
         val thread = params["threadId"] as? String ?: return
-        val turn = params["turnId"] as? String ?: return
-        val status = item["status"] as? String ?: "inProgress"
-        store(thread, id, turn, status, parseChanges(item["changes"]))
+        val turn = params["turnId"] as? String
+        when (item["type"]) {
+            "commandExecution" -> storeCommand(thread, id, turn, (item["command"] as? String)?.takeIf { turn != null && it.isNotBlank() })
+            "fileChange" -> storeChanges(thread, id, turn, item["status"] as? String ?: "inProgress", item["changes"])
+        }
+    }
+
+    /** A message that does not say its turn is not read, and what it was about is no longer known. */
+    private fun storeChanges(thread: String, id: String, turn: String?, status: String, changes: Any?) =
+        if (turn != null) store(thread, id, turn, status, parseChanges(changes))
+        else store(thread, id, "", status, emptyList())
+
+    /**
+     * Keeps the item's command. Of the oldest items only the text goes, not that there was one, so a request that
+     * names such an item is refused and never shown without its command. Other approvals are not touched by this limit.
+     */
+    private fun storeCommand(thread: String, id: String, turn: String?, command: String?) {
+        val k = itemKey(thread, id)
+        if (k !in commands && commands.size >= MAX_COMMANDS) { commandsLost = true; return }
+        commands[k] = CommandRecord(turn, ItemCommand(command))
+        commandChars -= commandTexts.remove(k) ?: 0
+        if (command == null) return
+        commandTexts[k] = command.length
+        commandChars += command.length
+        while (commandTexts.size > MAX_COMMAND_TEXTS || commandChars > MAX_COMMAND_CHARS) {
+            val (oldest, length) = commandTexts.entries.first()
+            commandTexts.remove(oldest)
+            commandChars -= length
+            commands[oldest] = CommandRecord(commands.getValue(oldest).turnId, ItemCommand(null))
+        }
     }
 
     /** Stores a record; the revision moves only when the turn or the change list differs from the one held. */
@@ -307,6 +391,9 @@ class ApprovalCoordinator(
             (params["threadId"] as? String)?.let { lastThread = it }
             if (validId) {
                 if (pendingFiles.size + pendingCommands.size >= 256) { overloaded = true; return }
+                // One id has one answer: a request that comes with an id still waiting takes its place.
+                if (method == "item/fileChange/requestApproval") pendingCommands.remove(key(id!!))
+                if (method == "item/commandExecution/requestApproval") pendingFiles.remove(key(id!!))
                 when (method) {
                     "item/fileChange/requestApproval" -> {
                         val thread = params["threadId"] as? String
@@ -329,12 +416,12 @@ class ApprovalCoordinator(
                         val network = Json.asObject(params["networkApprovalContext"]).orEmpty()
                         val entry = PendingApproval(
                             ApprovalKind.COMMAND, id!!, thread, turn, item, text(params, "reason"),
-                            command = text(params, "command"), cwd = text(params, "cwd"),
+                            cwd = text(params, "cwd"),
                             networkHost = text(network, "host"), networkProtocol = text(network, "protocol"),
-                            scope = ApprovalScope.of(method, params),
-                        ).let { it.copy(acceptDisabled = it.scope.unshown.isNotEmpty()) }
+                            params = params,
+                        )
                         pendingCommands[key(id)] = entry
-                        events.add(ApprovalEvent.Pending(entry))
+                        events.add(ApprovalEvent.Pending(commandCard(entry)))
                     }
                 }
             } else {
@@ -348,11 +435,10 @@ class ApprovalCoordinator(
                     "item/started", "item/completed" -> ingestItem(params)
                     "item/fileChange/patchUpdated" -> {
                         val thread = params["threadId"] as? String
-                        val turn = params["turnId"] as? String
                         val item = params["itemId"] as? String
-                        if (thread != null && turn != null && item != null) {
+                        if (thread != null && item != null) {
                             val prev = items[itemKey(thread, item)]
-                            store(thread, item, turn, prev?.status ?: "inProgress", parseChanges(params["changes"]))
+                            storeChanges(thread, item, params["turnId"] as? String, prev?.status ?: "inProgress", params["changes"])
                         }
                     }
                     "serverRequest/resolved" -> {
@@ -364,7 +450,12 @@ class ApprovalCoordinator(
                         }
                     }
                 }
-                val fileItem = Json.asObject(params["item"])?.get("type") == "fileChange"
+                val item = Json.asObject(params["item"])
+                val fileItem = item?.get("type") == "fileChange"
+                if (item?.get("type") == "commandExecution" && (method == "item/started" || method == "item/completed")) {
+                    pendingCommands.values.filter { it.threadId == params["threadId"] && it.itemId == item["id"] }
+                        .forEach { events.add(ApprovalEvent.Updated(commandCard(it))) }
+                }
                 if (method == "item/fileChange/patchUpdated" || (fileItem && (method == "item/started" || method == "item/completed"))) {
                     pendingFiles.values.forEach { events.add(ApprovalEvent.Updated(fileCard(it))) }
                 }
@@ -412,21 +503,21 @@ class ApprovalCoordinator(
             if (entry.threadId != target.threadId || entry.turnId != target.turnId || entry.itemId != target.itemId) {
                 return AnswerResult.Lost("identityMismatch")
             }
-            if (entry.scope.unshown.isNotEmpty() && (decision == "accept" || decision == "acceptForSession")) {
-                return AnswerResult.Lost("unshown")
-            }
+            entry.scope.refusal(decision)?.let { return AnswerResult.Lost(it) }
+            if (source == ApprovalSource.DIFF && decision in ApprovalScope.APPROVING && !diffShowsAll(entry)) return AnswerResult.Lost("unshown")
             val record = recordFor(entry)
             fun cardIsStale() = card != null &&
                 (card.requestToken !== pendingFiles[k]?.requestToken || card.revision != recordFor(entry)?.revision)
             if (cardIsStale()) return AnswerResult.Lost("staleCard", message = ApprovalText.STALE_CARD)
-            if (decision == "accept" || decision == "acceptForSession") {
+            if (decision in ApprovalScope.APPROVING) {
                 val paths = record?.let(::changePaths).orEmpty()
                 val files = paths.map { resolve(it, entry.threadId) }
                 if (paths.isEmpty() || files.any { it == null }) {
                     host.notify(ApprovalEvent.Updated(fileCard(entry)))
                     return AnswerResult.Lost("noChangeDetails", message = ApprovalText.WAITING_FOR_DETAILS)
                 }
-                if (card != null && card.files != files.filterNotNull().map { it.displayPath }.distinct()) {
+                if (card != null && (card.files != files.filterNotNull().map { it.displayPath }.distinct() ||
+                        card.operations != operations(record, entry))) {
                     return AnswerResult.Lost("staleCard", message = ApprovalText.STALE_CARD)
                 }
                 val dirty = files.filterNotNull().distinctBy { it.fsPath }.filter { buffers.isDirty(it.fsPath) }
@@ -456,6 +547,9 @@ class ApprovalCoordinator(
         return result
     }
 
+    /** A diff shows the files and nothing else of its request. A folder to write in is accepted on the card, which names it. */
+    private fun diffShowsAll(entry: PendingApproval) = entry.grantRoot == null
+
     /** The pending file approval for an item, for the diff view's Accept and Decline. */
     fun pendingFor(threadId: String, itemId: String): PendingApproval? =
         synchronized(lock) { pendingFiles.values.firstOrNull { it.threadId == threadId && it.itemId == itemId } }
@@ -477,27 +571,33 @@ class ApprovalCoordinator(
         }
     }
 
-    class Preview internal constructor(val view: DiffView, internal val record: FileChangeRecord, val pending: PendingApproval?)
+    class Preview internal constructor(
+        val view: DiffView,
+        internal val record: FileChangeRecord,
+        val pending: PendingApproval?,
+        /** Whether the diff's own Accept may be pressed; what sends the answer asks the same again. */
+        val acceptOffered: Boolean,
+    )
     fun answerFromDiff(preview: Preview, decision: String): AnswerResult {
         val p = preview.pending ?: return AnswerResult.Lost("alreadyResolved")
         return consumeFileChange(ApprovalIdentity(p.requestId, p.threadId, p.turnId, p.itemId), decision,
             ApprovalSource.DIFF, preview.record, p)
     }
 
-    /** A command approval is answered in the panel only; only the four plain decisions are accepted. */
-    fun answerCommand(target: ApprovalIdentity, decision: String): AnswerResult {
+    /** Answers the exact command card the user saw, in the panel only; only the four plain decisions are accepted. */
+    fun answerCommand(card: PendingApproval, decision: String): AnswerResult {
         if (decision !in fileDecisions) return AnswerResult.Lost("invalidDecision")
         val event: ApprovalEvent
         synchronized(lock) {
             if (overloaded) return AnswerResult.Lost("sessionLimit")
-            val k = key(target.requestId)
+            val k = key(card.requestId)
             val entry = pendingCommands[k] ?: return AnswerResult.Lost("alreadyResolved")
-            if (entry.threadId != target.threadId || entry.turnId != target.turnId || entry.itemId != target.itemId) {
+            if (entry.threadId != card.threadId || entry.turnId != card.turnId || entry.itemId != card.itemId) {
                 return AnswerResult.Lost("identityMismatch")
             }
-            if (entry.scope.unshown.isNotEmpty() && (decision == "accept" || decision == "acceptForSession")) {
-                return AnswerResult.Lost("unshown")
-            }
+            val now = commandCard(entry)
+            if (card != now) return AnswerResult.Lost("staleCard", message = ApprovalText.STALE_CARD)
+            now.scope.refusal(decision)?.let { return AnswerResult.Lost(it) }
             pendingCommands.remove(k)
             if (!host.sendResponse(entry.requestId, decision)) {
                 pendingCommands[k] = entry
@@ -506,14 +606,15 @@ class ApprovalCoordinator(
             event = ApprovalEvent.Resolved(entry.requestId, decision, "panel")
         }
         host.notify(event)
-        return AnswerResult.Won(target.requestId, decision, ApprovalSource.PANEL)
+        return AnswerResult.Won(card.requestId, decision, ApprovalSource.PANEL)
     }
 
     /** The server restarted: nothing it asked is still waiting. */
     fun reset() {
         val gone = synchronized(lock) {
             val all = pendingFiles.values + pendingCommands.values
-            pendingFiles.clear(); pendingCommands.clear(); items.clear(); threadCwd.clear(); lastThread = null; overloaded = false; storedChars = 0L
+            pendingFiles.clear(); pendingCommands.clear(); items.clear(); threadCwd.clear()
+            commands.clear(); commandTexts.clear(); commandChars = 0L; commandsLost = false; lastThread = null; overloaded = false; storedChars = 0L
             all.map { ApprovalEvent.Resolved(it.requestId, null, "reset") }
         }
         gone.forEach(host::notify)
@@ -522,7 +623,7 @@ class ApprovalCoordinator(
     // ── the texts a diff shows ────────────────────────────────────────────────────────────────
 
     /** One file of a diff: the left and right text, or why only the diff text can be shown. */
-    data class FileView(val displayPath: String, val fsPath: String, val left: String, val right: String)
+    data class FileView(val displayPath: String, val fsPath: String, val left: String, val right: String, val operation: String)
 
     sealed interface DiffView {
         data class Files(val files: List<FileView>, val fallback: List<Pair<String, String>>) : DiffView
@@ -570,12 +671,13 @@ class ApprovalCoordinator(
             when (out) {
                 is PatchOutcome.Failed -> fallback.add(file.displayPath to c.diff)
                 is PatchOutcome.Ok -> views.add(
-                    if (applied) FileView(file.displayPath, file.fsPath, out.content, disk ?: "")
-                    else FileView(file.displayPath, file.fsPath, disk ?: "", out.content),
+                    if (applied) FileView(file.displayPath, file.fsPath, out.content, disk ?: "", operation(c, threadId))
+                    else FileView(file.displayPath, file.fsPath, disk ?: "", out.content, operation(c, threadId)),
                 )
             }
         }
-        return Preview(if (views.isEmpty()) DiffView.TextOnly(fallback) else DiffView.Files(views, fallback), record, pending)
+        return Preview(if (views.isEmpty()) DiffView.TextOnly(fallback) else DiffView.Files(views, fallback), record, pending,
+            acceptOffered = pending != null && diffShowsAll(pending) && pending.scope.refusal("accept") == null)
     }
 
     // ── review and undo ───────────────────────────────────────────────────────────────────────
@@ -652,5 +754,11 @@ class ApprovalCoordinator(
         }
         val note = if (skipped.isNotEmpty()) ApprovalText.undoSkippedNote(skipped) else null
         return UndoResult(applied, skipped, note, applied.isNotEmpty() || outcomes.any { it.partial })
+    }
+
+    private companion object {
+        const val MAX_COMMANDS = 65536
+        const val MAX_COMMAND_TEXTS = 4096
+        const val MAX_COMMAND_CHARS = 16L * 1024 * 1024
     }
 }
