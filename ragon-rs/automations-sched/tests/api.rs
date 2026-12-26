@@ -1699,6 +1699,39 @@ async fn a_run_now_is_accepted_only_while_the_scheduler_holds_its_lock() {
     }
 }
 
+// Bug #2682: a run accepted just before the scheduler ends is kept for the next start under its id.
+#[tokio::test]
+async fn a_run_accepted_as_the_scheduler_ends_is_not_lost() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    let root = home.join("ragon-automations");
+    let mut accepted = Vec::new();
+    // Whether the loop hears of the request or of its end first is open, so it is asked for a few times.
+    for round in 0..12 {
+        let (prepared, api) = ragon_automations_sched::serve::prepare_on("linux", home.clone(), home.clone(), Arc::new(|| false));
+        let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
+        if round == 0 {
+            assert_eq!(ask(&api, "POST", "/api/automations", paused("was-paused")).status, 201);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let answer = ask(&api, "POST", "/api/automations/was-paused/run", Value::Null);
+        handle.stop();
+        assert_eq!(answer.status, 202, "{:?}", answer.body);
+        accepted.push(answer.body["run_id"].as_str().unwrap().to_owned());
+        let mut left = 500;
+        while ragon_automations_sched::host::scheduler_runs(&root) {
+            left -= 1;
+            assert!(left > 0, "the scheduler does not end");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+    let queue = std::fs::read_to_string(root.join("queue.json")).unwrap_or_default();
+    for id in accepted {
+        let recorded = root.join(format!("was-paused/runs/{id}.json")).exists();
+        assert!(recorded || queue.contains(&id), "{id} was accepted and is gone");
+    }
+}
+
 // Bug #2661: a scheduler that has ended is admitted no more: nothing is saved, resumed or accepted to run.
 #[tokio::test]
 async fn windows_says_nothing_runs_again_once_the_scheduler_has_ended() {
