@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use ragon_automations::{AutomationStore, MEMORY_WARN_BYTES};
+use ragon_automations_sched::host::{read_requirements_file, requirements_fault, requirements_switch_off};
 use serde::Serialize;
 
 use crate::{Environment, Output};
@@ -65,6 +66,8 @@ pub struct DoctorReport {
 struct ParsedRequirements {
     in_app_local_automation: Option<bool>,
     allows_never: bool,
+    /// Why a requirements file could not be read; what it can restrict is then off.
+    fault: Option<String>,
 }
 
 fn read_requirements(env: &Environment) -> ParsedRequirements {
@@ -76,20 +79,15 @@ fn read_requirements(env: &Environment) -> ParsedRequirements {
     }
     candidates.push(env.codex_home.join("requirements.toml"));
 
+    let fault = requirements_fault(candidates.iter().cloned());
+    if fault.is_some() {
+        disabled = true;
+        allows_never = false;
+    }
+
     for path in candidates {
-        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if !meta.file_type().is_file() {
-            continue;
-        }
-        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
-        let Ok(table) = raw.parse::<toml::Table>() else { continue };
-        if table
-            .get("features")
-            .and_then(toml::Value::as_table)
-            .and_then(|f| f.get("in_app_local_automation"))
-            // Present but not `true` (a string, a number) is off, never absent.
-            .is_some_and(|value| value.as_bool() != Some(true))
-        {
+        let Ok(Some(table)) = read_requirements_file(&path) else { continue };
+        if requirements_switch_off(&path, "in_app_local_automation") {
             disabled = true;
         }
         if let Some(policies) = table.get("allowed_approval_policies").and_then(toml::Value::as_array) {
@@ -103,6 +101,7 @@ fn read_requirements(env: &Environment) -> ParsedRequirements {
     ParsedRequirements {
         in_app_local_automation: if disabled { Some(false) } else { None },
         allows_never,
+        fault,
     }
 }
 
@@ -193,7 +192,9 @@ pub fn diagnose(env: &Environment, store: &AutomationStore) -> Result<DoctorRepo
     let runner_installed = env.find_runner().is_some();
 
     let mut issues = Vec::new();
-    if !automations_enabled {
+    if let Some(fault) = &reqs.fault {
+        issues.push(fault.clone());
+    } else if !automations_enabled {
         issues.push("automations are disabled by requirements.toml ([features] in_app_local_automation = false)".to_string());
     }
     for bad in &invalid {

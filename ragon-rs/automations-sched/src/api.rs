@@ -424,7 +424,13 @@ impl Api {
         match self.store.list() {
             Ok(all) => {
                 let next_due = self.next_due();
-                self.done(json!({ "machine": self.machine, "automations": all.iter().map(|automation| self.view(automation, &next_due)).collect::<Vec<_>>() }))
+                let mut body = json!({ "machine": self.machine, "automations": all.iter().map(|automation| self.view(automation, &next_due)).collect::<Vec<_>>() });
+                // The page says it where it says why nothing runs: the scheduler fires nothing then.
+                let files = crate::host::system_requirements_path().into_iter().chain([self.store.codex_home().join("requirements.toml")]);
+                if let Some(fault) = crate::host::requirements_fault(files) {
+                    body["not_run_here"] = fault.into();
+                }
+                self.done(body)
             }
             Err(err) => from_store(&err),
         }

@@ -167,20 +167,7 @@ fn requirements_files(codex_home: &Path, windows: bool, program_data: Option<Pat
 }
 
 fn automations_enabled_in(paths: &[PathBuf]) -> bool {
-    for path in paths {
-        let Ok(text) = std::fs::read_to_string(path) else { continue };
-        let Ok(parsed) = text.parse::<toml::Table>() else { continue };
-        let disabled = parsed
-            .get("features")
-            .or_else(|| parsed.get("feature_requirements"))
-            .and_then(|features| features.get("in_app_local_automation"))
-            // Present but not `true` (a string, a number) is off, never absent.
-            .is_some_and(|value| value.as_bool() != Some(true));
-        if disabled {
-            return false;
-        }
-    }
-    true
+    !paths.iter().any(|path| ragon_automations_sched::host::requirements_switch_off(path, "in_app_local_automation"))
 }
 
 /// Whether `in_app_local_automation` is enabled by requirements (AUTOMATIONS §1.1 row 2).
@@ -576,6 +563,19 @@ if [ "$5" = large ]; then head -c 17000 /dev/zero; else echo '{"results":[]}'; f
         assert!(!configured_automations_enabled(&home));
         std::fs::write(home.join("requirements.toml"), "[features]\nin_app_local_automation = true\n").unwrap();
         assert!(configured_automations_enabled(&home));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_requirements_file_that_cannot_be_read_turns_the_gate_off() {
+        let home = scratch("requirements-broken");
+        for text in [&b"[features\n"[..], b"features = 1\n", b"\xff\n"] {
+            std::fs::write(home.join("requirements.toml"), text).unwrap();
+            assert!(!configured_automations_enabled(&home), "{text:?}");
+        }
+        std::fs::remove_file(home.join("requirements.toml")).unwrap();
+        std::fs::create_dir(home.join("requirements.toml")).unwrap();
+        assert!(!configured_automations_enabled(&home));
         let _ = std::fs::remove_dir_all(&home);
     }
 

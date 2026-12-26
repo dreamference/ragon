@@ -1816,3 +1816,13 @@ fn a_node_of_a_primary_takes_no_new_automation() {
     let listed = h.run(&["list"]).stdout;
     assert!(listed.contains("Own computer") && !listed.contains("On a node"), "{listed}");
 }
+
+#[test]
+fn doctor_names_a_requirements_file_it_cannot_read() {
+    let h = Harness::new();
+    std::fs::write(h.env.codex_home.join("requirements.toml"), "[features\n").unwrap();
+    let out = h.run(&["doctor", "--json"]);
+    let json: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(json["automations_enabled"], false, "{json}");
+    assert!(json["issues"].as_array().unwrap().iter().any(|issue| issue.as_str().unwrap().contains("could not be read")), "{json}");
+}
