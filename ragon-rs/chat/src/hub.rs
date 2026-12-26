@@ -2014,7 +2014,7 @@ impl Hub {
                 chat, format!("{HELP}\n/desk <task> — work in the desk folder on your machine."),
             ),
             "/help" | "/start" => self.notice(chat, HELP),
-            "/pair" => self.notice(chat, "This chat is already paired."),
+            "/pair" => self.pair_again(chat, words.next().unwrap_or_default()).await,
             "/whoami" | "/sessions" if self.factory.is_none() => self.notice(chat, crate::bindings::NO_ACCOUNTS.to_string()),
             "/whoami" => {
                 let line = match crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)) {
@@ -2073,6 +2073,39 @@ impl Hub {
                 format!("Chats paired to {}:\n{}\n/sessions revoke <n> unpairs one.", binding.username, lines.join("\n"))
             }
             _ => "Usage: /sessions, or /sessions revoke <n>.".to_string(),
+        }
+    }
+
+    /// `/pair <code>` in a chat that has a binding: only a binding the primary says was revoked makes
+    /// room for a new one, and only a code it accepts makes it.
+    async fn pair_again(&mut self, chat: &str, code: &str) {
+        let dir = self.config.dir.clone();
+        let home = crate::bindings::home_of(&dir);
+        let kind = adapter_of(chat);
+        let bindings = crate::bindings::Bindings::load(&dir);
+        let bound = bindings.identities(kind).into_iter().find_map(|identity| {
+            let binding = bindings.get(kind, &identity)?;
+            (binding.chat == base_of(chat)).then(|| (identity.clone(), binding.key.clone()))
+        });
+        let Some((identity, key)) = bound else {
+            self.notice(chat, "This chat is already paired.");
+            return;
+        };
+        if self.factory.is_none() || !crate::bindings::forget_revoked(&dir, &home, kind, &identity).await {
+            self.notice(chat, "This chat is already paired.");
+            return;
+        }
+        self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
+        self.refused.remove(&key);
+        self.confirmed.remove(&key);
+        if !crate::bindings::looks_like_code(code) {
+            self.notice(chat, crate::bindings::instruction(kind));
+            return;
+        }
+        match crate::bindings::pair(&dir, &home, kind, code, &identity, base_of(chat)).await {
+            Ok((_, line)) => self.notice(chat, format!("{line}. Send a message to start.")),
+            Err(crate::bindings::Refused::Invalid) => self.notice(chat, crate::bindings::instruction(kind)),
+            Err(crate::bindings::Refused::Unreachable) => self.notice(chat, "I could not reach the accounts server to check that code; try again in a moment."),
         }
     }
 
