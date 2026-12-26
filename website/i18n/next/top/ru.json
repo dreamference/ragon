@@ -18,7 +18,7 @@
   "top.benchmarks": "Бенчмарки",
   "top.community": "Сообщество",
   "top.d_terminal": "Попросите внести изменение в репозиторий и просмотрите diff.",
-  "top.d_web": "Ask and Work в браузере, только на этой машине.",
+  "top.d_web": "Ask and Work в браузере: только на этой машине или, на включённом вами узле, также из вашей сети с учётной записью Ragon.",
   "top.d_phone": "Задайте вопрос и получите строку состояния машины.",
   "top.d_node": "Запускайте модель на DGX Spark, AMD Ryzen AI Max (Linux или Windows 11) или Mac с Apple silicon.",
   "top.d_linux": "Подключайтесь с любого ПК на Linux или поднимите узел Linux на AMD Ryzen AI Max.",

@@ -65,7 +65,7 @@ A single node, and the desktop app on any machine, are unchanged.
 
 On a node (`ragon-admin node enable`, which also starts `ragon web` on the local network), open the
 node's address in the other device's browser and sign in with your username and password, as
-above. If the device is on another network, such as your Tailscale network, use the node's address
+above. Only the account that this `ragon web` serves gets in; another account is refused. If the device is on another network, such as your Tailscale network, use the node's address
 on that network.
 
 The phone messengers (Signal, Telegram, `ragon chat`) keep their own binding; they are not the web

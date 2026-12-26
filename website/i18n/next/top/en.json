@@ -18,7 +18,7 @@
   "top.benchmarks": "Benchmarks",
   "top.community": "Community",
   "top.d_terminal": "Ask for a change in your repository and review the diff.",
-  "top.d_web": "Ask and Work in a browser, on this machine only.",
+  "top.d_web": "Ask and Work in a browser: on this machine only, or, on a node you enable, also from your network with your Ragon account.",
   "top.d_phone": "Ask a question and get a status line from the machine.",
   "top.d_node": "Run the model on DGX Spark, AMD Ryzen AI Max (Linux or Windows 11) or Apple silicon Mac.",
   "top.d_linux": "Connect from any Linux PC, or run a Linux AMD Ryzen AI Max node.",

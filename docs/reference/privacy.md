@@ -48,14 +48,19 @@ a URL, a mailbox read.
   - Usage analytics are disabled in the code (patch `0013`), and `ragon` never reads `~/.codex`,
     where another tool may keep a cloud sign-in.
 - **Network exposure.** `ragon web` serves this machine only; on an advertised node it also serves
-  other devices on your network, which sign in with a Ragon account. The sidecars (search, Google, images, voice) are published on `127.0.0.1`
+  other devices on your network, which sign in with the username and password of the account that
+  `ragon web` serves (another account is refused). Not everything on your local network is
+  encrypted: on a Linux or Mac node the web page's usual `http://` address is not (signing in and
+  passwords included), nor is web search through the node, nor what a program sends the model at an
+  `http://` address. Traffic over [remote access](../nodes/remote.md) is encrypted end to end.
+  The sidecars (search, Google, images, voice) are published on `127.0.0.1`
   only. OpenHands, if you use it, is published on `127.0.0.1:3001`.
   **The main model server is the exception, by design:** Ragon assumes your local network is
   trusted. The model server listens on every interface at port 8000, with no API key, because
   image search and OpenHands run in Docker containers and reach it through the Docker bridge, which a
   loopback-only server would not answer. Another machine on your network can therefore send it
-  prompts (it reads nothing of yours, but it can use the model). If you run Ragon on a network
-  you do not trust, block the port for everything but the bridge, for example
+  prompts (that gives it no access to your files, but it can use the model). If you run Ragon on a
+  network you do not trust, block the port for everything but the bridge, for example
   `sudo ufw deny in on <your-LAN-interface> to any port 8000`.
 
   See [Terminal agent](../terminal/overview.md#what-ragon-removes).
@@ -119,7 +124,7 @@ other untrusted input.
 
 ## Accounts
 
-Ragon uses **local accounts** stored on your primary node, with no cloud server and no email address ([Accounts](../nodes/accounts.md)). Passwords and `sk-ragon-` API keys are stored only as hashes on that primary node; signed-in devices, chat pairings and sessions belong to a single account so two people sharing a node never see each other's threads or files.
+Ragon uses **local accounts** stored on your primary node, with no cloud server and no email address ([Accounts](../nodes/accounts.md)). Passwords and `sk-ragon-` API keys are stored only as hashes on that primary node; signed-in devices, chat pairings and sessions belong to a single account so two people sharing a node never see each other's threads or files, with one exception: an administrator may watch, read-only, another account's [linked host](../nodes/remote-sessions.md) and see its threads and progress, and each watch is written to the audit log. Whoever has root access to the node machine itself can also read what is stored there.
 
 [Admin mode](../apps/admin.md) checks `admin` roles live on the primary node, requires step-up password confirmation for destructive actions, records every administrative action in `ragon-admin node user log --admin`, and scrubs keys, tokens and conversation text before downloading a support bundle.
 
