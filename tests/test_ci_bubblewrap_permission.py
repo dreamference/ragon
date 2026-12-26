@@ -295,6 +295,53 @@ def test_a_program_the_image_has_a_profile_for_gets_no_second_one(
 
 
 @linux_only
+@pytest.mark.parametrize("case", SHARED)
+def test_a_rule_that_names_the_program_is_not_its_profile(tmp_path: Path, case: tuple) -> None:
+    workflow, job, name, programs, does = case
+    # Ubuntu 26.04 lets its sbuild profiles start unshare; none of them attaches to unshare itself.
+    profiles = tmp_path / "apparmor.d"
+    profiles.mkdir()
+    (profiles / "sbuild").write_text(
+        "profile sbuild /usr/bin/sbuild flags=(attach_disconnected mediate_deleted) {\n"
+        "  /usr/bin/unshare ix,\n  /usr/bin/bwrap ix, # {\n  userns,\n}\n",
+        encoding="utf-8",
+    )
+    done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
+    assert done.returncode == 0, log + done.stdout + done.stderr
+    loaded = [line.split("/")[-1] for line in log.splitlines() if "apparmor_parser" in line]
+    assert loaded == [f"ragon-{program}" for program in programs]
+    assert does is None or does in log
+
+
+@linux_only
+@pytest.mark.parametrize(
+    "header",
+    [
+        "profile {0} /usr/bin/{0} flags=(attach_disconnected,mediate_deleted) {{",
+        "profile {0} /usr/bin/{0} xattrs=(user.a=b) flags=(attach_disconnected mediate_deleted) {{",
+        "/usr/bin/{0} (complain) {{ # the image's own",
+        "/usr/bin/{0}{{",
+        "profile {0} /usr/bin/{0}\n{{",
+        "profile {0} /usr/bin/{0} flags=(unconfined) # the image's own\n{{",
+    ],
+)
+def test_every_form_of_an_image_profile_header_counts(tmp_path: Path, header: str) -> None:
+    workflow, job, name, programs, _ = SHARED[0]
+    apparmor, loaded = tmp_path / "apparmor.d", tmp_path / "loaded"
+    for folder in (apparmor, loaded):
+        folder.mkdir()
+    for program in programs:
+        (apparmor / f"image-{program}").write_text(
+            header.format(program) + "\n  userns,\n}\n", encoding="utf-8"
+        )
+        (loaded / program).touch()
+    done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
+    assert done.returncode == 0, log + done.stdout + done.stderr
+    assert "sudo tee" not in log
+    assert "apparmor_parser" not in log
+
+
+@linux_only
 @pytest.mark.parametrize("with_match", [False, True])
 @pytest.mark.parametrize("case", SHARED)
 def test_incomplete_profile_scan_ends_step(tmp_path: Path, case: tuple, with_match: bool) -> None:
