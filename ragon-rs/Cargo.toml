@@ -243,3 +243,18 @@ harness = false
 [[test]]
 name = "mac_node_update_daemon"
 harness = false
+
+# `ragon airgapped` and `/airgapped` through their real code in a disposable home (this test executable again).
+[[test]]
+name = "airgapped_command"
+harness = false
+
+# `ragon ide install` at the air gap: no download, an editor tool that logs, a loopback proxy that counts requests.
+[[test]]
+name = "ide_install_airgapped"
+harness = false
+
+# `ragon advise` at the air gap in a disposable home (this test executable again).
+[[test]]
+name = "advise_airgapped"
+harness = false

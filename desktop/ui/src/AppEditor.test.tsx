@@ -83,3 +83,18 @@ it("sends the air-gap command to the extension host and shows the level it answe
   await submit("/airgapped");
   await vi.waitFor(() => expect(host.querySelector('.info-panel[aria-label="Airgapped"] p strong')?.textContent).toBe("on"));
 });
+
+it("turns the default back off, and a word it does not know changes nothing and says how", async () => {
+  await submit("/airgapped default on");
+  await vi.waitFor(() => expect(messages).toContainEqual({ type: "work/airgapped-default", level: "on" }));
+  await submit("/airgapped default off");
+  await vi.waitFor(() => expect(messages).toContainEqual({ type: "work/airgapped-default", level: "off" }));
+  await vi.waitFor(() => expect(host.querySelector('.info-panel[aria-label="Airgapped"] pre')?.textContent).toBe("Default level: off"));
+  const writes = messages.filter((message) => message.type === "work/airgapped-default").length;
+  await submit("/airgapped default sideways");
+  await vi.waitFor(() => expect(host.querySelector('.info-panel[aria-label="Airgapped"] p')?.textContent).toContain("set it with /airgapped default on"));
+  expect(messages.filter((message) => message.type === "work/airgapped-default")).toHaveLength(writes);
+  await submit("/airgapped");
+  await vi.waitFor(() => expect(host.querySelector('.info-panel[aria-label="Airgapped"] p strong')?.textContent).toBe("off"));
+  expect(host.querySelector('.info-panel[aria-label="Airgapped"] p')?.textContent).toBe("Airgapped is off (the test).");
+});
