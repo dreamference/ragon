@@ -926,10 +926,15 @@ def test_outside_the_window_nothing_starts(kit: Kit) -> None:
 
 
 def test_the_lock_of_a_killed_run_goes_back(kit: Kit) -> None:
-    for stage in (0, 1):
-        lane = kit.root / f"box{stage}/lane"
-        lane.mkdir()
-        (lane / "label.txt").write_text("quality-gate-1")
+    # Simulate the controller disappearing after both lock acknowledgements.
+    script = "import run; run.Hold(run.Pair(), 'gate-1').__enter__()"
+    env = {**os.environ, "PATH": f"{kit.root / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    subprocess.run([sys.executable, "-c", script], cwd=kit.home, env=env, check=True)
+    other = Kit(kit.root)
+    other.home = kit.root / "other-controller"
+    shutil.copytree(kit.home, other.home, ignore=shutil.ignore_patterns(".leases"))
+    assert other("unlock", "gate-1")[0] != 0
+    assert len(list(kit.root.glob("box*/lane"))) == 2
     kit.good("unlock", "gate-1")
     assert not list(kit.root.glob("box*/lane"))
 
