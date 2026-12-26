@@ -1,6 +1,6 @@
 {
   "hero.title": "Anthropic や OpenAI に並ぶ AI を、自分のハードウェアで。",
-  "hero.lede": "テレメトリはマシンの外に出ません。",
+  "hero.lede": "既定では、テレメトリはマシンの外に出ません。",
   "hero.install": "インストール",
   "hero.docs": "ドキュメント",
   "hero.demo_pill": "ライブデモ",

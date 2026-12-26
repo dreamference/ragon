@@ -1,6 +1,6 @@
 {
   "hero.title": "Auf Augenhöhe mit Anthropic und OpenAI, auf Hardware, die Ihnen gehört.",
-  "hero.lede": "Keine Telemetrie verlässt den Rechner.",
+  "hero.lede": "Standardmäßig verlässt keine Telemetrie den Rechner.",
   "hero.install": "Installieren",
   "hero.docs": "Dokumentation",
   "hero.demo_pill": "Live-Vorführung",
