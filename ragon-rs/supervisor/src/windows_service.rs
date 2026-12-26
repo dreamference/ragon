@@ -81,6 +81,7 @@ pub(super) fn worker_process(pid: u32, expected: Option<u64>) -> io::Result<u64>
         return Err(last_error("worker creation time unknown; process left alone"));
     }
     let time = (u64::from(born.dwHighDateTime) << 32) | u64::from(born.dwLowDateTime);
+    if time == 0 { return Err(io::Error::other("worker creation time unknown; process left alone")); }
     if let Some(expected) = expected {
         if expected != time { return Err(io::Error::new(io::ErrorKind::NotFound, "worker creation time changed; process left alone")); }
         let process = handle.as_raw_handle() as HANDLE;

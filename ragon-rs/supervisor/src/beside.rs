@@ -547,6 +547,7 @@ pub(crate) mod tests {
         /// Services that are still starting: their process is not known.
         pub starting: Flag<bool>,
         pub epoch: Flag<u64>,
+        pub unknown_birth: Flag<bool>,
         last: Flag<u32>,
     }
 
@@ -623,6 +624,7 @@ pub(crate) mod tests {
             Ok(self.running.borrow().get(service).map(|process| if self.starting.get() { 0 } else { *process }))
         }
         fn created(&self, pid: u32) -> io::Result<u64> {
+            if self.unknown_birth.get() { return Err(io::Error::other("creation time unavailable")); }
             Ok(u64::from(pid) + self.epoch.get())
         }
         fn stop_worker(&self, pid: u32, created: u64) -> io::Result<()> {
@@ -966,6 +968,25 @@ pub(crate) mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_foreign_registration_cannot_supply_a_missing_creation_time() {
+        for work in WORKS {
+            let stand = machine(Plain);
+            let name = work.name("ragon-node");
+            set(&stand, work, Guarded);
+            let mut worker = held(work);
+            stand.unknown_birth.set(true);
+            let pid = worker.start(&stand, &|| Ok(()), || Ok(())).unwrap();
+            stand.take();
+            set(&stand, work, Foreign);
+            stand.unknown_birth.set(false);
+            let error = worker.stop(&stand, &|| panic!("foreign recovery")).unwrap_err();
+            assert!(error.to_string().contains("creation time unknown; process left alone"));
+            assert!(stand.take().is_empty());
+            assert_eq!(stand.process(&name).unwrap(), Some(pid));
         }
     }
 
