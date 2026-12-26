@@ -2438,6 +2438,51 @@ fn a_third_skip_is_judged_when_the_history_can_be_read() {
     assert!(!third.archived && third.error.is_some_and(|text| text.starts_with("skipped 3 times in a row")));
 }
 
+// A damaged record was a skip or a run, nobody can say which: the notice comes at the third skip of either reading.
+#[test]
+fn a_damaged_record_in_the_history_does_not_take_the_notice_of_a_third_skip_away() {
+    for (before, notices) in [
+        // It was the second of three skips, or it ended the skips.
+        (&["skip", "damaged"][..], [true, false, true, false]),
+        (&["skip", "skip", "skip", "damaged"][..], [false, false, true, false]),
+        (&["damaged", "damaged"][..], [true, true, true, false]),
+        (&["skip", "run", "damaged"][..], [false, true, true, false]),
+    ] {
+        let mut rig = rig(HOURLY);
+        let mut damaged = Vec::new();
+        for (n, kind) in (1_i64..).zip(before) {
+            let at = T0 + n * 1_000;
+            let run_id = format!("run-{at}-00000a");
+            let mut record = RunRecord::skipped(run_id.clone(), "watch", at, at, Some("box-a".to_string()), "node busy");
+            if *kind == "run" {
+                record.state = RunState::Done;
+                record.skip_reason = None;
+            }
+            rig.store.save_run(&record).unwrap();
+            if *kind == "damaged" {
+                let path = rig.store.run_record_path("watch", &run_id);
+                std::fs::write(&path, b"{ cut o").unwrap();
+                damaged.push(path);
+            }
+        }
+        rig.machine.running = 1;
+        rig.control.request_run("watch", "run-waits");
+        rig.tick(T0 + MIN);
+        let mut seen = Vec::new();
+        for n in 2..6_i64 {
+            let run_id = format!("run-{}-00000b", T0 + n * MIN);
+            rig.control.request_run("watch", &run_id);
+            rig.tick(T0 + n * MIN);
+            let record = rig.store.find_run(&run_id).unwrap();
+            assert_eq!(record.state, RunState::Skipped, "{before:?}");
+            assert_eq!(!record.archived, record.error.is_some_and(|text| text.starts_with("skipped 3 times in a row")), "{before:?}");
+            seen.push(!record.archived);
+        }
+        assert_eq!(seen, notices, "{before:?}");
+        assert!(damaged.iter().all(|path| std::fs::read(path).unwrap() == b"{ cut o"), "{before:?}");
+    }
+}
+
 // A request that was refused for a reason of the moment ends with that reason, also when it is gone at the next tick.
 #[cfg(unix)]
 #[test]
