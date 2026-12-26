@@ -103,11 +103,6 @@ fn kakao_pair_users_remove_and_off_work_on_the_saved_setup() {
     }
     .save(&dir)
     .unwrap();
-    let mut bindings = Bindings::default();
-    bindings.bind("kakao", "bound-key", bound("ada", "kakao:bound-key"));
-    bindings.bind("telegram", "4242", bound("bob", "telegram:4242"));
-    bindings.save(&dir).unwrap();
-
     let (code, shown) = home.run(&["kakao", "pair"]);
     assert_eq!(code, 0, "{shown}");
     let pairing = shown.lines().find_map(|line| line.trim().strip_prefix("/pair ")).unwrap_or_else(|| panic!("no code: {shown}"));
@@ -125,12 +120,25 @@ fn kakao_pair_users_remove_and_off_work_on_the_saved_setup() {
     let (_, shown) = home.run(&["kakao", "users"]);
     assert!(!shown.contains("first-key") && shown.contains("second-key\n"), "{shown}");
 
+    // Once a chat is bound to an account, the bindings are the paired users.
+    let mut bindings = Bindings::default();
+    bindings.bind("kakao", "bound-key", bound("ada", "kakao:bound-key"));
+    bindings.bind("kakao", "kept-key", bound("cy", "kakao:kept-key"));
+    bindings.bind("telegram", "4242", bound("bob", "telegram:4242"));
+    bindings.save(&dir).unwrap();
+    let (code, shown) = home.run(&["kakao", "users"]);
+    assert!(code == 0 && shown.contains("bound-key\n") && !shown.contains("second-key") && !shown.contains("sk-secret"), "{shown}");
+    let (code, shown) = home.run(&["kakao", "remove", "bound-key"]);
+    assert_eq!(code, 0, "{shown}");
+    let (_, shown) = home.run(&["kakao", "users"]);
+    assert!(!shown.contains("bound-key") && shown.contains("kept-key\n"), "{shown}");
+
     let (code, shown) = home.run(&["kakao", "off"]);
     assert_eq!(code, 0, "{shown}");
     assert!(!KakaoConfig::path(&dir).exists(), "the setup is gone");
     assert_eq!(files_named(home.0.path(), &waiting), 0, "the pending code is gone");
     let left = Bindings::load(&dir);
-    assert!(left.get("kakao", "bound-key").is_none(), "the Kakao pairing is gone");
+    assert!(left.get("kakao", "kept-key").is_none(), "the Kakao pairing is gone");
     assert!(left.get("telegram", "4242").is_some(), "another messenger's pairing stays");
     let (_, shown) = home.run(&["kakao", "users"]);
     assert!(shown.contains("KakaoTalk is off."), "{shown}");
