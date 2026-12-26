@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -18,6 +19,7 @@ from dreamference.advisor.http_constants import DEFAULT_PORT, HOST, MODELS_PATH
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link_binding import KEY_NAME, NEXT_NAME, PEERS_NAME
 from dreamference.advisor.mac_processes import MACOS, MacProcesses
+from dreamference.advisor.stage_hello import StageHello
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.start_memory import StartMemory
 from dreamference.advisor.state import AdvisorState
@@ -27,8 +29,10 @@ STOP_WAIT_S: Final[float] = 10.0
 KILL_WAIT_S: Final[float] = 60.0  # after SIGKILL the system still frees tens of GB of weights
 START_WAIT_S: Final[float] = 900.0  # a stage listens only once its weights are loaded
 NEXT_WAIT_S: Final[int] = 300  # how long a stage of a chain waits for the next one, after its load
-# What setup waits beyond both: a stage that gave up says why, and then frees tens of GB of weights.
+# What setup waits beyond that: a stage that gave up says why, and then frees tens of GB of weights.
 GIVE_UP_S: Final[float] = 60.0
+# The line with which a stage says that its load is over; its wait for the next one starts there.
+LOADED: Final[re.Pattern[bytes]] = re.compile(rb"^stage \d+: .* loaded in ", re.MULTILINE)
 POLL_S: Final[float] = 0.1
 LOG_LINE_CHARS: Final[int] = 200
 LOG_TAIL_BYTES: Final[int] = 64 * 1024  # the last message is in there; the log only ever grows
@@ -293,15 +297,21 @@ class ProcessAdvisorEngine:
         # Half 0 starts its stage for each question; its front does the same step there.
         held_back = self.memory.give_back(partial(self._note, log)) if half != 0 else ""
         logged = log.stat().st_size if log.exists() else 0
-        pid = self._spawn(self.command(argv, model_dir, half), log)
+        pid, late = self._spawn(self.command(argv, model_dir, half), log), ""
         try:
             self._register(pid)
             self._release()
-            self._wait_listening(pid, half, log, logged)
+            late = self._wait_listening(pid, argv, half, log, logged)
+            if late:
+                raise RuntimeError(late)
         except BaseException as error:
             self._abandon(pid)
-            if held_back and isinstance(error, RuntimeError):
-                raise RuntimeError(f"{error}. {held_back}") from error
+            # Read after the stop: a late process may give its reason up to its end.
+            said = self._said(log, logged) if late else ""
+            more = [f"Its last message: {said}"] if said else []
+            more += [held_back] if held_back else []
+            if more and isinstance(error, RuntimeError):
+                raise RuntimeError(". ".join([str(error), *more])) from error
             raise
 
     @staticmethod
@@ -312,31 +322,55 @@ class ProcessAdvisorEngine:
     def _port(self, half: int) -> int:
         return self.port if half == 0 else self.link_port
 
-    def _start_limit(self, half: int) -> float:
-        """How long setup waits for `half` to listen.
+    def _wait_listening(self, pid: int, argv: list[str], half: int, log: Path, logged: int) -> str:
+        """Waits for the process's own socket on its port; another process there does not count.
 
         A stage between two others listens only once the next one is there, and waits for it after its
-        own load. Setup waits longer than both together, so that it hears which stage is not there.
-        """
-        between = 0 < half < self.layout.stages - 1
-        return self.start_wait_s + (NEXT_WAIT_S + GIVE_UP_S if between else 0)
+        load. So the load has its limit, and the wait has its own from the end of the load on: setup
+        waits longer than the program does, and hears from it which stage is not there.
 
-    def _wait_listening(self, pid: int, half: int, log: Path, logged: int) -> None:
-        """Waits for the process's own socket on its port; another process there does not count."""
-        port, limit = self._port(half), self._start_limit(half)
-        deadline = time.monotonic() + limit
+        Returns:
+            str: "" once it listens, or what a process that still runs at its limit was doing.
+
+        Raises:
+            RuntimeError: The process ended.
+        """
+        port, limit, began = self._port(half), self.start_wait_s, time.monotonic()
+        between = 0 < half < self.layout.stages - 1
+        doing = ": by its log it was still loading" if between else ""
+        loading = between
         while self._alive(pid):
             with suppress(OSError):
                 if self._serves(pid, port):
-                    return
-            if time.monotonic() > deadline:
-                raise RuntimeError(
-                    f"the engine did not listen on port {port} within {limit:.0f} s; see {log}"
+                    return ""
+            if loading and LOADED.search(self._tail(log, logged)):
+                loading, limit, began = False, NEXT_WAIT_S + GIVE_UP_S, time.monotonic()
+                doing = f" after its load: it was still waiting for stage {half + 1}"
+            if time.monotonic() - began > limit:
+                missing = self._missing(argv, half) if between else ""
+                return (
+                    f"the engine did not listen on port {port} within {limit:.0f} s"
+                    f"{doing}{missing}; see {log}"
                 )
             time.sleep(POLL_S)
-        lines = self._tail(log, logged).decode("utf-8", "replace").split("\n")
-        said = next((line.strip() for line in reversed(lines) if line.strip()), "no message")
-        raise RuntimeError(f"the engine stopped at start: {said[:LOG_LINE_CHARS]}; see {log}")
+        said = self._said(log, logged) or "no message"
+        raise RuntimeError(f"the engine stopped at start: {said}; see {log}")
+
+    def _missing(self, argv: list[str], half: int) -> str:
+        """Says that the stage behind `half` does not answer, or "" when it does."""
+        address = argv[argv.index("--peer") + 1]
+        host, _, port = address.rpartition(":")
+        hello = StageHello((host, int(port)), self.root / KEY_NAME, self.root / NEXT_NAME)
+        if hello.answered(PROBE_TIMEOUT_S):
+            return ""
+        return f", and stage {half + 1} ({address}) does not answer"
+
+    @classmethod
+    def _said(cls, log: Path, start: int) -> str:
+        """The last line that was logged after byte `start`, or ""."""
+        lines = cls._tail(log, start).decode("utf-8", "replace").split("\n")
+        said = next((line.strip() for line in reversed(lines) if line.strip()), "")
+        return said[:LOG_LINE_CHARS]
 
     @staticmethod
     def _tail(log: Path, start: int) -> bytes:
