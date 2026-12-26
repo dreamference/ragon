@@ -7,7 +7,8 @@
 //! reads what the command printed, its exit code and the files it wrote.
 //!
 //! Tracker #3163 (status text), #3171 (`--cwd`), #3175 (`--sealed-by`), #3180 (`on` and `off`),
-//! #3185 (the status in a session) and #3192 (`default on` and `default off`).
+//! #3185 (the status in a session), #3192 (`default on` and `default off`) and #4629 (the exit code
+//! of a `default on` that is refused or not saved).
 
 #[cfg(test)]
 #[allow(unused_extern_crates)]
@@ -83,6 +84,10 @@ fn main() {
         (
             "--sealed-by holds on for the process that wrote the seal and for no other",
             json_sealed_by,
+        ),
+        (
+            "a default that is refused or not saved exits 1 and says why, and one saved exits 0",
+            default_refused_or_not_saved,
         ),
     ];
     own_main::run(tests);
@@ -542,4 +547,65 @@ fn slash_default() {
         assert_eq!(std::fs::read_to_string(b.session_file()).unwrap(), "off\n");
     }
     assert_eq!(b.json(&[]), ("off".into(), "config".into()));
+}
+
+/// `ragon airgapped default on` that is refused, or whose file cannot be read, parsed or written,
+/// ends with exit 1 and says why, and leaves the file as it was; a script must not take it for an
+/// air gap that is on (tracker #4629).
+fn default_refused_or_not_saved() {
+    let b = Sandbox::new();
+    let refused = |out: &Output, first: &str| {
+        let said = text(out);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.starts_with(first), "{said}");
+    };
+    if cfg!(windows) {
+        // This home has no Windows sandbox set up, so `on` is refused there, on purpose.
+        let out = b.cli(&["default", "on"]);
+        refused(&out, "Airgapped not changed: no Windows sandbox is set up");
+        assert!(!b.config().exists(), "the refusal wrote the default");
+        assert_eq!(b.json(&[]), ("off".into(), "default".into()));
+    }
+    b.set_up_windows_sandbox();
+
+    // A file that is not text is not taken for an empty one and written over.
+    let unreadable: &[u8] = b"model = \"keep-me\"\n\xff\xfe\n";
+    std::fs::create_dir_all(b.config().parent().unwrap()).unwrap();
+    std::fs::write(b.config(), unreadable).unwrap();
+    refused(&b.cli(&["default", "on"]), "Could not read ");
+    assert_eq!(std::fs::read(b.config()).unwrap(), unreadable);
+
+    // A file that is not TOML is left as it is.
+    b.write_config("model = [\n");
+    refused(&b.cli(&["default", "on"]), "Could not update ");
+    assert_eq!(std::fs::read_to_string(b.config()).unwrap(), "model = [\n");
+
+    // A folder the file cannot be written in (POSIX permissions; root writes there all the same).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        b.write_config("model = \"keep-me\"\n");
+        let folder = b.config().parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let probe = folder.join("probe");
+        if std::fs::write(&probe, "").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            eprintln!("skipped as root: a read-only folder is still written");
+        } else {
+            refused(&b.cli(&["default", "on"]), "Could not write ");
+            assert_eq!(
+                std::fs::read_to_string(b.config()).unwrap(),
+                "model = \"keep-me\"\n"
+            );
+        }
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    // Where it can be saved, it is, and the exit is 0.
+    b.write_config("model = \"keep-me\"\n");
+    let out = b.cli(&["default", "on"]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.starts_with("Airgapped: on for new sessions"), "{said}");
+    assert_eq!(b.json(&[]), ("on".into(), "config".into()));
 }

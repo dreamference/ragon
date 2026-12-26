@@ -376,7 +376,39 @@ fn test_write_refused() -> bool {
 /// the thread id so the TUI's hook can pass its `Option<ThreadId>` as it is.
 pub fn command<T: std::fmt::Display>(thread_id: Option<T>, args: &str) -> Vec<String> {
     let thread_id = thread_id.map(|id| id.to_string());
-    let thread_id = thread_id.as_deref();
+    answer(thread_id.as_deref(), args).unwrap_or_else(NotDone::lines)
+}
+
+/// Why `/airgapped` did not do what it was asked; the lines say so to the user. `ragon airgapped`
+/// ends with the exit code from it, never from the text (tracker #4629).
+enum NotDone {
+    /// Not a form the command knows: exit 2.
+    Usage(Vec<String>),
+    /// Refused, or not saved: exit 1.
+    Refused(Vec<String>),
+}
+
+impl NotDone {
+    fn lines(self) -> Vec<String> {
+        match self {
+            NotDone::Usage(lines) | NotDone::Refused(lines) => lines,
+        }
+    }
+
+    fn exit_code(&self) -> i32 {
+        match self {
+            NotDone::Usage(_) => 2,
+            NotDone::Refused(_) => 1,
+        }
+    }
+}
+
+fn refused(line: String) -> NotDone {
+    NotDone::Refused(vec![line])
+}
+
+/// [`command`]: the lines when it did what was asked, else why not.
+fn answer(thread_id: Option<&str>, args: &str) -> Result<Vec<String>, NotDone> {
     let words: Vec<&str> = args.split_whitespace().collect();
     // On Windows only the elevated sandbox, set up, takes a command's network away (§7.4).
     let wanted = match words.as_slice() {
@@ -385,36 +417,30 @@ pub fn command<T: std::fmt::Display>(thread_id: Option<T>, args: &str) -> Vec<St
         _ => None,
     };
     if wanted.is_some() && test_write_refused() {
-        return vec!["Airgapped not changed: test requires explicit temporary config and state paths.".into()];
+        return Err(refused("Airgapped not changed: test requires explicit temporary config and state paths.".into()));
     }
     if cfg!(windows)
         && wanted == Some(Level::On)
         && let Some(lines) = windows_on_refusal(windows_sandbox_of(&[], &config_layers()), windows_sandbox_set_up_now())
     {
-        return lines;
+        return Err(NotDone::Refused(lines));
     }
     // On Linux the sandbox's empty network namespace is what enforces `on`: with bubblewrap refused
     // its namespaces there is nothing to enforce it (userns.rs).
     if wanted == Some(Level::On)
         && let Some(lines) = crate::userns::on_refusal_now()
     {
-        return lines;
+        return Err(NotDone::Refused(lines));
     }
-    match words.as_slice() {
-        [] => {
+    match (words.as_slice(), wanted) {
+        ([], _) => {
             let resolved = resolve(thread_id);
             let guard = guard_lines_now(resolved.level, thread_id);
-            status_lines(&resolved, thread_id.is_some(), &guard)
+            Ok(status_lines(&resolved, thread_id.is_some(), &guard))
         }
-        [name] => match Level::parse(name) {
-            Some(level) => set_session(thread_id, level),
-            None => vec![USAGE.to_string()],
-        },
-        [default, name] if default.eq_ignore_ascii_case("default") => match Level::parse(name) {
-            Some(level) => set_default(thread_id, level),
-            None => vec![USAGE.to_string()],
-        },
-        _ => vec![USAGE.to_string()],
+        ([_], Some(level)) => set_session(thread_id, level),
+        ([_, _], Some(level)) => set_default(thread_id, level),
+        _ => Err(NotDone::Usage(vec![USAGE.to_string()])),
     }
 }
 
@@ -433,23 +459,23 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
         };
     }
-    let lines = match args.first().map(String::as_str) {
-        None => command(None::<String>, ""),
-        Some("default") => command(None::<String>, &args.join(" ")),
+    let answered = match args.first().map(String::as_str) {
+        None => answer(None, ""),
+        Some("default") => answer(None, &args.join(" ")),
         // The level a thread is at, for a client that is not inside the session: the desktop
         // app's Work window shows it in its title bar (desktop/electron/src/airgapped.ts).
-        Some("--thread") if args.len() == 2 => command(args.get(1), ""),
-        Some(_) => vec![
+        Some("--thread") if args.len() == 2 => answer(args.get(1).map(String::as_str), ""),
+        Some(_) => Err(NotDone::Usage(vec![
             "Usage: ragon airgapped [default <off|on>] [--thread <id>]".to_string(),
             JSON_USAGE.to_string(),
             format!("For one run: {ENV_VAR}=on ragon exec …; inside a session: /airgapped <level>."),
-        ],
+        ])),
     };
-    let failed = lines.first().is_some_and(|line| line.starts_with("Usage:"));
-    for line in lines {
+    let code = answered.as_ref().err().map_or(0, NotDone::exit_code);
+    for line in answered.unwrap_or_else(NotDone::lines) {
         println!("{line}");
     }
-    i32::from(failed) * 2
+    code
 }
 
 const JSON_USAGE: &str = "       ragon airgapped --json [--thread <id>] [--cwd <dir>] [--sealed-by <pid>]";
@@ -539,12 +565,12 @@ fn status_lines(resolved: &Resolved, in_session: bool, guard: &[String]) -> Vec<
     lines
 }
 
-fn set_session(thread_id: Option<&str>, level: Level) -> Vec<String> {
+fn set_session(thread_id: Option<&str>, level: Level) -> Result<Vec<String>, NotDone> {
     if LEVEL_FIXED_AT_LAUNCH {
-        return fixed_at_launch_lines(level, resolve(thread_id).level);
+        return Err(NotDone::Refused(fixed_at_launch_lines(level, resolve(thread_id).level)));
     }
     let Some(path) = thread_id.and_then(ragon_airgapped::session_file) else {
-        return vec!["No session yet: send a message first, or use /airgapped default <level>.".to_string()];
+        return Err(refused("No session yet: send a message first, or use /airgapped default <level>.".to_string()));
     };
     // The user typed this, in a process no command controls: the one place a hold may be lifted.
     // Sealed before the file is written, lifted before it is, so no command starts in between
@@ -560,7 +586,7 @@ fn set_session(thread_id: Option<&str>, level: Level) -> Vec<String> {
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::write(&path, format!("{}\n", level.name())));
     if let Err(err) = written {
-        return vec![format!("Could not save the level to {}: {err}", path.display())];
+        return Err(refused(format!("Could not save the level to {}: {err}", path.display())));
     }
     // With no place for a seal, an exposed level file may tighten but not loosen (leaf crate).
     let now = resolve(thread_id);
@@ -574,7 +600,7 @@ fn set_session(thread_id: Option<&str>, level: Level) -> Vec<String> {
             "To change it: ragon airgapped default {0}, or {ENV_VAR}={0}, then restart ragon.",
             level.name()
         ));
-        return lines;
+        return Err(NotDone::Refused(lines));
     }
     let mut lines = vec![format!(
         "Airgapped: {} for this session, from the next command the agent starts.",
@@ -590,7 +616,7 @@ fn set_session(thread_id: Option<&str>, level: Level) -> Vec<String> {
         }
         Level::Off => {}
     }
-    lines
+    Ok(lines)
 }
 
 /// Printed after "off" while the telemetry export still holds a refused air gap. Only Admin lifts
@@ -603,14 +629,19 @@ fn export_held() -> bool {
         .is_some_and(|dir| ragon_telemetry_export::settings::not_confirmed(&dir).is_some())
 }
 
-fn set_default(thread_id: Option<&str>, level: Level) -> Vec<String> {
+fn set_default(thread_id: Option<&str>, level: Level) -> Result<Vec<String>, NotDone> {
     let Some(path) = ragon_airgapped::user_config_file() else {
-        return vec!["Could not find a configuration file to write: HOME is not set.".to_string()];
+        return Err(refused("Could not find a configuration file to write: HOME is not set.".to_string()));
     };
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    // Only a file that is not there counts as empty: one that cannot be read is not written over.
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(refused(format!("Could not read {}: {err}", path.display()))),
+    };
     let updated = match with_default(&existing, level) {
         Ok(updated) => updated,
-        Err(err) => return vec![format!("Could not update {}: {err}", path.display())],
+        Err(err) => return Err(refused(format!("Could not update {}: {err}", path.display()))),
     };
     let written = path
         .parent()
@@ -618,7 +649,7 @@ fn set_default(thread_id: Option<&str>, level: Level) -> Vec<String> {
         .map_err(anyhow::Error::from)
         .and_then(|()| crate::write_through(&path, updated.as_bytes()));
     if let Err(err) = written {
-        return vec![format!("Could not write {}: {err}", path.display())];
+        return Err(refused(format!("Could not write {}: {err}", path.display())));
     }
     let mut lines = vec![format!(
         "Airgapped: {} for new sessions ({TOML_KEY} in {}).",
@@ -631,7 +662,8 @@ fn set_default(thread_id: Option<&str>, level: Level) -> Vec<String> {
             resolve(thread_id).level.name()
         ));
     } else if thread_id.is_some() {
-        lines.extend(set_session(thread_id, level));
+        // The default is saved either way; the session's own answer follows it.
+        lines.extend(set_session(thread_id, level).unwrap_or_else(NotDone::lines));
     }
     // Say so when another tier still decides differently for a new session.
     let configured = resolve(None);
@@ -645,7 +677,7 @@ fn set_default(thread_id: Option<&str>, level: Level) -> Vec<String> {
     if level == Level::Off && export_held() {
         lines.push(EXPORT_HELD.to_string());
     }
-    lines
+    Ok(lines)
 }
 
 /// The TOML text with `ragon_airgapped` set to `level`, everything else kept as written. The key

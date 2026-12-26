@@ -56,6 +56,18 @@ describe.skipIf(!ragon)("the air-gap gate against the real ragon airgapped", () 
     });
   });
 
+  it("rejects a default that cannot be saved, with the launcher's reason, and leaves the file as it was", async () => {
+    await withCleanHome(async (home) => {
+      const launcher = ragon as string;
+      const config = path.join(home, ".config", "dreamference", "config.toml");
+      fs.mkdirSync(path.dirname(config), { recursive: true });
+      fs.writeFileSync(config, "model = [\n");
+      // `off` is never refused for want of a sandbox, so this is the save failing on every system.
+      await expect(setDefault(launcher, "off")).rejects.toThrow(/^Could not update /);
+      expect(fs.readFileSync(config, "utf8")).toBe("model = [\n");
+    });
+  });
+
   it("fails closed for a launcher that is not there", async () => {
     expect(await airgappedOn(path.join(os.tmpdir(), "no-such-ragon-here"), null, null)).toBe(true);
   });

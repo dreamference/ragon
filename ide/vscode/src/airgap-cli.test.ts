@@ -80,6 +80,11 @@ describe.skipIf(!posix)("writeAirgappedDefault", () => {
   it("rejects with stderr when the binary fails", async () => {
     await expect(writeAirgappedDefault(fakeRagon("", 2, "no write access").bin, "off")).rejects.toThrow("no write access");
   });
+  // Tracker #4629: the launcher prints why it did not save the default on stdout, and exits 1.
+  it("rejects with the reason on stdout, not a warning on stderr beside it", async () => {
+    const r = fakeRagon("Could not update config.toml: invalid array", 1, "WARNING: proceeding");
+    await expect(writeAirgappedDefault(r.bin, "off")).rejects.toThrow(/^Could not update config\.toml: invalid array$/);
+  });
 });
 
 describe("the wire context and the caps", () => {
