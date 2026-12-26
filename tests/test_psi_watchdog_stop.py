@@ -256,7 +256,8 @@ def test_every_report_starts_after_the_first_kill_action(monkeypatch, tmp_path, 
     assert reported() == {"journal": True, "file": True, "inbox": True}
 
 
-def test_the_container_calls_before_the_last_kill_share_one_time_limit(monkeypatch):
+@pytest.mark.parametrize("known", [True, False], ids=["id", "name"])
+def test_the_container_calls_before_the_last_kill_share_one_time_limit(monkeypatch, known):
     # Every call takes almost all the time it is given; the clock only moves by those times.
     clock = [0.0]
     kills = []
@@ -294,9 +295,11 @@ def test_the_container_calls_before_the_last_kill_share_one_time_limit(monkeypat
     monkeypatch.setattr("subprocess.Popen", docker)
     monkeypatch.setattr(psi_watchdog.time, "monotonic", lambda: clock[0])
 
-    assert MemoryPressureWatchdog("test-container")._kill()
-    assert len(kills) == 1
-    assert kills[0] <= WORST_KILL_S
+    watchdog = MemoryPressureWatchdog("test-container")
+    watchdog._container_id = "container-id" if known else None
+    assert watchdog._kill() is known
+    assert len(kills) == known  # By name the request was the last action.
+    assert (kills[0] if known else clock[0]) <= WORST_KILL_S
 
 
 GUARD_PROCESS = """
@@ -305,7 +308,9 @@ from pathlib import Path
 from dreamference.vllm_server import psi_watchdog
 
 def pressure():
-    trip = Path(sys.argv[1])
+    trip, looked_up = Path(sys.argv[1]), Path(sys.argv[2])
+    if not looked_up.exists():
+        return 0.0, 0.0
     if not trip.exists():
         trip.write_text(str(time.time()))
         return 0.0, 0.0
@@ -326,7 +331,8 @@ def test_the_guard_process_kills_in_time_when_nothing_answers(tmp_path, full_pip
     tools = tmp_path / "bin"
     tools.mkdir()
     scripts = {
-        "docker": f'[ "$1" = kill ] && date +%s.%N > "{tmp_path}/killed"\nexit {status}\n',
+        "docker": f'[ "$1" = inspect ] && echo the-id && touch "{tmp_path}/looked-up" && exit 0\n'
+        f'[ "$*" = "kill the-id" ] && date +%s.%N > "{tmp_path}/killed"\nexit {status}\n',
         "coord-inbox": "exec sleep 60\n",
     }
     for name, body in scripts.items():
@@ -341,7 +347,14 @@ def test_the_guard_process_kills_in_time_when_nothing_answers(tmp_path, full_pip
             "DOCKER_HOST": f"unix://{short}/docker.sock",
         }
         guard = subprocess.Popen(
-            [sys.executable, "-u", "-c", GUARD_PROCESS, str(tmp_path / "tripped")],
+            [
+                sys.executable,
+                "-u",
+                "-c",
+                GUARD_PROCESS,
+                str(tmp_path / "tripped"),
+                str(tmp_path / "looked-up"),
+            ],
             stdin=subprocess.DEVNULL,
             stdout=full_pipe,
             env=env,

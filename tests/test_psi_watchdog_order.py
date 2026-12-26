@@ -1281,7 +1281,7 @@ def test_every_call_names_the_id_and_the_name_only_without_one(
     elif resolved:
         assert calls == [("api kill", target), ("kill", target), ("inspect", target)]
     else:  # Docker looks a name up anew each time, so it is good for one action (#3999).
-        assert calls == [("kill", target)]
+        assert calls == [("api kill", target)]
     if not host.guard._direct_kill_ok:
         assert f"docker kill {target}\n" in host.out.getvalue()
 
