@@ -8,12 +8,14 @@ import asyncio
 import base64
 import io
 import json
+import os
 import socket
 import threading
 import urllib.error
 from types import SimpleNamespace
 
 import pytest
+from conftest import write_python_standin
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from test_model_gate import live, write  # noqa: F401 - fixture
@@ -602,7 +604,19 @@ def test_a_machine_that_an_earlier_build_left_open_is_closed(machine, added, way
     assert json.loads((machine.state / "node.json").read_text())["follows_name"] == "alpha"
 
 
-def test_a_removed_machine_is_closed_by_no_pairing_any_more(gate, machine, added):
+def test_a_removed_machine_is_closed_by_no_pairing_any_more(gate, machine, added, monkeypatch, tmp_path):
+    # The published address and restart belong to the fixture. Inspect that same live sidecar.
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    write_python_standin(
+        tools,
+        "docker",
+        "import sys\n"
+        "if sys.argv[1:] != ['inspect', 'dreamference-searxng', '--format', '{{.State.Running}}']:\n"
+        "    raise SystemExit(1)\n"
+        "print('true')",
+    )
+    monkeypatch.setenv("PATH", str(tools), prepend=os.pathsep)
     with NodeAdminRuntime.pin_lock() as pin:
         NodeLeave.leave(pin, added.tag)
     assert not NodePrimaryOnly.on() and not NodeAdminHop.primary_key_path().exists()
