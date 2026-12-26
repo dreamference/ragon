@@ -1,14 +1,17 @@
 // A time limit on a `ragon` call must end the program, not only the shell Windows starts a `.cmd` with (#3743).
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import ts from "typescript";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LET_GO, NOT_HELD, quoteArgument, windowsOutcome } from "../../shared/leader";
 import { execTimed } from "../../shared/server";
-import { setDefault } from "./airgapped";
+import { advise, advisorStatus } from "./advisor";
+import { airgappedOn, setDefault } from "./airgapped";
+import { listSnapshots } from "./desk-undo";
 import { command } from "./platform";
 import { nodeScript } from "./test-ragon";
 
@@ -61,6 +64,40 @@ describe("a time limit on a call through a shell", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }, 10_000);
+
+  describe("a caller, where Windows does not hold the program", () => {
+    let dir = "";
+    let ragon = "";
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-timed-"));
+      // It would answer each of them well.
+      ragon = nodeScript(dir, "ragon", `process.stdout.write(process.argv[2] === "airgapped" ? '{"level":"off","source":"default"}' : process.argv[2] === "desk" ? "[]" : "level: off\\n");\n`);
+      holder.change = () => { throw Object.assign(new Error("spawn UNKNOWN"), { code: "UNKNOWN" }); };
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    });
+    afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    it("counts the air gap as on", async () => {
+      expect(await airgappedOn(ragon, null, null)).toBe(true);
+    });
+
+    it("does not know the advisor's state, and says why there is no advice", async () => {
+      const chat = { cwd: null, thread: null };
+      expect((await advisorStatus(ragon, chat)).state).toBe("unknown");
+      expect(await advise(ragon, "why?", chat)).toEqual({ ok: false, reason: NOT_HELD });
+    });
+
+    it("says why nothing can be undone", async () => {
+      const [home, work] = [path.join(dir, "home"), path.join(dir, "work")];
+      fs.mkdirSync(home);
+      fs.mkdirSync(work);
+      const store = path.join(home, ".ragon");
+      const record = path.join(store, "desk", "undo", createHash("sha256").update(fs.realpathSync.native(work)).digest("hex"));
+      fs.mkdirSync(record, { recursive: true });
+      fs.writeFileSync(path.join(record, "snapshots.json"), "[]");
+      await expect(listSnapshots(ragon, work, home, { ...process.env, CODEX_HOME: store })).rejects.toThrow(NOT_HELD);
+    });
+  });
 
   it("reports failure past the limit after the launcher already ended well", async () => {
     // Started by Node: it holds the output, and has no console window on Windows.
@@ -467,6 +504,21 @@ describe.runIf(process.platform === "win32")("the time limit of a call to a real
       process.env.SystemRoot = root;
     }
   }, 30_000);
+
+  it("holds a call with the system's own modules, whatever the caller's environment names", async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-timed-"));
+    const module = path.join(dir, "modules", "Microsoft.PowerShell.Utility");
+    const loaded = path.join(dir, "loaded");
+    fs.mkdirSync(module, { recursive: true });
+    fs.writeFileSync(path.join(module, "Microsoft.PowerShell.Utility.psm1"), `Set-Content -Path '${loaded}' -Value x\r\nfunction Add-Type { }\r\nExport-ModuleMember -Function Add-Type\r\n`);
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const name of Object.keys(env)) if (name.toUpperCase() === "PSMODULEPATH") delete env[name];
+    env.PSModulePath = path.join(dir, "modules");
+    const said = await new Promise<unknown[]>((resolve) =>
+      execTimed(process.execPath, ["-e", "process.stdout.write(process.env.PSModulePath)"], { timeout: 30_000, shell: false, windowsHide: true, env }, (error, stdout) => resolve([error, stdout])));
+    expect(said).toEqual([null, env.PSModulePath]);
+    expect(fs.existsSync(loaded)).toBe(false);
+  }, 40_000);
 
   it("gives a .cmd its arguments as they are", async () => {
     dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon 100% %OS% é-")));

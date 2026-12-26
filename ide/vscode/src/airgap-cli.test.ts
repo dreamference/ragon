@@ -24,6 +24,17 @@ function fakeRagon(out: string, code = 0, err = ""): { bin: string; log: () => s
 }
 
 describe.skipIf(!posix)("readAirgapped fails closed (the stand-in binary)", () => {
+  it("is unknown where Windows does not hold the program, whatever it would answer", async () => {
+    const r = fakeRagon('{"level":"off","source":"default"}');
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    // There is no PowerShell here, as on a Windows that forbids it.
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      expect((await readAirgapped(r.bin, null)).source.startsWith("unknown")).toBe(true);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
   it("passes the answer through", async () => {
     const r = fakeRagon('{"level":"on","source":"thread"}');
     expect(await readAirgapped(r.bin, null)).toEqual({ level: "on", source: "thread" });
