@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// What the whole window still does while nobody is signed in, or it is not known who is (#4314):
+// What the whole window still does while nobody is signed in, or it is not known who is (#4314, #4289):
 // <App /> against a fake main process whose account the test changes. Each test comes to the window as a user or
 // the main process does (a key, a link, a click) and reads which requests left it for the app-server.
 import { act, type ReactNode } from "react";
@@ -261,5 +261,35 @@ describe("the window while nobody is signed in (#4314)", () => {
     await act(async () => { window.dispatchEvent(new Event("storage")); });
     await settle();
     expect(gate(), "nobody is signed in and nothing asks for it").not.toBeNull();
+  });
+});
+
+describe("a reading of the account that fails (#4289)", () => {
+  it("is made again after 2, 5 and 10 seconds, and then with the ordinary ones", async () => {
+    account = ANN;
+    await open();
+    expect(document.querySelector(".avatar-button .avatar")?.textContent).toBe("A");
+    vi.useFakeTimers();
+    account = new Error("busy");
+    await act(async () => { window.dispatchEvent(new Event("storage")); await vi.advanceTimersByTimeAsync(0); });
+    expect(document.querySelector(".avatar-button .avatar")?.textContent).not.toBe("A");
+    let reads = accountReads();
+    for (const wait of [2_000, 5_000, 10_000]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(wait - 1); });
+      expect(accountReads(), `before ${wait} ms`).toBe(reads);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(accountReads(), `after ${wait} ms`).toBe(++reads);
+    }
+    // No fourth of its own.
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    expect(accountReads()).toBe(reads);
+    // The next failure starts again at 2 s, and a reading that succeeds shows the account.
+    account = ANN;
+    await act(async () => { window.dispatchEvent(new Event("storage")); await vi.advanceTimersByTimeAsync(0); });
+    account = new Error("busy");
+    await act(async () => { window.dispatchEvent(new Event("storage")); await vi.advanceTimersByTimeAsync(0); });
+    account = ANN;
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(document.querySelector(".avatar-button .avatar")?.textContent).toBe("A");
   });
 });
