@@ -498,8 +498,24 @@ mod registered {
     #[ignore = "makes and removes a Windows service: needs an administrator"]
     fn a_stop_request_is_bound_to_the_observed_service_process() {
         use std::num::NonZeroU32;
-        use ragon_supervisor::beside::{Manager, stop_process};
+        use ragon_supervisor::beside::{Ended, Manager, Opened, Query, stop_process};
         use ragon_supervisor::job_service::Installed;
+
+        /// The worker is exchanged between the last look and the control (tracker #4391).
+        struct Exchanged<'a>(Box<dyn Opened + 'a>, &'a Setup);
+        impl Opened for Exchanged<'_> {
+            fn query(&self) -> std::io::Result<Query> {
+                self.0.query()
+            }
+            fn stop(&self) -> std::io::Result<Option<Query>> {
+                self.1.ok("stop", false);
+                self.1.ok("start", false);
+                self.0.stop()
+            }
+            fn start(&self) -> std::io::Result<()> {
+                self.0.start()
+            }
+        }
 
         let setup = Setup::new("observed", |s| {
             let _ = s.run("uninstall", false);
@@ -509,9 +525,18 @@ mod registered {
         let pid = NonZeroU32::new(Installed.process(&setup.name).unwrap().unwrap()).unwrap();
         let other = NonZeroU32::new(std::process::id()).unwrap();
         assert_ne!(pid, other);
-        stop_process(Installed.open(&setup.name).unwrap().unwrap().as_ref(), other).unwrap();
+        let service = || Installed.open(&setup.name).unwrap().unwrap();
+        assert!(matches!(stop_process(service().as_ref(), other).unwrap(), Ended::Meant));
         assert_eq!(Installed.process(&setup.name).unwrap(), Some(pid.get()));
-        stop_process(Installed.open(&setup.name).unwrap().unwrap().as_ref(), pid).unwrap();
+        let ended = stop_process(&Exchanged(service(), &setup), pid).unwrap();
+        let Ended::Newer(newer, Ok(())) = ended else { panic!("{ended:?}") };
+        assert!(newer != 0 && newer != pid.get());
+        let runs = || Installed.process(&setup.name).unwrap().and_then(NonZeroU32::new);
+        wait_until(30, "the newer worker running again", || runs().is_some());
+        let again = runs().unwrap();
+        assert!(again != pid && again.get() != newer);
+        let ended = stop_process(service().as_ref(), again).unwrap();
+        assert!(matches!(ended, Ended::Meant), "{ended:?}");
         setup.gone();
     }
 

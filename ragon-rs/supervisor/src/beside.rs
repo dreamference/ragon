@@ -11,7 +11,8 @@
 //! | uninstall | done | stopped and removed | stays |
 //!
 //! A registration that changes ends no process. So [`Held`] keeps the process it saw under its own
-//! registration: that one is this node's until it ends, whatever is registered by then.
+//! registration: that one is this node's until it ends, whatever is registered by then. A stop goes to that process
+//! alone; one that reached a newer worker all the same starts it again and says so ([`stop_process`]).
 
 use std::io;
 use std::num::NonZeroU32;
@@ -106,23 +107,57 @@ pub trait Opened {
 /// How often a stop looks: 25 s, in which the runner kills what runs and records it.
 const LOOKS: u32 = 100;
 
+/// Whom a stop ended ([`stop_process`]).
+#[derive(Debug)]
+pub enum Ended {
+    /// The process it was meant for, or that one had already ended.
+    Meant,
+    /// A newer one, which was started again, or was not for that reason.
+    Newer(u32, io::Result<()>),
+    /// A newer one, which has not stopped yet: to be started again after that.
+    Stopping(u32),
+    /// It is not known which; nothing was started.
+    Unknown,
+}
+
 /// Stops the process `pid` of `service`.
 ///
+/// Windows sends a stop to a service, not to a process, so another one can take the place of `pid`
+/// after the last look. The rule: send it only while the service runs `pid`, then believe only the
+/// process that the service manager names with the stop. A newer one is started again.
+///
 /// # Errors
-/// It may still run.
-pub fn stop_process(service: &dyn Opened, pid: NonZeroU32) -> io::Result<()> {
-    let mut sent = false;
+/// `pid` may still run. `WouldBlock`: the service's process is not known, and nothing was sent.
+pub fn stop_process(service: &dyn Opened, pid: NonZeroU32) -> io::Result<Ended> {
+    let pid = pid.get();
+    // The process that took the stop, once it is sent; zero when none was named.
+    let mut took = None;
     for _ in 0..LOOKS {
-        let now = service.query()?;
-        match now.process() {
-            Some(0) if now.state == "stop_pending" => {}
-            Some(0) => return Err(waits("service process is pending".into())),
-            Some(process) if process == pid.get() => sent = sent || service.stop()?.is_some(),
-            _ => return Ok(()),
+        let now = match (service.query(), took) {
+            (Err(_), Some(newer)) if newer != 0 && newer != pid => return Ok(Ended::Stopping(newer)),
+            (now, _) => now?,
+        };
+        match (took, now.process()) {
+            (None, Some(0)) if now.state != "stop_pending" => return Err(waits("service process is pending".into())),
+            (None, Some(process)) if process == pid => {
+                took = service.stop()?.map(|status| if status.state == "stopped" { 0 } else { status.pid });
+            }
+            (_, Some(0)) => {}
+            // It still runs.
+            (Some(taker), Some(process)) if process == taker || process == pid => {}
+            (None, _) => return Ok(Ended::Meant),
+            (Some(0), _) => return Ok(Ended::Unknown),
+            (Some(taker), _) if taker == pid => return Ok(Ended::Meant),
+            (Some(newer), None) => return Ok(Ended::Newer(newer, service.start())),
+            // Somebody else started the service again.
+            (Some(newer), Some(_)) => return Ok(Ended::Newer(newer, Ok(()))),
         }
         service.pause();
     }
-    Err(io::Error::new(io::ErrorKind::TimedOut, "the service did not stop in time"))
+    match took {
+        Some(newer) if newer != 0 && newer != pid => Ok(Ended::Stopping(newer)),
+        _ => Err(io::Error::new(io::ErrorKind::TimedOut, "the service did not stop in time")),
+    }
 }
 
 /// A service to make.
@@ -228,6 +263,8 @@ pub struct Held {
     /// The PID observed under this node's registration, or zero while an active or newly
     /// started worker still has no verified PID.
     seen: Option<u32>,
+    /// A newer worker took a stop and has not stopped yet: it is owed a start.
+    again: bool,
 }
 
 /// Something an administrator has to change: held with its reason and tried again, no crash.
@@ -243,7 +280,7 @@ fn not_ours(e: &io::Error) -> bool {
 impl Held {
     /// `program`: what the node service `service` runs, without a guard.
     pub fn new(work: Work, service: &str, program: String, rescue: String) -> Held {
-        Held { work, service: service.to_string(), program, rescue, seen: None }
+        Held { work, service: service.to_string(), program, rescue, seen: None, again: false }
     }
 
     fn name(&self) -> String {
@@ -281,15 +318,47 @@ impl Held {
         Ok(now)
     }
 
+    /// Starts the newer worker again that a stop reached, once it has stopped. Tried once, and said.
+    fn start_owed(&mut self, manager: &dyn Manager) -> io::Result<()> {
+        if !self.again {
+            return Ok(());
+        }
+        let name = self.name();
+        match manager.process(&name)? {
+            Some(0) => return Err(io::Error::new(io::ErrorKind::Interrupted, format!("{name}: a newer worker still stops"))),
+            Some(_) => {
+                self.again = false;
+                return Ok(());
+            }
+            None => self.again = false,
+        }
+        let said = match manager.start(&name) {
+            Ok(()) => "the newer worker that a stop reached was started again".to_string(),
+            Err(e) => format!("the newer worker that a stop reached did not start again: {e}"),
+        };
+        Err(io::Error::new(io::ErrorKind::Interrupted, format!("{name}: {said}")))
+    }
+
     /// Keep the observation on errors so the next poll can retry. A pending start is
     /// neither permission to stop another process nor proof that the worker is gone.
     fn stop_seen(&mut self, manager: &dyn Manager) -> io::Result<bool> {
         let Some(seen) = self.seen else { return Ok(false) };
         let name = self.name();
         if let Some(pid) = NonZeroU32::new(seen) {
-            if let Some(service) = manager.open(&name)? {
-                stop_process(service.as_ref(), pid)?;
-            }
+            let ended = manager.open(&name)?.map_or(Ok(Ended::Meant), |service| stop_process(service.as_ref(), pid))?;
+            // The worker is gone. What else the stop did is said, never taken for its end alone.
+            self.seen = None;
+            let said = match ended {
+                Ended::Meant => return Ok(true),
+                Ended::Newer(newer, Ok(())) => format!("the stop reached a newer worker (process {newer}), which was started again"),
+                Ended::Newer(newer, Err(e)) => format!("the stop reached a newer worker (process {newer}), which did not start again: {e}"),
+                Ended::Stopping(newer) => {
+                    self.again = true;
+                    format!("the stop reached a newer worker (process {newer}), which is started again when it has stopped")
+                }
+                Ended::Unknown => "it is not known which worker the stop reached; none was started".into(),
+            };
+            return Err(io::Error::new(io::ErrorKind::Interrupted, format!("{name}: {said}")));
         } else if manager.process(&name)?.is_some() {
             return Err(waits(format!("{name} has no identified process yet")));
         }
@@ -302,6 +371,7 @@ impl Held {
     /// # Errors
     /// `WouldBlock` and `AlreadyExists`: there is no service of this node to start, or `prepare` waits. Else it did not start.
     pub fn start(&mut self, manager: &dyn Manager, prepare: impl FnOnce() -> io::Result<()>) -> io::Result<u32> {
+        self.start_owed(manager)?;
         let observed = self.observe(manager);
         self.stop_seen(manager)?;
         observed?;
@@ -322,6 +392,7 @@ impl Held {
     /// # Errors
     /// It is not known, or it did not stop: it may run, so ask again.
     pub fn runs(&mut self, manager: &dyn Manager, must_stop: bool) -> io::Result<bool> {
+        self.start_owed(manager)?;
         match self.observe(manager) {
             Ok(now) if !must_stop => Ok(now.is_some()),
             Ok(_) => self.stop_seen(manager).map(|_| false),

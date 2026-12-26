@@ -283,7 +283,7 @@ mod windows {
         }
 
         fn open(&self, service: &str) -> io::Result<Option<Box<dyn Opened + '_>>> {
-            Ok(services::opened(service)?)
+            services::opened(service)
         }
 
         fn make(&self, beside: &Beside) -> io::Result<()> {

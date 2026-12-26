@@ -132,8 +132,20 @@ struct NightService<M> {
     manager: M,
 }
 
+#[cfg_attr(not(windows), allow(dead_code, reason = "elsewhere only its tests make one"))]
+impl<M> NightService<M> {
+    /// Under the air gap the hand-over says so, before any stop: a stop that reached a newer worker starts
+    /// that one again (src/beside.rs), and it must run no task. A failure keeps no worker from its stop.
+    fn close(&self) {
+        if self.held.is_ok() && self.airgapped.load(Ordering::SeqCst) {
+            let _ = Handed { host: self.host.clone(), airgapped: true }.write(&self.queue);
+        }
+    }
+}
+
 impl<M: Manager> Engine for NightService<M> {
     fn start(&mut self) -> io::Result<u32> {
+        self.close();
         let held = self.held.as_mut().map_err(|name| waits(no_service(Work::Night, name)))?;
         let (host, queue, airgapped) = (&self.host, &self.queue, &self.airgapped);
         let started = held.start(&self.manager, || {
@@ -147,6 +159,7 @@ impl<M: Manager> Engine for NightService<M> {
     }
 
     fn try_wait(&mut self) -> io::Result<Option<i32>> {
+        self.close();
         let Ok(held) = &mut self.held else { return Ok(Some(-1)) };
         // Taken away while it ran: the start that follows says so.
         if !held.runs(&self.manager, self.airgapped.load(Ordering::SeqCst))? {
@@ -158,6 +171,7 @@ impl<M: Manager> Engine for NightService<M> {
     }
 
     fn kill(&mut self) -> io::Result<()> {
+        self.close();
         self.held.as_mut().map_or(Ok(()), |held| held.stop(&self.manager))
     }
 }
@@ -271,6 +285,28 @@ mod tests {
         night.kill().unwrap();
         assert!(night.manager.running.borrow().is_empty());
         let _ = std::fs::remove_dir_all(queue.parent().unwrap());
+    }
+
+    /// Tracker #4391: the newer worker comes back, but it may run no task.
+    #[test]
+    fn a_newer_worker_that_the_air_gap_starts_again_reads_that_the_gap_is_on() {
+        let ends: [fn(&mut NightService<Stand>) -> io::Error; 3] =
+            [|night| night.start().unwrap_err(), |night| night.try_wait().unwrap_err(), |night| night.kill().unwrap_err()];
+        for end in ends {
+            let queue = queue("newer");
+            let airgapped = Arc::new(AtomicBool::new(false));
+            let mut night = night(&queue, &airgapped);
+            night.start().unwrap();
+            airgapped.store(true, Ordering::SeqCst);
+            night.manager.replace_at_control.set(true);
+            let said = end(&mut night).to_string();
+            assert!(said.ends_with("which was started again"), "{said}");
+            assert!(Handed::read(&queue).unwrap().airgapped);
+            // The next look stops it as well.
+            assert_eq!(night.try_wait().unwrap(), Some(-1));
+            assert!(night.manager.running.borrow().is_empty());
+            let _ = std::fs::remove_dir_all(queue.parent().unwrap());
+        }
     }
 
     #[test]
