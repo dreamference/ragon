@@ -195,7 +195,7 @@ export class ApprovalSession {
       params,
       arrival,
       item,
-      whole: wholeFileRequest(params),
+      whole: wholeFileRequest(params, typeof params.threadId === "string" ? this.placeOf(params.threadId) : null, this.windows),
       more: Boolean(params.reason) || Boolean(params.grantRoot),
       offered: offeredFileAnswers(params.availableDecisions),
       stale: item === null || !this.items.has(item),
