@@ -15,10 +15,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub use crate::lookup::check_relative;
-use crate::paths::{Place, place};
+use crate::paths::{Place, place, read_text};
 
 /// Bytes of a run's output kept (the tail).
 pub const TAIL_BYTES: usize = 128 * 1024;
+/// Bytes of git's output kept. Its lists are read whole: [`git`] refuses a longer one.
+const GIT_BYTES: usize = 16 * 1024 * 1024;
 /// The systemd slice for background work on the model host.
 pub const BATCH_SLICE: &str = "ragon-batch.slice";
 
@@ -50,7 +52,7 @@ impl RunSpec {
 pub struct RunOutput {
     /// The exit code; `None` when the run was killed.
     pub exit: Option<i32>,
-    /// The last [`TAIL_BYTES`] of stdout and stderr, interleaved by arrival.
+    /// The last [`TAIL_BYTES`] (of git, `GIT_BYTES`) of stdout and stderr, interleaved by arrival.
     pub output: String,
     pub timed_out: bool,
     pub elapsed_s: u64,
@@ -102,7 +104,11 @@ fn batch_wrap(argv: Vec<String>) -> Vec<String> {
     wrapped
 }
 
-fn drain(mut source: impl Read + Send + 'static, tail: Arc<Mutex<Vec<u8>>>) -> std::thread::JoinHandle<()> {
+fn drain(
+    mut source: impl Read + Send + 'static,
+    tail: Arc<Mutex<Vec<u8>>>,
+    keep: usize,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         while let Ok(n) = source.read(&mut chunk) {
@@ -111,8 +117,8 @@ fn drain(mut source: impl Read + Send + 'static, tail: Arc<Mutex<Vec<u8>>>) -> s
             }
             if let Ok(mut buf) = tail.lock() {
                 buf.extend_from_slice(&chunk[..n]);
-                if buf.len() > TAIL_BYTES {
-                    let excess = buf.len() - TAIL_BYTES;
+                if buf.len() > keep {
+                    let excess = buf.len() - keep;
                     buf.drain(..excess);
                 }
             }
@@ -136,10 +142,11 @@ pub fn fix_user_bus(cmd: &mut Command) {
     {
         use std::os::unix::fs::MetadataExt;
         let current = std::env::var("XDG_RUNTIME_DIR").ok();
-        if let Ok(meta) = std::fs::metadata("/proc/self") {
-            if let Some(dir) = user_runtime_dir(current.as_deref(), Path::new("/run/user"), meta.uid()) {
-                cmd.env("XDG_RUNTIME_DIR", dir);
-            }
+        if let Ok(meta) = std::fs::metadata("/proc/self")
+            && let Some(dir) =
+                user_runtime_dir(current.as_deref(), Path::new("/run/user"), meta.uid())
+        {
+            cmd.env("XDG_RUNTIME_DIR", dir);
         }
     }
     #[cfg(not(unix))]
@@ -223,9 +230,14 @@ impl Runner for SystemRunner {
         #[cfg(windows)]
         let job = job::Job::around(&child);
         let tail = Arc::new(Mutex::new(Vec::new()));
+        let keep = if program == "git" {
+            GIT_BYTES
+        } else {
+            TAIL_BYTES
+        };
         let readers: Vec<_> = [
-            child.stdout.take().map(|s| drain(s, tail.clone())),
-            child.stderr.take().map(|s| drain(s, tail.clone())),
+            child.stdout.take().map(|s| drain(s, tail.clone(), keep)),
+            child.stderr.take().map(|s| drain(s, tail.clone(), keep)),
         ]
         .into_iter()
         .flatten()
@@ -432,18 +444,62 @@ pub fn ignored_paths(runner: &dyn Runner, repo: &Path) -> Result<Vec<String>, St
     Ok(parse_status(&raw).into_iter().filter(|e| e.code == '!').map(|e| e.path).collect())
 }
 
-/// The submodule `path` lies inside, if any (`.gitmodules` of the worktree). A task never edits
-/// one and cargo never runs in one: even `cargo tree` rewrites a submodule's lockfile.
-pub fn under_submodule(worktree: &Path, path: &Place) -> Option<String> {
-    let text = std::fs::read_to_string(worktree.join(".gitmodules")).ok()?;
-    text.lines()
-        .filter_map(|l| l.trim().strip_prefix("path"))
-        .filter_map(|l| l.trim_start().strip_prefix('='))
-        .map(|p| p.trim().trim_end_matches('/').to_string())
-        .find(|p| {
-            path.is_in(std::slice::from_ref(p))
-                || place(worktree, p, "submodule").is_ok_and(|sub| path.is_in(sub.names()))
-        })
+/// The submodules of a worktree. A task never edits one and cargo never runs in one: even
+/// `cargo tree` rewrites a submodule's lockfile.
+#[derive(Debug, Clone, Default)]
+pub struct Submodules {
+    /// Every name of each: as `.gitmodules` writes it, then those of its place.
+    names: Vec<Vec<String>>,
+}
+
+impl Submodules {
+    /// What `.gitmodules` names, read by git itself. An error when the file is there and git
+    /// cannot read it, or it names no path where one belongs: which folders are submodules is
+    /// then unknown.
+    pub fn of(worktree: &Path) -> Result<Self, String> {
+        let unread = |why: String| format!("the submodules are unknown: .gitmodules: {why}");
+        if read_text(&worktree.join(".gitmodules"))
+            .map_err(unread)?
+            .is_none()
+        {
+            return Ok(Self::default());
+        }
+        let mut git = std::process::Command::new("git");
+        git.current_dir(worktree)
+            .args(["config", "--no-includes", "--file", ".gitmodules"])
+            .args(["--null", "--get-regexp", r"^submodule\..*\.path$"]);
+        ragon_safegit::apply_env(&mut git);
+        // The file alone is asked: no repository, so no config of one.
+        git.env("GIT_DIR", ".gitmodules/none");
+        let out = ragon_safegit::run(git, ragon_safegit::DEFAULT_TIMEOUT)
+            .map_err(|e| unread(e.to_string()))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        // git ends with 1 when no key matches.
+        if !(out.status.success() || out.status.code() == Some(1) && text.is_empty()) {
+            let said = String::from_utf8_lossy(&out.stderr);
+            return Err(unread(tail_of(&said, 3, 300).0));
+        }
+        let mut names = Vec::new();
+        for entry in text.split('\0').filter(|entry| !entry.is_empty()) {
+            let path = entry.split_once('\n').map_or("", |(_, path)| path);
+            let path = path.trim_end_matches('/');
+            if path.is_empty() {
+                return Err(unread("a submodule without a path".into()));
+            }
+            let mut all = vec![path.to_string()];
+            if let Ok(place) = place(worktree, path, "submodule") {
+                all.extend(place.names().iter().cloned());
+            }
+            names.push(all);
+        }
+        Ok(Self { names })
+    }
+
+    /// The submodule `path` is or lies inside, if any.
+    pub fn holding(&self, path: &Place) -> Option<&str> {
+        let sub = self.names.iter().find(|names| path.is_in(names))?;
+        Some(&sub[0])
+    }
 }
 
 /// One entry of `git status`.
@@ -462,10 +518,18 @@ pub fn git(runner: &dyn Runner, repo: &Path, args: &[&str]) -> Result<String, St
     argv.extend(hardened.iter().map(String::as_str));
     let mut spec = RunSpec::new(&argv, repo, 30);
     spec.env.extend(ragon_safegit::FIXED_ENV.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())));
+    // A path is that path: `app/[id]` is a folder, not a pattern.
+    spec.env.push(("GIT_LITERAL_PATHSPECS".into(), "1".into()));
     let out = runner.run(&spec)?;
     if out.timed_out || out.exit != Some(0) {
         let (tail, _) = tail_of(&out.output, 3, 300);
         return Err(format!("git {} failed: {tail}", args.first().copied().unwrap_or("")));
+    }
+    if out.output.len() >= GIT_BYTES {
+        return Err(format!(
+            "git {} printed more than is read",
+            args.first().copied().unwrap_or("")
+        ));
     }
     Ok(out.output)
 }
@@ -478,8 +542,10 @@ pub fn parse_status(raw: &str) -> Vec<StatusEntry> {
         if rec.len() < 4 {
             continue;
         }
-        let (xy, path) = rec.split_at(2);
-        let path = path.trim_start().to_string();
+        let (Some(xy), Some(path)) = (rec.get(..2), rec.get(3..)) else {
+            continue;
+        };
+        let path = path.to_string();
         let mut chars = xy.chars();
         let (x, y) = (chars.next().unwrap_or(' '), chars.next().unwrap_or(' '));
         if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
