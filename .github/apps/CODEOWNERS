@@ -918,6 +918,7 @@
 /tests/test_accounts_enterprise_http_edges.py      @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_flow_edges.py      @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_links.py           @dreamference/nodes @dreamference/security
+/tests/test_accounts_scim.py                      @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_member_flow.py          @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_clients.py         @dreamference/nodes @dreamference/security
 /tests/test_accounts_enterprise_modes.py          @dreamference/nodes @dreamference/security
