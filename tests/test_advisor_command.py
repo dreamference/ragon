@@ -4761,7 +4761,9 @@ def native_stage(env, request, monkeypatch, tmp_path, _no_real_advisor_machine_f
     native = NativeStage(env, argv, platform, tmp_path / "advisor-half", scm)
     monkeypatch.setattr(native_model_server, "MAC_NODE", node)
     monkeypatch.setattr(native_model_server, "MAC_HOLD", native.hold)
-    monkeypatch.setattr(native_model_server, "sys", SimpleNamespace(platform=platform))
+    platform_view = SimpleNamespace(platform=platform, stderr=sys.stderr)
+    monkeypatch.setattr(native_model_server, "sys", platform_view)
+    monkeypatch.setattr(serve_only, "sys", platform_view)
     monkeypatch.setattr(
         native_model_server.NativeModelServer,
         "_command",
