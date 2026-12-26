@@ -171,6 +171,9 @@ exec "$@"
 def mac_sudo(monkeypatch):
     """This file's tests use the sudo above, not the Linux tests' (restored after each test)."""
     monkeypatch.setitem(base.FAKE_TOOLS, "sudo", MAC_SUDO)
+    # The stand-in root is this test's user, who owns the test's folders, whatever number that is here.
+    me = str(os.getuid() or 1000)
+    monkeypatch.setitem(base.FAKE_TOOLS, "id", base.FAKE_TOOLS["id"].replace("1000", me))
     # The folders that a test makes for a node are closed, as root's are, whatever this machine's umask.
     before = os.umask(0o022)
     yield
@@ -1050,6 +1053,9 @@ def test_a_model_path_outside_the_folder_is_refused(tmp_path, release_server):
     assert not list(tmp_path.rglob("outside.safetensors*"))
 
 
+@pytest.mark.skipif(
+    getattr(os, "getuid", int)() == 0, reason="the stand-in root is this test's user"
+)
 def test_a_download_that_an_older_release_left_to_root_goes_on(tmp_path, release_server):
     """Root's own unfinished files become the role account's in a folder that is closed to it."""
     env = serve_model(tmp_path)
