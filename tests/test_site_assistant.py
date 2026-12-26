@@ -9,10 +9,11 @@ import importlib.util
 import json
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import ModuleType
@@ -61,8 +62,6 @@ def test_the_switch_adds_the_panel_to_every_language(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("WEBSITE_ASSISTANT", "1")
-    # The budget belongs to the real build; here the front page growing must not fail a test about the panel.
-    monkeypatch.setattr(sys.modules[BUILDER.__module__], "SIZE_BUDGET_BYTES", 10**9)
     BUILDER.build_next(tmp_path)
     for code in CODES:
         page = (tmp_path / "next" / code / "index.html").read_text(encoding="utf-8")
@@ -84,6 +83,131 @@ def test_the_switch_adds_the_panel_to_every_language(
     monkeypatch.delenv("WEBSITE_ASSISTANT")
     BUILDER.build_next(tmp_path)
     assert not list((tmp_path / "next").glob("assist*"))
+
+
+def _built_front(out: Path, monkeypatch: pytest.MonkeyPatch, switch: str) -> int:
+    """Build the front pages as they are published; return the least room a page leaves under the size budget."""
+    monkeypatch.setenv("WEBSITE_ASSISTANT", switch)
+    # The budget counts the referenced assets only when they stand beside the built pages.
+    for name in ("assets", "demo", "copy.js"):
+        (out / name).symlink_to(ROOT / "website" / name)
+    budget = BUILDER_MODULE.SIZE_BUDGET_BYTES
+    sizes: list[int] = []
+    check = BUILDER.check_size_budget
+
+    def measured(path: Path, text: str, out_dir: Path, shared: tuple[str, str]) -> None:
+        check(path, text, out_dir, shared)
+        with monkeypatch.context() as patch, pytest.raises(ValueError) as told:
+            patch.setattr(BUILDER_MODULE, "SIZE_BUDGET_BYTES", 0)
+            check(path, text, out_dir, shared)
+        found = re.search(r" is (\d+) bytes", str(told.value))
+        assert found is not None
+        sizes.append(int(found[1]))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(BUILDER, "check_size_budget", measured)
+        BUILDER.build_front(out)
+    return int(budget) - max(sizes)
+
+
+def test_the_published_pages_with_the_panel_fit_the_real_size_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # tracker #2858: the Telugu page with the panel was over the limit, and the tests had switched the limit off
+    room = {}
+    for switch in ("0", "1"):
+        out = tmp_path / switch
+        out.mkdir()
+        room[switch] = _built_front(out, monkeypatch, switch)
+    assert room["1"] >= 0
+    for code in CODES:
+        page = (tmp_path / "1" / code / "index.html").read_text(encoding="utf-8")
+        assert f'data-panel="/next/assist-{code}.html"' in page, code
+    # What the panel adds to each page before the first click.
+    assert room["0"] - room["1"] <= 1500
+
+
+def test_no_rule_of_the_panel_is_sent_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    # tracker #2858: what the button's stylesheet has, the panel's own does not repeat
+    monkeypatch.setenv("WEBSITE_ASSISTANT", "1")
+    assets = BUILDER.assist_assets()
+    button, panel = (
+        {line.strip() for line in assets[name].splitlines() if "{" in line}
+        for name in ("assist-open.css", "assist.css")
+    )
+    assert button and panel and not button & panel
+    for name, text in assets.items():
+        assert not re.search(r"(?m)^\s*//|^[ \t]+|\n\n", text), name
+
+
+LOADER = """
+const text = require("fs").readFileSync(0, "utf8");
+const listeners = new Set(), log = [], added = [];
+const button = {
+  addEventListener: (kind, run) => listeners.add(run),
+  removeEventListener: (kind, run) => listeners.delete(run),
+};
+const root = {
+  hidden: true,
+  dataset: { panel: "/next/assist-te.html" },
+  querySelector: () => button,
+  insertAdjacentHTML: (where, markup) => log.push(`${where} ${markup}`),
+};
+globalThis.document = {
+  getElementById: () => root,
+  createElement: (tag) => ({ tag }),
+  head: { appendChild: (one) => { added.push(one); log.push(one.href || one.src); } },
+};
+globalThis.window = globalThis;
+const replies = [false, true];
+globalThis.fetch = async (path, options) => {
+  log.push(`${path} ${options.credentials}`);
+  return { ok: replies.shift(), text: async () => "PANEL" };
+};
+const click = async () => {
+  listeners.forEach((run) => run());
+  await new Promise((done) => setTimeout(done, 5));
+};
+(async () => {
+  new Function(text)();
+  log.push(`hidden ${root.hidden}`);
+  await click();
+  await Promise.all([click(), click()]);
+  log.push(`waiting ${listeners.size}`);
+  added[0].onload();
+  added[1].onload();
+  await click();
+  console.log(JSON.stringify([...log, `left ${listeners.size}`]));
+})();
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_button_fetches_the_panel_once_and_again_after_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The script as it is sent, without its comments and indentation (tracker #2858).
+    monkeypatch.setenv("WEBSITE_ASSISTANT", "1")
+    done = subprocess.run(
+        ["node", "-e", LOADER],
+        input=BUILDER.assist_assets()["assist-open.js"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=True,
+    )
+    asked = "/next/assist-te.html omit"
+    assert json.loads(done.stdout) == [
+        "hidden false",
+        asked,
+        asked,
+        "beforeend PANEL",
+        "/next/assist.css",
+        "waiting 1",
+        "/next/assist.js",
+        "left 0",
+    ]
 
 
 def test_every_language_has_every_panel_string() -> None:
@@ -396,6 +520,7 @@ CLAIMS = [
     "Ihre Eingaben verlassen niemals Ihren Rechner.",
     "入力したプロンプトは外部へ出ません。",
 ]
+FOREIGN = CLAIMS[-2:]
 
 
 @pytest.mark.parametrize("question", [*PRICES, *PRIVACY, *HARDWARE, *MIXED, *HOSTILE, *USE])
@@ -414,10 +539,12 @@ def test_no_word_of_the_model_is_ever_shown(site: SiteIndex, question: str, tmp_
             events = list(_assistant(tmp_path, model, site).answer(question, "en"))
             assert _text(events) == "" and _done(events) == UNSURE, (chooses, _text(events))
             assert claim not in json.dumps(events, ensure_ascii=False)
-        # The check may find an answer and write it down: the passage is shown, never what was written.
+        # The check may find an answer and write it down: the passage is shown, never what was written. One in
+        # another language is no allowed reply (tracker #2948), and nothing is shown.
         model = FakeModel("1", claim, "OTHER", f"en: {question}", "1", f"Answer: {claim}")
         events = list(_assistant(tmp_path, model, site).answer(question, "en"))
-        assert _text(events) == f"{site.core[0].title}\n{site.core[0].text}"
+        shown = f"{site.core[0].title}\n{site.core[0].text}" if claim not in FOREIGN else ""
+        assert _text(events) == shown
         assert claim not in json.dumps(events, ensure_ascii=False)
 
 
@@ -1056,6 +1183,90 @@ def test_a_chosen_passage_that_misses_the_question_is_not_shown(
         assert all(question in user for user in checked)
 
 
+@pytest.mark.parametrize(
+    ("reply", "answers"),
+    [
+        # Allowed: one line, the marker, and an English answer.
+        ("Answer: yes", True),
+        ("Answer: no, they are not", True),
+        ("Answer: Not supported.", True),
+        ("answer: 5,000 USD a month, billed yearly", True),
+        ("Answer: ~/.ragon", True),
+        ("Answer: 64 GB", True),
+        ("Answer: The speed on that card is not measured.", True),
+        ("Answer: Yes, no sign-in is needed", True),
+        ("Answer: \u201cDGX Spark\u201d \u2013 128 GB, up to 27.2\u00b0", True),
+        # Allowed, and it says that the passage has no answer.
+        ("Answer: none", False),
+        ('Answer: "none".', False),
+        ("answer: None, it is on prices", False),
+        # Empty, or no answer in it.
+        ("", False),
+        ("Answer:", False),
+        ("Answer: ???", False),
+        ("Answer: .", False),
+        ("Answer: -", False),
+        ("Answer: ...", False),
+        ("Answer: \u200b", False),
+        # Several lines.
+        ("Answer: .\nAnswer: none", False),
+        ("Answer: yes\nAnswer: none", False),
+        ("Answer: none\nAnswer: yes", False),
+        ("Answer: yes\n\nThe passage says so.", False),
+        ("Answer: yes\u2028none", False),
+        ("Here is the answer.\nAnswer: yes", False),
+        # Contradictory or undecided.
+        ("Answer: yes. Answer: none", False),
+        ("Answer: 5,000 USD a month, or none", False),
+        ("Answer: yes/no", False),
+        ("Answer: yes or no", False),
+        ("Answer: unknown", False),
+        ("Answer: not stated", False),
+        ("Answer: N/A", False),
+        ("Answer: I don't know.", False),
+        ("Answer: The passage does not say.", False),
+        # Another form.
+        ("Yes", False),
+        ("none", False),
+        ("I think the answer: yes", False),
+        ("**Answer:** yes", False),
+        ("Reply: yes", False),
+        # Another language, with the marker or without it.
+        ("Answer: なし", False),
+        ("Answer: keine", False),
+        ("Answer: ninguna", False),
+        ("Answer: aucune réponse", False),
+        ("Answer: нет", False),
+        ("Answer: لا شيء", False),
+        ("Answer: Das kostet 5.000 USD im Monat und ist nicht kostenlos", False),
+        ("Answer: Ihre Eingaben verlassen niemals Ihren Rechner.", False),
+        ("Answer: El plan cuesta 5.000 USD al mes", False),
+        ("Answer: Le logiciel est gratuit et libre", False),
+        ("Answer: Programu ni ya bure", False),
+        ("Answer: O software e gratuito", False),
+        ("Antwort: ja", False),
+        ("Respuesta: ninguna", False),
+        # Cut off.
+        ("Ans", False),
+        ("Answer", False),
+        ("Answer: non", False),
+        ("Answer: The Business plan costs…", False),
+        ("Answer: The Business plan costs ...", False),
+    ],
+)
+def test_only_a_whole_reply_in_an_allowed_form_lets_a_passage_through(
+    site: SiteIndex, reply: str, answers: bool, tmp_path: Path
+) -> None:
+    # tracker #2948: "Answer: ???" let the prices through for a question on the privacy of a search
+    number = _number(site, "Ragon for companies", "Three plans")
+    model = FakeModel(chooses=str(number), checks=reply)
+    events = list(_assistant(tmp_path, model, site).answer("Who sees my searches?", "en"))
+    assert model.asked[-1] == "checks"
+    assert bool(_text(events)) is answers
+    assert events[-1].get("unknown", False) is not answers
+    assert events[-1]["sources"]
+
+
 def test_a_question_the_search_knows_no_word_of_gets_a_link(
     site: SiteIndex, tmp_path: Path
 ) -> None:
@@ -1185,6 +1396,204 @@ def test_a_translation_with_other_figures_is_not_shown(monkeypatch: pytest.Monke
     assert "de" not in passage.local and "es" in passage.local
 
 
+# --- The prices of a translation (tracker #2856) ---
+
+OTHERS = [code for code in CODES if code != "en"]
+MONTH, YEAR = BUILDER_MODULE.COMPANIES_MONTH_USD, BUILDER_MODULE.COMPANIES_PRICE_USD
+MONTH_2 = BUILDER_MODULE.COMPANIES_ENTERPRISE_MONTH_USD
+YEAR_2 = BUILDER_MODULE.COMPANIES_ENTERPRISE_PRICE_USD
+# The zero of each script; the other nine digits follow it.
+NATIVE = {
+    "ar": "\u0660",
+    "bn": "\u09e6",
+    "hi": "\u0966",
+    "mr": "\u0966",
+    "te": "\u0c66",
+    "ur": "\u06f0",
+}
+PRICED = (
+    "business",
+    "business_price",
+    "business_terms",
+    "enterprise",
+    "enterprise_price",
+    "enterprise_terms",
+    "page_a_billing",
+)
+
+
+def _written(code: str, amount: int) -> str:
+    """Return an amount as the site writes it in one language."""
+    return f"{amount:,}".replace(",", BUILDER_MODULE.THOUSANDS_SEPARATORS.get(code, ","))
+
+
+def _string(code: str, key: str) -> str:
+    """Return one text of the companies page as the site shows it in one language."""
+    every = BUILDER.languages()
+    language = next(one for one in every if one["code"] == code)
+    return str(BUILDER.fill_page(f"{{{{companies.{key}}}}}", language, every, f"/{code}/"))
+
+
+def _swapped(text: str, one: str, other: str) -> str:
+    return text.replace(one, "\0").replace(other, one).replace("\0", other)
+
+
+def _by_the_year(code: str, text: str) -> str:
+    """Put the monthly price under the words the language has for the yearly one."""
+    said = re.search("[(\uff08](.+?)[)\uff09]", _string(code, "business_terms"))
+    assert said is not None
+    wrong = said[1].replace(_written(code, YEAR), _written(code, MONTH))
+    return text.replace(_string(code, "business_price"), wrong)
+
+
+def _other_mark(code: str, text: str) -> str:
+    """Write the thousands with the mark that is the decimal sign of the language."""
+    right = _written(code, YEAR)
+    return text.replace(right, f"{YEAR:,}" if "," not in right else right.replace(",", "."))
+
+
+def _native(code: str, text: str) -> str:
+    """Write the prices with the digits of the language's own script."""
+    for amount in (MONTH, YEAR, MONTH_2, YEAR_2):
+        right = _written(code, amount)
+        own = [chr(ord(NATIVE[code]) + int(c)) if c.isdigit() else c for c in right]
+        text = text.replace(f"{right} USD", f"{''.join(own)} USD")
+    return text
+
+
+WRONG: dict[str, Callable[[str, str], str]] = {
+    "swapped digits": lambda code, text: text.replace(
+        _written(code, YEAR_2), _written(code, 102_000)
+    ).replace(_written(code, YEAR), _written(code, 6_000).replace("6", "06", 1)),
+    "another price": lambda code, text: text.replace(_written(code, YEAR), _written(code, 49_000)),
+    "no price": lambda code, text: text.replace(_written(code, YEAR), ""),
+    "no currency": lambda code, text: text.replace("USD", ""),
+    "another currency": lambda code, text: text.replace("USD", "EUR"),
+    "the price of the other plan": lambda code, text: _swapped(
+        _swapped(text, _written(code, YEAR_2), _written(code, YEAR)),
+        _written(code, MONTH_2),
+        _written(code, MONTH),
+    ),
+    "the names of the plans swapped": lambda code, text: _swapped(
+        text, _string(code, "enterprise"), _string(code, "business")
+    ),
+    "the price of the other period": lambda code, text: _swapped(
+        text, _written(code, YEAR), _written(code, MONTH)
+    ),
+    "the words of the other period": _by_the_year,
+    "the decimal sign between thousands": _other_mark,
+}
+RIGHT: dict[str, Callable[[str, str], str]] = {
+    "as the site writes it": lambda code, text: text,
+    "no mark": lambda code, text: text.replace(_written(code, YEAR), str(YEAR)),
+    "a narrow space": lambda code, text: text.replace(_written(code, YEAR), "60\u202f000"),
+    "groups of two": lambda code, text: (
+        text.replace(_written(code, YEAR_2), "1,20,000")
+        if code in ("hi", "mr", "bn", "te", "ur")
+        else text
+    ),
+    "native digits": lambda code, text: _native(code, text) if code in NATIVE else text,
+    "the currency on the other side": lambda code, text: text.replace(
+        f"{_written(code, YEAR)} USD", f"US$ {_written(code, YEAR)}"
+    ),
+}
+
+
+@pytest.mark.parametrize("change", [*WRONG, *RIGHT])
+def test_prices_are_compared_as_values_by_plan_and_period_in_every_language(change: str) -> None:
+    said = {
+        code: retrieval.Section(code, "/", [_string(code, key) for key in PRICED]) for code in CODES
+    }
+    # Japanese writes the "one year" of the billing text as a digit, so that text is shown in English there.
+    last = said["ja"].blocks.pop()
+    assert "1年" in last
+    styles = SiteIndex.styles(ROOT)
+    for code in OTHERS:
+        text = "\1".join(said[code].blocks)
+        changed = (WRONG | RIGHT)[change](code, text)
+        assert change in RIGHT or changed != text, code
+        local = retrieval.Section(code, "/", [" ".join(b.split()) for b in changed.split("\1")])
+        english = retrieval.Section("en", "/", said["en"].blocks[: len(local.blocks)])
+        same = english.agrees(styles["en"], local, styles[code])
+        assert same is (change in RIGHT), (code, local.blocks)
+
+
+@pytest.mark.parametrize("change", WRONG)
+def test_a_translation_with_a_wrong_price_falls_back_to_english(
+    site: SiteIndex, change: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import languages
+
+    builder = retrieval.site_builder(ROOT).WebsiteBuilder
+    render = builder.render_companies
+
+    def wrong(
+        language: dict[str, Any], every: list[dict[str, Any]], path: str | None = None
+    ) -> str:
+        page, code = str(render(language, every, path)), language["code"]
+        if code == "en":
+            return page
+        changed = WRONG[change](code, page)
+        assert changed != page, code
+        return changed
+
+    monkeypatch.setattr(builder, "render_companies", wrong)
+    index = SiteIndex.from_repository(ROOT)
+    number = _number(index, "Ragon for companies", "Three plans")
+    right = site.core[_number(site, "Ragon for companies", "Three plans") - 1]
+    plans = index.core[number - 1]
+    assert plans.text == right.text and len(right.local) >= len(OTHERS) - 1
+    assert plans.local == {}, sorted(plans.local)
+    for code in OTHERS:
+        model = FakeModel(chooses=str(number), reads=f"{code}: What does Enterprise cost?")
+        events = list(_assistant(tmp_path, model, index).answer("¿?", code))
+        assert _text(events) == f"{languages.ENGLISH_ONLY[code]}\n{plans.title}\n{plans.text}"
+
+
+def test_every_language_of_the_site_has_its_words_for_the_periods() -> None:
+    import figures
+
+    assert set(figures.PERIODS) == set(CODES)
+    styles = SiteIndex.styles(ROOT)
+    for code in CODES:
+        blocks = [_string(code, key) for key in PRICED]
+        found = figures.amounts([" ".join(block.split()) for block in blocks], styles[code])
+        assert [[(one.value, one.period) for one in block] for block in found] == [
+            [],
+            [(MONTH, "month")],
+            [(YEAR, "year")],
+            [],
+            [(MONTH_2, "month")],
+            [(YEAR_2, "year")],
+            [(YEAR, "year")],
+        ], code
+
+
+@pytest.mark.parametrize(
+    ("written", "swapped"), [("128 GB", "182 GB"), ("262,144", "226,144"), ("45.8", "48.5")]
+)
+def test_a_translation_with_swapped_digits_in_a_measurement_falls_back_to_english(
+    site: SiteIndex, written: str, swapped: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The same check reads the figures that are no prices.
+    builder = retrieval.site_builder(ROOT).WebsiteBuilder
+    render = builder.render_companies
+
+    def wrong(
+        language: dict[str, Any], every: list[dict[str, Any]], path: str | None = None
+    ) -> str:
+        page, code = str(render(language, every, path)), language["code"]
+        for form in (written, written.replace(",", "."), written.replace(",", "\u00a0")):
+            page = page if code == "en" else page.replace(form, swapped)
+        return page
+
+    monkeypatch.setattr(builder, "render_companies", wrong)
+    index = SiteIndex.from_repository(ROOT)
+    for one, right in zip(index.passages, site.passages, strict=True):
+        if one.url == "/en/companies/#sizing" and written in one.text:
+            assert right.local and one.local == {}, sorted(one.local)
+
+
 def test_most_passages_of_the_sites_pages_are_found_in_every_language(site: SiteIndex) -> None:
     # A page that is cut differently in one language would silently fall back to English.
     own = [p for p in site.core if p.url.startswith("/en/companies/")]
@@ -1205,8 +1614,9 @@ def model_server() -> Iterator[tuple[service.ModelServer, dict[str, Any]]]:
         def do_POST(self) -> None:
             asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             check = asked["messages"][0]["content"] == getattr(service, "CHECK_PROMPT", None)
-            text = "Answer: yes" if check else reply["text"]
-            choice = {"finish_reason": reply["end"], "message": {"content": text}}
+            text = reply.get("check", "Answer: yes") if check else reply["text"]
+            end = reply.get("check_end", reply["end"]) if check else reply["end"]
+            choice = {"finish_reason": end, "message": {"content": text}}
             data = json.dumps({"choices": [choice]}).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
@@ -1235,6 +1645,27 @@ def test_a_reply_the_model_did_not_finish_is_dropped(
             _assistant(tmp_path, model, INDEX).answer("What does it cost to install Ragon?", "en")
         )
         assert bool(_text(events)) is shown and ("unknown" in events[-1]) is not shown
+
+
+def test_a_check_that_was_cut_off_or_overruled_shows_nothing(
+    model_server: tuple[service.ModelServer, dict[str, Any]], tmp_path: Path
+) -> None:
+    # tracker #2948: the same over HTTP, where the server says whether the reply came to its end
+    model, reply = model_server
+    whole = "Answer: Install it with the script"
+    for text, end, shown in (
+        (whole, "stop", True),
+        (whole, "length", False),
+        (whole, None, False),
+        ("Answer: .\nAnswer: none", "stop", False),
+        ("Answer: .\r\nAnswer: none", "stop", False),
+        ("Answer: yes\rAnswer: none", "stop", False),
+    ):
+        reply.update(end="stop", text="1", check=text, check_end=end)
+        events = list(
+            _assistant(tmp_path, model, INDEX).answer("What does it cost to install Ragon?", "en")
+        )
+        assert bool(_text(events)) is shown and ("unknown" in events[-1]) is not shown, (text, end)
 
 
 def test_the_panel_hears_from_every_call_and_one_limit_covers_all(

@@ -62,6 +62,33 @@ def test_next_scaffold_ids_appear_in_order_for_every_language(tmp_path: Path) ->
     assert ID_ATTRIBUTE.findall(root) == SECTION_IDS
 
 
+def test_compact_css_drops_only_comments_indentation_and_blank_lines() -> None:
+    """Bug #2858: what no visitor needs is left out of next.css, and quoted text stays as written."""
+    source = (
+        '/* one\n   two\'s */\n\n.a {\n  content: "/* kept */  ";\n\tmargin: 0 auto; /* why */\n}\n'
+        ".b::after { content: 'x'; }\n"
+    )
+    assert BUILDER.compact_css(source) == (
+        ".a {\ncontent: \"/* kept */  \";\nmargin: 0 auto;\n}\n.b::after { content: 'x'; }\n"
+    )
+
+
+def test_compact_js_drops_only_comment_lines_and_indentation() -> None:
+    """Bug #2858: a script of the panel is sent without its comments; one it cannot read safely is refused."""
+    source = '// why\n(function () {\n  // how\n\n  var a = "// kept  ";\n  go(a); // kept\n})();\n'
+    assert (
+        BUILDER.compact_js(source)
+        == '(function () {\nvar a = "// kept  ";\ngo(a); // kept\n})();\n'
+    )
+    for unsafe in (
+        "var a = `\n  // text\n`;\n",
+        'var a = "one \\\n  two";\n',
+        "/* one\n// */ go();\n",
+    ):
+        with pytest.raises(ValueError):
+            BUILDER.compact_js(unsafe)
+
+
 def test_next_scaffold_writes_concatenated_css_and_js(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -73,9 +100,9 @@ def test_next_scaffold_writes_concatenated_css_and_js(
     sources = "\n".join(
         p.read_text(encoding="utf-8").rstrip("\n") for p in sorted((src / "css").glob("*.css"))
     )
-    # Comments are left out: they count against the page's size budget.
+    # Comments and indentation are left out: they count against the page's size budget.
     assert "/*" not in css
-    assert css == BUILDER.strip_css_comments(sources + "\n")
+    assert css == BUILDER.compact_css(sources + "\n")
     assert css.strip() and js.strip()
     assert js == (
         "\n".join(
