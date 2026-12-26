@@ -2048,3 +2048,25 @@ fn a_missed_record_that_cannot_be_written_is_written_on_the_next_tick_and_the_ca
     assert_eq!(rig.machine.started.len(), 1);
     assert_eq!(rig.count(RunState::Missed), 4);
 }
+
+// Bug #2680: the running scheduler prunes old records and old trash, at its start and once a day.
+#[test]
+fn the_scheduler_prunes_old_run_records_and_old_trash_once_a_day() {
+    const DAY: i64 = 24 * HOUR;
+    let mut rig = rig("RRULE:FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=1;BYHOUR=0;BYMINUTE=0;BYSECOND=0");
+    let save = |store: &AutomationStore, run_id: &str, at: i64| {
+        store.save_run(&RunRecord::missed(run_id.to_string(), "watch", at, at, Some("box-a".to_string()))).unwrap();
+    };
+    create(&rig.store, "gone", AutomationKind::Cron, HOURLY, T0 - 50 * DAY, None);
+    let trashed = rig.store.remove_to_trash("gone", T0 - 40 * DAY).unwrap();
+    save(&rig.store, "old", T0 - 100 * DAY);
+    save(&rig.store, "young", T0 - 89 * DAY - 12 * HOUR);
+    rig.tick(T0);
+    let ids = |rig: &Rig| rig.records().into_iter().map(|record| record.run_id).collect::<Vec<_>>();
+    assert_eq!(ids(&rig), ["young"]);
+    assert!(!trashed.exists(), "{}", trashed.display());
+    rig.tick(T0 + HOUR);
+    assert_eq!(ids(&rig), ["young"], "not yet a day since the last clean-up");
+    rig.tick(T0 + DAY);
+    assert!(ids(&rig).is_empty(), "{:?}", ids(&rig));
+}
