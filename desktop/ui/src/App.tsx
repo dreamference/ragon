@@ -818,9 +818,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** The link the window was opened with is followed once: a server started again leaves the user where they are. */
   const linkFollowed = useRef(false);
+  /** Taken when the window first connects, and kept when that fails and is tried again: what was chosen since goes before the link. */
+  const opening = useRef<Front | null>(null);
   const connect = useCallback(async () => {
     // What the user chooses while the window connects stays in front of what it was opened for. A pop-out is its chat's window.
-    const front = POPOUT ? destination.onlyChat() : destination.watch();
+    const front = (opening.current ??= POPOUT ? destination.onlyChat() : destination.watch());
     dispatch({ type: "server", status: "starting" });
     try {
       const started = await bridge.startServer();
