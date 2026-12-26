@@ -237,6 +237,12 @@ pub fn firewall_command(dirs: &[PathBuf]) -> String {
     )
 }
 
+/// The PowerShell that removes what install.ps1's Administrator step left under Program Files: a folder for
+/// each run, with its log. One of the last hour may be another user's that still runs, so it stays.
+pub fn raised_step_command() -> String {
+    "$Steps = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Ragon Setup'; if (Test-Path -LiteralPath $Steps) { Get-ChildItem -LiteralPath $Steps -Directory | Where-Object { $_.Name -match '^[0-9a-f]{32}$' -and $_.CreationTime -lt (Get-Date).AddHours(-1) } | Remove-Item -Recurse -Force; if (-not (Get-ChildItem -LiteralPath $Steps -Force)) { Remove-Item -LiteralPath $Steps } }".to_string()
+}
+
 /// The PowerShell with which the primary's watchdog removes its own service and this program of it, which
 /// only administrators can change. One line, to paste.
 pub fn watchdog_command(program: &Path, purge: bool) -> String {
@@ -260,14 +266,16 @@ pub const DECLINED: i32 = 4;
 
 /// Runs `command` with Administrator rights the way install.ps1 does: directly in an elevated
 /// process, through the UAC prompt in a desktop session, and not at all in a session with no
-/// desktop (SSH, a service: session 0), where the prompt cannot appear (W7).
+/// desktop (SSH, a service: session 0), where the prompt cannot appear (W7). The PowerShell and its modules
+/// are the system's own, by their full path: a name alone is looked up where the user can put another.
 pub fn elevation_script(command: &str) -> String {
-    let inner = format!("$ErrorActionPreference = 'Stop'; try {{ {command}; exit {ELEVATED_DONE} }} catch {{ exit {ELEVATED_FAILED} }}");
+    let inner = format!("$env:PSModulePath = Join-Path $PSHOME 'Modules'; $ErrorActionPreference = 'Stop'; try {{ {command}; exit {ELEVATED_DONE} }} catch {{ exit {ELEVATED_FAILED} }}");
     format!(
-        "$Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())\n\
-         if ($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {{ powershell.exe -NoProfile -NonInteractive -EncodedCommand {code}; exit $LASTEXITCODE }}\n\
+        "$Shell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\\v1.0\\powershell.exe'\n\
+         $Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())\n\
+         if ($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {{ & $Shell -NoProfile -NonInteractive -EncodedCommand {code}; exit $LASTEXITCODE }}\n\
          if (-not [Environment]::UserInteractive) {{ exit {NO_DESKTOP} }}\n\
-         try {{ $Run = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile -NonInteractive -EncodedCommand {code}' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $Run.ExitCode }} catch {{ exit {DECLINED} }}\n",
+         try {{ $Run = Start-Process -FilePath $Shell -ArgumentList '-NoProfile -NonInteractive -EncodedCommand {code}' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $Run.ExitCode }} catch {{ exit {DECLINED} }}\n",
         code = encoded(&inner)
     )
 }
@@ -1288,7 +1296,7 @@ mod platform {
         let mut plan = vec![
             format!("{} ({} file(s): {})", bin.display(), present.len(), present.join(", ")),
             format!("its entry in your Path ({})", bin.display()),
-            format!("the mDNS firewall rules of {} (an Administrator step)", rule_dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(" and ")),
+            format!("the mDNS firewall rules of {} and the setup's logs in Program Files (an Administrator step)", rule_dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(" and ")),
         ];
         let watchdog = ragon_primary_watchdog::installed_program().ok().filter(|program| program.is_file());
         if let Some(program) = &watchdog {
@@ -1325,7 +1333,7 @@ mod platform {
                 Err(why) => left.push(format!("the primary's watchdog: {why}; an administrator removes it with, in PowerShell: {command}")),
             }
         }
-        let command = firewall_command(&rule_dirs);
+        let command = format!("{}; {}", raised_step_command(), firewall_command(&rule_dirs));
         match run_elevated(&command) {
             Ok(()) => println!("✅ Firewall: this install's mDNS rules removed."),
             Err(why) => {
@@ -1656,6 +1664,14 @@ mod tests {
         assert!(command.contains("$Program.StartsWith($_, 'OrdinalIgnoreCase')"));
         assert!(command.ends_with("Remove-NetFirewallRule -ErrorAction Stop"));
         assert!(!command.contains('\n'), "one line, to paste");
+    }
+
+    #[test]
+    fn the_raised_steps_logs_go_from_the_folder_install_ps1_makes() {
+        let command = raised_step_command();
+        assert!(command.starts_with("$Steps = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Ragon Setup'; "), "{command}");
+        assert!(command.contains("$_.Name -match '^[0-9a-f]{32}$'"));
+        assert!(!command.contains('\n') && !command.contains('"'), "one line, to paste");
     }
 
     #[test]
