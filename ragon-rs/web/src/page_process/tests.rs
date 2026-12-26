@@ -8,6 +8,8 @@ pub const ME: &str = "S-1-5-21-1-2-3-1001";
 pub const OTHER: &str = "S-1-5-21-1-2-3-1002";
 pub const NODE: &str = r"C:\Program Files\Ragon\current\bin\ragon.exe";
 pub const CLIENT: &str = r"C:\Users\u\AppData\Local\Programs\Ragon\bin\ragon.exe";
+/// The node's program through a link that Windows runs it from and that cannot be followed.
+pub const ALIAS: &str = r"C:\Alias\bin\ragon.exe";
 
 #[derive(Clone)]
 pub struct Program {
@@ -35,6 +37,10 @@ pub struct Fake {
     pub reused: Cell<bool>,
     /// What starts just before the first process ends.
     pub late: RefCell<BTreeMap<u32, Program>>,
+    /// The records that other servers write: just before the record is moved aside, and just after it.
+    pub writers: RefCell<Vec<&'static str>>,
+    /// A file that was moved aside cannot be given its name again.
+    pub stuck: Cell<bool>,
 }
 
 struct Open {
@@ -93,9 +99,26 @@ impl Machine for Fake {
         if account == OTHER { r"PC\other".into() } else { account.into() }
     }
     /// The junction on the machine's PATH leads to the node's folder.
-    fn resolved(&self, path: &Path) -> PathBuf {
+    fn resolved(&self, path: &Path) -> io::Result<PathBuf> {
         let text = path.to_string_lossy();
-        text.strip_prefix(r"C:\Ragon\bin").map_or(path.to_path_buf(), |rest| format!(r"C:\Program Files\Ragon\current\bin{rest}").into())
+        if text.starts_with(r"C:\Alias") {
+            return Err(io::Error::other("Access is denied."));
+        }
+        if text.starts_with(r"C:\Gone") {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(text.strip_prefix(r"C:\Ragon\bin").map_or(path.to_path_buf(), |rest| format!(r"C:\Program Files\Ragon\current\bin{rest}").into()))
+    }
+    fn move_aside(&self, record: &Path, taken: &Path) -> io::Result<()> {
+        let mut writers = self.writers.borrow_mut().drain(..).collect::<Vec<_>>().into_iter();
+        if let Some(text) = writers.next() {
+            std::fs::write(record, text)?;
+        }
+        std::fs::rename(record, taken)?;
+        writers.next().map_or(Ok(()), |text| std::fs::write(record, text))
+    }
+    fn put_back(&self, taken: &Path, record: &Path) -> io::Result<()> {
+        if self.stuck.get() { Err(io::Error::other("The disk is full.")) } else { std::fs::hard_link(taken, record) }
     }
     fn listens(&self, pid: u32, port: u16) -> io::Result<bool> {
         if self.unlisted.get() { Err(io::Error::other("no table")) } else { Ok(self.listens.borrow().contains(&(pid, port))) }
@@ -110,7 +133,7 @@ impl Machine for Fake {
 
 impl Fake {
     pub fn add(&self, pid: u32, parent: u32, image: &str, owner: &str, started: u64) {
-        let facts = Facts { started, parent, owner: owner.into(), image: self.resolved(Path::new(image)) };
+        let facts = Facts { started, parent, owner: owner.into(), image: image.into() };
         self.programs.borrow_mut().insert(pid, Program { facts, closed: false, kept: false, gone: Rc::default() });
     }
     pub fn change(&self, pid: u32, change: impl FnOnce(&mut Program)) {
@@ -345,7 +368,7 @@ fn the_task_that_web_start_writes_is_the_page_s() {
         assert_eq!(arguments, line);
         let text = task(ME, &execute, &arguments);
         let read = Task::read("Ragon web (PC u)", &|_| Ok(text.clone())).unwrap().unwrap();
-        assert_eq!(read.serves(ME, &Fake::default()), Some(Serves { ragon: NODE.into(), lan, port }));
+        assert_eq!(read.serves(ME, &Fake::default()), Some(Serves { ragon: Some(NODE.into()), lan, port }));
     }
 }
 
@@ -361,13 +384,18 @@ fn a_task_is_the_page_s_only_with_its_account_and_its_whole_action() {
         Task::read("Ragon web (PC u)", &|_| Ok(text.clone())).unwrap().unwrap().serves(ME, &machine)
     };
     let page = |rest: &str| format!(r#"--headless "{NODE}" web serve{rest}"#);
-    let node = |lan, port| Some(Serves { ragon: NODE.into(), lan, port });
+    let node = |lan, port| Some(Serves { ragon: Some(NODE.into()), lan, port });
     assert_eq!(serves(ME, "conhost.exe", &page(r#" --lan --port 3101 --log "C:\Users\u v\.ragon\web\web.log""#)), node(true, 3101));
     assert_eq!(serves(ME, "conhost.exe", r"--headless C:\Ragon\bin\ragon.exe web serve"), node(false, crate::server::DEFAULT_PORT));
     assert_eq!(serves(OTHER, "conhost.exe", &page("")), None, "another account's");
     assert_eq!(serves("", "conhost.exe", &page("")), None, "of no one account");
     assert_eq!(serves(ME, "cmd.exe", &page("")), None);
     assert_eq!(serves(ME, "", ""), None, "more than one action");
+    // One whose program is gone starts nothing; one whose program may be anywhere is not known to be the page's.
+    let gone = Serves { ragon: None, lan: false, port: crate::server::DEFAULT_PORT };
+    assert_eq!(serves(ME, "conhost.exe", r"--headless C:\Gone\ragon.exe web serve"), Some(gone));
+    assert_eq!(serves(ME, "conhost.exe", r"--headless C:\Gone\backup.exe web serve"), None);
+    assert_eq!(serves(ME, "conhost.exe", &format!("--headless {ALIAS} web serve")), None);
     // The folder's name in an argument is not enough.
     assert_eq!(serves(ME, "conhost.exe", &format!(r#"--headless C:\Tools\backup.exe "{NODE}" web serve"#)), None);
     assert_eq!(serves(ME, "conhost.exe", &page(" --port")), None);
@@ -507,19 +535,105 @@ fn a_record_that_takes_the_place_of_the_examined_one_is_put_back() {
         let file = dir.path().join("server.json");
         (dir, file)
     };
-    let record = Record::read(dir.path()).unwrap().unwrap();
+    let (record, machine) = (Record::read(dir.path()).unwrap().unwrap(), Fake::default());
     let next = r#"{"pid": 50, "started": "900"}"#;
-    record.remove(dir.path(), || std::fs::write(&file, next).unwrap());
+    machine.writers.borrow_mut().push(next);
+    assert_eq!(record.remove(dir.path(), &machine), Ok(()));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), next);
     // Nothing of it is left beside the record.
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     // The record is another's already: it is not even moved.
-    record.remove(dir.path(), || panic!("it was taken"));
+    machine.writers.borrow_mut().push("moved");
+    assert_eq!(record.remove(dir.path(), &machine), Ok(()));
+    assert_eq!(machine.writers.take(), ["moved"]);
     // The same text written again is another record.
     std::fs::write(&file, &record.file.text).unwrap();
     std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(5)).unwrap();
-    record.remove(dir.path(), || {});
+    assert_eq!(record.remove(dir.path(), &machine), Ok(()));
     assert!(file.is_file());
+}
+
+/// What lies beside the record: the files that were moved aside, by their text.
+fn kept(dir: &tempfile::TempDir) -> Vec<(String, String)> {
+    let files = std::fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().path());
+    files.filter(|path| !path.ends_with("server.json")).map(|path| (path.display().to_string(), std::fs::read_to_string(&path).unwrap())).collect()
+}
+
+/// The record of a server that is alive was moved aside and cannot get its name back: it is the only one
+/// that says how to find that server.
+#[test]
+fn a_record_that_cannot_be_put_back_is_kept_and_the_stop_says_where() {
+    let next = r#"{"pid": 50, "port": 3101, "lan": true, "started": "900"}"#;
+    // The server of the examined record runs, or has ended before.
+    for runs in [true, false] {
+        let (dir, machine) = (state(10, Some(500)), Fake::default());
+        if runs {
+            machine.add(10, 1, NODE, ME, 500);
+            machine.add(11, 10, NODE, ME, 510);
+        }
+        machine.add(50, 1, NODE, ME, 900);
+        machine.writers.borrow_mut().push(next);
+        machine.stuck.set(true);
+        let result = stop(dir.path(), &machine);
+        let kept = kept(&dir);
+        assert_eq!(kept.iter().map(|file| file.1.as_str()).collect::<Vec<_>>(), [next], "{result:?}");
+        let why = result.unwrap_err();
+        assert!(why.contains(&kept[0].0) && why.contains("The disk is full.") && why.contains("rename it to server.json"), "{why}");
+        // What the ended server started is ended all the same.
+        assert_eq!(*machine.ended.borrow(), if runs { vec![10, 11] } else { vec![] });
+        assert!(machine.runs(50) && !dir.path().join("server.json").exists());
+    }
+}
+
+/// While the record of a second server is aside a third one writes its own: neither is lost.
+#[test]
+fn a_record_that_was_written_while_another_was_aside_is_not_replaced() {
+    let (dir, machine) = (state(10, Some(500)), Fake::default());
+    machine.add(10, 1, NODE, ME, 500);
+    let (second, third) = (r#"{"pid": 50, "started": "900"}"#, r#"{"pid": 60, "started": "950"}"#);
+    machine.writers.borrow_mut().extend([second, third]);
+    let result = stop(dir.path(), &machine);
+    assert_eq!(std::fs::read_to_string(dir.path().join("server.json")).unwrap(), third);
+    let kept = kept(&dir);
+    assert_eq!(kept.iter().map(|file| file.1.as_str()).collect::<Vec<_>>(), [second], "{result:?}");
+    let why = result.unwrap_err();
+    assert!(why.contains("The later one's is there") && why.contains(&kept[0].0), "{why}");
+}
+
+/// A path that leads nobody knows where does not say that the program is ragon.exe of this or that folder.
+#[test]
+fn a_program_whose_real_place_cannot_be_read_stops_nothing() {
+    let (dir, machine) = (state(10, Some(500)), Fake::default());
+    machine.add(10, 1, ALIAS, ME, 500);
+    let why = refused(&dir, &machine);
+    assert!(why.contains("Process 10") && why.contains(r"the real place of C:\Alias\bin\ragon.exe cannot be read: Access is denied.") && why.contains("`ragon web stop`"), "{why}");
+    // The same for what the server started.
+    machine.add(10, 1, NODE, ME, 500);
+    machine.add(11, 10, ALIAS, ME, 510);
+    let why = refused(&dir, &machine);
+    assert!(why.contains("process 11") && why.contains("real place"), "{why}");
+    // A session's program has another name.
+    machine.add(11, 10, &ALIAS.replace("ragon.exe", "cmd.exe"), ME, 510);
+    assert_eq!(stop(dir.path(), &machine), Ok(true));
+    assert!(machine.runs(11));
+}
+
+/// Whatever its name: a link can give the node's program another one.
+#[test]
+fn a_program_that_leads_nobody_knows_where_may_be_one_of_the_folder() {
+    let machine = Fake::default();
+    machine.add(1, 5, &ALIAS.replace("ragon.exe", "shell.exe"), ME, 10); // this program was started from it
+    machine.add(5, 0, CLIENT, ME, 5);
+    machine.add(10, 4, &ALIAS.replace("ragon.exe", "service.exe"), "S-1-5-80-1", 100); // the node's service
+    machine.add(20, 5, ALIAS, OTHER, 200);
+    machine.add(21, 5, &ALIAS.replace("ragon.exe", "tool.exe"), ME, 210);
+    machine.add(22, 5, "Registry", "S-1-5-18", 220); // Windows' own, which has no path
+    let root = Path::new(r"C:\Program Files\Ragon");
+    let found = others(root, &[], &|| Ok(vec![10]), 1, &machine).unwrap();
+    let found: Vec<_> = found.iter().map(|other| (other.pid, other.owner.as_deref(), other.unknown.as_deref().is_some_and(|why| why.contains("Access is denied.")))).collect();
+    assert_eq!(found, [(20, Some(r"PC\other"), true), (21, None, true)]);
+    // Without the place of the folder nothing can be told apart.
+    assert!(others(Path::new(r"C:\Alias"), &[], &|| Ok(vec![]), 1, &machine).is_err());
 }
 
 /// A session's program that nobody may look at does not keep the page from being stopped.

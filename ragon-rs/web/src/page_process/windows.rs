@@ -122,7 +122,7 @@ impl Held for Process {
             return Err(io::Error::last_os_error());
         }
         let image = PathBuf::from(std::ffi::OsString::from_wide(&path[..length as usize]));
-        Ok(Facts { started: began(self.handle.0)?, parent: parent(self.handle.0)?, owner: owner(self.handle.0).unwrap_or_default(), image: Windows.resolved(&image) })
+        Ok(Facts { started: began(self.handle.0)?, parent: parent(self.handle.0)?, owner: owner(self.handle.0).unwrap_or_default(), image })
     }
 
     fn gone(&self) -> bool {
@@ -244,10 +244,6 @@ impl Machine for Windows {
         }
         let text = |buffer: &[u16], length: u32| String::from_utf16_lossy(&buffer[..length as usize]);
         format!("{}\\{}", text(&domain, domain_length), text(&name, name_length))
-    }
-
-    fn resolved(&self, path: &Path) -> PathBuf {
-        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
     }
 
     /// The IPv4 table: a server that has no listener there does not start (`cli::bind`).

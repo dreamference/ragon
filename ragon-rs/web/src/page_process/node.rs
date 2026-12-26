@@ -51,9 +51,14 @@ pub struct Node<'a> {
 const ENDING: usize = 5;
 
 impl Node<'_> {
-    /// This account's page when it runs from the node's folder. An error when anything else does.
+    /// The real place of the node's folder.
+    fn place(&self) -> Result<PathBuf, String> {
+        Ok(self.machine.resolved(self.root).unwrap_or_else(|_| self.root.to_path_buf()))
+    }
+
+    /// This account's page when it runs from the node's folder. An error when anything else does, or may.
     pub fn look(&self) -> Result<Option<Server>, String> {
-        let root = self.machine.resolved(self.root);
+        let root = self.place()?;
         let (server, unproven) = match find(self.state, self.machine) {
             Ok(found) => (found.server().filter(|server| under(&server.facts.image, &root)), None),
             // Its program was read, and is not the node's.
@@ -74,7 +79,8 @@ impl Node<'_> {
             .iter()
             .map(|other| {
                 let by = other.owner.as_ref().map(|owner| format!(", run by {owner}")).unwrap_or_default();
-                format!("process {} ({}{by})", other.pid, other.image.display())
+                let unknown = other.unknown.as_ref().map(|why| format!("; it may be one of the folder: {why}")).unwrap_or_default();
+                format!("process {} ({}{by}{unknown})", other.pid, other.image.display())
             })
             .collect();
         let unproven = unproven.map(|refusal| format!(" {}.", refusal.why)).unwrap_or_default();
@@ -99,9 +105,9 @@ impl Node<'_> {
         let (lan, port) = (server.record.lan, server.record.port);
         // Read while the page runs; a task that cannot be read is one that does not start it again.
         let account = self.machine.account().unwrap_or_default();
-        let root = self.machine.resolved(self.root);
+        let root = self.place()?;
         let task = self.task.and_then(|name| Task::read(name, self.shell).ok().flatten()).filter(|task| {
-            task.serves(&account, self.machine).is_some_and(|serves| under(&serves.ragon, &root) && serves.lan == lan && serves.port == port)
+            task.serves(&account, self.machine).is_some_and(|serves| serves.ragon.is_some_and(|ragon| under(&ragon, &root)) && serves.lan == lan && serves.port == port)
         });
         let result = server.end(self.machine);
         let page = Page { lan, port, task };
@@ -124,10 +130,9 @@ impl Node<'_> {
             return stopped(format!(" ({why})"));
         }
         let current: PathBuf = ["current", "bin", "ragon.exe"].iter().fold(self.root.to_path_buf(), |path, part| path.join(part));
-        let current = plain(&self.machine.resolved(&current));
         let until = Instant::now() + wait;
         loop {
-            let same = |server: &Server| plain(&server.facts.image) == current && server.record.lan == page.lan;
+            let same = |server: &Server| self.machine.resolved(&current).is_ok_and(|real| plain(&real) == plain(&server.facts.image)) && server.record.lan == page.lan;
             if up(self.state, page.port, self.machine).as_ref().is_some_and(same) {
                 return "✅ started the web page again".to_string();
             }
@@ -147,7 +152,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::super::Answer;
-    use super::super::tests::{CLIENT, Fake, ME, NODE, OTHER, named, released, state, task};
+    use super::super::tests::{ALIAS, CLIENT, Fake, ME, NODE, OTHER, named, released, state, task};
     use super::*;
 
     const ROOT: &str = r"C:\Program Files\Ragon";
@@ -313,6 +318,46 @@ mod tests {
             assert!(why.contains("rocess 10") && why.contains("`ragon web stop`"), "{why}");
             assert!(ended.is_empty() && machine.runs(10));
         }
+    }
+
+    /// A page that runs through a link nobody can follow may be the node's, with a record or without one.
+    #[test]
+    fn a_page_whose_real_place_cannot_be_read_stops_the_update() {
+        for recorded in [true, false] {
+            let (dir, machine) = (state(10, Some(500)), Fake::default());
+            machine.add(10, 5, ALIAS, ME, 500);
+            if !recorded {
+                std::fs::remove_file(dir.path().join("server.json")).unwrap();
+            }
+            let mut ended = Vec::new();
+            for end in [false, true] {
+                let why = with(&dir, &machine, &|_| panic!("no task"), |node| if end { node.end(&mut ended).err() } else { node.look().err() }).expect("the update went on");
+                assert!(why.contains(&format!("process 10 ({ALIAS}; it may be one of the folder: the real place of")) && why.contains("`ragon web stop`"), "{why}");
+            }
+            assert!(ended.is_empty() && machine.runs(10));
+        }
+    }
+
+    #[test]
+    fn a_node_s_folder_whose_real_place_cannot_be_read_stops_the_update() {
+        let (dir, machine) = (state(10, Some(500)), Fake::default());
+        machine.add(10, 5, NODE, ME, 500);
+        let why = with(&dir, &machine, &|_| panic!("no task"), |node| Node { root: Path::new(r"C:\Alias"), ..*node }.look().err()).unwrap();
+        assert!(why.contains(r"the real place of the node's folder C:\Alias cannot be read: Access is denied."), "{why}");
+    }
+
+    /// The page has ended, so it is started again, and the update says what it could not put back.
+    #[test]
+    fn a_record_that_cannot_be_put_back_stops_the_update_and_the_page_is_kept_for_later() {
+        let (dir, machine) = (state(10, Some(500)), Fake::default());
+        machine.add(10, 5, NODE, ME, 500);
+        machine.writers.borrow_mut().push("{}");
+        machine.stuck.set(true);
+        let mut ended = Vec::new();
+        let text = own_task();
+        let why = with(&dir, &machine, &|_| Ok(text.clone()), |node| node.end(&mut ended)).unwrap_err();
+        assert!(why.contains("It is kept as "), "{why}");
+        assert_eq!(ended, [page(Some(&text))]);
     }
 
     /// Whether the page ended is what its own handle says: its number may be another program's a moment later.
