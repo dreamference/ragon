@@ -31,6 +31,9 @@ describe("worktree threads", () => {
     expect(repoRoot("/w/app2", ["/w/app"])).toBeNull();
     expect(repoRoot("C:\\w\\app\\web", ["C:\\w\\app"])).toBe("C:\\w\\app");
     expect(repoRoot("/w/app", [])).toBeNull();
+    // A backslash is part of a name where folders are written with slashes (#3795).
+    expect(repoRoot(String.raw`/w/app\copy`, ["/w/app"])).toBeNull();
+    expect(carry(String.raw`/w/app\copy`, "/w/app", "/c")).toBe(String.raw`/w/app\copy`);
     // A chat saved with the mixed spelling, and a folder written with forward slashes, on Windows.
     expect(repoRoot("D:\\p/Documents/Ragon", ["D:\\p\\Documents\\Ragon"])).toBe("D:\\p\\Documents\\Ragon");
     expect(repoRoot("D:/p/app/web", ["D:\\p\\app"])).toBe("D:\\p\\app");

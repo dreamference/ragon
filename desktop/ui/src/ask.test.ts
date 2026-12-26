@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskPath, isAskThread, sameOrInside, turnInput, viewTabs } from "./ask";
+import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskPath, isAskThread, sameOrInside, turnInput, viewTabs, within } from "./ask";
 import { copyText, type ClipboardEnv } from "./clipboard";
 import type { ServerNotification } from "./protocol/ServerNotification";
 import type { Thread } from "./protocol/v2/Thread";
@@ -195,6 +195,14 @@ describe("sameOrInside", () => {
     expect(sameOrInside("/w", "/w/a")).toBe(false);
     expect(sameOrInside("/w/A", "/w/a")).toBe(false);
     expect(sameOrInside("", "")).toBe(false);
+  });
+  it("takes a backslash for a part of the name where folders are written with slashes", () => {
+    expect(sameOrInside(String.raw`/w/a\copy`, "/w/a")).toBe(false);
+    expect(within(String.raw`/w/a\copy`, "/w/a")).toBe(false);
+    expect(within("/w/a/copy", "/w/a/")).toBe(true);
+    expect(sameOrInside("/w/a", String.raw`/w/a` + "\\")).toBe(false);
+    expect(sameOrInside(String.raw`/w/a\copy/sub`, String.raw`/w/a\copy`)).toBe(true);
+    expect(within(String.raw`C:\w\a\copy`, String.raw`C:\w\a`)).toBe(true);
   });
   it("knows a Windows folder by any of its spellings", () => {
     const folder = String.raw`C:\Work\checkouts\0c4f\project`;
