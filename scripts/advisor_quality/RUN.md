@@ -106,7 +106,7 @@ python3 spark.py add                      # refs/more/spark-376-600.jsonl and it
 4. After each answer the box looks for the whole row in its file. A row that is missing or cut (a full disk) ends the hold at once. The row comes here, is checked like the recorded ones and is kept in `spark/answers.jsonl`; one that is not the recorded program's, or a repeat with other tokens or digests, ends the run with `WRONG`.
 5. At the end, whatever the reason, the program is ended, the model server is started and asked, and only then the lock goes. If the server does not answer after four tries, the lock goes too, the run ends and says `A MODEL SERVER IS NOT BACK`.
 
-The servers come back by the boxes themselves when this host, the network or one of the two processes that hold the lock is gone: at once when a process is dead, after 90 seconds without a word from here. A question that is cut is asked again in the next hold; an answer that is here is never asked again.
+Each local recovery owner restores its server when the guard or worker dies, and when the worker receives no heartbeat for 90 seconds. A question that is cut is asked again in the next hold; an answer that is here is never asked again.
 
 **Time.** The recorded answers took 40 seconds each, the longest 229 (2,048 tokens). A hold has about 38 minutes for answers, about 57 of them. The 225 answers take 2.5 hours: 4 holds if all goes well, so book 5 (5 hours). If every answer had all 2,048 tokens, a hold would give 10 and the run would take 23 holds, 23 hours: more than one night.
 
@@ -119,6 +119,6 @@ Exit code 0: done. 75: the booking had no room for more; give the command again 
 | `was answered and is not whole in the file` | make room on the disk of stage 0 |
 | `WRONG` | nothing more is asked. The box does not run the recorded program or checkpoint; the answers cannot be used |
 
-**The one end that no program can mend:** both processes of a hold killed with SIGKILL at the same moment, or the box restarted. The model server then stays stopped until `spark.py` here notices the dead call and restores it, or somebody gives `restore`.
+Each box has a separate recovery owner that holds the GPU lock while its guard and worker run. It restores service even when both disappear together. A reboot or loss of the recovery owner leaves the hold marker on disk. Run `spark.py restore` after the box returns. A failed restore also leaves the marker and bars a new booking until explicit recovery succeeds.
 
 **Not proven yet:** all ends above were rehearsed on Linux with stand-ins for ssh, Docker, the node's command and the program (`tests/test_advisor_quality_spark.py`), not on a real pair.
