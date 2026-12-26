@@ -103,15 +103,16 @@ fn place(path: &Path, bytes: &[u8]) -> io::Result<()> {
     std::fs::rename(&partial, path)
 }
 
-/// The node service, the model server and the queue's folder in the arguments the launcher hands
-/// over for the member `night`; the first is `None` for a supervisor that is not the installed service.
-pub fn of(args: &[String]) -> Option<(Option<String>, String, PathBuf)> {
+/// The node, the model server and the queue's folder in the arguments the launcher hands over for the
+/// member `night`. The node is `Err` for a supervisor that is not the installed service.
+pub fn of(args: &[String]) -> Option<(Result<String, String>, String, PathBuf)> {
     let after = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|at| args.get(at + 1)).cloned();
-    Some((after("--of-service"), after("--host")?, PathBuf::from(after("--jobs-dir")?).with_file_name("night")))
+    let node = after("--of-service").ok_or_else(|| after("--of-node").unwrap_or_else(|| crate::cli::DEFAULT_SERVICE_NAME.into()));
+    Some((node, after("--host")?, PathBuf::from(after("--jobs-dir")?).with_file_name("night")))
 }
 
 /// The process of the fleet's member `night`, handed over with `args`; `airgapped` is the fleet's
-/// flag. Without `--of-service` it never starts, and says why.
+/// flag. With `--of-node` it never starts, and says why.
 #[cfg(windows)]
 pub fn process(args: &[String], airgapped: Arc<AtomicBool>) -> Option<Box<dyn Engine + Send>> {
     use crate::job_service::{Installed, program};
@@ -123,7 +124,8 @@ pub fn process(args: &[String], airgapped: Arc<AtomicBool>) -> Option<Box<dyn En
 /// The service of the Night Shift tasks as a process that the node's supervisor starts and stops.
 #[cfg_attr(not(windows), allow(dead_code, reason = "elsewhere only its tests make one"))]
 struct NightService<M> {
-    held: Option<Held>,
+    /// `Err`: the name of a node that is not the installed service.
+    held: Result<Held, String>,
     host: String,
     queue: PathBuf,
     airgapped: Arc<AtomicBool>,
@@ -132,7 +134,7 @@ struct NightService<M> {
 
 impl<M: Manager> Engine for NightService<M> {
     fn start(&mut self) -> io::Result<u32> {
-        let held = self.held.as_mut().ok_or_else(|| waits(no_service(Work::Night, crate::cli::DEFAULT_SERVICE_NAME)))?;
+        let held = self.held.as_mut().map_err(|name| waits(no_service(Work::Night, name)))?;
         let (host, queue, airgapped) = (&self.host, &self.queue, &self.airgapped);
         let started = held.start(&self.manager, || {
             if airgapped.load(Ordering::SeqCst) {
@@ -145,7 +147,7 @@ impl<M: Manager> Engine for NightService<M> {
     }
 
     fn try_wait(&mut self) -> io::Result<Option<i32>> {
-        let Some(held) = &mut self.held else { return Ok(Some(-1)) };
+        let Ok(held) = &mut self.held else { return Ok(Some(-1)) };
         // Taken away while it ran: the start that follows says so.
         if !held.runs(&self.manager, self.airgapped.load(Ordering::SeqCst))? {
             return Ok(Some(-1));
@@ -233,14 +235,14 @@ mod tests {
     fn the_launchers_words_say_whose_service_it_is() {
         let words = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
         let (service, host, queue) = of(&words("night node --host http://h --jobs-dir state/jobs --of-service ragon-node")).unwrap();
-        assert_eq!((service.as_deref(), host.as_str(), queue), (Some("ragon-node"), "http://h", PathBuf::from("state/night")));
-        assert_eq!(of(&words("night node --host http://h --jobs-dir state/jobs")).unwrap().0, None);
+        assert_eq!((service.as_deref(), host.as_str(), queue), (Ok("ragon-node"), "http://h", PathBuf::from("state/night")));
+        assert_eq!(of(&words("night node --host http://h --jobs-dir state/jobs --of-node my-node")).unwrap().0, Err("my-node".into()));
     }
 
     fn night(queue: &Path, airgapped: &Arc<AtomicBool>) -> NightService<Stand> {
         let manager = Stand::default();
         set(&manager, Work::Night, State::Guarded);
-        let held = Some(held(Work::Night));
+        let held = Ok(held(Work::Night));
         NightService { held, host: "http://h".into(), queue: queue.into(), airgapped: airgapped.clone(), manager }
     }
 
@@ -288,8 +290,12 @@ mod tests {
             let refused = night.start().unwrap_err();
             assert_eq!((refused.kind(), refused.to_string()), (io::ErrorKind::WouldBlock, why));
         }
-        night.held = None;
-        assert_eq!(night.start().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        // Not the installed service: what makes it, for the node of that name (#3885).
+        night.held = Err("my-node".into());
+        let refused = night.start().unwrap_err();
+        assert_eq!((refused.kind(), refused.to_string()), (io::ErrorKind::WouldBlock, no_service(Work::Night, "my-node")));
+        assert_eq!(night.try_wait().unwrap(), Some(-1));
+        night.kill().unwrap();
         let _ = std::fs::remove_dir_all(queue.parent().unwrap());
     }
 }
