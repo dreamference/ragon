@@ -26,6 +26,9 @@
 # could not be removed is named in a line LEFT BEHIND. The passwords and the log are for administrators; what
 # an account runs without an elevated token, and says, is in a folder for that account alone.
 #
+# The first row shows that the script reads how a command ended, which the others go by; when it fails, no other
+# row runs.
+#
 # Expected: one `ok` line per row below and the last line `RESULT green: N rows` (exit 0). -Expect red, for
 # a build from before the repair: the rows marked "red before" fail, last line `RESULT red as expected`.
 param(
@@ -42,6 +45,7 @@ elseif (-not $Run) { throw "-Body is the script's own" }
 $Work = Join-Path $env:SystemDrive "ragon-page-proof-$Run"
 $Names = @{ A = "ragonpA$Run"; B = "ragonpB$Run" }
 $Rows = [ordered]@{
+    "script: how a command ended is read as it was, for both accounts" = ""
     "lan: refused where nothing is shared, with the step that helps" = ""
     "stop: this account's page ends, with its task and its record" = ""
     "stop: one that may not end it says so and keeps the record" = ""
@@ -216,7 +220,9 @@ $Number = 0
 function Invoke-As([string]$Key, [string]$Level, [string]$Line, [switch]$Stay) {
     $script:Number++
     $File = Join-Path $Work "runs\$Key\$Number"
-    Set-Content "$File.cmd" "@echo off`r`nset CODEX_HOME=`r`n$Line > `"$File.out`" 2>&1`r`necho %errorlevel%> `"$File.code`""
+    # The redirection comes first: a digit right before it ("echo 1> file") would be the number of a stream. The
+    # file gets its name once it is whole.
+    Set-Content "$File.cmd" "@echo off`r`nset CODEX_HOME=`r`n$Line > `"$File.out`" 2>&1`r`n> `"$File.part`" echo %errorlevel%`r`nmove /y `"$File.part`" `"$File.code`" > nul"
     $Action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$File.cmd`""
     $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName "ragon-page-proof-$Run-$Number" -Action $Action -Settings $Settings -User "$env:COMPUTERNAME\$($Names[$Key])" -Password $Accounts.$Key.Secret -RunLevel $Level | Out-Null
@@ -224,8 +230,9 @@ function Invoke-As([string]$Key, [string]$Level, [string]$Line, [switch]$Stay) {
     if ($Stay) { return }
     $Until = (Get-Date).AddSeconds(150)
     while (-not (Test-Path "$File.code")) { if ((Get-Date) -gt $Until) { throw "no end: $Line" }; Start-Sleep -Milliseconds 200 }
-    Start-Sleep -Milliseconds 200
-    return @{ Code = [int](Get-Content "$File.code"); Text = (Get-Content "$File.out" -Raw) }
+    $Code = "$([IO.File]::ReadAllText("$File.code"))".Trim()
+    if ($Code -notmatch '^-?\d{1,10}$') { throw "how it ended cannot be read ('$Code'): $Line" }
+    return @{ Code = [int]$Code; Text = (Get-Content "$File.out" -Raw) }
 }
 function Invoke-Here([string]$Exe, [string[]]$Arguments) {
     $ErrorActionPreference = "Continue"
@@ -383,6 +390,17 @@ try {
 
     $Paths = Get-NodePaths "$Work\pf" "$Work\pd" "$Work\link"
     if (-not ("$($Paths.Root)\".StartsWith("$Work\")) -or -not ("$($Paths.State)\".StartsWith("$Work\")) -or -not ("$($Paths.LinkRoot)\".StartsWith("$Work\"))) { throw "the installer names a folder that is not of this run" }
+    # Zero, and others: one digit that is the number of a stream, one that is not, and more digits than one.
+    Row "script: how a command ended is read as it was, for both accounts" {
+        foreach ($As in @(@("A", "Highest"), @("A", "Limited"), @("B", "Limited"))) {
+            foreach ($Code in 0, 1, 2, 7, 23, -1) {
+                $Said = Invoke-As $As[0] $As[1] "cmd.exe /d /c `"echo said $Code& exit $Code`""
+                Must ($Said.Code -eq $Code -and "$($Said.Text)".Trim() -eq "said $Code") "$($As -join ' '): $Code was read as $($Said.Code), '$("$($Said.Text)".Trim())'"
+            }
+        }
+    }
+    if ($Failed.Count) { throw "no other row can be read" }
+
     $env:CODEX_HOME = $null
     $Record = Join-Path $env:USERPROFILE ".ragon\web\server.json"
     $TaskName = "Ragon web ($((& whoami.exe).Replace('\', ' ')))"
