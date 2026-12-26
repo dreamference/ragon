@@ -147,7 +147,7 @@ def step(tmp_path):
     rules = tmp_path / "rules"
     before = [
         f"Ragon-mDNS-00000001|{install}\\ragon.exe",
-        "Ragon-mDNS-00000002|C:\\Users\\Another\\ragon.exe",
+        "Ragon-mDNS-00000002|C:\\Users\\you\\ragon.exe",
     ]
     rules.write_text("\n".join(before) + "\n", encoding="utf-8")
     env["RAGON_TEST_RULES"] = str(rules)
