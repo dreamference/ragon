@@ -15,7 +15,13 @@ import sys
 from pathlib import Path
 from typing import Final, TextIO
 
-from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls, ClusterTlsError
+from dreamference.node.cluster_tls import (
+    NODE_FILE,
+    PAIRED_FILE,
+    TRUST_FILE,
+    ClusterTls,
+    ClusterTlsError,
+)
 from dreamference.node.node_certificate_receiver import PENDING_KEY, NodeCertificateReceiver
 from dreamference.node.node_settings import PAIRING_ID, NodeSettings
 
@@ -47,6 +53,7 @@ class NodeLeave:
             tls / NODE_FILE,
             tls / PENDING_KEY,
             tls / TRUST_FILE,
+            tls / PAIRED_FILE,
             ServiceKey.path(),
             NodeSettings.path().with_name(COMPLETION_FILE),
             *(

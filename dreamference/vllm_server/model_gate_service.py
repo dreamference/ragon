@@ -337,6 +337,8 @@ CLOSE_BRACE: Final[int] = ord("}")
 INFO_PATH: Final[str] = "/ragon/v1/info"
 # The files that make this machine a paired node (`cluster_tls.py`, `NodePrimaryOnly`).
 CLUSTER_FILES: Final[tuple[str, ...]] = ("node.pem", "trust.pem")
+# There from the moment a pairing closed this node until it leaves its cluster (`NodePrimaryOnly`).
+PAIRED_FILE: Final[str] = "paired"
 PRIMARY_ONLY_CODE: Final[str] = "primary_only"
 PRIMARY_ONLY: Final[str] = (
     "This machine is a node of a Ragon cluster and serves only its primary, {primary}. "
@@ -1231,13 +1233,17 @@ class ModelGateService:
         """Whether this node accepts only its primary: `NodePrimaryOnly.on`, read here again.
 
         Args:
-            node: The node's own record, `node.json`.
+            node: The node's own record, `node.json`; empty when it is missing or damaged. A
+                machine that has a pairing's certificate is closed then: nothing says it left.
         """
         folder = self.cluster_dir
-        return (
-            folder is not None
-            and (node.get("secondary") is True or isinstance(node.get("only_primary"), str))
-            and all((folder / name).is_file() for name in CLUSTER_FILES)
+        if folder is None:
+            return False
+        kept = (folder / PAIRED_FILE).is_file()
+        if not node:
+            return kept or (folder / CLUSTER_FILES[0]).is_file()
+        return (node.get("secondary") is True or isinstance(node.get("only_primary"), str)) and (
+            kept or all((folder / name).is_file() for name in CLUSTER_FILES)
         )
 
     @classmethod

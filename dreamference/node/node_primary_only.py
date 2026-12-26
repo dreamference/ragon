@@ -10,6 +10,9 @@ and no role: the settings name no primary, so its person keeps the web page, the
 there. It accepts only its primary all the same (tracker #3746), as a Mac or Windows node does, whose
 rule is this one (`primary` in ragon-rs/remote-node/src/primary_only.rs).
 
+What closed stays closed: a certificate, a key or a record that is lost or damaged opens nothing.
+Only leaving the cluster does, or becoming a primary (`PAIRED_FILE`).
+
 The gate reads the same at every request (`ModelGateService.primary_only`), so its port closes
 without a restart. The search service has no such check: it moves to loopback. So does a forge
 that is a read-only mirror (`ForgeBind.advertised_addresses`).
@@ -17,9 +20,10 @@ that is a read-only mirror (`ForgeBind.advertised_addresses`).
 
 import contextlib
 import sys
+from collections.abc import Callable
 from typing import Final
 
-from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls
+from dreamference.node.cluster_tls import NODE_FILE, PAIRED_FILE, TRUST_FILE, ClusterTls
 
 # In the node's settings from the moment its ports closed until they opened again.
 CLOSED: Final[str] = "ports_closed"
@@ -41,6 +45,10 @@ SEARCH_LEFT_CLOSED: Final[str] = (
     "⚠️  The web search of this machine may still accept only this machine: {error}. "
     "Run `ragon-admin searxng start` here.\n"
 )
+PORT_LEFT: Final[str] = (
+    "⚠️  The ports of this machine may still accept what they did: {error}. "
+    "Run `ragon-admin node upgrade --notice` here.\n"
+)
 FORGE_LEFT: Final[str] = (
     "⚠️  The forge of this machine may still listen where it did: {error}. "
     "Run `ragon-admin forge on` here.\n"
@@ -59,15 +67,16 @@ class NodePrimaryOnly:
     def primary(cls) -> str | None:
         """The id of the one primary this machine accepts; None when it accepts everybody.
 
-        It is empty when the key of that primary names nobody or is damaged: only a key that is
-        missing means that there is no primary.
+        It is empty when the key of that primary names nobody, is damaged, or was lost after the
+        pairing: only a machine that no pairing closed has no primary when its key is missing.
         """
         from dreamference.node.node_admin_hop import NodeAdminHop
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
         from dreamference.node.node_settings import NodeSettings
 
         folder = ClusterTls.directory()
-        if not all((folder / name).is_file() for name in (NODE_FILE, TRUST_FILE)):
+        kept = (folder / PAIRED_FILE).is_file()
+        if not kept and not all((folder / name).is_file() for name in (NODE_FILE, TRUST_FILE)):
             return None
         if pinned := NodeSettings.pinned_primary():
             return pinned
@@ -76,42 +85,65 @@ class NodePrimaryOnly:
         try:
             return NodeAdminRuntime.read_pin(NodeAdminHop.primary_key_path())[0]
         except FileNotFoundError:
-            return None
+            return "" if kept else None
         except (OSError, ValueError):
             return ""
 
     @classmethod
-    def apply(cls) -> None:
+    def apply(cls) -> str | None:
         """Closes the ports of a machine that became a paired node, opens those of one that was.
 
         It says once what changed, and does nothing on any other machine. Safe to repeat: a
         renewed certificate changes nothing. A fault is said and never raised, because the pairing
         or its end stands without this step; the next call tries again.
+
+        Returns:
+            str | None: Why a port did not close or open; None when they are as they should be.
         """
         from dreamference.node.node_settings import NodeSettings
 
         on, closed = cls.on(), NodeSettings.read_value(CLOSED) is True
+        faults: list[str] = []
+
+        def tried(step: Callable[[], object], left: str = "") -> None:
+            """One step that fails keeps no other port open."""
+            try:
+                step()
+            except Exception as error:  # noqa: BLE001 - see above
+                faults.append(str(error))
+                sys.stderr.write((left or PORT_LEFT).format(error=error))
+
+        tried(lambda: cls._keep(on))
         if not on and not closed:
-            return
+            return "; ".join(faults) or None
         from dreamference.vllm_server.model_gate import GATE_DIR, ModelGate
 
-        search, moved, fault = False, False, None
-        try:
-            if GATE_DIR.is_dir():
-                ModelGate.write_node_info()
-            if on != closed:
-                NodeSettings.advertise()  # as a node of that primary, or as a machine of its own
+        search = moved = False
+
+        def move_search() -> None:
+            nonlocal search, moved
             search, moved = cls._move_search()
-        except Exception as error:  # noqa: BLE001 - see above
-            fault = error
-        if moved or on != closed:
+
+        if GATE_DIR.is_dir():
+            tried(ModelGate.write_node_info)
+        if on != closed:
+            tried(NodeSettings.advertise)  # as a node of that primary, or as a machine of its own
+        tried(move_search, SEARCH_LEFT_OPEN if on else SEARCH_LEFT_CLOSED)
+        if not faults and (moved or on != closed):
             cls._tell(on=on, search=search)
-        if fault is not None:
-            left = SEARCH_LEFT_OPEN if on else SEARCH_LEFT_CLOSED
-            sys.stderr.write(left.format(error=fault))
         cls._move_forge()
-        if on != closed and (on or fault is None):
+        if on != closed and not faults:
             NodeSettings.write_value(CLOSED, True if on else None)
+        return "; ".join(faults) or None
+
+    @staticmethod
+    def _keep(on: bool) -> None:
+        """Keeps that a pairing closed this machine, or that none does."""
+        path = ClusterTls.directory() / PAIRED_FILE
+        if not on:
+            path.unlink(missing_ok=True)
+        elif not path.is_file():
+            ClusterTls.write(path, b"")
 
     @staticmethod
     def _move_forge() -> None:
