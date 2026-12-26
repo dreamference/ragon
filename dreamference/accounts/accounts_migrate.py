@@ -357,10 +357,15 @@ class AccountsMigrate:
         with cls._record_failure(pending, "gate record"):
             if GATE_DIR.is_dir():
                 ModelGate.write_node_info()
+        port_fault = None
         with cls._record_failure(pending, "port settings"):
-            if fault := NodePrimaryOnly.apply(reconcile=True):
-                pending.append(f"port settings ({fault})")
-        return ", ".join(pending) or None
+            port_fault = NodePrimaryOnly.apply(reconcile=True)
+        if pending:
+            if port_fault:
+                pending.append(f"port settings ({port_fault})")
+            # Leave and promotion also call this method and rely on write errors propagating.
+            raise OSError(", ".join(pending))
+        return f"port settings ({port_fault})" if port_fault else None
 
     @classmethod
     def describe(cls, own: str | None) -> str:
