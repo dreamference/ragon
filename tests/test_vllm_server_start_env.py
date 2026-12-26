@@ -277,3 +277,33 @@ def test_a_reading_that_comes_only_after_the_old_engine_went_still_gives_a_recor
         assert removed and _guarded(mgr.watchdog) == client.made[-1]
     finally:
         mgr.watchdog.stop()
+
+
+def test_failed_late_preparation_starts_neither_memory_guard(monkeypatch, capsys):
+    """The launch may continue, but neither guard may consume the previous launch's record."""
+    from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+
+    record = write_record("0c" * 32, NAME)
+    record.with_suffix(".cid.old").mkdir()
+    started = []
+    start_thread = psi_watchdog.MemoryPressureWatchdog.start
+
+    def start(watchdog):
+        started.append("thread")
+        return start_thread(watchdog)
+
+    monkeypatch.setattr(psi_watchdog.MemoryPressureWatchdog, "start", start)
+    monkeypatch.setattr(PsiGuardUnit, "start", classmethod(lambda cls, name: started.append("unit") or True))
+    client = DockerClient()
+
+    def docker(argv):
+        if argv[:2] == ["docker", "rm"]:
+            monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 0.0))
+        return client(argv)
+
+    mgr, runs, _ = _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], docker)
+    _docker_run(runs)
+    assert record.read_text() == "0c" * 32
+    assert started == []
+    assert mgr.watchdog is None and not mgr.psi_guard_running
+    assert "unguarded" in capsys.readouterr().out
