@@ -10,8 +10,10 @@
 //! `forge`, image files from `image-search`'s store. A sidecar is ready when the supervisor says
 //! `running` (its health check passed), not when its port accepts: a port another program holds
 //! accepts too. One that starts on demand (voice and images on a 64 GB node) is asked for with
-//! `ragon server sidecar start <id>`, and nothing is sent to it until the state file says running.
+//! `ragon server sidecar start <id> --state-dir <dir>`, whose folder is the one the state is read in, and
+//! nothing is sent to it until the state file there says running.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -111,9 +113,9 @@ pub fn forge_password_file(node_dir: &Path) -> PathBuf {
     node_dir.join("forge").join("secrets").join("owner-password")
 }
 
-/// The command that asks the supervisor to start an on-demand sidecar (rel11-w-shared's D1).
-pub fn start_command(ragon: &Path, id: &str) -> (PathBuf, Vec<String>) {
-    (ragon.to_path_buf(), vec!["server".into(), "sidecar".into(), "start".into(), id.to_string()])
+/// The command that asks the supervisor of `state_dir` to start an on-demand sidecar (rel11-w-shared's D1).
+pub fn start_command(ragon: &Path, state_dir: &Path, id: &str) -> (PathBuf, Vec<OsString>) {
+    (ragon.to_path_buf(), vec!["server".into(), "sidecar".into(), "start".into(), id.into(), "--state-dir".into(), state_dir.into()])
 }
 
 /// The address of sidecar `id` once the supervisor reports it running: at once when it already
@@ -124,7 +126,7 @@ pub async fn running_addr(ragon: &Path, state_dir: &Path, id: &str, wait: Durati
     if let Some(sidecar) = find(state_dir, id).filter(Sidecar::running) {
         return Some(sidecar.addr());
     }
-    let (program, args) = start_command(ragon, id);
+    let (program, args) = start_command(ragon, state_dir, id);
     let asked = tokio::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -200,9 +202,9 @@ mod tests {
 
     #[test]
     fn an_on_demand_sidecar_is_asked_for_through_the_supervisor() {
-        let (program, args) = start_command(Path::new("C:/Ragon/bin/ragon.exe"), "voice");
+        let (program, args) = start_command(Path::new("C:/Ragon/bin/ragon.exe"), Path::new("C:/ProgramData/Ragon/two"), "voice");
         assert_eq!(program, PathBuf::from("C:/Ragon/bin/ragon.exe"));
-        assert_eq!(args, ["server", "sidecar", "start", "voice"]);
+        assert_eq!(args, ["server", "sidecar", "start", "voice", "--state-dir", "C:/ProgramData/Ragon/two"]);
         assert_eq!(node_dir_from(None), None);
         assert_eq!(node_dir_from(Some("".into())), None);
         assert_eq!(node_dir_from(Some("C:/ProgramData/Ragon".into())), Some(PathBuf::from("C:/ProgramData/Ragon")));

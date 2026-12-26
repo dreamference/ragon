@@ -213,24 +213,22 @@ pub struct Live {
     pub secret_file: PathBuf,
     pub store_dir: PathBuf,
     pub parent: Option<u32>,
-    pub port: u16,
-    /// The supervisor's, which says when the sidecar is ready and at which port.
+    /// The user's own port. Without one the state in `state_dir` says it, else it is the usual one.
+    pub port: Option<u16>,
+    /// The supervisor's, which gets the start request.
     state_dir: Option<PathBuf>,
 }
 
 impl Live {
     pub fn new(ragon: PathBuf, home: PathBuf, parent: Option<u32>) -> Live {
         let store_dir = crate::config::default_data_dir(&home, cfg!(windows)).join("images");
-        Live { ragon, secret_file: home.join("secret"), store_dir, parent, port: SERVICE_PORT, state_dir: None }
+        Live { ragon, secret_file: home.join("secret"), store_dir, parent, port: None, state_dir: None }
     }
 
     pub fn from_env(ragon: PathBuf, env: &std::collections::BTreeMap<String, String>, parent: Option<u32>) -> Live {
         let mut live = Live::new(ragon, crate::config::home_dir(env), parent);
-        if let Some(port) = crate::config::non_empty(env, crate::config::PORT_ENV).and_then(|v| v.parse().ok()) {
-            live.port = port;
-        } else {
-            live.state_dir = crate::config::state_dir(env);
-        }
+        live.port = crate::config::non_empty(env, crate::config::PORT_ENV).and_then(|v| v.parse().ok());
+        live.state_dir = crate::config::state_dir(env);
         live
     }
 }
@@ -250,12 +248,13 @@ impl Live {
     }
 
     fn ready_port(&self) -> Option<u16> {
-        if let Some(dir) = &self.state_dir {
+        if let (None, Some(dir)) = (self.port, &self.state_dir) {
             return crate::config::sidecar_port(dir, SIDECAR_ID, true);
         }
-        let url = format!("http://127.0.0.1:{}/health", self.port);
+        let port = self.port.unwrap_or(SERVICE_PORT);
+        let url = format!("http://127.0.0.1:{port}/health");
         ureq::get(&url).timeout(Duration::from_secs(1)).call().ok()
-            .filter(|r| r.status() == 200).map(|_| self.port)
+            .filter(|r| r.status() == 200).map(|_| port)
     }
 
     fn search_when_ready(&self, body: &Value, deadline: Instant, start: impl FnOnce() -> bool) -> (u16, Value) {
@@ -274,10 +273,15 @@ impl Live {
         (0, json!({"error": "image search did not become healthy before the startup deadline"}))
     }
 
-    /// The supervisor acknowledges the request as soon as its request file is written.
+    /// The request goes to the supervisor whose state is read. It acknowledges the request as soon as its
+    /// request file is written.
     fn start_sidecar(&self, deadline: Instant) -> bool {
-        let child = Command::new(&self.ragon)
-            .args(["server", "sidecar", "start", SIDECAR_ID])
+        let mut command = Command::new(&self.ragon);
+        command.args(["server", "sidecar", "start", SIDECAR_ID]);
+        if let Some(dir) = &self.state_dir {
+            command.arg("--state-dir").arg(dir);
+        }
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
