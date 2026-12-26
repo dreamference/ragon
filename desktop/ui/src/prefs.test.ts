@@ -145,6 +145,10 @@ describe("pins, order and worktree folders saved by 0.9.11 on Windows (#2561)", 
     expect(prefs.projectOrder).toEqual(["project:a", `folder:${spelled}`]);
   });
 
+  it("finds the group of a worktree chat started from a link with forward slashes (#2944)", () => {
+    expect(groupOf(sanitize({ worktreeThreads: { t: { ...link, sourceCwd: "D:/p/Documents/Ragon" } } }))).toBe(spelled);
+  });
+
   it("keeps the first place when both spellings stand", () => {
     const prefs = sanitize({
       pinnedProjects: [spelled, "D:\\other", mixed],

@@ -134,6 +134,8 @@ const click = async (element: Element | null | undefined, what: string) => {
   await act(async () => { (element as HTMLElement).click(); });
 };
 const buttonNamed = (text: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((entry) => entry.textContent === text);
+/** The folders of the sidebar's groups. */
+const groups = () => [...host.querySelectorAll(".project h2[title]")].map((element) => element.getAttribute("title")!).filter((title) => /[\\/]/.test(title));
 
 describe("Revert the turn, in the repository the chat's folder is in (#2804)", { timeout: 60_000 }, () => {
   /** The review pane's Revert the turn pressed for a turn with this diff. */
@@ -171,6 +173,35 @@ describe("Revert the turn, in the repository the chat's folder is in (#2804)", {
     await revert(path.join(dir, "link", "web"), diff);
     await until(() => requests.some((request) => request.method === "thread/revert"), "the turn is undone");
     expect(fs.readFileSync(path.join(repo, "web", "a.txt"), "utf8")).toBe("alpha\n");
+  });
+});
+
+describe("a chat started from a Windows link with forward slashes (#2944)", { timeout: 60_000 }, () => {
+  const spelled = "D:\\p\\app";
+  const checkout = "D:\\w\\1a2b\\app";
+
+  it("is listed with the folder's other chats when it works in a worktree", async () => {
+    await open({
+      chats: [thread("thread-0", spelled)], desktop: { "ragon-worktree-mode": "worktree" },
+      main: (message) => {
+        if (message.type === "folder/check") return true;
+        if (message.type === "git/repos") return [spelled];
+        if (message.type === "git/enclosing") return { root: spelled, inside: "" };
+        if (message.type === "git/branches") return { current: "main", branches: ["main"] };
+        if (message.type === "worktree/create") return { root: checkout, cwd: checkout, sourceRoot: spelled, sourceCwd: spelled, headSha: "", branch: null, included: [] };
+        if (message.type === "worktree/bind" || message.type === "git/status") return null;
+        if (message.type === "worktree/list") return [];
+        return undefined;
+      },
+    });
+    await until(() => groups().includes(spelled), "the folder's group");
+    await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "link", payload: { cwd: "D:/p/app", prompt: "from the link", thread: null, page: null } } })); });
+    await until(() => host.querySelector<HTMLTextAreaElement>(".composer textarea")?.value === "from the link", "the link's prompt");
+    await until(() => sent.some((message) => message.type === "git/branches"), "the link's folder is chosen");
+    await click(host.querySelector('.composer button[aria-label="Send"]'), "Send");
+    await until(() => requests.some((request) => request.method === "turn/start"), "the message is sent");
+    expect(started).toEqual([checkout]);
+    expect(groups()).toEqual([spelled]);
   });
 });
 

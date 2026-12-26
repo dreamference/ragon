@@ -24,7 +24,7 @@ import { Icon, RagonMark } from "./icons";
 import { changeDiff, revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
-import { deskViewField, folderViewMode, otherSpellings, withFolderView } from "./desk";
+import { deskViewField, folderViewMode, otherSpellings, serverSpelling, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader, readThread } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
@@ -1459,7 +1459,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
     if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
     await bridge.worktrees.bind(created.root, started.thread.id).catch(notice);
-    setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: cwd, location: "worktree", snapshot: null });
+    setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: serverSpelling(cwd), location: "worktree", snapshot: null });
     dispatch({ type: "opened", thread: started.thread });
     setDrawer(false);
     const environment = newEnvs.find((entry) => entry.file === newChoice.environment) ?? null;

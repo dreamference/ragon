@@ -28,6 +28,9 @@ export function folderViewKey(named: string): string {
   return spelled.replace(/[\\/]+$/, "");
 }
 
+/** A folder as the app server spells a thread's: a Windows path with backslashes, every other path as it is (tracker #2944). */
+export const serverSpelling = (cwd: string) => (isWindowsPath(cwd) ? folderViewKey(cwd) : cwd);
+
 /**
  * The saved names that differ from `cwd` in case only, on Windows. Most folders there do not tell names apart by case, but one
  * can be set to (tracker #2803), so only the main process can say whether such a name is this folder (`sameFolders`).
