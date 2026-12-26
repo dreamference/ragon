@@ -1,6 +1,6 @@
 //! One cancellable HTTP request. Dropping its response closes the stream, including
 //! when the pair is waiting for its next token and has no bytes to send.
-use crate::client::Endpoint;
+use crate::client::{self, Endpoint};
 use crate::hook::Env;
 use crate::schema::{self, Answer};
 use serde_json::{Value, json};
@@ -22,6 +22,7 @@ const TICK: Duration = Duration::from_millis(25);
 #[derive(Debug)]
 pub(crate) enum Error {
     Busy,
+    IncompleteReasoning,
     Cancelled,
     Failed,
     /// The pair completed its answer, but it does not have the asked form.
@@ -57,6 +58,9 @@ struct AnswerStream {
 impl AnswerStream {
     fn push(&mut self, data: &str, words: &mut Words) -> Result<(), Error> {
         let value: Value = serde_json::from_str(data).map_err(|_| Error::Failed)?;
+        if client::incomplete_reasoning(&value) {
+            return Err(Error::IncompleteReasoning);
+        }
         let delta = value["choices"][0]["delta"]
             .as_object()
             .ok_or(Error::Failed)?;
@@ -99,6 +103,20 @@ impl AnswerStream {
     }
 }
 
+async fn unavailable(mut response: reqwest::Response) -> Error {
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if chunk.len() <= client::MAX_REPLY_BYTES as usize - body.len() => {
+                body.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            _ => return Error::Busy,
+        }
+    }
+    if client::incomplete_reasoning_body(&body) { Error::IncompleteReasoning } else { Error::Busy }
+}
+
 async fn read(
     client: &reqwest::Client,
     url: &str,
@@ -116,7 +134,8 @@ async fn read(
     }
     let mut response = request.send().await.map_err(|_| Error::Failed)?;
     match response.status().as_u16() {
-        429 | 503 => return Err(Error::Busy),
+        429 => return Err(Error::Busy),
+        503 => return Err(unavailable(response).await),
         200 => {}
         _ => return Err(Error::Failed),
     }
