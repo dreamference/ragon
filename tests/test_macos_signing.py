@@ -709,6 +709,49 @@ def test_quarantined_browser_download_opens(
     assert (state / "dmg").read_text().startswith("0081;")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
+def test_quarantined_browser_download_isolates_workers_and_cleans_up_stubs(
+    tmp_path: Path,
+) -> None:
+    """Tracker #3331: parallel xdist workers stay inside STATE and leave no stub sleep running."""
+    other_ragon = tmp_path / "other" / "Ragon.app" / "Contents" / "Resources" / "ragon"
+    other_ragon.parent.mkdir(parents=True)
+    other_ragon.write_text("#!/bin/bash\nexec sleep 30\n", encoding="utf-8")
+    other_ragon.chmod(0o755)
+    sibling = subprocess.Popen([str(other_ragon)])
+    try:
+        test_quarantined_browser_download_opens(
+            tmp_path / "race",
+            "refused",
+            {"BLOCKS": "0", "OPEN_WAIT_S": "1"},
+            False,
+            "not notarised opened",
+        )
+        assert sibling.poll() is None
+
+        worker_dir = tmp_path / "gw[0]"
+        test_quarantined_browser_download_opens(
+            worker_dir,
+            "opens",
+            {"NOTARISED": "1"},
+            True,
+            "The downloaded app opens.",
+        )
+        assert sibling.poll() is None
+        assert (worker_dir / "state" / "tmp").is_dir()
+        resolved = str(worker_dir.resolve())
+        ps = subprocess.run(
+            ["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True, check=True
+        ).stdout
+        leaked = [
+            line.strip() for line in ps.splitlines() if str(worker_dir) in line or resolved in line
+        ]
+        assert leaked == []
+    finally:
+        sibling.kill()
+        sibling.wait()
+
+
 def test_the_dmg_is_opened_as_a_download_before_it_is_uploaded() -> None:
     order = names("mac-preview.yml")
     title = "The dmg as a browser download"
