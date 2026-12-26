@@ -22,7 +22,6 @@ Cloudflare's API, lego and the box go through the seams of `RemotePublicCertific
 """
 
 import logging
-import re
 import urllib.parse
 from pathlib import Path
 from typing import Any, Final
@@ -31,6 +30,7 @@ from dreamference.remote.remote_box import VERIFIED, RemoteBox
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+from dreamference.remote.remote_record_schema import DNS_LABEL, MAX_DNS_NAME
 from dreamference.remote.remote_settings import (
     RELAY_ACCOUNT_ID,
     RELAY_PORT,
@@ -46,10 +46,7 @@ DNS_TTL: Final[int] = 300
 # pushed to the box (so a renewal pushes only a new certificate).
 RECORD_KEYS: Final[tuple[str, ...]] = ("relay_name", "relay_pushed")
 
-# A DNS label as hostnames use it: ASCII letters, digits and hyphens, never a hyphen at either end
-# (a leading one would read as an option where the name becomes an argument), 63 characters at most.
-DNS_LABEL: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
-MAX_NAME: Final[int] = 253
+MAX_NAME: Final[int] = MAX_DNS_NAME
 
 
 class RemoteRelayCertificate:

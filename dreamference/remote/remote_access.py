@@ -15,7 +15,6 @@ no sudo). It lets the box be checked before the node is touched; `setup` without
 """
 
 import base64
-import ipaddress
 import json
 import os
 import platform
@@ -39,8 +38,12 @@ from dreamference.remote.remote_join_script import RemoteJoinScript
 from dreamference.remote.remote_node_peer import RemoteNodePeer
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
 from dreamference.remote.remote_record_error import RemoteRecordError
-from dreamference.remote.remote_relay_certificate import (
+from dreamference.remote.remote_record_schema import (
     DNS_LABEL,
+    MAX_DNS_NAME,
+    RemoteRecordSchema,
+)
+from dreamference.remote.remote_relay_certificate import (
     RECORD_KEYS,
     RemoteRelayCertificate,
 )
@@ -70,7 +73,6 @@ DOT = "."
 ERROR = "error"
 YES = "yes"
 ED25519 = "ssh-ed25519 "
-MAX_DNS_NAME = 253
 PACKAGE_TOOLS = ("apt", "dnf")
 
 
@@ -111,17 +113,7 @@ class RemoteAccess:
             Optional[str]: Why it will not do, or None. An address is refused: nothing in remote
             access writes one down, so the user names the box by a `Host` alias instead.
         """
-        if not ssh_to or any(c.isspace() for c in ssh_to) or ssh_to.startswith("-"):
-            return f"{ssh_to!r} is not an SSH destination."
-        host = ssh_to.rpartition("@")[2].strip("[]")
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            return None
-        return (
-            f"{ssh_to!r} is an address, and remote access writes no address down. "
-            "Give the box a Host alias in ~/.ssh/config and name that."
-        )
+        return RemoteRecordSchema.ssh_problem(ssh_to)
 
     @classmethod
     def plan_lines(
@@ -311,6 +303,7 @@ class RemoteAccess:
             )
             return None, 1
         existing = RemoteSettings.read()
+        RemoteHooksRecord.sound(existing)
         if (
             existing
             and existing["dns_name"] != dns_name
@@ -871,7 +864,7 @@ class RemoteAccess:
             return 3
         dns_name = record["dns_name"]
         ssh_to = record.get("ssh")
-        healthy = True
+        healthy = not RemoteHooks.said_problem(record)
         print(f"Box:        {dns_name}" + (f" (ssh {ssh_to})" if ssh_to else ""))
         units = RemoteBox.unit_states(dns_name, ssh_to=ssh_to)
         if units is None:
@@ -1008,6 +1001,7 @@ class RemoteAccess:
         if record is None or record.get("box_only"):
             print("❌ Remote access is not set up on this node (ragon-admin remote setup).")
             return 3
+        RemoteHooksRecord.sound(record)
         dns_name = record["dns_name"]
         where = (
             "Let's Encrypt's staging CA (a test; nothing is served)" if staging else "Let's Encrypt"
@@ -1052,11 +1046,9 @@ class RemoteAccess:
         failed = False
         with RemoteHooks.lock():
             record = RemoteSettings.read()
-            if record is not None and RemoteHooks.open_without_name(record):
-                print(
-                    "❌ remote.json has a hooks cleanup record but no hooks name, or one of them is "
-                    "malformed, so no hooks certificate is renewed: run `ragon-admin remote hooks off`."
-                )
+            problem = RemoteHooks.problem(record)
+            if record is not None and problem:
+                print(f"❌ No hooks certificate is renewed: {problem}.")
                 failed = True
             elif record is None or not (
                 record.get("public_certificate")
@@ -1076,7 +1068,7 @@ class RemoteAccess:
                 else:
                     failed = True
         # Takes the lock itself; a name closed meanwhile, with nothing left that says open, is no failure.
-        if record.get("hooks_name"):
+        if record.get("hooks_name") and not problem:
             if RemoteHooks.renew(record):
                 print("✅ The hooks certificate is current on the node.")
             elif not RemoteHooks.confirmed_closed():
@@ -1127,6 +1119,7 @@ class RemoteAccess:
         if record is None or record.get("box_only"):
             print("❌ Remote access is not set up on this node (ragon-admin remote setup).")
             return 3
+        RemoteHooksRecord.sound(record)
         dns_name = record["dns_name"]
         relay_name = (
             (name or record.get("relay_name") or RemoteSettings.default_relay_name(dns_name))
@@ -1140,6 +1133,9 @@ class RemoteAccess:
             return 2
         if not RemoteRelayCertificate.valid_name(relay_name, dns_name):
             print(f"❌ {relay_name!r} cannot be the relay's name: it must differ from {dns_name}.")
+            return 2
+        if relay_name == (RemoteHooksRecord.of(record).any_name or "").lower():
+            print(f"❌ {relay_name!r} is the hooks name: `remote hooks off` would take it away.")
             return 2
         return cls._relay_issue(record, relay_name, staging)
 
@@ -1198,6 +1194,7 @@ class RemoteAccess:
     @classmethod
     def _certificate_relay_off(cls) -> int:
         record = RemoteSettings.read()
+        RemoteHooksRecord.sound(record)
         if record is None or not record.get("relay_name"):
             print("The relay has no certificate of its own.")
             return 0
@@ -1224,6 +1221,7 @@ class RemoteAccess:
         if record is None:
             print("Remote access is not set up.")
             return 3
+        RemoteHooksRecord.sound(record)
         certificate = RemoteSettings.path("certs", "control-plane.crt")
         key = RemoteSettings.path("certs", "control-plane.key")
         if not (certificate.is_file() and key.is_file()):
@@ -1345,6 +1343,7 @@ class RemoteAccess:
         if record is None or not token:
             print("Remote access is not set up.")
             return 3
+        status = RemoteHooks.said_problem(record)
         peers = RemoteControlPlane.peers(record["dns_name"], token)
         if peers is None:
             print("❌ Management did not answer (ragon-admin remote status).")
@@ -1353,7 +1352,7 @@ class RemoteAccess:
             print(line)
         for line in cls.squatter_lines(peers, record):
             print(line)
-        return 0
+        return status
 
     @classmethod
     @RemoteRecordError.said
@@ -1374,6 +1373,7 @@ class RemoteAccess:
         if record is None or not token:
             print("Remote access is not set up.")
             return 3
+        status = RemoteHooks.said_problem(record)  # it must not keep a lost laptop enrolled
         peers = RemoteControlPlane.peers(record["dns_name"], token)
         if peers is None:
             print("❌ Management did not answer (ragon-admin remote status).")
@@ -1406,7 +1406,7 @@ class RemoteAccess:
         print(
             f"✅ {peer.get('name')} is revoked: its key is forgotten; it can rejoin only on the LAN with a new code."
         )
-        return 0
+        return status
 
     # -- enrolment --------------------------------------------------------------------------------
 
@@ -1550,6 +1550,7 @@ class RemoteAccess:
         if record is None or not token or not node_id:
             print("Remote access is not set up (ragon-admin remote setup <box's DNS name>).")
             return 3
+        RemoteHooksRecord.sound(record)
         minutes = cls.parse_ttl(ttl or "2h") if (ttl is not None or join) else None
         wrong = cls._bundle_file_problem(
             Path(path).expanduser(), minutes, ttl is not None or join, name
@@ -1605,6 +1606,7 @@ class RemoteAccess:
         if record is None or not token or not node_id:
             print("Remote access is not set up (ragon-admin remote setup <box's DNS name>).")
             return 3
+        RemoteHooksRecord.sound(record)
         code = RemoteEnrolment.new_code()
         try:
             tls, pin = RemoteEnrolment.pairing_tls()
@@ -1668,16 +1670,19 @@ class RemoteAccess:
         Raises:
             RemoteRecordError: It cannot be used, and this is no purge: only a purge starts over.
         """
+        record, left = None, "what remote.json names: the box, the hooks name, the node's own peer"
         try:
-            return RemoteSettings.read(), []
+            record = RemoteSettings.read()
+            left = "what the malformed hooks record no longer names"
+            RemoteHooksRecord.sound(record)
         except RemoteRecordError as error:
             if not purge:
                 raise RemoteRecordError(
-                    f"{error}. Nothing was removed (`--purge` goes on without it and leaves the box "
-                    "as it is)"
+                    f"{error}. Nothing was removed (`--purge` goes on and leaves what it cannot name)"
                 ) from error
             print(f"❌ {error}.")
-            return None, ["what remote.json names: the box, the hooks name, the node's own peer"]
+            return record, [left]
+        return record, []
 
     @classmethod
     def _purge(cls, record: dict[str, Any] | None, yes: bool) -> list[str]:
@@ -1752,6 +1757,7 @@ class RemoteAccess:
         """
         try:
             record = RemoteSettings.read()
+            RemoteHooksRecord.sound(record)
         except RemoteRecordError as error:
             return {"set_up": True, "problem": str(error)}
         if record is None:

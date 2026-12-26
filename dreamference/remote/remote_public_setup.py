@@ -88,7 +88,7 @@ class RemotePublicSetup:
         if target is None:
             return 1
         control, destination = target
-        RemoteHooksRecord.box_name(RemoteSettings.read())  # before the box is asked anything
+        RemoteHooksRecord.sound(RemoteSettings.read())  # before the box is asked anything
         problem, host_key = cls._refusal(public_name, control, destination), None
         if problem is None and RemoteSettings.read() is None:
             # `remote setup` checked its own box and pinned its key; this box is new to the node.
@@ -134,7 +134,7 @@ class RemotePublicSetup:
             print("No public route is set up.")
             return 0
         if not box_gone:  # what the box is given back below: said before anything is taken away
-            RemoteHooksRecord.box_name(RemoteSettings.read())
+            RemoteHooksRecord.sound(RemoteSettings.read())
         if not yes and not RemoteAccess._confirm(f"Take the public route off {route.box}?"):
             print("Nothing changed.")
             return 1
@@ -156,7 +156,7 @@ class RemotePublicSetup:
         if (
             remote is not None
             and remote["dns_name"] == route.box
-            and not RemoteHooks.update_box(remote, RemoteHooksRecord.box_name(remote))
+            and not RemoteHooks.update_box(remote, RemoteHooksRecord.sound(remote).name)
         ):
             print(
                 f"❌ The public route is off {route.box}, but remote access was not restored "

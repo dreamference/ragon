@@ -12,7 +12,8 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
 from dreamference.remote.remote_record_error import RemoteRecordError
-from dreamference.remote.remote_relay_certificate import DNS_LABEL, MAX_NAME, RemoteRelayCertificate
+from dreamference.remote.remote_record_schema import DNS_LABEL
+from dreamference.remote.remote_relay_certificate import MAX_NAME, RemoteRelayCertificate
 from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT, ModelGateTls
 

@@ -40,6 +40,7 @@ from typing import IO, Any, Final
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.node.service_key import WINDOWS_OS_NAME, is_private_path
 from dreamference.remote.remote_control_plane import RemoteControlPlane
+from dreamference.remote.remote_record_schema import RemoteRecordSchema
 from dreamference.remote.remote_settings import (
     ACME_PRODUCTION,
     ACME_STAGING,
@@ -137,7 +138,7 @@ class RemotePublicCertificate:
         raw = response.read() if limit is None else response.read(limit + 1)
         if limit is not None and len(raw) > limit:
             raise ValueError("DNS response too large")
-        return cls._object(json.loads(raw or b"{}"))
+        return cls._object(RemoteRecordSchema.decode(raw or b"{}"))
 
     @classmethod
     def _delete_record(cls, zone: str, record: dict[str, Any]) -> int:
@@ -549,8 +550,11 @@ class RemotePublicCertificate:
         return cls._swap_caa(zone, dns_name, existing, wanted)
 
     @staticmethod
-    def _caa_key(data: dict[str, Any]) -> tuple[int, str, str]:
-        return int(data.get("flags", 0)), str(data.get("tag")), str(data.get("value"))
+    def _caa_key(data: object) -> tuple[int, str, str]:
+        """What tells CAA records apart; data that Cloudflare would not take is never a wanted one."""
+        if not isinstance(data, dict) or type(flags := data.get("flags", 0)) is not int:
+            return -1, "", ""
+        return flags, str(data.get("tag")), str(data.get("value"))
 
     @classmethod
     def _swap_caa(

@@ -21,6 +21,7 @@ from typing import Any, Final
 
 from dreamference.node.service_key import set_windows_acl
 from dreamference.remote.remote_record_error import RemoteRecordError
+from dreamference.remote.remote_record_schema import DNS_LABEL, RemoteRecordSchema
 
 NETBIRD_VERSION: Final[str] = "0.80.0"
 
@@ -128,6 +129,7 @@ TUNNEL_UNIT: Final[str] = "ragon-remote-tunnel.service"
 HOOKS_LABEL: Final[str] = "hooks"
 HOOKS_ACCOUNT_ID: Final[str] = "ragon-hooks"
 HOOKS_PORT: Final[int] = 3110
+SWITCH_FILE: Final[str] = "hooks.json"  # the listener's switch
 
 
 # Not 8444: that is the public route's listener (send-proxy-v2 with the route TLV).
@@ -170,15 +172,38 @@ class RemoteSettings:
 
         Returns:
             Optional[Dict[str, Any]]: `remote.json`, or None when there is none: remote access is
-            not set up.
+            not set up. The hooks fields are not judged here: `RemoteHooksRecord` does it, and
+            `remote hooks off` can repair them.
 
         Raises:
-            RemoteRecordError: It is there and is unreadable, broken or without the box's name.
+            RemoteRecordError: It is there and is unreadable, broken, or one of its fields is
+                malformed (`RemoteRecordSchema.BOX`).
         """
         value = cls.read_object("remote.json")
-        if value is not None and not (isinstance(value.get("dns_name"), str) and value["dns_name"]):
-            raise RemoteRecordError("remote.json cannot be read: it names no box")
+        fault = None if value is None else RemoteRecordSchema.box_fault(value)
+        if fault is not None:
+            raise RemoteRecordError(f"remote.json cannot be read: {fault} is malformed or missing")
         return value
+
+    @classmethod
+    def read_switch(cls) -> bool | None:
+        """The hooks listener's switch, `hooks.json`.
+
+        Returns:
+            bool | None: On or off; None when it was never written.
+
+        Raises:
+            RemoteRecordError: It is there and is unreadable, broken or malformed.
+        """
+        value = cls.read_object(SWITCH_FILE)
+        if value is None:
+            return None
+        fault = RemoteRecordSchema.switch_fault(value)
+        if fault is not None:
+            raise RemoteRecordError(
+                f"{SWITCH_FILE} cannot be read: {fault} is malformed or missing"
+            )
+        return value["enabled"]
 
     @classmethod
     def read_if_usable(cls) -> dict[str, Any] | None:
@@ -207,7 +232,7 @@ class RemoteSettings:
         """
         path = cls.path(name)
         try:
-            value = json.loads(path.read_text(encoding="utf-8"))
+            value = RemoteRecordSchema.decode(path.read_text(encoding="utf-8"))
         except FileNotFoundError as error:
             if path.is_symlink():
                 raise RemoteRecordError(f"{name} cannot be read: it is a broken link") from error
@@ -227,8 +252,21 @@ class RemoteSettings:
 
         Args:
             record: The record.
+
+        Raises:
+            RemoteRecordError: The reader would refuse it; the old file stays. The hooks fields are
+                not judged: `hooks off` closes what a malformed one still names.
         """
-        cls.write_private("remote.json", json.dumps(record, indent=2, sort_keys=True) + "\n")
+        fault = RemoteRecordSchema.box_fault(record)
+        if fault is not None:
+            raise RemoteRecordError(f"remote.json was not written: {fault} would be malformed")
+        try:
+            text = json.dumps(record, indent=2, sort_keys=True, allow_nan=False)
+        except ValueError as error:
+            raise RemoteRecordError(
+                "remote.json was not written: a number is none of JSON"
+            ) from error
+        cls.write_private("remote.json", text + "\n")
 
     @classmethod
     def write_private(cls, name: str, text: str) -> Path:
@@ -326,8 +364,6 @@ class RemoteSettings:
         cls, node_id: str | None, record: dict[str, Any] | None
     ) -> str | None:
         """Return the enrolled name to recheck, even when its last confirmation failed."""
-        from dreamference.remote.remote_relay_certificate import DNS_LABEL
-
         if (
             not node_id
             or not record

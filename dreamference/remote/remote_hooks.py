@@ -59,6 +59,7 @@ from dreamference.remote.remote_settings import (
     HOOKS_ACCOUNT_ID,
     HOOKS_LABEL,
     HOOKS_PORT,
+    SWITCH_FILE,
     RemoteSettings,
 )
 from dreamference.remote.remote_tunnel import RemoteTunnel
@@ -69,7 +70,7 @@ RECORD_KEY: Final[str] = NAME_KEY
 # What lego writes beside a name: the leaf and chain, the key, the issuer, its record, and the optional
 # `--pem` and `--pfx` bundles.
 LEGO_SUFFIXES: Final[frozenset[str]] = frozenset({"crt", "key", "issuer.crt", "json", "pem", "pfx"})
-SETTINGS_FILE: Final[str] = "hooks.json"
+SETTINGS_FILE: Final[str] = SWITCH_FILE
 CERT_FILE: Final[str] = "hooks_cert.pem"
 KEY_FILE: Final[str] = "hooks_key.pem"
 SECRET_FILE: Final[str] = "hooks_secret"
@@ -448,36 +449,41 @@ class RemoteHooks:
         held = RemoteHooksRecord.of(record)
         if held.cleanup_malformed or (held.cleanup is not None and held.active is not True):
             return True
-        return cls._switch() is False
+        return RemoteSettings.read_switch() is False
 
     @staticmethod
-    def _switch() -> bool | None:
-        """The listener's switch; None when it was never written.
-
-        Raises:
-            RemoteRecordError: It is there and does not say on or off.
-        """
-        settings = RemoteSettings.read_object(SETTINGS_FILE)
-        if settings is None:
-            return None
-        enabled = settings.get("enabled")
-        if not isinstance(enabled, bool):
-            raise RemoteRecordError(f"{SETTINGS_FILE} cannot be read: it says neither on nor off")
-        return enabled
-
-    @classmethod
-    def open_without_name(cls, record: dict[str, Any]) -> bool:
-        """Whether a record without a hooks name holds anything that does not say closed.
+    def problem(record: dict[str, Any] | None) -> str | None:
+        """Why the hooks name cannot be told from its records, for a command that goes on without it.
 
         Args:
-            record: `remote.json`.
+            record: `remote.json`, or None when there is none.
 
         Returns:
-            bool: True for a contradictory or malformed record: its certificate is not renewed, and
-            only `hooks off` clears it.
+            str | None: The malformed field, or the cleanup record that says open without a name;
+            only `hooks off` clears either. None when the records say on or off.
         """
-        held = RemoteHooksRecord.of(record)
-        return held.name is None and held.fault is not None
+        try:
+            held = RemoteHooksRecord.sound(record)
+        except RemoteRecordError as error:
+            return str(error)
+        if held.name is None and held.fault:
+            return f"{held.fault}: run `ragon-admin remote hooks off`"
+        return None
+
+    @classmethod
+    def said_problem(cls, record: dict[str, Any] | None) -> int:
+        """Says `problem` for a command that needs no hooks name but must not pass over it.
+
+        Args:
+            record: `remote.json`, or None when there is none.
+
+        Returns:
+            int: What the command adds to its exit status: 1 when there is one, else 0.
+        """
+        problem = cls.problem(record)
+        if problem:
+            _say(f"❌ {problem}.")
+        return 1 if problem else 0
 
     @classmethod
     def confirmed_closed(cls) -> bool:
@@ -489,7 +495,7 @@ class RemoteHooks:
         """
         with cls.lock():
             try:
-                record, switch = RemoteSettings.read(), cls._switch()
+                record, switch = RemoteSettings.read(), RemoteSettings.read_switch()
             except RemoteRecordError:
                 return False
             return (
@@ -693,6 +699,7 @@ class RemoteHooks:
         if record is None:
             _say("Remote access is not set up (ragon-admin remote setup).")
             return 1
+        RemoteHooksRecord.sound(record)
         dns_name = record["dns_name"]
         name = (name or cls.default_name(dns_name)).strip(".").lower()
         if not cls._may_open(record, name) or not cls._prepare(record, name, staging):
@@ -745,8 +752,7 @@ class RemoteHooks:
         held = RemoteHooksRecord.of(record)
         name = held.any_name
         if not name and not held.recorded:
-            _say("The hooks name is not on.")
-            return 0
+            return cls._off_without_name()
         if not name:
             _say(
                 f"❌ The hooks record is broken; nothing was changed: {held.fault} and gives no name "
@@ -755,7 +761,8 @@ class RemoteHooks:
                 "and run `ragon-admin remote hooks off` again."
             )
             return 1
-        if cls.open_without_name(record):  # closed like any other, also when `off` is repeated
+        cls._say_dropped(held)
+        if held.name is None and held.fault:  # closed like any other, also when `off` is repeated
             record[RECORD_KEY] = name
         journal = record.get(JOURNAL)
         if journal and isinstance(journal, dict):
@@ -772,6 +779,36 @@ class RemoteHooks:
         RemoteSettings.write({k: v for k, v in record.items() if k not in (RECORD_KEY, JOURNAL)})
         _say(f"✅ {name} is closed: the box, the tunnel, the records and the certificate are gone.")
         return 0
+
+    @classmethod
+    def _off_without_name(cls) -> int:
+        """`off` when remote.json records nothing: it still repairs a switch that nobody can read."""
+        try:
+            RemoteSettings.read_switch()
+        except RemoteRecordError as error:
+            if not cls._switch_listener_off():
+                _say(
+                    f"❌ {error}, and it could not be written over: delete it, then run this again."
+                )
+                return 1
+            _say(f"⚠️  {error}. Dropped what it held: it says off now.")
+        _say("The hooks name is not on.")
+        return 0
+
+    @staticmethod
+    def _say_dropped(held: RemoteHooksRecord) -> None:
+        """Names the malformed fields that `off` writes over, before it does."""
+        dropped = []
+        if held.name_malformed:
+            dropped.append(f"{NAME_KEY} in remote.json is malformed")
+        if held.active is None:
+            dropped.append(f"{JOURNAL}.active in remote.json is malformed")
+        try:
+            RemoteSettings.read_switch()
+        except RemoteRecordError as error:
+            dropped.append(str(error))
+        for fault in dropped:
+            _say(f"⚠️  {fault}. Dropped what it held: the name is taken for open and closed.")
 
     @classmethod
     def _close_open_name(cls, record: dict[str, Any]) -> list[str]:
@@ -791,13 +828,18 @@ class RemoteHooks:
             return cls._records_are_gone(name)
         if held.cleanup is not None and held.cleanup_name == name:
             return HooksCertificate.restore(name, held.cleanup)
-        why = "is malformed" if held.cleanup is None else f"belongs to {held.cleanup_name}"
         _say(
-            f"❌ {JOURNAL} in remote.json {why}, so the DNS records that `hooks on` displaced are not "
+            f"❌ {cls._why_not_back(held)}, so the DNS records that `hooks on` displaced are not "
             f"put back. Restore remote.json, or correct the records of {name} in Cloudflare by hand "
             f"and take {JOURNAL} out of it."
         )
         return False
+
+    @staticmethod
+    def _why_not_back(held: RemoteHooksRecord) -> str:
+        if held.cleanup is None:
+            return f"{held.cleanup_fault} in remote.json is malformed"
+        return f"{JOURNAL} in remote.json belongs to {held.cleanup_name}"
 
     @classmethod
     def _records_are_gone(cls, name: str) -> bool:
@@ -830,7 +872,7 @@ class RemoteHooks:
     def close_before_switch(cls, record: dict[str, Any], dns_name: str) -> bool:
         """`remote setup`'s step before another box: a hooks name belongs to the box it was opened on.
 
-        Called with `lock` held.
+        Called with `lock` held, and with a record of which no hooks field is malformed.
 
         Args:
             record: `remote.json`, still the old box's.
@@ -842,7 +884,7 @@ class RemoteHooks:
         held = RemoteHooksRecord.of(record)
         if not held.recorded:
             return True
-        name, old = held.any_name or "(its record is malformed)", record["dns_name"]
+        name, old = held.any_name, record["dns_name"]
         _say(f"🔒 The hooks name {name} belongs to {old}: closing it before {dns_name} is set up…")
         if cls._off(record) == 0:
             _say(f"   `ragon-admin remote hooks on` opens one on {dns_name} after the setup.")
@@ -901,8 +943,8 @@ class RemoteHooks:
             int: 0 when it is off, or on and the public handshake presents the node's current leaf;
             1 otherwise.
         """
-        record = RemoteSettings.read() or {}
-        held = RemoteHooksRecord.of(record)
+        found = RemoteSettings.read()
+        record, held = found or {}, RemoteHooksRecord.sound(found)
         if held.fault:
             _say(
                 f"❌ {held.fault}, so the hooks name may be open: run `ragon-admin remote hooks off`."
@@ -941,7 +983,7 @@ class RemoteHooks:
         with cls.lock():
             try:
                 current = RemoteSettings.read() or {}
-                held = RemoteHooksRecord.of(current)
+                held = RemoteHooksRecord.sound(current)
                 if held.fault:
                     _say(f"❌ {held.fault}: run `ragon-admin remote hooks off`.")
                 elif held.name and held.cleanup is None:

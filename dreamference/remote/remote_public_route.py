@@ -632,7 +632,7 @@ echo {PUBLIC_REMOVED_MARK}
         """
         try:
             secret = cls.new_route_secret()
-            hooks_name = RemoteHooksRecord.box_name(RemoteSettings.read())
+            hooks_name = RemoteHooksRecord.sound(RemoteSettings.read()).name
             if hooks_name and cls.server_name(public_name) == cls.server_name(hooks_name):
                 raise PublicRouteError(
                     "the public name must differ from the hooks name: the public name would take over the hooks route"

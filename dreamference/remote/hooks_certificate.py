@@ -5,17 +5,16 @@ from typing import Any, Final
 
 from dreamference.remote.remote_hooks_record import (
     CLEANUP_KEY,
-    DATA_KEY,
     RECORD_KINDS,
     RemoteHooksRecord,
 )
 from dreamference.remote.remote_public_certificate import HTTP_OK, RemotePublicCertificate
+from dreamference.remote.remote_record_schema import CAA, DATA, RemoteRecordSchema
 from dreamference.remote.remote_settings import RemoteSettings
 
 JOURNAL: Final[str] = CLEANUP_KEY
 MAX_RECORDS: Final[int] = 100
 RECORD_LIST: Final[str] = "/dns_records?"
-DATA: Final[str] = DATA_KEY
 FIELDS: Final = ("type", "name", "content", "data", "ttl", "proxied", "comment", "tags", "settings")
 
 
@@ -42,10 +41,15 @@ class HooksCertificate(RemotePublicCertificate):
                 or len(records) > MAX_RECORDS
                 or not isinstance(info, dict)
                 or info.get("total_count", len(records)) != len(records)
-                or not all(isinstance(item, dict) and item.get("id") for item in records)
+                or not all(cls._has_id(item) for item in records)
             ):
                 return 0, {}
         return status, response
+
+    @staticmethod
+    def _has_id(item: object) -> bool:
+        """Whether a listed record can be named in a request, and saved under its id."""
+        return isinstance(item, dict) and isinstance(item.get("id"), str) and bool(item["id"])
 
     @classmethod
     def _delete_record(cls, zone: str, record: dict[str, Any]) -> int:
@@ -58,7 +62,7 @@ class HooksCertificate(RemotePublicCertificate):
             if record["id"] not in removed and len(removed) >= MAX_RECORDS:
                 return 0
             payload = cls._payload(record)
-            if RemoteHooksRecord.restorable(payload, journal["name"]):
+            if RemoteRecordSchema.saved_fault(payload, journal["name"], "") is None:
                 removed[record["id"]] = payload
                 RemoteSettings.write(settings)
             elif record["id"] not in removed:
@@ -67,10 +71,10 @@ class HooksCertificate(RemotePublicCertificate):
 
     @staticmethod
     def _payload(record: dict[str, Any]) -> dict[str, Any]:
-        payload: dict[str, Any] = {key: record[key] for key in FIELDS if key in record}
-        if DATA in payload:
-            payload.pop("content", None)
-        return payload
+        # A CAA record's value is its data, and the content the provider's rendering of it; an address
+        # record's value is its content.
+        rendered = "content" if record.get("type") == CAA and DATA in record else DATA
+        return {key: record[key] for key in FIELDS if key in record and key != rendered}
 
     @classmethod
     def restore(cls, name: str, journal: dict[str, Any]) -> bool:

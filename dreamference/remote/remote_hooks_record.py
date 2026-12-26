@@ -2,7 +2,7 @@
 
 `hooks_name` is the open name; `hooks_cleanup` is what `hooks off` needs: the name, the marker of the
 DNS records `on` made, and every record it displaced. A key that is there and holds something else is
-malformed, never absent.
+malformed, never absent; `RemoteRecordSchema` has the rules.
 """
 
 from collections.abc import Mapping
@@ -10,12 +10,13 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from dreamference.remote.remote_record_error import RemoteRecordError
+from dreamference.remote.remote_record_schema import ACTIVE, RemoteRecordSchema
+from dreamference.remote.remote_settings import RemoteSettings
 
 NAME_KEY: Final[str] = "hooks_name"
 CLEANUP_KEY: Final[str] = "hooks_cleanup"
-DATA_KEY: Final[str] = "data"  # what a CAA record has in place of the content
 # The kinds of DNS records `on` displaces and `off` puts back.
-RECORD_KINDS: Final[tuple[str, ...]] = ("A", "AAAA", "CAA")
+RECORD_KINDS: Final[tuple[str, ...]] = tuple(RemoteRecordSchema.SAVED)
 
 
 @dataclass(frozen=True)
@@ -26,7 +27,8 @@ class RemoteHooksRecord:
     cleanup: dict[str, Any] | None  # `hooks_cleanup`, when it has all that `off` puts back
     cleanup_name: str | None  # the name it gives, also when the rest of it is malformed
     name_malformed: bool
-    cleanup_malformed: bool
+    cleanup_fault: str | None  # the field that `off` cannot do without, when it is malformed
+    active: bool | None  # whether the cleanup record says open; None when that is malformed
 
     @classmethod
     def of(cls, record: Mapping[str, Any] | None) -> "RemoteHooksRecord":
@@ -39,52 +41,37 @@ class RemoteHooksRecord:
             RemoteHooksRecord: What it says; the cleanup record is the same object, not a copy.
         """
         held = record or {}
-        name, cleanup = cls._text(held.get(NAME_KEY)), held.get(CLEANUP_KEY)
-        whole = cls._whole(cleanup)
+        name, cleanup = cls._name(held, held.get(NAME_KEY)), held.get(CLEANUP_KEY)
+        journal = cleanup if isinstance(cleanup, dict) else {}
+        cleanup_name = cls._name(held, journal.get("name"))
+        fault = None
+        if journal and cleanup_name is None:
+            fault = f"{CLEANUP_KEY}.name"
+        elif CLEANUP_KEY in held:
+            fault = RemoteRecordSchema.journal_fault(cleanup, CLEANUP_KEY)
+        # One that never was open (`on --staging`) has no `active`.
+        state = journal.get(ACTIVE, False)
         return cls(
             name=name,
-            cleanup=cleanup if whole else None,
-            cleanup_name=cls._text(cleanup.get("name")) if isinstance(cleanup, dict) else None,
+            cleanup=journal if CLEANUP_KEY in held and fault is None else None,
+            cleanup_name=cleanup_name,
             name_malformed=NAME_KEY in held and name is None,
-            cleanup_malformed=CLEANUP_KEY in held and not whole,
+            cleanup_fault=fault,
+            active=state if RemoteRecordSchema.JOURNAL[ACTIVE].accepts(state) else None,
         )
 
     @staticmethod
-    def _text(value: object) -> str | None:
-        return value if isinstance(value, str) and value else None
+    def _name(record: Mapping[str, Any], value: object) -> str | None:
+        """A name that `off` may delete everything of: never the box's own or the relay's."""
+        if not isinstance(value, str) or not RemoteRecordSchema.HOOKS[NAME_KEY].accepts(value):
+            return None
+        others = {str(record.get(key)).lower() for key in ("dns_name", "relay_name")}
+        return None if value.lower() in others else value
 
-    @classmethod
-    def _whole(cls, cleanup: object) -> bool:
-        if not isinstance(cleanup, dict):
-            return False
-        name, removed = cls._text(cleanup.get("name")), cleanup.get("removed")
-        return (
-            name is not None
-            and cls._text(cleanup.get("marker")) is not None
-            and isinstance(removed, dict)
-            and all(cls.restorable(item, name) for item in removed.values())
-        )
-
-    @staticmethod
-    def restorable(item: object, name: str) -> bool:
-        """Whether `off` can put this DNS record back.
-
-        Args:
-            item: The provider's payload, as `on` writes it down.
-            name: The hooks name.
-
-        Returns:
-            bool: True for a record of that name, of a kind that `on` displaces, with its value.
-        """
-        if not isinstance(item, dict) or item.get("name") != name:
-            return False
-        structured = DATA_KEY in item
-        value = item[DATA_KEY] if structured else item.get("content")
-        return (
-            item.get("type") in RECORD_KINDS
-            and isinstance(value, dict if structured else str)
-            and bool(value)
-        )
+    @property
+    def cleanup_malformed(self) -> bool:
+        """Whether `off` cannot put the DNS records back from the cleanup record that is there."""
+        return self.cleanup_fault is not None
 
     @property
     def any_name(self) -> str | None:
@@ -99,21 +86,17 @@ class RemoteHooksRecord:
         )
 
     @property
-    def active(self) -> bool | None:
-        """Whether the cleanup record says open; None when it says neither.
-
-        One that never was open (`on --staging`) has no `active`.
-        """
-        state = (self.cleanup or {}).get("active", False)
-        return state if isinstance(state, bool) else None
+    def malformed(self) -> str | None:
+        """The field that breaks its rule, None for none: only `hooks off` may write over it."""
+        if self.name_malformed:
+            return NAME_KEY
+        return self.cleanup_fault or (f"{CLEANUP_KEY}.{ACTIVE}" if self.active is None else None)
 
     @property
     def fault(self) -> str | None:
-        """Why nothing but `hooks off` may go on with this record; None for a sound one."""
-        if self.name_malformed:
-            return f"{NAME_KEY} in remote.json is malformed"
-        if self.cleanup_malformed or self.active is None:
-            return f"{CLEANUP_KEY} in remote.json is malformed"
+        """Why no hooks name can be opened, kept or renewed with this record; None for a sound one."""
+        if self.malformed:
+            return f"{self.malformed} in remote.json is malformed"
         if self.cleanup is None:
             return None
         if self.name is None:
@@ -123,22 +106,27 @@ class RemoteHooksRecord:
         return None
 
     @classmethod
-    def box_name(cls, record: Mapping[str, Any] | None) -> str | None:
-        """The hooks name whose rule the box keeps when its files are written again.
+    def sound(cls, record: Mapping[str, Any] | None) -> "RemoteHooksRecord":
+        """The judgement for a command that goes on only when no hooks field is malformed.
 
         Args:
             record: `remote.json`, or None when there is none.
 
         Returns:
-            str | None: The name, or None when none is recorded.
+            RemoteHooksRecord: What it says.
 
         Raises:
-            RemoteRecordError: `hooks_name` is there and holds no name: the rule would go unsaid.
+            RemoteRecordError: A hooks field of it, or the listener's switch, is malformed.
         """
         held = cls.of(record)
-        if held.name_malformed:
-            raise RemoteRecordError(f"{held.fault}: run `ragon-admin remote hooks off`")
-        return held.name
+        try:
+            if held.malformed:
+                raise RemoteRecordError(held.fault)
+            if record is not None:
+                RemoteSettings.read_switch()
+        except RemoteRecordError as error:
+            raise RemoteRecordError(f"{error}: run `ragon-admin remote hooks off`") from error
+        return held
 
 
-__all__ = ["CLEANUP_KEY", "DATA_KEY", "NAME_KEY", "RECORD_KINDS", "RemoteHooksRecord"]
+__all__ = ["CLEANUP_KEY", "NAME_KEY", "RECORD_KINDS", "RemoteHooksRecord"]
