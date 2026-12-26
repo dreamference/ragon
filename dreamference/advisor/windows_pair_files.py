@@ -9,7 +9,8 @@ Advisor folder, where only administrators create anything, one folder for each r
     link    the pair's key and what the service starts: the service reads it, the paired login does not
     run     the engine's log, which the service writes and nothing reads back
 
-Who may open a folder is set before anything is written in it.
+Who may open a folder is set before anything is written in it. The service's account exists only while
+the service is registered, and Windows refuses a right for it before: only `offer` comes earlier.
 """
 
 import json
@@ -67,13 +68,19 @@ class WindowsPairFiles:
         staging = path.with_suffix(".tmp")
         staging.write_text(json.dumps({"key": key, "peer": peer}), encoding="utf-8")
         staging.replace(path)
-        # The service may make no file here, so the one that it changes is made for it.
-        state = folder / STATE_NAME
-        state.touch()
-        self._manager.grant(state, "R,W")
+
+    def health_file(self) -> None:
+        """Makes the one file of the offer that the service changes, for it may make none there.
+
+        Raises:
+            OSError: There is no offer, the service is not registered, or its right could not be set.
+        """
+        path = self._manager.machine_path() / PAIR_FOLDER / STATE_NAME
+        path.touch()
+        self._manager.grant(path, "R,W")
 
     def stage(self, state: AdvisorState, key: bytes, peer_key: str) -> None:
-        """Hands the service the pair's key and what it starts.
+        """Hands the service, which is registered by now, the pair's key and what it starts.
 
         Raises:
             OSError: A folder is not this box's own, or could not be written.
