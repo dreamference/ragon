@@ -20,8 +20,8 @@ const THREAD = {
 const RUN = sampleRun({ run_id: "run-1" });
 const SKIPPED = sampleRun({ run_id: "run-2", state: "skipped", thread_id: null, worktree: null, branch: null, findings: false, error: "skipped 3 times in a row", final_message: null });
 
-/** The main process and the app-server behind it; `asked` holds every `automations/request`. */
-function fakeBridge(on: boolean, target: Record<string, unknown> | null = null, notRun?: string) {
+/** The main process and the app-server behind it; `asked` holds every `automations/request`, `replies` whole replies of the server. */
+function fakeBridge(on: boolean, target: Record<string, unknown> | null = null, notRun?: string, replies: Record<string, object> = {}) {
   const asked: string[] = [];
   const answers: Record<string, unknown> = {
     "config/read": { config: on ? { features: { scheduled_view: true } } : {} },
@@ -51,7 +51,7 @@ function fakeBridge(on: boolean, target: Record<string, unknown> | null = null, 
       if (message.type === "work/send") {
         const request = message.message as { id?: number; method?: string };
         if (request.id === undefined || !request.method) return undefined;
-        queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: { id: request.id, result: answers[request.method!] ?? {} } } })));
+        queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: { id: request.id, ...(replies[request.method!] ?? { result: answers[request.method!] ?? {} }) } } })));
         return undefined;
       }
       return null;
@@ -119,6 +119,33 @@ describe("with scheduled_view on", () => {
     await link(null);
     expect(scheduled()?.querySelector(".automation-form-card")).not.toBeNull();
     expect(scheduled()?.textContent).toContain("Task daily");
+  });
+
+  // Bug #2655: through the window's own client: a reply without a result, a refusal, and no configuration.
+  it("shows no permission for an answer that says nothing", async () => {
+    const note = () => scheduled()!.querySelector('[aria-label="Unattended permissions"]')!.textContent!;
+    for (const [method, reply] of [
+      ["configRequirements/read", {}],
+      ["configRequirements/read", { error: { code: -32601, message: "unknown" } }],
+      ["config/read", {}],
+      ["config/read", { result: null }],
+      ["config/read", { error: { code: -32603, message: "no" } }],
+    ] as const) {
+      const replies: Record<string, object> = {};
+      fakeBridge(true, null, undefined, replies);
+      await start();
+      replies[method] = reply;
+      await link(null);
+      const said = note();
+      expect(said.includes("not known yet") || said.includes("will not fire"), `${method} ${JSON.stringify(reply)}: ${said}`).toBe(true);
+      act(() => root.unmount());
+      root = createRoot(box);
+    }
+    fakeBridge(true);
+    await start();
+    await link(null);
+    expect(note()).toContain("approvals never");
+    expect(note()).not.toContain("will not fire");
   });
 
   it("opens a run's thread in Work with what it left, and marks it read", async () => {

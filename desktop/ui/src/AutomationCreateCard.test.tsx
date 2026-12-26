@@ -64,6 +64,17 @@ describe("AutomationCreateCard", () => {
     expect(host.textContent).toContain("unexpected automation operation");
   });
 
+  // Bug #2655: the same promise as on the Scheduled page.
+  it("shows no permission before the configuration and the requirements are known", () => {
+    for (const extra of [{ requirements: undefined, userConfig: {} }, { requirements: null, userConfig: null }]) {
+      renderCard(validArgs, vi.fn(), extra);
+      expect(host.textContent).toContain("Permissions: not known yet");
+      expect(host.textContent).not.toContain("never");
+    }
+    renderCard(validArgs, vi.fn(), { requirements: null, userConfig: {} });
+    expect(host.textContent).toContain("approval never");
+  });
+
   it("renders the name, schedule, projects and prompt", () => {
     renderCard(validArgs);
     expect(host.textContent).toContain("Create scheduled automation?");

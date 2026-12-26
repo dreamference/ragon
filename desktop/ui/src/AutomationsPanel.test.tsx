@@ -72,6 +72,42 @@ describe("the automations", () => {
     for (const [text, count] of [["New automation", 0], ["Run now", 0], ["Resume", 0], ["Pause", 1], ["Edit", 2], ["Delete", 2]] as const) expect(buttons(text)).toHaveLength(count);
   });
 
+  // Bug #2655: the permissions are known only once the question for the project that is shown was answered.
+  it("shows no permission before the answer for the project it shows", async () => {
+    const asked: { cwd: string | null; answer: (value: ReturnType<typeof resolveAutomationPermissions>) => void; refuse: (why: Error) => void }[] = [];
+    const permissions = (cwd: string | null) => new Promise<ReturnType<typeof resolveAutomationPermissions>>((answer, refuse) => { asked.push({ cwd, answer, refuse }); });
+    const open = resolveAutomationPermissions({ requirements: { requirements: null } });
+    const shut = resolveAutomationPermissions({ requirements: { requirements: { featureRequirements: { in_app_local_automation: false } } } });
+    const props = await show({ openCreate: true, projects: ["/work/app", "/work/lib"], defaultProject: "/work/app", permissions });
+    const note = () => box.querySelector('[aria-label="Unattended permissions"]')!.textContent!;
+    const toggle = (folder: string) => act(async () => {
+      [...box.querySelectorAll("label")].find((label) => label.textContent === folder || label.textContent!.trim() === folder)!.querySelector("input")!.click();
+    });
+    expect(asked.map((entry) => entry.cwd)).toEqual(["/work/app"]);
+    expect(note()).toContain("not known yet");
+    expect(note()).not.toContain("never");
+    await act(async () => asked[0].answer(open));
+    expect(note()).toContain("never");
+    // Another project: the old answer does not stand for it, nor does a late one for the project before.
+    await toggle("/work/lib");
+    await toggle("/work/app");
+    expect(asked.map((entry) => entry.cwd)).toEqual(["/work/app", "/work/lib"]);
+    expect(note()).toContain("not known yet");
+    await toggle("/work/app");
+    await toggle("/work/lib");
+    expect(asked.map((entry) => entry.cwd)).toEqual(["/work/app", "/work/lib", "/work/app"]);
+    await act(async () => asked[2].answer(shut));
+    expect(note()).toContain("scheduled runs will not fire");
+    await act(async () => asked[1].answer(open));
+    expect(note()).toContain("scheduled runs will not fire");
+    // A question that fails leaves them unknown.
+    await toggle("/work/lib");
+    await toggle("/work/app");
+    await act(async () => asked[3].refuse(new Error("the agent's server exited")));
+    expect(note()).toContain("not known yet");
+    expect(props.notice).toHaveBeenCalledTimes(1);
+  });
+
   it("opens on the form for ragon://automations, and closes it", async () => {
     await show({ openCreate: true });
     expect(box.querySelector('[aria-label="New automation"]')).not.toBeNull();

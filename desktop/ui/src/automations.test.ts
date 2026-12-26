@@ -107,7 +107,7 @@ describe("the permissions of an unattended run", () => {
   });
 
   it("is workspace-write without network by default, and network off at airgapped on", () => {
-    expect(resolveAutomationPermissions({})).toMatchObject({ sandbox: "workspace-write (network off)", approvalPolicy: "never", elevatedRisk: false });
+    expect(resolveAutomationPermissions({ requirements: { requirements: null } })).toMatchObject({ sandbox: "workspace-write (network off)", approvalPolicy: "never", elevatedRisk: false });
     const net = { config: { sandbox_mode: "workspace-write", sandbox_workspace_write: { network_access: true } } };
     expect(resolveAutomationPermissions({ config: net }).sandbox).toBe("workspace-write (network on)");
     expect(resolveAutomationPermissions({ config: net, airgappedOn: true }).sandbox).toBe("workspace-write (network off)");
@@ -116,6 +116,12 @@ describe("the permissions of an unattended run", () => {
 });
 
 describe("the administrator's automation switch (#2655)", () => {
+  it("allows nothing while nobody has answered", () => {
+    for (const options of [{}, { requirements: undefined }, { requirements: null }]) {
+      expect(resolveAutomationPermissions(options)).toMatchObject({ automationsDisabledByRequirements: true, neverForbiddenByRequirements: true });
+    }
+  });
+
   it("reads every case of the table the runner is held to", () => {
     for (const [requirements, off] of switchTable.responses) {
       expect(resolveAutomationPermissions({ requirements: { requirements } }).automationsDisabledByRequirements, JSON.stringify(requirements)).toBe(off);

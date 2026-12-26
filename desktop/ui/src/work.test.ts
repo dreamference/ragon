@@ -68,6 +68,24 @@ describe("the JSON-RPC client", () => {
     ]);
   });
 
+  // Bug #2655: such a message says neither that the request was done nor what came of it.
+  it("takes an answer with neither a result nor an error as a failed request", async () => {
+    const client = new RpcClient(new Recorder());
+    const seen: unknown[] = [];
+    client.afterResponse = (method, result) => seen.push([method, result]);
+    const [empty, noError, none, both] = [1, 2, 3, 4].map(() => client.request("configRequirements/read", undefined));
+    client.receive({ id: 1 });
+    client.receive({ id: 2, error: null });
+    client.receive({ id: 3, result: null });
+    client.receive({ id: 4, result: { requirements: null }, error: null });
+    await expect(empty).rejects.toBeInstanceOf(RpcError);
+    await expect(noError).rejects.toBeInstanceOf(RpcError);
+    await expect(none).resolves.toBeNull();
+    await expect(both).resolves.toEqual({ requirements: null });
+    expect(seen).toEqual([["configRequirements/read", null], ["configRequirements/read", { requirements: null }]]);
+    expect(client.waitingCount).toBe(0);
+  });
+
   it("fails every waiting request when the server goes away", async () => {
     const client = new RpcClient(new Recorder());
     const pending = client.request("thread/read", { threadId: "t" });

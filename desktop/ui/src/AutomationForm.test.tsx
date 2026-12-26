@@ -35,7 +35,7 @@ function type(label: string, value: string) {
 }
 function show(over: Partial<AutomationFormProps> = {}) {
   const props: AutomationFormProps = {
-    editing: null, machine: "node-a", projects: ["/work/app", "/work/lib"], defaultProject: "/work/app", permissions: resolveAutomationPermissions({}),
+    editing: null, machine: "node-a", projects: ["/work/app", "/work/lib"], defaultProject: "/work/app", permissions: resolveAutomationPermissions({ requirements: { requirements: null } }),
     timezone: "UTC", nowMs: Date.parse("2026-06-01T08:00:00Z"), onCancel: vi.fn(), onSaved: vi.fn(), notice: vi.fn(), ...over,
   };
   act(() => root.render(<AutomationForm {...props} />));
