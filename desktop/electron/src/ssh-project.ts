@@ -2,6 +2,7 @@ import { spawn, type SpawnOptionsWithoutStdio } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { ChildProcess } from "../../shared/server";
+import { permits } from "../../ui/src/approval-scope";
 import { socketStdio } from "./ssh-socket";
 import { parseToml } from "./toml";
 
@@ -78,7 +79,8 @@ export class SshProject {
   private openRequest: string | null = null;
   private readonly lists = new Set<string>();
   private readonly threads = new Set<string>();
-  private readonly approvals = new Set<string>();
+  /** What each waiting approval asks, by id. */
+  private readonly approvals = new Map<string, Record<string, unknown>>();
   private failOpen: ((error: Error) => void) | null = null;
 
   constructor(
@@ -145,9 +147,12 @@ export class SshProject {
     switch (message.method) {
       case undefined: {
         const { decision } = record(message.result);
-        if ((decision !== "accept" && decision !== "decline") || !this.approvals.delete(key)) {
+        const asked = this.approvals.get(key);
+        if ((decision !== "accept" && decision !== "decline") || !asked) {
           throw new Error("This SSH approval is no longer waiting.");
         }
+        if (decision === "accept" && !permits(asked, decision)) throw new Error("This SSH request does not take that answer.");
+        this.approvals.delete(key);
         this.write({ id, result: { decision } });
         return;
       }
@@ -249,7 +254,7 @@ export class SshProject {
           this.child?.write({ id: message.id, error: { code: -32601, message: "This SSH project cannot answer that request." } });
           return;
         }
-        this.approvals.add(key);
+        this.approvals.set(key, params);
       } else {
         if (!current) return;
         if (message.method === "serverRequest/resolved") this.approvals.delete(JSON.stringify(params.requestId));

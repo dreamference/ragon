@@ -5,7 +5,7 @@
 // native decision (`accept`, `acceptForSession`, `decline`, `cancel`), offered only when the request
 // lists it. Undo (§7.3) is named only where it applies: a change inside the task folder. Pure: no DOM.
 
-import { approvalScope, type ScopeLine } from "./approval-scope";
+import { approvalScope, mayAnswer, plainLine, type AskedItem, type ScopeLine } from "./approval-scope";
 import { commandChoices, type CommandDecision } from "./approvals";
 
 type Json = Record<string, unknown>;
@@ -36,7 +36,7 @@ export interface PlainApprovalView {
   /** Shown only after "Show details": the command, the folder, the paths, the reason as the server gave them. */
   details: { label: string; value: string }[];
   choices: PlainChoice[];
-  /** Always on the card, not behind "Show details": the wider permissions, the host, the granted folder, another folder than the task's. */
+  /** Always on the card, not behind "Show details": the command or what happens to each file, the reason, the wider permissions, the host, the granted folder, another folder than the task's. */
   scope?: ScopeLine[];
 }
 
@@ -220,10 +220,9 @@ function extraPaths(params: Json): { write: string[]; read: string[]; network: b
 
 /** The same answers the developer card offers, in plain words; the lasting rules (always allow, a host) stay there. */
 function choicesFor(params: Json, what: "run" | "apply", offerDeny = false): PlainChoice[] {
-  const listed = Array.isArray(params.availableDecisions) ? params.availableDecisions : null;
   const offered = what === "run"
     ? new Set<unknown>(commandChoices(params, false, offerDeny).map((choice) => choice.decision))
-    : new Set<unknown>(listed ?? ["accept", "acceptForSession", "decline", "cancel"]);
+    : new Set<unknown>(Array.isArray(params.availableDecisions) ? params.availableDecisions : ["accept", "acceptForSession", "decline", "cancel"]);
   const choices: PlainChoice[] = [];
   if (offered.has("accept")) choices.push({ label: "Allow", title: what === "run" ? "Let Ragon do this once" : "Let Ragon make these changes", decision: "accept", primary: true });
   if (offered.has("acceptForSession")) choices.push({ label: "Allow for this task", title: "Let Ragon do the same again in this task without asking", decision: "acceptForSession" });
@@ -326,16 +325,23 @@ export function plainFileChangeApproval(params: Json, root: string, files: reado
 }
 
 /** The plain card for a request, or null for a request the plain view leaves to the developer card. */
-export function plainApproval(method: string, params: unknown, root: string, files: readonly string[] = [], airgappedOn = false, options: { undoCovered?: boolean; offerDeny?: boolean } = {}): PlainApprovalView | null {
+export function plainApproval(method: string, params: unknown, root: string, files: readonly string[] = [], airgappedOn = false, options: { undoCovered?: boolean; offerDeny?: boolean; item?: AskedItem } = {}): PlainApprovalView | null {
   const p = isObject(params) ? params : {};
   const view = method === "item/commandExecution/requestApproval" ? plainCommandApproval(p, root, airgappedOn, options.offerDeny) : method === "item/fileChange/requestApproval" ? plainFileChangeApproval(p, root, files) : null;
   // A request that lists no decision the card can answer is left to the developer card.
   // `options.undoCovered` is false where no snapshot is taken (a code project shown as files): then no card promises Undo.
-  const scope = approvalScope(method, p);
+  const item = options.item ?? {};
+  const scope = approvalScope(method, p, item);
   // So is one whose request cannot be shown whole: that card says so and offers no Allow.
   if (scope.unshown.length) return null;
-  const lines = scope.lines.filter((line) => line.label !== "In folder" || p.cwd !== root);
-  return view && view.choices.length > 0 ? { ...view, scope: lines, undoNote: options.undoCovered !== false ? view.undoNote : null } : null;
+  const lines = [
+    ...(scope.command ? [{ label: "Command", value: scope.command }] : []),
+    ...(method === "item/fileChange/requestApproval" ? [{ label: "Files", value: (item.files ?? []).join("\n") }] : []),
+    ...(scope.reason ? [{ label: "Why", value: scope.reason }] : []),
+    ...scope.lines.filter((line) => line.label !== "In folder" || p.cwd !== root),
+  ];
+  const choices = (view?.choices ?? []).filter((choice) => mayAnswer(method, p, item, { decision: choice.decision }));
+  return view && choices.length > 0 ? { ...view, sentence: plainLine(view.sentence), choices, scope: lines, undoNote: options.undoCovered !== false ? view.undoNote : null } : null;
 }
 
 /** The paths of the file-change item a request is about (`itemId`), from the turns the window holds; none when unknown. */

@@ -32,7 +32,7 @@ const receive = (payload: unknown) => act(async () => {
 });
 
 /** The window with one task running: its agent has started the change `i1`. */
-async function openTask(features: Record<string, unknown> = {}) {
+async function openTask(features: Record<string, unknown> = {}, folderViews: Record<string, string> = {}) {
   const answers: Record<string, unknown> = {
     "config/read": { config: { features } },
     "thread/start": { thread: THREAD },
@@ -48,7 +48,8 @@ async function openTask(features: Record<string, unknown> = {}) {
     sendMessageFromView: async (message: { type: string; message?: unknown }) => {
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return { cwd: FOLDER };
-      if (message.type === "prefs/read") return { welcomed: true };
+      if (message.type === "prefs/read") return { welcomed: true, folderViews };
+      if (message.type === "desk/undo-list") return [];
       if (message.type === "env/list") return { found: [], problems: [] };
       if (message.type !== "work/send") return null;
       const request = message.message as { id?: number; method?: string };
@@ -151,5 +152,89 @@ describe("the approval card", () => {
     await receive({ id: "key", method: RUN, params: { ...ids, command: "ls", cwd: "/scratch/other" } });
     await key("Enter");
     expect(answerOf("key")!.result).toEqual({ decision: "accept" });
+  });
+
+  const started = (id: string, changes: unknown) => receive({ method: "item/started", params: { ...ids, item: { type: "fileChange", id, status: "inProgress", changes } } });
+  const approving = () => labels().filter((label) => /allow|grant/i.test(label ?? "") && !/don.t/i.test(label ?? ""));
+  /** The card offers no approval and the key gives none; its refusal goes out. */
+  async function onlyRefuses(id: string, refusal: string) {
+    expect(approving(), id).toEqual([]);
+    await key("Enter");
+    expect(answerOf(id), id).toBeUndefined();
+    await press(refusal);
+    expect(answerOf(id), id).toBeDefined();
+    expect(JSON.stringify(answerOf(id)), id).not.toMatch(/accept|approved/);
+  }
+  const KNOWN = { path: "src/a.ts", kind: { type: "add" }, diff: "" };
+  const VIEWS: [string, Record<string, unknown>, Record<string, string>, string][] = [
+    ["developer", {}, {}, "Deny"],
+    ["plain", { desk_work: true }, { [FOLDER]: "files" }, "Don't allow"],
+  ];
+
+  it.each(VIEWS)("the %s card gives no approval for a change with one operation it cannot read", async (_name, features, views) => {
+    await openTask(features, views);
+    for (const [index, change] of [
+      { path: "b.ts", kind: { type: "chmod" }, diff: "" }, { path: "b.ts", kind: { type: "constructor" }, diff: "" },
+      { path: "b.ts", kind: { type: "update", mode: "0777" }, diff: "" }, { path: "", kind: { type: "delete" }, diff: "" },
+    ].entries()) {
+      const id = `mixed-${index}`;
+      await started(id, [KNOWN, change]);
+      await receive({ id, method: CHANGE, params: { ...ids, itemId: id } });
+      expect(card().textContent, id).toContain("cannot show (files)");
+      await onlyRefuses(id, "Deny");
+    }
+  });
+
+  it.each(VIEWS)("the %s card and the key give only an answer the request lists", async (_name, features, views, deny) => {
+    await openTask(features, views);
+    for (const [id, method, list, refusal] of [
+      ["run", RUN, ["decline", "cancel"], deny],
+      ["change", CHANGE, ["decline"], deny],
+      ["none", CHANGE, [], "Deny"],
+    ] as [string, string, unknown[], string][]) {
+      await receive({ id, method, params: { ...ids, ...(method === RUN ? { command: "ls" } : {}), availableDecisions: list } });
+      await onlyRefuses(id, refusal);
+    }
+    await receive({ id: "garbled", method: RUN, params: { ...ids, command: "ls", availableDecisions: "accept" } });
+    expect(card().textContent).toContain("cannot show (availableDecisions)");
+    await onlyRefuses("garbled", "Deny");
+    // The wider answer alone is offered, and Enter, which would give the other one, does nothing.
+    await receive({ id: "wider", method: RUN, params: { ...ids, command: "ls", availableDecisions: ["acceptForSession", "decline"] } });
+    expect(approving()).toHaveLength(1);
+    await key("Enter");
+    expect(answerOf("wider")).toBeUndefined();
+    await press(approving()[0]!);
+    expect(answerOf("wider")!.result).toEqual({ decision: "acceptForSession" });
+    // Without a list both are there, as before.
+    await receive({ id: "both", method: CHANGE, params: ids });
+    expect(approving()).toHaveLength(2);
+    await key("Enter");
+    expect(answerOf("both")!.result).toEqual({ decision: "accept" });
+  });
+
+  it("gives no approval for an older change request without its files", async () => {
+    await openTask();
+    for (const [index, fileChanges] of [undefined, null, {}, { "b.ts": { type: "chmod" } }, { "a.ts": { type: "add", content: "" }, "b.ts": { content: "" } }].entries()) {
+      const id = `older-${index}`;
+      await receive({ id, method: "applyPatchApproval", params: { conversationId: "thread-1", callId: "i1", ...(fileChanges === undefined ? {} : { fileChanges }), grantRoot: "/srv/shared" } });
+      expect(card().textContent, id).toContain("cannot show (fileChanges)");
+      await onlyRefuses(id, "Stop the turn");
+    }
+  });
+
+  it("the plain card shows the command and what happens to each file while its details are closed", async () => {
+    await openTask({ desk_work: true }, { [FOLDER]: "files" });
+    const closed = () => host.querySelector(".desk-approval-details-toggle")!.getAttribute("aria-expanded");
+    await receive({ id: "run", method: RUN, params: { ...ids, command: "make all; rm -rf /srv/old", reason: "to build" } });
+    expect(closed()).toBe("false");
+    for (const words of ["make all; rm -rf /srv/old", "to build"]) expect(card().textContent).toContain(words);
+    await press("Allow");
+    expect(answerOf("run")!.result).toEqual({ decision: "accept" });
+    await started("many", [KNOWN, { path: "b.ts", kind: { type: "delete" }, diff: "" }, { path: "c.ts", kind: { type: "update", move_path: "/srv/c.ts" }, diff: "" }]);
+    await receive({ id: "many", method: CHANGE, params: { ...ids, itemId: "many" } });
+    expect(closed()).toBe("false");
+    for (const words of ["Create src/a.ts", "Delete b.ts", "Move c.ts to /srv/c.ts"]) expect(card().textContent).toContain(words);
+    await press("Allow");
+    expect(answerOf("many")!.result).toEqual({ decision: "accept" });
   });
 });

@@ -8,7 +8,7 @@
 // Same-origin requests to `/api/sync/`, with the page's own cookie; no app-server method, so the
 // bridge policy is unchanged. The desktop app has no hub of its own and shows none of this yet.
 
-import { approvalScope, plainLine, type ApprovalScope } from "./approval-scope";
+import { approvalScope, changeLines, mayAnswer, type ApprovalScope } from "./approval-scope";
 import { NODE_SILENT } from "./store";
 
 /** A thread as the hub lists it (ragon-rs/web/src/sync_store.rs `ThreadView::listed`). */
@@ -77,7 +77,7 @@ export interface SyncCommand {
 /** A command as the page sends it (sync_live.rs `Ask`). */
 export type SyncAsk =
   | { kind: "send"; thread: string; text: string; model?: string }
-  | { kind: "approve"; thread: string; request: unknown; decision: "accept" | "decline" }
+  | { kind: "approve"; thread: string; request: unknown; decision: "accept" | "decline"; shown?: true }
   | { kind: "stop"; thread: string }
   | { kind: "start"; device: string; cwd: string; text: string };
 
@@ -103,6 +103,8 @@ export interface LiveAnswer {
   running: boolean;
   turn: string | null;
   pending: WaitingRequest[];
+  /** The ids in `pending` whose device is known to send its requests whole; an older hub leaves it out. */
+  whole?: (number | string)[];
   queued: SyncCommand[];
   owner: string;
   owner_name: string;
@@ -181,9 +183,13 @@ export function sendAsk(thread: string, text: string, model = ""): SyncAsk {
   return model ? { kind: "send", thread, text, model } : { kind: "send", thread, text };
 }
 
-/** The answer to a waiting approval, naming it by its id exactly as the device sent it. */
+/**
+ * The answer to a waiting approval, naming it by its id exactly as the device sent it. An approval
+ * also says that this page showed all of the request; the hub and the device take none without it,
+ * so an older page's stays unanswered. Only for what `approvalOf` lets the page approve.
+ */
 export function approveAsk(thread: string, request: WaitingRequest, decision: "accept" | "decline"): SyncAsk {
-  return { kind: "approve", thread, request: request.id, decision };
+  return { kind: "approve", thread, request: request.id, decision, ...(decision === "accept" ? { shown: true as const } : {}) };
 }
 
 export function stopAsk(thread: string): SyncAsk {
@@ -278,7 +284,7 @@ export interface LiveView {
   /** The transcript's turn ends before the first live turn. */
   base: number;
   turns: LiveTurn[];
-  /** Files of each file change and the command of each command, by item id, for the approvals. */
+  /** What each file change does (`changeLines`: none when a part cannot be read) and the command of each command, by item id, for the approvals. */
   changes: Record<string, string[]>;
   commands: Record<string, string>;
   /** The last `error` notification's message. */
@@ -373,8 +379,8 @@ export function foldLive(view: LiveView, events: { message: LiveMessage }[], now
         break;
       case "item/started":
       case "item/completed": {
-        if (item.type === "fileChange") changes[text(item.id)] = (Array.isArray(item.changes) ? item.changes.map(record) : []).map(changed).filter(Boolean);
-        if (item.type === "commandExecution") commands[text(item.id)] = text(item.command);
+        if (item.type === "fileChange" && text(item.id)) changes[text(item.id)] = changeLines(item.changes);
+        if (item.type === "commandExecution" && text(item.id)) commands[text(item.id)] = text(item.command);
         const entry = itemOf(item);
         if (!entry) break;
         const turn = current();
@@ -442,26 +448,25 @@ export function liveShown(view: LiveView, transcript: SyncedItem[]): { transcrip
   return { transcript: view.base === 0 ? [] : cut < 0 ? transcript : transcript.slice(0, cut + 1), live };
 }
 
-/** A changed file, with where it goes when it is moved. */
-function changed(change: Record<string, unknown>): string {
-  const to = text(record(change.kind).move_path);
-  return text(change.path) && to ? `${text(change.path)} → ${to}` : text(change.path);
-}
+/** What a card says beside the command or the files, and whether it may offer Approve (`mayAnswer`). */
+type Scope = Pick<ApprovalScope, "reason" | "lines" | "unshown"> & { accept: boolean };
 
-/** What a card says beside the command or the files; with anything in `unshown` it offers no Approve. */
-type Scope = Pick<ApprovalScope, "reason" | "lines" | "unshown">;
-
-/** A waiting approval as the page shows it, or null for a question answered on the device itself. */
-export function approvalOf(request: WaitingRequest, view: LiveView): ({ kind: "command"; command: string } & Scope) | ({ kind: "files"; files: string[] } & Scope) | null {
+/**
+ * A waiting approval as the page shows it, or null for a question answered on the device itself.
+ * `complete`: the device is known to have sent all of the request (`LiveAnswer.whole`).
+ */
+export function approvalOf(request: WaitingRequest, view: LiveView, complete = false): ({ kind: "command"; command: string } & Scope) | ({ kind: "files"; files: string[] } & Scope) | null {
   if (!ANSWERABLE.includes(request.method)) return null;
   const params = record(request.params);
   const itemId = text(params.itemId);
   const files = view.changes[itemId] ?? [];
-  const { command, reason, lines, unshown } = approvalScope(request.method, params, { command: view.commands[itemId], files });
+  const item = { command: view.commands[itemId], files };
+  const { command, reason, lines, unshown } = approvalScope(request.method, params, item);
+  const accept = mayAnswer(request.method, params, item, { decision: "accept" }, complete);
   if (request.method === "item/commandExecution/requestApproval") {
-    return { kind: "command", command, reason, lines, unshown };
+    return { kind: "command", command, reason, lines, unshown, accept };
   }
-  return { kind: "files", files: files.map(plainLine), reason, lines, unshown };
+  return { kind: "files", files, reason, lines, unshown, accept };
 }
 
 /** Other devices' threads, grouped by device in the order of each device's newest thread. */

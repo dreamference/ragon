@@ -122,9 +122,11 @@ describe("a thread from another device, live", () => {
     ]);
     expect(view.turns[0].items.map((entry) => [entry.kind, entry.text, entry.exit_code ?? null, entry.output ?? ""])).toEqual([["command", "cargo test", 0, "a\nb\nok"], ["files", "src/a.rs\nsrc/b.rs", null, ""]]);
     const files = { id: 12, method: "item/fileChange/requestApproval", params: { threadId: T, turnId: "u", itemId: "f1", startedAtMs: 1, reason: "outside the folder" } };
-    expect(approvalOf(files, view)).toEqual({ kind: "files", files: ["src/a.rs", "src/b.rs"], reason: "outside the folder", lines: [], unshown: [] });
+    expect(approvalOf(files, view, true)).toEqual({ kind: "files", files: ["Change src/a.rs", "Create src/b.rs"], reason: "outside the folder", lines: [], unshown: [], accept: true });
+    // Not known to be complete: as readable, and not to be approved.
+    expect(approvalOf(files, view)).toMatchObject({ files: ["Change src/a.rs", "Create src/b.rs"], unshown: [], accept: false });
     const run = { id: "req-7", method: "item/commandExecution/requestApproval", params: { threadId: T, itemId: "c1", cwd: "/home/u/app" } };
-    expect(approvalOf(run, view)).toEqual({ kind: "command", command: "cargo test", reason: "", lines: [{ label: "In folder", value: "/home/u/app" }], unshown: [] });
+    expect(approvalOf(run, view, true)).toEqual({ kind: "command", command: "cargo test", reason: "", lines: [{ label: "In folder", value: "/home/u/app" }], unshown: [], accept: true });
     // A tool asking for input or an elicitation is answered on the device itself.
     expect(approvalOf({ id: 9, method: "item/tool/requestUserInput", params: { threadId: T } }, view)).toBeNull();
     expect(approvalOf({ id: 10, method: "mcpServer/elicitation/request", params: {} }, view)).toBeNull();
@@ -227,7 +229,7 @@ describe("a thread from another device, live", () => {
       { kind: "send", thread: T, text: "go on" },
       { kind: "send", thread: T, text: "go on", model: "m1" },
       // The request's id goes back exactly as the device sent it: a number stays a number.
-      { kind: "approve", thread: T, request: 7, decision: "accept" },
+      { kind: "approve", thread: T, request: 7, decision: "accept", shown: true },
       { kind: "approve", thread: T, request: "req-7", decision: "decline" },
       { kind: "stop", thread: T },
       { kind: "start", device: "lap", cwd: "/home/u/app", text: "write the tests" },

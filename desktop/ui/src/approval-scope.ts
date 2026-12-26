@@ -2,7 +2,10 @@
 // (the Work window, a thread of another device, an SSH project; the phone page's phone.js is the same
 // list in its own words of code, and both are held to ragon-rs/web/vectors/approval-scope.json).
 // It is an allow-list: a field that is not known here, or whose value cannot be put into words, is
-// named in `unshown`, and a card with anything in `unshown` offers no Approve. Pure: no DOM.
+// named in `unshown`, and a card with anything in `unshown` offers no Approve. `mayAnswer` is the one
+// decision made from it: every button, the Enter key and every sender ask it. Pure: no DOM.
+
+import { commandChoices } from "./approvals";
 
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -57,6 +60,7 @@ const SPECIAL: Record<string, string> = {
 const ACCESS: Record<string, string> = { read: "May read", write: "May write", deny: "May not open" };
 const PROTOCOL = ["http", "https", "socks5Tcp", "socks5Udp"];
 
+const onlyKeys = (value: Json, known: readonly string[]): boolean => Object.entries(value).every(([key, entry]) => known.includes(key) || absent(entry));
 const keysIn = (value: Json, known: readonly string[], at: string, unshown: string[]) => {
   for (const [key, entry] of Object.entries(value)) if (!known.includes(key) && !absent(entry)) unshown.push(at + key);
 };
@@ -64,10 +68,9 @@ const keysIn = (value: Json, known: readonly string[], at: string, unshown: stri
 /** A place a file permission names, in words; null for one that cannot be. */
 function place(path: unknown): string | null {
   if (!isObject(path)) return null;
-  const only = (keys: string[]) => Object.entries(path).every(([key, value]) => keys.includes(key) || absent(value));
-  if (path.type === "path" && typeof path.path === "string" && path.path && only(["type", "path"])) return plainLine(path.path);
-  if (path.type === "glob_pattern" && typeof path.pattern === "string" && path.pattern && only(["type", "pattern"])) return `${plainLine(path.pattern)} (pattern)`;
-  if (path.type !== "special" || !isObject(path.value) || !only(["type", "value"])) return null;
+  if (path.type === "path" && typeof path.path === "string" && path.path && onlyKeys(path, ["type", "path"])) return plainLine(path.path);
+  if (path.type === "glob_pattern" && typeof path.pattern === "string" && path.pattern && onlyKeys(path, ["type", "pattern"])) return `${plainLine(path.pattern)} (pattern)`;
+  if (path.type !== "special" || !isObject(path.value) || !onlyKeys(path, ["type", "value"])) return null;
   const { kind, subpath, ...rest } = path.value;
   if (typeof kind !== "string" || !Object.hasOwn(SPECIAL, kind) || Object.values(rest).some((value) => !absent(value))) return null;
   if (absent(subpath)) return SPECIAL[kind];
@@ -119,7 +122,7 @@ function permissionLines(profile: unknown, at: string, unshown: string[]): Scope
 /** What the card knows of the item a request is about (`itemId`): a request names it and leaves this out. */
 export interface AskedItem {
   command?: string;
-  /** The files of a change, one line each; given and empty: the card does not know them. */
+  /** The files of a change, one line each; none, or not given: the card does not know them. */
   files?: readonly string[];
 }
 
@@ -152,6 +155,7 @@ export function approvalScope(method: string, params: unknown, item: AskedItem =
     return "";
   };
   const line = (label: string, value: string) => { if (value) lines.push({ label, value: plainLine(value) }); };
+  if (KNOWN[method].includes("availableDecisions") && !absent(p.availableDecisions) && !Array.isArray(p.availableDecisions)) unshown.push("availableDecisions");
   const reason = plainText(text("reason"));
   const legacy = method === "execCommandApproval";
   let command = "";
@@ -178,12 +182,11 @@ export function approvalScope(method: string, params: unknown, item: AskedItem =
   if (legacy && !command.trim()) unshown.push("command");
   if (method === "item/permissions/requestApproval") lines.push(...permissionLines(p.permissions, "permissions", unshown));
   if (method === "item/fileChange/requestApproval" || method === "applyPatchApproval") line("Write anywhere under, until this session ends", text("grantRoot"));
-  if (method === "item/fileChange/requestApproval" && item.files?.length === 0) unshown.push("files");
+  if (method === "item/fileChange/requestApproval" && !item.files?.length) unshown.push("files");
   if (method === "applyPatchApproval") {
-    if (isObject(p.fileChanges)) {
-      const files = Object.entries(p.fileChanges).map(([path, change]) => changeLine(path, change));
-      if (files.length) lines.push({ label: "Files", value: files.join("\n") });
-    } else if (!absent(p.fileChanges)) unshown.push("fileChanges");
+    const files = isObject(p.fileChanges) ? readable(Object.entries(p.fileChanges).map(([path, change]) => changeLine(path, change, ["content", "unified_diff"]))) : [];
+    if (files.length) lines.push({ label: "Files", value: files.join("\n") });
+    else unshown.push("fileChanges");
   }
   // "local" is the machine the card's own session runs on.
   if (p.environmentId !== "local" && KNOWN[method].includes("environmentId")) line("Environment", text("environmentId"));
@@ -192,15 +195,81 @@ export function approvalScope(method: string, params: unknown, item: AskedItem =
 
 const KINDS: Record<string, string> = { add: "Create", delete: "Delete", update: "Change" };
 
-function changeLine(path: string, change: unknown): string {
-  const kind = isObject(change) ? change : {};
-  const to = typeof kind.move_path === "string" && kind.move_path ? kind.move_path : null;
-  return to ? `Move ${plainLine(path)} to ${plainLine(to)}` : `${KINDS[String(kind.type)] ?? "Change"} ${plainLine(path)}`;
+/** One changed file in words; empty when its path or any part of its operation is not understood. */
+function changeLine(path: unknown, kind: unknown, body: readonly string[] = []): string {
+  if (typeof path !== "string" || !path.trim() || !isObject(kind) || typeof kind.type !== "string" || !Object.hasOwn(KINDS, kind.type)) return "";
+  // Only an update can also move the file.
+  if (!onlyKeys(kind, ["type", ...body, ...(kind.type === "update" ? ["move_path"] : [])])) return "";
+  const to = kind.move_path;
+  if (absent(to)) return `${KINDS[kind.type]} ${plainLine(path)}`;
+  return typeof to === "string" && to.trim() ? `Move ${plainLine(path)} to ${plainLine(to)}` : "";
 }
+
+/** A list with one line that could not be read says nothing: the rest would pass for the whole. */
+const readable = (lines: string[]): string[] => (lines.includes("") ? [] : lines);
 
 /** One line for each change of a `fileChange` item, with where a moved file goes; none when one of them cannot be read. */
 export function changeLines(changes: unknown): string[] {
   if (!Array.isArray(changes)) return [];
-  const lines = changes.map((change) => (isObject(change) && typeof change.path === "string" && change.path ? changeLine(change.path, change.kind) : ""));
-  return lines.includes("") ? [] : lines;
+  return readable(changes.map((change) => (isObject(change) && onlyKeys(change, ["path", "kind", "diff"]) ? changeLine(change.path, change.kind) : "")));
+}
+
+/** Whether a request's own list of answers has this one. A request without a list is an older server's, which takes each. */
+export function permits(params: unknown, decision: string): boolean {
+  const listed = isObject(params) ? params.availableDecisions : null;
+  return absent(listed) || (Array.isArray(listed) && listed.includes(decision));
+}
+
+/**
+ * Whether an answer from another device may be given to a waiting request, asked by the desktop app's
+ * host; `may_answer` of ragon-rs/web/src/sync_live.rs is the same for the hub and the agent. `whole`:
+ * the server sent all of the request; `shown`: the other device showed all of it. Both are held to
+ * ragon-rs/web/vectors/remote-approval.json.
+ */
+export function mayAnswerFrom(params: unknown, decision: unknown, known: { whole: boolean; shown: boolean }): boolean {
+  return decision === "decline" || (decision === "accept" && known.whole && known.shown && permits(params, decision));
+}
+
+/** What an answer to an approval request holds: a decision, or for `item/permissions` what is granted. */
+export interface ApprovalAnswer {
+  decision?: unknown;
+  permissions?: unknown;
+}
+
+/** Whether an answer allows nothing. */
+function refuses({ decision, permissions }: ApprovalAnswer): boolean {
+  if (decision === undefined) return isObject(permissions) && Object.keys(permissions).length === 0;
+  return decision === "decline" || decision === "cancel" || decision === "abort" || (isObject(decision) && Object.keys(decision).join() === "denied");
+}
+
+/** Whether a request takes this approving answer. */
+function takes(method: string, params: unknown, { decision, permissions }: ApprovalAnswer): boolean {
+  switch (method) {
+    case "item/commandExecution/requestApproval":
+      return commandChoices(params, false).some((choice) => JSON.stringify(choice.decision) === JSON.stringify(decision));
+    case "item/fileChange/requestApproval":
+      return (decision === "accept" || decision === "acceptForSession") && permits(params, decision);
+    case "execCommandApproval":
+    case "applyPatchApproval":
+      return decision === "approved" || decision === "approved_for_session";
+    case "item/permissions/requestApproval": {
+      const asked = isObject(params) && isObject(params.permissions) ? params.permissions : {};
+      return decision === undefined && isObject(permissions) && Object.entries(permissions).every(([key, value]) => JSON.stringify(value) === JSON.stringify(asked[key]));
+    }
+    default:
+      return false;
+  }
+}
+
+/** Whether a request is an approval, the kind `mayAnswer` decides about. */
+export const isApproval = (method: string): boolean => Object.hasOwn(KNOWN, method);
+
+/**
+ * The one decision about an answer to an approval, asked by its button, by the Enter key and by what
+ * sends it. A refusal is always possible. An answer that approves needs a request that is shown whole
+ * and that takes this answer, and `complete`: that the other side is known to have sent all of it.
+ */
+export function mayAnswer(method: string, params: unknown, item: AskedItem, answer: ApprovalAnswer, complete = true): boolean {
+  if (refuses(answer)) return true;
+  return complete && approvalScope(method, params, item).unshown.length === 0 && takes(method, params, answer);
 }

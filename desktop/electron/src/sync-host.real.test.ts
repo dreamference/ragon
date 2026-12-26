@@ -309,7 +309,8 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     const server = new AppServer(null, { deliver: (message) => delivered.push(message), busyChanged: () => {} });
     server.start();
     cleanups.push(() => server.stop());
-    await server.send({ id: 1, method: "initialize", params: { clientInfo: { name: "test", version: "0" } } });
+    // As the window asks it (App.tsx): without the capability the server's requests do not come whole.
+    await server.send({ id: 1, method: "initialize", params: { clientInfo: { name: "test", version: "0" }, capabilities: { experimentalApi: true } } });
     const initialized = await until(async () =>
       delivered.some((message) => {
         if (message.channel !== "work://message") return false;
@@ -470,7 +471,8 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     expect(live.running).toBe(true);
     expect(live.pending[0].method).toBe("item/commandExecution/requestApproval");
     const waitingView = foldLive(emptyLive([]), live.events);
-    expect(approvalOf(live.pending[0], waitingView)).toMatchObject({ kind: "command", command: expect.stringContaining(APPROVAL_COMMAND) });
+    expect(live.whole).toEqual([live.pending[0].id]);
+    expect(approvalOf(live.pending[0], waitingView, true)).toMatchObject({ kind: "command", command: expect.stringContaining(APPROVAL_COMMAND), accept: true });
 
     // Answer the approval from the paired phone; the approval reaches the real app-server and MockModel.
     const approvalFile = path.join(projectDir, APPROVAL_FILE);

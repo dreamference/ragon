@@ -28,6 +28,7 @@ import net from "node:net";
 import path from "node:path";
 
 import { askRoot, canonicalRoot } from "./ask";
+import { mayAnswerFrom } from "../../ui/src/approval-scope";
 import { codexHome, oldHome, userHome } from "./bridge";
 import type { ServerObserver } from "./server";
 import { parseToml } from "./toml";
@@ -58,6 +59,9 @@ export const ANSWERABLE: ReadonlySet<string> = new Set(["item/commandExecution/r
 /** The refusal of a command about a thread kept on this device (`[sync] exclude`, a throwaway), the same in `sync_live`'s host. */
 const KEPT = "this thread is kept on this device";
 
+/** The refusal of an approval that has to be given here (`sync_live::ANSWER_THERE`). */
+const ANSWER_HERE = "this request can only be approved on the device itself";
+
 /** The largest event posted whole (`sync_live::EVENT_CAP`); a bigger one goes as the stub the hub would keep. */
 export const EVENT_CAP = 256 << 10;
 /** The most event bytes in one post; the rest go in the next (the hub takes 16 MiB). */
@@ -74,6 +78,8 @@ export interface HostedServer {
   send(message: unknown): Promise<void>;
   observe(observer: ServerObserver | null): void;
   readonly ready: boolean;
+  /** Whether it sends its requests whole (`AppServer.whole`). */
+  readonly whole: boolean;
 }
 
 /** The pairing and the hub, as the agent left them. */
@@ -141,6 +147,8 @@ interface Command {
   model?: string | null;
   request?: unknown;
   decision?: string | null;
+  /** The sender showed its user all of the request. */
+  shown?: boolean;
   cwd?: string | null;
   by?: string;
 }
@@ -156,6 +164,8 @@ interface HostEvent {
   thread: string;
   message: unknown;
   bytes: number;
+  /** A request the server sent whole (`sync_live::HostEvent`). */
+  whole: boolean;
 }
 
 type Json = Record<string, unknown>;
@@ -282,8 +292,8 @@ export class SyncHost {
   private projects: string[] = [];
   /** The turn running in each thread. */
   private readonly turns = new Map<string, string>();
-  /** The server's requests waiting for an answer, by id (as JSON): their method and thread. */
-  private readonly asked = new Map<string, { method: string; thread: string | null }>();
+  /** The server's requests waiting for an answer, by id (as JSON): their method and thread, what they ask, and whether they came whole. */
+  private readonly asked = new Map<string, { method: string; thread: string | null; params: Json; whole: boolean }>();
   /** The folder each thread works in, as the server named it. */
   private readonly cwds = new Map<string, string>();
   /** Throwaway threads (a commit message's) and subagents: they stay here. */
@@ -458,7 +468,7 @@ export class SyncHost {
       holding: [...this.holding].filter((thread) => this.published(thread)),
       models: this.models,
       projects: this.projects,
-      events: events.map(({ thread, message }) => ({ thread, message })),
+      events: events.map(({ thread, message, whole }) => ({ thread, message, ...(whole ? { whole } : {}) })),
       acks,
     });
     const controller = new AbortController();
@@ -598,7 +608,7 @@ export class SyncHost {
     return !this.published(thread);
   }
 
-  private publish(thread: string, message: unknown): void {
+  private publish(thread: string, message: unknown, whole = false): void {
     if (!this.config || !this.published(thread)) return;
     let json = JSON.stringify(message);
     if (json.length > EVENT_CAP) {
@@ -606,7 +616,7 @@ export class SyncHost {
       const method = isObject(message) ? message.method : null;
       json = JSON.stringify({ method, params: { threadId: thread, truncated: json.length } });
     }
-    this.events.push({ thread, message: JSON.parse(json) as unknown, bytes: json.length });
+    this.events.push({ thread, message: JSON.parse(json) as unknown, bytes: json.length, whole });
     if (this.events.length > QUEUE_CAP) this.events.splice(0, this.events.length - QUEUE_CAP);
     this.wake();
   }
@@ -636,8 +646,8 @@ export class SyncHost {
     const params = isObject(message.params) ? message.params : {};
     const thread = text(params.threadId);
     if (kind === "serverRequest") {
-      this.asked.set(JSON.stringify(message.id), { method, thread });
-      if (thread) this.publish(thread, message);
+      this.asked.set(JSON.stringify(message.id), { method, thread, params, whole: this.server.whole });
+      if (thread) this.publish(thread, message, this.server.whole);
       return false;
     }
     switch (method) {
@@ -717,6 +727,9 @@ export class SyncHost {
         const about = waiting.thread;
         const ack = (error: string): Ack => ({ id: command.id, ok: false, error, ...(about ? { thread: about } : {}) });
         if (!about || (await this.kept(about))) return ack(KEPT);
+        // An approval needs a request that came whole, a sender that says it showed all of it (an
+        // older page or hub does not), and a request that takes the answer (`sync_live::may_answer`).
+        if (!mayAnswerFrom(waiting.params, decision, { whole: waiting.whole, shown: command.shown === true })) return ack(ANSWER_HERE);
         await this.server.send({ id: request, result: { decision } });
         this.asked.delete(key);
         this.told(decision === "accept" ? `Approved from ${by}` : `Declined from ${by}`, about);
