@@ -709,6 +709,20 @@ fn succeeded(output: std::process::Output) -> anyhow::Result<()> {
 /// the wait their starts allow. None for a tree from before the sidecars (no such folder); a folder
 /// that cannot be read is an error, never an empty list.
 pub fn described_sidecars(bin: &Path) -> anyhow::Result<(Vec<String>, std::time::Duration)> {
+    let found = sidecar_descriptors(bin)?;
+    let limit = ragon_node_package::health::limit_for(&found);
+    Ok((found.into_iter().map(|d| d.id).collect(), limit))
+}
+
+/// Whether the tree with the programs `bin` describes sidecars and has the program of each: a
+/// description without its program starts nothing. A program outside the tree is the system's own.
+pub fn sidecars_whole(bin: &Path) -> anyhow::Result<bool> {
+    let found = sidecar_descriptors(bin)?;
+    let tree = bin.parent().unwrap_or(bin);
+    Ok(!found.is_empty() && found.iter().all(|d| d.program_path().map_or(true, |program| tree.join(program).is_file())))
+}
+
+fn sidecar_descriptors(bin: &Path) -> anyhow::Result<Vec<ragon_node_package::manifest::DescriptorRef>> {
     let dir = bin.join("sidecars");
     let mut found = Vec::new();
     let entries = match std::fs::read_dir(&dir) {
@@ -726,8 +740,7 @@ pub fn described_sidecars(bin: &Path) -> anyhow::Result<(Vec<String>, std::time:
         found.push(ragon_node_package::manifest::DescriptorRef::parse(&text, &name).map_err(anyhow::Error::msg)?);
     }
     found.sort_by(|a, b| a.id.cmp(&b.id));
-    let limit = ragon_node_package::health::limit_for(&found);
-    Ok((found.into_iter().map(|d| d.id).collect(), limit))
+    Ok(found)
 }
 
 /// Every sidecar of the running tree healthy in the supervisor's state file, written after
@@ -811,7 +824,7 @@ pub fn sidecar_plan(install: &NodeInstall, tag: &str, carried: bool, listed: boo
     }
 }
 
-/// A node already on `tag` whose tree describes no sidecars while the release has its sidecar
+/// A node already on `tag` whose tree describes no sidecars, or lacks the program of one, while the release has its sidecar
 /// archive (`carried`: in its assets or listed in its signed sums; `ragon update` asks before the
 /// sums with `true` and decides after them): the state the updater from before the sidecars leaves (it staged the client and the
 /// engine and recorded the tag). `ragon update` then updates the node to the same tag, which adds
@@ -820,7 +833,7 @@ pub fn sidecar_plan(install: &NodeInstall, tag: &str, carried: bool, listed: boo
 pub fn lacks_release_sidecars(install: &NodeInstall, tag: &str, carried: bool) -> bool {
     carried
         && install.tag.trim_start_matches('v') == tag.trim_start_matches('v')
-        && described_sidecars(&install.current().join("bin")).map_or(true, |(ids, _)| ids.is_empty())
+        && sidecars_whole(&install.current().join("bin")).map_or(true, |whole| !whole)
 }
 
 /// Checks the sidecar archive (its bytes at `zip`) whole, writing nothing: no earlier update's
@@ -2215,6 +2228,9 @@ mod tests {
         let described = legacy.current().join("bin/sidecars");
         std::fs::create_dir_all(&described).unwrap();
         std::fs::write(described.join("voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
+        assert!(lacks_release_sidecars(&legacy, "v0.9.11", true), "the program of one is gone");
+        std::fs::create_dir_all(legacy.current().join("bin/voice")).unwrap();
+        std::fs::write(legacy.current().join("bin/voice/ragon-voice.exe"), "voice").unwrap();
         assert!(!lacks_release_sidecars(&legacy, "v0.9.11", true), "it has them");
     }
 
