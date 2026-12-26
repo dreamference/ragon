@@ -49,7 +49,8 @@ struct Made {
     create: Value,
 }
 
-/// Write down how the containers of the installed version run, in the folder of its saved copies.
+/// Write down how the containers of the installed version run, in the folder of its saved copies. The caller
+/// holds [`super::LOCK`], as for [`want`] and [`forget`].
 pub(crate) fn keep(
     data: &Path,
     state: &Path,

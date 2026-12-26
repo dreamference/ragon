@@ -412,8 +412,13 @@ impl Machine<'_> {
     /// Nobody else is at work on the containers for as long as this is held. The folder is known to be ours.
     #[cfg(target_os = "linux")]
     fn lock_containers(&self) -> Result<files::Lock> {
+        self.lock_containers_for(self.lock_patience)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn lock_containers_for(&self, patience: Duration) -> Result<files::Lock> {
         let lock = self.place.layout(self.folders).state.join(containers::LOCK);
-        let mut held = files::wait(&lock, self.lock_patience)?;
+        let mut held = files::wait(&lock, patience)?;
         held.sign(&lock)?;
         Ok(held)
     }
@@ -750,6 +755,7 @@ impl Host for Machine<'_> {
         let Some(data) = &self.docker else {
             return Ok(());
         };
+        let _held = self.lock_containers()?;
         let folder = layout.saved(&generation.id);
         launch::keep(
             data,
@@ -767,6 +773,9 @@ impl Host for Machine<'_> {
     fn forget_containers(&mut self, layout: &Layout, previous: Option<&Generation>) {
         if self.docker.is_some() {
             // Tried again after the next operation.
+            let Ok(_held) = self.lock_containers() else {
+                return;
+            };
             let _ = launch::forget(&layout.state, previous, self.docker_tool);
         }
     }
@@ -799,6 +808,9 @@ impl Host for Machine<'_> {
     fn start(&mut self, folder: &Path, _launch: &Launch) -> Result<()> {
         #[cfg(target_os = "linux")]
         if let Some(data) = &self.docker {
+            // The service stops at the next container, now that the record refuses. The one that it is at can
+            // take longer than usual, and without the list the version has not its own containers.
+            let _held = self.lock_containers_for(self.lock_patience * 3)?;
             let layout = self.place.layout(self.folders);
             let id = folder.file_name().unwrap_or_default().to_string_lossy();
             // Until the end of the operation the record names the version that is left.

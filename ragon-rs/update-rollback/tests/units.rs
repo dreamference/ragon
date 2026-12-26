@@ -32,6 +32,8 @@ thread_local! {
     static CRASH: Cell<Option<u32>> = const { Cell::new(None) };
     /// The program is killed at the next policy that Docker changes: before it or after it.
     static KILLED: Cell<Option<Kill>> = const { Cell::new(None) };
+    /// The next container is not made: whoever asks for it is stopped before Docker does it.
+    static MAKES_NONE: Cell<bool> = const { Cell::new(false) };
     /// The tags that keep an image.
     static TAGS: RefCell<BTreeSet<String>> = RefCell::default();
     /// What was started, by name.
@@ -500,14 +502,35 @@ fn docker(args: &[&str]) -> Result<String> {
             }
             fs::remove_dir_all(folder(id)).unwrap();
         }
+        ["volume", "inspect", .., name] if *name != "gone" => {}
         ["make", name, create] => {
+            if MAKES_NONE.take() {
+                return Err("interrupted".into());
+            }
             let id = format!("new-{name}");
             let mut config: serde_json::Value = serde_json::from_str(create).unwrap();
             let host = config["HostConfig"].take();
             let networks = config["NetworkingConfig"]["EndpointsConfig"].take();
             fs::create_dir(folder(&id)).unwrap();
+            // A declared volume that nothing is mounted for is a new and empty one.
+            let mut mounts = serde_json::json!({});
+            for target in config["Volumes"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(target, _)| target)
+            {
+                mounts[target] = serde_json::json!({"Type": "volume", "Name": "fresh", "Destination": target, "RW": true});
+            }
+            for mount in host["Mounts"].as_array().into_iter().flatten() {
+                let target = mount["Target"].as_str().unwrap();
+                mounts[target] = serde_json::json!({"Type": mount["Type"], "Name": mount["Source"],
+                    "Destination": target, "RW": mount["ReadOnly"] != true});
+            }
             let config = serde_json::json!({"ID": id, "Name": format!("/{name}"), "Image": config["Image"],
-                "Config": config, "NetworkSettings": {"Networks": networks}});
+                "Config": config, "NetworkSettings": {"Networks": networks}, "MountPoints": mounts,
+                "HasBeenStartedBefore": false,
+                "State": {"Running": false, "ExitCode": 0, "StartedAt": "0001-01-01T00:00:00Z"}});
             fs::write(folder(&id).join("config.v2.json"), config.to_string()).unwrap();
             fs::write(folder(&id).join("hostconfig.json"), host.to_string()).unwrap();
         }
@@ -2572,4 +2595,27 @@ fn the_undo_keeps_nothing_for_another_version() {
     linux.leave().unwrap();
     assert!(!layout.state.join("containers.wanted").exists());
     assert_eq!(TAGS.with_borrow(BTreeSet::len), 0);
+}
+
+/// #2023: an update writes the list only when no other run is at work on the containers.
+#[test]
+fn an_update_waits_for_a_run_that_puts_containers_back() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Stable);
+    server(&linux, "b1");
+    let (layout, old) = (linux.layout(), linux.generation("0.9.13"));
+    linux.machine().keep_containers(&layout, &old).unwrap();
+    let lock = fs::File::open(layout.state.join("containers.lock")).unwrap();
+    lock.lock().unwrap();
+    let machine = || Machine {
+        lock_patience: std::time::Duration::from_millis(100),
+        ..linux.machine()
+    };
+    let why = machine().keep_containers(&layout, &old).unwrap_err();
+    assert!(why.contains("at work on the containers"), "{why}");
+    let folder = layout.generation("0.9.13");
+    let why = machine().start(&folder, &Launch::default()).unwrap_err();
+    assert!(why.contains("at work on the containers"), "{why}");
+    assert!(!layout.state.join("containers.wanted").exists());
 }
