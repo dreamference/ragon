@@ -44,6 +44,8 @@
   "approvalUnshown": "Dis card no fit show di whole request, so you no fit accept am here.",
   "approvalPartial": "Dis diff no show di whole request, so you no fit accept am here. Answer am for di Ragon panel.",
   "approvalReplaced": "New request don take dis one place, so di answer no go. Answer di request wey dey show now, or decline am.",
+  "approvalOver": "Di agent talk say dis change don already finish, so you fit only decline am.",
+  "approvalNotRunning": "Di agent no talk say dis change dey go on, so you fit only decline am.",
   "approvalAccept": "Accept am",
   "approvalDecline": "Decline am",
   "dirtyLanded": "Ragon don change {files} for disk. Di edits wey you never save still dey di editor; if you save dem, dem go replace dat change.",

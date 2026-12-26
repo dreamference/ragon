@@ -1599,9 +1599,13 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
         &tg_wt,
         true,
     );
+    // The page answers for what it showed.
+    let mut seen = Value::Null;
     while let Some(Ok(Message::Text(txt))) = page_ws.next().await {
         let v: Value = serde_json::from_str(&txt).unwrap();
         if v.pointer("/event/payload/id").and_then(Value::as_u64) == Some(901) {
+            let asked = v.pointer("/event/payload").unwrap();
+            seen = json!({ "method": asked["method"], "params": asked["params"], "item": null });
             break;
         }
     }
@@ -1611,7 +1615,7 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
                 "call": 6,
                 "message": {
                     "type": "work/send",
-                    "message": { "jsonrpc": "2.0", "id": 901, "result": { "decision": "accept" } }
+                    "message": { "jsonrpc": "2.0", "id": 901, "result": { "decision": "accept" }, "seen": seen }
                 }
             })
             .to_string()

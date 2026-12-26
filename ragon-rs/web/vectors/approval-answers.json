@@ -1,0 +1,32 @@
+{
+ "about": "The answers to each request the pinned app-server sends and waits on. `fields`: all an answer of this app may hold; one with any other field is refused, whatever it says beside it. `refuses`: the answers that refuse and do nothing else, whole; they need nothing shown. `approval`: whether the request is an approval, which desktop/ui/src/approval-scope.ts and ragon-rs/web/src/approvals.rs hold its answer to; the others approve nothing there, and an answer with a decision or with permissions never goes to them. `never`: no refusal of any request. An answer is read by the method of the request that waits: the server drops a field it does not know, so a word of refusal beside a grant would still grant.",
+ "methods": [
+  {"method": "item/commandExecution/requestApproval", "approval": true, "fields": ["decision"], "refuses": [{"decision": "decline"}, {"decision": "cancel"}], "grants": {"decision": "accept"}},
+  {"method": "item/fileChange/requestApproval", "approval": true, "fields": ["decision"], "refuses": [{"decision": "decline"}, {"decision": "cancel"}], "grants": {"decision": "accept"}},
+  {"method": "item/permissions/requestApproval", "approval": true, "fields": ["permissions", "scope"], "refuses": [{"permissions": {}}, {"permissions": {}, "scope": "turn"}], "grants": {"permissions": {"network": {"enabled": true}}, "scope": "turn"}},
+  {"method": "execCommandApproval", "approval": true, "fields": ["decision"], "refuses": [{"decision": "abort"}, {"decision": {"denied": {"rejection": "declined in the app"}}}], "grants": {"decision": "approved"}},
+  {"method": "applyPatchApproval", "approval": true, "fields": ["decision"], "refuses": [{"decision": "abort"}, {"decision": {"denied": {"rejection": "declined in the app"}}}], "grants": {"decision": "approved"}},
+  {"method": "mcpServer/elicitation/request", "approval": false, "fields": ["action", "content", "_meta"], "refuses": [{"action": "decline", "content": null, "_meta": null}, {"action": "cancel", "content": null, "_meta": null}]},
+  {"method": "item/tool/requestUserInput", "approval": false, "fields": ["answers"], "refuses": []},
+  {"method": "item/tool/call", "approval": false, "fields": ["contentItems", "success"], "refuses": []},
+  {"method": "account/chatgptAuthTokens/refresh", "approval": false, "fields": ["accessToken", "chatgptAccountId", "chatgptPlanType"], "refuses": []},
+  {"method": "attestation/generate", "approval": false, "fields": ["token"], "refuses": []},
+  {"method": "currentTime/read", "approval": false, "fields": ["currentTimeAt"], "refuses": []}
+ ],
+ "never": [
+  {"decision": "denied"},
+  {"decision": "timed_out"},
+  {"decision": {"denied": {}}},
+  {"decision": {"denied": {"rejection": "no"}, "approved": {}}},
+  {"decision": {"denied": {"rejection": "no", "more": 1}}},
+  {"decision": "Decline"},
+  {"decision": ["decline"]},
+  {"decision": null},
+  {"permissions": null},
+  {"permissions": []},
+  {"permissions": {"network": null}},
+  {"permissions": {}, "scope": "session"},
+  {"permissions": {}, "strictAutoReview": true},
+  {}
+ ]
+}

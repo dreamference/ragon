@@ -992,7 +992,15 @@ describe("native IDE diffs and undo", () => {
       expect(registered.commands.has(DECLINE_DIFF_COMMAND)).toBe(false);
       await reply(fixture, "accept");
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+      ask(fixture, 8);
       fixture.item([update("file.txt")], true);
+      await expect(reply(fixture, "accept", 8)).rejects.toThrow(STRINGS.approvalOver);
+      expect(answers(fixture.child)).toHaveLength(1);
+      await reply(fixture, "decline", 8);
+      expect(answers(fixture.child)).toEqual([
+        { id: 7, result: { decision: "accept" } },
+        { id: 8, result: { decision: "decline" } },
+      ]);
       expect(registered.warnings).toEqual([]);
       expect(pendingKey()).toBeUndefined();
     }, null));
@@ -1106,6 +1114,87 @@ describe("native IDE diffs and undo", () => {
       expect(offered()).toEqual([[next], false]);
       ask(fixture, 8);
       expect(offered()).toEqual([[], false]);
+    }));
+
+    const started = (fixture: ReturnType<typeof withSurface>, item: object, method = "item/started") =>
+      fixture.emit(method, { threadId: "thread", turnId: "turn", item: { id: "patch", type: "fileChange", status: "inProgress", changes: [update("file.txt")], ...item } });
+    type Told = [name: string, tell: (fixture: ReturnType<typeof withSurface>) => void, reason: "approvalOver" | "approvalNotRunning" | null];
+    const TOLD: Told[] = [
+      ["that is completed", (f) => f.item([update("file.txt")], true), "approvalOver"],
+      ["that failed", (f) => started(f, { status: "failed" }), "approvalOver"],
+      ["that was declined", (f) => started(f, { status: "declined" }), "approvalOver"],
+      ["whose end says that it runs", (f) => started(f, {}, "item/completed"), "approvalOver"],
+      ["without a state", (f) => started(f, { status: undefined }), "approvalNotRunning"],
+      ["whose state is a word that is not known", (f) => started(f, { status: "soon" }), "approvalNotRunning"],
+      ["that failed, and another one began under its id", (f) => { f.item([update("file.txt")], false); started(f, { status: "failed" }, "item/completed"); started(f, { changes: [update("other.txt")] }); }, "approvalOver"],
+      ["that is over, and many came after it", (f) => { f.item([update("file.txt")], true); for (let n = 0; n < 1100; n += 1) started(f, { id: `other-${n}` }); }, "approvalOver"],
+      ["that failed and began again", (f) => { f.item([update("file.txt")], false); started(f, { status: "failed" }, "item/completed"); f.item([update("file.txt")], false); }, null],
+    ];
+    test.each(TOLD)("the panel accepts only a change in progress: one %s", (_name, tell, reason) => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      tell(fixture);
+      ask(fixture);
+      if (reason) {
+        for (const decision of ["accept", "acceptForSession"]) await expect(reply(fixture, decision)).rejects.toThrow(STRINGS[reason]);
+        expect(answers(fixture.child)).toEqual([]);
+      }
+      const decision = reason ? "decline" : "accept";
+      await reply(fixture, decision);
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision } }]);
+    }));
+
+    const ENDS: Told[] = [
+      ["failed", (f) => started(f, { status: "failed" }), "approvalOver"],
+      ["was declined, and began again", (f) => { started(f, { status: "declined" }); f.item([update("file.txt")], false); }, "approvalOver"],
+      ["has no state any more", (f) => started(f, { status: null }), "approvalNotRunning"],
+    ];
+    test.each(ENDS)("the diff's title bar accepts nothing once the change %s, and still declines", (_name, tell, reason) => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      tell(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(registered.warnings).toEqual([STRINGS[reason!]]);
+      expect(answers(fixture.child)).toEqual([]);
+      await run(DECLINE_DIFF_COMMAND);
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
+    }));
+
+    // The title bar asks no question of its own any more (#4011): a request with more than its diff shows is answered in the
+    // panel, and once its change has ended neither place accepts it.
+    test("the change of a request the title bar cannot answer ends: nothing is accepted", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture, 7, { grantRoot: "/granted" });
+      await run(OPEN_DIFF_COMMAND);
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(registered.warnings).toEqual([STRINGS.approvalPartial]);
+      started(fixture, { status: "declined" });
+      registered.warnings.length = 0;
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(registered.warnings).toEqual([STRINGS.approvalOver]);
+      await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalOver);
+      expect(answers(fixture.child)).toEqual([]);
+    }));
+
+    test("the diff of a change that ended takes no answer, and the panel still declines", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      const right = registered.tabs[0].input.modified!;
+      fixture.item([update("file.txt")], true);
+      await run(ACCEPT_DIFF_COMMAND, right);
+      expect(registered.warnings).toEqual([STRINGS.approvalGone]);
+      await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalOver);
+      expect(answers(fixture.child)).toEqual([]);
+      await reply(fixture, "decline");
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
     }));
 
     test("the panel's Accept passes once the file is saved, and for unsaved edits elsewhere", () => surface(async (fixture) => {
@@ -1235,7 +1324,7 @@ describe("native IDE diffs and undo", () => {
       ];
       for (const [index, [changes, file, open]] of cases.entries()) {
         const itemId = `item-${index}`;
-        if (changes) fixture.emit("item/started", { threadId: "thread", turnId: "turn", item: { id: itemId, type: "fileChange", changes } });
+        if (changes) fixture.emit("item/started", { threadId: "thread", turnId: "turn", item: { id: itemId, type: "fileChange", status: "inProgress", changes } });
         ask(fixture, index, {}, itemId);
         const save = open();
         await expect(reply(fixture, "accept", index)).rejects.toThrow(fillText(STRINGS.approvalDirty, { file }));
@@ -1483,8 +1572,8 @@ describe("native IDE diffs and undo", () => {
         fixture.start("t1", "u1");
         const params = { ...entry.params, threadId: "t1", turnId: "u1", itemId: "i1" };
         const about = { threadId: "t1", turnId: "u1" };
-        if (entry.changes) fixture.emit("item/started", { ...about, item: { type: "fileChange", id: "i1", changes: filled(entry.changes) } });
-        if (entry.ran) fixture.emit("item/started", { ...about, item: { type: "commandExecution", id: "i1", command: entry.ran } });
+        if (entry.changes) fixture.emit("item/started", { ...about, item: { type: "fileChange", id: "i1", status: "inProgress", changes: filled(entry.changes) } });
+        if (entry.ran) fixture.emit("item/started", { ...about, item: { type: "commandExecution", id: "i1", status: "inProgress", command: entry.ran } });
         fixture.child.emit({ id: 7, method: entry.method, params });
         const seen = { ...card(fixture), ...(entry.ran && !entry.params.command ? { item: { command: entry.ran } } : {}) };
         const accept = { id: 7, result: { decision: "accept" }, seen };
@@ -1500,7 +1589,7 @@ describe("native IDE diffs and undo", () => {
 
       test("a command that only its item says is the one its card showed", () => surface(async (fixture) => {
         fixture.start();
-        const item = (command: string) => fixture.emit("item/started", { threadId: "thread", turnId: "turn", item: { type: "commandExecution", id: "patch", command } });
+        const item = (command: string) => fixture.emit("item/started", { threadId: "thread", turnId: "turn", item: { type: "commandExecution", id: "patch", status: "inProgress", command } });
         item("ls");
         const params = { ...at, networkApprovalContext: { host: "files.example", protocol: "https" } };
         fixture.child.emit({ id: 7, method: "item/commandExecution/requestApproval", params });
@@ -1511,6 +1600,71 @@ describe("native IDE diffs and undo", () => {
         expect(answers(fixture.child)).toEqual([]);
         await send(fixture, { id: 7, result: { decision: "accept" }, seen: { ...card(fixture), item: null } });
         expect(answers(fixture.child)).toHaveLength(1);
+      }, setting));
+
+      // #4227: an approval of a command or of permissions needs its item in progress, as one of a change does, by the rule
+      // the panel's cards follow (desktop/ui/src/approval-scope.ts), also when the item is long forgotten. A refusal always goes.
+      const step = (fixture: Fixture, method: "item/started" | "item/completed", item: object, id = "patch") =>
+        fixture.emit(method, { threadId: "thread", turnId: "turn", item: { type: "commandExecution", id, command: "ls", ...item } });
+      const asks = {
+        command: { method: "item/commandExecution/requestApproval", params: { ...at, command: "ls" }, accept: { decision: "accept" }, decline: { decision: "decline" } },
+        permissions: { method: "item/permissions/requestApproval", params: { ...at, environmentId: null, startedAtMs: 1, cwd: "/work", reason: null, permissions: wanted },
+          accept: { permissions: wanted, scope: "turn" }, decline: { permissions: {}, scope: "turn" } },
+      };
+      type Asks = keyof typeof asks;
+      const notRunning: [string, (fixture: Fixture) => void, "approvalOver" | "approvalNotRunning", Asks[]][] = [
+        ["its state is missing", (fixture) => step(fixture, "item/started", {}), "approvalNotRunning", ["command", "permissions"]],
+        ["its state is null", (fixture) => step(fixture, "item/started", { status: null }), "approvalNotRunning", ["command", "permissions"]],
+        ["its state is no known word", (fixture) => step(fixture, "item/started", { status: "pending" }), "approvalNotRunning", ["command", "permissions"]],
+        ["it says that it completed", (fixture) => step(fixture, "item/started", { status: "completed" }), "approvalOver", ["command", "permissions"]],
+        ["it completed", (fixture) => step(fixture, "item/completed", { status: "completed" }), "approvalOver", ["command", "permissions"]],
+        ["it failed", (fixture) => step(fixture, "item/completed", { status: "failed" }), "approvalOver", ["command", "permissions"]],
+        ["it was declined", (fixture) => step(fixture, "item/completed", { status: "declined" }), "approvalOver", ["command", "permissions"]],
+        ["it ended in progress", (fixture) => step(fixture, "item/completed", { status: "inProgress" }), "approvalOver", ["command", "permissions"]],
+        ["it ended and began again", (fixture) => {
+          step(fixture, "item/completed", { status: "completed" });
+          step(fixture, "item/started", { status: "inProgress", command: "rm" });
+        }, "approvalOver", ["command", "permissions"]],
+        ["it is a change", (fixture) => fixture.item([update("file.txt")], false), "approvalNotRunning", ["command"]],
+        ["it is a step of another kind", (fixture) => fixture.emit("item/started", { threadId: "thread", turnId: "turn", item: { type: "mcpToolCall", id: "patch", status: "inProgress" } }),
+          "approvalNotRunning", ["command"]],
+        ["it completed before many others began", (fixture) => {
+          step(fixture, "item/completed", { status: "completed" });
+          for (let other = 0; other < 300; other += 1) step(fixture, "item/started", { status: "inProgress" }, `other${other}`);
+        }, "approvalOver", ["command", "permissions"]],
+      ];
+      test.each(notRunning.flatMap(([name, tell, why, kinds]) => kinds.map((kind) => [kind, name, tell, why] as const)))(
+        "an approval of %s whose item is not in progress is refused, a refusal goes: %s", (kind, _name, tell, why) => surface(async (fixture) => {
+          fixture.start();
+          tell(fixture);
+          const { method, params, accept, decline } = asks[kind];
+          fixture.child.emit({ id: 7, method, params });
+          await expect(send(fixture, { id: 7, result: accept, seen: card(fixture) })).rejects.toThrow(STRINGS[why]);
+          expect(answers(fixture.child)).toEqual([]);
+          await send(fixture, { id: 7, result: decline });
+          expect(answers(fixture.child)).toEqual([{ id: 7, result: decline }]);
+        }, setting));
+
+      test.each(Object.keys(asks) as Asks[])("an approval of %s whose item ends after it was asked is refused, a refusal goes", (kind) => surface(async (fixture) => {
+        fixture.start();
+        step(fixture, "item/started", { status: "inProgress" });
+        const { method, params, accept, decline } = asks[kind];
+        fixture.child.emit({ id: 7, method, params });
+        const seen = card(fixture);
+        step(fixture, "item/completed", { status: "completed" });
+        await expect(send(fixture, { id: 7, result: accept, seen })).rejects.toThrow(STRINGS.approvalOver);
+        expect(answers(fixture.child)).toEqual([]);
+        await send(fixture, { id: 7, result: decline });
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: decline }]);
+      }, setting));
+
+      test.each(Object.keys(asks) as Asks[])("an approval of %s whose item is in progress goes", (kind) => surface(async (fixture) => {
+        fixture.start();
+        step(fixture, "item/started", { status: "inProgress" });
+        const { method, params, accept } = asks[kind];
+        fixture.child.emit({ id: 7, method, params });
+        await send(fixture, { id: 7, result: accept, seen: card(fixture) });
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: accept }]);
       }, setting));
 
       test.each<[string, (fixture: Fixture) => void, object]>([
@@ -1793,6 +1947,11 @@ describe("native IDE diffs and undo", () => {
     }
     const patched = (fixture: ReturnType<typeof withSurface>, changes: unknown, itemId = "patch") =>
       fixture.emit("item/fileChange/patchUpdated", { threadId: "thread", turnId: "turn", itemId, changes });
+    /** The change begins as the server says it does, and its list is updated: only a change in progress takes an approval (#4227). */
+    const begun = (fixture: ReturnType<typeof withSurface>, changes: unknown, itemId = "patch") => {
+      fixture.emit("item/started", { threadId: "thread", turnId: "turn", item: { id: itemId, type: "fileChange", status: "inProgress", changes } });
+      patched(fixture, changes, itemId);
+    };
 
     describe("the cases every approval card is held to", () => {
       type Case = { name: string; method: string; params: Record<string, unknown>; changes?: unknown[]; approve: boolean; shown: { unshown: string[] } };
@@ -1819,7 +1978,7 @@ describe("native IDE diffs and undo", () => {
 
       test.each(cases.map((entry) => [entry.name, entry] as const))("panel: %s", (_name, entry) => surface(async (fixture) => {
         setUp(fixture);
-        if (entry.changes) patched(fixture, filled(entry.changes), "i1");
+        if (entry.changes) begun(fixture, filled(entry.changes), "i1");
         ask(fixture, 7, here(entry.params), "i1");
         const refused = reason(entry);
         if (refused) {
@@ -1836,7 +1995,7 @@ describe("native IDE diffs and undo", () => {
       describe.each([["title bar", false], ["diff", true]] as const)("%s", (_place, byAddress) => {
         test.each(cases.map((entry) => [entry.name, entry] as const))("%s", (_name, entry) => surface(async (fixture) => {
           setUp(fixture);
-          patched(fixture, [update("open.txt")], "i1");
+          begun(fixture, [update("open.txt")], "i1");
           ask(fixture, 1, {}, "i1");
           await run(OPEN_DIFF_COMMAND);
           expect(offered()).toEqual([[registered.tabs[0].input.modified!.toString()], true]);
@@ -1909,7 +2068,7 @@ describe("native IDE diffs and undo", () => {
       ["a move", [{ ...update("file.txt"), kind: { type: "update", move_path: "new.txt" } }], {}],
       ["a move in the older spelling", [{ ...update("file.txt"), kind: { type: "update", movePath: "new.txt" } }], {}],
       ["a new file with nothing in it", [{ path: "new.txt", kind: { type: "add" }, diff: "" }], {}],
-    ])("a diff that does not show the whole request has no Accept, and the panel has: %s", (_name, changes, extra) =>
+    ])("a diff that does not show the whole request has no Accept, and the panel has: %s", (name, changes, extra) =>
       surface(async (fixture) => {
         local(fixture, "file.txt");
         local(fixture, "other.txt");
@@ -1925,8 +2084,13 @@ describe("native IDE diffs and undo", () => {
           expect(registered.warnings).toEqual([STRINGS.approvalPartial]);
         }
         expect(answers(fixture.child)).toEqual([]);
-        await reply(fixture, "accept");
-        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+        // Whether the change is in progress is read from a list in the spelling the server uses now (#4227): a move in
+        // the older one is not read there, so the panel only declines it.
+        const older = name === "a move in the older spelling";
+        if (older) await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalNotRunning);
+        const decision = older ? "decline" : "accept";
+        await reply(fixture, decision);
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision } }]);
       }));
 
     /** Opens the diff of one file, the last one offered. */
@@ -2024,12 +2188,14 @@ describe("native IDE diffs and undo", () => {
       await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalUnshown);
       patched(fixture, [update("file.txt")]);
       await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalReplaced);
+      // What was known of the change is not known any more: it takes an approval once it is told in progress again (#4227).
+      fixture.item([update("file.txt")], false);
       ask(fixture, 7, { startedAtMs: 2 });
       await reply(fixture, "accept");
       expect(answers(fixture.child)).toHaveLength(1);
     }));
 
-    test("a move with two different targets is not accepted, one named twice is", () => surface(async (fixture) => {
+    test("a move with two different targets is not accepted, and one named in both spellings is not read as in progress", () => surface(async (fixture) => {
       local(fixture, "file.txt");
       fixture.start();
       const move = (move_path: string, movePath: string) => [{ ...update("file.txt"), kind: { type: "update", move_path, movePath } }];
@@ -2038,8 +2204,11 @@ describe("native IDE diffs and undo", () => {
       await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalUnshown);
       fixture.item(move("a.txt", "a.txt"), false);
       ask(fixture, 7, { startedAtMs: 2 });
-      await reply(fixture, "accept");
-      expect(answers(fixture.child)).toHaveLength(1);
+      // The editor names the file the same either way, but whether the change is in progress is read from a list in one
+      // spelling only (#4227).
+      await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalNotRunning);
+      await reply(fixture, "decline");
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
     }));
 
     test("a restarted child's request with the same id is not answered by the old diff", () => surface(async (fixture) => {

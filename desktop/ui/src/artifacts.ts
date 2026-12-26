@@ -137,8 +137,8 @@ const AUTO_OPENED = new Set<ArtifactKind>(["markdown", "pdf", "html", "image"]);
  * The documents and images a finished file-change item created, as absolute paths (the server's
  * paths are absolute; a relative one is the thread folder's): what "open what the agent made" opens.
  */
-export function createdArtifacts(item: { type: string; status?: string; changes?: { path: string; kind?: { type: string } }[] }, cwd: string | null): string[] {
-  if (item.type !== "fileChange" || item.status !== "completed" || !item.changes) return [];
+export function createdArtifacts(item: { type: string; status?: string; changes?: { path: string; kind?: { type: string } }[] } | undefined, cwd: string | null): string[] {
+  if (item?.type !== "fileChange" || item.status !== "completed" || !item.changes) return [];
   return item.changes
     .filter((change) => changeOperation(change) === "add" && AUTO_OPENED.has(artifactKind(change.path) as ArtifactKind))
     .map((change) => resolvedPath(cwd, change.path));

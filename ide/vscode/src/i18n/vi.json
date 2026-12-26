@@ -44,6 +44,8 @@
   "approvalUnshown": "Thẻ này không thể hiển thị toàn bộ yêu cầu nên không thể chấp nhận tại đây.",
   "approvalPartial": "Bản so sánh này không hiển thị toàn bộ yêu cầu nên không thể chấp nhận tại đây. Hãy trả lời trong bảng Ragon.",
   "approvalReplaced": "Một yêu cầu mới hơn đã thay thế yêu cầu này nên câu trả lời chưa được gửi. Hãy trả lời yêu cầu đang hiển thị, hoặc từ chối nó.",
+  "approvalOver": "Tác nhân cho biết thay đổi này đã kết thúc, nên chỉ có thể từ chối.",
+  "approvalNotRunning": "Tác nhân không cho biết thay đổi này đang được thực hiện, nên chỉ có thể từ chối.",
   "approvalAccept": "Chấp nhận",
   "approvalDecline": "Từ chối",
   "dirtyLanded": "Ragon đã thay đổi {files} trên đĩa. Các chỉnh sửa chưa lưu của bạn vẫn ở trong trình soạn thảo; nếu lưu, chúng sẽ thay thế thay đổi đó.",
