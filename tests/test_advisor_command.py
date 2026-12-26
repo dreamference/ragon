@@ -5184,3 +5184,27 @@ def test_mac_keeps_a_started_server_until_it_answers(native_stage, capsys):
     assert native_stage.remove() == 0
     assert not AdvisorState.read(native_stage.env.root).services_off
     assert native_stage.actions.count("start") == 1
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+def test_mac_keeps_the_hold_if_it_cannot_record_the_stop(native_stage, monkeypatch):
+    from dreamference.advisor import native_model_server
+
+    monkeypatch.setattr(native_model_server, "STOP_WAIT_S", 0)
+    native_stage.busy = True
+    assert native_stage.setup() == 1
+    native_stage.running = False
+    write = AdvisorState.write
+
+    def full_disk(state, root):
+        if state.services_off and not state.stopping:
+            raise OSError("no space to record the confirmed stop")
+        write(state, root)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AdvisorState, "write", full_disk)
+        assert native_stage.remove() == 0
+    assert native_stage.hold.is_symlink() and "start" not in native_stage.actions
+    assert AdvisorState.read(native_stage.env.root).stopping == ["native-model-server"]
+    assert native_stage.remove() == 0
+    assert native_stage.running and not AdvisorState.read(native_stage.env.root).services_off
