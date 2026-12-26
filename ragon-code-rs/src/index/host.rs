@@ -478,6 +478,38 @@ mod tests {
         assert_eq!(slice_properties(GIB, 2)[3], "AllowedCPUs=0-1");
     }
 
+    /// The real scope systemd makes for a run, read from inside it: its cap, and no swap.
+    /// Skipped where there is no user systemd (a sandbox, a container).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_started_scope_holds_its_run_to_the_cap_and_no_swap() {
+        let host = SystemdHost;
+        if !host.can_create_scopes() {
+            eprintln!("skipped: no user systemd to create a scope with");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("scope.log");
+        let script = "g=$(cut -d: -f3 /proc/self/cgroup); echo \"$g\"; \
+                      cat /sys/fs/cgroup$g/memory.max /sys/fs/cgroup$g/memory.swap.max";
+        let argv = ["/bin/sh", "-c", script].map(String::from);
+        let unit = format!("ragon-code-test-cap-{}", std::process::id());
+        let cap = 256 * MIB;
+        let status = host
+            .start_scope(&unit, cap, &argv, &log)
+            .unwrap()
+            .wait()
+            .unwrap();
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(status.success(), "{text}");
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[0].ends_with(&format!("/{unit}.scope")) && lines[0].contains(SLICE),
+            "{text}"
+        );
+        assert_eq!(&lines[1..], [cap.to_string().as_str(), "0"], "{text}");
+    }
+
     #[test]
     fn a_budget_below_the_floor_defers() {
         let dir = tempfile::tempdir().unwrap();
