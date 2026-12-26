@@ -7,6 +7,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
 
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
@@ -113,7 +115,9 @@ impl Machine {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("p")).unwrap();
         let root = PathBuf::from(root.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
-        let account = |who: &str| Account::new(format!("rg{who}{}", std::process::id()), root.join("p").join(who));
+        // The tests run side by side, and a name has at most 20 letters.
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        let account = |who: &str| Account::new(format!("rg{who}{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)), root.join("p").join(who));
         let machine = Self { alice: account("alice"), bob: account("bob"), root };
         machine.set_up();
         machine

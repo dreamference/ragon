@@ -1,0 +1,343 @@
+//! Whose another user's file is and who can open it, asked on the open handle (tracker #2833).
+//!
+//! Only an administrator's setup makes these files, and Windows gives what an administrator makes to
+//! the Administrators group: an account without those rights cannot make such a file. So a file is
+//! trusted when that group or the system owns it, and when nobody else than they and the account whose
+//! profile it is in can open it. Which account that is, Windows says itself (its list of profiles); no
+//! name in a file and no folder's name counts. What cannot be asked is refused.
+
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
+/// The Administrators group and the system.
+#[cfg(any(windows, test))]
+const MACHINE: [&str; 2] = ["S-1-5-32-544", "S-1-5-18"];
+
+/// One entry of an access list: whether it allows or denies, whom, and what.
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug)]
+enum Entry {
+    Allow(String, u32),
+    Deny(String, u32),
+    /// Its kind: no such entry stands in a file that a setup made.
+    Other(u8),
+}
+
+/// `Err` with the reason when somebody else than `owners` owns the file, or somebody else than the
+/// machine and `account` can open it. `entries` is `None` without a list: Windows then lets everyone in.
+#[cfg(any(windows, test))]
+fn judge(owner: &str, entries: Option<&[Entry]>, owners: &[&str], account: &str) -> Result<(), String> {
+    if !owners.contains(&owner) {
+        return Err("no administrator's setup made it: it belongs to another account".to_string());
+    }
+    let mut denied: Vec<(&str, u32)> = Vec::new();
+    for entry in entries.ok_or("it has no access list")? {
+        match entry {
+            Entry::Other(kind) => return Err(format!("its access list has an entry of kind {kind}, which cannot be judged")),
+            // Windows takes the entries in their order: a right that was denied is not given later.
+            Entry::Deny(sid, rights) => denied.push((sid, *rights)),
+            Entry::Allow(sid, _) if sid == account || MACHINE.contains(&sid.as_str()) => {}
+            Entry::Allow(sid, rights) => {
+                let without = denied.iter().filter(|(denied, _)| denied == sid).fold(0, |all, (_, rights)| all | rights);
+                if rights & !without != 0 {
+                    return Err("its access list lets another account in".to_string());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Which owners are trusted, and how an account is found. The tests without accounts of their own give
+/// other ones; the program always uses [`Rules::system`].
+pub(super) struct Rules {
+    #[cfg(windows)]
+    owners: Vec<String>,
+    #[cfg(windows)]
+    account_of: fn(&Path) -> io::Result<String>,
+    #[cfg(windows)]
+    account_above: fn(&Path) -> io::Result<String>,
+}
+
+/// Only Windows has these accounts: `ragon sandbox setup --elevated` does nothing elsewhere.
+#[cfg(not(windows))]
+impl Rules {
+    pub(super) fn system() -> Self {
+        Self {}
+    }
+
+    pub(super) fn account_of(&self, _profile: &Path) -> io::Result<String> {
+        Ok(String::new())
+    }
+
+    pub(super) fn account_above(&self, _home: &Path) -> io::Result<String> {
+        Ok(String::new())
+    }
+
+    pub(super) fn check(&self, _file: &File, _account: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub(super) fn close(&self, _file: &File, _account: &str) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Rules {
+    pub(super) fn system() -> Self {
+        Self { owners: MACHINE.map(str::to_string).to_vec(), account_of: windows::account_of, account_above: windows::account_above }
+    }
+
+    /// This process's account in every role, for tests in a folder that is no profile.
+    #[cfg(test)]
+    pub(super) fn this_account() -> Self {
+        let mut rules = Self::system();
+        rules.owners.extend(ragon_supervisor::windows_service::current_user_sid());
+        rules.account_of = |_| ragon_supervisor::windows_service::current_user_sid();
+        rules.account_above = rules.account_of;
+        rules
+    }
+
+    /// The account whose profile folder this is.
+    pub(super) fn account_of(&self, profile: &Path) -> io::Result<String> {
+        (self.account_of)(profile)
+    }
+
+    /// The account whose profile holds this `CODEX_HOME`, or else the one this program runs as.
+    pub(super) fn account_above(&self, home: &Path) -> io::Result<String> {
+        (self.account_above)(home)
+    }
+
+    /// Refuses `file` unless a trusted owner has it and nobody but `account` and the machine gets in.
+    pub(super) fn check(&self, file: &File, account: &str) -> io::Result<()> {
+        let (owner, entries) = windows::rights(file)?;
+        let owners: Vec<&str> = self.owners.iter().map(String::as_str).collect();
+        judge(&owner, entries.as_deref(), &owners, account).map_err(io::Error::other)
+    }
+
+    /// Gives `file` the rights that a setup gives its marker, whatever it had, and looks again.
+    pub(super) fn close(&self, file: &File, account: &str) -> io::Result<()> {
+        windows::set_rights(file, &format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{account})"))?;
+        self.check(file, account)
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::fs::File;
+    use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+    use std::ptr::null_mut;
+
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Foundation::PSID;
+    use windows_sys::Win32::Security::ACCESS_ALLOWED_ACE;
+    use windows_sys::Win32::Security::ACE_HEADER;
+    use windows_sys::Win32::Security::ACL;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+    use windows_sys::Win32::Security::Authorization::GetSecurityInfo;
+    use windows_sys::Win32::Security::Authorization::SDDL_REVISION_1;
+    use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
+    use windows_sys::Win32::Security::Authorization::SetSecurityInfo;
+    use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+    use windows_sys::Win32::Security::GetAce;
+    use windows_sys::Win32::Security::GetSecurityDescriptorDacl;
+    use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
+    use windows_sys::Win32::Security::PROTECTED_DACL_SECURITY_INFORMATION;
+    use windows_sys::Win32::Security::PSECURITY_DESCRIPTOR;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+
+    use super::Entry;
+
+    /// `ACCESS_ALLOWED_ACE_TYPE` and `ACCESS_DENIED_ACE_TYPE`, which have the same layout.
+    const ALLOW: u8 = 0;
+    const DENY: u8 = 1;
+    const PROFILES: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
+
+    /// A descriptor that the system allocated.
+    struct Descriptor(PSECURITY_DESCRIPTOR);
+
+    impl Drop for Descriptor {
+        fn drop(&mut self) {
+            // SAFETY: allocated by the system (or null), and freed once.
+            unsafe { LocalFree(self.0 as _) };
+        }
+    }
+
+    /// The account as `S-1-…`.
+    ///
+    /// # Safety
+    /// `sid` points to a valid SID.
+    unsafe fn text(sid: PSID) -> io::Result<String> {
+        let mut wide: *mut u16 = null_mut();
+        // SAFETY: the caller's SID is valid; the text ends with a zero, is read once and freed once.
+        unsafe {
+            if ConvertSidToStringSidW(sid, &mut wide) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let length = (0..).take_while(|&at| *wide.add(at) != 0).count();
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(wide, length));
+            LocalFree(wide as _);
+            Ok(text)
+        }
+    }
+
+    /// The owner of an open file and its access list, `None` when it has none.
+    pub(super) fn rights(file: &File) -> io::Result<(String, Option<Vec<Entry>>)> {
+        let (mut owner, mut list): (PSID, *mut ACL) = (null_mut(), null_mut());
+        let mut descriptor = Descriptor(null_mut());
+        // SAFETY: the handle is open and every out pointer valid; `owner` and `list` point into the
+        // descriptor, which lives to the end of this function.
+        let code = unsafe {
+            GetSecurityInfo(file.as_raw_handle() as _, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &mut owner, null_mut(), &mut list, null_mut(), &mut descriptor.0)
+        };
+        if code != 0 {
+            return Err(io::Error::from_raw_os_error(code as i32));
+        }
+        if owner.is_null() {
+            return Err(io::Error::other("it has no owner"));
+        }
+        // SAFETY: a valid SID inside the descriptor.
+        let owner = unsafe { text(owner)? };
+        if list.is_null() {
+            return Ok((owner, None));
+        }
+        let mut entries = Vec::new();
+        // SAFETY: the system returned a valid list. GetAce gives an entry inside it, whose header tells
+        // its kind; one that allows or denies has its rights and a valid SID. Others are not read.
+        unsafe {
+            for index in 0..u32::from((*list).AceCount) {
+                let mut entry = null_mut();
+                if GetAce(list, index, &mut entry) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let kind = (*entry.cast::<ACE_HEADER>()).AceType;
+                if kind != ALLOW && kind != DENY {
+                    entries.push(Entry::Other(kind));
+                    continue;
+                }
+                let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+                let (sid, rights) = (text(std::ptr::addr_of_mut!((*entry).SidStart).cast())?, (*entry).Mask);
+                entries.push(if kind == ALLOW { Entry::Allow(sid, rights) } else { Entry::Deny(sid, rights) });
+            }
+        }
+        Ok((owner, Some(entries)))
+    }
+
+    /// Replaces the access list of an open file, and lets it inherit nothing.
+    pub(super) fn set_rights(file: &File, sddl: &str) -> io::Result<()> {
+        let sddl: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+        let mut descriptor = Descriptor(null_mut());
+        let (mut present, mut list, mut defaulted) = (0, null_mut(), 0);
+        // SAFETY: the text ends with a zero, the handle is open, every out pointer is valid, and the
+        // list points into the descriptor, which lives to the end of this function.
+        let code = unsafe {
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut descriptor.0, null_mut()) == 0
+                || GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut list, &mut defaulted) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if present == 0 || list.is_null() {
+                return Err(io::Error::other("no access list could be made for it"));
+            }
+            SetSecurityInfo(file.as_raw_handle() as _, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, null_mut(), null_mut(), list, null_mut())
+        };
+        if code == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(code as i32)) }
+    }
+
+    /// Where a folder really is, for a comparison with another one.
+    fn place(folder: &Path) -> io::Result<String> {
+        let folder = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(folder)?;
+        Ok(super::super::place(&folder)?.to_lowercase())
+    }
+
+    /// The people's profiles that Windows lists, as account and folder. Windows writes their folders out
+    /// in full; one it names by a variable, as it does for its own services, is not looked for.
+    fn profiles() -> io::Result<Vec<(String, String)>> {
+        let list = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(PROFILES)?;
+        let mut found = Vec::new();
+        for sid in list.enum_keys() {
+            let sid = sid?;
+            let person = ["S-1-5-21-", "S-1-12-1-"].iter().any(|start| sid.starts_with(start));
+            // `<sid>.bak` is a record that Windows itself no longer uses.
+            if !person || sid.contains('.') {
+                continue;
+            }
+            let folder: io::Result<String> = list.open_subkey(&sid)?.get_value("ProfileImagePath");
+            if let Some(place) = folder.ok().and_then(|folder| place(Path::new(&folder)).ok()) {
+                found.push((sid, place));
+            }
+        }
+        Ok(found)
+    }
+
+    fn listed(profiles: &[(String, String)], folder: &Path) -> io::Result<Option<String>> {
+        let here = place(folder)?;
+        let mut accounts = profiles.iter().filter(|(_, profile)| *profile == here).map(|(sid, _)| sid.clone());
+        match (accounts.next(), accounts.next()) {
+            (Some(_), Some(_)) => Err(io::Error::other("Windows lists its profile folder for two accounts")),
+            (account, _) => Ok(account),
+        }
+    }
+
+    pub(super) fn account_of(profile: &Path) -> io::Result<String> {
+        listed(&profiles()?, profile)?.ok_or_else(|| io::Error::other("Windows lists its profile folder for no account"))
+    }
+
+    pub(super) fn account_above(home: &Path) -> io::Result<String> {
+        let profiles = profiles()?;
+        for above in home.canonicalize()?.ancestors() {
+            if let Some(account) = listed(&profiles, above)? {
+                return Ok(account);
+            }
+        }
+        ragon_supervisor::windows_service::current_user_sid()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALICE: &str = "S-1-5-21-1-2-3-1001";
+    const SANDBOX: &str = "S-1-5-21-1-2-3-1009";
+    const ALL: u32 = 0x001f_01ff;
+    const READ: u32 = 0x0012_0089;
+
+    fn allow(sid: &str, rights: u32) -> Entry {
+        Entry::Allow(sid.to_string(), rights)
+    }
+
+    fn judged(owner: &str, more: &[Entry]) -> Result<(), String> {
+        let own = [allow(MACHINE[1], ALL), allow(MACHINE[0], ALL), allow(ALICE, ALL)];
+        judge(owner, Some(&[more, &own].concat()), &MACHINE, ALICE)
+    }
+
+    #[test]
+    fn a_setups_own_files_pass() {
+        assert_eq!(judged(MACHINE[0], &[]), Ok(()));
+        assert_eq!(judged(MACHINE[1], &[]), Ok(()));
+        // The passwords' folder keeps the sandbox accounts out, whatever a folder above gives them.
+        let kept_out = Entry::Deny(SANDBOX.to_string(), 0x001f_01bf);
+        assert_eq!(judged(MACHINE[0], std::slice::from_ref(&kept_out)), Ok(()));
+        assert_eq!(judged(MACHINE[0], &[kept_out, allow(SANDBOX, READ)]), Ok(()));
+    }
+
+    #[test]
+    fn another_owner_another_reader_and_what_cannot_be_judged_do_not_pass() {
+        assert!(judged(ALICE, &[]).is_err());
+        assert!(judged(SANDBOX, &[]).is_err());
+        assert!(judge(MACHINE[0], None, &MACHINE, ALICE).is_err());
+        assert!(judged(MACHINE[0], &[Entry::Other(9)]).is_err());
+        let (partly, someone_else) = (Entry::Deny(SANDBOX.to_string(), 1), Entry::Deny("S-1-1-0".to_string(), ALL));
+        for more in [vec![allow(SANDBOX, READ)], vec![allow("S-1-1-0", 1)], vec![partly, allow(SANDBOX, READ)], vec![someone_else, allow(SANDBOX, READ)], vec![allow(SANDBOX, READ), Entry::Deny(SANDBOX.to_string(), ALL)]] {
+            assert!(judged(MACHINE[0], &more).is_err(), "{more:?}");
+        }
+    }
+}

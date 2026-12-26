@@ -10,12 +10,15 @@
 //!
 //! What the launcher does, without a Codex patch: it runs an elevated setup as a child, and when it
 //! succeeds, writes the new passwords file into the `.sandbox-secrets` of every user on this PC who
-//! already has one (their `~\.ragon`), in place, so that file keeps its own ACL. Nobody who
-//! had not set up learns the passwords: only files that exist are rewritten, and only when they
-//! name the same two accounts. Each file is opened once, and that one open file is checked, read and
-//! written: a file reached through a link or junction, or with a second name, is refused, so a user
-//! cannot point the administrator's write somewhere else, not even between the check and the write. A `CODEX_HOME` outside `~\.ragon`
-//! is not found; such a user runs setup again.
+//! already has one (their `~\.ragon`), in place. Nobody who had not set up learns the passwords: only
+//! files that an administrator's setup made are rewritten, which their owner and their access list say
+//! (`sandbox_share/rights.rs`), and only when they name the same two accounts. The new setup's own files
+//! are asked the same before they are read. Each file is opened once, and that one open file is checked,
+//! read and written: a file reached through a link or junction, or with a second name, is refused, so a
+//! user cannot point the administrator's write somewhere else, not even between the check and the write.
+//! What is written gets its access list from here, not from what lay there: the system, the
+//! administrators and the account whose profile it is. A `CODEX_HOME` outside `~\.ragon` is not found;
+//! such a user runs setup again.
 //!
 //! The accounts' network filters are the machine's too, and each user's `.sandbox\setup_marker.json`
 //! says which ones that user's Codex believes in place. So the new settings go into the marker first:
@@ -30,6 +33,10 @@ use std::io::Seek;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+
+use rights::Rules;
+
+mod rights;
 
 /// Set for the child the launcher runs the setup as, so the child does not wrap itself again.
 pub const CHILD_ENV: &str = "DREAMFERENCE_RAGON_SANDBOX_SETUP_CHILD";
@@ -69,19 +76,30 @@ fn accounts(text: &[u8]) -> Option<(String, String)> {
     Some((name("offline")?, name("online")?))
 }
 
-/// Another user's file, opened once: what was checked is what is read and written, whatever its name
+/// A setup's file, opened once: what was checked is what is read and written, whatever its name
 /// comes to mean meanwhile.
 struct Held {
     path: PathBuf,
     file: File,
+    /// Whose it is.
+    account: String,
+}
+
+/// What a file is opened for. One that is written is open to nobody else at the same time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    Reading,
+    Writing,
 }
 
 impl Held {
-    /// The file at `below` in `profiles`, or `None` when there is none. An error when it is not a plain
-    /// file of that place alone: reached through a link, known by a second name, or not to be told.
-    fn open(profiles: &Path, below: &Path) -> io::Result<Option<Self>> {
-        let Some(file) = open_below(profiles, below)? else { return Ok(None) };
-        Ok(Some(Self { path: profiles.join(below), file }))
+    /// `account`'s file at `below` in `folder`, or `None` when there is none. An error when it is not a
+    /// plain file of that place alone (reached through a link, known by a second name, or not to be
+    /// told), or not one that a setup made for that account alone. Nothing in it was read by then.
+    fn open(rules: &Rules, folder: &Path, below: &Path, account: &str, what_for: For) -> io::Result<Option<Self>> {
+        let Some(file) = open_below(folder, below, what_for)? else { return Ok(None) };
+        rules.check(&file, account)?;
+        Ok(Some(Self { path: folder.join(below), file, account: account.to_string() }))
     }
 
     fn read(&mut self) -> io::Result<Vec<u8>> {
@@ -91,12 +109,13 @@ impl Held {
         Ok(text)
     }
 
-    /// Replaces the text in place, so the file keeps its ACL.
-    fn write(&mut self, text: &[u8]) -> io::Result<()> {
+    /// Replaces the text in place, after the access list.
+    fn write(&mut self, rules: &Rules, text: &[u8]) -> io::Result<()> {
         #[cfg(test)]
         if let Some(meanwhile) = MEANWHILE.get() {
             meanwhile(&self.path);
         }
+        rules.close(&self.file, &self.account)?;
         self.file.set_len(0)?;
         self.file.rewind()?;
         self.file.write_all(text)
@@ -105,16 +124,20 @@ impl Held {
 
 /// Opens each folder from the one before it, so that no link is followed on the way.
 #[cfg(unix)]
-fn open_below(profiles: &Path, below: &Path) -> io::Result<Option<File>> {
+fn open_below(folder: &Path, below: &Path, what_for: For) -> io::Result<Option<File>> {
     use std::os::fd::AsRawFd;
     use std::os::fd::FromRawFd;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
-    let mut here = File::open(profiles)?;
+    let mut here = File::open(folder)?;
     let mut parts = below.iter().peekable();
     while let Some(part) = parts.next() {
         let name = std::ffi::CString::new(part.as_bytes())?;
-        let kind = if parts.peek().is_some() { libc::O_RDONLY | libc::O_DIRECTORY } else { libc::O_RDWR | libc::O_NONBLOCK };
+        let kind = match what_for {
+            _ if parts.peek().is_some() => libc::O_RDONLY | libc::O_DIRECTORY,
+            For::Reading => libc::O_RDONLY | libc::O_NONBLOCK,
+            For::Writing => libc::O_RDWR | libc::O_NONBLOCK,
+        };
         // SAFETY: an open folder and a NUL-terminated name.
         let next = unsafe { libc::openat(here.as_raw_fd(), name.as_ptr(), kind | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
         if next < 0 {
@@ -131,30 +154,43 @@ fn open_below(profiles: &Path, below: &Path) -> io::Result<Option<File>> {
     Ok(Some(here))
 }
 
-/// Opens the file so that nobody else can write, move or delete it, then asks Windows where it is.
+/// Opens the file so that nobody else can write, move or delete it, nor read it while it is written,
+/// then asks Windows where it is.
 #[cfg(windows)]
-fn open_below(profiles: &Path, below: &Path) -> io::Result<Option<File>> {
+fn open_below(folder: &Path, below: &Path, what_for: For) -> io::Result<Option<File>> {
     use std::os::windows::fs::MetadataExt;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
     use windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_READ;
+    use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_WRITE;
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
     use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(profiles.join(below));
+    use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
+    let (access, share) = match what_for {
+        For::Reading => (FILE_GENERIC_READ, FILE_SHARE_READ),
+        For::Writing => (FILE_GENERIC_READ | FILE_GENERIC_WRITE | WRITE_DAC, 0),
+    };
+    let open = || std::fs::OpenOptions::new().access_mode(access).share_mode(share).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(folder.join(below));
+    let mut opened = open();
+    // Another program may be reading it just now: that user's own ragon, or a virus scanner.
+    for _ in 0..20 {
+        if !matches!(&opened, Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        opened = open();
+    }
     let file = match opened {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             // Not there, unless a link on the way leads nowhere just now.
-            let mut here = profiles.to_path_buf();
+            let mut here = folder.to_path_buf();
             for part in below {
                 here.push(part);
                 match std::fs::symlink_metadata(&here) {
@@ -177,7 +213,7 @@ fn open_below(profiles: &Path, below: &Path) -> io::Result<Option<File>> {
     if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0 || info.nNumberOfLinks != 1 {
         return Err(io::Error::other("it is not a plain file with one name"));
     }
-    let folder = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(profiles)?;
+    let folder = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(folder)?;
     if place(&file)?.to_lowercase() != Path::new(&place(&folder)?).join(below).to_string_lossy().to_lowercase() {
         return Err(io::Error::other("it is reached through a link"));
     }
@@ -199,28 +235,40 @@ fn place(file: &File) -> io::Result<String> {
     }
 }
 
-/// The other users' passwords files under `profiles` (each `<profile>\.ragon\…`) that name the
-/// same accounts as `source`, held open, and a line for each that cannot be used. Skips `source_home`.
-fn targets(profiles: &Path, source_home: &Path, source: &[u8]) -> (Vec<Held>, Vec<String>) {
+/// `<home>` and the way to one of its files.
+fn below(home: &Path, file: [&str; 2]) -> PathBuf {
+    file.iter().fold(home.to_path_buf(), |path, part| path.join(part))
+}
+
+/// The other users' passwords files there are under `profiles` (each `<profile>\.ragon\…`), as the
+/// profile's name. Skips `source_home`.
+fn others(profiles: &Path, source_home: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(profiles) else { return Vec::new() };
+    let source = below(source_home, SECRETS_FILE);
+    let file = |profile: &Path| below(&profiles.join(profile).join(".ragon"), SECRETS_FILE);
+    let mut found: Vec<PathBuf> = entries.flatten().map(|entry| PathBuf::from(entry.file_name())).collect();
+    found.retain(|profile| file(profile).is_file() && !same_file(&file(profile), &source));
+    found.sort();
+    found
+}
+
+/// Those of `others` that name the same accounts as `source`, held open, and a line for each that
+/// cannot be used.
+fn targets(rules: &Rules, profiles: &Path, others: &[PathBuf], source: &[u8]) -> (Vec<Held>, Vec<String>) {
     let (mut found, mut failed) = (Vec::new(), Vec::new());
     let Some(wanted) = accounts(source) else { return (found, failed) };
-    let source_file = SECRETS_FILE.iter().fold(source_home.to_path_buf(), |path, part| path.join(part));
-    let Ok(entries) = std::fs::read_dir(profiles) else { return (found, failed) };
-    for entry in entries.flatten() {
-        let below = SECRETS_FILE.iter().fold(Path::new(&entry.file_name()).join(".ragon"), |path, part| path.join(part));
-        let path = profiles.join(&below);
-        if !path.is_file() || same_file(&path, &source_file) {
-            continue;
-        }
-        let text = Held::open(profiles, &below).and_then(|held| held.map(|mut held| Ok((held.read()?, held))).transpose());
+    for profile in others {
+        let below = below(&profile.join(".ragon"), SECRETS_FILE);
+        let text = rules
+            .account_of(&profiles.join(profile))
+            .and_then(|account| Held::open(rules, profiles, &below, &account, For::Writing))
+            .and_then(|held| held.map(|mut held| Ok((held.read()?, held))).transpose());
         match text {
             Ok(Some((text, held))) if accounts(&text).as_ref() == Some(&wanted) => found.push(held),
             Ok(_) => {}
-            Err(err) => failed.push(format!("{}: {err}", path.display())),
+            Err(err) => failed.push(format!("{}: {err}", profiles.join(below).display())),
         }
     }
-    found.sort_by(|a, b| a.path.cmp(&b.path));
-    failed.sort();
     (found, failed)
 }
 
@@ -237,12 +285,11 @@ thread_local! {
     static MEANWHILE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
-/// Brings the marker in `home`, below `profiles`, up to the network settings of `source`, the marker of
+/// Brings `account`'s marker in `home`, below `profiles`, up to the network settings of `source`, the marker of
 /// the setup that just ran. A home without a marker needs none: its next command runs the setup anyway.
-fn share_network(source: Option<&serde_json::Value>, profiles: &Path, home: &Path) -> io::Result<()> {
-    let below = MARKER_FILE.iter().fold(home.to_path_buf(), |path, part| path.join(part));
+fn share_network(rules: &Rules, source: Option<&serde_json::Value>, profiles: &Path, home: &Path, account: &str) -> io::Result<()> {
     let why = |err: io::Error| io::Error::new(err.kind(), format!("its setup marker cannot be used: {err}"));
-    let Some(mut held) = Held::open(profiles, &below).map_err(why)? else { return Ok(()) };
+    let Some(mut held) = Held::open(rules, profiles, &below(home, MARKER_FILE), account, For::Writing).map_err(why)? else { return Ok(()) };
     let mut marker: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&held.read().map_err(why)?).map_err(|err| why(err.into()))?;
     let before = marker.clone();
     for field in NETWORK_FIELDS {
@@ -252,23 +299,47 @@ fn share_network(source: Option<&serde_json::Value>, profiles: &Path, home: &Pat
     if marker == before {
         return Ok(());
     }
-    held.write(&serde_json::to_vec_pretty(&marker)?)
+    held.write(rules, &serde_json::to_vec_pretty(&marker)?)
+}
+
+/// The passwords file and the marker that the setup in `codex_home` just made, both held and checked
+/// before either is read. `None` for one that is not there.
+fn just_made(rules: &Rules, codex_home: &Path) -> io::Result<[Option<Vec<u8>>; 2]> {
+    let account = rules.account_above(codex_home)?;
+    let open = |file: [&str; 2]| Held::open(rules, codex_home, &below(Path::new(""), file), &account, For::Reading);
+    let [mut passwords, mut marker] = [open(SECRETS_FILE)?, open(MARKER_FILE)?];
+    let read = |held: &mut Option<Held>| held.as_mut().map(Held::read).transpose();
+    Ok([read(&mut passwords)?, read(&mut marker)?])
 }
 
 /// Gives what the setup in `codex_home` just made to every other user under `profiles` set up before.
 /// Returns how many got it and a line for each that could not.
 pub fn share(profiles: &Path, codex_home: &Path) -> (usize, Vec<String>) {
-    let source_file = SECRETS_FILE.iter().fold(codex_home.to_path_buf(), |path, part| path.join(part));
-    let Ok(source) = std::fs::read(&source_file) else { return (0, Vec::new()) };
-    let marker_file = MARKER_FILE.iter().fold(codex_home.to_path_buf(), |path, part| path.join(part));
-    let marker = std::fs::read(marker_file).ok().and_then(|text| serde_json::from_slice(&text).ok());
+    share_by(&Rules::system(), profiles, codex_home)
+}
+
+fn share_by(rules: &Rules, profiles: &Path, codex_home: &Path) -> (usize, Vec<String>) {
+    let others = others(profiles, codex_home);
+    if others.is_empty() || !below(codex_home, SECRETS_FILE).exists() {
+        return (0, Vec::new());
+    }
+    let (source, marker) = match just_made(rules, codex_home) {
+        Ok([Some(source), marker]) => (source, marker),
+        Ok([None, _]) => return (0, Vec::new()),
+        // Nobody can be told what they need, so each of them hears it.
+        Err(err) => {
+            let line = |profile: &PathBuf| format!("{}: this setup's own files cannot be used: {err}", profiles.join(profile).join(".ragon").display());
+            return (0, others.iter().map(line).collect());
+        }
+    };
+    let marker = marker.and_then(|text| serde_json::from_slice(&text).ok());
     let mut written = 0;
-    let (found, mut failed) = targets(profiles, codex_home, &source);
+    let (found, mut failed) = targets(rules, profiles, &others, &source);
     for mut passwords in found {
         // `<home>/.sandbox-secrets/sandbox_users.json`.
         let home = passwords.path.ancestors().nth(SECRETS_FILE.len()).and_then(|home| home.strip_prefix(profiles).ok());
         let Some(home) = home.map(Path::to_path_buf) else { continue };
-        match share_network(marker.as_ref(), profiles, &home).and_then(|()| passwords.write(&source)) {
+        match share_network(rules, marker.as_ref(), profiles, &home, &passwords.account).and_then(|()| passwords.write(rules, &source)) {
             Ok(()) => written += 1,
             Err(err) => failed.push(format!("{}: {err}", passwords.path.display())),
         }
@@ -318,9 +389,22 @@ mod two_accounts;
 mod tests {
     use super::*;
 
+    /// These folders are no profiles, and on Windows whoever runs the tests may be no administrator:
+    /// here every file is that account's own. `two_accounts.rs` has the real owners and access lists.
+    fn rules() -> Rules {
+        #[cfg(windows)]
+        return Rules::this_account();
+        #[cfg(not(windows))]
+        Rules::system()
+    }
+
+    fn share(profiles: &Path, codex_home: &Path) -> (usize, Vec<String>) {
+        share_by(&rules(), profiles, codex_home)
+    }
+
     /// The files that would get the passwords.
     fn targets(profiles: &Path, source_home: &Path, source: &[u8]) -> Vec<PathBuf> {
-        super::targets(profiles, source_home, source).0.into_iter().map(|held| held.path).collect()
+        super::targets(&rules(), profiles, &others(profiles, source_home), source).0.into_iter().map(|held| held.path).collect()
     }
 
     fn args(text: &str) -> Vec<String> {
