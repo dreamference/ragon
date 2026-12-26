@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -269,3 +270,82 @@ def test_a_night_without_its_gate_is_open(tmp_path: Path) -> None:
 
 def verdict_each() -> dict[str, int]:
     return {effort: sum(name.endswith(effort) for name in GATE) for effort in ("low", "high")}
+
+
+def test_windows_lanes_expire_during_order_transfer(tmp_path: Path) -> None:
+    kit = Kit(tmp_path).make().started()
+    kit.facts(hold_s=2)
+    kit.good("ship")
+    program = tmp_path / "bin/scp"
+    first, *body = program.read_text().splitlines()
+    program.write_text(
+        "\n".join(
+            [
+                first,
+                "import sys, time",
+                "if any('.order.json' in x for x in sys.argv): time.sleep(4)",
+                *body,
+            ]
+        )
+    )
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    with subprocess.Popen(
+        [sys.executable, kit.home / "run.py", "block", "gate-1", "gate"], env=env
+    ) as driver:
+        end = time.monotonic() + 8
+        try:
+            while len(list(tmp_path.glob("box*/lane/label.txt"))) < 2:
+                assert driver.poll() is None and time.monotonic() < end
+                time.sleep(0.02)
+        finally:
+            driver.kill()
+    end = time.monotonic() + 4
+    while list(tmp_path.glob("box*/lane")):
+        assert time.monotonic() < end, "a lease survived local expiry"
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize("reason", ["missing engine", "full pipe"])
+def test_windows_owner_reaps_children_before_release(tmp_path: Path, reason: str) -> None:
+    kit = Kit(tmp_path).make()
+    kit.facts(hold_s=185, sample_s=0.1, last_question_s=0.1)
+    kit.good("ship")
+    home = tmp_path / "box0"
+    name = "gate-1"
+    if reason == "full pipe":
+        kit.script(
+            home / "engine",
+            """#!{python}
+import json, time
+print(json.dumps(dict(state="loaded")), flush=True)
+print(json.dumps(dict(state="up")), flush=True)
+time.sleep(240)
+""",
+        )
+    else:
+        (home / "engine").unlink()
+    pid_file = tmp_path / "sampler.pid"
+    kit.script(
+        tmp_path / "bin/sampler",
+        "#!{python}\nimport os, time\nfrom pathlib import Path\n"
+        f"Path({str(pid_file)!r}).write_text(str(os.getpid()))\ntime.sleep(240)\n",
+    )
+    dump(home / "gate.jsonl", [{"id": "large", "tokens": [12000] * 30000, "max_new": 4}])
+    (home / f"{name}.order.json").write_text(
+        json.dumps({"block": name, "set": "gate", "run": "r", "hold": "h", "ask": ["large"]})
+    )
+    stage = [sys.executable, home / "stage.py"]
+    subprocess.run([*stage, "lock", "0", f"quality-{name}"], check=True, timeout=5)
+    with subprocess.Popen([*stage, "run", "0", name, "0"], start_new_session=True) as proc:
+        try:
+            proc.wait(timeout=15)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+    assert not (home / "lane").exists()
+    if reason == "full pipe":
+        assert '"ask": "large"' in (home / "records/gate-1/0/lines.jsonl").read_text()
+        assert pid_file.exists()
+    if pid_file.exists():
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), 0)
