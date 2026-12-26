@@ -1,7 +1,7 @@
 """Advisory whole-file locks that import on every platform: `fcntl` on POSIX, `msvcrt` on Windows."""
 
 import errno
-from typing import IO, Any
+from typing import IO, Any, Final
 
 try:  # POSIX only
     import fcntl
@@ -12,6 +12,10 @@ try:  # Windows only
     import msvcrt
 except ImportError:  # POSIX
     msvcrt = None  # type: ignore[assignment]
+
+
+# What Windows answers for a region another handle has locked; `LK_LOCK` gives up with the second.
+HELD: Final[tuple[int | None, ...]] = (errno.EACCES, errno.EDEADLK, None)
 
 
 class FileLock:
@@ -31,7 +35,9 @@ class FileLock:
             wait: Block until the lock is free; when False raise `BlockingIOError` if it is held.
 
         Raises:
-            BlockingIOError: `wait` is False and another process holds the lock.
+            BlockingIOError: `wait` is False and another process holds the lock. Windows has one
+                answer for that and for a file it denies, so a caller that asks again needs an end.
+            OSError: The file cannot be locked at all.
             RuntimeError: The platform has neither `fcntl` nor `msvcrt`.
         """
         if fcntl is not None:
@@ -44,7 +50,7 @@ class FileLock:
             handle.seek(0)
             msvcrt.locking(handle.fileno(), mode, 1)
         except OSError as error:
-            if wait:
+            if wait or error.errno not in HELD:
                 raise
             raise BlockingIOError(errno.EWOULDBLOCK, str(error)) from error
 
