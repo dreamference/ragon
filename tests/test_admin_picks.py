@@ -36,7 +36,6 @@ JOB = "20261224-0130-0ab"
 ABSENT = "not-in-any-list"
 PICK = "pick:"
 NEEDED = {
-    "node.power-config.plug": {"plug": "rack", "kind": "shelly", "channel": 1, "generation": 2},
     "node.power-config.node": {"name": PEER, "plug": "rack"},
     "node.sync-model": {"name": PEER, "model": "org/big"},
     "adapter.train": {"name": "tidy", "repo": "team/app"},
@@ -149,12 +148,6 @@ REACH: list[tuple[str, dict[str, Any], str, Any]] = [
     ("node.fetch", {"job": JOB}, "job", JOB),
     ("node.sync-model", {"name": PEER, "model": "org/big"}, "model", "org/big"),
     ("node.power-cycle", {"name": PEER, "offSeconds": 20, "waitMinutes": 10}, "name", PEER),
-    (
-        "node.power-config.plug",
-        {**NEEDED["node.power-config.plug"], "host": "rack"},
-        "host",
-        "plug-1.lan",
-    ),
     ("node.power-config.node", {"name": PEER, "plug": "rack"}, "plug", "rack"),
     ("node.primary", {"primaryId": PEER}, "primary_id", PEER),
     ("node.migrate", {"secondary": [PEER]}, "secondaries", [PEER]),
@@ -198,6 +191,34 @@ def test_a_value_of_the_offered_list_reaches_its_command(
     answer = _send(action, inputs)
     assert answer["ok"] is True, answer
     assert [getattr(call, attribute) for call in reached] == [value]
+
+
+def test_the_first_plug_is_added_by_its_typed_host(monkeypatch, tmp_path):
+    """There was no saved plug to pick a host from, so none could ever be added (#4272)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    plug = {"plug": "rack", "kind": "shelly", "channel": 1, "generation": 2}
+    assert NodePowerSettings.load()["plugs"] == {}
+    for host in ("http://plug-1.lan", "plug-1.lan/relay", "plug 1", "-plug", "", "../plug"):
+        refused = _send("node.power-config.plug", {**plug, "host": host})
+        assert refused["ok"] is False and refused["refused"] == "inputs", (host, refused)
+    assert NodePowerSettings.load()["plugs"] == {}
+    answer = _send("node.power-config.plug", {**plug, "host": "plug-1.lan"})
+    assert answer["ok"] is True, answer
+    assert NodePowerSettings.load()["plugs"]["rack"]["host"] == "plug-1.lan"
+    # A host that has the name of a saved plug is still that host.
+    assert _send("node.power-config.plug", {**plug, "plug": "shelf", "host": "rack"})["ok"] is True
+    assert NodePowerSettings.load()["plugs"]["shelf"]["host"] == "rack"
+
+
+def test_a_plug_that_another_node_reaches_is_named(node):
+    """Only the node in `via` has that plug saved; a plug of this node must still exist (#4272)."""
+    given = {"name": PEER, "plug": "cellar"}
+    assert _send("node.power-config.node", given)["ok"] is False
+    assert NodePowerSettings.load()["nodes"] == {}
+    answer = _send("node.power-config.node", {**given, "via": PEER})
+    assert answer["ok"] is True, answer
+    assert NodePowerSettings.load()["nodes"] == {PEER: {"plug": "cellar", "via": PEER}}
 
 
 def test_a_list_that_cannot_be_read_refuses_the_pick(node, reached, monkeypatch):

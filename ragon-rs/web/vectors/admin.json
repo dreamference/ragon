@@ -33,9 +33,6 @@
     ],
     "backup.destinations": [
       "backup-share"
-    ],
-    "power.plugs": [
-      "plug-one"
     ]
   },
   "cases": [

@@ -95,7 +95,7 @@ COMMANDS: list[tuple[str, str, dict[str, Any], dict[str, Any], list[str]]] = [
         "power-config:plug",
         "node.power-config.plug",
         {"plug": "rack", "host": "plug-1.lan", "kind": "shelly", "channel": 1, "generation": 2},
-        {"power.plugs": ["plug-1.lan"]},
+        {},
         [
             "node",
             "power-config",
@@ -115,7 +115,7 @@ COMMANDS: list[tuple[str, str, dict[str, Any], dict[str, Any], list[str]]] = [
         "power-config:node",
         "node.power-config.node",
         {"name": "node-b", "plug": "rack", "via": "node-c"},
-        {**NODES, "power.plugs": ["rack"]},
+        NODES,
         ["node", "power-config", "node", "node-b", "--plug", "rack", "--via", "node-c"],
     ),
     # Night Shift
