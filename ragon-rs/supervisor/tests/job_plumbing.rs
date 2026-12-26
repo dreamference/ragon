@@ -252,6 +252,64 @@ fn new_job_flags_report_their_own_errors() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Leaves a command nothing of its caller's Git: no `GIT_*` variable, no user or system configuration.
+fn without_callers_git(cmd: &mut Command, home: &std::path::Path) {
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.env("HOME", home)
+        .env("XDG_CONFIG_HOME", home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+}
+
+/// The prune test below, run by a caller whose Git variables name another repository or a broken
+/// configuration, still passes and writes nothing there.
+#[test]
+fn server_job_prune_test_keeps_to_its_own_repository() {
+    let root = temp("prune-caller");
+    let control = root.join("control.git");
+    let mut init = Command::new("git");
+    init.args(["init", "--bare", "--quiet"]).arg(&control);
+    without_callers_git(&mut init, &root);
+    assert!(init.status().unwrap().success());
+    let broken = root.join("broken.gitconfig");
+    std::fs::write(&broken, "[broken\n").unwrap();
+
+    for (name, value) in [
+        ("GIT_COMMON_DIR", control.clone()),
+        ("GIT_OBJECT_DIRECTORY", control.join("objects")),
+        ("GIT_CONFIG_GLOBAL", broken),
+    ] {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "server_job_prune_removes_only_the_jobs_past_their_keep",
+            ])
+            .env(name, value)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "with {name}:\n{text}"
+        );
+        // `objects` holds only the empty `info` and `pack` that `init` made.
+        let written: Vec<_> = std::fs::read_dir(control.join("objects"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|n| n != "info" && n != "pack")
+            .collect();
+        assert!(
+            written.is_empty(),
+            "with {name}, written to the caller's repository: {written:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// `server job prune` removes what is past its keep (the record folder and the job's refs in its
 /// repository), prints those ids, and leaves every other job alone, however old.
 #[test]
@@ -259,7 +317,9 @@ fn server_job_prune_removes_only_the_jobs_past_their_keep() {
     let root = temp("prune-verb");
     let repo = root.join("repos").join("app.git");
     let git = |args: &[&str]| {
-        let out = Command::new("git")
+        let mut cmd = Command::new("git");
+        without_callers_git(&mut cmd, &root);
+        let out = cmd
             .arg("--git-dir")
             .arg(&repo)
             .args(args)
@@ -321,8 +381,15 @@ fn server_job_prune_removes_only_the_jobs_past_their_keep() {
     }
 
     let dir = root.display().to_string();
-    let (code, out, err) = job(&["prune", "--jobs-dir", &dir], &[], &[]);
-    assert_eq!(code, 0, "{err}");
+    let mut prune = Command::new(SUPERVISOR);
+    prune.args(["server", "job", "prune", "--jobs-dir", &dir]);
+    without_callers_git(&mut prune, &root);
+    let pruned = prune.output().unwrap();
+    let (out, err) = (
+        String::from_utf8_lossy(&pruned.stdout),
+        String::from_utf8_lossy(&pruned.stderr),
+    );
+    assert_eq!(pruned.status.code(), Some(0), "{err}");
     let mut removed: Vec<&str> = out.lines().collect();
     removed.sort_unstable();
     assert_eq!(removed, ["20150101-0000-001", "20150101-0000-002"], "{err}");
