@@ -477,4 +477,34 @@ mod tests {
         assert_eq!(words(&found[0].1).unwrap(), ["/a", "--b"]);
         assert_eq!(found[1], ("User".into(), "x".into()));
     }
+
+    #[test]
+    fn a_lock_with_another_name_is_given_to_no_unit() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            generations: root.path().join("generations"),
+            state: root.path().join("state"),
+            install_lock: root.path().join("install.lock"),
+            reserve_bytes: 0,
+            old: vec![crate::Old::new(root.path().join("old"), "client")],
+        };
+        let units = root.path().join("units");
+        fs::create_dir_all(&units).unwrap();
+        let program = root.path().join("old/ragon");
+        let text = format!("[Service]\nExecStart={}\n", program.display());
+        fs::write(units.join("x.service"), text).unwrap();
+        let folders = [UnitFolder {
+            drop_ins: units.clone(),
+            units,
+            home: root.path().into(),
+            runs: Runs::Anybody,
+        }];
+        let units = Units {
+            layout: &layout,
+            rescue: &root.path().join("ragon-rescue"),
+            folders: &folders,
+        };
+        let lock = lock_file(&layout.state, "user.x.service");
+        files::only_one_name_is_given(&lock, || units.guard());
+    }
 }
