@@ -37,17 +37,19 @@ A 3 % margin therefore needs about 465 pairs before a true loss of 3 % is caught
 1. **Whole or not at all.** Each box writes a list of its record files (bytes, lines, SHA-256) when its program has ended, and the list's own hash goes into the ledger. A block whose files do not match is not taken and the set stays OPEN until it is copied again.
 2. **The same pack before and after.** Every file of the half is hashed against the manifest, and the manifest against the pin, before the first block and after the last. Each block also records names, sizes and times of the files at its start and its end. A block counts only between two good readings with the same names, sizes and times.
 3. **The same program**, by its hash on both boxes before and after each block, with exactly the options of this kit.
-4. **Every answer is one that was asked** in that block, for the prompt with the recorded hash; it has one digest for each token and an end that fits its length and limit; its times are positive and fit between question and answer.
+4. **Every answer is one that was asked** in that block, for the prompt with the recorded hash, and the question that was sent is the sealed one, byte for byte; it has one digest for each token and an end that fits its length and limit; its times are positive and fit between question and answer.
 5. **Repeats.** All of this is checked for every answer before a repeat is dropped, and a repeated question must get the same tokens and digests again.
 6. **A load is seen only by the program's own line.** If the line does not come in time, the block has no answers and is asked again.
 7. **A refusal for memory** (exit code 75 before the load) is no run and no fault. A lost link costs the running answer, which is asked again. Any other error, and a program that ends by itself at any other time, is a FAIL.
 8. **A block name, a run and a hold are used once.** A started block without an end is a FAIL until its end is known. What a killed block left is listed as broken: its answers do not count, and are still compared with the repeats.
-9. **Memory is sampled from before the load to the end.** Peaks are reported, not judged; without samples the set stays OPEN.
+9. **Memory is sampled from before the load to the end.** A sample counts when all its numbers are finite and not negative; a line without them is a gap. A block with too few counted samples keeps the set OPEN. Peaks are reported, not judged.
 
 Speed is reported without a minimum.
 
-10. **More reference answers** may be added later. They come from the same program with the same options, and the new file repeats at least 10 recorded answers bit for bit, or the night is a FAIL.
+10. **More reference answers** may be added later. They come from the same program with the same options, and the new file repeats at least 10 recorded answers bit for bit, or the night is a FAIL. Every row of every reference file is checked for itself before it is paired: its question, its program and checkpoint, one digest for each token, its end, and no other row for the same question with other tokens.
 11. **The sealed files only.** Questions, references, right answers and programs are the ones in `MANIFEST`; with any other or added reference file nothing is asked and the verdict is FAIL.
+12. **Both sets together.** The night says PASS only when the gate, judged again at that moment with the same program and pack, says PASS. A LOSS of the night is said in any case.
+13. **The ledger** is written line by line. A cut last line is a run that was interrupted: OPEN until it is mended. A damaged line before the last is a FAIL.
 
 ## 4. Time
 
