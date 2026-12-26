@@ -636,10 +636,15 @@ def test_geckodriver_waits_for_status_and_retries_a_taken_port(tmp_path, monkeyp
         pass
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin", reason="ragon browser pair is not available on macOS yet"
+)
 def test_the_pair_command_pairs_with_a_real_firefox(tmp_path, built_example):
     # `ragon browser pair` and nothing else of a session: it needs no turn channel.
     built = os.environ.get("RAGON_BIN")
     if not built:
+        if os.environ.get("RAGON_REQUIRE_BUILT") == "1":
+            pytest.fail("RAGON_REQUIRE_BUILT=1: set RAGON_BIN to a built ragon")
         pytest.skip("set RAGON_BIN to a built ragon")
     binary = built_example(built)
     package = build_ff.build(tmp_path / "zip")[0]
