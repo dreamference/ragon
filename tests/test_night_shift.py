@@ -4302,7 +4302,9 @@ def test_test_timeout_stops_a_task_s_test_run_and_says_so(setup, tmp_path, monke
     try:
         run.run()
         after = NightShiftQueue.read(setup["night"], record["id"])
-        assert after["result"]["test_result"].startswith("timed out"), after["result"]["test_result"]
+        assert after["result"]["test_result"].startswith("timed out"), after["result"][
+            "test_result"
+        ]
         assert beat.stat().st_size > 0, "the test command never started"
         beats = beat.stat().st_size
         time.sleep(2)
