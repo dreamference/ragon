@@ -37,8 +37,8 @@ export class WaitingRequests {
   /** What each change or command said last, by thread, turn and item; null when it could not be read. */
   private readonly items = new Map<string, Evidence | null>();
 
-  /** `folderOf`: the folder the server named for a thread, or null. */
-  constructor(private readonly folderOf: (thread: string) => string | null) {}
+  /** `folderOf`: the folder the server named for a thread, or null. `windows`: the server's paths are Windows paths. */
+  constructor(private readonly folderOf: (thread: string) => string | null, private readonly windows: boolean) {}
 
   get size(): number {
     return this.requests.size;
@@ -72,7 +72,7 @@ export class WaitingRequests {
     }
     const evidence = (thread && turn && item && this.items.get(JSON.stringify([thread, turn, item]))) || undefined;
     const arrival = randomUUID();
-    this.requests.set(key, { arrival, method, params, thread, turn, item, call, evidence, folder: this.folderOf(thread), over: false });
+    this.requests.set(key, { arrival, method, params, thread, turn, item, call, evidence, folder: this.folderOf(thread), windows: this.windows, over: false });
     return arrival;
   }
 
@@ -140,7 +140,7 @@ export class WaitingRequests {
     if (type === "commandExecution") return typeof command === "string" ? { command } : null;
     if (type !== "fileChange") return undefined;
     const files = shownChanges(changes, "with texts");
-    return files && { changes: files, resolved: resolvesAll(files, this.folderOf(thread)) };
+    return files && { changes: files, resolved: resolvesAll(files, this.folderOf(thread), this.windows) };
   }
 
   /** A message that does not say whose item it is about may be about any that fits; an empty name is any. */

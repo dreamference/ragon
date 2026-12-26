@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
 import { shownChanges, type ShownChange } from "../../../desktop/shared/shown-changes";
-import { FILE_CHANGE, offeredFileAnswers, REFUSING, resolves, wholeFileRequest } from "./answers";
+import { FILE_CHANGE, fileNamed, offeredFileAnswers, REFUSING, wholeFileRequest } from "./answers";
 import { diffPathKey, type DiffDocuments, type ShownProposal } from "./diff";
 import { fillText } from "./strings";
 
@@ -96,7 +96,7 @@ function dirtyFiles(): Map<string, vscode.Uri> {
 }
 
 /** What the changes of an item touch, or null when the host cannot tell. */
-function parseChanges(raw: unknown, cwd: string | null): Change[] | null {
+function parseChanges(raw: unknown, cwd: string | null, windows: boolean): Change[] | null {
   if (!Array.isArray(raw) || !raw.length) return null;
   const changes: Change[] = [];
   for (const value of raw) {
@@ -104,9 +104,8 @@ function parseChanges(raw: unknown, cwd: string | null): Change[] | null {
     const kind = record(entry?.kind);
     const move = kind?.move_path ?? kind?.movePath ?? null;
     if (typeof entry?.path !== "string" || (move !== null && typeof move !== "string")) return null;
-    const files = [entry.path, move ?? entry.path];
-    if (!files.every((file) => resolves(file, cwd))) return null;
-    const [source, target] = files.map((file) => path.resolve(cwd ?? "", file));
+    const [source, target] = [entry.path, move ?? entry.path].map((file) => fileNamed(file, cwd, windows));
+    if (source === null || target === null) return null;
     const plain = (kind?.type === "add" || (kind?.type === "update" && move === null)) && Boolean(entry.diff);
     changes.push({ source, target, plain });
   }
@@ -123,6 +122,8 @@ export class ApprovalSession {
     private readonly send: (answer: { id: RequestId; result: { decision: string }; seen: { method: string; params: unknown; arrival: unknown; item: { changes: ShownChange[] } | null } }) => Promise<void>,
     private readonly documents: DiffDocuments,
     private readonly changed: () => void,
+    /** The child's paths are Windows paths. */
+    private readonly windows: boolean,
   ) {}
 
   get waiting(): boolean {
@@ -172,7 +173,7 @@ export class ApprovalSession {
     if (typeof id !== "string") return;
     const key = itemKey(turn, id);
     const raw = patch ? params.changes : item?.changes;
-    const changes = parseChanges(raw, this.placeOf(params.threadId));
+    const changes = parseChanges(raw, this.placeOf(params.threadId), this.windows);
     const digest = createHash("sha256").update(JSON.stringify(raw) ?? "").digest("hex");
     if (this.items.get(key)?.digest !== digest) this.outdate(key);
     this.items.delete(key);
