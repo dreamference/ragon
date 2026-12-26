@@ -1067,8 +1067,13 @@ impl FileState {
             let meta = std::fs::metadata(path)?;
             let (changed, id) = changed_and_id(path, &meta)?;
             Ok(FileState {
-                written: meta.modified()?,
-                changed,
+                written: std::time::UNIX_EPOCH
+                    + step(
+                        meta.modified()?
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default(),
+                    ),
+                changed: step(changed),
                 len: meta.len(),
                 id,
             })
@@ -1078,11 +1083,6 @@ impl FileState {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err),
         }
-    }
-
-    /// Whether a change right now could get the time that this state has.
-    fn is_fresh(&self, now: std::time::Duration) -> bool {
-        now.abs_diff(self.changed) < CLOCK_TICK
     }
 
     /// Whether a folder above a watched one is the one it was and was not moved meanwhile. What comes
@@ -1100,8 +1100,85 @@ impl FileState {
     }
 }
 
-/// The longest step of the clock that file systems take their times from.
-const CLOCK_TICK: std::time::Duration = std::time::Duration::from_millis(10);
+/// How long [`Open::now`] waits for a file system's clock to go on. No proof of anything: a clock that
+/// has not moved by then leaves the session not open.
+const CLOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// A time as the file system keeps it. Only a test makes its steps longer, as some disks have them.
+fn step(time: std::time::Duration) -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(step) = tests::CLOCK_STEP.with(std::cell::Cell::get) {
+        return std::time::Duration::from_secs(time.as_secs() / step * step);
+    }
+    time
+}
+
+/// The time that a change in the disk `disk` gets now, as that disk keeps it: of a file made for the
+/// question. On Linux it is one without a name in one of `folders`, which leaves nothing behind; else
+/// one in a folder of [`clock_folders`], never in one of `folders` that are `watched`.
+fn clock_of(
+    disk: u64,
+    folders: &[(PathBuf, u64)],
+    watched: &[PathBuf],
+    sessions: &[PathBuf],
+) -> Option<std::time::Duration> {
+    let on_disk = folders.iter().filter(|(_, of)| *of == disk);
+    if let Some(now) = on_disk.into_iter().find_map(|(folder, _)| nameless(folder, disk)) {
+        return Some(now);
+    }
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    clock_folders(sessions).into_iter().find_map(|folder| {
+        let (of, _) = FileState::of(&folder).ok()??.id?;
+        if of != disk || watched.contains(&folder) {
+            return None;
+        }
+        let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = folder.join(format!(".ragon-clock-{}-{count}", std::process::id()));
+        std::fs::File::create_new(&file).ok()?;
+        let state = FileState::of(&file);
+        std::fs::remove_file(&file).ok()?;
+        let state = state.ok()??;
+        (state.id?.0 == disk).then_some(state.changed)
+    })
+}
+
+/// Folders where a file may come and go: this program's, those for passing files, and what git keeps
+/// of the repositories that the session works in.
+fn clock_folders(sessions: &[PathBuf]) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = runtime_dir().into_iter().chain(codex_home()).collect();
+    folders.push(std::env::temp_dir());
+    if cfg!(unix) {
+        folders.push(PathBuf::from("/var/tmp"));
+    }
+    let above = sessions.iter().flat_map(|folder| folder.ancestors());
+    folders.extend(above.map(|folder| folder.join(".git")).filter(|git| git.is_dir()));
+    folders.iter().filter_map(|folder| std::fs::canonicalize(folder).ok()).collect()
+}
+
+/// The time of a new file without a name in `folder`.
+#[cfg(target_os = "linux")]
+fn nameless(folder: &Path, disk: u64) -> Option<std::time::Duration> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_DIRECTORY: i32 = if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
+        0o40_000
+    } else {
+        0o200_000
+    };
+    const O_TMPFILE: i32 = 0o20_000_000 | O_DIRECTORY;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .mode(0o600)
+        .custom_flags(O_TMPFILE)
+        .open(folder)
+        .ok()?;
+    let (changed, id) = changed_and_id(folder, &file.metadata().ok()?).ok()?;
+    (id?.0 == disk).then_some(step(changed))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn nameless(_: &Path, _: u64) -> Option<std::time::Duration> {
+    None
+}
 
 #[cfg(unix)]
 #[allow(clippy::unnecessary_wraps)]
@@ -1265,11 +1342,17 @@ pub struct Open {
 struct Seen {
     /// Of the files themselves; `None` for one that is not there.
     files: Vec<Option<FileState>>,
-    /// Of the folders in which a file of the level can come and go; `None` for the one of the session
-    /// levels or of the seals before the first of them is made.
-    around: Vec<Option<FileState>>,
+    /// Of the folders in which a file of the level can come and go.
+    around: Vec<FileState>,
     /// Of the folders above those.
     above: Vec<FileState>,
+}
+
+/// The folders of a [`Seen`], in its order.
+#[derive(Debug, Default)]
+struct Places {
+    around: Vec<PathBuf>,
+    above: Vec<PathBuf>,
 }
 
 impl Seen {
@@ -1280,14 +1363,28 @@ impl Seen {
             && std::iter::zip(&self.above, &before.above).all(|(now, then)| now.stayed(then))
     }
 
-    /// Whether something here changed a moment ago, so that one more change might not show.
-    fn is_fresh(&self) -> bool {
-        let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
-            return true;
+    /// Whether every change from now on shows in the times: each of them is older than what its own
+    /// disk's clock said, in `clocks`, before this look. Not of a folder above that is the root of a
+    /// disk: no system moves one.
+    fn is_settled(&self, places: &Places, clocks: &[(u64, std::time::Duration)]) -> bool {
+        let older = |state: &FileState| {
+            let clock = |disk: u64| clocks.iter().find(|(of, _)| *of == disk);
+            let clock = state.id.and_then(|(disk, _)| clock(disk));
+            clock.is_some_and(|(_, now)| state.changed < *now)
         };
-        let states = self.files.iter().chain(&self.around).flatten();
-        states.chain(&self.above).any(|state| state.is_fresh(now))
+        let mut above = std::iter::zip(&self.above, &places.above);
+        self.files.iter().flatten().chain(&self.around).all(older)
+            && above.all(|(state, folder)| older(state) || is_root(folder, state))
     }
+}
+
+/// Whether `folder`, whose state is `state`, is the root of a disk.
+fn is_root(folder: &Path, state: &FileState) -> bool {
+    let Some(parent) = folder.parent() else {
+        return true;
+    };
+    let above = FileState::of(parent).ok().flatten().and_then(|parent| parent.id);
+    matches!((above, state.id), (Some((above, _)), Some((own, _))) if above != own)
 }
 
 impl Open {
@@ -1300,41 +1397,64 @@ impl Open {
             folders: folders.iter().map(|folder| folder.to_path_buf()).chain([here]).collect(),
             seen: Seen::default(),
         };
-        // Before the level is read, so that a change in between shows at the next look.
-        open.seen = open.look()?;
-        if open.seen.is_fresh() {
-            // The next change gets another time than the last one.
-            std::thread::sleep(CLOCK_TICK);
-            open.seen = open.look()?;
+        // The folders that are made when they are first needed: one that is there from now on shows
+        // what came and went in it, and that it was away itself.
+        for (file, made_on_demand) in open.files() {
+            if made_on_demand {
+                std::fs::create_dir_all(file.parent()?).ok()?;
+            }
         }
+        // Before the level is read, so that a change in between shows at the next look.
+        open.seen = open.settled()?;
         open.is_off().then_some(open)
     }
 
+    /// A look whose times are all in the past of their disks' clocks. `None` when a disk does not say
+    /// its time, or its clock stands still.
+    fn settled(&self) -> Option<Seen> {
+        let until = std::time::Instant::now() + CLOCK_WAIT;
+        let (mut seen, mut places) = self.look()?;
+        loop {
+            let around = std::iter::zip(&places.around, &seen.around);
+            let folders: Vec<(PathBuf, u64)> = around
+                .chain(std::iter::zip(&places.above, &seen.above))
+                .filter_map(|(folder, state)| Some((folder.clone(), state.id?.0)))
+                .collect();
+            let disks: std::collections::BTreeSet<u64> = folders.iter().map(|(_, disk)| *disk).collect();
+            let clock = |disk| Some((disk, clock_of(disk, &folders, &places.around, &self.folders)?));
+            let clocks: Vec<_> = disks.into_iter().filter_map(clock).collect();
+            (seen, places) = self.look()?;
+            if seen.is_settled(&places, &clocks) {
+                return Some(seen);
+            }
+            if std::time::Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     pub fn still(&self) -> bool {
-        self.look().is_some_and(|seen| seen.stayed(&self.seen)) && self.is_off()
+        self.look().is_some_and(|(seen, _)| seen.stayed(&self.seen)) && self.is_off()
     }
 
     /// `None` when something cannot be looked at.
-    fn look(&self) -> Option<Seen> {
-        let mut seen = Seen::default();
+    fn look(&self) -> Option<(Seen, Places)> {
+        let (mut seen, mut places) = (Seen::default(), Places::default());
         let mut above = std::collections::BTreeSet::new();
-        for (file, made_on_demand) in self.files() {
+        for (file, _) in self.files() {
             seen.files.push(FileState::of(&file).ok()?);
-            // The folder of the session levels is made with the first of them and stays, as that of
-            // the seals does. Until then the one above it, where much else happens, says nothing.
-            if made_on_demand && FileState::of(file.parent()?).ok()?.is_none() {
-                seen.around.push(None);
-                continue;
-            }
             for folder in watched(&file)? {
-                seen.around.push(Some(FileState::of(&folder).ok()??));
+                seen.around.push(FileState::of(&folder).ok()??);
                 above.extend(folder.ancestors().skip(1).map(Path::to_path_buf));
+                places.around.push(folder);
             }
         }
         for folder in above {
             seen.above.push(FileState::of(&folder).ok()??);
+            places.above.push(folder);
         }
-        Some(seen)
+        Some((seen, places))
     }
 
     /// The files of the level, and whether the folder of each is made when it is first needed.
@@ -1691,6 +1811,11 @@ pub fn private_ip(ip: IpAddr) -> bool {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// How many seconds a step of the disks' clocks has in this test (`step`).
+        pub(super) static CLOCK_STEP: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    }
+
     #[test]
     fn a_folder_that_was_air_gapped_in_between_is_not_open_any_more() {
         let dir = std::env::temp_dir().join(format!("ragon-open-{}", std::process::id()));
@@ -1851,6 +1976,7 @@ mod tests {
             .unwrap();
         let _ = std::fs::remove_dir_all(&home);
         let said = String::from_utf8_lossy(&output.stdout);
+        println!("{said}");
         assert!(
             output.status.success() && said.contains("user policy probe done"),
             "{said}{}",
@@ -1927,6 +2053,66 @@ mod tests {
                 assert!(!open.still());
                 remove_file(&session).unwrap();
                 assert!(!open.still(), "it was on in between, in a new folder");
+            }
+            "lifetime" => {
+                // The whole life of the folder of the levels, from none to none.
+                let session = session_file(id).unwrap();
+                let folder = session.parent().unwrap();
+                assert!(!folder.exists());
+                let open = now();
+                create_dir_all(folder).unwrap();
+                write(&session, "on").unwrap();
+                std::fs::remove_dir_all(folder).unwrap();
+                assert!(!open.still(), "it was on in between, and nothing is left of it");
+                create_dir_all(folder).unwrap();
+                assert!(!open.still(), "an empty folder is no proof");
+            }
+            "no-folder" => {
+                // Where the folder of the levels cannot be made, nothing shows what came and went.
+                write(codex_home().unwrap(), "").unwrap();
+                assert!(Open::now(&[id], &[&home.join("work")]).is_none());
+            }
+            "coarse" => {
+                // A disk whose clock goes in long steps: a change after the look gets the time that
+                // is there already.
+                CLOCK_STEP.set(Some(1 << 40));
+                let open = Open::now(&[id], &[&home.join("work")]);
+                write(&file, on).unwrap();
+                remove_file(&file).unwrap();
+                assert!(
+                    !open.is_some_and(|open| open.still()),
+                    "it was on in between, in the same step of the clock"
+                );
+                CLOCK_STEP.set(None);
+                assert!(Open::now(&[id], &[&home.join("work")]).is_some());
+            }
+            "ordinary" => {
+                // What a turn of an ordinary node waits for it, and that it is open right after
+                // something changed in each of these folders.
+                let mut took = Vec::new();
+                for round in 0..200 {
+                    write(folder.join("note"), format!("{round}")).unwrap();
+                    write(home.join("work").join("note"), "").unwrap();
+                    let from = std::time::Instant::now();
+                    let open = Open::now(&[id], &[&home.join("work")]);
+                    took.push(from.elapsed());
+                    assert!(open.expect("nothing is air-gapped").still());
+                }
+                took.sort();
+                println!("right after a change: median {:?}, longest {:?}", took[100], took[199]);
+                tick();
+                let from = std::time::Instant::now();
+                for _ in 0..200 {
+                    assert!(Open::now(&[id], &[&home.join("work")]).is_some());
+                }
+                println!("else: mean {:?}", from.elapsed() / 200);
+                let left = |at: &Path| {
+                    let names = std::fs::read_dir(at).unwrap().flatten().map(|e| e.file_name());
+                    names.filter(|name| name.to_string_lossy().contains("clock")).count()
+                };
+                for at in [home.join("work"), codex_home().unwrap(), runtime_dir().unwrap()] {
+                    assert_eq!(left(&at), 0, "{}", at.display());
+                }
             }
             "busy" => {
                 // What else happens beside these folders does not keep a turn on this machine.
@@ -2005,6 +2191,27 @@ mod tests {
     #[test]
     fn the_first_session_level_that_came_and_went_in_between_ends_open() {
         in_a_home_of_its_own("hidden_change_probe", "first");
+    }
+
+    #[test]
+    fn a_folder_of_levels_that_came_and_went_in_between_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "lifetime");
+    }
+
+    #[test]
+    fn without_a_folder_for_the_levels_it_is_never_open() {
+        in_a_home_of_its_own("hidden_change_probe", "no-folder");
+    }
+
+    /// #2622: how long the steps of a disk's clock are is asked of the disk.
+    #[test]
+    fn a_policy_that_came_and_went_in_one_step_of_the_clock_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "coarse");
+    }
+
+    #[test]
+    fn an_ordinary_session_is_open_and_does_not_wait_long() {
+        in_a_home_of_its_own("hidden_change_probe", "ordinary");
     }
 
     #[test]
