@@ -359,8 +359,25 @@ impl Made {
         }
         create["NetworkingConfig"] = json!({"EndpointsConfig": networks});
         create["HostConfig"] = host;
-        let models = models(&create)?;
-        if !models.is_empty() {
+        let starts = found.is_up(restart, notes);
+        let named = models(&create)?;
+        let names_one = !named.found.is_empty() || !named.missing.is_empty();
+        let (models, gone): (Vec<_>, Vec<_>) = named
+            .found
+            .into_iter()
+            .partition(|model| model.snapshot.is_dir());
+        // Said without the revision: that can be what a user has written into the cache.
+        let gone = gone.into_iter().map(|model| model.name);
+        // One that stays down needs none, and it asks no hub if somebody starts it later.
+        if let Some(name) = named.missing.into_iter().chain(gone).next()
+            && starts
+        {
+            return Err(format!(
+                "{} cannot be kept: its model {name} is not in the model cache of this machine",
+                found.name
+            ));
+        }
+        if names_one {
             let mut env = strings(&create["Env"]);
             env.retain(|word| !word.starts_with("HF_HUB_OFFLINE="));
             env.push(OFFLINE.into());
@@ -368,7 +385,7 @@ impl Made {
         }
         Ok(Self {
             id: found.id.clone(),
-            starts: found.is_up(restart, notes),
+            starts,
             ran: found.config.state.running && !found.is_stopped(notes),
             started: found.config.state.started_at.clone(),
             tries: found.tries(notes),
@@ -454,8 +471,13 @@ impl Made {
         }
         self.models.iter().try_for_each(files::check_snapshot)?;
         let now = models(&self.create)?;
+        if let Some(name) = now.missing.first().filter(|_| self.starts) {
+            return Err(format!(
+                "its model {name} is not in the model cache of this machine"
+            ));
+        }
         for model in &self.models {
-            if !now.contains(model) {
+            if !now.found.contains(model) {
                 return Err(format!(
                     "the model {} is not at the revision {} any more",
                     model.name, model.revision
@@ -532,6 +554,21 @@ fn named_volumes(create: &Value) -> Vec<String> {
     short.chain(long).collect()
 }
 
+/// Where the container sees a volume of Docker.
+fn volume_targets(create: &Value) -> Vec<String> {
+    let host = &create["HostConfig"];
+    let short = strings(&host["Binds"]).into_iter().filter_map(|bind| {
+        let mut parts = bind.split(':');
+        let name = parts.next()?;
+        (!name.starts_with('/')).then(|| parts.next().map(String::from))?
+    });
+    let long = host["Mounts"].as_array().into_iter().flatten();
+    let long = long
+        .filter(|mount| mount["Type"] == "volume")
+        .filter_map(|mount| Some(mount["Target"].as_str()?.to_string()));
+    short.chain(long).collect()
+}
+
 /// The folders of this machine that the container sees, and where it sees them.
 fn binds(create: &Value) -> Vec<(PathBuf, String)> {
     let host = &create["HostConfig"];
@@ -555,35 +592,94 @@ fn binds(create: &Value) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
+/// What the arguments and the environment of a container say about its models.
+struct Named {
+    found: Vec<Model>,
+    /// The names of those that it needs and that are in no cache of this machine.
+    missing: Vec<String>,
+}
+
 /// The models that the arguments name: by the folder of a revision, or by the name of a repository, which
 /// means the revision after `--revision` or else the one that the hub's folder calls `main`.
-fn models(create: &Value) -> Result<Vec<Model>> {
+fn models(create: &Value) -> Result<Named> {
     let binds = binds(create);
-    let words: Vec<String> = ["Entrypoint", "Cmd", "Env"]
+    let volumes = volume_targets(create);
+    let is_cache = |target: &str| {
+        let last = target.trim_end_matches('/').rsplit('/').next();
+        last.is_some_and(|last| matches!(last, "hub" | "huggingface" | ".cache"))
+    };
+    let cache_here = binds.iter().any(|(_, to)| is_cache(to));
+    // Docker keeps such a cache by the name of its volume, and nothing here can look into it.
+    let cache_in_volume = !cache_here && volumes.iter().any(|to| is_cache(to));
+    let arguments: Vec<String> = ["Entrypoint", "Cmd"]
         .iter()
         .flat_map(|part| strings(&create[part]))
         .collect();
-    let mut found: Vec<Model> = Vec::new();
-    for (index, word) in words.iter().enumerate() {
-        let model = if let Some((before, rest)) = word.split_once("/models--")
-            && let Some((name, rest)) = rest.split_once("/snapshots/")
+    let mut named = Named {
+        found: Vec::new(),
+        missing: Vec::new(),
+    };
+    let mut add = |name: String, model: Option<Model>, needed: bool| match model {
+        Some(model) if !named.found.contains(&model) => named.found.push(model),
+        None if needed && !named.missing.contains(&name) => named.missing.push(name),
+        _ => {}
+    };
+    let by_path = |word: &str| {
+        let (before, rest) = word.split_once("/models--")?;
+        let (name, rest) = rest.split_once("/snapshots/")?;
+        let revision = rest.split(['/', ',', '"']).next().unwrap_or_default();
+        // An argument or a variable can hold more than the path.
+        let hub = &before[before.rfind(['=', '"', ',']).map_or(0, |end| end + 1)..];
+        let model = here(&binds, hub).map(|hub| model(&hub, name, revision));
+        let in_volume = volumes.iter().any(|to| Path::new(hub).starts_with(to));
+        Some((name.replace("--", "/"), model, !in_volume))
+    };
+    for word in strings(&create["Env"]) {
+        if let Some((name, model, needed)) = by_path(&word) {
+            add(name, model, needed);
+        } else if let Some((variable, value)) = word.split_once('=')
+            && variable.to_ascii_uppercase().contains("MODEL")
+            && let Some(name) = repository(value)
         {
-            let revision = rest.split(['/', ',', '"']).next().unwrap_or_default();
-            // An argument or a variable can hold more than the path.
-            let hub = &before[before.rfind(['=', '"', ',']).map_or(0, |end| end + 1)..];
-            here(&binds, hub).map(|hub| model(&hub, name, revision))
-        } else if index > 0 && words[index - 1] == "--served-model-name" {
-            None
-        } else {
-            by_name(&binds, &words, word)?
-        };
-        if let Some(model) = model
-            && !found.contains(&model)
-        {
-            found.push(model);
+            // Without a cache it is the name of a model that another server has.
+            add(value.into(), by_name(&binds, &name, None)?, cache_here);
         }
     }
-    Ok(found)
+    let revision = arguments.iter().enumerate().find_map(|(index, word)| {
+        word.strip_prefix("--revision=").or_else(|| {
+            let next = arguments.get(index + 1).map(String::as_str);
+            next.filter(|_| word == "--revision")
+        })
+    });
+    for (index, word) in arguments.iter().enumerate() {
+        let before = index.checked_sub(1).map_or("", |index| &arguments[index]);
+        let (option, value) = match word.split_once('=') {
+            Some((option, value)) if option.starts_with("--") => (option, value),
+            _ => (before, word.as_str()),
+        };
+        if let Some((name, model, needed)) = by_path(word) {
+            add(name, model, needed);
+        } else if option == "--served-model-name" {
+            continue;
+        } else if let Ok(Value::Object(parts)) = serde_json::from_str(value) {
+            // As `--speculative-config` takes a drafter, with a revision of its own.
+            if let Some(value) = parts.get("model").and_then(Value::as_str)
+                && let Some(name) = repository(value)
+            {
+                let revision = parts.get("revision").and_then(Value::as_str);
+                let model = by_name(&binds, &name, revision)?;
+                add(value.into(), model, !cache_in_volume);
+            }
+        } else if let Some(name) = repository(value) {
+            let is_draft = option.contains("draft");
+            let needed = option == "serve"
+                || option.starts_with("--")
+                    && (is_draft || option.contains("model") || option.contains("tokenizer"));
+            let model = by_name(&binds, &name, revision.filter(|_| !is_draft))?;
+            add(value.into(), model, needed && !cache_in_volume);
+        }
+    }
+    Ok(named)
 }
 
 fn model(hub: &Path, name: &str, revision: &str) -> Model {
@@ -595,45 +691,49 @@ fn model(hub: &Path, name: &str, revision: &str) -> Model {
     }
 }
 
-fn by_name(binds: &[(PathBuf, String)], words: &[String], word: &str) -> Result<Option<Model>> {
-    let plain = |part: &str| {
-        !part.is_empty()
-            && !part.starts_with('.')
-            && part
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    };
-    let Some((owner, model_name)) = word.split_once('/') else {
-        return Ok(None);
-    };
-    if !plain(owner) || !plain(model_name) {
-        return Ok(None);
-    }
-    let name = format!("{owner}--{model_name}");
+fn plain(part: &str) -> bool {
+    !part.is_empty()
+        && !part.starts_with('.')
+        && part
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+/// `owner/name` as the folder of the hub calls it.
+fn repository(word: &str) -> Option<String> {
+    let (owner, name) = word.split_once('/')?;
+    (plain(owner) && plain(name)).then(|| format!("{owner}--{name}"))
+}
+
+/// In the first cache that has this repository.
+fn by_name(
+    binds: &[(PathBuf, String)],
+    name: &str,
+    revision: Option<&str>,
+) -> Result<Option<Model>> {
     let hubs = binds.iter().map(|(from, _)| from);
     let hubs = hubs.flat_map(|from| [from.clone(), from.join("hub"), from.join("huggingface/hub")]);
     for hub in hubs {
-        let folder = hub.join(format!("models--{name}"));
+        let repository = format!("models--{name}");
+        let folder = hub.join(&repository);
         if !folder.is_dir() {
             continue;
         }
-        let named = words.iter().position(|word| word == "--revision");
-        let revision = match named.and_then(|index| words.get(index + 1)) {
-            Some(revision) => revision.clone(),
+        let revision = match revision {
+            Some(revision) => revision.to_string(),
             None => {
-                // A user can write here: a short line of plain letters, or nothing.
-                let path = folder.join("refs/main");
+                // A user can write here: a short line of plain letters in the cache itself, or nothing.
                 let mut text = String::new();
-                let read = files::open_plain(&path)
-                    .and_then(|file| file.take(MAX_REVISION).read_to_string(&mut text));
-                read.map_err(|error| at(&path, error))?;
+                files::open_below(&hub, &[&repository, "refs", "main"])
+                    .and_then(|file| file.take(MAX_REVISION).read_to_string(&mut text))
+                    .map_err(|error| at(&folder.join("refs/main"), error))?;
                 text.trim().to_string()
             }
         };
         if !plain(&revision) {
             return Err(at(&folder, "names no revision"));
         }
-        return Ok(Some(model(&hub, &name, &revision)));
+        return Ok(Some(model(&hub, name, &revision)));
     }
     Ok(None)
 }
