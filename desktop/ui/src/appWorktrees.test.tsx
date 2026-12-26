@@ -2648,6 +2648,56 @@ describe("worktrees", { timeout: 120_000 }, () => {
         inFolder(again.cwd, mode);
       });
 
+      it.each(phases)("when a chat is opened and left again: one %s", async (phase) => {
+        await ready();
+        await waiting[phase]();
+        await openChat();
+        onlyListed();
+        expect(await goesTo("in the open chat")).toMatchObject({ id: "thread-0", files: [] });
+        await click(host.querySelector(".new-thread-button"));
+        onlyListed();
+        await putBack(words);
+        const again = await sendAgain(words);
+        whole(again);
+        inFolder(again.cwd, mode);
+      });
+
+      it.each(phases)("when Ask is opened and left again: one %s", async (phase) => {
+        await ready();
+        await waiting[phase]();
+        await follow({ page: "ask" });
+        onlyListed();
+        await click(host.querySelector(".mode-button"), "the switch between Ask and Work");
+        await click(host.querySelectorAll('.mode-switch [role="menuitemradio"]')[1], "Work");
+        await click(host.querySelector(".new-thread-button"));
+        onlyListed();
+        // From Ask as well: it goes to Work, where it was written.
+        await follow({ page: "ask" });
+        await putBack(words);
+        const again = await sendAgain(words);
+        whole(again);
+        inFolder(again.cwd, mode);
+      });
+
+      it("when a cloud task is put in front of it", async () => {
+        cloud = [{ id: "env-1", label: "Spark" }];
+        mainAnswers["cloud/tasks"] = () => ({ enabled: true, tasks: [{ id: "task-1", title: "in the cloud", status: "ready", environmentLabel: "Spark", updatedAt: null, url: null }], cursor: null, error: null });
+        // The view reads it again by itself: only the click is answered.
+        let reads = 0;
+        mainAnswers["cloud/task"] = () => (reads++ ? new Promise(() => {}) : { id: "task-1", title: "in the cloud", prompt: "in the cloud", status: "pending", environmentId: "env-1", environmentLabel: "Spark", branch: "main", assistantMessages: [], diff: "", error: null, url: null, updatedAt: null });
+        await ready();
+        await openedNow();
+        await click(host.querySelector(".location-chip"));
+        await click(await vi.waitFor(() => { const found = host.querySelector('[role="menuitem"][title="in the cloud"]'); expect(found).not.toBeNull(); return found!; }), "the cloud task");
+        await until(() => host.querySelector(".cloud-task-view"), "the task is shown");
+        await settle();
+        expect(rows().filter((row) => row.textContent?.includes(words))).toHaveLength(1);
+        await click(host.querySelector(".new-thread-button"));
+        onlyListed();
+        await putBack(words);
+        whole(await sendAgain(words));
+      });
+
       it.each(phases)("when a project is chosen: one %s", async (phase) => {
         await ready();
         await waiting[phase]();
@@ -2884,6 +2934,17 @@ describe("worktrees", { timeout: 120_000 }, () => {
         await failed(start);
         expect(rows()).toHaveLength(1);
       }
+      /** Not sent, and in the composer: nothing was chosen before the answer came. */
+      async function openedNow() {
+        await attach("secret.png");
+        const start = heldAnswer("thread/start");
+        await sendNow(words);
+        await start.asked();
+        await failed(start);
+        expect(rows()).toEqual([]);
+        expect(composer().value).toBe(words);
+        expect(banner()).toBe(incognito);
+      }
       const asItWas = async () => {
         expect(await sendAgain(words)).toMatchObject({ files: ["/written/secret.png"] });
         if (incognito) expect(lastStart().ephemeral).toBe(true);
@@ -2908,9 +2969,37 @@ describe("worktrees", { timeout: 120_000 }, () => {
         await asItWas();
       });
 
-      it("when another project is chosen after it was not sent", async () => {
+      it("when incognito is switched under it in the composer, which is the user's word on this question", async () => {
         await ready();
-        await listedNow();
+        await openedNow();
+        await toggle();
+        expect(banner()).toBe(!incognito);
+        expect(composer().value).toBe(words);
+        expect((await sendAgain(words)).files).toEqual(["/written/secret.png"]);
+        expect(lastStart().ephemeral ?? false).toBe(!incognito);
+        expect(lastStart().projectId).toBe(incognito ? "p1" : undefined);
+        // The next question's own setting is as it was.
+        await press("n");
+        expect(banner()).toBe(incognito);
+      });
+
+      it("when another question is opened and left again, with it in the composer", async () => {
+        await ready();
+        await openedNow();
+        await follow({ thread: "question-0" });
+        await settle();
+        expect(composer().value).toBe("");
+        expect(attached()).toEqual([]);
+        await press("n");
+        expect(composer().value).toBe("");
+        expect(rows()).toHaveLength(1);
+        await putBack(words);
+        await asItWas();
+      });
+
+      it.each(["that is listed", "that is in the composer again"])("when another project is chosen: one %s", async (phase) => {
+        await ready();
+        await (phase === "that is listed" ? listedNow() : openedNow());
         await projectHeader("Second one");
         expect(composer().value).toBe("");
         if (banner()) await toggle();
