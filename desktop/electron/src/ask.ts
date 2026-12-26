@@ -162,21 +162,21 @@ function readBrowserNote(home: string, name: string): Buffer | null {
   }
 }
 
-/** One app-server this app started: its process id, and the name the app gave it. */
+/** One app-server this app started: its process id, and the name the app gave it, as another container's server can have the same id. */
 export interface ServerInstance {
   pid: number;
   instance: string;
 }
 
 /** The file name of a server's record. */
-export function serverRecordName({ pid }: ServerInstance): string {
-  return `app-server.${pid}.json`;
+export function serverRecordName({ pid, instance }: ServerInstance): string {
+  return `app-server.${pid}.${instance}.json`;
 }
 
 /**
- * What the app-server with this process id says of browser use: its own record,
- * `$CODEX_HOME/browser/app-server.<pid>.json`, a regular private file owned by the user (never a link
- * or replaced entry) that names the same process. Every live server of the home has its own, so what
+ * What this app-server says of browser use: its own record,
+ * `$CODEX_HOME/browser/app-server.<pid>.<instance>.json`, a regular private file owned by the user (never
+ * a link or replaced entry) that names the same process and instance. Every live server of the home has its own, so what
  * other windows and the editor start or end changes nothing here. No such record: the composer has no
  * `@Browser` and no thread may switch the browser on.
  */
@@ -185,8 +185,8 @@ export function browserStatusIn(home: string, server: ServerInstance | null): { 
   const record = server && readBrowserNote(home, serverRecordName(server));
   if (!server || !record) return none;
   try {
-    const said = JSON.parse(record.toString("utf8")) as { pid?: unknown; switchable?: unknown; firstRun?: unknown } | null;
-    if (said?.pid !== server.pid || typeof said?.switchable !== "boolean") return none;
+    const said = JSON.parse(record.toString("utf8")) as { pid?: unknown; instance?: unknown; switchable?: unknown; firstRun?: unknown } | null;
+    if (said?.pid !== server.pid || said?.instance !== server.instance || typeof said?.switchable !== "boolean") return none;
     return { switchable: said.switchable, firstRun: said.firstRun ?? null };
   } catch {
     return none;
