@@ -1620,6 +1620,8 @@
 /tests/coverage/mutation_security.json      @dreamference/quality
 /desktop/electron/e2e/real-gate-approval.e2e.ts @dreamference/desktop
 /desktop/electron/src/real-stub.test.ts         @dreamference/desktop
+/desktop/electron/e2e/private-clipboard.ts      @dreamference/desktop
+/desktop/electron/src/e2e-clipboard.test.ts     @dreamference/desktop
 /tests/test_ts_coverage.py                  @dreamference/quality
 /ragon-rs/chat/tests/matrix_contract.rs            @dreamference/messengers
 /tests/test_remote_revoke_wire.py              @dreamference/quality
