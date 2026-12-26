@@ -174,6 +174,7 @@ impl Mac {
             installed: kept(NEW),
             previous: Some(kept(OLD)),
             activated: 0,
+            since: None,
             operation: None,
             target: None,
             operation_id: String::new(),
@@ -184,6 +185,9 @@ impl Mac {
             result: String::new(),
             leftovers: Vec::new(),
             boot: None,
+            copy: FirstCopy::Sealed,
+            prepared: false,
+            tried: None,
             watchdog: None,
         };
         mac.write(&record);
@@ -335,6 +339,15 @@ impl Host for NotRoot<'_> {
     }
     fn boot(&self) -> Result<String> {
         Ok(self.boot.into())
+    }
+    fn one_version(&self, _folder: &Path, _version: &str) -> Result<()> {
+        Ok(())
+    }
+    fn start_old(&mut self) -> Result<()> {
+        self.machine.start_old()
+    }
+    fn elapsed_ms(&self) -> Option<u64> {
+        self.machine.elapsed_ms()
     }
     fn free_space(&self, path: &Path) -> std::io::Result<(String, u64)> {
         self.machine.free_space(path)
