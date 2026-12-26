@@ -916,3 +916,51 @@ async fn an_open_socket_ends_after(name: &str, change: fn(&Path)) {
     serving.await.unwrap().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A tab visiting the machine's LAN name stays open across the pairing and its periodic role check.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_own_interface_tab_stays_open_after_node_add() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+    let dir = scratch("own-interface-tab");
+    let home = dir.join("home");
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut config = Config::for_test(&dir, home.join(".ragon"), port);
+    config.lan_names = vec!["node.local".into()];
+    let server = Server::new(config).unwrap();
+    server.primary.follow(&home);
+    let peer = std::net::SocketAddr::from(([192, 0, 2, 20], 40000));
+    let router = server::router(server.clone())
+        .layer(axum::Extension(ConnectInfo(peer)))
+        .layer(axum::Extension(ragon_web_server::admin::Interface(peer.ip())));
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(async move {
+        axum::serve(listener, router).with_graceful_shutdown(async { let _ = stopped.await; }).await.unwrap();
+    });
+    let mut request = format!("ws://node.local:{port}/ws").into_client_request().unwrap();
+    request.headers_mut().insert("origin", format!("http://node.local:{port}").parse().unwrap());
+    request.headers_mut().insert("cookie", format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session()).parse().unwrap());
+    let stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::client_async(request, stream).await.unwrap();
+    pair(&home);
+    std::fs::write(home.join(".config/dreamference/node-advertise.json"), "{}").unwrap();
+    std::fs::write(cluster_certificate::directory(&home).join("paired"), "").unwrap();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    socket.send(Message::Ping(vec![42].into())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Pong(data))) if data.as_ref() == [42] => break,
+                Some(Ok(Message::Text(_))) => continue,
+                _ => panic!("the local tab ended after pairing"),
+            }
+        }
+    }).await.expect("the local tab replies");
+    drop(socket);
+    let _ = stop.send(());
+    serving.await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
