@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  windowOwner, accountView, behindTheGate, checkForm, dismissible, gateShut, ENGLISH, isGate, refusalText, say, validUsername,
+  accountConfirmed, windowOwner, accountView, behindTheGate, checkForm, dismissible, gateShut, ENGLISH, isGate, refusalText, say, validUsername,
   type AccountState, type AccountView, type SignInAnswer,
 } from "./account";
 import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, pressTrust, ReplacedDialog, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
@@ -80,6 +80,17 @@ describe("the one rule of the account gate (#4314)", () => {
     const used = ["app/list", "collaborationMode/list", "config/read", "configRequirements/read", "hooks/list", "mcpServerStatus/list", "model/list", "permissionProfile/list",
       "plugin/list", "plugin/read", "project/list", "project/read", "skills/list", "thread/list", "thread/queue/list", "thread/read", "thread/turns/list"];
     expect(used.filter((method) => !behindTheGate(method))).toEqual([]);
+  });
+
+  it("takes a complete reading for confirmed with or without the ids an owner is compared by (#4314)", () => {
+    const ann = state({ signedIn: true, user: "ann" });
+    const unnamed = { primaryId: undefined, apiKeyId: undefined };
+    const confirmed = [ann, state({ apiKey: true }), state({ accounts: false }), state({ setup: true })];
+    expect(confirmed.map((each) => accountConfirmed({ ...each, ...unnamed }))).toEqual([true, true, true, true]);
+    expect(confirmed.map((each) => windowOwner({ ...each, ...unnamed }))).toEqual([null, null, null, null]);
+    // Nobody signed in, a sign-in without its name, and what only a node that answers can say.
+    const open = [null, state(), state({ signedIn: true }), state({ signedIn: true, user: " " }), { ...ann, reachable: false }, { ...ann, error: "busy" }, { ...ann, replaced: { name: "x", certificate: "0f" } }];
+    expect(open.map(accountConfirmed)).toEqual(open.map(() => false));
   });
 
   it("names the account of the window, or says that it cannot be told", async () => {

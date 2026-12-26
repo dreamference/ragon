@@ -371,6 +371,19 @@ describe("the window while nobody is signed in (#4314)", () => {
     await vi.waitFor(() => expect(left()).toEqual(["thread/start", "turn/start"]));
   });
 
+  it.each<[string, AccountState]>([
+    ["an account", { ...ANN, primaryId: undefined }], ["an API key", { ...OUT, apiKey: true }], ["a node without accounts", { ...OUT, accounts: false }],
+  ])("works for %s whose launcher names no ids", async (_who, now) => {
+    account = now;
+    await open();
+    await news("command", "settings");
+    expect(document.querySelector(".settings-view")).not.toBeNull();
+    await news("command", "settings");
+    await news("link", { page: "ask", prompt: "Hello", send: true });
+    await settle();
+    await vi.waitFor(() => expect(left()).toEqual(["thread/start", "turn/start"]));
+  });
+
   describe("an approval", () => {
     const answered = () => sent.filter((message) => message.type === "work/send" && message.message!.id === 77);
     async function asked(): Promise<void> {
@@ -679,6 +692,18 @@ describe("a new project saved while another account signs in (#4288)", () => {
     await add();
     expect(made()).toHaveLength(1);
     expect(requests("project/update")).toHaveLength(1);
+  });
+
+  it("makes no folder for a project when the launcher supplies only display names", async () => {
+    account = { ...ANN, primaryId: undefined };
+    projects.push({ ...PROJECT, roots: [] });
+    await open();
+    await click(document.querySelector<HTMLButtonElement>('button[aria-label="Project Delta"]')!);
+    await click(labelled("Add folder"));
+    await settle();
+    expect(sent.filter((message) => message.type === "project/folder-create")).toEqual([]);
+    expect(requests("project/update")).toEqual([]);
+    expect(page()).toContain("It cannot be confirmed that this window still belongs to the account");
   });
 
   it("sends it for the same account", async () => {
