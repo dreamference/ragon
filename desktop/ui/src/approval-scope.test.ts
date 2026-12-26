@@ -127,6 +127,49 @@ describe("what an item said when its approval was asked", () => {
     expect([asked.seen("a")!.item, asked.seen("b")!.item]).toEqual([{ command: "ls" }, null]);
   });
 
+  const command = (id: string, method = "item/started", status = "inProgress") => ({ method, params: { threadId: "t1", turnId: "u1", item: { type: "commandExecution", id, status, command: "ls" } } });
+  /** Whether an approval and a refusal of a request about this item are sent, asked now. */
+  const answered = (asked: Asked, itemId: string, params: object = { command: "ls" }, kind = "commandExecution") => {
+    asked.take({ id: 7, method: `item/${kind}/requestApproval`, params: { threadId: "t1", turnId: "u1", itemId, ...params } });
+    const [grant, refuse] = kind === "permissions" ? [{ permissions: { network: { enabled: true } } }, { permissions: {} }] : [ACCEPT, { decision: "decline" }];
+    return [{ result: grant, seen: asked.seen(7) }, { result: refuse }].map((answer) => asked.refusal({ id: 7, ...answer }) === null);
+  };
+  const MORE = { permissions: { network: { enabled: true } } };
+  const HOST = { networkApprovalContext: { host: "a.example", protocol: "https" } };
+
+  it("stays over however many items come after its end", () => {
+    const asked = after([command("long"), ...["ended", "again"].flatMap((id) => [command(id), command(id, "item/completed", "failed")])]);
+    for (let n = 0; n < 600; n += 1) for (const message of [command(`i${n}`), command(`i${n}`, "item/completed", "completed")]) asked.take(message);
+    expect(answered(asked, "ended")).toEqual([false, true]);
+    expect(asked.seen(7)!.state).toBe("over");
+    // Which command it was is not known any more: nothing begins it again.
+    asked.take(command("again"));
+    expect(answered(asked, "again")).toEqual([false, true]);
+    // One that is in progress, and one that was never told, are not taken for it.
+    expect(answered(asked, "long")).toEqual([true, true]);
+    expect(answered(asked, "host", HOST)).toEqual([true, true]);
+    expect(answered(asked, "more", MORE, "permissions")).toEqual([true, true]);
+  });
+
+  it("is not known on a connection that told more items than can be kept", () => {
+    const asked = new Asked();
+    const message = (n: number) => asked.take({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "agentMessage", id: `m${n}`, text: "" } } });
+    for (let n = 0; n < 65536; n += 1) message(n);
+    expect(answered(asked, "new")).toEqual([true, true]);
+    const before = asked.clone();
+    message(65536);
+    expect(answered(asked, "newer")).toEqual([false, true]);
+    expect(answered(before, "newer"), "the copy from before goes its own way").toEqual([true, true]);
+    asked.clear();
+    expect(answered(asked, "newer")).toEqual([true, true]);
+  });
+
+  it("is of any kind for a request for permissions", () => {
+    const asked = after([{ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "mcpToolCall", id: "m" } } }]);
+    expect(answered(asked, "m", MORE, "permissions")).toEqual([true, true]);
+    expect(answered(asked, "m")).toEqual([false, true]);
+  });
+
   it("is not carried over to a copy that goes on", () => {
     const asked = after([...vectors.newest[0].steps, { ...vectors.newest[0].request, id: 1 }]);
     const copy = asked.clone();
