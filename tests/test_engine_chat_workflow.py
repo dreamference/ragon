@@ -167,6 +167,7 @@ def test_required_set_must_equal_the_engines_own_list(tmp_path: Path, change: st
 # What `ragon` is built from, and the builder.
 PROGRAM_SOURCE = ("codex-patches", "contracts", "desktop", "dreamference", "ragon-rs")
 PROGRAM = hashlib.sha256(b"program").hexdigest()
+SERVER = hashlib.sha256(b"server").hexdigest()
 # What a build or a package manager leaves under it. The builder's key leaves it out, and so does the copy below.
 BUILD_OUTPUT: Final = ("target", "__pycache__", "node_modules", "dist")
 # How often the copy may be taken: a file that another test takes away can vanish under it.
@@ -412,6 +413,7 @@ class HandRun:
             program
             | {
                 "engine_commit": self.pin,
+                "server_sha256": SERVER,
                 "tests": list(CONTRACTS),
                 "results_sha256": self.sha256,
                 "ctest_exit": 0,
@@ -587,6 +589,14 @@ BROKEN: dict[str, tuple[Callable[[HandRun], object], str]] = {
     "exit false": (
         lambda run: run.write(report(PASSES), ctest_exit=False),
         "CTest's exit was False, not 0",
+    ),
+    "no server digest": (
+        lambda run: run.write(report(PASSES), server_sha256=None),
+        "cannot be read: KeyError('server_sha256')",
+    ),
+    "the digest of another server": (
+        lambda run: run.edit(server_sha256="0" * 64),
+        "the record says",
     ),
     "no program digest": (
         lambda run: run.write(report(PASSES), ragon_sha256=None),
