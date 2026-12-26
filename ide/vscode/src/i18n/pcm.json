@@ -43,6 +43,7 @@
   "approvalNotOffered": "Dis request no give chance for dis answer, so you no fit give am here.",
   "approvalUnshown": "Dis card no fit show di whole request, so you no fit accept am here.",
   "approvalPartial": "Dis diff no show di whole request, so you no fit accept am here. Answer am for di Ragon panel.",
+  "approvalReplaced": "New request don take dis one place, so di answer no go. Answer di request wey dey show now, or decline am.",
   "approvalAccept": "Accept am",
   "approvalDecline": "Decline am",
   "dirtyLanded": "Ragon don change {files} for disk. Di edits wey you never save still dey di editor; if you save dem, dem go replace dat change.",

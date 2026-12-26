@@ -2,6 +2,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import * as vscode from "vscode";
 import { diffPathKey, type DiffDocuments, type ShownProposal } from "./diff";
 import { fillText } from "./strings";
@@ -15,12 +16,16 @@ const MAX_COMPARE = 5 * 1024 * 1024;
 
 type RequestId = string | number;
 
+const FILE_CHANGE = "item/fileChange/requestApproval";
+
 /** The answers a file change takes (`FileChangeApprovalDecision`): the two that allow something, and the refusals. */
 const APPROVING = ["accept", "acceptForSession"];
 const REFUSING = ["decline", "cancel"];
 
 interface Pending {
   id: RequestId;
+  /** The request as it came: an answer says which one it is for. */
+  params: Record<string, unknown>;
   /** The change it asks about; null when the request does not say. */
   item: string | null;
   /** Every field of the request is known here and can be read. */
@@ -44,6 +49,8 @@ interface ChangeItem {
   changes: Change[] | null;
   /** Each entry of the newest list is known here and can be read. */
   whole: boolean;
+  /** The path and the kind of each entry of the newest list, as they came. */
+  scope: unknown;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -79,6 +86,11 @@ function wholeChanges(raw: unknown): boolean {
     return kind.type === "update" && onlyFields(kind, ["type", "move_path", "movePath"]) &&
       moves.every((move) => typeof move === "string" && move.trim() !== "" && move === moves[0]);
   });
+}
+
+/** What a card says of a list of changes it showed: the path and the kind of each. */
+function scopeOf(raw: unknown): unknown {
+  return Array.isArray(raw) ? raw.map((entry) => [record(entry)?.path, record(entry)?.kind]) : null;
 }
 
 /**
@@ -154,7 +166,7 @@ export class ApprovalSession {
 
   constructor(
     private readonly placeOf: (thread: string) => string | null,
-    private readonly send: (answer: { id: RequestId; result: { decision: string } }) => Promise<void>,
+    private readonly send: (answer: { id: RequestId; result: { decision: string }; seen: { method: string; params: unknown } }) => Promise<void>,
     private readonly documents: DiffDocuments,
     private readonly changed: () => void,
   ) {}
@@ -168,8 +180,14 @@ export class ApprovalSession {
     const frame = record(payload);
     const params = record(frame?.params);
     if (!frame) return;
-    if (frame.method === "item/fileChange/requestApproval" && "id" in frame) {
-      this.ask(frame.id, params ?? {});
+    if (typeof frame.method === "string" && "id" in frame) {
+      const key = JSON.stringify(frame.id);
+      const before = this.pending.get(key);
+      const change = frame.method === FILE_CHANGE;
+      if (before && change && isDeepStrictEqual(before.params, params ?? {})) return;
+      // A newer request under the id, of whatever kind, ends this one.
+      this.settle(key);
+      if (change) this.ask(frame.id, params ?? {});
       return;
     }
     if (!params) return;
@@ -201,7 +219,7 @@ export class ApprovalSession {
     const raw = patch ? params.changes : item?.changes;
     const changes = parseChanges(raw, this.placeOf(params.threadId));
     this.items.delete(key);
-    this.items.set(key, { turn, changes, whole: wholeChanges(raw) });
+    this.items.set(key, { turn, changes, whole: wholeChanges(raw), scope: scopeOf(raw) });
     if (this.items.size > MAX_ITEMS) this.items.delete(this.items.keys().next().value!);
     if (this.waiting) this.changed();
     if (done && item?.status === "completed" && changes) void this.warnLanded(key);
@@ -213,6 +231,7 @@ export class ApprovalSession {
     const turn = turnOf(params);
     this.pending.set(JSON.stringify(id), {
       id,
+      params,
       item: turn && typeof params.itemId === "string" ? itemKey(turn, params.itemId) : null,
       whole: wholeRequest(params),
       more: Boolean(params.reason) || Boolean(params.grantRoot),
@@ -235,8 +254,16 @@ export class ApprovalSession {
     const request = this.answered(message);
     if (!request) return;
     const decision = record((message as Record<string, unknown>).result)?.decision;
-    const blocked = this.refusal(request, decision);
+    const blocked = this.refusal(request, decision) ?? this.otherList(request, message, decision);
     if (blocked) throw new Error(blocked);
+  }
+
+  /** Why the list of files the card says it showed is not the newest one; null when it is, or the card says nothing of it. */
+  private otherList(request: Pending, message: unknown, decision: unknown): string | null {
+    const shown = record(record(record(message)?.seen)?.item)?.changes;
+    if (shown === undefined || REFUSING.includes(decision as string)) return null;
+    const newest = request.item === null ? undefined : this.items.get(request.item)?.scope;
+    return isDeepStrictEqual(scopeOf(shown), newest) ? null : this.documents.strings.approvalReplaced;
   }
 
   /** The panel's answer reached the child: the diff takes none any more. */
@@ -257,7 +284,8 @@ export class ApprovalSession {
   /** Why the request does not take this approving answer, whatever is open in the editor; null when it does. */
   private notTaken(request: Pending, decision: unknown): string | null {
     const item = request.item === null ? undefined : this.items.get(request.item);
-    if (!request.whole || !item?.whole) return this.documents.strings.approvalUnshown;
+    // Files the host cannot name are files nobody checked, for unsaved edits or anything else.
+    if (!request.whole || !item?.whole || !item.changes) return this.documents.strings.approvalUnshown;
     return request.offered.includes(decision as string) ? null : this.documents.strings.approvalNotOffered;
   }
 
@@ -292,7 +320,7 @@ export class ApprovalSession {
       if (!this.showsAll(shown, request)) return this.documents.strings.approvalPartial;
     }
     try {
-      await this.send({ id: request.id, result: { decision } });
+      await this.send({ id: request.id, result: { decision }, seen: { method: FILE_CHANGE, params: request.params } });
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }

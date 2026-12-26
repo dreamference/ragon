@@ -672,6 +672,15 @@ function tabSides(tab: vscode.Tab | undefined): vscode.Uri[] {
   return sides.filter((uri) => uri !== undefined);
 }
 
+/** What VS Code calls the diff of several files: its address names no request, and no tab says which address it has. */
+const MULTI_DIFF_SCHEME = "multi-diff-editor";
+
+/** The diffs of several files that are in view, anybody's: a button above one of them could be above any of them. */
+function multiDiffsInView(): vscode.Tab[] {
+  return vscode.window.tabGroups.all.map((group) => group.activeTab)
+    .filter((tab) => tab !== undefined && Array.isArray((tab.input as { textDiffs?: unknown } | undefined)?.textDiffs)) as vscode.Tab[];
+}
+
 export class DiffDocuments implements vscode.Disposable {
   private readonly emitters = {
     [BEFORE_SCHEME]: new vscode.EventEmitter<vscode.Uri>(),
@@ -681,7 +690,7 @@ export class DiffDocuments implements vscode.Disposable {
   private readonly opened = new Map<DiffSession, Map<string, [VirtualDocument, VirtualDocument]>>();
   readonly sessions = new Set<DiffSession>();
   /** What the editor was last told: no diff has an Accept. */
-  private offered = "[[],false]";
+  private offered = "[[],false,false]";
   private readonly registrations: vscode.Disposable[];
 
   constructor(private readonly locale: () => string | undefined = () => vscode.env?.language) {
@@ -749,10 +758,18 @@ export class DiffDocuments implements vscode.Disposable {
     }
   }
 
-  /** The one item the given diff, or the active tab, proposes; null when it is none, several or out of date. */
+  /** The sides of the diff a command is for: the one it was pressed above, or without one the active tab. */
+  private sidesFor(uri: unknown): vscode.Uri[] {
+    if (uri === undefined) return tabSides(vscode.window.tabGroups.activeTabGroup.activeTab);
+    if (!(uri instanceof vscode.Uri)) return [];
+    if (uri.scheme === PROPOSED_SCHEME) return [uri];
+    const several = uri.scheme === MULTI_DIFF_SCHEME ? multiDiffsInView() : [];
+    return several.length === 1 ? tabSides(several[0]) : [];
+  }
+
+  /** The one item the given diff, or the active tab, proposes; null when it is none, several, out of date or not to be told. */
   shown(uri?: unknown): ShownProposal | null {
-    const given = uri instanceof vscode.Uri && uri.scheme === PROPOSED_SCHEME ? [uri] : null;
-    const shown = this.proposalIn(given ?? tabSides(vscode.window.tabGroups.activeTabGroup.activeTab));
+    const shown = this.proposalIn(this.sidesFor(uri));
     if (!shown || this.current(shown)) return shown;
     this.update(shown.session, shown.turn);
     return null;
@@ -801,18 +818,25 @@ export class DiffDocuments implements vscode.Disposable {
       const shown = waiting ? this.shownIn(tabSides(tab)) : null;
       return shown?.session.approvals?.offersAccept(shown) ?? false;
     };
-    // A diff of several files has no address to name it by: its Accept follows the active tab.
     const diffs = vscode.window.tabGroups.all.flatMap((group) => group.tabs)
       .filter((tab) => tabSides(tab).length === 1 && offers(tab)).map((tab) => tabSides(tab)[0].toString());
+    // For the palette, which answers for the active tab.
     const active = offers(vscode.window.tabGroups.activeTabGroup.activeTab);
-    const now = JSON.stringify([diffs, active]);
+    // The title bar of a diff of several files: this key holds for all of them, so there may be one only.
+    const several = multiDiffsInView();
+    const multi = several.length === 1 && offers(several[0]);
+    const now = JSON.stringify([diffs, active, multi]);
     if (now === this.offered) return;
     this.offered = now;
     void vscode.commands.executeCommand("setContext", "ragon.acceptableDiffs", diffs);
     void vscode.commands.executeCommand("setContext", "ragon.activeDiffAcceptable", active);
+    void vscode.commands.executeCommand("setContext", "ragon.multiDiffAcceptable", multi);
   }
 
-  /** Closes the diffs of an answered item, but no diff that also shows another change. */
+  /**
+   * The request about an item has ended: closes its diffs, but no diff that also shows another change. One that
+   * stays open, or a button kept from before, answers no later request; that takes a diff opened anew.
+   */
   close(approvals: ApprovalSession, turn: string, item: string): void {
     const tabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((tab) => {
       const sides = tabSides(tab);
@@ -821,6 +845,9 @@ export class DiffDocuments implements vscode.Disposable {
         return owner?.session.approvals === approvals && owner.turn === turn && owner.item === item;
       });
     });
+    for (const doc of this.contents.values()) {
+      if (doc.owner?.session.approvals === approvals && doc.owner.turn === turn && doc.owner.item === item) delete doc.owner;
+    }
     if (tabs.length) void Promise.resolve(vscode.window.tabGroups.close(tabs, true)).catch(() => undefined);
   }
 

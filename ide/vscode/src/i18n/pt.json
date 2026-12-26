@@ -43,6 +43,7 @@
   "approvalNotOffered": "Este pedido não oferece esta resposta, por isso ela não pode ser dada aqui.",
   "approvalUnshown": "Este cartão não consegue mostrar o pedido inteiro, por isso não pode ser aceito aqui.",
   "approvalPartial": "Este diff não mostra o pedido inteiro, por isso ele não pode ser aceito aqui. Responda no painel do Ragon.",
+  "approvalReplaced": "Um pedido mais recente substituiu este, por isso a resposta não foi enviada. Responda ao pedido mostrado agora ou recuse-o.",
   "approvalAccept": "Aceitar",
   "approvalDecline": "Recusar",
   "dirtyLanded": "O Ragon alterou {files} no disco. Suas edições não salvas ainda estão no editor; salvá-las substitui essa alteração.",

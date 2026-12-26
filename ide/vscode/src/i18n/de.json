@@ -43,6 +43,7 @@
   "approvalNotOffered": "Diese Anfrage bietet diese Antwort nicht an, deshalb kann sie hier nicht gegeben werden.",
   "approvalUnshown": "Diese Karte kann die Anfrage nicht vollständig zeigen und kann hier deshalb nicht angenommen werden.",
   "approvalPartial": "Dieses Diff zeigt nicht die gesamte Anfrage, deshalb kann sie hier nicht angenommen werden. Antworten Sie im Ragon-Panel.",
+  "approvalReplaced": "Eine neuere Anfrage hat diese ersetzt, deshalb wurde die Antwort nicht gesendet. Beantworte die jetzt gezeigte Anfrage oder lehne sie ab.",
   "approvalAccept": "Annehmen",
   "approvalDecline": "Ablehnen",
   "dirtyLanded": "Ragon hat {files} auf dem Datenträger geändert. Ihre ungespeicherten Änderungen sind noch im Editor; wenn Sie sie speichern, ersetzen sie diese Änderung.",
