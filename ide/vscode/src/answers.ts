@@ -54,22 +54,33 @@ export type Refused = "approvalReplaced" | "approvalUnshown" | "approvalNotOffer
 //   start   = drive ":" sep | sep sep server sep share (sep | end)
 //   parts   = part { sep {sep} part } {sep}
 //   part    = "." | ".." | name
-//   server  = label { "." label }         and a name; label: letters, digits, "-", "_", "$"
-//   share   = a name of at most 80, without [ ] + = ; , and none of the shares that are no files
-//   name    = 1 to 255 characters, none of < > : " / \ | ? *, no control character or half a character,
-//             no "." or space at the end, not a device
+//   server  = host ["."] [web]
+//   host    = a word without "," or "@", and no "." in front or beside another
+//   web     = "@SSL" ["@" port] | "@" port     a web folder (WebDAV); port: 1 to 65535
+//   share   = a word; on a server without web of at most 80, without [ ] + = ; , and none of the shares that are no files
+//   name    = a word that is not a device
+//   word    = 1 to 255 characters, none of < > : " / \ | ? *, no control character or half a character,
+//             no "." or space at the end
 //   drive   = A to Z, a to z              sep = "\" | "/"
 //
-// Each part is read as it is written, before any step back could take it out of the path.
-// Names: "Naming Files, Paths, and Namespaces" of the Windows documentation; shares: MS-FSCC "Share name", MS-DTYP "UNC".
+// Each part is read as it is written, before any step back could take it out of the path. Only what cannot be a
+// name is refused. An "@" in a server has one documented meaning, so what follows it must have that form.
+// Names: "Naming Files, Paths, and Namespaces" of the Windows documentation; servers: "Naming conventions in Active
+// Directory" (NetBIOS computer names), DavGetHTTPFromUNCPath; shares: MS-FSCC "Share name", MS-DTYP "UNC".
 
-/** What Windows opens as a device in every folder, also with an ending or with spaces before it. */
-const DEVICE = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$|clock\$) *(?:\.|$)/i;
-const isName = (name: string): boolean =>
-  name.length <= 255 && /^[^\x00-\x1f<>:"/\\|?*\p{Cs}]*[^\x00-\x1f<>:"/\\|?*\p{Cs}. ]$/u.test(name) && !DEVICE.test(name);
-const isServer = (name: string): boolean => isName(name) && /^[\p{L}\p{M}\p{Nd}_$-]+(?:\.[\p{L}\p{M}\p{Nd}_$-]+)*$/u.test(name);
+/** What Windows opens as a device in every folder, also with an ending or with spaces before it. No server or share is one. */
+const DEVICE = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$) *(?:\.|$)/i;
+const isWord = (name: string): boolean => name.length <= 255 && /^[^\x00-\x1f<>:"/\\|?*\p{Cs}]*[^\x00-\x1f<>:"/\\|?*\p{Cs}. ]$/u.test(name);
+const isName = (name: string): boolean => isWord(name) && !DEVICE.test(name);
 /** `pipe`, `mailslot` and `IPC$` lead to other programs, not to files. */
-const isShare = (name: string): boolean => isName(name) && name.length <= 80 && !/[[\]+=;,]|^(?:pipe|mailslot|ipc\$)$/i.test(name);
+const isFileShare = (name: string): boolean => name.length <= 80 && !/[[\]+=;,]|^(?:pipe|mailslot|ipc\$)$/i.test(name);
+
+function isServerAndShare(server: string, share: string): boolean {
+  const [, host, web, port] = /^([^@,]+?)\.?((?:@SSL)?(?:@(\d{1,5}))?)$/i.exec(server) ?? [];
+  if (host === undefined || !isWord(host) || /^\.|\.\./.test(host)) return false;
+  if (port !== undefined && (Number(port) < 1 || Number(port) > 65535)) return false;
+  return isWord(share) && (web !== "" || isFileShare(share));
+}
 const areParts = (parts: string): boolean => parts.split(/[\\/]+/).every((part) => part === "" || part === "." || part === ".." || isName(part));
 
 /** Whether a Windows path says itself where it starts, at the root of a drive or on a share, and is one as a whole. */
@@ -77,7 +88,7 @@ function isWhole(file: string): boolean {
   const start = /^(?:[A-Za-z]:[\\/]|[\\/]{2}([^\\/]+)[\\/]([^\\/]+)(?:[\\/]|$))/.exec(file);
   if (!start) return false;
   const [root, server, share] = start;
-  return (server === undefined || (isServer(server) && isShare(share))) && areParts(file.slice(root.length));
+  return (server === undefined || isServerAndShare(server, share)) && areParts(file.slice(root.length));
 }
 
 /** The one Windows file a path names. Node's own reading is no test for it: it finds a path without its drive by the folder of the process, and takes any text for a server and a share. */
