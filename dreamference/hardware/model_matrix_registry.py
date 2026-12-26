@@ -879,7 +879,7 @@ class ModelMatrixRegistry:
                     "vllm/vllm-openai@sha256:"
                     "1ff6716fe240a922d0d518b8884261e25b0c02eda8e2ce90888e364978249cad"
                 ),
-                "revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
+                "revision": "c7905098299b9db92f4fa6814759be6e609632f7",
                 # Covers SWE-bench's 49,152-token tasks and the smoke boot's 120K needle. The KV
                 # pool is whatever the arena leaves, not sized by this; 262,144 (native) once the
                 # smoke boot's log shows a pool that holds it.
