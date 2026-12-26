@@ -2128,5 +2128,8 @@
   "admin.messageLog.messageLogText.loading": "Reading the message log…",
   "admin.messageLog.messageLogText.failed": "The message log could not be read.",
   "admin.shell.en.browserOnlyAdmin": "Admin of this node is opened in the browser on the node itself.",
-  "admin.shell.en.noLinkAddress": "No link was made. The person sets a password behind it, so it must open over HTTPS from another machine, and this node has no such address. Open Admin at the node's HTTPS address, or turn on the web page for the network, then try again."
+  "admin.shell.en.noLinkAddress": "No link was made. The person sets a password behind it, so it must open over HTTPS from another machine, and this node has no such address. Open Admin at the node's HTTPS address, or turn on the web page for the network, then try again.",
+  "admin.shell.en.noLinkCertificate": "No link was made. The person sets a password behind it, so it must open over HTTPS from another machine, and this node has no certificate for that; a Mac node never has one. Open Admin at an HTTPS address in front of the node, then try again.",
+  "admin.shell.en.noLinkName": "No link was made. The person sets a password behind it, so it must open over HTTPS from another machine, and this node's certificate is for no name that the network knows. Give the machine a host name of letters, digits and hyphens, restart the node, then try again.",
+  "admin.shell.en.noLinkProxy": "No link was made. The proxy in front of this node does not say that it uses HTTPS. Set it to send X-Forwarded-Proto: https, then try again."
 }

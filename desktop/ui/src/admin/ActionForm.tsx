@@ -78,7 +78,13 @@ export class StepUpRefused extends Error {
 
 /** What a failed action says. The primary's own reason is worded here, in the admin's language. */
 export function failure(error: unknown): string {
-  return error instanceof AdminAnswerError && error.refused === "no_link_address" ? en.noLinkAddress : en.failed;
+  switch (error instanceof AdminAnswerError ? error.refused : undefined) {
+    case "no_link_address": return en.noLinkAddress;
+    case "no_link_certificate": return en.noLinkCertificate;
+    case "no_link_name": return en.noLinkName;
+    case "no_link_proxy": return en.noLinkProxy;
+    default: return en.failed;
+  }
 }
 
 function refusal(error: unknown, exchange: boolean): Refusal | undefined {
