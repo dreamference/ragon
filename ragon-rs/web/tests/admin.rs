@@ -4821,6 +4821,76 @@ async fn n1_catalogue_pickers_serve_the_node_choices_and_answer_empty_without_a_
     assert_eq!(ids, vec![json!("/srv/model.list"), json!("model.list-one")]);
 }
 
+/// The node offers these for `model.list`, and records what reaches it.
+struct ModelRunner {
+    seen: Arc<Mutex<Vec<Value>>>,
+}
+impl Runner for ModelRunner {
+    fn choices(&self, node: String, list: String) -> ragon_web_server::admin::Boxed<Option<Vec<String>>> {
+        Box::pin(async move {
+            (node == N1 && list == "model.list").then(|| vec!["org/big".into(), "small".into(), "org/../up".into()])
+        })
+    }
+    fn run(&self, request: RunRequest) -> ragon_web_server::admin::Boxed<RunAnswer> {
+        self.seen.lock().unwrap().push(request.inputs);
+        Box::pin(async { RunAnswer::Done { result: json!({ "ok": true, "summary": "Done.", "fields": {}, "log": [], "once": {} }) } })
+    }
+}
+
+/// Tracker #4089: a model named `owner/name` is sent on when the node's own list holds exactly it.
+#[tokio::test]
+async fn a_pick_with_a_slash_is_sent_on_only_when_the_node_offers_it() {
+    let env = env("pick-slash", true, &[]).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let runner = Arc::new(ModelRunner { seen: seen.clone() });
+    env.server.admin.set_parts(|parts| parts.runner = runner);
+    let named = |name: &str| json!({ "modelName": name });
+
+    let (status, body) = send(&env, &Spec::post("run", run_body(N1, "main-model.set", named("org/big"), 9101))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut v1 = Spec::post(&format!("v1/nodes/{N1}/main-model:set"), named("org/big"));
+    v1.headers.push(("idempotency-key", "00000000-0000-4000-8000-000000009102"));
+    let (status, body) = send(&env, &v1).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(*seen.lock().unwrap(), vec![named("org/big"), named("org/big")]);
+
+    for (n, refused) in ["org/other", "org/../up", "../small", "org\\big", ".."].into_iter().enumerate() {
+        let (status, body) = send(&env, &Spec::post("run", run_body(N1, "main-model.set", named(refused), 9110 + n as u32))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}: {body}");
+        assert!(!body.contains(refused) || refused == "..", "{body}");
+    }
+    // A member's list is not known here, so its slash stays refused.
+    let (status, body) = send(&env, &Spec::post("run", run_body(N2, "main-model.set", named("org/big"), 9120))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+/// Tracker #4112: one name, `configWritable`, on both routes; a node of an older release says `writable`.
+#[tokio::test]
+async fn the_air_gap_answer_says_whether_its_file_can_be_written() {
+    let env = env("airgap-writable", true, &[]).await;
+    let mut nonce = 9200;
+    for (told, expected) in [
+        (json!({ "configWritable": true }), true),
+        (json!({ "configWritable": false }), false),
+        (json!({ "writable": true }), true),
+        (json!({ "writable": false }), false),
+        (json!({ "configWritable": false, "writable": true }), false),
+        (json!({}), false),
+    ] {
+        let mut fields = json!({ "level": "off", "configured": "off", "tier": "user", "overrideTier": null, "lastAudit": null, "items": [] });
+        fields.as_object_mut().unwrap().extend(told.as_object().unwrap().clone());
+        *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true, "summary": "Air-gap is off for this node.", "fields": fields }) };
+        nonce += 1;
+        let (status, body) = send(&env, &Spec::post("run", run_body(N1, "airgap.status", json!({}), nonce))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json_of(&body)["result"]["fields"]["configWritable"], json!(expected), "{told}");
+        let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/air-gap"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json_of(&body)["writable"], json!(expected), "{told}");
+    }
+}
+
 #[tokio::test]
 async fn s06_any_read_on_an_unreachable_member_answers_structured_unavailable_not_502() {
     let env = env("s06-any-read", true, &[]).await;

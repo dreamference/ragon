@@ -1767,3 +1767,4 @@
 /ragon-rs/sync/tests/cli.rs  @dreamference/agent
 /ragon-rs/delegate/tests/commands.rs  @dreamference/agent
 /tests/test_site_privacy_sent_exceptions.py   @dreamference/docs
+/tests/test_admin_picks.py  @dreamference/web

@@ -1,0 +1,303 @@
+"""Every picked value of an Admin action: the node checks it against the list it offers itself.
+
+The web server sends an action and its inputs only, so each request here goes in the same way,
+through `AdminRunner.main`. Only the last step, the call of the command, is replaced.
+"""
+
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dreamference.admin import catalogue
+from dreamference.admin.accounts import AdminAccounts
+from dreamference.admin.local_reads import AdminLocalReads
+from dreamference.admin.result_adapters import AdminResultAdapters
+from dreamference.admin.runner import AdminRunner
+from dreamference.cli.dreamference_cli_controller import main
+from dreamference.context_engine import ContextEngine
+from dreamference.forge.forge_repositories import ForgeRepositories
+from dreamference.hardware.adapter_catalog import AdapterCatalog
+from dreamference.hardware.adapter_store import AdapterStore
+from dreamference.hardware.adapter_train_run import AdapterTrainRun
+from dreamference.node.node_job_sender import NodeJobSender
+from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_power_settings import NodePowerSettings
+from dreamference.remote.remote_control_plane import RemoteControlPlane
+from dreamference.remote.remote_settings import RemoteSettings
+
+OWN = "11111111-1111-4111-8111-111111111111"
+PEER = "22222222-2222-4222-8222-222222222222"
+JOB = "20261224-0130-0ab"
+ABSENT = "not-in-any-list"
+PICK = "pick:"
+NEEDED = {
+    "node.power-config.plug": {"plug": "rack", "kind": "shelly", "channel": 1, "generation": 2},
+    "node.power-config.node": {"name": PEER, "plug": "rack"},
+    "node.sync-model": {"name": PEER, "model": "org/big"},
+    "adapter.train": {"name": "tidy", "repo": "team/app"},
+}
+
+
+def _picks() -> list[tuple[str, str, str]]:
+    """The table of all pickers, read from the catalogue: (action, field, list)."""
+    return [
+        (action, field, kind.split(PICK, 1)[1].rstrip("?"))
+        for action, entry in catalogue.load_catalogue()["actions"].items()
+        for field, kind in entry["inputs"].items()
+        if isinstance(kind, str) and PICK in kind
+    ]
+
+
+PICKS = _picks()
+
+
+@pytest.fixture
+def reached(monkeypatch) -> list[argparse.Namespace]:
+    """What the runner handed to the command line; nothing is started."""
+    calls: list[argparse.Namespace] = []
+    monkeypatch.setattr(AdminRunner, "_call_command", calls.append)
+    return calls
+
+
+@pytest.fixture
+def node(monkeypatch, tmp_path) -> Path:
+    """A node with one value of its own for each list that the commands' own stores hold."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr("dreamference.node.node_identity.NodeIdentity.read", lambda: OWN)
+    nodes = NodePairing.nodes_dir()
+    nodes.mkdir(parents=True)
+    peer = {"node": PEER, "name": "node-b", "address": "192.0.2.7", "old_way": False}
+    (nodes / f"{PEER}.json").write_text(json.dumps(peer), encoding="utf-8")
+    NodeJobSender._remember(JOB, peer, "/srv/app", "app")
+    assert NodePowerSettings.set_plug("rack", "plug-1.lan") is None
+    (tmp_path / ".cache/huggingface/hub/models--org--big").mkdir(parents=True)
+    AdapterStore.put({"name": "tidy", "version": "1"})
+    monkeypatch.setattr(AdapterCatalog, "entries", {"neat": [{"version": "1"}]})
+    AdapterTrainRun("tidy").record_consent("gpu-host")
+    monkeypatch.setattr(
+        ForgeRepositories, "all", lambda: [{"full_name": "team/app", "private": True}]
+    )
+    monkeypatch.setattr(RemoteSettings, "read", lambda: {"dns_name": "vpn.example"})
+    monkeypatch.setattr(RemoteSettings, "read_private", lambda _name: "admin")
+    monkeypatch.setattr(
+        RemoteControlPlane,
+        "peers",
+        lambda _dns, _token: [{"id": "p1", "name": "Tablet", "dns_label": "tablet.vpn.example"}],
+    )
+    monkeypatch.setattr(
+        AdminRunner,
+        "night_every_list_report",
+        lambda _inputs: {"fields": {"items": [{"id": "nightly-1"}]}},
+    )
+    return tmp_path
+
+
+def _send(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
+    """One request as the web server writes it, and the one line the node answers."""
+    answer = io.StringIO()
+    request = json.dumps({"action": action, "inputs": inputs})
+    assert AdminRunner.main(io.StringIO(request), answer) == 0
+    lines = answer.getvalue().splitlines()
+    assert len(lines) == 1, lines
+    return json.loads(lines[0])
+
+
+def test_the_catalogue_has_pickers():
+    assert len(PICKS) > 80
+    assert ("node.start", "name", "node.list") in PICKS
+    assert ("node.migrate", "secondary", "node.list") in PICKS
+
+
+@pytest.mark.parametrize(("action", "field", "source"), PICKS)
+def test_the_node_has_a_list_for_every_picker(monkeypatch, tmp_path, action, field, source):
+    """An action whose list the node cannot name would refuse every value (#4098)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(AdminAccounts, "lists", lambda _self: {})
+    lists = AdminRunner._picker_lists(action, None, {field: ABSENT})
+    assert source in lists, f"{action}: nothing on the node answers `{source}`"
+    spec = catalogue.load_catalogue()["actions"][action]["inputs"]
+    assert AdminRunner._unsafe_inputs(
+        action, {field: "x"}, lists, {"actions": {action: {"inputs": spec}}}
+    ) in (
+        None,
+        AdminRunner._refused(AdminRunner._text("argv_secret", field=field), refused="inputs"),
+    )
+
+
+@pytest.mark.parametrize(("action", "field", "source"), PICKS)
+def test_a_value_outside_the_list_stays_refused(monkeypatch, tmp_path, action, field, source):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    lists = AdminRunner._picker_lists(action, None, {field: ABSENT})
+    context = (catalogue.load_catalogue(), lists)
+    for value in (ABSENT, f"a/{ABSENT}", "..", "a\\b"):
+        assert catalogue._pick_why(f"{PICK}{source}", value, context) is not None, value
+
+
+# (action, the picked inputs, the attribute of the command, its value there)
+REACH: list[tuple[str, dict[str, Any], str, Any]] = [
+    ("node.set", {"name": PEER, "model": "model-a"}, "name", PEER),
+    ("node.start", {"name": PEER}, "name", PEER),
+    ("node.stop", {"name": PEER}, "name", PEER),
+    ("node.remove", {"name": PEER}, "name", PEER),
+    ("node.cancel", {"job": JOB}, "job", JOB),
+    ("node.fetch", {"job": JOB}, "job", JOB),
+    ("node.sync-model", {"name": PEER, "model": "org/big"}, "model", "org/big"),
+    ("node.power-cycle", {"name": PEER, "offSeconds": 20, "waitMinutes": 10}, "name", PEER),
+    (
+        "node.power-config.plug",
+        {**NEEDED["node.power-config.plug"], "host": "rack"},
+        "host",
+        "plug-1.lan",
+    ),
+    ("node.power-config.node", {"name": PEER, "plug": "rack"}, "plug", "rack"),
+    ("node.primary", {"primaryId": PEER}, "primary_id", PEER),
+    ("node.migrate", {"secondary": [PEER]}, "secondaries", [PEER]),
+    ("main-model.set", {"modelName": "org/big"}, "model_name", "org/big"),
+    ("remote.revoke", {"peer": "tablet.vpn.example"}, "peer", "tablet.vpn.example"),
+    ("night.every.drop", {"id": "nightly-1"}, "id", "nightly-1"),
+    ("forge.move", {"node": PEER}, "node", PEER),
+    ("forge.promote", {"node": PEER}, "node", PEER),
+    ("adapter.install", {"name": "neat"}, "name", "neat"),
+    ("adapter.remove", {"name": "tidy"}, "name", "tidy"),
+    ("adapter.verify", {"name": "tidy"}, "name", "tidy"),
+    (
+        "adapter.train",
+        {**NEEDED["adapter.train"], "trainer": "ssh://gpu-host"},
+        "trainer",
+        "ssh://gpu-host",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("action", "inputs", "attribute", "value"), REACH, ids=[row[0] for row in REACH]
+)
+def test_a_value_of_the_offered_list_reaches_its_command(
+    node, reached, action, inputs, attribute, value
+):
+    """The value comes from the list the page is given, and a value beside it is refused."""
+    spec = catalogue.load_catalogue()["actions"][action]["inputs"]
+    picked = {
+        name: spec[name].split(PICK, 1)[1].rstrip("?") for name in inputs if PICK in str(spec[name])
+    }
+    assert picked
+    for name, source in picked.items():
+        offered = AdminLocalReads.choices(source)
+        given = inputs[name] if isinstance(inputs[name], list) else [inputs[name]]
+        assert set(given) <= set(offered), (source, offered)
+        other = [ABSENT] if isinstance(inputs[name], list) else ABSENT
+        refused = _send(action, {**inputs, name: other})
+        assert refused["ok"] is False and refused["refused"] == "inputs", refused
+    assert reached == []
+    answer = _send(action, inputs)
+    assert answer["ok"] is True, answer
+    assert [getattr(call, attribute) for call in reached] == [value]
+
+
+def test_a_list_that_cannot_be_read_refuses_the_pick(node, reached, monkeypatch):
+    def broken() -> dict[str, Any]:
+        print("noise on the answer channel")
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(AdapterStore, "entries", broken)
+    answer = _send("adapter.remove", {"name": "tidy"})
+    assert answer["ok"] is False and answer["refused"] == "inputs"
+    assert "no list" in answer["summary"]
+    assert reached == []
+
+
+@pytest.mark.parametrize(
+    "value", ["../up", "org/../up", "org\\big", "org/./big", "org/bad\x07name"]
+)
+def test_a_listed_value_that_leaves_its_folder_is_refused(value):
+    """A slash is allowed for an exact match only; dots, backslashes and control characters never."""
+    context = (catalogue.load_catalogue(), {"model.list": [value, "org/big"]})
+    assert catalogue._pick_why("pick:model.list", value, context) is not None
+    assert catalogue._pick_why("pick:model.list", "org/big", context) is None
+    assert catalogue._pick_why("pick:model.list", "org/bi", context) is not None
+    assert catalogue._pick_why("pick:model.list", "org/big", (context[0], {})) is not None
+
+
+def test_remove_matrix_answers_the_question_the_page_already_asked(reached):
+    """The command deletes nothing without its yes switch (#4092)."""
+    answer = _send("matrix.remove", {})
+    assert answer["ok"] is True, answer
+    assert [(call.matrix_command, call.yes) for call in reached] == [("remove", True)]
+    assert AdminRunner.show_command("matrix.remove", {}) == "ragon-admin matrix remove --yes"
+
+
+def _registered(home: Path) -> tuple[Path, str]:
+    from dreamference.admin.cluster_index_actions import (
+        CONTEXT_REGISTRY_DIR,
+        AdminClusterIndexActions,
+    )
+
+    folder = home / "project"
+    folder.mkdir()
+    registry = AdminClusterIndexActions._config_dir() / CONTEXT_REGISTRY_DIR
+    registry.mkdir(parents=True)
+    (registry / "one").write_text(str(folder), encoding="utf-8")
+    return folder, hashlib.sha256(str(folder).encode()).hexdigest()
+
+
+def test_the_index_is_built_in_the_picked_folder(monkeypatch, tmp_path, reached):
+    """The list offers ids, so that no path leaves the node; the command gets the folder (#4095)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    folder, picked = _registered(tmp_path)
+    assert AdminLocalReads.choices("index.dirs") == [picked]
+    answer = _send("index", {"dir": picked})
+    assert answer["ok"] is True, answer
+    assert [call.dir for call in reached] == [str(folder)]
+    assert str(folder) not in json.dumps(answer)
+    assert str(folder) not in AdminRunner.show_command("index", {"dir": picked})
+
+
+def test_a_picked_folder_that_is_gone_is_an_error(monkeypatch, tmp_path, reached):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    folder, picked = _registered(tmp_path)
+    folder.rmdir()
+    answer = _send("index", {"dir": picked})
+    assert answer["ok"] is False and answer["refused"] == "inputs"
+    refused = AdminRunner.run(
+        {"action": "index", "inputs": {"dir": picked}}, lists={"index.dirs": [picked]}
+    )
+    assert refused["ok"] is False and "folder" in refused["summary"]
+    assert reached == []
+
+
+@pytest.mark.parametrize("kind", ["missing", "file"])
+def test_the_shell_refuses_to_index_what_is_no_folder(monkeypatch, tmp_path, capsys, kind):
+    """`ragon-admin index --dir` said "Workspace Indexed!" with 0 files."""
+    target = tmp_path / "target"
+    if kind == "file":
+        target.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(ContextEngine, "index_workspace", lambda *_a, **_k: pytest.fail("indexed"))
+    with pytest.raises(SystemExit) as stop:
+        main(["index", "--dir", str(target)])
+    assert stop.value.code == 1
+    assert "Workspace Indexed" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("told", "expected"),
+    [
+        ({"configWritable": True}, True),
+        ({"configWritable": False}, False),
+        ({"writable": True}, True),
+        ({"writable": False}, False),
+        ({"configWritable": False, "writable": True}, False),
+        ({}, False),
+    ],
+)
+def test_the_air_gap_answer_reads_whether_its_file_can_be_written(told, expected):
+    """The node says `configWritable`; one of an older release said `writable` (#4112)."""
+    fields = {"level": "off", "configured": "off", **told}
+    envelope = {"ok": True, "summary": "Air-gap is off.", "fields": fields}
+    context = AdminResultAdapters.Context(action="airgap.status")
+    assert AdminResultAdapters.adapt("AirGap", envelope, context)["writable"] is expected
