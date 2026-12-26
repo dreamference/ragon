@@ -2458,11 +2458,6 @@ $Values = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase6
 if ($Values.Id -notmatch "^[0-9a-f]{32}$") { exit 1 }
 $Parent = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Ragon Setup"
 $Folder = Join-Path $Parent $Values.Id
-if (Test-Path -LiteralPath $Folder) { exit 1 }
-# What earlier steps left: their logs, and a program that was still running.
-Get-ChildItem -LiteralPath $Parent -Directory -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match "^[0-9a-f]{32}$" -and $_.CreationTime -lt (Get-Date).AddHours(-1) } |
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 # SYSTEM and Administrators write, users read (the log), nothing is inherited.
 $Acl = New-Object Security.AccessControl.DirectorySecurity
 $Acl.SetAccessRuleProtection($true, $false)
@@ -2472,21 +2467,52 @@ foreach ($Entry in @(@("S-1-5-18", "FullControl"), @("S-1-5-32-544", "FullContro
     $Sid = New-Object Security.Principal.SecurityIdentifier($Entry[0])
     $Acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($Sid, $Entry[1], "ContainerInherit,ObjectInherit", "None", "Allow")))
 }
+# Whether a folder is as the step makes it: itself no link, SYSTEM's or Administrators', and nobody else
+# has more than read and execute (0x1200A9). One that cannot be read is not. Only steps make folders of
+# this name, so one that is different is somebody else's: it is not listed, cleaned or taken over.
+function Closed([string]$Path) {
+    try {
+        $Item = Get-Item -Force -LiteralPath $Path -ErrorAction Stop
+        if (-not $Item.PSIsContainer -or ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        $Kind = [Security.Principal.SecurityIdentifier]
+        $List = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $Admins = @("S-1-5-18", "S-1-5-32-544")
+        if (-not $List.AreAccessRulesProtected -or $Admins -notcontains $List.GetOwner($Kind).Value) { return $false }
+        $Rules = @($List.GetAccessRules($true, $true, $Kind))
+        foreach ($Rule in $Rules) {
+            if ($Admins -contains $Rule.IdentityReference.Value) { continue }
+            if ("$($Rule.AccessControlType)" -ne "Allow" -or ([int]$Rule.FileSystemRights -band -bnot 0x1200A9)) { return $false }
+        }
+        return $Rules.Count -gt 0
+    } catch { return $false }
+}
+# Made closed in one call when it is not there. Exit code 5: install.ps1 says that it cannot be trusted.
+try { [IO.Directory]::CreateDirectory($Parent, $Acl) | Out-Null } catch { exit 5 }
+if (-not (Closed $Parent)) { exit 5 }
+if (Test-Path -LiteralPath $Folder) { exit 1 }
+# What earlier steps left: their logs, and a program that was still running.
+Get-ChildItem -LiteralPath $Parent -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match "^[0-9a-f]{32}$" -and $_.CreationTime -lt (Get-Date).AddHours(-1) } |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 try { [IO.Directory]::CreateDirectory($Folder, $Acl) | Out-Null } catch { exit 1 }
+if (-not (Closed $Folder)) { exit 5 }
 $Log = Join-Path $Folder "step.log"
 function Note([string]$Text) { Add-Content -LiteralPath $Log -Value $Text -Encoding UTF8 }
 $Bin = Join-Path $Folder "bin"
 $env:TEMP = $env:TMP = Join-Path $Folder "temp"
 New-Item -ItemType Directory -Path $Bin, $env:TEMP | Out-Null
-# The release's programs, copied here and compared here: only these copies are run.
-$Same = $true
-foreach ($Program in $Values.Programs.PSObject.Properties) {
+# The release's programs, copied here and compared here: only these copies are run. When one differs, is
+# gone or has no sum, nothing is run and the firewall stays as it is.
+$Programs = @($Values.Programs | Where-Object { $_ } | ForEach-Object { $_.PSObject.Properties })
+$Same = @($Programs | Where-Object { $_.Name -eq "ragon.exe" }).Count -eq 1
+if (-not $Same) { Note "changed=ragon.exe" }
+foreach ($Program in $Programs) {
     $Name = $Program.Name
     if ($Name -notmatch "^[a-z0-9-]+\.exe$") { exit 1 }
     $Copy = Join-Path $Bin $Name
     Copy-Item -LiteralPath (Join-Path $Values.InstallDir $Name) -Destination $Copy -ErrorAction SilentlyContinue
     $Sum = (Get-FileHash -Algorithm SHA256 -LiteralPath $Copy -ErrorAction SilentlyContinue).Hash
-    if ($Sum -ne $Program.Value) { $Same = $false; Note "changed=$Name" }
+    if ("$($Program.Value)" -notmatch "^[0-9a-f]{64}$" -or $Sum -ne $Program.Value) { $Same = $false; Note "changed=$Name" }
 }
 $Ragon = Join-Path $Bin "ragon.exe"
 # The rule of one program (section 16.4): the first 8 hex digits of the SHA-256 of its full path,
@@ -2499,25 +2525,23 @@ function RuleName([string]$Program) {
 if ($Same) {
     & $Ragon sandbox setup --elevated --user $Values.User --codex-home $Values.CodexHome 2>&1 | ForEach-Object { Note "$_" }
     Note "sandbox-setup-exit=$LASTEXITCODE"
-}
-try {
-    # Only this install's rules go: those whose program is in its folders, whatever their name; a
-    # rule that points at another user's install stays.
-    $Mine = @($Values.InstallDir, $Values.AppDir) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd("\") + "\" }
-    Get-NetFirewallRule | Where-Object { $_.Name -like "Ragon-mDNS-*" } | ForEach-Object {
-        $Program = [string]($_ | Get-NetFirewallApplicationFilter).Program
-        $Ours = $false
-        foreach ($Dir in $Mine) { if ($Program.StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase)) { $Ours = $true } }
-        if ($Ours) { $_ | Remove-NetFirewallRule -ErrorAction Stop }
+    try {
+        # Only this install's rules go: those whose program is in its folders, whatever their name; a
+        # rule that points at another user's install stays.
+        $Mine = @($Values.InstallDir, $Values.AppDir) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd("\") + "\" }
+        Get-NetFirewallRule | Where-Object { $_.Name -like "Ragon-mDNS-*" } | ForEach-Object {
+            $Program = [string]($_ | Get-NetFirewallApplicationFilter).Program
+            $Ours = $false
+            foreach ($Dir in $Mine) { if ($Program.StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase)) { $Ours = $true } }
+            if ($Ours) { $_ | Remove-NetFirewallRule -ErrorAction Stop }
+        }
+        foreach ($Program in $Values.Rules) {
+            New-NetFirewallRule -Name (RuleName $Program) -DisplayName "Ragon node discovery (mDNS, $Program)" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Program $Program -Profile Private, Domain -ErrorAction Stop | Out-Null
+        }
+        Note "firewall=ok"
+    } catch {
+        Note "firewall=failed: $($_.Exception.Message)"
     }
-    foreach ($Program in $Values.Rules) {
-        New-NetFirewallRule -Name (RuleName $Program) -DisplayName "Ragon node discovery (mDNS, $Program)" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Program $Program -Profile Private, Domain -ErrorAction Stop | Out-Null
-    }
-    Note "firewall=ok"
-} catch {
-    Note "firewall=failed: $($_.Exception.Message)"
-}
-if ($Same) {
     # The audit as the user would run it: their CODEX_HOME (the remembered node), their home folder
     # (the configuration file), and their variables, never the administrator's.
     $env:CODEX_HOME = $Values.CodexHome
@@ -2535,7 +2559,8 @@ Remove-Item -Recurse -Force -LiteralPath $Bin, $env:TEMP -ErrorAction SilentlyCo
 # The arguments with which PowerShell runs the step. The values are in its text as JSON in base64, which
 # has no quote, so nothing in a path is ever read as PowerShell. A command line ends at 32767 characters
 # (tests/test_install_ps1.py keeps the text below that).
-function Get-RaisedStep($Values) {    $Json = $Values | ConvertTo-Json -Compress
+function Get-RaisedStep($Values) {
+    $Json = $Values | ConvertTo-Json -Compress
     $Packed = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
     # Comments stay here: they only make the command line longer.
     $Lines = @($RaisedStep -split "`r?`n" | Where-Object { $_ -notmatch "^\s*#" })
@@ -2590,11 +2615,12 @@ if ($NoSandbox) {
     $Arguments = Get-RaisedStep $Values
     $Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
     $NoDesktop = $false
+    $Run = $null
     Say ""
     try {
         if ($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
             Say "Setting up the Windows sandbox and the firewall rule (already running as Administrator)..."
-            Start-Process -FilePath $Shell -ArgumentList $Arguments -Wait -NoNewWindow
+            $Run = Start-Process -FilePath $Shell -ArgumentList $Arguments -Wait -PassThru -NoNewWindow
         } elseif (-not [Environment]::UserInteractive) {
             # Over SSH, or from a service, the session has no desktop (session 0, a window station
             # that is not visible): Windows cannot show the Administrator prompt there, and the
@@ -2604,13 +2630,18 @@ if ($NoSandbox) {
         } else {
             Say "Windows will ask once for Administrator rights: to set up the sandbox that runs the agent's"
             Say "commands, to let ragon find nodes on Private networks, and to run the egress audit."
-            Start-Process -FilePath $Shell -ArgumentList $Arguments -Verb RunAs -Wait -WindowStyle Hidden
+            $Run = Start-Process -FilePath $Shell -ArgumentList $Arguments -Verb RunAs -Wait -PassThru -WindowStyle Hidden
         }
     } catch {
         Say "The Administrator prompt was declined or failed ($($_.Exception.Message))."
     }
     $Lines = @()
     if (Test-Path -LiteralPath $Log) { $Lines = @(Get-Content -LiteralPath $Log -Encoding UTF8) }
+    if ($Run -and $Run.ExitCode -eq 5) {
+        Say "The folder $(Split-Path -Parent (Split-Path -Parent $Log)) is not as this installer makes it: another account may"
+        Say "change it, or its rights cannot be read. So nothing of this install was run as Administrator, and the"
+        Say "firewall was left as it was. Look whose it is, and move it away. Then: Run install.ps1 again."
+    }
     # Said whatever else holds: an earlier install's sandbox does not make the changed file right.
     $Changed = @($Lines -match "^changed=" | ForEach-Object { $_.Substring(8) })
     if ($Changed.Count -gt 0) {
@@ -2633,6 +2664,8 @@ if ($NoSandbox) {
     }
     if ($Lines -contains "firewall=ok") {
         Say "Firewall: ragon may hear node announcements (UDP 5353) on Private and Domain networks."
+    } elseif ($Changed.Count -gt 0) {
+        Say "Firewall: left as it was."
     } elseif ($Lines.Count -gt 0) {
         Say "Firewall: the mDNS rule was not added; discovery may find nothing (ragon node use <address> still works)."
     } elseif ($NoDesktop) {
