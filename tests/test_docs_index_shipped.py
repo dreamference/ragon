@@ -102,3 +102,16 @@ def test_a_built_ocr_worker_makes_up_no_text(program: str, tmp_path: Path) -> No
 def test_a_built_ragon_docs_names_no_test_switch(program: str) -> None:
     """Every switch the crate's tests set is left out of the build (tracker #4126, #4127)."""
     assert b"RAGON_DOCS_TEST_" not in Path(program).read_bytes()
+
+
+def test_program_stages_the_selected_executable(tmp_path, monkeypatch, request) -> None:
+    """The release gate reads and runs a scratch copy of the exact selected artifact."""
+    artifact = tmp_path / "ragon-docs"
+    artifact.write_bytes(b"selected release artifact")
+    artifact.chmod(0o755)
+    monkeypatch.setenv("RAGON_DOCS_BIN", str(artifact))
+
+    staged = Path(request.getfixturevalue("program"))
+    assert not staged.samefile(artifact)
+    assert staged.read_bytes() == artifact.read_bytes()
+    assert os.access(staged, os.X_OK)
