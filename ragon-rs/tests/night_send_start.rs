@@ -64,9 +64,8 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-#[tokio::test]
+#[test]
 async fn an_interactive_start_hands_a_queued_task_to_the_node_and_brings_a_finished_one_back() {
-    let home = ragon_launcher::auth::local::ragon_home().unwrap();
     let user = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
 
     // The client's repository, and the node's bare copy that already has the finished branch.
@@ -93,9 +92,10 @@ async fn an_interactive_start_hands_a_queued_task_to_the_node_and_brings_a_finis
     let nodes = user.join(".config/dreamference/nodes");
     std::fs::create_dir_all(&nodes).unwrap();
     let record = json!({"node": NODE, "name": "spark", "user": "ragon", "ssh_port": 2222,
-        "address": "127.0.0.1", "address_fixed": true, "checked": true});
+        "address": "127.0.0.1", "address_fixed": true});
     std::fs::write(nodes.join(format!("{NODE}.json")), record.to_string()).unwrap();
-    let tasks = home.join("night/tasks");
+    // The queue `/night add` writes and the start reads.
+    let tasks = ragon_launcher::night::night_dir().unwrap().join("tasks");
     std::fs::create_dir_all(&tasks).unwrap();
     let task = |id: &str, status: &str, text: &str, extra: Value| {
         let mut task = json!({"id": id, "repo": repo, "base": base, "branch": format!("night/{id}"), "task": text,
@@ -117,6 +117,7 @@ async fn an_interactive_start_hands_a_queued_task_to_the_node_and_brings_a_finis
 for last; do :; done
 printf '%s\n' "$*" >> '{node}/ssh.log'
 case "$last" in
+  info) echo '{{"node":"{NODE}","name":"spark"}}' ;;
   git-receive-pack*) exec git receive-pack '{node}/repo.git' ;;
   git-upload-pack*) exec git upload-pack '{node}/repo.git' ;;
   "night-submit "*) printf '%s' "${{last#night-submit }}" > '{node}/submitted'
