@@ -137,106 +137,108 @@ describe("Ask folders", () => {
     expect(new MessagePrompts(root, null).deskShellPath("/desk/budget", "files")).toBeNull();
   });
 
-  it("let @Browser switch browser use on only where the launcher's note says the user's settings have it off", (context) => {
+  const NONE = { switchable: null, firstRun: null };
+  const SAID = { pid: 42, switchable: true, firstRun: { key: "chrome-linux", title: "Browser use is on", lines: ["Ragon found Chrome — it works."] } };
+  /** The record of one server, as the launcher leaves it. */
+  const recordOf = (home: string, pid: number, said: unknown = { ...SAID, pid }) => {
+    fs.mkdirSync(path.join(home, "browser"), { recursive: true, mode: 0o700 });
+    const file = path.join(home, "browser", `app-server.${pid}.json`);
+    fs.writeFileSync(file, typeof said === "string" ? said : JSON.stringify(said), { mode: 0o600 });
+    return file;
+  };
+
+  it("let @Browser switch browser use on only where the server's record says the user's settings have it off", (context) => {
     const home = scratch("browser");
     expect(browserSwitchableIn(home, 42)).toBe(false);
     fs.mkdirSync(path.join(home, "browser"), { mode: 0o700 });
-    fs.writeFileSync(path.join(home, "outside"), "{}");
+    const outside = path.join(home, "outside");
+    fs.writeFileSync(outside, JSON.stringify(SAID), { mode: 0o600 });
     skipWithoutLinks(context);
-    fs.symlinkSync(path.join(home, "outside"), path.join(home, "browser", "switchable.json"));
-    expect(browserSwitchableIn(home, 42), "a link is not the launcher's note").toBe(false);
-    fs.rmSync(path.join(home, "browser", "switchable.json"));
-    fs.writeFileSync(path.join(home, "browser", "switchable.json"), "{}", { mode: 0o600 });
+    const link = path.join(home, "browser", "app-server.42.json");
+    fs.symlinkSync(outside, link);
+    expect(browserSwitchableIn(home, 42), "a link is not the launcher's record").toBe(false);
+    fs.rmSync(link);
+    recordOf(home, 42, {});
     expect(browserSwitchableIn(home, 42)).toBe(false);
-    const marker = path.join(home, "browser", "switchable.json");
-    fs.writeFileSync(marker, JSON.stringify({ switchable: false, pid: 42 }), { mode: 0o600 });
+    recordOf(home, 42, { ...SAID, switchable: false });
     expect(browserSwitchableIn(home, 42)).toBe(false);
-    fs.writeFileSync(marker, JSON.stringify({ switchable: true, pid: 42 }), { mode: 0o600 });
+    recordOf(home, 42);
     expect(browserSwitchableIn(home, 41)).toBe(false);
+    expect(browserSwitchableIn(home, undefined)).toBe(false);
     expect(browserSwitchableIn(home, 42)).toBe(true);
     expect(new MessagePrompts("", null, false, new Map(), true).browserSwitchable()).toBe(true);
     expect(new MessagePrompts("", null, true, new Map(), true).browserSwitchable(), "never at /airgapped on").toBe(false);
     expect(new MessagePrompts("", null).browserSwitchable()).toBe(false);
   });
 
-  it("bounds both launcher files and refuses a substituted browser folder", () => {
+  it("reads each server's own record, whatever the others beside it say", () => {
+    const home = scratch("browser-servers");
+    recordOf(home, 42);
+    recordOf(home, 43, { ...SAID, pid: 43, switchable: false, firstRun: null });
+    expect(browserStatusIn(home, 42)).toEqual({ switchable: true, firstRun: SAID.firstRun });
+    expect(browserStatusIn(home, 43)).toEqual({ switchable: false, firstRun: null });
+    expect(browserStatusIn(home, 44)).toEqual(NONE);
+    fs.renameSync(path.join(home, "browser", "app-server.43.json"), path.join(home, "browser", "app-server.44.json"));
+    expect(browserStatusIn(home, 44), "a record that names another process").toEqual(NONE);
+  });
+
+  it("offers nothing for a record that is not the launcher's", () => {
+    const home = scratch("browser-damaged");
+    for (const said of ["", "broken", "null", "42", '{"pid":42}', '{"pid":42,"switchable":"true"}', '{"pid":"42","switchable":true}', '{"switchable":true}']) {
+      recordOf(home, 42, said);
+      expect(browserStatusIn(home, 42), said).toEqual(NONE);
+    }
+    recordOf(home, 42, { pid: 42, switchable: false });
+    expect(browserStatusIn(home, 42)).toEqual({ switchable: false, firstRun: null });
+  });
+
+  it("bounds the record and refuses a substituted browser folder", () => {
     const home = scratch("browser-status");
+    const record = recordOf(home, 42);
+    expect(browserStatusIn(home, 42)).toEqual({ switchable: true, firstRun: SAID.firstRun });
+    fs.appendFileSync(record, " ".repeat(65536));
+    expect(browserStatusIn(home, 42)).toEqual(NONE);
+    recordOf(home, 42);
     const dir = path.join(home, "browser");
-    fs.mkdirSync(dir, { mode: 0o700 });
-    const note = path.join(dir, "first-run.json");
-    const marker = path.join(dir, "switchable.json");
-    fs.writeFileSync(note, "notice", { mode: 0o600 });
-    fs.writeFileSync(marker, JSON.stringify({ switchable: true, pid: 42 }), { mode: 0o600 });
-    expect(browserStatusIn(home, 42)).toEqual({ dataBase64: Buffer.from("notice").toString("base64"), switchable: true });
-    fs.appendFileSync(marker, " ".repeat(65536));
-    fs.appendFileSync(note, "x".repeat(65536));
-    const closed = { dataBase64: null, switchable: false };
-    expect(browserStatusIn(home, 42)).toEqual(closed);
-    fs.writeFileSync(marker, JSON.stringify({ switchable: true, pid: 42 }), { mode: 0o600 });
-    fs.writeFileSync(note, "foreign notice", { mode: 0o600 });
     const moved = path.join(home, "moved");
     fs.renameSync(dir, moved);
     fs.symlinkSync(moved, dir, "junction");
     expect(browserSwitchableIn(home, 42)).toBe(false);
-    expect(browserStatusIn(home, 42)).toEqual(closed);
+    expect(browserStatusIn(home, 42)).toEqual(NONE);
   });
 
-  it.skipIf(process.platform === "win32")("refuses hard-linked and group-writable notes", () => {
+  it.skipIf(process.platform === "win32")("refuses a hard-linked or group-writable record", () => {
     const home = scratch("private-notice");
-    const dir = path.join(home, "browser");
-    fs.mkdirSync(dir, { mode: 0o700 });
-    const leaf = path.join(dir, "first-run.json");
-    const marker = path.join(dir, "switchable.json");
-    fs.writeFileSync(leaf, "private", { mode: 0o600 });
-    fs.writeFileSync(marker, JSON.stringify({ switchable: true, pid: 42 }), { mode: 0o600 });
+    const record = recordOf(home, 42);
     const alias = path.join(home, "outside");
-    const markerAlias = path.join(home, "outside-marker");
-    fs.linkSync(leaf, alias);
-    fs.linkSync(marker, markerAlias);
-    expect(browserSwitchableIn(home, 42)).toBe(false);
-    expect(browserStatusIn(home, 42).dataBase64).toBeNull();
+    fs.linkSync(record, alias);
+    expect(browserStatusIn(home, 42)).toEqual(NONE);
     fs.unlinkSync(alias);
-    fs.unlinkSync(markerAlias);
-    fs.chmodSync(leaf, 0o660);
-    fs.chmodSync(marker, 0o660);
-    expect(browserSwitchableIn(home, 42)).toBe(false);
-    expect(browserStatusIn(home, 42).dataBase64).toBeNull();
-    fs.chmodSync(leaf, 0o600);
-    fs.chmodSync(marker, 0o600);
-    fs.chmodSync(dir, 0o770);
-    expect(browserSwitchableIn(home, 42)).toBe(false);
-    expect(browserStatusIn(home, 42).dataBase64).toBeNull();
+    fs.chmodSync(record, 0o660);
+    expect(browserStatusIn(home, 42)).toEqual(NONE);
+    fs.chmodSync(record, 0o600);
+    expect(browserSwitchableIn(home, 42)).toBe(true);
+    fs.chmodSync(path.join(home, "browser"), 0o770);
+    expect(browserStatusIn(home, 42)).toEqual(NONE);
   });
 
-  it("discards a note that grows or is replaced during its read", () => {
+  it("discards a record that grows or is replaced during its read", () => {
     const home = scratch("changing-notice");
-    const dir = path.join(home, "browser");
-    fs.mkdirSync(dir, { mode: 0o700 });
-    const leaf = path.join(dir, "first-run.json");
-    const marker = path.join(dir, "switchable.json");
-    fs.writeFileSync(leaf, "original", { mode: 0o600 });
-    fs.writeFileSync(marker, JSON.stringify({ switchable: true, pid: 42 }), { mode: 0o600 });
+    const record = recordOf(home, 42);
     const read = fs.readSync;
     const spy = vi.spyOn(fs, "readSync");
     try {
       spy.mockImplementationOnce((...args: Parameters<typeof read>) => {
-        fs.renameSync(marker, path.join(dir, "previous-marker"));
-        fs.writeFileSync(marker, JSON.stringify({ switchable: true, pid: 42 }), { mode: 0o600 });
+        fs.renameSync(record, path.join(home, "browser", "previous-record"));
+        recordOf(home, 42);
         return Reflect.apply(read, fs, args);
       });
-      expect(browserSwitchableIn(home, 42)).toBe(false);
+      expect(browserStatusIn(home, 42)).toEqual(NONE);
       spy.mockImplementationOnce((...args: Parameters<typeof read>) => {
-        fs.appendFileSync(leaf, "x".repeat(65536));
+        fs.appendFileSync(record, " ".repeat(65536));
         return Reflect.apply(read, fs, args);
       });
-      expect(browserStatusIn(home, 42).dataBase64).toBeNull();
-      fs.writeFileSync(leaf, "original", { mode: 0o600 });
-      spy.mockImplementationOnce((...args: Parameters<typeof read>) => {
-        fs.renameSync(leaf, path.join(dir, "previous"));
-        fs.writeFileSync(leaf, "replacement", { mode: 0o600 });
-        return Reflect.apply(read, fs, args);
-      });
-      expect(browserStatusIn(home, 42).dataBase64).toBeNull();
+      expect(browserStatusIn(home, 42)).toEqual(NONE);
     } finally {
       spy.mockRestore();
     }

@@ -1210,6 +1210,8 @@ export function createMessageHandler({
         const ragon = findRagon(resourcesPath());
         return ragon ? advisorStatus(ragon, { cwd: message.cwd, thread: message.thread }) : { state: "unknown", node: null, level: null };
       }
+      case "work/browser-status":
+        return server.browserStatus();
       case "work/advise": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) return { ok: false, reason: "ragon is not installed" };

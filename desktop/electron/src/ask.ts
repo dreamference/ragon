@@ -122,7 +122,7 @@ function ownedEntry(entry: fs.BigIntStats): boolean {
 }
 
 /** Read one regular launcher file, using the checked descriptor through EOF. */
-function readBrowserNote(home: string, name: "first-run.json" | "switchable.json"): Buffer | null {
+function readBrowserNote(home: string, name: string): Buffer | null {
   const parent = path.join(home, "browser");
   const file = path.join(parent, name);
   const stat = (entry: string) => fs.lstatSync(entry, { bigint: true });
@@ -164,27 +164,28 @@ function readBrowserNote(home: string, name: "first-run.json" | "switchable.json
 }
 
 /**
- * Whether the launcher left its note that browser use is off only in the user's settings, so one
- * thread may switch it on: `$CODEX_HOME/browser/switchable.json`, a regular private file owned by
- * the user (never a link or replaced entry).
+ * What the app-server with this process id says of browser use: its own record,
+ * `$CODEX_HOME/browser/app-server.<pid>.json`, a regular private file owned by the user (never a link
+ * or replaced entry) that names the same process. Every live server of the home has its own, so what
+ * other windows and the editor start or end changes nothing here. No such record: the composer has no
+ * `@Browser` and no thread may switch the browser on.
  */
-export function browserSwitchableIn(home: string, pid: number | undefined): boolean {
-  if (pid === undefined) return false;
-  const marker = readBrowserNote(home, "switchable.json");
-  if (!marker) return false;
+export function browserStatusIn(home: string, pid: number | undefined): { switchable: boolean | null; firstRun: unknown } {
+  const none = { switchable: null, firstRun: null };
+  const record = pid === undefined ? null : readBrowserNote(home, `app-server.${pid}.json`);
+  if (!record) return none;
   try {
-    const note = JSON.parse(marker.toString("utf8")) as { pid?: number; switchable?: boolean } | null;
-    return note?.pid === pid && note.switchable === true;
+    const said = JSON.parse(record.toString("utf8")) as { pid?: unknown; switchable?: unknown; firstRun?: unknown } | null;
+    if (said?.pid !== pid || typeof said?.switchable !== "boolean") return none;
+    return { switchable: said.switchable, firstRun: said.firstRun ?? null };
   } catch {
-    return false;
+    return none;
   }
 }
 
-export function browserStatusIn(home: string, pid?: number) {
-  return {
-    dataBase64: readBrowserNote(home, "first-run.json")?.toString("base64") ?? null,
-    switchable: browserSwitchableIn(home, pid),
-  };
+/** Whether browser use is off only in the user's settings, so one thread may switch it on. */
+export function browserSwitchableIn(home: string, pid: number | undefined): boolean {
+  return browserStatusIn(home, pid).switchable === true;
 }
 
 /** The policy's view of the Ask folders while one message is vetted, with the prompt composed beforehand. */
