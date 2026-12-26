@@ -530,6 +530,33 @@ mod tests {
             assert_eq!(wire["result"]["summary"], case["shown"], "{}", case["name"]);
             assert!(!wire.to_string().contains("/home/user"), "{wire}");
         }
+        // A refused change has the same reasons in its summary; what else it refuses for stays.
+        for start in [
+            "The air-gap setting is saved, but Air-gap is not confirmed as on: ",
+            "Air-gap is off for this node, but the telemetry export stays held: ",
+        ] {
+            for case in vectors["cases"].as_array().unwrap() {
+                let Some(why) = case["reason"].as_str() else { continue };
+                let why = why.repeat(case["repeat"].as_u64().unwrap_or(1) as usize);
+                let mut wire = serde_json::json!({ "ok": false, "result": {
+                    "ok": false, "refused": "export", "summary": format!("{start}{why}."),
+                } });
+                sanitize_admin_sidecar_response("airgap.set", &mut wire);
+                let shown = case["shown"].as_str().unwrap().split_once("confirmed: ").unwrap().1;
+                assert_eq!(wire["result"]["summary"], format!("{start}{shown}"), "{}", case["name"]);
+            }
+        }
+        let refused = serde_json::json!({ "ok": false, "result": {
+            "ok": false, "refused": "stricter_tier", "summary": "Air-gap stays on.",
+        } });
+        let mut wire = refused.clone();
+        sanitize_admin_sidecar_response("airgap.set", &mut wire);
+        assert_eq!(wire, refused);
+        // An answer without `configured` counts as set to on, and then it has its sentence too.
+        let mut wire = serde_json::json!({ "ok": true, "result": { "ok": true, "fields": { "level": "off" } } });
+        sanitize_admin_sidecar_response("airgap.status", &mut wire);
+        let fields = &wire["result"]["fields"];
+        assert_eq!((&fields["configured"], fields["unconfirmed"].is_string()), (&"on".into(), true), "{wire}");
         for (level, configured) in [("on", "on"), ("off", "off")] {
             let wire = answer(level, configured, Some("/home/user/private/reason"));
             assert!(wire["result"]["fields"].get("unconfirmed").is_none(), "{wire}");

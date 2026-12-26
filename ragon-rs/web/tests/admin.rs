@@ -4934,6 +4934,35 @@ async fn the_air_gap_answer_says_whether_its_file_can_be_written() {
     }
 }
 
+/// Tracker #1700: what the telemetry export says can name a private path; neither route passes that on.
+#[tokio::test]
+async fn an_air_gap_answer_never_carries_the_exporters_own_words() {
+    let env = env("airgap-reason", true, &[]).await;
+    let why = "cannot open /home/user/private/telemetry: Permission denied";
+    let status_says = format!("Air-gap is set to on for this node, but not confirmed: {why}.");
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true, "summary": status_says, "fields": {
+        "level": "off", "configured": "on", "unconfirmed": status_says, "tier": "user", "overrideTier": null,
+        "configWritable": true, "lastAudit": null, "items": [],
+    } }) };
+    let read = send(&env, &Spec::post("run", run_body(N1, "airgap.status", json!({}), 9301))).await;
+    let read_v1 = send(&env, &Spec::get(&format!("v1/nodes/{N1}/air-gap"))).await;
+    let fixed = "the telemetry export on the node gives the reason.";
+    assert!(read.1.contains(fixed), "{}", read.1);
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": false, "refused": "export",
+        "summary": format!("The air-gap setting is saved, but Air-gap is not confirmed as on: {why}."),
+    }) };
+    let on = json!({ "level": "on" });
+    let set = send(&env, &Spec::post("run", run_body(N1, "airgap.set", on.clone(), 9302))).await;
+    let again = send(&env, &Spec::post("run", run_body(N1, "airgap.set", on.clone(), 9302))).await;
+    let set_v1 = send(&env, &rest_post(N1, "air-gap:set", on, 9303)).await;
+    for (_, body) in [&set, &again] {
+        assert!(body.contains(fixed) && body.contains("The air-gap setting is saved"), "{body}");
+    }
+    for (_, body) in [read, read_v1, set, again, set_v1] {
+        assert!(!body.contains("/home/user"), "{body}");
+    }
+}
+
 #[tokio::test]
 async fn s06_any_read_on_an_unreachable_member_answers_structured_unavailable_not_502() {
     let env = env("s06-any-read", true, &[]).await;
