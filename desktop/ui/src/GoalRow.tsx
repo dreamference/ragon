@@ -5,6 +5,7 @@
 import { useState } from "react";
 
 import { Icon } from "./icons";
+import { useOutOfSight } from "./Kept";
 import type { ThreadGoal } from "./protocol/v2/ThreadGoal";
 
 const STATUS: Record<ThreadGoal["status"], string> = {
@@ -32,6 +33,7 @@ export function GoalRow(props: {
   onClear: () => void;
 }) {
   const { goal } = props;
+  const sight = useOutOfSight();
   const [text, setText] = useState(goal?.objective ?? "");
   // Each edit starts from the goal as it is now: it may have come in, or changed, since the row opened.
   const [wasEditing, setWasEditing] = useState(props.editing);
@@ -42,7 +44,7 @@ export function GoalRow(props: {
   if (!goal && !props.editing) return null;
   if (props.editing) {
     return (
-      <div className="goal-row editing" aria-label="Goal">
+      <div className="goal-row editing" aria-label="Goal" {...sight}>
         <Icon name="check" size={14} />
         <input autoFocus value={text} placeholder="The goal: what done looks like" aria-label="Goal objective"
           onChange={(event) => setText(event.target.value)}
@@ -58,7 +60,7 @@ export function GoalRow(props: {
   if (!goal) return null;
   const used = goal.tokenBudget ? `${goal.tokensUsed.toLocaleString()} of ${goal.tokenBudget.toLocaleString()} tokens` : `${goal.tokensUsed.toLocaleString()} tokens`;
   return (
-    <div className={`goal-row status-${goal.status}`} aria-label="Goal">
+    <div className={`goal-row status-${goal.status}`} aria-label="Goal" {...sight}>
       <Icon name="check" size={14} />
       <span className="goal-objective" title={goal.objective}>{goal.objective}</span>
       <span className="goal-status">{STATUS[goal.status]} · {used} · {goalTime(goal.timeUsedSeconds)}</span>

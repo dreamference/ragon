@@ -246,7 +246,7 @@ export function ScheduledView(props: {
             <button className="pill" title={runNowTitle} onClick={runNow}>Run now</button>
           </div>
         </div>
-        <Kept note>{props.automations}</Kept>
+        {props.automations}
         <div className="template-grid" role="list" aria-label="Templates">
           {NIGHT_TEMPLATES.map((entry) => (
             <button key={entry.id} role="listitem" className="template-card" onClick={() => compose(entry)}>

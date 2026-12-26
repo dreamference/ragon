@@ -4795,8 +4795,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           );
         })()}
         {selected ? (
-          <Kept key={`${tenure}/${selected.thread.id}`}><GoalRow goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
-            onSet={(objective) => setGoal({ objective, status: "active" })} onStatus={(status) => setGoal({ status })} onClear={clearGoal} /></Kept>
+          <GoalRow key={`${tenure}/${selected.thread.id}`} goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
+            onSet={(objective) => setGoal({ objective, status: "active" })} onStatus={(status) => setGoal({ status })} onClear={clearGoal} />
         ) : null}
         {view === "work" && browserCard ? (
           <BrowserFirstRunCard note={browserCard} onDismiss={() => updatePrefs({ browserFirstRunSeen: withSeen(prefs.browserFirstRunSeen, browserCard.key) })} />
@@ -5056,9 +5056,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           fromThread={selected && view === "work" ? { title: workLabel(selected.thread), context: threadContext(selected) } : null}
           onOpenThread={(threadId) => { const front = destination.asks(); showView(front, "work"); void openThread(threadId, front); }}
           automations={scheduledView ? (
-            <AutomationsPanel key={automationAsked ? `asked-${automationAsked.run ?? ""}` : "panel"} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)}
+            <Kept note><AutomationsPanel key={automationAsked ? `asked-${automationAsked.run ?? ""}` : "panel"} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)}
               defaultProject={workFolder ?? null} openCreate={automationAsked?.run === null} openRun={automationAsked?.run}
-              permissions={automationPermissions} onOpenRun={(run, automation) => openAutomationRun(run, automation, destination.asks())} onRuns={automationRunsChanged} notice={notice} />
+              permissions={automationPermissions} onOpenRun={(run, automation) => openAutomationRun(run, automation, destination.asks())} onRuns={automationRunsChanged} notice={notice} /></Kept>
           ) : /Linux/.test(navigator.userAgent) ? null : <SavedAutomationsNote />}
           openRun={scheduledRun} onQueued={(said) => { if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) }); }} />
       ) : null}

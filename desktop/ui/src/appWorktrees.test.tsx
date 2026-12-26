@@ -3154,7 +3154,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     const failed = async (answer: ReturnType<typeof later>) => { await answer.fail("not today"); await settle(); };
 
     /** Where a message is kept: how it comes there, and how it is found again. `late` settles what is still asked for. */
-    const kept: Record<string, () => Promise<{ late?: (how: "fails" | "succeeds") => Promise<void>; found: () => Promise<void> }>> = {
+    const kept: Record<string, () => Promise<{ late?: (how: "fails" | "succeeds") => Promise<void>; found: () => Promise<void>; foundAfterReading?: () => Promise<void> }>> = {
       "written in a new chat": async () => { await click(folderHeader()); await write(); return { found: newChat }; },
       "written in an open chat": async () => { await openChatNamed("thread-0"); await write(); return { found: () => openChatNamed("thread-0") }; },
       "written as a new question": async () => { await newQuestion(); await write(); return { found: newQuestion }; },
@@ -3177,8 +3177,11 @@ describe("worktrees", { timeout: 120_000 }, () => {
         await start.asked();
         await failed(start);
         expect(composer().value).toBe(words);
-        // After a sign-out it is listed; while the account only could not be read it stays opened, and is in the composer again.
-        return { found: async () => { const again = button("Put back"); if (again) await click(again); } };
+        return {
+          found: async () => { await click(button("Put back"), "Put back"); },
+          // It stays opened while the account only cannot be read.
+          foundAfterReading: async () => { expect(button("Put back")).toBeFalsy(); expect(composer().value).toBe(words); },
+        };
       },
     };
     describe.each(Object.keys(kept))("a message %s", (where) => {
@@ -3218,13 +3221,13 @@ describe("worktrees", { timeout: 120_000 }, () => {
         account(as("ann"));
         await open(4);
         await settle();
-        const { found } = await kept[where]();
+        const { found, foundAfterReading = found } = await kept[where]();
         await accountIs(as("ann"));
         expect(host.textContent).not.toContain("were thrown away");
         await accountIs(new Error("no answer"));
         empty("not known who is signed in");
         await accountIs(as("ann"));
-        await found();
+        await foundAfterReading();
         expect(composer().value).toBe(words);
         expect(attached()).toEqual([picture]);
       });
@@ -3501,7 +3504,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
         account(as("ann"));
         await open(4);
         await settle();
-        const { found } = await kept[where]();
+        const { found, foundAfterReading = found } = await kept[where]();
         const before = carried();
         await readAgain(unknown[why]);
         empty("not known who is signed in");
@@ -3516,7 +3519,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
         await readAgain(unknown[why]);
         empty("still not known");
         await readAgain(as("ann"));
-        await found();
+        await foundAfterReading();
         expect(inSight(composer())).toBe(true);
         expect(composer().value).toBe(words);
         expect(attached()).toEqual([picture]);
