@@ -1716,3 +1716,4 @@
 /desktop/ui/src/appRevertTurn.test.tsx           @dreamference/desktop
 /desktop/ui/src/appWorktrees.test.tsx            @dreamference/desktop
 /tests/test_windows_acl_local_admin_alias.py        @dreamference/nodes @dreamference/security
+/tests/test_site_privacy_sent_exceptions.py   @dreamference/docs
