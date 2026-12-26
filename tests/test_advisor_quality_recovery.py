@@ -1,6 +1,5 @@
 """Quality-night review controls using isolated stage processes and recorded answers."""
 
-import fcntl
 import json
 import os
 import subprocess
@@ -13,6 +12,7 @@ import test_advisor_quality_spark as spark_fixture
 from test_advisor_quality_controls import added
 from test_advisor_quality_run import Kit, dump, last, records
 
+fcntl = pytest.importorskip("fcntl")
 copy, whole, pair = run_fixture.copy, run_fixture.whole, spark_fixture.pair
 pytestmark = run_fixture.pytestmark
 

@@ -3,7 +3,6 @@
 The boxes' own programs are real (spark_box.py, prod.sh); ssh, docker, ragon-admin and the advisor program are not.
 """
 
-import fcntl
 import json
 import os
 import re
@@ -21,6 +20,8 @@ from typing import Any
 
 import pytest
 from test_advisor_quality_run import NIGHT, SOURCE, Kit, dump, pytestmark, records  # noqa: F401
+
+fcntl = pytest.importorskip("fcntl")
 
 ITEMS = NIGHT[375:]
 NEW = NIGHT[385:]

@@ -1,6 +1,7 @@
 """The quality run of the packed advisor pair, whole: two stand-in boxes behind a stand-in ssh, every rule red once."""
 
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -11,15 +12,41 @@ import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
 
 SOURCE = Path(__file__).resolve().parent.parent / "scripts" / "advisor_quality"
-sys.path.insert(0, str(SOURCE))
-import records  # noqa: E402
-import run  # noqa: E402
-import verdict  # noqa: E402
+
+
+def load(*names: str) -> list[ModuleType]:
+    """Load the kit's modules by file location.
+
+    They import one another by plain names (run, stage), and another suite has a run.py too: those names and the kit's
+    folder are there only while they load.
+    """
+    plain = [path.stem for path in SOURCE.glob("*.py")]
+    folders, others = sys.path[:], {name: sys.modules.pop(name, None) for name in plain}
+    sys.path.insert(0, str(SOURCE))
+    try:
+        for name in names:
+            spec = importlib.util.spec_from_file_location(
+                f"advisor_quality_{name}", SOURCE / f"{name}.py"
+            )
+            assert spec is not None and spec.loader is not None
+            sys.modules[name] = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(sys.modules[name])
+        return [sys.modules[name] for name in names]
+    finally:
+        sys.path[:] = folders
+        for name, other in others.items():
+            sys.modules.pop(name, None)
+            if other is not None:
+                sys.modules[name] = other
+
+
+records, run, verdict = load("records", "run", "verdict")
 
 pytestmark = pytest.mark.skipif(
     os.name == "nt", reason="the driver and its stand-in ssh run on Linux"
