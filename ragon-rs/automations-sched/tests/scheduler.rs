@@ -2150,15 +2150,36 @@ fn a_second_run_now_whose_skip_cannot_be_written_loses_neither_itself_nor_the_on
 #[test]
 fn a_second_run_now_of_a_deleted_automation_gets_its_record_too() {
     let mut rig = rig(HOURLY);
-    rig.machine.running = 2; // both places are taken, so the first request waits
+    rig.machine.running = 1;
     rig.control.request_run("watch", "run-first");
     rig.tick(T0 + MIN);
     rig.control.request_run("watch", "run-second");
-    rig.store.remove_to_trash("watch", T0 + MIN).unwrap();
+    // Its file was deleted by hand; the folder of its records is still there.
+    std::fs::create_dir_all(rig.store.runs_dir("watch")).unwrap();
+    std::fs::remove_dir_all(rig.store.automation_toml_path("watch").parent().unwrap()).unwrap();
     rig.tick(T0 + 2 * MIN);
     for id in ["run-first", "run-second"] {
         assert_eq!(rig.store.find_run(id).unwrap().state, RunState::Skipped, "{id}");
     }
+}
+
+// An automation in the trash took its records along: a request for it has no place for a record and ends at once.
+#[test]
+fn a_run_now_of_an_automation_in_the_trash_does_not_stay_in_the_queue() {
+    let mut rig = rig(HOURLY);
+    create(&rig.store, "other", AutomationKind::Cron, HOURLY, T0, None);
+    rig.machine.running = 1;
+    rig.control.request_run("watch", "run-first");
+    rig.control.request_run("other", "run-behind");
+    rig.tick(T0 + MIN);
+    rig.control.request_run("watch", "run-second");
+    rig.store.remove_to_trash("watch", T0 + MIN).unwrap();
+    rig.machine.running = 0;
+    assert_eq!(rig.tick(T0 + 2 * MIN).errors.len(), 2, "each request is named once");
+    assert_eq!(rig.machine.started, ["run-behind"]);
+    let after = rig.tick(T0 + 3 * MIN);
+    assert!(after.errors.is_empty(), "{:?}", after.errors);
+    assert!(!rig.store.runs_dir("watch").exists(), "the folder in the trash is not made again");
 }
 
 #[test]
