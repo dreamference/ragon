@@ -158,7 +158,8 @@ def test_the_headline_names_what_does_not_leave_the_machine(lang: str) -> None:
     ):
         strings = json.loads((SECTION.parent / name / f"{lang}.json").read_text(encoding="utf-8"))
         assert TELEMETRY[lang] in strings[key], (key, strings[key])
-        assert key == "features.c2_alt" or strings[key] in page, key
+        # Of the four the page shows only the feature's heading; the others are corrected in the source too.
+        assert key != "features.c2_h" or strings[key] in page, key
 
 
 def test_no_english_page_or_picture_says_that_nothing_leaves() -> None:
