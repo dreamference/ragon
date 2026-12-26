@@ -6,6 +6,9 @@
 set -euo pipefail
 dir=${APPARMOR_DIR:-/etc/apparmor.d}
 (($#)) || { echo "::error::userns_profiles.sh needs a program name"; exit 2; }
+scan_error() { echo "::error::cannot scan AppArmor profiles in $dir" >&2; exit 1; }
+[[ -d $dir && -r $dir && -x $dir ]] || scan_error
+shopt -s nullglob
 for name; do
   case $name in
     bwrap) trial=(--ro-bind / / --dev /dev --proc /proc --unshare-net true) ;;
@@ -15,8 +18,15 @@ for name; do
   own="$dir/ragon-$name"
   # A runner image may bring a profile for the program (Ubuntu 26.04 does for bwrap). AppArmor
   # attaches neither of two profiles for one path, so none is added then; the trial still has to pass.
-  if ! grep -d skip -sHE "^[[:space:]]*(profile[[:space:]]+[^[:space:]]+[[:space:]]+)?/usr/bin/$name([[:space:]]|\$)" "$dir"/* |
-    grep -v "^$own:" > /dev/null; then
+  image_profile=false
+  for file in "$dir"/*; do
+    if grep -d skip -E "^[[:space:]]*(profile[[:space:]]+[^[:space:]]+[[:space:]]+)?/usr/bin/$name([[:space:]]|\$)" "$file" >/dev/null; then
+      if [[ $file != "$own" ]]; then image_profile=true; fi
+    else
+      [[ $? == 1 ]] || scan_error
+    fi
+  done
+  if [[ $image_profile == false ]]; then
     printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' "profile ragon-$name /usr/bin/$name flags=(unconfined) {" '  userns,' '}' |
       sudo tee "$own" > /dev/null
     sudo apparmor_parser -r "$own"
