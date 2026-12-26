@@ -66,6 +66,7 @@
   "admin.shell.en.nameCheck": "{node} を入力して確認してください。",
   "admin.shell.en.disconnect": "{node} への接続が切断されます。復旧するとページは再接続します。",
   "admin.shell.en.failed": "操作を完了できませんでした。",
+  "admin.shell.en.noLinkAddress": "リンクは作成されませんでした。相手はこのリンクからパスワードを設定するため、別のマシンから HTTPS で開ける必要がありますが、このノードにはそのようなアドレスがありません。ノードの HTTPS アドレスで Admin を開くか、ネットワーク向けの Web ページを有効にしてから、もう一度お試しください。",
   "admin.shell.en.noJobs": "このノードにはジョブがありません。",
   "admin.shell.en.running": "実行中",
   "admin.shell.en.cancelled": "キャンセル済み",

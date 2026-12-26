@@ -66,6 +66,7 @@
   "admin.shell.en.nameCheck": "पुष्टि के लिए {node} टाइप करें।",
   "admin.shell.en.disconnect": "आपका {node} से कनेक्शन टूट जाएगा। वापस आने पर पेज फिर से जुड़ेगा।",
   "admin.shell.en.failed": "क्रिया पूरी नहीं की जा सकी।",
+  "admin.shell.en.noLinkAddress": "कोई लिंक नहीं बनाया गया। व्यक्ति इसके ज़रिए पासवर्ड सेट करता है, इसलिए इसे दूसरी मशीन से HTTPS पर खुलना चाहिए, और इस नोड का ऐसा कोई पता नहीं है। नोड के HTTPS पते पर Admin खोलें, या नेटवर्क के लिए वेब पेज चालू करें, फिर दोबारा कोशिश करें।",
   "admin.shell.en.noJobs": "इस नोड के लिए कोई कार्य नहीं।",
   "admin.shell.en.running": "चल रहा है",
   "admin.shell.en.cancelled": "रद्द किया गया",

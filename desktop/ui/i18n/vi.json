@@ -66,6 +66,7 @@
   "admin.shell.en.nameCheck": "Gõ {node} để xác nhận.",
   "admin.shell.en.disconnect": "Kết nối của bạn đến {node} sẽ bị cắt. Trang sẽ kết nối lại khi nút sẵn sàng.",
   "admin.shell.en.failed": "Không thể hoàn thành thao tác.",
+  "admin.shell.en.noLinkAddress": "Chưa tạo liên kết nào. Người dùng đặt mật khẩu qua liên kết này, nên nó phải mở được qua HTTPS từ máy khác, và nút này không có địa chỉ như vậy. Hãy mở Admin tại địa chỉ HTTPS của nút, hoặc bật trang web cho mạng, rồi thử lại.",
   "admin.shell.en.noJobs": "Không có công việc nào cho nút này.",
   "admin.shell.en.running": "Đang chạy",
   "admin.shell.en.cancelled": "Đã hủy",

@@ -66,6 +66,7 @@
   "admin.shell.en.nameCheck": "Type {node} so we fit confirm am.",
   "admin.shell.en.disconnect": "Your connection to {node} go drop. The page go reconnect when e comot back.",
   "admin.shell.en.failed": "The action no fit finish.",
+  "admin.shell.en.noLinkAddress": "We no make any link. Na inside am person go set password, so e must open with HTTPS from another machine, and dis node no get dat kind address. Open Admin for di node HTTPS address, abi on di web page for di network, den try again.",
   "admin.shell.en.noJobs": "No job for this node.",
   "admin.shell.en.running": "E dey run",
   "admin.shell.en.cancelled": "We cancel am",

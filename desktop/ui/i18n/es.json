@@ -66,6 +66,7 @@
   "admin.shell.en.nameCheck": "Escribe {node} para confirmar.",
   "admin.shell.en.disconnect": "Se perderá la conexión con {node}. La página se reconectará cuando vuelva.",
   "admin.shell.en.failed": "No se ha podido completar la acción.",
+  "admin.shell.en.noLinkAddress": "No se creó ningún enlace. La persona establece una contraseña con él, así que debe abrirse por HTTPS desde otro equipo, y este nodo no tiene una dirección así. Abre Admin en la dirección HTTPS del nodo o activa la página web para la red e inténtalo de nuevo.",
   "admin.shell.en.noJobs": "No hay trabajos para este nodo.",
   "admin.shell.en.running": "En ejecución",
   "admin.shell.en.cancelled": "Cancelado",

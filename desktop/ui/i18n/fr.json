@@ -66,6 +66,7 @@
   "admin.shell.en.nameCheck": "Tapez {node} pour confirmer.",
   "admin.shell.en.disconnect": "Votre connexion à {node} sera interrompue. La page se reconnectera lorsqu'il sera de retour.",
   "admin.shell.en.failed": "L'action n'a pas pu être terminée.",
+  "admin.shell.en.noLinkAddress": "Aucun lien n’a été créé. La personne y définit un mot de passe : il doit donc s’ouvrir en HTTPS depuis une autre machine, et ce nœud n’a pas d’adresse de ce type. Ouvrez Admin à l’adresse HTTPS du nœud ou activez la page web pour le réseau, puis réessayez.",
   "admin.shell.en.noJobs": "Aucune tâche pour ce nœud.",
   "admin.shell.en.running": "En cours",
   "admin.shell.en.cancelled": "Annulé",
