@@ -391,7 +391,7 @@ record_bytes() { od -An -v -tx1 | tr -d ' \n'; }
 is_record() {
     local record="$1"
     shift
-    [ -f "$record" ] && [ ! -L "$record" ] \
+    "$@" test -f "$record" 2>/dev/null < /dev/null && "$@" test ! -L "$record" 2>/dev/null < /dev/null \
         && [ "$(probe "$@" head -c $((${#RECORD_HEADER} + 1)) "$record" | record_bytes)" = "$(printf '%s\n' "$RECORD_HEADER" | record_bytes)" ]
 }
 # record_lines: what the record $1 has so far, or the header when there is none. A line that a stopped run cut
@@ -399,7 +399,7 @@ is_record() {
 record_lines() {
     local record="$1"
     shift
-    if [ ! -e "$record" ]; then printf '%s\n' "$RECORD_HEADER"
+    if "$@" test ! -e "$record" 2>/dev/null < /dev/null; then printf '%s\n' "$RECORD_HEADER"
     elif [ "$("$@" tail -c 1 "$record" | record_bytes)" = 0a ]; then "$@" cat "$record"
     else LC_ALL=C "$@" sed '$d' "$record"; fi
 }
@@ -763,6 +763,8 @@ mac_record_begin() {
     # Not through a file of the user's: `ragon uninstall --node` removes what root's record names.
     lines="$(record_lines "$MAC_RECORD" $SUDO)" \
         && printf '%s\n' "$lines" | record_put "$MAC_RECORD" $SUDO 2>> "$LOG" || return 1
+    # Lines are appended from here on: a record that was read-only gets its owner's write bit, and no other.
+    mac_root chmod u+w "$MAC_RECORD" || return 1
     MAC_RECORDED=1
     if [ "$older" = 1 ]; then mac_note older - "$MAC_PREFIX" || return 1; fi
     if [ "$MAC_PREFIX_MADE" = 1 ]; then mac_note dir - "$MAC_PREFIX" || return 1; fi

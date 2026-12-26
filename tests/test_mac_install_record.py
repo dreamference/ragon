@@ -708,7 +708,7 @@ def _begin_record(tmp_path, sudo):
             f"MAC_PREFIX='{prefix}'; MAC_RECORD=\"$MAC_PREFIX/{RECORD}\"; MAC_RECORDED=0",
             f"MAC_STATE='{tmp_path}/state'; MAC_LIBRARY='{tmp_path}/library'",
             f"WORK='{tmp_path}'; LOG='{tmp_path}/log'; SUDO=fakesudo",
-            "say() { echo \"$*\"; }",
+            'say() { echo "$*"; }',
             f"fakesudo() {{ {sudo}\n}}",
             part("probe() {", "# Read the current setting"),
             part("mac_absent() {", "# mac_note_state:"),
