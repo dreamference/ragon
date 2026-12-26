@@ -265,14 +265,92 @@ fn a_kept_version_that_a_user_can_write_is_not_started() {
     fs::write(layout.state.join("services/test.lock"), "").unwrap();
     let old = root.join("501/bin/ragon");
     let mut wrong = Vec::new();
+    let which = ["--which", "--", old.to_str().unwrap()];
     for args in [
         &["--resume"] as &[&str],
-        &["--which", "--", old.to_str().unwrap()],
+        &which,
         &["--start=test", "--", old.to_str().unwrap()],
     ] {
         let (code, out) = ask(root, theirs, args);
+        // There it reads as not set up: see the next test.
+        if cfg!(windows) && args == which {
+            continue;
+        }
         if code == 0 || !out.contains("a user can write generations/501") {
             wrong.push(format!("{args:?}: {code} {out}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Tracker #2692: on Windows every user may create the folders, so what one of them wrote stops no command
+/// that a person starts: the program at the old path goes on itself. Elsewhere only root makes the
+/// folders, and it is an error.
+#[test]
+fn a_command_at_an_old_path_is_not_stopped_by_what_a_user_wrote() {
+    fn refuse(path: &Path, name: &str) -> Result<()> {
+        if path.ends_with(name) {
+            return Err(format!("a user can write {name}"));
+        }
+        Ok(())
+    }
+    type Check = fn(&Path) -> Result<()>;
+    let users: [(&str, Check); 5] = [
+        ("state/501", |path| refuse(path, "state/501")),
+        ("record.json", |path| refuse(path, "record.json")),
+        ("place.json", |path| refuse(path, "place.json")),
+        ("generations", |path| refuse(path, "generations")),
+        ("generations/501", |path| refuse(path, "generations/501")),
+    ];
+    let folder = tempfile::tempdir().unwrap();
+    let root = &folder.path().canonicalize().unwrap();
+    let layout = set_up(root, &client(root, "501"), State::Stable);
+    let old = root.join("501/bin/ragon");
+    let old = old.to_str().unwrap();
+    let mut wrong = Vec::new();
+    for (name, trusted) in users {
+        let (code, out) = ask(root, trusted, &["--which", "--", old]);
+        let expected = if cfg!(windows) {
+            (code, out.trim()) == (0, &serde_json::json!([old]).to_string())
+        } else {
+            // Only the services ask for the state folder itself.
+            name == "state/501" || (code == 1 && out.contains(name))
+        };
+        if !expected {
+            wrong.push(format!("{name}: {code} {out}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // In a folder of an administrator a torn one is still said.
+    fs::write(layout.state.join("place.json"), "{").unwrap();
+    let (code, out) = ask(root, anybody, &["--which", "--", old]);
+    assert!(code == 1 && out.contains("place.json"), "{out}");
+}
+
+/// Tracker #2736: the state folder is closed, but a file that a user made there before stays theirs.
+#[test]
+fn what_a_user_wrote_into_the_state_folder_is_not_printed() {
+    fn theirs(path: &Path) -> Result<()> {
+        if path.ends_with("open-paths") || path.ends_with("rollback-answer.json") {
+            return Err(format!("a user can write {}", path.display()));
+        }
+        Ok(())
+    }
+    let root = tempfile::tempdir().unwrap();
+    let layout = set_up(root.path(), &client(root.path(), "501"), State::Stable);
+    fs::write(layout.open_report(), "client/ragon is open").unwrap();
+    let kept = r#"{"job": "job-1", "done": true, "changed": true, "line": "all is well"}"#;
+    fs::write(layout.state.join("rollback-answer.json"), kept).unwrap();
+    let mut wrong = Vec::new();
+    for (args, words) in [
+        ("--status", "client/ragon is open"),
+        ("--answer=job-1", "all is well"),
+    ] {
+        for (trusted, is_said) in [(anybody as fn(&Path) -> Result<()>, true), (theirs, false)] {
+            let (code, out) = ask(root.path(), trusted, &[args]);
+            if code != 0 || out.contains(words) != is_said {
+                wrong.push(format!("{args}, trusted {is_said}: {code} {out}"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
