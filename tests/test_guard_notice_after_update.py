@@ -260,7 +260,7 @@ if "ragon-admin server start" in words:
     HardwareManager.detect_gb10_hardware = classmethod(lambda cls: box)
     model_disk_check.check_model_disk = lambda model: None
     ReleaseAssetDownloader.ensure = classmethod(lambda cls, *args: True)  # 1.7 GB otherwise.
-    AdapterServing.prepare = classmethod(lambda cls, *args: False)
+    AdapterServing.prepare = classmethod(lambda cls, *args, **options: False)
     ModelGate.start = classmethod(lambda cls, *args: True)
     Server.is_docker_available = lambda self: True
     Server.ensure_docker_image = lambda self, *args: True
