@@ -2559,6 +2559,26 @@ mod tests {
     /// a failure is one line naming the sidecar or its rule, and nothing is applied after a folder
     /// fails.
     #[test]
+    fn managed_plans_refuse_an_unreadable_descriptor_before_preparing_its_neighbor() {
+        let root = std::env::temp_dir().join(format!("sidecar-plan-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let descriptors = root.join("descriptors");
+        std::fs::create_dir_all(descriptors.join("unreadable.json")).unwrap();
+        std::fs::write(descriptors.join("policy.json"), include_str!("../sidecars/policy.json")).unwrap();
+        std::fs::write(descriptors.join("standin.json"), r#"{"schema":1,"id":"standin","program":"standin.exe"}"#).unwrap();
+        let state = root.join("node");
+        let result = plans(&state, &descriptors);
+        #[cfg(not(windows))]
+        let status = prepare_cli("test-node", &state, Some(&descriptors));
+        let touched = root.join("standin").exists();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(result.unwrap_err().contains("unreadable.json"));
+        #[cfg(not(windows))]
+        assert_ne!(status, 0);
+        assert!(!touched);
+    }
+
+    #[test]
     fn prepare_makes_every_folder_then_the_rules_and_a_failure_is_one_line_naming_it() {
         let folders = Folders { install: PathBuf::from("/i"), data_root: PathBuf::from("/d"), state: PathBuf::from("/d/node") };
         let policy = Policy::parse(include_str!("../sidecars/policy.json"), "policy").unwrap();
