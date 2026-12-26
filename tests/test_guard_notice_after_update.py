@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -301,6 +302,7 @@ def test_who_follows_the_advice_keeps_the_container_that_took_the_name(old_node)
     *before, start = re.findall(r"`([^`]+)`", notice)
     assert start == "ragon-admin server start"
     ragon_admin = home / ".local/share/dreamference/venv/bin/ragon-admin"
+    assert shutil.which("docker") == str(home / "fakebin/docker")  # Never this machine's own.
     # The notice cannot know the name that the model server has now.
     stop = "docker stop model-server"
     for command in [*before, stop, start.replace("ragon-admin", shlex.quote(str(ragon_admin)))]:
