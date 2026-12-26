@@ -19,6 +19,10 @@ from typing import Final
 # Docker takes a full ID before any name; what is shorter could be a name or stand for another container.
 FULL_CONTAINER_ID: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 READ_LIMIT: Final[int] = 65  # A full ID and one line end; a record that goes on after that is none.
+CHECK_CONTAINER_ID: Final[str] = (
+    "List the containers with `docker ps -a --no-trunc`. Verify the intended full ID independently "
+    "and resolve any name conflict before changing a container."
+)
 OTHERS_WRITE: Final[int] = stat.S_IWGRP | stat.S_IWOTH
 
 
