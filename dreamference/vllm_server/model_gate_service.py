@@ -4298,6 +4298,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Also listen on Docker's gateways; --listen is then loopback",
     )
+    parser.add_argument(
+        "--base-only",
+        action="store_true",
+        help="The engine has no adapters; an adapter list in --state is not read",
+    )
     parser.add_argument("--link", help="The address of the port that only the primary may ask")
     parser.add_argument("--cluster-tls", help="The directory of this node's cluster certificate")
     args = parser.parse_args(argv)
@@ -4308,6 +4313,8 @@ def main(argv: list[str] | None = None) -> int:
         tls_dir=args.tls or str(Path(args.state) / gate_tls.STAGED_DIR),
     )
     service.local_only = args.local_only
+    if args.base_only:
+        service.adapters.base_only = True
     service.cluster_dir = Path(args.cluster_tls) if args.cluster_tls else None
     if args.link and args.cluster_tls:
         # The node's report to its primary (FRONTDOOR R35, R66), copied beside this file too. It is

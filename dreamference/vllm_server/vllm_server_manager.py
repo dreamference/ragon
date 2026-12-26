@@ -957,12 +957,7 @@ class VLLMServerManager:
             adapter_args: list[str] = []
             library = None
             if gate and serve_adapters:
-                # The start's own answer; a rebuild (the drift check) takes the list's.
-                library = (
-                    serve_adapters
-                    if isinstance(serve_adapters, Path)
-                    else AdapterServing.listed_library()
-                )
+                library = AdapterServing.library_for(serve_adapters)
                 adapter_args = AdapterServing.ragon_args(
                     model, recipe, AdapterServing.launch_adapters(model), library
                 )
@@ -2730,8 +2725,40 @@ class VLLMServerManager:
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
         serve_adapters = AdapterServing.prepare(model, docker_image, gate and not api_key, engine)
+        try:
+            return self._start_prepared(launch, overrides, serve_adapters, gate, background)
+        finally:
+            # The engine's container, if there is one, keeps the library from here on.
+            AdapterServing.release(serve_adapters)
+
+    def _start_prepared(
+        self,
+        launch: dict[str, Any],
+        overrides: dict[str, Any],
+        serve_adapters: bool | Path,
+        gate: bool,
+        background: bool,
+    ) -> subprocess.Popen[str] | None:
+        """Starts the engine, and the gate before it, once everything they need is in place.
+
+        Args:
+            launch: `build_launch_command()`'s arguments.
+            overrides: The recipe's launch overrides.
+            serve_adapters: `AdapterServing.prepare()`'s answer.
+            gate: Whether the engine is behind the model gate.
+            background: Whether to return while the engine runs.
+
+        Returns:
+            subprocess.Popen[str] | None: The log stream in the background, else None.
+        """
+        from dreamference.vllm_server.adapter_serving import AdapterServing
+
+        model, port, hf_token = launch["model"], launch["port"], launch["hf_token"]
+        docker_image = launch["docker_image"]
         cmd = HostMountSources.ensure(
-            self.build_launch_command(**launch, gate=gate, serve_adapters=serve_adapters)
+            self.build_launch_command(
+                **launch, gate=gate, serve_adapters=AdapterServing.launch_answer(serve_adapters)
+            )
         )
         if TELEMETRY_FLAG not in cmd and telemetry_enabled():
             _say(
@@ -2754,7 +2781,7 @@ class VLLMServerManager:
                 from dreamference.hardware import resolve_model_hf_repo
 
                 ModelGate.write_served(resolve_model_hf_repo(model), overrides.get("revision"))
-            if gate and ModelGate.start(port, docker_image):
+            if gate and ModelGate.start(port, docker_image, AdapterServing.served_by(cmd)):
                 _say(
                     f"🚦 Model gate on port {port}; the engine listens behind it on "
                     f"127.0.0.1:{ModelGate.engine_port(port)}."
@@ -2770,6 +2797,23 @@ class VLLMServerManager:
                 ModelGate.remove(port)
                 ModelGate.stop_web()  # One left from a launch with the gate.
 
+        return self._run_engine(cmd, port, hf_token, background)
+
+    def _run_engine(
+        self, cmd: list[str], port: int, hf_token: str | None, background: bool
+    ) -> subprocess.Popen[str] | None:
+        """Runs the engine's launch line, with the host's memory watched from before the load.
+
+        Args:
+            cmd: The launch line.
+            port: The public port of the launch.
+            hf_token: The caller's Hugging Face token, if any.
+            background: Whether to return while the engine runs.
+
+        Returns:
+            subprocess.Popen[str] | None: The log stream in the background, else None.
+        """
+        container_name = f"dreamference-vllm-{port}"
         _say(f"🚀 Starting GB10 vLLM Server: {' '.join(cmd)}")
 
         env = os.environ.copy()
@@ -2793,36 +2837,7 @@ class VLLMServerManager:
         else:
             _say("   HuggingFace Token: Not configured (cache-only mode)")
 
-        # Guard the load itself. The preflight checks are static and the cgroup cap only bounds
-        # what the container can take; neither can see the host sliding into a reclaim livelock,
-        # which is the state that actually required the power button. This watches for it and
-        # ends the container first.
-        self.watchdog = None
-        self.psi_guard_running = False
-        if cmd and cmd[0] == DOCKER_BINARY:
-            # Not at the top: the unit runs that module with `python -m`, and Python warns on
-            # every start of it when the package has already imported it.
-            from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
-
-            def _report(reason: str, pressure: float, window_s: float) -> None:
-                _say(
-                    f"\n🛑 Aborted the load: memory stalled {pressure:.0f}% of the last "
-                    f"{window_s:.0f}s ({reason}).\n"
-                    f"   Every task on the host was blocked on memory — the state that precedes a\n"
-                    f"   freeze. '{container_name}' has been killed to give the memory back.\n"
-                    f"   Lower this model's gpu_memory_utilization before retrying.\n"
-                )
-
-            self.watchdog = MemoryPressureWatchdog(container_name, on_trip=_report)
-            if not self.watchdog.start():
-                self.watchdog = None
-                _say("⚠️  Kernel does not expose /proc/pressure/memory; load is unguarded.")
-            elif PsiGuardUnit.start(container_name):
-                # The unit outlives this process and guards the resident server; the thread
-                # was only the guard until it was up.
-                self.watchdog.stop()
-                self.watchdog = None
-                self.psi_guard_running = True
+        self._guard_load(cmd, container_name)
 
         if background:
             if cmd and cmd[0] == DOCKER_BINARY:
@@ -2861,6 +2876,44 @@ class VLLMServerManager:
                 self.watchdog.stop()
             self._stop_psi_guard()
         return None
+
+    def _guard_load(self, cmd: list[str], container_name: str) -> None:
+        """Watches the host's memory from before the load, and ends the container first.
+
+        Args:
+            cmd: The launch line.
+            container_name: The engine's container.
+        """
+        # Guard the load itself. The preflight checks are static and the cgroup cap only bounds
+        # what the container can take; neither can see the host sliding into a reclaim livelock,
+        # which is the state that actually required the power button. This watches for it and
+        # ends the container first.
+        self.watchdog = None
+        self.psi_guard_running = False
+        if cmd and cmd[0] == DOCKER_BINARY:
+            # Not at the top: the unit runs that module with `python -m`, and Python warns on
+            # every start of it when the package has already imported it.
+            from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
+
+            def _report(reason: str, pressure: float, window_s: float) -> None:
+                _say(
+                    f"\n🛑 Aborted the load: memory stalled {pressure:.0f}% of the last "
+                    f"{window_s:.0f}s ({reason}).\n"
+                    f"   Every task on the host was blocked on memory — the state that precedes a\n"
+                    f"   freeze. '{container_name}' has been killed to give the memory back.\n"
+                    f"   Lower this model's gpu_memory_utilization before retrying.\n"
+                )
+
+            self.watchdog = MemoryPressureWatchdog(container_name, on_trip=_report)
+            if not self.watchdog.start():
+                self.watchdog = None
+                _say("⚠️  Kernel does not expose /proc/pressure/memory; load is unguarded.")
+            elif PsiGuardUnit.start(container_name):
+                # The unit outlives this process and guards the resident server; the thread
+                # was only the guard until it was up.
+                self.watchdog.stop()
+                self.watchdog = None
+                self.psi_guard_running = True
 
     def _stop_psi_guard(self) -> None:
         """Stops the `ragon-psi-guard` unit, whichever process started it."""
