@@ -143,11 +143,13 @@ fn read_registration(service: &dyn Opened) -> io::Result<Registration> {
 
 /// A held handle pins the service object; its command line and account can still be edited.
 fn restart(service: &dyn Opened, expected: &Registration, prepare: &dyn Fn() -> io::Result<()>) -> io::Result<()> {
+    let registered = || {
+        if &read_registration(service)? != expected { return Err(io::Error::other("service registration changed")); }
+        Ok(())
+    };
+    registered()?;
     prepare()?;
-    let current = read_registration(service)?;
-    if &current != expected {
-        return Err(io::Error::other("service registration changed"));
-    }
+    registered()?;
     service.start()
 }
 

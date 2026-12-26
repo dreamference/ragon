@@ -117,11 +117,11 @@ pub fn of(args: &[String]) -> Option<(Result<String, String>, String, PathBuf)> 
 /// The process of the fleet's member `night`, handed over with `args`; `airgapped` is the fleet's
 /// flag. With `--of-node` it never starts, and says why.
 #[cfg(windows)]
-pub fn process(args: &[String], airgapped: Arc<AtomicBool>) -> Option<Box<dyn Engine + Send>> {
+pub fn process(args: &[String], airgapped: Arc<AtomicBool>, level: Option<crate::cli::AirgapReader>) -> Option<Box<dyn Engine + Send>> {
     use crate::job_service::{Installed, program};
     let (service, host, queue) = of(args)?;
     let held = service.map(|service| Held::new(Work::Night, &service, program(&service), crate::start_guard::rescue()));
-    Some(Box::new(NightService { held, host, queue, airgapped, manager: Installed }))
+    Some(Box::new(NightService { held, host, queue, airgapped, level, manager: Installed }))
 }
 
 /// The service of the Night Shift tasks as a process that the node's supervisor starts and stops.
@@ -132,14 +132,26 @@ struct NightService<M: Manager> {
     host: String,
     queue: PathBuf,
     airgapped: Arc<AtomicBool>,
+    level: Option<crate::cli::AirgapReader>,
     manager: M,
 }
 
 #[cfg_attr(not(windows), allow(dead_code, reason = "elsewhere only its tests make one"))]
 impl<M: Manager> NightService<M> {
+    fn permit(&self) -> impl Fn() -> io::Result<()> + use<M> {
+        let level = self.level.clone();
+        let gap = self.airgapped.clone();
+        move || match level.as_ref().map(|read| read()) {
+            Some(false) if !gap.load(Ordering::SeqCst) => Ok(()),
+            Some(_) => Err(waits(AIRGAPPED.to_string())),
+            None => Err(waits(crate::job_service::level_unknown("nobody here reads it"))),
+        }
+    }
+
     /// Publish an active gap before the stop. A publication error must block recovery,
     /// but must never prevent stopping the worker.
     fn recovery(&self) -> impl Fn() -> io::Result<()> + use<M> {
+        let permit = self.permit();
         let host = self.host.clone();
         let queue = self.queue.clone();
         let gap = self.airgapped.clone();
@@ -155,8 +167,7 @@ impl<M: Manager> NightService<M> {
                 if std::fs::read(queue.join(HANDED))? != wanted.contents().as_bytes() || gap.load(Ordering::SeqCst) != wanted.airgapped {
                     return Err(io::Error::other("the air-gap state changed"));
                 }
-                if wanted.airgapped { return Err(waits(AIRGAPPED.to_string())); }
-                Ok(())
+                permit()
             };
             check().map_err(|e| io::Error::new(e.kind(), format!("Night Shift hand-over could not be verified: {e}")))
         }
@@ -166,25 +177,24 @@ impl<M: Manager> NightService<M> {
 impl<M: Manager> Engine for NightService<M> {
     fn start(&mut self) -> io::Result<u32> {
         let recover = self.recovery();
+        let permit = self.permit();
         let held = self.held.as_mut().map_err(|name| waits(no_service(Work::Night, name)))?;
-        let (host, queue, airgapped) = (&self.host, &self.queue, &self.airgapped);
+        let (host, queue) = (&self.host, &self.queue);
         let started = held.start(&self.manager, &recover, || {
-            if airgapped.load(Ordering::SeqCst) {
-                return Err(waits(AIRGAPPED.to_string()));
-            }
+            permit()?;
             Handed { host: host.clone(), airgapped: false }.write(queue)?;
             hand_config(queue)?;
-            if airgapped.load(Ordering::SeqCst) { return Err(waits(AIRGAPPED.to_string())); }
-            Ok(())
+            permit()
         });
         started.map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { waits(format!("{}: {e}", Work::Night.undone())) } else { e })
     }
 
     fn try_wait(&mut self) -> io::Result<Option<i32>> {
         let recover = self.recovery();
+        let must_stop = self.permit()().is_err();
         let Ok(held) = &mut self.held else { return Ok(Some(-1)) };
         // Taken away while it ran: the start that follows says so.
-        if !held.runs(&self.manager, &recover, self.airgapped.load(Ordering::SeqCst))? {
+        if !held.runs(&self.manager, &recover, must_stop)? {
             return Ok(Some(-1));
         }
         // A config that cannot be read leaves the window as it was.
@@ -279,7 +289,19 @@ mod tests {
         let manager = Stand::default();
         set(&manager, Work::Night, State::Guarded);
         let held = Ok(held(Work::Night));
-        NightService { held, host: "http://h".into(), queue: queue.into(), airgapped: airgapped.clone(), manager }
+        NightService { held, host: "http://h".into(), queue: queue.into(), airgapped: airgapped.clone(), level: Some(Arc::new(|| false)), manager }
+    }
+
+    #[test]
+    fn a_stale_off_fleet_sample_cannot_authorize_a_night_service_start() {
+        let queue = queue("live-level");
+        let mut night = night(&queue, &Arc::new(AtomicBool::new(false)));
+        night.level = Some(Arc::new(|| true));
+        assert!(night.start().unwrap_err().to_string().contains("air-gapped"));
+        night.level = None;
+        assert!(night.start().is_err());
+        assert!(night.manager.take().is_empty());
+        std::fs::remove_dir_all(queue.parent().unwrap()).unwrap();
     }
 
     /// Trackers #1441 and #3882: also where the service starts through the guard of update rollback.

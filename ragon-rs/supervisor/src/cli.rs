@@ -752,7 +752,7 @@ fn supervise_engine(
             let _ = writeln!(f, "server run: {line}");
         }
     };
-    let mut fleet = crate::sidecar_run::build(&opts.state_dir, opts.sidecars_dir.as_deref(), hooks.sidecars(), hooks.browser(), &say);
+    let mut fleet = crate::sidecar_run::build_with_level(&opts.state_dir, opts.sidecars_dir.as_deref(), hooks.sidecars(), hooks.browser(), hooks.airgap_reader(), &say);
     let mut fleet_lines = String::new();
     let mut advertised: Vec<(String, u16)> = Vec::new();
     let mut airgap_read_at: Option<Instant> = None;
