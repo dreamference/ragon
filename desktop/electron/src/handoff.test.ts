@@ -257,6 +257,100 @@ describe("cross-computer chat handoff", () => {
     expect(run(a, "stash", "list")).toContain("Ragon handoff");
   });
 
+  it("refuses to send in the middle of a bisect, which no handoff file carries", async () => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    run(a, "bisect", "start");
+    await expect(send(source.home, source.request, source.id(), subA, file)).rejects.toThrow("Finish or abort the bisect in this project");
+    expect(source.archived()).toBe(false);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it.each<[string, string, (a: string) => void]>([
+    ["an unfinished merge", "Finish or abort the merge", (a) => {
+      run(a, "switch", "-qc", "side");
+      write(a, "app/code.txt", "side\n");
+      run(a, "commit", "-qam", "Side");
+      run(a, "switch", "-q", "main");
+      write(a, "app/code.txt", "main\n");
+      run(a, "commit", "-qam", "Main");
+      expect(() => run(a, "merge", "side")).toThrow();
+    }],
+    ["no commit", "Commit the initial project files", (a) => { run(a, "switch", "-q", "--orphan", "empty"); fs.mkdirSync(path.join(a, "app"), { recursive: true }); }],
+    ["a folder that is not committed", "Commit the project subfolder", (a) => { run(a, "rm", "-rq", "--cached", "app"); run(a, "commit", "-qm", "Without it"); }],
+  ])("does not stop a running turn for a checkout with %s", async (_name, refusal, arrange) => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA, true);
+    arrange(a);
+    await expect(send(source.home, source.request, source.id(), subA, file)).rejects.toThrow(refusal);
+    expect(source.calls).not.toContain("turn/interrupt");
+    expect(source.history()).toEqual(["First prompt"]);
+  });
+
+  it.each<[string, (module: string) => void]>([
+    ["a changed file", (module) => write(module, "code.txt", "changed\n")],
+    ["a new file", (module) => write(module, "new.txt", "new\n")],
+    ["a changed file on top of a commit of its own", (module) => {
+      write(module, "code.txt", "committed\n");
+      run(module, "-c", "user.name=Handoff Test", "-c", "user.email=handoff@example.invalid", "commit", "-qam", "Moved on");
+      write(module, "code.txt", "changed\n");
+    }],
+  ])("does not stop a running turn, nor hand off, while a submodule holds %s", async (_name, change) => {
+    const { root, a, subA, file } = setup();
+    const library = path.join(root, "library");
+    fs.mkdirSync(library);
+    run(library, "init", "-q", "-b", "main");
+    write(library, "code.txt", "library\n");
+    run(library, "add", ".");
+    run(library, "-c", "user.name=Handoff Test", "-c", "user.email=handoff@example.invalid", "commit", "-qm", "Library");
+    run(a, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "library");
+    run(a, "commit", "-qm", "Library");
+    change(path.join(a, "library"));
+    const source = appServer(root, "home-a", subA, true);
+    await expect(send(source.home, source.request, source.id(), subA, file)).rejects.toThrow("Save pending changes in submodules");
+    expect(source.calls).not.toContain("turn/interrupt");
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it("looks again after the running turn stopped: what it left unfinished is refused too", async () => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA, true);
+    const request = async (method: string, params: unknown) => {
+      if (method === "turn/interrupt") run(a, "bisect", "start");
+      return source.request(method, params);
+    };
+    await expect(send(source.home, request, source.id(), subA, file)).rejects.toThrow("Finish or abort the bisect");
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it("refuses to receive into a checkout in the middle of a bisect or a rebase, and leaves it so", async () => {
+    const { root, a, b, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    run(a, "switch", "-qc", "topic");
+    write(subA, "code.txt", "incoming\n");
+    await send(source.home, source.request, source.id(), subA, file);
+    const look = () => [run(b, "rev-parse", "HEAD"), run(b, "status", "--porcelain=v2", "--branch"), run(b, "for-each-ref")];
+    const refused = async (operation: string) => {
+      expect(run(b, "status", "--porcelain")).toBe("");
+      const before = look();
+      await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow(`Finish or abort the ${operation} in the destination checkout`);
+      expect(look()).toEqual(before);
+      expect(destination.calls).toEqual([]);
+      expect(fs.readdirSync(destination.home).filter((name) => name.startsWith("handoff-"))).toEqual([]);
+    };
+    run(b, "bisect", "start");
+    await refused("bisect");
+    run(b, "bisect", "reset");
+    // A rebase that stops at a clean commit, as `edit` and `break` do.
+    run(b, "commit", "-q", "--allow-empty", "-m", "Second");
+    expect(() => run(b, "rebase", "-q", "--force-rebase", "--exec", "exit 1", "HEAD~1")).toThrow();
+    await refused("rebase");
+    run(b, "rebase", "--abort");
+    await receive(destination.home, destination.request, subB, file);
+    expect(fs.readFileSync(path.join(subB, "code.txt"), "utf8")).toBe("incoming\n");
+  });
+
   it("restores the original branch and checkout if resuming the imported history fails", async () => {
     const { root, a, b, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
