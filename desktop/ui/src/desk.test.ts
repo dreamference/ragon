@@ -230,3 +230,11 @@ describe("deskViewField", () => {
     expect(deskViewField(null, undefined)).toEqual({});
   });
 });
+
+it("keeps the view of a folder whose name ends with a space apart from its neighbour's (dreamference/ragon-tracker#3874)", () => {
+  const saved = withFolderView({}, "/w/task ", "files");
+  expect(folderViewMode("/w/task ", saved)).toBe("files");
+  expect(folderViewMode("/w/task", saved)).toBe("code");
+  expect(deskViewField("/w/task", saved)).toEqual({});
+  expect(deskViewField("/w/task /", saved)).toEqual({ deskView: "files" });
+});

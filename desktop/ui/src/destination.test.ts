@@ -55,4 +55,28 @@ describe("where the next chat goes", () => {
     expect(modeAt(place.current, "/w/made/sub", ["/w/made"], worktree).mode).toBe("local");
     expect(modeAt(place.current, "/w/other", ["/w/made"], worktree).mode).toBe("worktree");
   });
+
+  it("lets a late answer put its chat in front only while nothing newer was asked for or chosen (#3795, #3874)", () => {
+    const place = window();
+    const newer: Record<string, () => unknown> = {
+      "a place": () => place.choose({ folder: "/w/b" }), "a place that is looked up": () => place.begin("looking"), "a link's prompt": () => place.withoutLink(),
+      "another chat": () => place.moved(), "a mode": () => place.pick(), "a named project left": () => place.leaveProject(), "another start": () => place.asks(),
+    };
+    for (const [what, choose] of Object.entries(newer)) {
+      const front = place.asks();
+      expect(front(), what).toBe(true);
+      choose();
+      expect(front(), what).toBe(false);
+    }
+    // The answer to a place asked for before is no choice, and looking on takes nothing's turn.
+    const home = place.begin("looking");
+    const front = place.asks();
+    home.resolve({ folder: "/home" });
+    expect(place.watch()()).toBe(true);
+    expect(front()).toBe(true);
+    // Going back to the place before a link does not bring an older answer back to the front.
+    place.begin("looking", {}, true);
+    place.withoutLink();
+    expect(front()).toBe(false);
+  });
 });

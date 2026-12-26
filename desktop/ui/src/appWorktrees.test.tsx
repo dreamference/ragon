@@ -62,6 +62,9 @@ let storedPrefs: Record<string, unknown> | null;
 let inBrowser: boolean;
 /** App-server methods whose answers wait for a promise; one that is rejected is answered with an error. */
 let slow: Record<string, Promise<unknown>>;
+/** Answers of the app-server and of the main process that a test gives itself, by method and by message type. */
+let appServer: Record<string, (params: Record<string, unknown>) => unknown>;
+let mainAnswers: Record<string, (message: Record<string, unknown>) => unknown>;
 
 beforeEach(async () => {
   localStorage.clear();
@@ -87,6 +90,8 @@ beforeEach(async () => {
   defaultMode = "local";
   storedPrefs = null;
   slow = {};
+  appServer = {};
+  mainAnswers = {};
   inBrowser = false;
 });
 afterEach(() => {
@@ -105,6 +110,7 @@ const thread = (id: string, cwd: string) => ({ id, preview: id, cwd, createdAt: 
 /** The window on the repo, with the app-server stood in for; the worktree settings are what Settings writes into config.toml. */
 async function open(keep: number, beforeStart: () => () => Promise<void> = () => async () => {}) {
   const answers = (method: string, params: Record<string, unknown>): unknown => {
+    if (method in appServer) return appServer[method](params);
     switch (method) {
       case "thread/list": return { data: [thread("thread-0", repo)], nextCursor: null };
       case "thread/read": case "thread/resume": return { thread: thread(String(params.threadId), repo) };
@@ -119,8 +125,10 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
       case "project/read": return { project: projects[0] };
       case "thread/start": {
         const id = `thread-${started.length + 1}`;
-        started.push({ id, cwd: String(params.cwd) });
-        return { thread: thread(id, String(params.cwd)) };
+        // A question names no folder: the launcher gives it one of its own under the Ask root.
+        const cwd = params.cwd === undefined ? path.join(dir, "ask", `q-${started.length + 1}`) : String(params.cwd);
+        started.push({ id, cwd });
+        return { thread: { ...thread(id, cwd), ephemeral: params.ephemeral === true } };
       }
       case "turn/start": return { turn: { id: "turn-1", items: [], status: "inProgress", error: null } };
       case "config/read": return { config: { desktop: { "git-worktree-root": checkouts, "worktree-keep-count": keep, "worktree-auto-cleanup-enabled": true, "ragon-worktree-mode": defaultMode } } };
@@ -131,6 +139,7 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
     }
   };
   installMain(null, async (message) => {
+    if (message.type in mainAnswers) return mainAnswers[message.type](message);
     if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: path.join(dir, "ask") };
     if (message.type === "work/target") return { cwd: launchedFor };
     if (message.type === "env/list") return { found: [], problems: [] };
@@ -584,7 +593,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(asksForCheckout()).toBe(1);
   });
 
-  const follow = (link: { cwd?: string; origin?: string; prompt?: string }) =>
+  const follow = (link: { cwd?: string; origin?: string; prompt?: string; page?: string; thread?: string; send?: boolean; automationRun?: string }) =>
     act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "link", payload: { cwd: null, thread: null, page: null, ...link } } })); });
   const startedWith = () => requests.filter((request) => request.method === "thread/start").map((request) => ({ cwd: request.params.cwd, projectId: request.params.projectId ?? null }));
   const composer = () => host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
@@ -1066,6 +1075,17 @@ describe("worktrees", { timeout: 120_000 }, () => {
       expect(toldIn()).toEqual([repo]);
     });
 
+    it("does not take the place of a chat opened meanwhile", async () => {
+      const answer = await opening();
+      await openChat();
+      await answer.make();
+      await until(() => started.length === 1, "its chat is started");
+      await settle();
+      await sendNow("in the open chat");
+      await until(() => requests.some((request) => request.method === "turn/start"), "the message is sent");
+      expect(requests.filter((request) => request.method === "turn/start").map((request) => request.params.threadId)).toEqual(["thread-0"]);
+    });
+
     it("sends nothing when it cannot be opened, until a place is chosen", async () => {
       const answer = await opening();
       await answer.fail("busy");
@@ -1299,6 +1319,425 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await settle();
     await firstMessage();
     expect(startedWith()).toEqual([{ cwd: path.join(dir, "made"), projectId: "p1" }]);
+  });
+
+  /** Holds the answers to `method` that are asked for from now on. */
+  function heldAnswer(method: string) {
+    const answer = later();
+    const before = requests.filter((request) => request.method === method).length;
+    slow[method] = answer.promise;
+    return {
+      ...answer,
+      /** Waits for the request, and answers the ones after it at once again. */
+      asked: async () => {
+        await until(() => requests.filter((request) => request.method === method).length > before, `${method} is asked for`);
+        delete slow[method];
+      },
+    };
+  }
+  /** Every message the server got: the words, the chat they went to and that chat's folder. */
+  const told = () => requests.filter((request) => request.method === "turn/start").map((request) => ({
+    text: String((request.params.input as { text?: string }[])[0]?.text), id: String(request.params.threadId),
+    cwd: started.find((chat) => chat.id === request.params.threadId)?.cwd ?? repo,
+  }));
+  /** Sends `text` from what is on screen; resolves with where it went. */
+  async function goesTo(text: string) {
+    await sendNow(text);
+    await until(() => told().some((entry) => entry.text === text), `"${text}" is sent`);
+    const found = told().filter((entry) => entry.text === text);
+    expect(found).toHaveLength(1);
+    return found[0];
+  }
+
+  /** What the user chooses while the first message's chat is still being started, and the folder the next message is for. */
+  const newerChoices: Record<string, () => Promise<string>> = {
+    "a standalone chat": async () => { await press("o", { altKey: true }); await settle(); return homeIs!; },
+    "a folder that is opened": async () => { picked = folderNamed("chosen"); await press("o"); return picked; },
+    "a link's folder": async () => { await follow({ cwd: folderNamed("linked") }); await settle(); return folderNamed("linked"); },
+    "a named project's header": async () => { await chooseNamedProject(); return folderNamed("third"); },
+    "a named project in the row over the message": async () => { await directWays["a named project in the row over the message"](); return folderNamed("third"); },
+    "a listed permanent worktree": async () => { await directWays["a listed permanent worktree"](); return folderNamed("listed"); },
+    "the folder's own header": async () => { await click(folderHeader()); return repo; },
+    "New chat": async () => { await click(host.querySelector(".new-thread-button")); return repo; },
+  };
+  describe.each(Object.keys(newerChoices))("%s chosen while the first message's chat is being started (#3795, #3874)", (way) => {
+    it.each(["before", "after"] as const)("is where the next message goes, sent %s the old chat has started", async (when) => {
+      homeIs = folderNamed("home");
+      projects = [{ id: "p1", name: "Named", roots: [{ path: folderNamed("third") }], metadata: {}, position: 0 }];
+      storedPrefs = { permanentWorktrees: [folderNamed("listed")], welcomed: true };
+      await open(4);
+      await until(() => host.querySelector(".server-project h2"), "the named project is listed");
+      await click(folderHeader());
+      const start = heldAnswer("thread/start");
+      await sendNow("to the old place");
+      await start.asked();
+      const place = await newerChoices[way]();
+      if (when === "after") { await start.make(); await settle(); }
+      const next = await goesTo("to the new place");
+      expect(next.cwd).toBe(place);
+      if (when === "before") await start.make();
+      await until(() => told().length === 2, "the first message is sent too");
+      const old = told().find((entry) => entry.text === "to the old place")!;
+      expect(old.cwd).toBe(repo);
+      expect(old.id).not.toBe(next.id);
+      await settle();
+      // The chat in front is still the newer one.
+      expect((await goesTo("one more")).id).toBe(next.id);
+    });
+  });
+
+  describe.each(["Local", "Worktree"] as const)("a first message in %s whose chat starts late (#3795, #3874)", (mode) => {
+    async function startLate() {
+      await open(4);
+      await modeInRepo(mode);
+      const start = heldAnswer("thread/start");
+      await sendNow("to the old place");
+      await start.asked();
+      return start;
+    }
+    /** The first message's own chat: in the repository, or in the checkout made for it. */
+    const oldPlace = () => {
+      const { cwd } = told().find((entry) => entry.text === "to the old place")!;
+      if (mode === "Local") expect(cwd).toBe(repo);
+      else expect(path.dirname(path.dirname(cwd))).toBe(checkouts);
+      return cwd;
+    };
+
+    it("does not take the place of the permanent worktree that is being made", async () => {
+      const start = await startLate();
+      const before = grown().length;
+      const creation = holdCreate();
+      await click(gitFork());
+      await start.make();
+      await until(() => told().length === 1, "the first message is sent");
+      await settle();
+      await sendNow("too early");
+      await settle();
+      expect(told().map((entry) => entry.text)).toEqual(["to the old place"]);
+      expect(composer().value).toBe("too early");
+      await act(async () => creation.make());
+      await until(() => grown().length === before + 1 && host.querySelector(".project.permanent button.thread"), "the page has the permanent worktree");
+      const made = host.querySelector(".project.permanent button.thread")!.getAttribute("title")!;
+      const next = await goesTo("in the worktree");
+      expect(next.cwd).toBe(made);
+      expect(next.cwd).not.toBe(oldPlace());
+    });
+
+    it("does not take the place of the chat that was opened meanwhile", async () => {
+      const start = await startLate();
+      await openChat();
+      await start.make();
+      await until(() => told().length === 1, "the first message is sent");
+      await settle();
+      expect((await goesTo("in the open chat")).id).toBe("thread-0");
+      oldPlace();
+    });
+
+    it("does not take the place of a new question", async () => {
+      const start = await startLate();
+      await follow({ page: "ask" });
+      await start.make();
+      await until(() => told().length === 1, "the first message is sent");
+      await settle();
+      const question = await goesTo("a question");
+      expect(path.dirname(question.cwd)).toBe(path.join(dir, "ask"));
+      oldPlace();
+    });
+
+    it("is in front when nothing else was chosen, and a second send meanwhile starts no second chat", async () => {
+      const start = await startLate();
+      await sendNow("to the old place");
+      await start.make();
+      await until(() => told().length === 1, "the first message is sent");
+      const next = await goesTo("one more");
+      expect(started).toHaveLength(1);
+      expect(next.id).toBe(started[0].id);
+      expect(composer().value).toBe("");
+    });
+  });
+
+  it("a mode picked while the first message's chat is being started is the next chat's (#3795)", async () => {
+    await open(4);
+    await modeInRepo("Local");
+    const start = heldAnswer("thread/start");
+    await sendNow("to the old place");
+    await start.asked();
+    await placeIs("Worktree");
+    await start.make();
+    await until(() => told().length === 1, "the first message is sent");
+    await settle();
+    expect(chip()).toContain("Worktree");
+    const next = await goesTo("in a worktree");
+    expect(path.dirname(path.dirname(next.cwd))).toBe(checkouts);
+    expect(told()[0].cwd).toBe(repo);
+  });
+
+  it("words typed for the new place stay when the old chat has started, or its message fails (#3874)", async () => {
+    await open(4);
+    await click(folderHeader());
+    const start = heldAnswer("thread/start");
+    const turn = heldAnswer("turn/start");
+    await sendNow("to the old place");
+    await start.asked();
+    picked = folderNamed("chosen");
+    await press("o");
+    await act(async () => type(composer(), "for the new place"));
+    await start.make();
+    await turn.asked();
+    await settle();
+    expect(composer().value).toBe("for the new place");
+    await turn.fail("the model is not there");
+    await until(() => host.textContent?.includes("the model is not there"), "the failure is said");
+    expect(composer().value).toBe("for the new place");
+    expect((await goesTo("for the new place")).cwd).toBe(picked);
+    // The message that failed waits in its own chat.
+    await click([...host.querySelectorAll(".project:not(.permanent) .thread")].find((element) => element.textContent?.includes("thread-1")), "the old chat");
+    expect(composer().value).toBe("to the old place");
+  });
+
+  const userTurn = { id: "turn-0", status: "completed", error: null, items: [{ type: "userMessage", id: "u0", content: [{ type: "text", text: "earlier words", text_elements: [] }] }, { type: "agentMessage", id: "a0", text: "earlier answer" }] };
+  const button = (name: string) => [...host.querySelectorAll('button, [role="menuitem"]')].find((element) => element.textContent?.trim() === name || element.getAttribute("aria-label") === name);
+  /** The menu of a chat's row in the sidebar, by a right click. */
+  const rowMenu = (name: string) => act(async () => {
+    const row = [...host.querySelectorAll(".row-actions")].find((entry) => entry.parentElement?.textContent?.includes(name));
+    expect(row, `the row of ${name}`).toBeDefined();
+    row!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  });
+  /** A saved question in Ask, open on screen. */
+  async function openQuestion(): Promise<void> {
+    const question = { ...thread("question-0", path.join(dir, "ask", "q-0")), turns: [userTurn] };
+    appServer["thread/list"] = () => ({ data: [thread("thread-0", repo), question], nextCursor: null });
+    appServer["thread/read"] = (params) => ({ thread: params.threadId === "question-0" ? question : thread(String(params.threadId), repo) });
+    await open(4);
+    await follow({ thread: "question-0" });
+    await settle();
+  }
+  /** Each other request whose answer puts a chat in front: what asks for it, and which answer is late. */
+  const lateChats: Record<string, { method: string; go: () => Promise<void>; opens?: string }> = {
+    "a fork": { method: "thread/fork", opens: "fork-0", go: async () => { await open(4); await openChat(); await sendNow("/fork"); } },
+    "an edit in a new chat": {
+      method: "thread/fork", opens: "fork-0", go: async () => {
+        appServer["thread/read"] = () => ({ thread: { ...thread("thread-0", repo), turns: [userTurn] } });
+        await open(4);
+        await openChat();
+        await settle();
+        await sendNow("/edit");
+      },
+    },
+    "a recap in a saved copy": {
+      method: "thread/fork", opens: "fork-0", go: async () => {
+        inBrowser = true;
+        await open(4);
+        await openChat();
+        await rowMenu("thread-0");
+        await click(button("Recap in a saved copy"), "Recap in a saved copy");
+      },
+    },
+    "a review in a chat of its own": {
+      method: "review/start", opens: "review-0", go: async () => {
+        appServer["review/start"] = () => ({ reviewThreadId: "review-0" });
+        await open(4);
+        await openChat();
+        await sendNow("/review");
+      },
+    },
+    "a question continued in a project": {
+      method: "thread/fork", opens: "fork-0", go: async () => {
+        projects = [{ id: "p1", name: "Named", roots: [{ path: repo }], metadata: {}, position: 0 }];
+        await openQuestion();
+        await rowMenu("question-0");
+        await click(button("Continue in a project…"), "Continue in a project");
+        await click(host.querySelector(".continue-target"), "the project");
+      },
+    },
+    "a question": { method: "thread/start", go: async () => { await open(4); await follow({ page: "ask" }); await sendNow("a question"); } },
+    "a question asked from Quick Entry": { method: "thread/start", go: async () => { await open(4); await follow({ page: "ask", prompt: "a question", send: true }); } },
+  };
+  describe.each(Object.keys(lateChats))("%s that is answered late (#3795, #3874)", (what) => {
+    async function late() {
+      const { method, go } = lateChats[what];
+      appServer["thread/fork"] = () => ({ thread: thread("fork-0", repo) });
+      const answer = later();
+      slow[method] = answer.promise;
+      await go();
+      await until(() => requests.some((request) => request.method === method), `${method} is asked for`);
+      delete slow[method];
+      return answer;
+    }
+    it("does not take the place of a folder chosen meanwhile", async () => {
+      const answer = await late();
+      picked = folderNamed("chosen");
+      await press("o");
+      await answer.make();
+      await settle();
+      expect((await goesTo("for the folder")).cwd).toBe(picked);
+    });
+    it("is in front when nothing else was chosen", async () => {
+      const answer = await late();
+      await answer.make();
+      await settle();
+      const { id, cwd } = await goesTo("in the chat it opened");
+      if (lateChats[what].opens) expect(id).toBe(lateChats[what].opens);
+      else expect(path.dirname(cwd)).toBe(path.join(dir, "ask"));
+    });
+  });
+
+  it("a handoff opened late does not take the place of a folder chosen meanwhile (#3874)", async () => {
+    mainAnswers["handoff/enabled"] = () => true;
+    mainAnswers["handoff/receive"] = () => "received-0";
+    await open(4);
+    const receiving = holdCreate("handoff/receive");
+    await until(() => button("Open handoff"), "Open handoff is offered");
+    await click(button("Open handoff"));
+    picked = folderNamed("chosen");
+    await press("o");
+    await act(async () => receiving.make());
+    await settle();
+    expect((await goesTo("for the folder")).cwd).toBe(picked);
+  });
+
+  it.each([["received while nothing else is chosen", "received-0"]])("a handoff %s is in front (#3874)", async (_what, id) => {
+    mainAnswers["handoff/enabled"] = () => true;
+    mainAnswers["handoff/receive"] = () => id;
+    await open(4);
+    await until(() => button("Open handoff"), "Open handoff is offered");
+    await click(button("Open handoff"));
+    await settle();
+    expect((await goesTo("in the received chat")).id).toBe(id);
+  });
+
+  it("the chat the app was launched for does not take the place of a folder chosen while it was read (#3874)", async () => {
+    mainAnswers["work/target"] = () => ({ cwd: null, thread: "thread-0" });
+    const resume = later();
+    slow["thread/resume"] = resume.promise;
+    await open(4);
+    await until(() => requests.some((request) => request.method === "thread/resume"), "the chat is asked for");
+    picked = folderNamed("chosen");
+    await press("o");
+    await resume.make();
+    await settle();
+    expect((await goesTo("for the folder")).cwd).toBe(picked);
+  });
+
+  it("an automation's run found late does not take the place of a folder chosen meanwhile (#3874)", async () => {
+    appServer["config/read"] = () => ({ config: { features: { scheduled_view: true }, desktop: { "ragon-worktree-mode": "local" } } });
+    mainAnswers["automations/request"] = (message) => (String(message.path).includes("runs") ? { runs: [{ run_id: "run-1", automation_id: "auto-1", thread_id: "thread-0", read: true }] } : { automations: [] });
+    await open(4);
+    const runs = holdCreate("automations/request");
+    await follow({ page: "night", automationRun: "run-1" });
+    await settle();
+    picked = folderNamed("chosen");
+    await press("o");
+    await act(async () => runs.make());
+    await settle();
+    expect((await goesTo("for the folder")).cwd).toBe(picked);
+  });
+
+  it("an incognito question that is left before it opens is deleted, and nothing is sent to it (#3874)", async () => {
+    await open(4);
+    await follow({ page: "ask" });
+    await click(host.querySelector(".quick-ask"), "an incognito question");
+    const start = heldAnswer("thread/start");
+    await sendNow("a secret question");
+    await start.asked();
+    picked = folderNamed("chosen");
+    await press("o");
+    await start.make();
+    await until(() => sent.some((message) => message.type === "ask/forget" && message.thread === started[0].id), "the question is deleted");
+    await settle();
+    expect(told()).toEqual([]);
+    expect((await goesTo("for the folder")).cwd).toBe(picked);
+  });
+
+  describe.skipIf(process.platform === "win32").each(["Local", "Worktree"] as const)("a folder whose name ends with a space, beside one without it, in %s (#3874)", (mode) => {
+    /** `task` and `task `, two repositories told apart by their file. */
+    function siblings(): { plain: string; spaced: string } {
+      const plain = folderNamed("task");
+      const spaced = `${plain} `;
+      fs.mkdirSync(spaced);
+      for (const [folder, words] of [[plain, "plain\n"], [spaced, "spaced\n"]]) {
+        run(folder, "init", "-q");
+        fs.writeFileSync(path.join(folder, "a.txt"), words);
+        run(folder, "add", ".");
+        run(folder, "commit", "-q", "-m", "first");
+      }
+      return { plain, spaced };
+    }
+    const ways: Record<string, (folder: string) => Promise<void>> = {
+      "its header": async (folder) => {
+        appServer["thread/list"] = () => ({ data: [thread("thread-0", repo), thread("thread-9", folder)], nextCursor: null });
+        await open(4);
+        await click(titled(".project h2", folder), "its header");
+      },
+      "Open folder": async (folder) => { await open(4); picked = folder; await press("o"); },
+      "a link": async (folder) => { await open(4); await follow({ cwd: folder }); await settle(); },
+      "its named project": async (folder) => {
+        projects = [{ id: "p1", name: "Named", roots: [{ path: folder }], metadata: {}, position: 0 }];
+        await open(4);
+        await chooseNamedProject();
+      },
+    };
+    it.each(Object.keys(ways))("chosen by %s is the one that is worked in", async (way) => {
+      const { plain, spaced } = siblings();
+      await ways[way](spaced);
+      await placeIs(mode);
+      const { cwd } = await goesTo("the first message");
+      if (mode === "Local") expect(cwd).toBe(spaced);
+      expect(fs.readFileSync(path.join(cwd, "a.txt"), "utf8")).toBe("spaced\n");
+      // Nothing at all was asked about the other folder: branches, skills, files, environments.
+      const named = (value: unknown): boolean => value === plain || (typeof value === "object" && value !== null && Object.values(value).some(named));
+      expect([...requests.map((request) => request.params), ...sent.filter((message) => message.type !== "work/send")].filter(named)).toEqual([]);
+    });
+  });
+
+  it("a side chat kept late does not take the place of a folder chosen meanwhile (#3874)", async () => {
+    await open(4);
+    await openChat();
+    await sendNow("/side");
+    const box = await vi.waitFor(() => { const found = host.querySelector<HTMLTextAreaElement>(".side-chat textarea"); expect(found).not.toBeNull(); return found!; });
+    await act(async () => type(box, "beside it"));
+    await click(host.querySelector('button[aria-label="Send to the side chat"]'));
+    const side = started[0].id;
+    await act(async () => say({ method: "item/started", params: { threadId: side, turnId: "turn-1", item: { type: "userMessage", id: "u1", content: [{ type: "text", text: "beside it", text_elements: [] }] } } }));
+    const start = heldAnswer("thread/start");
+    await click(button("Keep as a chat"), "Keep as a chat");
+    await start.asked();
+    picked = folderNamed("chosen");
+    await press("o");
+    await start.make();
+    await until(() => requests.some((request) => request.method === "thread/name/set"), "the side chat is kept");
+    await settle();
+    expect((await goesTo("for the folder")).cwd).toBe(picked);
+  });
+
+  it("an undo that is answered late does not take the place of a folder chosen meanwhile (#3874)", async () => {
+    appServer["thread/read"] = () => ({ thread: { ...thread("thread-0", repo), turns: [userTurn] } });
+    vi.stubGlobal("confirm", () => true);
+    window.confirm = () => true;
+    await open(4);
+    await openChat();
+    const undo = heldAnswer("thread/revert");
+    await click(await vi.waitFor(() => { const found = host.querySelector("button.revert"); expect(found).not.toBeNull(); return found; }), "Undo");
+    await undo.asked();
+    picked = folderNamed("chosen");
+    await press("o");
+    await undo.make();
+    await settle();
+    expect((await goesTo("for the folder")).cwd).toBe(picked);
+  });
+
+  it("a project made late leaves the chat that was opened meanwhile in front, and is where the next new chat starts (#3874)", async () => {
+    await open(4);
+    const making = holdCreate("project/folder-create");
+    await createProject();
+    await follow({ thread: "thread-0" });
+    await act(async () => making.make());
+    await until(() => requests.some((request) => request.method === "project/create"), "the project is made");
+    await settle();
+    expect((await goesTo("in the open chat")).id).toBe("thread-0");
+    await click(host.querySelector(".new-thread-button"));
+    await goesTo("in the project");
+    expect(startedWith()).toEqual([{ cwd: path.join(dir, "made"), projectId: "made-1" }]);
   });
 
   it("with the keep count at two, the third worktree chat removes the oldest checkout and keeps the two newest (#3243)", async () => {

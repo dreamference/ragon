@@ -153,6 +153,23 @@ describe("window-side git", () => {
   });
 });
 
+describe.skipIf(process.platform === "win32")("a repository whose folder's name ends with a space (dreamference/ragon-tracker#3874)", () => {
+  it("is itself, not the one beside it", async () => {
+    const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-space-")));
+    try {
+      for (const name of ["task", "task "]) {
+        fs.mkdirSync(path.join(parent, name));
+        execFileSync("git", ["init", "-q"], { cwd: path.join(parent, name), env: git.gitEnv() });
+      }
+      const spaced = path.join(parent, "task ");
+      await expect(git.checkRoot(spaced)).resolves.toBe(spaced);
+      await expect(git.repositories(spaced)).resolves.toEqual([spaced]);
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("git on a checkout the agent wrote the config of", () => {
   // About twenty Git processes one after another can outlast the suite's 5 s on Linux when the machine is loaded.
   it("runs no program the config names, on any read the window makes", async () => {
