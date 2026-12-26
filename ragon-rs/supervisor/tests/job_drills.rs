@@ -551,89 +551,100 @@ fn a_job_that_starts_beside_the_switch_is_refused_or_stopped() {
         [Step::BeforeTheQuestion, Step::BeforeTheClaim, Step::BeforeTheProcess, Step::AfterItsQuestion, Step::BesideTheCommand, Step::WhileItRuns];
     let mut cases = vec![(Step::Never, &on, false), (Step::WhileItRuns, &on, true)];
     cases.extend(steps.iter().flat_map(|step| [(*step, &on, false), (*step, &silent, false)]));
-    let (jobs, commit) = jobs_dir("beside");
-    let store = Store::new(&jobs);
-    for (step, then, can_cut) in cases {
+    // Every row is run, in a folder of its own that no other row's job keeps busy, so that a failure
+    // names all the steps it is about.
+    let mut failed = Vec::new();
+    for (row, (step, then, can_cut)) in cases.into_iter().enumerate() {
         let what = format!("{step:?}, then {then:?}, can cut {can_cut}");
-        let level: Arc<Mutex<Said>> = Arc::new(Mutex::new(Ok(false)));
-        let change = {
-            let (level, then) = (level.clone(), then.clone());
-            move || *level.lock().unwrap() = then.clone()
-        };
-        // Each question gets its answer, and only then does the level change.
-        let asked = |at: Option<u32>| -> NodeLevel {
-            let (level, change, count) = (level.clone(), change.clone(), AtomicU32::new(0));
-            Box::new(move || {
-                let said = level.lock().unwrap().clone();
-                if at == Some(count.fetch_add(1, Ordering::SeqCst)) {
-                    change();
+        let test = std::panic::AssertUnwindSafe(|| {
+            let (jobs, commit) = jobs_dir(&format!("beside-{row}"));
+            let store = Store::new(&jobs);
+            let level: Arc<Mutex<Said>> = Arc::new(Mutex::new(Ok(false)));
+            let change = {
+                let (level, then) = (level.clone(), then.clone());
+                move || *level.lock().unwrap() = then.clone()
+            };
+            // Each question gets its answer, and only then does the level change.
+            let asked = |at: Option<u32>| -> NodeLevel {
+                let (level, change, count) = (level.clone(), change.clone(), AtomicU32::new(0));
+                Box::new(move || {
+                    let said = level.lock().unwrap().clone();
+                    if at == Some(count.fetch_add(1, Ordering::SeqCst)) {
+                        change();
+                    }
+                    said
+                })
+            };
+            let of_the_process = Mutex::new(Some(asked(match step {
+                Step::AfterItsQuestion => Some(0),
+                Step::BesideTheCommand => Some(1),
+                _ => None,
+            })));
+            let permit = move || {
+                let mut permit = Permit::new(of_the_process.lock().unwrap().take());
+                permit.can_cut = can_cut;
+                permit.wait = Duration::ZERO;
+                permit
+            };
+            let process = InProcessSpawner { store: store.clone(), sandbox: Sandbox::None, permit: Arc::new(permit) };
+            let at_spawn = change.clone();
+            let spawner = Hooked(process, move || {
+                if step == Step::BeforeTheProcess {
+                    at_spawn();
                 }
-                said
-            })
-        };
-        let of_the_process = Mutex::new(Some(asked(match step {
-            Step::AfterItsQuestion => Some(0),
-            Step::BesideTheCommand => Some(1),
-            _ => None,
-        })));
-        let permit = move || {
-            let mut permit = Permit::new(of_the_process.lock().unwrap().take());
-            permit.can_cut = can_cut;
-            permit.wait = Duration::ZERO;
-            permit
-        };
-        let process = InProcessSpawner { store: store.clone(), sandbox: Sandbox::None, permit: Arc::new(permit) };
-        let at_spawn = change.clone();
-        let spawner = Hooked(process, move || {
-            if step == Step::BeforeTheProcess {
-                at_spawn();
-            }
-        });
-        let mut runner = Runner::new(store.clone(), spawner, vec!["x".into()], Sandbox::None);
-        runner.level = Some(asked((step == Step::BeforeTheClaim).then_some(0)));
-        runner.level_wait = Duration::ZERO;
+            });
+            let mut runner = Runner::new(store.clone(), spawner, vec!["x".into()], Sandbox::None);
+            runner.level = Some(asked((step == Step::BeforeTheClaim).then_some(0)));
+            runner.level_wait = Duration::ZERO;
 
-        let command: &[&str] = if step == Step::Never { &[STANDIN, "print", "ran"] } else { &[STANDIN, "spawn", "60000"] };
-        let id = submit(&jobs, &request(&commit, command, &[("airgapped", "off")]));
-        let said = || std::fs::read_to_string(jobs.join(&id).join("output.log")).unwrap_or_default();
-        if step == Step::BeforeTheQuestion {
-            change();
-        }
-        let until = Instant::now() + Duration::from_secs(20);
-        while !jobs::is_final(jobs::status_of(&record(&jobs, &id))) {
-            assert!(Instant::now() < until, "{what}: still {}", record(&jobs, &id).to_json());
-            runner.tick();
-            if step == Step::WhileItRuns && said().contains("child ") {
+            let command: &[&str] = if step == Step::Never { &[STANDIN, "print", "ran"] } else { &[STANDIN, "spawn", "60000"] };
+            let id = submit(&jobs, &request(&commit, command, &[("airgapped", "off")]));
+            let said = || std::fs::read_to_string(jobs.join(&id).join("output.log")).unwrap_or_default();
+            if step == Step::BeforeTheQuestion {
                 change();
             }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        while !runner.active_ids().is_empty() {
-            runner.tick();
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let ended = record(&jobs, &id);
-        let started = !matches!(step, Step::BeforeTheQuestion | Step::BeforeTheClaim | Step::BeforeTheProcess);
-        let wanted = match step {
-            Step::Never => "done",
-            _ if started => "failed",
-            _ => "refused",
-        };
-        assert_eq!(text(&ended, "status"), wanted, "{what}: {}", ended.to_json());
-        if step == Step::Never {
-            assert!(said().contains("ran"), "{what}");
-            continue;
-        }
-        assert!(text(&ended, "note").contains("air-gapped"), "{what}: {}", ended.to_json());
-        if !matches!(step, Step::BesideTheCommand | Step::WhileItRuns) {
-            assert!(!said().contains("child "), "{what}: its command was started");
-        }
-        #[cfg(target_os = "linux")]
-        if let Some(pid) = said().lines().find_map(|line| line.strip_prefix("child ")?.trim().parse().ok()) {
-            wait_until(5, "what the command started to end", || !alive(pid));
+            let until = Instant::now() + Duration::from_secs(20);
+            while !jobs::is_final(jobs::status_of(&record(&jobs, &id))) {
+                assert!(Instant::now() < until, "{what}: still {}", record(&jobs, &id).to_json());
+                runner.tick();
+                if step == Step::WhileItRuns && said().contains("child ") {
+                    change();
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            while !runner.active_ids().is_empty() {
+                runner.tick();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let ended = record(&jobs, &id);
+            let started = !matches!(step, Step::BeforeTheQuestion | Step::BeforeTheClaim | Step::BeforeTheProcess);
+            let wanted = match step {
+                Step::Never => "done",
+                _ if started => "failed",
+                _ => "refused",
+            };
+            assert_eq!(text(&ended, "status"), wanted, "{what}: {}", ended.to_json());
+            if step == Step::Never {
+                assert!(said().contains("ran"), "{what}");
+                return;
+            }
+            assert!(text(&ended, "note").contains("air-gapped"), "{what}: {}", ended.to_json());
+            if !matches!(step, Step::BesideTheCommand | Step::WhileItRuns) {
+                assert!(!said().contains("child "), "{what}: its command was started");
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(pid) = said().lines().find_map(|line| line.strip_prefix("child ")?.trim().parse().ok()) {
+                wait_until(5, "what the command started to end", || !alive(pid));
+            }
+            let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+        });
+        let held = std::panic::catch_unwind(test).is_ok();
+        println!("row {what}: {}", if held { "as meant" } else { "FAILED" });
+        if !held {
+            failed.push(what);
         }
     }
-    let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 #[cfg(unix)]
