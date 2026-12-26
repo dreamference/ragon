@@ -28,7 +28,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from dreamference.config.ports import WEB_PORT
 from dreamference.config.unit_log_directives import UnitLogDirectives
@@ -44,6 +44,7 @@ from dreamference.forge.forge_settings import (
     ROLE_RECORD,
     ROLES,
     SERVICE_TYPE,
+    SETTLED_RECORD,
     UNIT,
     WEB_PATH,
     ForgeSettings,
@@ -272,7 +273,6 @@ class ForgeService:
             tuple[bool, dict[str, str] | None]: Whether any node announces a record, and the
             `node` and `name` of the one that answered for it, or None.
         """
-        from dreamference.forge.forge_serve import PLAN
         from dreamference.node.node_browser import NodeBrowser
         from dreamference.node.node_identity import NodeIdentity
         from dreamference.node.node_pairing import NodePairing
@@ -285,18 +285,60 @@ class ForgeService:
         }
         answered = []
         for record in NodePairing.paired() if announced else []:
-            if record["node"] not in announced:
-                continue
-            answer = NodePairing.run(record, PLAN, timeout=ASK_TIMEOUT_S)
-            try:
-                plan = json.loads(answer.stdout) if answer.returncode == 0 else None
-            except ValueError:
-                continue
-            if isinstance(plan, dict) and plan.get("record_node") == record["node"]:
-                answered.append(
-                    {"node": record["node"], "name": str(plan.get("record_name") or "")}
-                )
+            name = cls._record_name(record) if record["node"] in announced else None
+            if name is not None:
+                answered.append({"node": record["node"], "name": name})
         return bool(announced), answered[0] if len(answered) == 1 else None
+
+    @classmethod
+    def _record_name(cls, record: dict[str, Any]) -> str | None:
+        """Ask a paired node whether it holds the record.
+
+        Args:
+            record: Its pairing.
+
+        Returns:
+            str | None: The host name it gives itself, or None unless it answers with its own id.
+        """
+        from dreamference.forge.forge_serve import PLAN
+        from dreamference.node.node_pairing import NodePairing
+
+        answer = NodePairing.run(record, PLAN, timeout=ASK_TIMEOUT_S)
+        try:
+            plan = json.loads(answer.stdout) if answer.returncode == 0 else None
+        except ValueError:
+            return None
+        if not isinstance(plan, dict) or plan.get("record_node") != record["node"]:
+            return None
+        return str(plan.get("record_name") or "")
+
+    @classmethod
+    def unsettled_record(cls) -> str:
+        """Name the record this mirror keeps, when nothing but an announcement ever named it.
+
+        Releases up to 0.9.11.1 kept the first announced record. Such a mirror goes on, but its
+        record is passed on to no other machine until it answers for itself over the pairing, gives
+        a mirror plan, or a person names it.
+
+        Returns:
+            str: The record's node id, or "" when it is settled or this node is no mirror.
+        """
+        from dreamference.node.node_pairing import NodePairing
+
+        state = ForgeSettings.state()
+        node = str(state.get("record_node") or "")
+        if state.get("role") != ROLE_MIRROR or not node or state.get(SETTLED_RECORD) == node:
+            return ""
+        # Asked outside the lock: a node that is slow to answer keeps nobody else waiting.
+        paired = NodePairing.find(node)
+        if paired is None or cls._record_name(paired) is None:
+            return node
+        with ForgeSettings.state_lock():
+            now = ForgeSettings.state()
+            if now.get("role") != ROLE_MIRROR or now.get("record_node") != node:
+                return node
+            ForgeSettings.update_state(**{SETTLED_RECORD: node})
+        return ""
 
     @classmethod
     def record_arguments(cls) -> list[str]:
@@ -304,7 +346,8 @@ class ForgeService:
 
         Returns:
             list[str]: `--record NODE [--record-name NAME]` for that machine's `forge on`; NODE is
-            `unknown` when this node has no role itself and no paired node answers for the record.
+            `unknown` when this node has no role itself and no paired node answers for the record, or
+            when it is a mirror whose record is not settled (`unsettled_record`).
         """
         from dreamference.node.node_identity import NodeIdentity
 
@@ -312,6 +355,8 @@ class ForgeService:
         node = name = None
         if role == ROLE_RECORD:
             node, name = NodeIdentity.read(), cls.host_name()
+        elif role == ROLE_MIRROR and cls.unsettled_record():
+            node, name = None, None
         elif role == ROLE_MIRROR:
             node, name = state.get("record_node"), state.get("record_name")
         elif found := cls.asked_record()[1]:
@@ -409,6 +454,8 @@ class ForgeService:
                 ForgeSettings.update_state(told_record={"node": node, "name": name})
             elif role == ROLE_RECORD and node not in (mine, RECORD_UNKNOWN):
                 return cls._follow_instead(node, name)
+            elif role == ROLE_MIRROR and node == state.get("record_node"):
+                ForgeSettings.update_state(**{SETTLED_RECORD: node})
         return ""
 
     @classmethod
@@ -432,7 +479,9 @@ class ForgeService:
         if not cls.holds_no_repository():
             cls.systemctl("start", UNIT)
             return HOLDS_REPOSITORIES
-        ForgeSettings.update_state(role=ROLE_MIRROR, record_node=node, record_name=name)
+        ForgeSettings.update_state(
+            role=ROLE_MIRROR, record_node=node, record_name=name, **{SETTLED_RECORD: node}
+        )
         # The setup advertises the mirror once it runs.
         cls.advertise(None)
         return ""
@@ -505,6 +554,7 @@ class ForgeService:
                 record_node=node,
                 record_name=told.get("name", ""),
                 told_record=None,
+                **{SETTLED_RECORD: node},
             )
             return ROLE_MIRROR
 

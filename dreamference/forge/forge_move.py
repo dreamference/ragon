@@ -32,6 +32,7 @@ from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_settings import (
     ROLE_MIRROR,
     ROLE_RECORD,
+    SETTLED_RECORD,
     UNIT,
     ForgeSettings,
 )
@@ -256,6 +257,7 @@ class ForgeMove:
             record_name=record_name,
             previous_data=str(data.with_name(f"data.record-{stamp}")),
             mirrors_synced_at=None,
+            **{SETTLED_RECORD: record_node},
         )
         return True
 

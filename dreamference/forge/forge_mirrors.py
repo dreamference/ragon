@@ -28,6 +28,7 @@ from dreamference.forge.forge_settings import (
     OWNER,
     ROLE_MIRROR,
     ROLE_RECORD,
+    SETTLED_RECORD,
     ForgeSettings,
 )
 from dreamference.forge.forge_state_error import ForgeStateError
@@ -106,6 +107,7 @@ class ForgeMirrors:
                     record_node=plan.get("record_node"),
                     record_name=plan.get("record_name"),
                     told_record=None,
+                    **{SETTLED_RECORD: plan.get("record_node")},
                 )
         except ForgeStateError as error:
             return [f"refused: {error}"]

@@ -173,6 +173,16 @@ class NodeForgeRecord:
         Args:
             host: The machine.
         """
+        from dreamference.forge.forge_service import ForgeService
+
+        unsettled = ForgeService.unsettled_record()
+        if unsettled:
+            _say(
+                f"⚠️  {host}: its forge waits, since the forge of record this machine mirrors "
+                f"({unsettled}) did not answer for itself; pair with it, or run `ragon-admin forge "
+                f"on --record {unsettled}` here if it is the right one, then provision again."
+            )
+            return
         _say(
             f"⚠️  {host}: no machine is known to hold the forge of record, so its forge waits; "
             "run `ragon-admin forge on` on the one that should, then provision again."

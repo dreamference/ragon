@@ -47,6 +47,9 @@ CPU_SHARES: Final[int] = 256
 SERVICE_TYPE: Final[str] = "_ragon-forge._tcp"
 ROLE_RECORD: Final[str] = "record"
 ROLE_MIRROR: Final[str] = "mirror"
+# The state's key for the record this mirror was told of by someone who knows: a person, a node that set
+# it up, or the record itself. It counts only while it equals `record_node`.
+SETTLED_RECORD: Final[str] = "settled_record"
 ROLES: Final[tuple] = (ROLE_RECORD, ROLE_MIRROR)
 # What `DREAMFERENCE_FORGE` may say to turn the forge off.
 OFF_WORDS: Final[tuple] = ("0", "false", "no", "off")

@@ -863,3 +863,94 @@ def test_a_release_that_lost_its_role_keeps_its_repositories(released, state):
         assert (path.read_text() if path.exists() else None) == state
         assert repository().is_dir()
     assert NEW not in released.running and NEW not in released.advertised
+
+
+# -- a mirror that an older Ragon set up ----------------------------------------------------------
+
+OLD_ID = "a" * 32
+
+
+def inherited(released, *, answers=None):
+    """This machine as the released Ragon left it: a mirror of a node that was only announced."""
+    released.announced = [{"role": "record", "node": OLD_ID, "name": "said"}]
+    assert released.released_command("admin", "forge", "on").returncode == 0
+    assert (released.role(MAIN), released.record_of(MAIN)) == ("mirror", OLD_ID)
+    released.tree, released.announced = None, []
+    asked, run = [], NodePairing.run
+
+    def find(cls, name, browse=True):
+        return {"node": OLD_ID, "name": "said"} if name == OLD_ID and answers is not None else None
+
+    def answer(cls, record, request, **options):
+        if record["node"] != OLD_ID:
+            return run(record, request, **options)
+        asked.append(request)
+        return subprocess.CompletedProcess([], int(not answers), answers, "")
+
+    released.monkeypatch.setattr(NodePairing, "find", classmethod(find))
+    released.monkeypatch.setattr(NodePairing, "run", classmethod(answer))
+    return asked
+
+
+def plan_of(node):
+    return json.dumps(
+        {"record_node": node, "record_name": "kept", "token": "t", "repositories": []}
+    )
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [None, "", "no plan", "[]", plan_of("b" * 32)],
+    ids=["not-paired", "silent", "garbled", "list", "for-another"],
+)
+def test_an_inherited_record_is_not_passed_on_until_it_answers(released, capsys, answers):
+    inherited(released, answers=answers)
+    assert ForgeService.record_arguments() == ["--record", "unknown"]
+    provision(released)
+    assert released.role(NEW) is None and NEW not in released.running
+    assert not any(OLD_ID in argument for command in released.asked for argument in command)
+    assert f"forge on --record {OLD_ID}" in capsys.readouterr().out
+    # What this machine itself does is left as it was.
+    assert (released.role(MAIN), released.record_of(MAIN)) == ("mirror", OLD_ID)
+
+
+def test_an_inherited_record_is_passed_on_once_it_answered(released):
+    asked = inherited(released, answers=plan_of(OLD_ID))
+    wanted = ["--record", OLD_ID]
+    assert ForgeService.record_arguments()[:2] == wanted
+    assert ForgeService.record_arguments()[:2] == wanted
+    assert asked == ["forge-mirror-plan"], "the answer is kept"
+    assert provision(released) == 0
+    assert (released.role(NEW), released.record_of(NEW)) == ("mirror", OLD_ID)
+
+
+def test_a_failed_question_is_asked_again(released):
+    inherited(released, answers="")
+    assert ForgeService.record_arguments() == ["--record", "unknown"]
+    inherited_again = {"node": OLD_ID, "name": "said"}
+    released.monkeypatch.setattr(
+        NodePairing, "find", classmethod(lambda c, n, b=True: inherited_again)
+    )
+    released.monkeypatch.setattr(
+        NodePairing,
+        "run",
+        classmethod(lambda c, r, q, **_: subprocess.CompletedProcess([], 0, plan_of(OLD_ID), "")),
+    )
+    assert ForgeService.record_arguments()[:2] == ["--record", OLD_ID]
+
+
+@pytest.mark.parametrize("word", ["person", "plan"])
+def test_a_person_or_the_records_own_plan_settles_an_inherited_record(released, word):
+    inherited(released)
+    if word == "person":
+        assert ForgeService.on(record=(OLD_ID, "said")) == 0
+    else:
+        assert ForgeMirrors.took(ForgeMirrors.apply(json.loads(plan_of(OLD_ID))))
+    assert ForgeService.record_arguments()[:2] == ["--record", OLD_ID]
+
+
+def test_a_later_change_by_an_older_ragon_is_not_settled(released):
+    inherited(released)
+    assert ForgeService.on(record=(OLD_ID, "said")) == 0
+    ForgeSettings.update_state(record_node="b" * 32)
+    assert ForgeService.record_arguments() == ["--record", "unknown"]
