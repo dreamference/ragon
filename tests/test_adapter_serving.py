@@ -65,6 +65,11 @@ MINIMA = "qwen3.8-27b-minima-nvfp4-dflash2"
 COMMIT = "2" * 40
 
 
+def flat(text):
+    """Text without its white space: the console breaks a line at its width, in a word as well."""
+    return "".join(text.split())
+
+
 def gate_list(port=8000):
     """The list of the gate on a port."""
     return AdapterServing.list_path(port)
@@ -333,7 +338,7 @@ def test_an_adapter_that_fails_its_check_is_not_served(monkeypatch, capsys):
     assert "--enable-lora" not in VLLMServerManager().build_launch_command(
         model=DEFAULT_MODEL_ALIAS, engine=SGLANG, gate=True
     )
-    assert "rust is not served" in capsys.readouterr().out
+    assert flat("rust is not served") in flat(capsys.readouterr().out)
 
 
 # -- the runtime patch ---------------------------------------------------------------------------
@@ -1110,7 +1115,7 @@ def test_what_the_hub_itself_says_about_a_link_decides(verified, monkeypatch, ca
     assert start() is served
     assert bool(list(own_folder().rglob("adapter_model.safetensors"))) is served
     if not served:
-        assert os.strerror(errno.ENOSPC) in capsys.readouterr().out
+        assert flat(os.strerror(errno.ENOSPC)) in flat(capsys.readouterr().out)
 
 
 def test_a_start_without_the_symlink_privilege_changes_nothing_in_the_hub(
@@ -1142,7 +1147,7 @@ def test_an_adapter_that_cannot_be_placed_whole_is_not_served(
     install(files={"adapter_model.safetensors": digest, listed: digest})
     (ModelDownloader.get_hf_cache_dir().parent / "outside").write_bytes(b"x")
     assert start() is False
-    assert "not served at this start" in capsys.readouterr().out
+    assert flat("not served at this start") in flat(capsys.readouterr().out)
     assert not list(own_folder().glob("*")) and AdapterServing.gate_mounts() == []
 
 
@@ -1774,7 +1779,7 @@ def test_a_snapshot_outside_the_hub_is_not_served_by_ragon_serve(
     assert AdapterServing.prepare(
         DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine="ragon"
     ).refused
-    assert "far is outside the hub" in capsys.readouterr().out
+    assert flat("far is outside the hub") in flat(capsys.readouterr().out)
     assert not gate_list().exists()
 
 
@@ -2017,7 +2022,7 @@ def test_a_list_that_cannot_be_read_keeps_every_library(
     AdapterServing.sweep_libraries()
     assert weights.is_file(), "a library was removed although its list is not known"
     assert weights.read_bytes() == held
-    assert path.name in capsys.readouterr().out
+    assert flat(path.name) in flat(capsys.readouterr().out)
 
 
 def test_lists_that_cannot_be_looked_for_keep_every_library(
