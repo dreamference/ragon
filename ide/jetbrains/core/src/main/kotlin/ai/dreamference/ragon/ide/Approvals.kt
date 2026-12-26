@@ -82,7 +82,7 @@ data class PendingApproval(
     /** Where the paths of the change list led when the card was made. */
     internal val places: Places = emptyMap(),
     /** What was known when the request came. */
-    internal val asked: Asked = Asked(null, null, emptyList()),
+    internal val asked: Asked = Asked.SPENT,
 )
 
 /**
@@ -96,7 +96,12 @@ data class Asked(
     val news: Int?,
     /** The fields an approval needs and that could not be relied on then. */
     val lacks: List<String>,
-)
+) {
+    internal companion object {
+        /** An id that has had its question. */
+        val SPENT = Asked(null, null, listOf("id"))
+    }
+}
 
 /** What an item was said to be. [OTHER]: neither of the two, or not always the same. */
 internal enum class ItemKind { COMMAND, CHANGE, OTHER }
@@ -427,16 +432,16 @@ class ApprovalCoordinator(
         val asked = when {
             known == null && askedFor.size < MAX_REQUESTS && request != null -> Asked(digest, newsOf(request),
                 lacks(request) + listOfNotNull("changes".takeIf { request.kind == ApprovalKind.FILE_CHANGE && filesOf(request) == null }))
-            known == null && askedFor.size < MAX_REQUESTS -> SPENT
+            known == null && askedFor.size < MAX_REQUESTS -> Asked.SPENT
             known != null && known.request == digest -> known
-            else -> SPENT
+            else -> Asked.SPENT
         }
         if (known != null || askedFor.size < MAX_REQUESTS) askedFor[id] = asked
         return request?.copy(asked = asked)
     }
 
     /** The id of a request that waits no more: whatever comes under it later is not that question again. */
-    private fun spend(id: String) { if (id in askedFor) askedFor[id] = SPENT }
+    private fun spend(id: String) { if (id in askedFor) askedFor[id] = Asked.SPENT }
 
     private fun digestOf(message: Map<String, Any?>): String {
         val text = Json.stringify(listOf(message["method"], message["params"]))
@@ -1030,8 +1035,6 @@ class ApprovalCoordinator(
     private companion object {
         /** No path, so nothing starts from it. */
         const val UNREADABLE_FOLDER = ""
-        /** An id that has had its question. */
-        val SPENT = Asked(null, null, listOf("id"))
         const val MAX_ITEMS = 65536
         const val MAX_REQUESTS = 65536
         const val MAX_COMMANDS = 65536

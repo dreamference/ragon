@@ -221,8 +221,8 @@ class ApprovalOrdersTest {
 
     @Test fun everyOrderOfAFileRequest() = file.forEach { walk(it, twice) }
 
-    /** Where a thread works says nothing of a command. */
-    @Test fun everyOrderOfACommandRequest() = commands.forEach { walk(it, twice - Event.FOLDER) }
+    /** Where a thread works says nothing of a command: the rule has no word on it, and the orders with it hold too. */
+    @Test fun everyOrderOfACommandRequest() = commands.forEach { walk(it, twice) }
 
     /** The rule itself, in orders whose answer was written down by hand. */
     @Test fun theRuleSaysWhatWasDecided() = onEdt {
