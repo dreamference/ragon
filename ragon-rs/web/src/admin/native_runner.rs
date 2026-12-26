@@ -3263,9 +3263,32 @@ mod tests {
         let request = running_job(dir.path(), Some(&pid.to_string()));
         assert_not_stopped(dir.path(), &job_cancel_op(dir.path(), &request), "no start time");
         assert!(process.alive(), "an unidentified process was ended");
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_cancel_with_a_stable_process_identity_ends_the_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut process = Running::start(false);
+        let record = job_process::record_of(process.0.id());
         let request = running_job(dir.path(), Some(&record));
         assert_eq!(job_cancel_op(dir.path(), &request)["ok"], true);
         assert!(!process.alive(), "the job's process goes on");
+        assert_eq!(state_of(dir.path()), "cancelled");
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn a_cancel_without_a_stable_process_identity_refuses_a_live_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut process = Running::start(false);
+        let record = job_process::record_of(process.0.id());
+        assert_eq!(record.split_whitespace().count(), 2);
+        let request = running_job(dir.path(), Some(&record));
+        assert_not_stopped(dir.path(), &job_cancel_op(dir.path(), &request), "live job");
+        assert!(process.alive());
+        drop(process);
+        assert_eq!(job_cancel_op(dir.path(), &request)["ok"], true);
         assert_eq!(state_of(dir.path()), "cancelled");
     }
 
