@@ -4,6 +4,7 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { RpcClient } from "../../../desktop/ui/src/rpc";
+import { shownChanges } from "../../../desktop/shared/shown-changes";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
 import { FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, window, window as editorWindow, workspace } from "../test/mocks/vscode";
 import { ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND } from "./approvals";
@@ -490,11 +491,12 @@ describe("I8-W: panel account router in extension.ts", () => {
 
     // Pending server approval requests are tracked per window: tab cannot answer sidebar's server request.
     harness.children[0].emit({ id: 99, method: "item/commandExecution/requestApproval", params: {} });
+    const { payload: asked } = view.webview.posted.at(-1) as { payload: object };
     await expect(
       tabConn.bridge.sendMessageFromView({ type: "work/send", message: { id: 99, result: { decision: "accept" } } }),
     ).rejects.toThrow();
     await expect(
-      viewConn.bridge.sendMessageFromView({ type: "work/send", message: { id: 99, result: { decision: "accept" } } }),
+      viewConn.bridge.sendMessageFromView({ type: "work/send", message: { id: 99, result: { decision: "accept" }, seen: asked } }),
     ).resolves.toBeNull();
   });
 });
@@ -921,12 +923,20 @@ describe("native IDE diffs and undo", () => {
         id, method: "item/fileChange/requestApproval",
         params: { threadId: "thread", turnId: "turn", itemId, startedAtMs: 1, ...extra },
       });
-    type Card = { method: string; params: unknown };
-    /** What a card drawn now shows: the newest request the page got under the id. */
+    type Card = { method: string; params: unknown; arrival?: unknown; item?: unknown };
+    /** What a card drawn now shows: the newest request the page got under the id, and what its item had said by then. */
     const card = (fixture: ReturnType<typeof withSurface>, id: number | string = 7): Card => {
-      const { method, params } = fixture.view.webview.posted.map((frame) => (frame as { payload?: Card & { id?: unknown } }).payload)
-        .filter((payload) => payload?.method !== undefined && payload.id === id).at(-1)!;
-      return { method, params };
+      const payloads = fixture.view.webview.posted.map((frame) => (frame as { payload?: Card & { id?: unknown } }).payload);
+      const at = payloads.findLastIndex((payload) => payload?.method !== undefined && payload.id === id);
+      const { method, params, arrival } = payloads[at]!;
+      const asked = params as { threadId?: string; turnId?: string; itemId?: string };
+      const lists = payloads.slice(0, at).flatMap((payload) => {
+        const news = payload?.params as { threadId?: string; turnId?: string; itemId?: string; changes?: unknown; item?: { id?: string; changes?: unknown } } | undefined;
+        const about = news?.threadId === asked.threadId && news?.turnId === asked.turnId && (news?.itemId ?? news?.item?.id) === asked.itemId;
+        return about && payload && !("id" in payload) ? [news?.changes ?? news?.item?.changes] : [];
+      });
+      const changes = shownChanges(lists.at(-1), "with texts");
+      return { method, params, arrival, item: method === "item/fileChange/requestApproval" && changes ? { changes } : null };
     };
     const send = (fixture: ReturnType<typeof withSurface>, message: object) =>
       fixture.bridge.sendMessageFromView({ type: "work/send", message });
@@ -1147,6 +1157,10 @@ describe("native IDE diffs and undo", () => {
         fixture.emit("serverRequest/resolved", { threadId: "thread", requestId: 7 });
         ask(fixture, 7, { startedAtMs: 2 });
       }],
+      ["one that is the same in every field, after the first was resolved", (fixture) => {
+        fixture.emit("serverRequest/resolved", { threadId: "thread", requestId: 7 });
+        ask(fixture);
+      }],
     ];
 
     test.each(replacements)("a control kept from a replaced request answers nothing, the current one answers once: %s", (_name, replace) =>
@@ -1178,18 +1192,86 @@ describe("native IDE diffs and undo", () => {
         expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
       }));
 
-    test("a card that names the files it showed is held to the newest list", () => surface(async (fixture) => {
-      local(fixture, "file.txt");
-      fixture.start();
-      fixture.item([update("file.txt")], false);
-      ask(fixture);
-      const seen = (...paths: string[]) => ({ ...card(fixture), item: { changes: paths.map((name) => ({ path: name, kind: { type: "update", move_path: null } })) } });
-      fixture.item([update("file.txt"), update("other.txt")], false);
-      await expect(reply(fixture, "accept", 7, seen("file.txt"))).rejects.toThrow(STRINGS.approvalReplaced);
-      expect(answers(fixture.child)).toEqual([]);
-      await reply(fixture, "accept", 7, seen("file.txt", "other.txt"));
-      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
-    }));
+    describe.each([["native diffs on", enabled], ["native diffs off", null]] as const)("a positive answer is for the request its card showed: %s", (_name, setting) => {
+      const fails = async (fixture: ReturnType<typeof withSurface>, seen: unknown) => {
+        for (const decision of ["accept", "acceptForSession"]) {
+          await expect(send(fixture, { id: 7, result: { decision }, ...(seen === undefined ? {} : { seen }) })).rejects.toThrow(STRINGS.approvalReplaced);
+        }
+        expect(answers(fixture.child)).toEqual([]);
+      };
+      const begin = (fixture: ReturnType<typeof withSurface>, ...names: string[]) => {
+        for (const name of ["file.txt", "other.txt"]) local(fixture, name);
+        fixture.start();
+        fixture.item(names.map((name) => update(name)), false);
+        ask(fixture);
+        return card(fixture);
+      };
+
+      test("a request that is the same in every field as the one resolved before it", () => surface(async (fixture) => {
+        const old = begin(fixture, "file.txt");
+        fixture.emit("serverRequest/resolved", { threadId: "thread", requestId: 7 });
+        ask(fixture);
+        const now = card(fixture);
+        expect({ ...now, arrival: null }).toEqual({ ...old, arrival: null });
+        await fails(fixture, old);
+        await fails(fixture, undefined);
+        await reply(fixture, "accept");
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+      }, setting));
+
+      test("a request sent again while it waits is still the one the card showed", () => surface(async (fixture) => {
+        const first = begin(fixture, "file.txt");
+        ask(fixture);
+        await reply(fixture, "accept", 7, first);
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+      }, setting));
+
+      test("a missing or partial account of the request", () => surface(async (fixture) => {
+        const { arrival, ...unmarked } = begin(fixture, "file.txt");
+        const { item, ...unlisted } = card(fixture);
+        for (const seen of [undefined, null, {}, unmarked, { arrival }, unlisted, { ...unlisted, item: null }, { ...unlisted, item: { changes: [] } }]) await fails(fixture, seen);
+        await reply(fixture, "accept", 7, { ...unlisted, item: item as object });
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+      }, setting));
+
+      test("a list of files that changed after the question: neither the old card nor the new list", () => surface(async (fixture) => {
+        const seen = begin(fixture, "file.txt");
+        fixture.item([update("file.txt"), update("other.txt")], false);
+        await fails(fixture, seen);
+        await fails(fixture, { ...seen, item: { changes: [update("file.txt"), update("other.txt")].map(({ path: name, kind }) => ({ path: name, kind })) } });
+        fixture.item([update("file.txt")], false);
+        await fails(fixture, seen);
+        await reply(fixture, "decline", 7, seen);
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
+      }, setting));
+
+      test("an ordinary update whose card leaves the null move target out passes, a changed target does not", () => surface(async (fixture) => {
+        const seen = begin(fixture, "file.txt");
+        const as = (kind: object) => ({ ...seen, item: { changes: [{ path: "file.txt", kind }] } });
+        expect(update("file.txt").kind).toEqual({ type: "update", move_path: null });
+        await fails(fixture, as({ type: "update", move_path: "new.txt" }));
+        await reply(fixture, "accept", 7, as({ type: "update" }));
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+      }, setting));
+
+      test("a command, and a question nobody approves", () => surface(async (fixture) => {
+        fixture.start();
+        for (const [method, params, result] of [
+          ["item/commandExecution/requestApproval", { threadId: "thread", turnId: "turn", itemId: "other", command: "ls" }, { decision: "accept" }],
+          ["item/tool/requestUserInput", { threadId: "thread", turnId: "turn", itemId: "other", questions: [] }, { answers: {} }],
+        ] as const) {
+          fixture.child.emit({ id: 9, method, params });
+          const old = card(fixture, 9);
+          fixture.emit("serverRequest/resolved", { threadId: "thread", requestId: 9 });
+          fixture.child.emit({ id: 9, method, params });
+          const before = answers(fixture.child).length;
+          for (const seen of [undefined, old]) await expect(send(fixture, { id: 9, result, seen })).rejects.toThrow(STRINGS.approvalReplaced);
+          expect(answers(fixture.child)).toHaveLength(before);
+          await send(fixture, { id: 9, result, seen: card(fixture, 9) });
+          expect(answers(fixture.child).at(-1)).toEqual({ id: 9, result });
+        }
+      }, setting));
+    });
 
     test("files the host cannot name are not accepted, with nothing unsaved anywhere", () => surface(async (fixture) => {
       // The thread was never announced, so a relative path has no folder.
@@ -1201,6 +1283,9 @@ describe("native IDE diffs and undo", () => {
       expect(answers(fixture.child)).toEqual([]);
       const absolute = local(fixture, "file.txt");
       fixture.item([update(absolute)], false, "unknown");
+      // The list came after the question, so it is another one's.
+      await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalReplaced);
+      ask(fixture, 7, { threadId: "unknown", startedAtMs: 2 });
       await reply(fixture, "accept");
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
     }));
@@ -1509,7 +1594,7 @@ describe("native IDE diffs and undo", () => {
       return registered.tabs.at(-1)?.input.modified;
     }
 
-    test("a diff that showed the whole request loses its Accept when the change grows, and gets it back", () => surface(async (fixture) => {
+    test("a diff that showed the whole request loses its Accept for good when the change grows", () => surface(async (fixture) => {
       local(fixture, "file.txt");
       local(fixture, "other.txt");
       fixture.start();
@@ -1521,10 +1606,42 @@ describe("native IDE diffs and undo", () => {
       patched(fixture, [update("file.txt"), update("other.txt")]);
       expect(offered()).toEqual([[], false]);
       expect(await pressAccept(true)).toEqual([STRINGS.approvalPartial]);
+      // The list the question came with was not the one shown in between.
       patched(fixture, [update("file.txt")]);
-      expect(offered()).toEqual([[right], true]);
+      expect(offered()).toEqual([[], false]);
+      expect(await pressAccept(true)).toEqual([STRINGS.approvalReplaced]);
+      expect(answers(fixture.child)).toEqual([]);
+      ask(fixture, 7, { startedAtMs: 2 });
+      await run(OPEN_DIFF_COMMAND);
       expect(await pressAccept(true)).toEqual([]);
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+    }));
+
+    test("a diff that shows a newer text than the one asked about has no Accept", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      expect(offered()[1]).toBe(true);
+      patched(fixture, [update("file.txt", "before", "something else")]);
+      expect(offered()).toEqual([[], false]);
+      for (const byAddress of [true, false]) expect(await pressAccept(byAddress)).toEqual([STRINGS.approvalReplaced]);
+      expect(answers(fixture.child)).toEqual([]);
+    }));
+
+    test("a diff whose request a newer one about the same change has overtaken answers nothing", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      const old = card(fixture);
+      ask(fixture, 8);
+      await expect(reply(fixture, "accept", 7, old)).rejects.toThrow(STRINGS.approvalReplaced);
+      await reply(fixture, "decline", 8);
+      await run(OPEN_DIFF_COMMAND);
+      expect(offered()).toEqual([[], false]);
+      expect(answers(fixture.child)).toEqual([{ id: 8, result: { decision: "decline" } }]);
     }));
 
     test.each([
@@ -1542,11 +1659,14 @@ describe("native IDE diffs and undo", () => {
       for (const byAddress of [true, false]) expect(await pressAccept(byAddress)).toEqual([STRINGS.approvalGone]);
       expect(answers(fixture.child)).toEqual([]);
       patched(fixture, [update("file.txt")]);
+      expect(await pressAccept(true)).toEqual([STRINGS.approvalReplaced]);
+      ask(fixture, 7, { startedAtMs: 2 });
+      await run(OPEN_DIFF_COMMAND);
       expect(await pressAccept(true)).toEqual([]);
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
     }));
 
-    test("a newer message about the change that names no turn takes Accept away until the change comes again", () => surface(async (fixture) => {
+    test("a newer message about the change that names no turn takes Accept away until it is asked again", () => surface(async (fixture) => {
       local(fixture, "file.txt");
       fixture.start();
       fixture.item([update("file.txt")], false);
@@ -1557,6 +1677,8 @@ describe("native IDE diffs and undo", () => {
       expect(await pressAccept(true)).toEqual([STRINGS.approvalUnshown]);
       await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalUnshown);
       patched(fixture, [update("file.txt")]);
+      await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalReplaced);
+      ask(fixture, 7, { startedAtMs: 2 });
       await reply(fixture, "accept");
       expect(answers(fixture.child)).toHaveLength(1);
     }));
@@ -1569,6 +1691,7 @@ describe("native IDE diffs and undo", () => {
       ask(fixture);
       await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalUnshown);
       fixture.item(move("a.txt", "a.txt"), false);
+      ask(fixture, 7, { startedAtMs: 2 });
       await reply(fixture, "accept");
       expect(answers(fixture.child)).toHaveLength(1);
     }));
