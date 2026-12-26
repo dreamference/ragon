@@ -59,7 +59,8 @@ export function commandChoices(params: unknown, airgappedOn: boolean, offerDeny 
       decision: { applyNetworkPolicyAmendment: { network_policy_amendment: rule } },
     });
   };
-  const listed = Array.isArray(p.availableDecisions) ? p.availableDecisions : null;
+  // A list that cannot be read offers nothing; only a request without one offers every answer.
+  const listed = p.availableDecisions === undefined || p.availableDecisions === null ? null : Array.isArray(p.availableDecisions) ? p.availableDecisions : [];
   const plain = new Set<string>();
   if (listed) {
     for (const decision of listed) {

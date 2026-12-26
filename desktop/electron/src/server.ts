@@ -92,6 +92,8 @@ export class AppServer {
   private producer: Producer | null = null;
   /** Whether a window has finished the protocol's handshake (`initialized` sent) with this server. */
   private initialized = false;
+  /** Whether that handshake asked for `experimentalApi`; null before it. Only the first `initialize` counts for a server. */
+  private experimental: boolean | null = null;
   /** How the last server process ended (its status, -1 for a signal); null while none has. The audit's session reads it. */
   lastExit: number | null = null;
 
@@ -168,6 +170,7 @@ export class AppServer {
     this.openers.clear();
     this.places.clear();
     this.initialized = false;
+    this.experimental = null;
     this.lastExit = null;
     this.busy = new BusyTracker();
     this.startTraces(home);
@@ -381,6 +384,7 @@ export class AppServer {
     this.approvalReviewAdvertised = false;
     this.approvalReviewHandshake = null;
     this.initialized = false;
+    this.experimental = null;
     this.pending.clear();
     this.openers.clear();
     this.own.clear();
@@ -467,6 +471,7 @@ export class AppServer {
       this.traces?.unsent(vetted.id);
       throw new Error("the agent's server is not running");
     }
+    if (method === "initialize") this.experimental ??= (params?.capabilities as { experimentalApi?: unknown } | null | undefined)?.experimentalApi === true;
     if (method === "initialized" && !("id" in vetted)) this.initialized = true;
   }
 
@@ -502,5 +507,10 @@ export class AppServer {
   /** Running and past the handshake a window makes: requests of this process's own (the sync host's) may go now. */
   get ready(): boolean {
     return this.child !== null && this.initialized;
+  }
+
+  /** Whether this server sends its requests whole: it leaves `additionalPermissions` out for a client that did not ask for `experimentalApi`. */
+  get whole(): boolean {
+    return this.experimental === true;
   }
 }

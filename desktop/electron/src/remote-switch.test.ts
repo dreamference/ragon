@@ -191,3 +191,25 @@ process.stdin.on("end", () => process.exit(0)).once("data", (request) => {
   expect(() => project.send({ id: 2, method: "thread/list", params: {} })).toThrow("disabled");
   expect(said).toHaveBeenCalledTimes(1);
 });
+
+it("passes an SSH project's approval on only when its request takes it", () => {
+  const project = new SshProject(dir, vi.fn(), vi.fn());
+  const open = project as unknown as { child: unknown; cwd: string; thread: string; receive(line: string): void };
+  const write = vi.fn(() => true);
+  Object.assign(open, { child: { running: true, write, stop: vi.fn() }, cwd: "/work", thread: "t1" });
+  cleanups.push(() => project.close());
+  const asks = (id: number, params: object) => open.receive(JSON.stringify({ id, method: "item/commandExecution/requestApproval", params: { threadId: "t1", command: "make", ...params } }));
+  asks(1, {});
+  asks(2, { availableDecisions: ["accept", "cancel"] });
+  asks(3, { availableDecisions: ["decline", "cancel"] });
+  asks(4, { availableDecisions: "accept" });
+  for (const id of [1, 2]) project.send({ id, result: { decision: "accept" } });
+  for (const id of [3, 4]) {
+    expect(() => project.send({ id, result: { decision: "accept" } })).toThrow("does not take that answer");
+    // It still waits, and can be refused.
+    project.send({ id, result: { decision: "decline" } });
+  }
+  expect(write.mock.calls.map(([message]: unknown[]) => message)).toEqual([
+    { id: 1, result: { decision: "accept" } }, { id: 2, result: { decision: "accept" } }, { id: 3, result: { decision: "decline" } }, { id: 4, result: { decision: "decline" } },
+  ]);
+});

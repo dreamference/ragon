@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { approvalScope, changeLines, plainLine } from "./approval-scope";
+import { approvalScope, changeLines, mayAnswer, plainLine } from "./approval-scope";
 import { sshProject } from "./bridge";
 import { ScopeLines, ScopeUnshown } from "./ScopeLines";
 import { RpcClient } from "./rpc";
@@ -210,7 +210,9 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                 {approvals.map((approval) => {
                   const file = approval.method === "item/fileChange/requestApproval";
                   const scope = file ? changeScope(approval.params.grantRoot, changes[approval.params.itemId] ?? []) : [];
-                  const asked = approvalScope(approval.method, approval.params, file ? { files: changeLines(changes[approval.params.itemId]) } : {});
+                  const item = file ? { files: changeLines(changes[approval.params.itemId]) } : {};
+                  const asked = approvalScope(approval.method, approval.params, item);
+                  const may = (decision: "accept" | "decline") => mayAnswer(approval.method, approval.params, item, { decision });
                   return (
                     <div key={approval.id} role="group" aria-label="Approval">
                       <strong>{file ? "Apply changes on the SSH host?" : "Run this command on the SSH host?"}</strong>
@@ -229,8 +231,10 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                         </>
                       )}
                       <ScopeUnshown unshown={asked.unshown} where="Answer it in Ragon on the SSH host." />
+                      {asked.unshown.length || may("accept") ? null : <p className="warn">This request cannot be approved from here. Answer it in Ragon on the SSH host.</p>}
                       {(["accept", "decline"] as const).map((decision) => (
-                        <button key={decision} disabled={busy || (decision === "accept" && asked.unshown.length > 0)} onClick={() => void run(async (active) => {
+                        <button key={decision} disabled={busy || !may(decision)} onClick={() => void run(async (active) => {
+                          if (!may(decision)) return;
                           await client.respond(approval.id, { decision });
                           if (active()) setApprovals((entries) => entries.filter((entry) => entry.id !== approval.id));
                         })}>{decision === "accept" ? "Approve once" : "Decline"}</button>

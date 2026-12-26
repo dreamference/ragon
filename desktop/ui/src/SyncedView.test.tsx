@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import remote from "../../../ragon-rs/web/vectors/remote-approval.json";
 import { SyncedView } from "./SyncedView";
 import type { SyncStatus, SyncedThread } from "./sync";
 
@@ -156,10 +157,10 @@ describe("SyncedView", () => {
   });
 
   /** Opens the thread with `request` waiting on its device, after the item it is about. */
-  async function waiting(request: { id: number; method: string; params: Record<string, unknown> }, item: Record<string, unknown> = {}) {
+  async function waiting(request: { id: number; method: string; params: Record<string, unknown> }, item: Record<string, unknown> = {}, over: Record<string, unknown> = {}, scope: "control" | "watch" = "control") {
     const live = {
       events: [{ seq: 1, message: { method: "item/started", params: { threadId: "t1", item: { id: "i1", ...item } } } }],
-      next: 2, reset: false, running: true, turn: "u", pending: [request], queued: [], owner: "laptop", owner_name: "Laptop", online: true, last_seen: 0, models: [],
+      next: 2, reset: false, running: true, turn: "u", pending: [request], whole: [request.id], queued: [], owner: "laptop", owner_name: "Laptop", online: true, last_seen: 0, models: [], ...over,
     };
     const answered = globalThis.fetch;
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
@@ -172,7 +173,7 @@ describe("SyncedView", () => {
       }
       return answered(input, init);
     });
-    await render("control");
+    await render(scope);
     await act(async () => { buttons("Fix the build")[0].click(); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
   }
@@ -191,7 +192,7 @@ describe("SyncedView", () => {
     for (const word of words) expect(host.querySelector(".approval")!.textContent).toContain(word);
     await act(async () => { buttons("Approve")[0].click(); });
     const body = calls.map((call) => String(call.init?.body ?? "")).find((text) => text.includes('"approve"'))!;
-    expect(JSON.parse(body)).toEqual({ kind: "approve", thread: "t1", request: 7, decision: "accept" });
+    expect(JSON.parse(body)).toEqual({ kind: "approve", thread: "t1", request: 7, decision: "accept", shown: true });
   });
 
   it.each([
@@ -204,6 +205,66 @@ describe("SyncedView", () => {
     expect(buttons("Approve")).toEqual([]);
     await act(async () => { buttons("Decline")[0].click(); });
     expect(calls.some((call) => String(call.init?.body ?? "").includes('"decline"'))).toBe(true);
+  });
+
+  const card = () => host.querySelector(".approval")!;
+  const ids = { threadId: "t1", turnId: "u", itemId: "i1", startedAtMs: 1 };
+  const changes = (...entries: unknown[]) => ({ type: "fileChange", changes: entries });
+  const added = { path: "src/a.ts", kind: { type: "add" }, diff: "" };
+  const sentAnswers = () => calls.filter((call) => call.url === "/api/sync/commands").map((call) => JSON.parse(String(call.init!.body)));
+  /** The card offers no Approve, says where to answer, and still sends a refusal. */
+  async function onlyDeclines(words: string) {
+    expect(card().textContent).toContain(words);
+    expect(card().textContent).toContain("Answer this on");
+    expect(buttons("Approve")).toEqual([]);
+    await act(async () => { buttons("Decline")[0].click(); });
+    expect(sentAnswers()).toEqual([expect.objectContaining({ kind: "approve", decision: "decline" })]);
+  }
+
+  it("says what happens to each file of a waiting change", async () => {
+    await waiting({ id: 7, method: CHANGE, params: ids }, changes(added, { path: "b.ts", kind: { type: "delete" }, diff: "" }, { path: "c.ts", kind: { type: "update", move_path: "/srv/c.ts" }, diff: "" }, { path: "d.ts", kind: { type: "update", move_path: null }, diff: "" }));
+    for (const words of ["Create src/a.ts", "Delete b.ts", "Move c.ts to /srv/c.ts", "Change d.ts"]) expect(card().textContent).toContain(words);
+    expect(buttons("Approve")).toHaveLength(1);
+  });
+
+  it.each([
+    ["an operation it does not know", { path: "b.ts", kind: { type: "chmod" }, diff: "" }],
+    ["no operation", { path: "b.ts", diff: "" }],
+    ["an operation field it does not know", { path: "b.ts", kind: { type: "update", mode: "0777" }, diff: "" }],
+    ["a new file that also moves", { path: "b.ts", kind: { type: "add", move_path: "/srv/b.ts" }, diff: "" }],
+    ["no path", { kind: { type: "delete" }, diff: "" }],
+  ])("does not approve a change where one file of two has %s", async (_name, entry) => {
+    await waiting({ id: 7, method: CHANGE, params: ids }, changes(added, entry));
+    await onlyDeclines("cannot show (files)");
+  });
+
+  it.each([
+    ["a command", RUN, { command: "ls", availableDecisions: ["decline", "cancel"] }],
+    ["a command with only a wider answer", RUN, { command: "ls", availableDecisions: ["acceptForSession"] }],
+    ["a change", CHANGE, { availableDecisions: ["decline"] }],
+  ])("does not approve %s whose request does not list it", async (_name, method, params) => {
+    await waiting({ id: 7, method, params: { ...ids, ...params } }, changes(added));
+    await onlyDeclines("This request cannot be approved from here.");
+  });
+
+  it.each([["does not name the request", []], ["does not say", undefined]])("does not approve a request when the hub %s as one sent whole", async (_name, whole) => {
+    await waiting({ id: 7, method: RUN, params: { ...ids, command: "ls" } }, {}, { whole });
+    expect(card().textContent).toContain("ls");
+    await onlyDeclines("Laptop may not have sent all of this request.");
+  });
+
+  it("reads along with release 0.9.11.1 and leaves its approvals to the device", async () => {
+    await waiting({ id: 7, method: RUN, params: ids }, {}, { whole: undefined, ...remote.recorded.hub_answer });
+    expect(host.textContent).toContain("Cleaning up");
+    expect(card().textContent).toContain("rm -rf build");
+    await onlyDeclines("may not have sent all of this request.");
+    expect(sentAnswers()[0]).toEqual({ ...remote.recorded.page_decline, thread: "t1" });
+  });
+
+  it("shows a waiting request to a page that may only watch, with no answers", async () => {
+    await waiting({ id: 7, method: CHANGE, params: ids }, changes(added), {}, "watch");
+    expect(card().textContent).toContain("Create src/a.ts");
+    expect([...buttons("Approve"), ...buttons("Decline")]).toEqual([]);
   });
 
   it("tells the user so when no other device has synced a chat", async () => {

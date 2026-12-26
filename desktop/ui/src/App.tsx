@@ -108,7 +108,7 @@ import { answersFor, composerOf, type WindowsState } from "./windows";
 import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
 import { CloudTaskView } from "./CloudTaskView";
 import { ApprovalStrip } from "./ApprovalStrip";
-import { approvalScope, askedItem, type AskedItem } from "./approval-scope";
+import { approvalScope, askedItem, isApproval, mayAnswer, type ApprovalAnswer, type AskedItem } from "./approval-scope";
 import { ChatMenu } from "./ChatMenu";
 import { chatMenuEntries } from "./chatMenuItems";
 import { blocks, isResult, stepsLabel, workBlocks, workedFor, type Block } from "./steps";
@@ -2858,6 +2858,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const answer = (request: PendingRequest, result: unknown) => {
+    if (isApproval(request.method) && !mayAnswer(request.method, request.params, askedOf(request), result as ApprovalAnswer)) return;
     setApprovalRequested(false);
     client.respond(request.id, result).then(() => dispatch({ type: "answered", id: request.id })).catch(notice);
   };
@@ -2873,8 +2874,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!request || !composerHere) return false;
     const result = keyAnswer(request.method, key, request.params as Record<string, unknown>);
     if (!result) return false;
-    // The key approves only what the card shows whole, as its buttons do.
-    if (key === "approve" && approvalScope(request.method, request.params, askedOf(request)).unshown.length) return false;
+    // The key gives only an answer the card's buttons could.
+    if (!mayAnswer(request.method, request.params, askedOf(request), result)) return false;
     answer(request, result);
     return true;
   };
@@ -4153,8 +4154,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           // A phone checkout keeps the developer card: it offers only once-only answers there.
           // So does a request the shared list cannot show whole: that card says so and offers no Allow.
           const item = askedOf(request);
-          const whole = approvalScope(request.method, request.params, item).unshown.length === 0;
-          const plain = whole && desk.approvals && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, selected ? fileChangePaths(selected.turns, request.params) : [], airgap?.level === "on", { undoCovered: false, offerDeny: prefs.shellApprovalDeny }) : null;
+          const plain = desk.approvals && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, selected ? fileChangePaths(selected.turns, request.params) : [], airgap?.level === "on", { item, undoCovered: false, offerDeny: prefs.shellApprovalDeny }) : null;
           return (
             // Mirrored read-only while another window holds the thread's composer: that window answers.
             <div key={JSON.stringify(request.id)} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
@@ -5085,7 +5085,7 @@ function Approval(props: {
   const { request, onAnswer } = props;
   const params = request.params as Record<string, unknown>;
   const scope = approvalScope(request.method, params, props.item);
-  const whole = scope.unshown.length === 0;
+  const may = (answer: ApprovalAnswer) => mayAnswer(request.method, params, props.item, answer);
   const unshown = <ScopeUnshown unshown={scope.unshown} where="Decline it here; a newer Ragon may show it." />;
   switch (request.method) {
     case "item/tool/call":
@@ -5107,8 +5107,8 @@ function Approval(props: {
       const network = Boolean(params.networkApprovalContext) || permitted?.network?.enabled === true;
       const baseChoices = request.method === "item/commandExecution/requestApproval" ? commandChoices(params, props.airgappedOn, props.offerDeny) : FILE_CHOICES;
       const offered = props.phoneRepo ? phoneChoices(baseChoices) : baseChoices;
-      const refusals = offered.filter((choice) => choice.decision === "decline" || choice.decision === "cancel");
-      const shownChoices = whole ? offered : refusals.length ? refusals : FILE_CHOICES.filter((choice) => choice.decision === "decline");
+      const allowed = offered.filter((choice) => may({ decision: choice.decision }));
+      const shownChoices = allowed.length ? allowed : FILE_CHOICES.filter((choice) => choice.decision === "decline");
       return (
         <div className="approval">
           <strong>{file ? "Apply these changes?" : "Run this command?"}</strong>
@@ -5133,7 +5133,7 @@ function Approval(props: {
           <ScopeLines lines={scope.lines} />
           {unshown}
           <div className="buttons">
-            {whole ? <button className="primary" onClick={() => onAnswer({ permissions: grant(params.permissions), scope: "turn" })}>Grant for this turn</button> : null}
+            {may({ permissions: grant(params.permissions) }) ? <button className="primary" onClick={() => onAnswer({ permissions: grant(params.permissions), scope: "turn" })}>Grant for this turn</button> : null}
             <button onClick={() => onAnswer({ permissions: {}, scope: "turn" })}>Deny</button>
           </div>
         </div>
@@ -5148,8 +5148,8 @@ function Approval(props: {
           <ScopeLines lines={scope.lines} />
           {unshown}
           <div className="buttons">
-            {whole ? <button className="primary" onClick={() => onAnswer({ decision: "approved" })}>Allow once</button> : null}
-            {whole && !props.phoneRepo ? <button onClick={() => onAnswer({ decision: "approved_for_session" })}>Allow for this session</button> : null}
+            {may({ decision: "approved" }) ? <button className="primary" onClick={() => onAnswer({ decision: "approved" })}>Allow once</button> : null}
+            {may({ decision: "approved_for_session" }) && !props.phoneRepo ? <button onClick={() => onAnswer({ decision: "approved_for_session" })}>Allow for this session</button> : null}
             <button onClick={() => onAnswer({ decision: "abort" })}>Stop the turn</button>
           </div>
         </div>

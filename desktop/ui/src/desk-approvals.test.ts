@@ -3,9 +3,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { DeskApprovalCard } from "./DeskView";
-import { deskFeatures, fileChangePaths, isInside, plainApproval, readCommand, shellWords, unwrapShell, UNDO_NOTE } from "./desk-approvals";
+import { deskFeatures, fileChangePaths, isInside, plainApproval as plainCard, readCommand, shellWords, unwrapShell, UNDO_NOTE } from "./desk-approvals";
 
 const ROOT = "/home/u/Documents/Ragon/budget";
+/** The card as the window makes it: with what it knows of the item, here a change of each file. */
+const plainApproval = (method: string, params: unknown, root: string, files: readonly string[] = [], airgappedOn = false, options: Parameters<typeof plainCard>[5] = {}) =>
+  plainCard(method, params, root, files, airgappedOn, { item: { files: (files.length ? files : ["a.txt"]).map((file) => `Change ${file}`) }, ...options });
 const cmd = (command: string, extra: Record<string, unknown> = {}) => plainApproval("item/commandExecution/requestApproval", { command, cwd: ROOT, ...extra }, ROOT)!;
 
 describe("the Desk work switch", () => {
@@ -157,12 +160,14 @@ describe("a file-change approval in plain words", () => {
 
 describe("the card", () => {
   const html = (command: string) => renderToStaticMarkup(createElement(DeskApprovalCard, { view: cmd(command), onAnswer: () => {} }));
-  it("shows the sentence and the buttons, and hides the command until Show details", () => {
+  it("shows the sentence, the command and the buttons, and the rest behind Show details", () => {
     const markup = html("rm -f budget.xlsx");
     expect(markup).toContain("Ragon wants to delete");
     expect(markup).toContain(UNDO_NOTE);
     expect(markup).toContain("Show details");
+    expect(markup).toContain("<dd>rm -f budget.xlsx</dd>");
     expect(markup).not.toContain("<pre>rm -f budget.xlsx</pre>");
+    expect(markup).not.toContain("Folder it runs in");
     for (const label of ["Allow", "Allow for this task", "Don&#x27;t allow"]) expect(markup).toContain(`>${label}</button>`);
   });
   it("shows the wider permissions, the host and another folder without Show details", () => {
@@ -276,10 +281,14 @@ describe("a command line cannot make the card say less than it does", () => {
   });
   it("keeps the wider permissions, the host and another folder on the card, and leaves an unknown field to the developer card", () => {
     const run = (params: Record<string, unknown>) => plainApproval("item/commandExecution/requestApproval", { command: "ls", cwd: ROOT, ...params }, ROOT);
-    expect(run({})!.scope).toEqual([]);
-    expect(run({ cwd: "/srv" })!.scope).toEqual([{ label: "In folder", value: "/srv" }]);
-    expect(run({ additionalPermissions: { network: null, fileSystem: { read: ["/srv/in"], write: null } } })!.scope).toEqual([{ label: "May read", value: "/srv/in" }]);
-    expect(plainApproval("item/fileChange/requestApproval", { grantRoot: "/srv" }, ROOT, ["a.ts"])!.scope).toEqual([{ label: "Write anywhere under, until this session ends", value: "/srv" }]);
+    const command = { label: "Command", value: "ls" };
+    expect(run({})!.scope).toEqual([command]);
+    expect(run({ cwd: "/srv" })!.scope).toEqual([command, { label: "In folder", value: "/srv" }]);
+    expect(run({ additionalPermissions: { network: null, fileSystem: { read: ["/srv/in"], write: null } } })!.scope).toEqual([command, { label: "May read", value: "/srv/in" }]);
+    expect(plainApproval("item/fileChange/requestApproval", { grantRoot: "/srv" }, ROOT, ["a.ts"])!.scope).toEqual([{ label: "Files", value: "Change a.ts" }, { label: "Write anywhere under, until this session ends", value: "/srv" }]);
     expect(run({ deviceAccess: ["usb"] })).toBeNull();
+    // Nor does the plain card take a change whose files are not known.
+    expect(plainCard("item/fileChange/requestApproval", { grantRoot: "/srv" }, ROOT, ["a.ts"])).toBeNull();
+    expect(plainCard("item/fileChange/requestApproval", {}, ROOT, ["a.ts"], false, { item: { files: [] } })).toBeNull();
   });
 });

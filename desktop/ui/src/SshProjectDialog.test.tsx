@@ -140,3 +140,29 @@ it("shows all a command asks for, and approves it only when it can", async () =>
   await press("Decline");
   expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: "decline" } });
 });
+
+it.each([
+  ["an operation it does not know", { path: "b.ts", kind: { type: "chmod" }, diff: "" }],
+  ["an operation field it does not know", { path: "b.ts", kind: { type: "update", mode: "0777" }, diff: "" }],
+])("does not approve a change where one file of two has %s", async (_name, change) => {
+  await openChat();
+  await push({ method: "item/started", params: { threadId: "t1", turnId: "u1", startedAtMs: 0, item: item([{ path: "a.ts", kind: { type: "add" }, diff: "" }, change]) } });
+  await ask({});
+  expect(card().textContent).toContain("cannot show (files)");
+  expect(button("Approve once").disabled).toBe(true);
+});
+
+it("approves only a request that takes it", async () => {
+  await openChat();
+  await push({ method: "item/started", params: { threadId: "t1", turnId: "u1", startedAtMs: 0, item: item([{ path: "a.ts", kind: { type: "add" }, diff: "" }]) } });
+  for (const list of [["decline"], ["acceptForSession", "cancel"], []]) {
+    await ask({ availableDecisions: list });
+    expect(card().textContent).toContain("This request cannot be approved from here. Answer it in Ragon on the SSH host.");
+    expect(button("Approve once").disabled).toBe(true);
+    await press("Decline");
+    expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: "decline" } });
+  }
+  await ask({ availableDecisions: ["accept", "decline"] });
+  await press("Approve once");
+  expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: "accept" } });
+});

@@ -84,8 +84,8 @@ function Item({ item, streaming }: { item: SyncedItem; streaming?: boolean }) {
 }
 
 /** One approval waiting on the device: what it asks, and Approve or Decline with `control`. */
-function Approval(props: { request: WaitingRequest; view: LiveView; owner: string; control: boolean; answering: boolean; answer: (request: WaitingRequest, decision: "accept" | "decline") => void }) {
-  const asked = approvalOf(props.request, props.view);
+function Approval(props: { request: WaitingRequest; view: LiveView; complete: boolean; owner: string; control: boolean; answering: boolean; answer: (request: WaitingRequest, decision: "accept" | "decline") => void }) {
+  const asked = approvalOf(props.request, props.view, props.complete);
   if (!asked) return <div className="approval"><p>{props.owner} is asking something only it can answer. Answer this on {props.owner}.</p></div>;
   return (
     <div className="approval">
@@ -96,9 +96,12 @@ function Approval(props: { request: WaitingRequest; view: LiveView; owner: strin
       <ScopeLines lines={asked.lines} />
       {asked.reason ? <p>{asked.reason}</p> : null}
       <ScopeUnshown unshown={asked.unshown} where={`Answer this on ${props.owner}.`} />
+      {asked.accept || asked.unshown.length ? null : (
+        <p className="warn">{props.complete ? "This request cannot be approved from here." : `${props.owner} may not have sent all of this request.`} Answer this on {props.owner}.</p>
+      )}
       {props.control ? (
         <div className="buttons">
-          {asked.unshown.length ? null : <button className="primary" disabled={props.answering} onClick={() => props.answer(props.request, "accept")}>Approve</button>}
+          {asked.accept ? <button className="primary" disabled={props.answering} onClick={() => props.answer(props.request, "accept")}>Approve</button> : null}
           <button disabled={props.answering} onClick={() => props.answer(props.request, "decline")}>Decline</button>
         </div>
       ) : <p>Waiting for an answer on {props.owner}.</p>}
@@ -193,7 +196,10 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
     if (await ask(api.command(sendAsk(thread.thread, words, model)), `“${words.length > 60 ? `${words.slice(0, 60)}…` : words}”`)) setText("");
     setSending(false);
   };
+  /** Whether the device is known to have sent all of a request: an older one does not say so. */
+  const complete = (request: WaitingRequest) => live?.whole?.includes(request.id) === true;
   const answer = (request: WaitingRequest, decision: "accept" | "decline") => {
+    if (decision === "accept" && !approvalOf(request, view, complete(request))?.accept) return;
     const key = JSON.stringify(request.id);
     setAnswering((now) => [...now, key]);
     void ask(api.command(approveAsk(thread.thread, request, decision)), decision === "accept" ? "Approve" : "Decline")
@@ -217,7 +223,7 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
       {shown.live.map((item) => <Item key={item.id} item={item} streaming={item.streaming} />)}
       {view.error ? <p className="synced-error">{view.error}</p> : null}
       {view.stopped ? <p className="planned-note" role="status">{view.stopped}</p> : null}
-      {(live?.pending ?? []).map((request) => <Approval key={String(request.id)} request={request} view={view} owner={owner} control={control} answering={answering.includes(JSON.stringify(request.id))} answer={answer} />)}
+      {(live?.pending ?? []).map((request) => <Approval key={String(request.id)} request={request} view={view} complete={complete(request)} owner={owner} control={control} answering={answering.includes(JSON.stringify(request.id))} answer={answer} />)}
       {queued.length ? (
         <ul className="synced-queued" aria-label="Messages queued">
           {queued.map((command) => <li key={command.id}><span className="text">{command.text}</span><span className="planned-note">{queuedLabel(command)}</span></li>)}
