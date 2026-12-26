@@ -35,6 +35,9 @@ export interface AccountState {
   user: string | null;
   role: string | null;
   apiKey: boolean;
+  /** The primary's own id, and a one-way mark of the API key in use: absent when there is none, and from an older launcher. */
+  primaryId?: string;
+  apiKeyId?: string;
   error: string | null;
   /** The primary at the remembered name shows another authority: the window asks once whether to trust it (pin.rs). */
   replaced: { name: string; certificate: string } | null;
@@ -67,7 +70,7 @@ export function parseState(stdout: string): AccountState {
   return {
     lang: str(value.lang) ?? "en",
     text,
-    reachable: value.reachable === true,
+    reachable: value.reachable === true && ["accounts", "setup", "signedIn", "apiKey"].every((key) => typeof value[key] === "boolean"),
     accounts: value.accounts === true,
     passwordLogin: value.passwordLogin === true || (value.passwordLogin === undefined && value.local === true),
     setup: value.setup === true,
@@ -79,6 +82,8 @@ export function parseState(stdout: string): AccountState {
     user: str(value.user),
     role: str(value.role),
     apiKey: value.apiKey === true,
+    primaryId: str(value.primaryId) ?? undefined,
+    apiKeyId: str(value.apiKeyId) ?? undefined,
     error: str(value.error),
     replaced: replaced(value.replaced),
   };

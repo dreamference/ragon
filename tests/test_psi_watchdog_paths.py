@@ -4,7 +4,7 @@ None of these start the watchdog's thread: each calls the method under test dire
 kernel files, `docker`, `os.kill` and Docker's socket replaced by stand-ins under tmp.
 """
 
-import io
+import errno
 import json
 import os
 import re
@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 from psi_threads import write_record
+from simulated_cgroup import SimulatedCgroup
 
 from dreamference.config import container_restart
 from dreamference.vllm_server import psi_watchdog
@@ -141,13 +142,11 @@ def test_the_sustained_rule_reports_avg60_over_its_minute(pressure_file, monkeyp
 
 
 def test_the_cgroup_is_found_from_the_container_id_and_probed(tmp_path, monkeypatch):
-    procs = tmp_path / "docker" / FULL_ID / "cgroup.procs"
-    procs.parent.mkdir(parents=True)
-    procs.write_text("4242\n", encoding="utf-8")
+    cgroup = SimulatedCgroup(monkeypatch, tmp_path / "docker" / FULL_ID)
     monkeypatch.setattr(
         psi_watchdog,
-        "CGROUP_PROCS_CANDIDATES",
-        (str(tmp_path / "missing-{id}"), str(tmp_path / "docker" / "{id}" / "cgroup.procs")),
+        "CGROUP_CANDIDATES",
+        (str(tmp_path / "missing-{id}"), str(tmp_path / "docker" / "{id}")),
     )
     calls = []
 
@@ -156,7 +155,6 @@ def test_the_cgroup_is_found_from_the_container_id_and_probed(tmp_path, monkeypa
         return subprocess.CompletedProcess(cmd, 0, stdout=f"{FULL_ID}\n", stderr="")
 
     monkeypatch.setattr(psi_watchdog.subprocess, "run", run)
-    monkeypatch.setattr(psi_watchdog.os, "kill", _eperm)
     write_record(FULL_ID, "test-container")
     wd = MemoryPressureWatchdog("test-container")
     _resolve(monkeypatch, wd)
@@ -164,8 +162,8 @@ def test_the_cgroup_is_found_from_the_container_id_and_probed(tmp_path, monkeypa
         ["docker", "inspect", "--type=container", "--format", "{{.Id}}", "test-container"]
     ]
     assert wd._container_id == FULL_ID
-    assert wd._cgroup_procs == str(procs)
-    assert wd._direct_kill_ok is False
+    assert wd._cgroup == str(cgroup.folder)
+    assert wd._direct_kill_ok is True and cgroup.kills == 0
     # The name was compared once: later healthy samples do not fork again.
     _resolve(monkeypatch, wd)
     assert len(calls) == 1
@@ -191,12 +189,12 @@ def test_an_inspect_that_names_no_container_is_asked_again(monkeypatch, outcome)
     monkeypatch.setattr(psi_watchdog.subprocess, "run", run)
     wd = MemoryPressureWatchdog("test-container")
     _resolve(monkeypatch, wd)
-    assert wd._cgroup_procs is None and wd._container_id is None
+    assert wd._cgroup is None and wd._container_id is None
     assert wd._resolve_attempts == 2  # Asked again with the next healthy reading.
 
 
 def test_an_id_with_no_known_cgroup_layout_is_kept_for_the_socket(tmp_path, monkeypatch):
-    monkeypatch.setattr(psi_watchdog, "CGROUP_PROCS_CANDIDATES", (str(tmp_path / "{id}"),))
+    monkeypatch.setattr(psi_watchdog, "CGROUP_CANDIDATES", (str(tmp_path / "{id}"),))
     write_record(FULL_ID, "test-container")
     monkeypatch.setattr(
         psi_watchdog.subprocess,
@@ -206,16 +204,16 @@ def test_an_id_with_no_known_cgroup_layout_is_kept_for_the_socket(tmp_path, monk
     wd = MemoryPressureWatchdog("test-container")
     _resolve(monkeypatch, wd)
     assert wd._container_id == FULL_ID
-    assert wd._cgroup_procs is None
+    assert wd._cgroup is None
     assert wd._direct_kill_ok is None
 
 
 @pytest.mark.parametrize(
     "layout",
     [
-        "/sys/fs/cgroup/system.slice/docker-{id}.scope/cgroup.procs",  # v2, systemd driver
-        "/sys/fs/cgroup/docker/{id}/cgroup.procs",  # v2, cgroupfs driver
-        "/sys/fs/cgroup/memory/docker/{id}/cgroup.procs",  # v1
+        "/sys/fs/cgroup/system.slice/docker-{id}.scope",  # v2, systemd driver
+        "/sys/fs/cgroup/docker/{id}",  # v2, cgroupfs driver
+        "/sys/fs/cgroup/memory/docker/{id}",  # v1
     ],
 )
 def test_each_known_cgroup_layout_is_found(monkeypatch, layout):
@@ -235,11 +233,10 @@ def test_each_known_cgroup_layout_is_found(monkeypatch, layout):
         "run",
         lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, stdout=f"{FULL_ID}\n", stderr=""),
     )
-    monkeypatch.setattr(MemoryPressureWatchdog, "_read_cgroup_pids", lambda self: [])
     write_record(FULL_ID, "test-container")
     wd = MemoryPressureWatchdog("test-container")
     _resolve(monkeypatch, wd)
-    assert wd._cgroup_procs == layout
+    assert wd._cgroup == layout
 
 
 def test_a_failed_inspect_is_not_read_as_an_id(monkeypatch):
@@ -253,121 +250,84 @@ def test_a_failed_inspect_is_not_read_as_an_id(monkeypatch):
     )
     wd = MemoryPressureWatchdog("test-container")
     _resolve(monkeypatch, wd)
-    assert wd._container_id is None and wd._cgroup_procs is None
+    assert wd._container_id is None and wd._cgroup is None
 
 
-def test_the_probe_skips_a_pid_that_has_exited(monkeypatch):
-    probed = []
+@pytest.mark.parametrize("why", ["denied", "read-only", "missing"])
+def test_a_cgroup_that_may_not_be_killed_is_left_to_docker(monkeypatch, contained, why):
+    """No root, or a kernel or cgroup version without the file."""
+    guard, cgroup, asked = contained
+    if why == "missing":
+        (cgroup.folder / "cgroup.kill").unlink()
+    else:
+        code = errno.EACCES if why == "denied" else errno.EROFS
 
-    def kill(pid, sig):
-        probed.append(pid)
-        if pid == 1:
-            raise ProcessLookupError(3, "No such process")
+        def refused(*args):
+            raise OSError(code, os.strerror(code))
 
-    monkeypatch.setattr(psi_watchdog.os, "kill", kill)
-    wd = MemoryPressureWatchdog("test-container")
-    wd._probe_direct_kill([1, 2])
-    assert probed == [1, 2]
-    assert wd._direct_kill_ok is True
-    # Every PID gone: the question stays open rather than being answered either way.
-    monkeypatch.setattr(psi_watchdog.os, "kill", _gone)
-    wd._direct_kill_ok = None
-    wd._probe_direct_kill([1, 2])
-    assert wd._direct_kill_ok is None
-
-
-def test_an_unknown_or_unreadable_cgroup_lists_no_pids(tmp_path):
-    wd = MemoryPressureWatchdog("test-container")
-    assert wd._read_cgroup_pids() == []
-    wd._cgroup_procs = str(tmp_path / "gone" / "cgroup.procs")
-    assert wd._read_cgroup_pids() == []
-    procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\nnot-a-pid\n4243\n", encoding="utf-8")
-    wd._cgroup_procs = str(procs)
-    assert wd._read_cgroup_pids() == [4242, 4243]
-
-
-def test_a_cgroup_file_that_does_not_decode_lists_no_pids(monkeypatch):
-    class Undecodable(io.StringIO):
-        def read(self, *args):
-            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
-
-    monkeypatch.setattr(psi_watchdog.pathlib.Path, "open", lambda *args, **kwargs: Undecodable())
-    wd = MemoryPressureWatchdog("test-container")
-    wd._cgroup_procs = "/sys/fs/cgroup/docker/abc123/cgroup.procs"
-    assert wd._read_cgroup_pids() == []
-
-
-def test_permission_lost_mid_kill_falls_through_to_the_socket(tmp_path, monkeypatch, no_docker_cli):
-    procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n4243\n", encoding="utf-8")
-    signalled = []
-
-    def kill(pid, sig):
-        if pid == 4243:
-            raise PermissionError(1, "Operation not permitted")
-        signalled.append(pid)
-
-    monkeypatch.setattr(psi_watchdog.os, "kill", kill)
-    monkeypatch.setattr(MemoryPressureWatchdog, "_kill_via_docker_socket", lambda self: True)
-    wd = MemoryPressureWatchdog("test-container")
-    wd._container_id = "abc123"
-    wd._cgroup_procs = str(procs)
-    wd._direct_kill_ok = True
-    # One PID signalled is not the container killed: the rest of it still holds memory.
-    assert wd._kill() is True
-    assert signalled == [4242]
-    assert wd._direct_kill_ok is False
-    assert no_docker_cli == []
-
-
-def test_pids_that_are_all_gone_are_not_a_kill(tmp_path, monkeypatch, no_docker_cli):
-    procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n", encoding="utf-8")
-    monkeypatch.setattr(psi_watchdog.os, "kill", _gone)
-    monkeypatch.setattr(MemoryPressureWatchdog, "_kill_via_docker_socket", lambda self: False)
-    wd = MemoryPressureWatchdog("test-container")
-    wd._container_id = "abc123"
-    wd._cgroup_procs = str(procs)
-    wd._direct_kill_ok = True
-    assert wd._kill() is False
-    assert no_docker_cli == [["docker", "kill", "abc123"]]
-
-
-def test_a_pid_gone_mid_kill_does_not_spare_the_rest(tmp_path, monkeypatch, no_docker_cli):
-    procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n4243\n", encoding="utf-8")
-    signalled = []
-
-    def kill(pid, sig):
-        if pid == 4242:
-            raise ProcessLookupError(3, "No such process")
-        signalled.append(pid)
-
-    monkeypatch.setattr(psi_watchdog.os, "kill", kill)
-    monkeypatch.setattr(MemoryPressureWatchdog, "_docker_api", lambda self, action, body=b"": True)
-    wd = MemoryPressureWatchdog("test-container")
-    wd._container_id = "abc123"
-    wd._cgroup_procs = str(procs)
-    wd._direct_kill_ok = True
-    assert wd._kill() is True
-    assert signalled == [4243]
+        monkeypatch.setattr(psi_watchdog.os, "open", refused)
+    guard._probe_direct_kill()
+    assert guard._direct_kill_ok is False
+    assert guard._kill() is True
+    assert cgroup.ended == [] and asked == [("kill", FULL_ID)]
 
 
 @pytest.mark.parametrize("probed", [False, None])
-def test_no_pid_is_signalled_without_a_probe_that_allowed_it(tmp_path, monkeypatch, probed):
-    # The probe said no, or never got an answer: the socket kills the container, not kill(2).
-    procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n", encoding="utf-8")
-    signalled = []
-    monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: signalled.append(pid))
-    monkeypatch.setattr(MemoryPressureWatchdog, "_docker_api", lambda self, action, body=b"": True)
-    wd = MemoryPressureWatchdog("test-container")
-    wd._container_id = "abc123"
-    wd._cgroup_procs = str(procs)
-    wd._direct_kill_ok = probed
-    assert wd._kill() is True
-    assert signalled == []
+def test_no_cgroup_is_killed_without_a_probe_that_allowed_it(contained, probed):
+    # The probe said no, or never got an answer: Docker kills the container.
+    guard, cgroup, asked = contained
+    guard._direct_kill_ok = probed
+    assert guard._kill() is True
+    assert cgroup.ended == [] and asked == [("kill", FULL_ID)]
+
+
+def test_a_permission_lost_since_the_probe_leaves_the_kill_to_docker(monkeypatch, contained):
+    guard, cgroup, asked = contained
+    monkeypatch.setattr(psi_watchdog.os, "open", _eperm)
+    assert guard._direct_kill_ok is True
+    assert guard._kill() is True
+    assert cgroup.ended == [] and asked == [("kill", FULL_ID)]
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_a_container_that_ended_before_is_not_a_kill(
+    monkeypatch, contained, no_docker_cli, removed
+):
+    guard, cgroup, _ = contained
+    cgroup.let_go()
+    if removed:
+        shutil.rmtree(cgroup.folder)
+    monkeypatch.setattr(MemoryPressureWatchdog, "_docker_api", lambda self, action, body=b"": False)
+    assert guard._kill() is False
+    assert cgroup.kills == 0
+    assert no_docker_cli == [["docker", "kill", FULL_ID]]
+
+
+def test_a_cgroup_removed_after_the_kill_is_empty(contained):
+    guard, cgroup, asked = contained
+    end = cgroup._end
+
+    def removed(pids):
+        end(pids)
+        shutil.rmtree(cgroup.folder)
+
+    cgroup._end = removed
+    assert guard._kill() is True
+    assert cgroup.kills == 1 and asked == [("update", FULL_ID)]
+
+
+@pytest.mark.parametrize("state", ["unknown", "unreadable", "no answer in it"])
+def test_a_cgroup_of_unknown_state_is_not_empty(monkeypatch, contained, state):
+    guard, cgroup, _ = contained
+    if state == "unknown":
+        guard._cgroup = None
+    elif state == "unreadable":
+        monkeypatch.setattr(
+            psi_watchdog.pathlib.Path, "read_text", lambda path, encoding: _eperm(path, encoding)
+        )
+    else:
+        (cgroup.folder / "cgroup.events").write_text("frozen 0\n")
+    assert guard._cgroup_empty() is False
 
 
 def test_a_docker_cli_that_cannot_run_is_not_a_kill(monkeypatch):
@@ -521,12 +481,11 @@ def test_without_docker_host_the_kill_goes_to_dockerds_socket_with_a_timeout(
 
 
 def _killed_directly(tmp_path, monkeypatch):
-    """A root watchdog whose direct SIGKILL reaches every PID of the container."""
-    procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n", encoding="utf-8")
-    monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: None)
+    """A root watchdog whose direct kill reaches the whole container."""
+    cgroup = SimulatedCgroup(monkeypatch, tmp_path / "cgroup")
+    monkeypatch.setattr(psi_watchdog, "STAYS_DOWN_S", 0.0)
     wd = MemoryPressureWatchdog("test-container")
-    wd._cgroup_procs = str(procs)
+    wd._cgroup = str(cgroup.folder)
     wd._direct_kill_ok = True
     wd._container_id = "abc123"
     return wd
@@ -717,7 +676,7 @@ def dockerd(docker_socket, monkeypatch, tmp_path):
     monkeypatch.setattr(psi_watchdog, "IDENTITY_LIMIT_S", 0.5, raising=False)
     monkeypatch.setattr(psi_watchdog.subprocess, "run", service.run)
     monkeypatch.setattr(psi_watchdog.subprocess, "Popen", service.popen)
-    monkeypatch.setattr(psi_watchdog, "CGROUP_PROCS_CANDIDATES", (str(tmp_path / "{id}.procs"),))
+    monkeypatch.setattr(psi_watchdog, "CGROUP_CANDIDATES", (str(tmp_path / "{id}"),))
     yield service
     service.close()
 
@@ -1185,10 +1144,10 @@ def direct(monkeypatch, dockerd, tmp_path):
     monkeypatch.setattr(container_restart, "STATE", tmp_path)
     monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", (0.05, 0.05))
     monkeypatch.setattr(psi_watchdog, "IDENTITY_LIMIT_S", 0.2)
+    monkeypatch.setattr(psi_watchdog, "STAYS_DOWN_S", 0.0)
     stops = tmp_path / container_restart.STOPPED
     stops.write_text("")
-    (tmp_path / f"{GUARDED}.procs").write_text("4242\n")
-    monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: None)
+    SimulatedCgroup(monkeypatch, tmp_path / GUARDED)
     pressure = Pressure(monkeypatch)
     watchdog = MemoryPressureWatchdog("model", sample_interval_s=0.01)
     write_record(GUARDED, "model")
@@ -1294,3 +1253,125 @@ def test_the_outcome_of_a_refused_kill_leaves_the_containers_state_open(
     guard._container_id = FULL_ID
     guard._trip("avg60", 27.0, 60.0)
     assert "is not known" in capsys.readouterr().out.partition("🛑")[2]
+
+
+# The stop that needs no Docker
+
+
+@pytest.fixture
+def contained(monkeypatch, tmp_path, no_docker_cli):
+    """A guard that has found its container's cgroup, that cgroup, and the requests to Docker."""
+    monkeypatch.setattr(psi_watchdog, "CGROUP_CANDIDATES", (str(tmp_path / "{id}"),))
+    monkeypatch.setattr(psi_watchdog, "CGROUP_EMPTY_LIMIT_S", 0.2)
+    monkeypatch.setattr(psi_watchdog, "STAYS_DOWN_S", 0.0)
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", ())
+    cgroup = SimulatedCgroup(monkeypatch, tmp_path / FULL_ID)
+    asked = []
+    monkeypatch.setattr(
+        MemoryPressureWatchdog,
+        "_docker_api",
+        lambda self, action, body=b"": asked.append((action.split("?")[0], self._target())) or True,
+    )
+    guard = MemoryPressureWatchdog("model")
+    guard._container_id = FULL_ID
+    guard._find_cgroup(FULL_ID)
+    return guard, cgroup, asked
+
+
+def test_a_stop_reaches_the_containers_processes_only(contained):
+    guard, cgroup, asked = contained
+
+    def number_is_reused():
+        cgroup.owner[4243] = "stranger"
+        cgroup.update()
+
+    cgroup.before_signal = number_is_reused
+    assert guard._kill() is True
+    assert cgroup.ended and set(cgroup.ended) == {"container"}
+    assert asked == [("update", FULL_ID)]
+
+
+def test_a_stop_reaches_a_process_that_started_during_it(contained):
+    guard, cgroup, _ = contained
+
+    def one_more():
+        cgroup.owner[4244] = "container"
+        cgroup.update()
+
+    cgroup.before_signal = one_more
+    assert guard._kill() is True
+    assert cgroup.owner == {}
+
+
+def test_a_stop_that_left_processes_is_handed_to_docker(contained):
+    guard, cgroup, asked = contained
+    cgroup.held = True
+    assert guard._kill() is True
+    assert asked == [("update", FULL_ID), ("kill", FULL_ID)]
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_a_stop_that_took_long_counts_once_the_container_is_empty(monkeypatch, contained, ended):
+    """Docker has nothing left to kill then."""
+    guard, cgroup, asked = contained
+    cgroup.held = True
+
+    def docker(self, action, body=b""):
+        asked.append((action.split("?")[0], self._target()))
+        if action.startswith("kill") and ended:
+            cgroup.let_go()
+        return action == "update"
+
+    monkeypatch.setattr(MemoryPressureWatchdog, "_docker_api", docker)
+    assert guard._kill() is ended
+    assert asked == [("update", FULL_ID), ("kill", FULL_ID)]
+
+
+def test_a_stop_waits_for_the_container_to_be_empty(monkeypatch, contained):
+    guard, cgroup, asked = contained
+    monkeypatch.setattr(psi_watchdog, "CGROUP_EMPTY_LIMIT_S", 10.0)
+    cgroup.held = True
+    later = threading.Timer(0.2, cgroup.let_go)
+    later.start()
+    assert guard._kill() is True
+    later.join()
+    assert cgroup.owner == {}
+    assert asked == [("update", FULL_ID)]
+
+
+def test_the_restart_policy_is_turned_off_before_docker_can_start_the_container_again(
+    monkeypatch, contained
+):
+    """Docker decides at once when it sees the container end, so nothing is waited for before."""
+    guard, cgroup, asked = contained
+    cgroup.held = True
+
+    def docker(self, action, body=b""):
+        asked.append((action.split("?")[0], self._target()))
+        cgroup.let_go()
+        return True
+
+    monkeypatch.setattr(MemoryPressureWatchdog, "_docker_api", docker)
+    assert guard._kill() is True
+    assert asked[0] == ("update", FULL_ID) and ("kill", FULL_ID) not in asked
+
+
+def test_a_container_that_docker_started_again_is_killed_by_docker(monkeypatch, contained):
+    guard, cgroup, asked = contained
+    monkeypatch.setattr(psi_watchdog, "STAYS_DOWN_S", 1.0)
+    started = []
+
+    def docker(self, action, body=b""):
+        asked.append((action.split("?")[0], self._target()))
+        if action == "update" and not started:
+            started.append(threading.Timer(0.2, cgroup.start, [(4300, 4301)]))
+            started[0].start()
+        elif action.startswith("kill"):
+            cgroup.let_go()
+        return True
+
+    monkeypatch.setattr(MemoryPressureWatchdog, "_docker_api", docker)
+    assert guard._kill() is True
+    started[0].join()
+    assert cgroup.owner == {}
+    assert asked[-1] == ("kill", FULL_ID)

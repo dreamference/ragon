@@ -298,18 +298,25 @@ struct Callback {
     chat: String,
     accounts: bool,
     shared: SharedRef,
+    /// [`Shared::revocations`] of the chat when the callback came.
+    revocations: u32,
     revoked: std::sync::atomic::AtomicBool,
 }
 
 impl Callback {
     fn new(chat: &str, request: WecomRequest, accounts: bool, shared: &SharedRef) -> Arc<Self> {
-        Arc::new(Self { request, chat: chat.into(), accounts, shared: shared.clone(), revoked: false.into() })
+        let revocations = Self::revocations(shared, chat);
+        Arc::new(Self { request, chat: chat.into(), accounts, shared: shared.clone(), revocations, revoked: false.into() })
+    }
+
+    fn revocations(shared: &SharedRef, chat: &str) -> u32 {
+        lock(shared).revocations.get(chat).copied().unwrap_or_default()
     }
 
     fn allowed(&self, dir: &Path, config: Option<&WecomConfig>) -> bool {
         use std::sync::atomic::Ordering;
         if self.revoked.load(Ordering::Acquire) { return false; }
-        if config.is_some_and(|cfg| allowed(dir, cfg, self.accounts, &self.chat, &self.request.member)) { return true; }
+        if self.revocations == Self::revocations(&self.shared, &self.chat) && config.is_some_and(|cfg| allowed(dir, cfg, self.accounts, &self.chat, &self.request.member)) { return true; }
         self.revoked.store(true, Ordering::Release);
         lock(&self.shared).approvals.remove(&self.chat);
         false
@@ -684,6 +691,8 @@ pub fn health_line(dir: &Path) -> Option<String> {
 #[derive(Default)]
 pub struct Shared {
     approvals: HashMap<String, Vec<Open>>,
+    /// How often a chat's pairing was found revoked by the handler.
+    revocations: HashMap<String, u32>,
     in_flight: usize,
 }
 
@@ -805,7 +814,7 @@ impl Handler {
                 (chat, text.chars().take(8_000).collect())
             }
             None => {
-                if !paired(&self.dir, &config, self.accounts, &message.from) {
+                if !paired(&self.dir, &config, self.accounts, &message.from) || self.revoked(&message).await {
                     self.unpaired(&message).await;
                     return;
                 }
@@ -857,6 +866,21 @@ impl Handler {
         if self.admit_callback() && self.hub.send(message).is_err() {
             lock(&self.shared).in_flight -= 1;
         }
+    }
+
+    /// Whether a paired member sends a new code because the pairing was revoked: it is dropped then,
+    /// with what was open in the chat, and the code is redeemed as a first one is.
+    async fn revoked(&self, message: &Incoming) -> bool {
+        let chat = chat_key(&message.from);
+        let revoked = self.accounts
+            && crate::bindings::pair_code(&message.text).is_some()
+            && crate::bindings::forget_revoked(&self.dir, &crate::bindings::home_of(&self.dir), "wecom", &message.from).await;
+        if revoked {
+            let mut shared = lock(&self.shared);
+            shared.approvals.remove(&chat);
+            *shared.revocations.entry(chat).or_default() += 1;
+        }
+        revoked
     }
 
     /// A one-to-one message from a member who is not paired: on a node with accounts a pairing code
@@ -1066,8 +1090,10 @@ impl Renderer {
             Outbound::Notice { text, .. } if text == withheld && !self.gap_told.insert(chat.clone()) => {}
             Outbound::Notice { text, .. } if text.starts_with(AIRGAP_LINE) => self.say(&chat, &text).await,
             Outbound::WecomCallback { request, .. } => {
-                let mut shared = lock(&self.shared);
-                shared.in_flight = shared.in_flight.saturating_sub(1);
+                {
+                    let mut shared = lock(&self.shared);
+                    shared.in_flight = shared.in_flight.saturating_sub(1);
+                }
                 let request = Callback::new(&chat, request, self.accounts, &self.shared);
                 if let Some(route) = self.requests.get_mut(&chat) {
                     route.latest = Some(request);

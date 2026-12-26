@@ -429,6 +429,52 @@ fn only_the_account_of_the_service_can_open_its_lock() {
     assert_eq!(who, format!("S-1-5-18 S-1-5-32-544 {own}"));
 }
 
+/// Tracker #3867: a lock that is another file as well is given to no service, and no command line is changed
+/// before that is known. Everything here passes as the administrators'.
+#[test]
+fn a_lock_with_another_name_is_given_to_no_service() {
+    let _turn = alone();
+    for name in [NODE, WEB] {
+        let node = Node::new();
+        node.record(State::Adopting);
+        let services = node.layout().state.join("services");
+        fs::create_dir_all(&services).unwrap();
+        let other = services.with_file_name("of somebody else");
+        fs::write(&other, "stays").unwrap();
+        fs::hard_link(&other, services.join(format!("{name}.lock"))).unwrap();
+        let rights = || {
+            powershell(&format!(
+                "(Get-Acl -LiteralPath '{}').Sddl",
+                other.display()
+            ))
+        };
+        let (before, commands) = (rights(), node.manager.commands());
+        let why = node.machine().guard_starts(true).unwrap_err();
+        assert!(why.contains("another file as well"), "{why}");
+        assert_eq!(rights(), before, "{name}");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "stays");
+        assert_eq!(node.manager.commands(), commands, "{name}");
+        fs::remove_file(&other).unwrap();
+        node.machine().guard_starts(true).unwrap();
+    }
+}
+
+/// A set-up that is repeated finds the locks of the services that run: nobody else can open their content.
+#[test]
+fn the_lock_of_a_running_service_is_given_to_it_again() {
+    let _turn = alone();
+    let node = Node::new();
+    node.record(State::Stable);
+    let before = node.manager.command(NODE);
+    node.machine().guard_starts(true).unwrap();
+    let (service, _) = running(node.command(NODE));
+    // The guard was taken away meanwhile, so the set-up makes it once more.
+    node.manager.define(NODE, &before);
+    node.machine().guard_starts(true).unwrap();
+    assert_ne!(node.manager.command(NODE), before);
+    drop(service);
+}
+
 #[test]
 fn a_missing_changed_or_broken_entry_is_found() {
     let _turn = alone();
@@ -569,9 +615,6 @@ fn the_real_service_manager_runs_the_version_that_the_record_names() {
         wait_for(|| state(&name).0 == 1);
     };
 
-    for folder in [&folders.state, &folders.generations] {
-        fs::create_dir_all(folder).unwrap();
-    }
     machine().prepare_rescue(&layout).unwrap();
     write_record(&layout, State::Adopting);
     machine().guard_starts(true).unwrap();
@@ -641,4 +684,6 @@ fn the_real_service_manager_runs_the_version_that_the_record_names() {
     fs::remove_file(layout.record()).unwrap();
     start("old ");
     stop();
+    // The lock of the service is still there, and a second set-up takes it.
+    machine().prepare_rescue(&layout).unwrap();
 }

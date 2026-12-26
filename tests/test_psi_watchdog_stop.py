@@ -245,8 +245,9 @@ def test_every_report_starts_after_the_first_kill_action(monkeypatch, tmp_path, 
     watchdog._container_id = "container-id"
     monkeypatch.setattr(watchdog, "_look_up", lambda container: None)
     watchdog._direct_kill_ok = route == "direct"
-    monkeypatch.setattr(watchdog, "_read_cgroup_pids", lambda: [10001])
-    monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: at_kill.append(reported()))
+    monkeypatch.setattr(watchdog, "_kill_cgroup", lambda: at_kill.append(reported()) or True)
+    monkeypatch.setattr(watchdog, "_cgroup_empty", lambda: True)
+    monkeypatch.setattr(psi_watchdog, "STAYS_DOWN_S", 0.0)
     monkeypatch.setattr(
         watchdog, "_docker_api", lambda action, body=b"": at_kill.append(reported()) or True
     )

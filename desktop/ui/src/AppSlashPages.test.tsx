@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // A slash command typed into the composer of the whole window and run with Enter (trackers #3352 and #3364).
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -58,6 +59,7 @@ function fakeBridge({ stallFirstInitialize = false, prefs = {}, replies = {} }: 
   window.electronBridge = {
     sendMessageFromView: async (message: { type: string; message?: unknown; values?: Record<string, unknown> }) => {
       toMain.push(message.type);
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return { cwd: null };
       if (message.type === "app/home") return HOME;

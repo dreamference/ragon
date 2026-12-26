@@ -16,6 +16,8 @@ export interface SideChatProps {
   running: boolean;
   /** Keeping is under way (or the chat has nothing to keep yet). */
   keepDisabled: boolean;
+  /** Asked before the words leave; when it answers false they stay in the box. */
+  maySend?: () => boolean;
   onSend: (text: string) => void;
   onKeep: () => void;
   onClose: () => void;
@@ -29,7 +31,7 @@ export function SideChat(props: SideChatProps) {
   useEffect(() => end.current?.scrollIntoView?.({ block: "end" }), [props.messages.length, props.messages[props.messages.length - 1]?.text]);
   const send = () => {
     const text = draft.trim();
-    if (!text) return;
+    if (!text || props.maySend?.() === false) return;
     props.onSend(text);
     setDraft("");
   };

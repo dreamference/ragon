@@ -94,6 +94,9 @@ export class RpcClient {
   /** Runs before each request, which waits for it when it returns a promise (App.tsx: a thread loaded first, loader.ts). */
   beforeRequest: (method: string, params: unknown) => Promise<void> | undefined = () => undefined;
 
+  /** Asked of every request as it leaves, whoever makes it: throws for one that may not go now (App.tsx: the account gate). */
+  mayLeave: (method: string) => void = () => {};
+
   /** Sends a request and resolves with the server's answer. */
   request<M extends Method>(method: M, params: ParamsOf<M>): Promise<ResponseOf<M>> {
     const at = performance.now();
@@ -120,7 +123,8 @@ export class RpcClient {
     await this.request("thread/backgroundTerminals/clean", { threadId });
   }
 
-  private send<M extends Method>(method: M, params: ParamsOf<M>, at: number): Promise<ResponseOf<M>> {
+  private async send<M extends Method>(method: M, params: ParamsOf<M>, at: number): Promise<ResponseOf<M>> {
+    this.mayLeave(method);
     const id = this.nextId++;
     return new Promise<ResponseOf<M>>((resolve, reject) => {
       this.waiting.set(key(id), { resolve: resolve as (value: unknown) => void, reject });

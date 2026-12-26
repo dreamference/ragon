@@ -490,6 +490,17 @@ class NodeJobSender:
         )
 
     @classmethod
+    def sent_ids(cls) -> list[str]:
+        """The jobs sent from this machine to a node that is still paired, newest first.
+
+        Returns:
+            list[str]: The ids that `logs`, `cancel` and `fetch` can act on.
+        """
+        paired = {record["node"] for record in NodePairing.paired()}
+        ids = sorted((path.stem for path in cls.sent_dir().glob("*.json")), reverse=True)
+        return [job_id for job_id in ids if (cls._sent(job_id) or {}).get("node") in paired]
+
+    @classmethod
     def _sent(cls, job_id: str) -> dict[str, Any] | None:
         if not JOB_ID.fullmatch(job_id or ""):
             return None

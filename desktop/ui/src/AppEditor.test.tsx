@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // The window in the editor's panel (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §3.3): Work alone, without the
 // places the editor has no page for, and with the air-gap command going to the extension host.
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -32,6 +33,7 @@ beforeEach(async () => {
   window.electronBridge = {
     sendMessageFromView: async (message: Message) => {
       messages.push(message);
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true };
       if (message.type === "work/target") return { cwd: "/work/project", thread: null };
       if (message.type === "work/airgapped") return { level, source: "the test" };

@@ -24,7 +24,7 @@ import { Icon, RagonMark } from "./icons";
 import { changeDiff, changeOperation, revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
-import { deskViewField, folderViewMode, withFolderView } from "./desk";
+import { deskViewField, folderViewMode, otherSpellings, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader, readThread } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
@@ -141,7 +141,7 @@ import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
 import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
-import { accountView, chipText, isGate, nodeName, type AccountState, type AdminState } from "./account";
+import { accountConfirmed, windowOwner, accountView, behindTheGate, chipText, dismissible, gateShut, isGate, nodeName, SIGN_IN_FIRST, ACCOUNT_UNREAD, OTHER_ACCOUNT, type AccountState, type AdminState } from "./account";
 import { AccountGate, ReplacedDialog } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
@@ -153,7 +153,7 @@ import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAd
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { connectAsk } from "./admin/ask/connect";
 import type { AskPorts } from "./admin/ask/port";
-import { adminOnlyInBrowser, canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
+import { adminOnlyInBrowser, canAdmin, mockPrimary, webWindowOwner, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
 import { BrowserCard } from "./BrowserCard";
 import { type BrowserModeState, isBrowserToolCall, threadBrowserModes, vettedBrowserShotPath } from "./browserCardModel";
@@ -169,7 +169,7 @@ import { ProjectPage } from "./ProjectPage";
 import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, looksLikeFilesTask, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
 import { elicitationAnswer, shownElicitation } from "./elicitation";
-import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, repoRoot, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
+import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
 import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice } from "./selection";
 import { SelectionBar } from "./SelectionBar";
 import { commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen } from "./turns";
@@ -215,9 +215,12 @@ function useAppPage<T>(closed: T, say: { readonly current: (words: string) => vo
 
 /** A pop-out window's thread (`#popout=<id>`, DESKTOP_PARITY §2.1): that thread alone, no sidebar. */
 const POPOUT: string | null = typeof location !== "undefined" && location.hash.startsWith("#popout=") ? decodeURIComponent(location.hash.slice(8)) : null;
-/** The commands that work behind the account gate: they leave the app or size what it shows, and reach nothing in it. */
-const GATE_COMMANDS: ReadonlySet<string> = new Set(["quit", "fullScreen", "fontBigger", "fontSmaller", "fontReset"]);
+/** The commands that work behind the account gate: they leave the app or change its text size, and reach nothing in it. */
+const GATE_COMMANDS: ReadonlySet<string> = new Set(["quit", "fontBigger", "fontSmaller", "fontReset"]);
 
+
+/** When a reading of the account that failed is made again, in ms, before the ordinary one every 30 s. */
+const ACCOUNT_RETRIES = [2_000, 5_000, 10_000];
 
 /** The thread a server request is about, if it names one. */
 const requestThread = (request: ServerRequest): string | null => {
@@ -262,10 +265,34 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [planning, setPlanning] = useState<Set<string>>(new Set());
   /** Threads the server holds, or held, in Plan mode: their turns say which mode they want (composer.ts `collaborationMode`). */
   const planned = useRef(new Set<string>());
+  /** The account as last read, without waiting for a render, and whether its note was put away. */
+  const accountNow = useRef<AccountState | null>(null);
+  const putAwayNow = useRef(false);
+  /** Cleared as soon as the account changes, and set only by a confirmed reading; `owner` is null when that names no ids to compare. */
+  const confirmedNow = useRef<{ owner: string | null } | null>(null);
+  const refusal = useRef(() => {
+    if (gateShut(accountNow.current, putAwayNow.current, Boolean(POPOUT))) return SIGN_IN_FIRST;
+    return confirmedNow.current ? null : ACCOUNT_UNREAD;
+  });
+  /** Settles with the first answer about the account, or its failure; null after it. */
+  const firstAccount = useRef<{ waiting: Promise<void> | null; end: () => void }>(null!);
+  if (!firstAccount.current) {
+    let end = () => {};
+    const waiting = new Promise<void>((resolve) => { end = resolve; });
+    firstAccount.current = { waiting, end: () => { firstAccount.current.waiting = null; end(); } };
+  }
   // Threads are read to be viewed and resumed only when a request needs them loaded (loader.ts).
   const loader = useMemo(() => {
     const threads = new ThreadLoader((threadId) => client.request("thread/resume", { threadId, model: servedModelRef.current }));
-    client.beforeRequest = (method, params) => threads.before(method, params);
+    client.beforeRequest = (method, params) => {
+      // What needs an account waits until the account was read once; what then happens is the gate's to say (`mayLeave`).
+      const asked = behindTheGate(method) ? undefined : firstAccount.current.waiting;
+      return asked ? asked.then(() => threads.before(method, params)) : threads.before(method, params);
+    };
+    client.mayLeave = (method) => {
+      const refused = behindTheGate(method) ? null : refusal.current();
+      if (refused) throw new Error(refused);
+    };
     client.afterResponse = (method, result) => {
       threads.after(method, result);
       // A thread that resumes in Plan mode (set before a reload, or in another client) shows it.
@@ -305,30 +332,56 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    */
   const [account, setAccount] = useState<AccountState | null>(null);
   const [accountPutAway, setAccountPutAway] = useState(false);
+  const putAway = useCallback((away: boolean) => { putAwayNow.current = away; setAccountPutAway(away); }, []);
   const [signingOut, setSigningOut] = useState(false);
   const [webAccount, setWebAccount] = useState<Session | "refused" | null>(null);
   const [accountResolved, setAccountResolved] = useState(false);
   const adminSearch = useSyncExternalStore(watchAdminRoute, adminLocation, () => "");
   const adminOpen = readAdminRoute(adminSearch) !== null;
   const accountRead = useRef(0);
+  /** Whose window it is, for words that go out after a wait (ProjectDialog.tsx, #4288). A failed reading tells nobody. */
+  const whoseWindow = useMemo(() => {
+    const read = () => (bridge.account.available() ? bridge.account.state().then(windowOwner) : webSession().then(webWindowOwner)).catch(() => null);
+    return { read, last: () => confirmedNow.current?.owner ?? null };
+  }, []);
+  const accountRetry = useRef<{ timer: number | undefined; failed: number }>({ timer: undefined, failed: 0 });
   const readAccount = useCallback(async (refresh = false) => {
     const seq = ++accountRead.current;
     try {
       if (bridge.account.available()) {
         const next = await bridge.account.state();
         if (seq !== accountRead.current) return;
+        accountNow.current = next;
+        confirmedNow.current = accountConfirmed(next) ? { owner: windowOwner(next) } : null;
         setAccount(next);
-        if (!refresh) setAccountPutAway(false);
+        // A note put away stays away; the dialog of a node that now asks for a sign-in does not.
+        if (!refresh || !dismissible(accountView(next))) putAway(false);
       } else {
         const next = await webSession();
         if (seq !== accountRead.current) return;
+        const owner = await webWindowOwner(next);
+        if (seq !== accountRead.current) return;
+        confirmedNow.current = owner === null ? null : { owner };
         setWebAccount(next);
       }
+      accountRetry.current.failed = 0;
+      window.clearTimeout(accountRetry.current.timer);
       setAccountResolved(true);
     } catch {
-      if (seq === accountRead.current) { setAccount(null); setWebAccount(null); }
+      if (seq !== accountRead.current) return;
+      confirmedNow.current = null;
+      // A reading that failed signs nobody in: a dialog that was up stays (#4314).
+      if (!isGate(accountView(accountNow.current))) accountNow.current = null;
+      setAccount(accountNow.current);
+      setWebAccount(null);
+      // Read again soon, not only at the next ordinary reading (#4289).
+      const wait = ACCOUNT_RETRIES[accountRetry.current.failed++];
+      window.clearTimeout(accountRetry.current.timer);
+      if (wait !== undefined) accountRetry.current.timer = window.setTimeout(() => void readAccountRef.current(true), wait);
+    } finally {
+      if (seq === accountRead.current) firstAccount.current.end();
     }
-  }, []);
+  }, [putAway]);
   const readAccountRef = useRef(readAccount);
   readAccountRef.current = readAccount;
   useEffect(() => {
@@ -336,7 +389,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const refresh = () => { void readAccount(true); };
     const timer = window.setInterval(refresh, 30_000);
     window.addEventListener("storage", refresh);
-    return () => { ++accountRead.current; window.clearInterval(timer); window.removeEventListener("storage", refresh); };
+    return () => { ++accountRead.current; window.clearInterval(timer); window.clearTimeout(accountRetry.current.timer); window.removeEventListener("storage", refresh); };
   }, [readAccount]);
   const webSignInRequired = HOST === "web" && webAccount === "refused";
   const adminSession = HOST === "web" ? (webAccount === "refused" ? null : webAccount) : account;
@@ -396,7 +449,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [companyEnded, setCompanyEnded] = useState<{ seq: number; success: boolean; loginId: string | null } | null>(null);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
-  /** Whether a command may run now: behind the account gate only those that leave the app or size what it shows. */
+  /** Whether a command may run now: behind the account gate only those that leave the app or change its text size. */
   const commandAllowed = (id: string) => !accountGate || GATE_COMMANDS.has(id);
   /** A web address clicked in an answer, waiting for the user's yes (LinkDialog.tsx). */
   const [linkAsked, setLinkAsked] = useState<{ url: string; thread: string | null; airgappedOn: boolean } | null>(null);
@@ -642,9 +695,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [cloudTasks, setCloudTasks] = useState<CloudTaskList>(NO_CLOUD_TASKS);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [activeCloudTask, setActiveCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
-  const [newBranches, setNewBranches] = useState<{ current: string | null; branches: string[] } | null>(null);
+  // A new chat's branches and environments, with the folder they were read for: another folder's are never offered (tracker #4359).
+  const [branchesRead, setBranchesRead] = useState<{ folder: string; branches: { current: string | null; branches: string[] } } | null>(null);
   const [envs, setEnvs] = useState<{ project: string; found: bridge.LocalEnvironment[]; problems: string[] } | null>(null);
-  const [newEnvs, setNewEnvs] = useState<bridge.LocalEnvironment[]>([]);
+  const [envsRead, setEnvsRead] = useState<{ folder: string; found: bridge.LocalEnvironment[] } | null>(null);
   const [editingEnv, setEditingEnv] = useState(false);
   const [missingWorktree, setMissingWorktree] = useState<string | null>(null);
   // In the app a tab drawn here starts from what it showed so far, which the main process keeps (several windows, §13).
@@ -756,6 +810,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [client]);
 
   /** The link the window was opened with is followed once: a server started again leaves the user where they are. */
+  /**
+   * Follows what came from outside the window (a link, Quick Entry, the main process), once the account was read; behind the
+   * gate it is refused and the window stays as it was. `keepDraft`: no dialog is up, but it is not known who is signed in.
+   */
+  const whenSignedIn = useRef((follow: () => void, keepDraft?: () => void): void => {
+    const go = () => {
+      const refused = refusal.current();
+      if (!refused) return follow();
+      if (refused !== SIGN_IN_FIRST) keepDraft?.();
+      notice(refused);
+    };
+    const asked = firstAccount.current.waiting;
+    if (asked) void asked.then(go);
+    else go();
+  });
   const linkFollowed = useRef(false);
   const connect = useCallback(async () => {
     dispatch({ type: "server", status: "starting" });
@@ -839,7 +908,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }
       // Deep links (`?open=repos|repo:<org>/<repo>|thread:<id>&approval=1`, CHAT_REPOS §12.4 G3),
       // read only after the launch check has passed and the page has its session.
-      const deepLink = linkFollowed.current ? null : bridge.openTarget();
+      if (!POPOUT && !linkFollowed.current) await firstAccount.current.waiting;
+      const deepLink = linkFollowed.current || refusal.current() ? null : bridge.openTarget();
       let deepLinkThread: string | null = null;
       bridge.applyOpenTarget(deepLink, {
         openRepos,
@@ -879,7 +949,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (notification.method === "thread/started") loader.markLoaded(notification.params.thread.id);
       if (notification.method === "thread/queue/changed") refreshQueue(notification.params.threadId);
       if (notification.method === "project/changed") void loadProjectsRef.current();
-      if (notification.method === "account/updated") void readAccountRef.current();
+      if (notification.method === "account/updated") {
+        // Until it is read again, who is signed in is not known.
+        confirmedNow.current = null;
+        void readAccountRef.current();
+      }
       if (notification.method === "account/login/completed") setCompanyEnded((last) => ({ seq: (last?.seq ?? 0) + 1, success: notification.params.success === true, loginId: typeof notification.params.loginId === "string" ? notification.params.loginId : null }));
       if (notification.method === "serverRequest/resolved") setApprovalRequested(false);
       // A turn that ends while its thread is not in front leaves the thread unread.
@@ -910,7 +984,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     };
     let stop: (() => void) | undefined;
     bridge.listenBridge({
-      view: (next) => showView(next),
+      view: (next) => whenSignedIn.current(() => showView(next)),
       link: (target) => linkRef.current(target),
       windows: (next) => setWindowsState(next),
       terminals: (list) => setTerminals(list),
@@ -1340,9 +1414,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // What shell commands changed is in no diff: the question says so when the turns ran any.
     if (!window.confirm(revertQuestion(selected.turns, selected.turns.findIndex((entry) => entry.id === turn.id)))) return;
     if (diff) {
-      const [root] = bridge.git.available() ? await bridge.git.repos(thread.cwd) : [];
-      if (!root) throw new Error("Undoing a turn's file changes needs its folder in a git repository: nothing was changed.");
-      const inside = thread.cwd.startsWith(root) ? thread.cwd.slice(root.length).replace(/^[\\/]+/, "") : "";
+      const place = bridge.git.available() ? await bridge.git.enclosing(thread.cwd) : null;
+      if (!place) throw new Error("Undoing a turn's file changes needs its folder in a git repository: nothing was changed.");
+      const { root, inside } = place;
       try {
         await bridge.git.apply(root, diff, { reverse: true });
       } catch (error) {
@@ -1426,7 +1500,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd, browserUse);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
       const reviewFields = await commandReviewFields();
-      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
+      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews, await sameNames(cwd)), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
       if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
@@ -1448,6 +1522,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (link) next[threadId] = link;
     else delete next[threadId];
     updatePrefs({ worktreeThreads: next });
+  };
+
+  /** The names in other cases a view is saved under that are this same folder on the disk (Windows). None when it cannot be asked. */
+  const sameNames = async (cwd: string): Promise<string[]> => {
+    const names = otherSpellings(cwd, prefsRef.current.folderViews);
+    return names.length ? await bridge.sameFolders(cwd, names).catch(() => []) : [];
   };
 
   /** A new thread in a new managed worktree (§2.6): created, bound to the thread, its setup run, the oldest cleaned up. */
@@ -1483,7 +1563,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }))));
       const running = Object.values(state.threads).filter((entry) => entry.activeTurnId).map((entry) => entry.thread.id);
       const kept = protectedOwners(running, state.selected, prefsRef.current.pinnedThreads);
-      const victims = cleanupVictims(listed.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0 })), wtSettings.keep, kept, prefsRef.current.permanentWorktrees, spare);
+      const victims = cleanupVictims(listed.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0, permanent: entry.permanent })), wtSettings.keep, kept, prefsRef.current.permanentWorktrees, spare);
       for (const checkout of victims) {
         const owner = listed.find((entry) => entry.root === checkout)?.owner ?? null;
         const source = listed.find((entry) => entry.root === checkout)?.sourceRoot ?? sourceCwd;
@@ -1744,6 +1824,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // A pasted image has no path of its own: the main process writes it under $CODEX_HOME first (B13).
     let images: string[];
     try {
+      const refused = refusal.current();
+      if (refused) throw new Error(refused);
       images = await Promise.all(pending.filter((item) => item.kind === "image").map(async (item) => item.path ?? (await bridge.workAttach(item.file, "image", item.name))));
     } catch (error) {
       notice(error);
@@ -1795,6 +1877,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const starting = !selected;
       const thread = selected?.thread ?? (await startAsk(incognitoNext && bridge.incognito.available()));
+      const refused = refusal.current();
+      if (refused) throw new Error(refused);
       // Attachments go into the thread's own folder, which exists once the thread does.
       const attached: Attached[] = await Promise.all(
         files.map(async (item) => ({ kind: item.kind, name: item.name, path: (await bridge.upload(thread.id, item.file, item.kind, item.name)).path })),
@@ -1861,6 +1945,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const send = async (text: string, mode: "default" | "steer" | "queue") => {
     const message = text.trim();
     if (sending) return;
+    // Before anything is run, written or cleared: the words and files stay in the composer.
+    const refused = refusal.current();
+    if (refused) return notice(refused);
     const slash = parseSlash(message);
     if (slash) {
       setDraft("");
@@ -1960,6 +2047,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** A project made with no folder gets one of its own (Add folder), and the next thread starts there. */
   const addProjectFolder = async (project: Project) => {
+    // The main process makes the folder, so the client's own check would come after it. A folder is an account's (#4288).
+    const refused = refusal.current() ?? (whoseWindow.last() === null ? OTHER_ACCOUNT : null);
+    if (refused) return notice(refused);
     try {
       const folder = await giveFolder(client, project);
       await loadProjects();
@@ -2212,7 +2302,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   /** What the shortcuts and the command menu run, by keymap action. */
-  const commands: Record<string, () => void> = {
+  const everyCommand: Record<string, () => void> = {
     commandMenu: () => setMenuOpen((open) => (open ? false : "all")),
     settings: () => { setSettingsPage("general"); setSettingsOpen((open) => !open); },
     shortcuts: () => { setSettingsPage("shortcuts"); setSettingsOpen(true); },
@@ -2299,6 +2389,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     },
     bottomPanel: () => updatePrefs({ bottomPanel: !prefsRef.current.bottomPanel }),
   };
+  /** The same behind the account gate's one rule (#4314), whoever runs them; a pop-out, which draws no dialog, says why. */
+  const commands: Record<string, () => void> = Object.fromEntries(Object.entries(everyCommand).map(([id, run]) =>
+    [id, () => {
+      const refused = refusal.current();
+      return refused && !GATE_COMMANDS.has(id) ? notice(refused) : run();
+    }]));
 
   /** The command menu's entries: the commands above, the threads, the project folders, the settings pages. */
   const menuEntries = (): MenuEntry[] => {
@@ -2324,6 +2420,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const runEntry = (entry: MenuEntry) => {
     if (entry.kind === "command") return commands[entry.id]?.();
+    const refused = refusal.current();
+    if (refused) return notice(refused);
     if (entry.kind === "thread") {
       const thread = state.threads[entry.id]?.thread;
       if (thread) setView(isAskThread(thread, askRoot) ? "ask" : "work");
@@ -2414,6 +2512,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       sideStarting.current = false;
     }
   };
+  /** Whether the words may go; false keeps them in the side chat's own composer. */
+  const maySendSide = () => {
+    const refused = refusal.current();
+    if (refused) notice(refused);
+    return !refused;
+  };
   const sendSide = async (text: string) => {
     const open = sideRef.current;
     if (!open) return;
@@ -2469,7 +2573,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     showView("work");
     if (run.thread_id) void openThread(run.thread_id);
   };
-  linkRef.current = (target) => {
+  linkRef.current = (target) => whenSignedIn.current(() => followLink(target), () => {
+    if (target.page === "ask" && target.prompt) {
+      setView("ask");
+      dispatch({ type: "select", threadId: null });
+      const prompt = target.prompt;
+      setDraftFor(draftKeyOf("ask", null), (draft) => draft || prompt);
+    }
+  });
+  const followLink = (target: bridge.LinkTarget): void => {
     if (target.thread) {
       const known = state.threads[target.thread]?.thread;
       if (known) setView(isAskThread(known, askRoot) ? "ask" : "work");
@@ -2533,7 +2645,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       })();
     }
   };
-  openTargetRef.current = (target) => {
+  openTargetRef.current = (target) => whenSignedIn.current(() => {
     bridge.applyOpenTarget(target, {
       openRepos,
       openWorkThread: (threadId) => {
@@ -2542,7 +2654,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       },
       setApprovalRequested,
     });
-  };
+  });
 
   // The sidebar's order, which Ctrl+Tab and Ctrl+1–9 walk.
   const sidebarThreads = (): Thread[] => {
@@ -2628,6 +2740,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     bridge.chatHandoff.interrupted().then((told) => { if (told) setCutOffHandoffs(told); }).catch(notice);
   }, [state.server, notice]);
   const transferChat = async (direction: "send" | "receive") => {
+    const refused = refusal.current();
+    if (refused) return notice(refused);
     setHandoffBusy(true);
     try {
       if (direction === "send") {
@@ -2666,26 +2780,36 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       current = false;
     };
   }, [envProject, editingEnv, state.server]);
-  const environment = envs?.found[0] ?? null;
+  const shownEnvs = envs?.project === envProject ? envs : null;
+  const environment = shownEnvs?.found[0] ?? null;
 
   // A new thread's options: its repository's branches and environments.
   const newFolder = view === "work" && !selected ? newCwd.trim() : "";
+  const newBranches = branchesRead?.folder === newFolder ? branchesRead.branches : null;
+  const newEnvs = envsRead?.folder === newFolder ? envsRead.found : [];
+  // What was chosen among them goes with the folder: the next one may have a branch or an environment file of the same name.
+  const choiceFolder = useRef("");
+  useEffect(() => {
+    if (!newFolder) return;
+    if (choiceFolder.current && choiceFolder.current !== newFolder) setNewChoice((choice) => ({ ...choice, base: null, environment: null }));
+    choiceFolder.current = newFolder;
+  }, [newFolder]);
   useEffect(() => {
     if (HOST !== "electron" || !newFolder || !bridge.git.available() || state.server !== "ready") {
-      setNewBranches(null);
-      setNewEnvs([]);
+      setBranchesRead(null);
+      setEnvsRead(null);
       return;
     }
     let current = true;
     const timer = setTimeout(() => {
-      bridge.git.repos(newFolder).then(async (repos) => {
+      // Each on its own: a repository that cannot be looked up says nothing about the folder's environments.
+      bridge.git.enclosing(newFolder).then(async (place) => {
         if (!current) return;
-        const inside = repoRoot(newFolder, repos);
-        const branches = inside ? await bridge.worktrees.branches(inside) : null;
-        if (current) setNewBranches(branches);
-        const found = await bridge.localEnvironments(newFolder).catch(() => ({ found: [], problems: [] }));
-        if (current) setNewEnvs(found.found);
-      }).catch(() => current && setNewBranches(null));
+        const branches = place ? await bridge.worktrees.branches(place.root) : null;
+        if (current) setBranchesRead(branches && { folder: newFolder, branches });
+      }).catch(() => current && setBranchesRead(null));
+      bridge.localEnvironments(newFolder).then(({ found }) => current && setEnvsRead({ folder: newFolder, found }))
+        .catch(() => current && setEnvsRead(null));
     }, 300);
     return () => {
       current = false;
@@ -2768,8 +2892,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return;
     }
     let current = true;
-    bridge.git.repos(workFolder).then(async (repos) => {
-      const root = repoRoot(workFolder, repos);
+    bridge.git.enclosing(workFolder).then(async (place) => {
+      const root = place?.root ?? null;
       const branch = root ? (await bridge.git.status(root)).branch : null;
       if (current) setHeaderGit({ folder: workFolder, root, branch });
     }).catch(() => current && setHeaderGit({ folder: workFolder, root: null, branch: null }));
@@ -2779,7 +2903,18 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [selected?.thread.id, workFolder, view, gitTick, selected?.activeTurnId]);
 
   const deskRoot = view === "work" && selected ? workFolder : null;
-  const deskMode = folderViewMode(deskRoot, prefs.folderViews);
+  // A Windows folder whose view was saved under a name in another case: the disk says whether it is the same folder (#2803).
+  const [deskNames, setDeskNames] = useState<{ folder: string; same: string[] } | null>(null);
+  useEffect(() => {
+    if (!deskRoot) return;
+    let current = true;
+    void sameNames(deskRoot).then((same) => current && setDeskNames((now) => (same.length || now ? { folder: deskRoot, same } : now)));
+    return () => {
+      current = false;
+    };
+  }, [deskRoot, prefs.folderViews]);
+  const deskSame = deskNames && deskNames.folder === deskRoot ? deskNames.same : [];
+  const deskMode = folderViewMode(deskRoot, prefs.folderViews, deskSame);
   const plainWork = deskMode === "files";
   const desk = deskFeatures(userConfig, plainWork, bridge.deskUndo.available() && composerHere);
   const detailsOpen = plainWork && deskDetails === selected?.thread.id;
@@ -2859,7 +2994,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** A permanent worktree of the project: a project of its own, never cleaned up. */
   const permanentWorktree = async (project: string) => {
     try {
-      const created = await bridge.worktrees.create(project, null, false, wtSettings.root);
+      const created = await bridge.worktrees.create(project, null, false, wtSettings.root, true);
       updatePrefs({ permanentWorktrees: [...prefsRef.current.permanentWorktrees, created.root] });
       setNewCwd(created.cwd);
     } catch (error) {
@@ -2879,6 +3014,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const answer = (request: PendingRequest, result: unknown) => {
+    const refused = refusal.current();
+    if (refused) return notice(refused);
     setApprovalRequested(false);
     client.respond(request.id, result).then(() => dispatch({ type: "answered", id: request.id })).catch(notice);
   };
@@ -3346,6 +3483,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (accountGate) return;
     // Go to line (Ctrl+L) when a file tab is in front; the terminal's Ctrl+L (clear) is the terminal's own.
     const frontTab = paneActive;
+    // The keys below run no command of the table; a pop-out has no dialog to stop them.
+    const refused = refusal.current();
+    if (refused) {
+      if (!editableFocus() && threadRequests.length && (matches(event, keyAction("approve")) || matches(event, keyAction("decline")))) {
+        event.preventDefault();
+        notice(refused);
+      }
+      return;
+    }
     if (matches(event, keyAction("goToLine")) && tabsShown && frontTab?.kind === "file" && !(document.activeElement as HTMLElement | null)?.closest(".terminal-host, .xterm")) {
       event.preventDefault();
       setFileSearch(":");
@@ -3501,7 +3647,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const replacedDialog = accountGate && accountFace.kind === "replaced" ? (
     <ReplacedDialog key={accountFace.certificate} state={accountGate} view={accountFace} trust={bridge.account.trustPrimary}
-      onTrusted={() => { void readAccount(); void connect(); }} onDismiss={() => setAccountPutAway(true)} />
+      onTrusted={() => { void readAccount(); void connect(); }} onDismiss={() => putAway(true)} />
   ) : null;
   if (state.server !== "ready" && !lost) {
     return <>
@@ -3971,7 +4117,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           ) : null}
           {deskRoot ? (
             <DeskHeaderSwitch mode={deskMode} onToggle={() => updatePrefs({
-              folderViews: withFolderView(prefsRef.current.folderViews, deskRoot, plainWork ? "code" : "files"),
+              folderViews: withFolderView(prefsRef.current.folderViews, deskRoot, plainWork ? "code" : "files", deskSame),
             })} />
           ) : null}
           {plainWork && showWorkspaceTabs ? (
@@ -4314,7 +4460,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             }}
             approvalOpen={threadRequests.length > 0} onApprovalKey={(key) => void answerByKey(key)}
             onSend={(text, mode) => void send(text, mode)} onStop={stop} onEditPrevious={() => void editPrevious()}
-            onCommand={(command) => void runCommand(command)}
+            onCommand={(command) => {
+              const refused = refusal.current();
+              if (!refused) return void runCommand(command);
+              // The composer has let go of the typed command: it comes back.
+              setDraft(draft);
+              notice(refused);
+            }}
             onFiles={onFiles} onPaste={onPaste}
             searchFiles={searchFiles} skills={rootSkills}
             leading={<>
@@ -4358,7 +4510,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           />
         ) : null}
         {prefs.bottomPanel && (!plainWork || detailsOpen) && view === "work" && HOST === "electron" && bridge.git.available() ? (
-          <BottomPanel tasks={tasks} environment={environment} problems={envs?.problems ?? []} project={envProject}
+          <BottomPanel tasks={tasks} environment={environment} problems={shownEnvs?.problems ?? []} project={envProject}
             terminals={terminals.filter((entry) => entry.threadId === (selected?.thread.id ?? null) && !tabbedTerminals(tabs).has(entry.processId))} hub={hub} front={front}
             onNewTerminal={() => openTerminal()} onCloseTerminal={closeTerminal} onSendToThread={sendTerminal}
             onRun={runAction} onStop={(id) => void bridge.stopTask(id).catch(notice)}
@@ -4368,7 +4520,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         ) : null}
         {side ? (
           <SideChat title={side.title} recapped={side.recap.length} messages={sideMessages(state.threads[side.id] ?? null)} running={Boolean(state.threads[side.id]?.activeTurnId)}
-            keepDisabled={side.keeping} onSend={(text) => void sendSide(text)} onKeep={() => void keepSide()} onClose={() => void closeSide()} />
+            keepDisabled={side.keeping} maySend={maySendSide} onSend={(text) => void sendSide(text)} onKeep={() => void keepSide()} onClose={() => void closeSide()} />
         ) : null}
       </main>
       {editingEnv && envProject ? (
@@ -4503,7 +4655,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <AccountGate key={accountFace.kind} state={accountGate} view={accountFace} submit={bridge.account.signIn}
           company={HOST === "electron" ? { start: bridge.account.companyStart, cancel: bridge.account.companyCancel } : undefined} companyEnded={companyEnded}
           replacePassword={HOST === "electron" ? bridge.account.replacePassword : undefined}
-          onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => setAccountPutAway(true)} />
+          onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => putAway(true)} />
       ) : null}
       {!accountGate && installAsk ? (
         <InstallQuestionPage question={installAsk} list={bridge.nodes.list}
@@ -4519,7 +4671,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} notice={notice} onClose={() => setExporting(null)} /> : null}
       {sshProjectOpen ? <SshProjectDialog onClose={() => setSshProjectOpen(false)} /> : null}
       {projectDialog ? (
-        <ProjectDialog client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
+        <ProjectDialog client={client} account={whoseWindow} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
           onKnowledgeChange={() => setKnowledgeChanges((count) => count + 1)}
           onSaved={(saved) => {
             setProjectDialog(null);

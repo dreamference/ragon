@@ -26,6 +26,10 @@ use super::{
 };
 use crate::{account, auth, server, web_login};
 
+/// The most uploads one request to the feedback route reads: its largest page, and as many that came
+/// since the page before it.
+const FEEDBACK_READ: usize = 400;
+
 const PRE_ADMIT_OPS: &[&str] = &[
     "signIn",
     "refreshLogin",
@@ -1981,55 +1985,77 @@ pub(super) async fn node_resource(
                 return refuse(StatusCode::FORBIDDEN, "wrong_authority");
             }
             let auth_hv = headers.get(header::AUTHORIZATION);
-            let (_, upstream) = match call_accounts(
-                server,
-                Method::GET,
-                "/ragon/v1/feedback",
-                auth_hv,
-                None,
-                peer,
-                Bytes::new(),
-            )
-            .await
-            {
-                Ok(v) => v,
-                Err(r) => {
-                    server.admin.write(
-                        caller,
-                        Record {
-                            node,
-                            action: &op.id,
-                            inputs: json!({}),
-                            risk: "read",
-                            step_up: false,
-                            result: "failed".into(),
-                            job: None,
-                        },
-                    );
-                    return r;
-                }
-            };
-            let entries = upstream
-                .get("entries")
-                .or_else(|| upstream.get("items"))
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let items: Vec<Value> = entries
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, v)| v.as_object().cloned().map(|m| (i, m)))
-                .map(|(i, m)| {
-                    json!({
-                        "id": m.get("id").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("fb-{i}")),
-                        "username": m.get("username").and_then(Value::as_str).unwrap_or(""),
-                        "text": m.get("text").and_then(Value::as_str).unwrap_or(""),
-                    })
-                })
-                .collect();
-            let Some(paged) = discovery::paginate(uri, &actor, uri.path(), items, now) else {
+            let Some(cursor) = discovery::Cursor::of(uri, &actor, now) else {
                 return refuse(StatusCode::BAD_REQUEST, "invalid_page_token");
             };
+            // The accounts service answers a few uploads at a time, newest first, with the offset of
+            // the next ones: they are read until this page is full. A later page begins after the last
+            // upload of the one before, which newer uploads may have moved further down meanwhile.
+            let mut offset = cursor.offset.saturating_sub(1);
+            let most = offset.saturating_add(FEEDBACK_READ);
+            let mut begun = !cursor.continues();
+            let mut items: Vec<Value> = Vec::new();
+            let mut end = 0;
+            let more = 'pages: loop {
+                let path = if offset == 0 { "/ragon/v1/feedback".to_string() } else { format!("/ragon/v1/feedback?offset={offset}") };
+                let (_, upstream) = match call_accounts(
+                    server,
+                    Method::GET,
+                    &path,
+                    auth_hv,
+                    None,
+                    peer,
+                    Bytes::new(),
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(r) => {
+                        server.admin.write(
+                            caller,
+                            Record {
+                                node,
+                                action: &op.id,
+                                inputs: json!({}),
+                                risk: "read",
+                                step_up: false,
+                                result: "failed".into(),
+                                job: None,
+                            },
+                        );
+                        return r;
+                    }
+                };
+                let entries = upstream.get("entries").or_else(|| upstream.get("items")).and_then(Value::as_array);
+                for (at, entry) in (offset..).zip(entries.into_iter().flatten()) {
+                    if items.len() == cursor.size {
+                        break 'pages true;
+                    }
+                    let text = |name: &str| entry.get(name).and_then(Value::as_str);
+                    let id = text("id").map_or_else(|| format!("fb-{at}"), str::to_string);
+                    if begun {
+                        end = at + 1;
+                        items.push(json!({ "id": id, "username": text("username").unwrap_or(""), "text": text("text").unwrap_or("") }));
+                    } else {
+                        begun = cursor.follows(&id);
+                    }
+                }
+                match upstream.get("next").and_then(Value::as_u64).and_then(|next| usize::try_from(next).ok()).filter(|next| *next > offset) {
+                    None => break false,
+                    Some(next) if items.len() < cursor.size && next < most => offset = next,
+                    // A page that is not full at the limit goes on in the next one.
+                    Some(_) => {
+                        begun = !items.is_empty();
+                        break true;
+                    }
+                }
+            };
+            if !begun {
+                // The upload this page follows is kept no more, or too many came since: start again.
+                return refuse(StatusCode::BAD_REQUEST, "invalid_page_token");
+            }
+            let next = items.last().filter(|_| more).and_then(|last| last["id"].as_str()).map(|id| cursor.next(end, id));
+            let paged = json!({ "items": items, "nextPageToken": next });
             server.admin.write(
                 caller,
                 Record {

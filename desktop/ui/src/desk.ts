@@ -4,6 +4,7 @@
 // the turn last produced with its rendered check pages, and the task's steps in plain words. Pure
 // helpers plus an RpcClient session so scripted-server tests run in Node without a browser.
 
+import { plainPath } from "./ask";
 import { changeOperation } from "./diff";
 import { joinPath, parentOf, resolvedPath, treeEntries } from "./files";
 import type { CommandExecResponse } from "./protocol/v2/CommandExecResponse";
@@ -18,8 +19,9 @@ export type FolderViewMode = "code" | "files";
 
 const isWindowsPath = (path: string) => /^([A-Za-z]:[\\/]|\\\\)/.test(path);
 
-/** Normalises a folder path for the per-folder view preference; a Windows path is spelled with backslashes, as git spells it. */
-export function folderViewKey(cwd: string): string {
+/** Normalises a folder path for the per-folder view preference; a Windows path is spelled with backslashes and without the verbatim prefix, as git spells it. */
+export function folderViewKey(named: string): string {
+  const cwd = plainPath(named);
   const trimmed = cwd.trim();
   if (/^[\\/]+$/.test(trimmed)) return "/";
   const spelled = isWindowsPath(trimmed) ? trimmed.replaceAll("/", "\\") : trimmed;
@@ -27,18 +29,23 @@ export function folderViewKey(cwd: string): string {
   return spelled.replace(/[\\/]+$/, "");
 }
 
-/** Folders that Windows does not tell apart by case are compared in lower case; elsewhere case matters. */
-const sameFolderKey = (key: string) => (isWindowsPath(key) ? key.toLowerCase() : key);
+/**
+ * The saved names that differ from `cwd` in case only, on Windows. Most folders there do not tell names apart by case, but one
+ * can be set to (tracker #2803), so only the main process can say whether such a name is this folder (`sameFolders`).
+ */
+export function otherSpellings(cwd: string, saved: Record<string, unknown>): string[] {
+  const key = folderViewKey(cwd);
+  if (!isWindowsPath(key)) return [];
+  return Object.keys(saved).filter((name) => folderViewKey(name) !== key && folderViewKey(name).toLowerCase() === key.toLowerCase());
+}
 
-/** The saved choice for `cwd`: under its own spelling, else under another spelling of the same folder (saved by an older build). */
-function savedChoice(cwd: string, saved: Record<string, unknown> | undefined): unknown {
+/** The saved choice for `cwd`: under its own name, else under another spelling of it or one of `same`, the names known to be this folder. */
+function savedChoice(cwd: string, saved: Record<string, unknown> | undefined, same: readonly string[]): unknown {
   if (!saved) return undefined;
   const key = folderViewKey(cwd);
   if (key in saved) return saved[key];
-  const wanted = sameFolderKey(key);
-  for (const [name, value] of Object.entries(saved)) {
-    if (sameFolderKey(folderViewKey(name)) === wanted) return value;
-  }
+  const own = Object.entries(saved).find(([name]) => folderViewKey(name) === key) ?? Object.entries(saved).find(([name]) => same.includes(name));
+  if (own) return own[1];
   return undefined;
 }
 
@@ -50,9 +57,10 @@ function savedChoice(cwd: string, saved: Record<string, unknown> | undefined): u
 export function folderViewMode(
   cwd: string | null | undefined,
   saved: Record<string, unknown> | undefined,
+  same: readonly string[] = [],
 ): FolderViewMode {
   if (!cwd || !cwd.trim()) return "code";
-  const picked = savedChoice(cwd, saved);
+  const picked = savedChoice(cwd, saved, same);
   if (picked === "code" || picked === "files") return picked;
   return "code";
 }
@@ -62,9 +70,9 @@ export function folderViewMode(
  * (`deskView`, read and removed by the policy), so the desk environment's PATH follows the choice
  * (§6.1). Empty when the user has not chosen: the folder test decides.
  */
-export function deskViewField(cwd: string | null | undefined, saved: Record<string, unknown> | undefined): { deskView?: "code" | "files" } {
+export function deskViewField(cwd: string | null | undefined, saved: Record<string, unknown> | undefined, same: readonly string[] = []): { deskView?: "code" | "files" } {
   if (!cwd || !cwd.trim()) return {};
-  const picked = savedChoice(cwd, saved);
+  const picked = savedChoice(cwd, saved, same);
   return picked === "code" || picked === "files" ? { deskView: picked } : {};
 }
 
@@ -73,10 +81,10 @@ export function withFolderView(
   saved: Record<string, FolderViewMode>,
   cwd: string,
   mode: FolderViewMode,
+  same: readonly string[] = [],
 ): Record<string, FolderViewMode> {
   const key = folderViewKey(cwd);
-  const wanted = sameFolderKey(key);
-  const others = Object.entries(saved).filter(([name]) => sameFolderKey(folderViewKey(name)) !== wanted);
+  const others = Object.entries(saved).filter(([name]) => folderViewKey(name) !== key && !same.includes(name));
   return { ...Object.fromEntries(others), [key]: mode };
 }
 

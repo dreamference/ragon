@@ -106,6 +106,47 @@ fn usage(text: &str) -> Plan {
     Plan::Say(vec![strings::fmt(Key::Usage, &[&text])])
 }
 
+/// The first word of `args` and what follows the one blank after it, untouched: a password keeps every blank.
+fn word(args: &str) -> (&str, &str) {
+    let args = args.trim_start();
+    args.split_once(char::is_whitespace).unwrap_or((args, ""))
+}
+
+/// Stands for arguments whose blanks at the ends are lost; no key types it.
+const CUT: &str = "\0";
+
+/// The arguments of `/{cmd}` as they were typed. Codex cuts the blanks at both ends of `prepared`, and a
+/// password may have them, so they are read from the composer's own text. A line that is no longer there
+/// (queued) or differs (a long paste) is not sent: the password in it may have been changed.
+pub fn as_typed(cmd: &str, composer: &str, prepared: String) -> String {
+    if !matches!(cmd, "users" | "password") {
+        return prepared;
+    }
+    match composer.strip_prefix('/').and_then(|line| line.strip_prefix(cmd)) {
+        Some(args) if args.trim() == prepared => args.to_string(),
+        _ => CUT.to_string(),
+    }
+}
+
+/// `name` as the last part of a URL: the service reads `~1` and `~2` as the names `.` and `..`, which a
+/// URL library folds away (`keys/..` became the account itself).
+fn url_name(name: &str) -> &str {
+    match name {
+        "." => "~1",
+        ".." => "~2",
+        name => name,
+    }
+}
+
+/// Whether `id` can be a session's: a name of letters, digits, `-`, `_` and `.`, not of dots alone.
+pub fn session_id_ok(id: &str) -> bool {
+    name_ok(id) && !id.chars().all(|c| c == '.')
+}
+
+fn name_ok(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
 fn ask(method: &'static str, path: String, body: Option<Value>) -> Plan {
     Plan::Ask(Request { method, path, body })
 }
@@ -113,23 +154,27 @@ fn ask(method: &'static str, path: String, body: Option<Value>) -> Plan {
 /// Decides what a command does. `user` is the signed-in username, when known.
 pub fn plan(cmd: &str, args: &str, user: Option<&str>) -> Plan {
     let words: Vec<&str> = args.split_whitespace().collect();
-    let name_ok = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
     match (cmd, words.as_slice()) {
-        ("password", [current, new]) => ask("POST", "/ragon/v1/users/me/password".into(), Some(json!({"current": current, "new": new}))),
-        ("password", _) => usage("/password <current> <new>  (an empty password: ragon login)"),
+        ("users" | "password", [CUT]) => Plan::Say(vec![strings::fmt(Key::TypeWholeLine, &[cmd])]),
+        // Another blank would belong to one of the two passwords, and nothing says to which.
+        ("password", [current, new]) if args.trim_start().chars().filter(|c| c.is_whitespace()).count() == 1 => ask("POST", "/ragon/v1/users/me/password".into(), Some(json!({"current": current, "new": new}))),
+        ("password", _) => usage("/password <current> <new>  (no other blanks; an empty password: ragon login)"),
         ("apikey", []) => ask("GET", "/ragon/v1/users/me/keys".into(), None),
         ("apikey", ["new"]) => ask("POST", "/ragon/v1/users/me/keys".into(), Some(json!({}))),
         ("apikey", ["new", name]) if name_ok(name) => ask("POST", "/ragon/v1/users/me/keys".into(), Some(json!({"name": name}))),
-        ("apikey", ["revoke", name]) if name_ok(name) => ask("DELETE", format!("/ragon/v1/users/me/keys/{name}"), None),
+        ("apikey", ["revoke", name]) if name_ok(name) => ask("DELETE", format!("/ragon/v1/users/me/keys/{}", url_name(name)), None),
         ("apikey", _) => usage("/apikey [new [name] | revoke <name>]"),
         ("sessions", []) => ask("GET", "/ragon/v1/users/me/sessions".into(), None),
         ("sessions", ["revoke", "--all"]) => ask("DELETE", "/ragon/v1/users/me/sessions".into(), None),
-        ("sessions", ["revoke", id]) if name_ok(id) => ask("DELETE", format!("/ragon/v1/users/me/sessions/{id}"), None),
+        ("sessions", ["revoke", id]) if session_id_ok(id) => ask("DELETE", format!("/ragon/v1/users/me/sessions/{id}"), None),
         ("sessions", _) => usage("/sessions [revoke <id> | revoke --all]"),
         ("users", []) => ask("GET", "/ragon/v1/users".into(), None),
-        ("users", [action @ ("reset" | "promote" | "demote"), name]) if name_ok(name) => ask("POST", format!("/ragon/v1/users/{name}/{action}"), None),
-        ("users", ["remove", name]) if name_ok(name) => ask("DELETE", format!("/ragon/v1/users/{name}"), None),
-        ("users", _) => usage("/users [reset|promote|demote|remove <name>]"),
+        // The gate asks for the admin's own password again on each of these (spec §5.6). The name goes in the
+        // body: in the URL an account called `me` or `..` would be the caller's own (tracker #3634).
+        ("users", [action @ ("reset" | "promote" | "demote" | "remove"), name, ..]) if name_ok(name) && !word(word(args).1).1.is_empty() => {
+            ask("POST", format!("/ragon/v1/users/named/{action}"), Some(json!({"username": name, "password": word(word(args).1).1})))
+        }
+        ("users", _) => usage("/users [reset|promote|demote|remove <name> <your password>]"),
         ("delete-account", [name]) if Some(*name) == user => ask("DELETE", "/ragon/v1/users/me".into(), None),
         ("delete-account", _) => usage("/delete-account <your username>  (the name confirms it)"),
         _ => Plan::Say(vec![format!("/{cmd} is not an account command.")]),
@@ -156,18 +201,21 @@ pub fn render(cmd: &str, status: u16, body: &str) -> Vec<String> {
         .and_then(|v| v.pointer("/error/message").or_else(|| v.get("error")).or_else(|| v.get("message")))
         .and_then(Value::as_str)
         .map(str::to_string);
+    // `/users` also answers 403 for a wrong password, which its own message says.
+    let code = json.as_ref().and_then(|v| v.pointer("/error/code")).and_then(Value::as_str);
     match status {
         200..=299 => {}
         401 => return vec![strings::t(Key::SessionEnded).to_string()],
-        403 if cmd == "users" => return vec![strings::t(Key::NeedsAdmin).to_string()],
+        403 if cmd == "users" && code.is_none_or(|code| code == "forbidden") => return vec![strings::t(Key::NeedsAdmin).to_string()],
         _ => return vec![format!("/{cmd}: {}", message.unwrap_or_else(|| strings::fmt(Key::NodeAnswered, &[&status.to_string()])))],
     }
     let mut lines = match json {
         Some(Value::Array(items)) if items.is_empty() => vec![strings::t(Key::NothingToShow).to_string()],
         Some(Value::Array(items)) => items.iter().map(describe).collect(),
-        Some(Value::Object(map)) => match map.get("key").and_then(Value::as_str) {
-            Some(key) => vec![strings::fmt(Key::NewApiKey, &[key])],
-            None => vec![describe(&Value::Object(map))],
+        Some(Value::Object(map)) => match (map.get("key").and_then(Value::as_str), message) {
+            (Some(key), _) => vec![strings::fmt(Key::NewApiKey, &[key])],
+            (None, Some(message)) => vec![message],
+            (None, None) => vec![describe(&Value::Object(map))],
         },
         _ => vec![strings::t(Key::Done).to_string()],
     };

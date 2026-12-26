@@ -52,6 +52,8 @@ JOB_ID_FORMAT: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{16}")
 REQUEST_KEY_FORMAT: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 # The risk of an action that never takes a node's change lock (§5.2).
 READ_RISK: Final[str] = "read"
+# Not an action of the catalogue: the values of one of this node's pick lists, for the primary's page.
+CHOICES: Final[str] = "choices"
 # User-facing text of the hop, in one place and keyed so the translation table can take it in one step.
 HOP_TEXT: Final[dict[str, str]] = {
     "hop.bad_envelope": "The action envelope is not readable.",
@@ -286,7 +288,8 @@ class NodeAdminHop:
         if not isinstance(nonce, str) or not nonce or len(nonce) > NONCE_MAX:
             return cls.hop_refused("bad_envelope")
         known = catalogue.load_catalogue()["actions"]
-        if not scope and envelope["action"] not in known and not cls.hop_step(envelope["action"]):
+        action = envelope["action"]
+        if not scope and action not in known and action != CHOICES and not cls.hop_step(action):
             from dreamference import __version__
 
             return cls.hop_refused("update_node", version=__version__)
@@ -444,6 +447,8 @@ class NodeAdminHop:
         """Whether an action with these inputs changes this node; one this node cannot rate does."""
         from dreamference.admin import catalogue
 
+        if action == CHOICES:
+            return False
         try:
             return (
                 catalogue.effective(str(action), inputs if isinstance(inputs, dict) else {})["risk"]
@@ -546,10 +551,12 @@ class NodeAdminHop:
     @classmethod
     def hop_run(cls, envelope: dict) -> dict:
         """Runs one action through this node's runner, `ragon-admin admin-exec`, as a child process."""
-        request: dict[str, Any] = {
-            "action": envelope["action"],
-            "inputs": envelope.get("inputs", {}),
-        }
+        inputs = envelope.get("inputs", {})
+        request: dict[str, Any] = {"action": envelope["action"], "inputs": inputs}
+        if envelope["action"] == CHOICES:
+            if not isinstance(inputs, dict) or [*inputs] != ["list"]:
+                return cls.hop_refused("bad_envelope")
+            request = {"op": CHOICES, "list": inputs["list"]}
         admin = cls.hop_admin(envelope)
         if admin.get("id") and admin.get("username"):
             request["admin"] = {"id": str(admin["id"]), "username": str(admin["username"])}

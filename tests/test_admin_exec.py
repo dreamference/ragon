@@ -17,7 +17,7 @@ import pytest
 
 from dreamference.admin import catalogue
 from dreamference.admin.backups import AdminBackups
-from dreamference.admin.runner import AdminRunner
+from dreamference.admin.runner import ALWAYS_ON, AdminRunner
 from dreamference.admin.update_power_actions import AdminUpdatePowerActions
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
@@ -104,7 +104,8 @@ def test_t4_every_wired_action_with_no_inputs_matches_the_parser_defaults():
         if required or not AdminRunner.wired(action, {}):
             continue
         try:
-            expected = vars(parser.parse_args(action.split(".")))
+            switches = [f"--{switch}" for switch in ALWAYS_ON.get(action, ())]
+            expected = vars(parser.parse_args([*action.split("."), *switches]))
         except SystemExit:
             continue  # the parser itself needs an argument the catalogue marks optional
         assert vars(AdminRunner.build_namespace(action, {})) == expected, action

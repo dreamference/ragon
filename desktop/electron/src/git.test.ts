@@ -73,6 +73,27 @@ describe("window-side git", () => {
     expect(await git.repositories(parent)).toEqual([path.join(parent, "one")]);
   });
 
+  it("says which repository a folder is in and where, by the disk and not by the spelling (#2804, #2803)", async () => {
+    const root = repo();
+    fs.mkdirSync(path.join(root, "sub", "deep"), { recursive: true });
+    expect(await git.enclosing(root)).toEqual({ root, inside: "" });
+    expect(await git.enclosing(path.join(root, "sub", "deep") + path.sep)).toEqual({ root, inside: "sub/deep" });
+    // Not in one, though there is one below it; and folders that are not there or not named in full.
+    const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-git-parent-")));
+    fs.renameSync(root, path.join(parent, "one"));
+    expect(await git.enclosing(parent)).toBeNull();
+    expect(await git.enclosing(path.join(parent, "gone"))).toBeNull();
+    expect(await git.enclosing("one")).toBeNull();
+    if (process.platform === "win32") {
+      const sub = path.join(parent, "one", "sub");
+      expect(await git.enclosing(sub.toUpperCase())).toEqual({ root: path.join(parent, "one"), inside: "sub" });
+      expect(await git.enclosing(`\\\\?\\${sub}`)).toEqual({ root: path.join(parent, "one"), inside: "sub" });
+    } else {
+      fs.symlinkSync(path.join(parent, "one", "sub"), path.join(parent, "link"));
+      expect(await git.enclosing(path.join(parent, "link", "deep"))).toEqual({ root: path.join(parent, "one"), inside: "sub/deep" });
+    }
+  });
+
   it("shows the Unstaged scope with untracked files, and stages one hunk of two", async () => {
     const root = repo();
     const status = await git.status(root);

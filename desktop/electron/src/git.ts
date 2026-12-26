@@ -279,6 +279,26 @@ export async function repositories(cwd: unknown): Promise<string[]> {
   }
 }
 
+/**
+ * The repository a folder is in and where in it the folder is ("" for its top, `/` between the names), or null when it is in
+ * none. Asked of git and the file system: comparing the two paths as text missed a link, a short name, the verbatim prefix
+ * and Windows' letter case, and cannot know whether a folder there tells its names apart by case (trackers #2804, #2803).
+ */
+export async function enclosing(cwd: unknown): Promise<{ root: string; inside: string } | null> {
+  if (typeof cwd !== "string" || !path.isAbsolute(cwd) || !(await userFs.exists(cwd)) || gitToolsMissing()) return null;
+  const folder = await userFs.realPath(cwd);
+  let top: string;
+  try {
+    top = (await git(folder, ["rev-parse", "--show-toplevel"])).replace(/\r?\n$/, "");
+  } catch {
+    return null;
+  }
+  const root = await userFs.realPath(top);
+  const inside = path.relative(root, folder);
+  if (inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) return null;
+  return { root, inside: inside.split(path.sep).join("/") };
+}
+
 export interface FileStatus {
   path: string;
   /** Index (staged) and work-tree (unstaged) states, git's letters: M, A, D, R, C, U, or "." for none; "?" for untracked. */

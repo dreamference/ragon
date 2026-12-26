@@ -496,6 +496,18 @@ async fn forwarded_forms_carry_the_issuer_and_stay_unhandled() {
     assert_eq!(outcome.forward, Some(vec!["logout".to_string()]));
 }
 
+/// `sessions/..` is folded into the account itself, whose DELETE removes it (tracker #3634).
+#[test]
+async fn a_session_id_that_a_url_folds_is_never_sent() {
+    let (stub, home) = (stub(&[]), tempdir("sessions-dots"));
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    for id in ["..", ".", "../..", "7/..", "%2e%2e", ""] {
+        let (outcome, out) = run("sessions", &["--revoke", id], &stub, &home, "").await;
+        assert_ne!(outcome.code, 0, "{id:?}: {out}");
+    }
+    assert!(!stub.seen.lock().unwrap().iter().any(|r| r.starts_with("DELETE")));
+}
+
 #[test]
 async fn sessions_list_and_revoke_use_the_bearer() {
     let (stub, home) = (stub(&[]), tempdir("sessions"));
@@ -918,6 +930,26 @@ async fn status_json_draws_the_desktop_account_window() {
     let text = doc["text"].as_object().unwrap();
     assert_eq!(text.len(), Key::ALL.len(), "the whole table, every key by name");
     assert!(!out.contains("right") && !doc.to_string().contains("right"), "no password in the document");
+}
+
+/// Two API keys give two marks, the same key the same one, and the document never holds the key: the
+/// desktop window compares the marks before it sends a project's text.
+#[test]
+async fn status_json_marks_the_api_key_without_telling_it() {
+    let (stub, home) = (stub(&[]), tempdir("status-json-key"));
+    let first = commands::status_json(&stub.gate, &home, Lang::En).await;
+    let id = first["primaryId"].as_str().expect("the primary's id").to_string();
+    let mut marks = Vec::new();
+    for key in ["sk-ragon-one", "sk-ragon-two", "sk-ragon-one"] {
+        let auth = json!({ "version": 2, "active": id, "entries": { id.as_str(): { "OPENAI_API_KEY": key } } });
+        std::fs::write(home.join("auth.json"), auth.to_string()).unwrap();
+        let doc = commands::status_json(&stub.gate, &home, Lang::En).await;
+        assert_eq!(doc["apiKey"], json!(true));
+        assert!(!doc.to_string().contains(key), "the key is in the document");
+        marks.push(doc["apiKeyId"].as_str().expect("a mark").to_string());
+    }
+    assert_ne!(marks[0], marks[1]);
+    assert_eq!(marks[0], marks[2]);
 }
 
 /// A gate that does not answer still gives a document and status 0; the desktop app draws "not

@@ -118,6 +118,12 @@ impl Record {
 /// Puts a record, or `VERSION` beside it, in place, whole or not at all, through a new file whose name nothing
 /// has: the folder may be shared, and what is in it is not Ragon's to write over.
 pub fn put(file: &Path, text: &str) -> std::io::Result<()> {
+    put_with_rights_of(file, text, None)
+}
+
+/// [`put`], with the mode, owner and group of the file it replaces, exactly: a private record stays private,
+/// and one that the uninstaller refuses, since others can write it, is not made to look trusted.
+fn put_with_rights_of(file: &Path, text: &str, old: Option<&std::fs::Metadata>) -> std::io::Result<()> {
     let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
         return Err(std::io::ErrorKind::InvalidInput.into());
     };
@@ -125,9 +131,20 @@ pub fn put(file: &Path, text: &str) -> std::io::Result<()> {
     prefix.push(".");
     let mut new = tempfile::Builder::new().prefix(&prefix).tempfile_in(dir)?;
     new.write_all(text.as_bytes())?;
-    // Whatever the umask: the uninstaller reads it, and refuses a record that others can write.
     #[cfg(unix)]
-    new.as_file().set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let made = new.as_file().metadata()?;
+        // The new file is its maker's alone until the mode is set, which is after the owner is.
+        if let Some(old) = old.filter(|old| (old.uid(), old.gid()) != (made.uid(), made.gid())) {
+            std::os::unix::fs::fchown(new.as_file(), Some(old.uid()), Some(old.gid()))?;
+        }
+        // Whatever the umask: the uninstaller reads it, and refuses a record that others can write.
+        let mode = old.map_or(0o644, |old| old.mode() & 0o7777);
+        new.as_file().set_permissions(std::fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = old;
     new.persist(file).map(drop).map_err(|error| error.error)
 }
 
@@ -146,18 +163,37 @@ pub fn begin(record: &Path, lines: &[(&str, String, String)]) -> std::io::Result
 /// there; without one there is none to keep. A file without Ragon's header, or a link, is somebody else's and
 /// stays as it is.
 pub fn note(record: &Path, lines: &[(&str, String, String)]) -> std::io::Result<()> {
+    let Some((_, add)) = noted(record, lines)? else { return Ok(()) };
+    std::fs::OpenOptions::new().append(true).open(record)?.write_all(add.as_bytes())
+}
+
+/// [`begin`] and [`note`] in one step: the record has all of these lines afterwards, or it is as it was, or
+/// not there, when this fails. One that is there keeps its mode, owner and group.
+pub fn begin_and_note(record: &Path, first: &[(&str, String, String)], lines: &[(&str, String, String)]) -> std::io::Result<()> {
+    let old = match std::fs::symlink_metadata(record) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return begin(record, &[first, lines].concat()),
+        old => old?,
+    };
+    match noted(record, lines)? {
+        Some((text, add)) => put_with_rights_of(record, &(text + &add), Some(&old)),
+        None => Ok(()),
+    }
+}
+
+/// The text of a record that is there, and what [`note`] adds to it; `None` where it adds nothing.
+fn noted(record: &Path, lines: &[(&str, String, String)]) -> std::io::Result<Option<(String, String)>> {
     let text = match std::fs::symlink_metadata(record) {
         Ok(meta) if meta.is_file() => std::fs::read(record)?,
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
-    if std::str::from_utf8(&text).map_or(true, |text| Record::parse(text).is_err()) {
-        return Ok(());
-    }
+    let Some(text) = String::from_utf8(text).ok().filter(|text| Record::parse(text).is_ok()) else {
+        return Ok(None);
+    };
     // A line that was cut short is ended, so that it does not run into the next one.
-    let mut add = if text.ends_with(b"\n") { String::new() } else { "\n".to_string() };
+    let mut add = if text.ends_with('\n') { String::new() } else { "\n".to_string() };
     add.extend(lines.iter().map(|(kind, value, path)| format!("{kind}\t{value}\t{path}\n")));
-    std::fs::OpenOptions::new().append(true).open(record)?.write_all(add.as_bytes())
+    Ok(Some((text, add)))
 }
 
 /// Writes the record of an unpacked engine folder into it.
@@ -250,6 +286,25 @@ mod tests {
             note(&path, &[("file", "b".to_string(), "bin/ragon".to_string())]).unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), text);
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_record_begun_and_noted_in_one_step_reads_as_in_two() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        let first = [("older", "-".to_string(), "bin".to_string())];
+        let new = [("file", "b".to_string(), "bin/ragon".to_string())];
+        for before in [None, Some(format!("{HEADER}\nfile\ta\tbin/ragon\nfile\tcut sh")), Some("another package's\n".into())] {
+            for path in [&one, &two] {
+                let _ = std::fs::remove_file(path);
+                if let Some(text) = &before {
+                    std::fs::write(path, text).unwrap();
+                }
+            }
+            begin_and_note(&one, &first, &new).unwrap();
+            begin(&two, &first).and_then(|()| note(&two, &new)).unwrap();
+            assert_eq!(std::fs::read_to_string(&one).unwrap(), std::fs::read_to_string(&two).unwrap(), "{before:?}");
         }
     }
 

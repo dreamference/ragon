@@ -83,6 +83,7 @@ export type FromView =
   | { type: "context-menu"; x: number; y: number; editable: boolean; selection: string }
   /** Window-side git (git.ts): the review pane, commit, push and the pull-request page. */
   | { type: "git/repos"; cwd: string }
+  | { type: "git/enclosing"; cwd: string }
   | { type: "git/missing" }
   | { type: "git/status"; root: string }
   | { type: "git/diff"; root: string; scope: "unstaged" | "staged" | "commit" | "branch"; commit?: string | null }
@@ -95,7 +96,7 @@ export type FromView =
   | { type: "git/push"; root: string; force: boolean; thread: string | null }
   | { type: "git/pull-request"; root: string; thread: string | null }
   /** Managed worktrees and hand-off (worktree.ts); `root` is the worktree root from the agent's config. */
-  | { type: "worktree/create"; sourceCwd: string; base: string | null; withChanges: boolean; root: string | null }
+  | { type: "worktree/create"; sourceCwd: string; base: string | null; withChanges: boolean; root: string | null; permanent?: boolean }
   | { type: "worktree/bind"; checkout: string; thread: string }
   | { type: "worktree/list"; sourceCwd: string; root: string | null }
   | { type: "worktree/remove"; sourceCwd: string; checkout: string; root: string | null; snapshot: string | null }
@@ -207,6 +208,7 @@ export type FromView =
   | { type: "mcpb/list" }
   /** A link's folder checked, and a project's origin remote (DESKTOP §16 B19). */
   | { type: "folder/check"; dir: string }
+  | { type: "folder/same"; dir: string; others: string[] }
   | { type: "git/origin"; dir: string }
   /** Undo in the plain Work view (desk-undo.ts, DESK_WORK §6.3): `ragon desk undo` run by the window, never through the server. */
   | { type: "desk/undo-list"; dir: string }

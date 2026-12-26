@@ -157,8 +157,10 @@ class AccountLifecycle:
         if user["service"]:
             raise AccountsError(self.text("lifecycle.service", name=user["username"]))
         uid = user["user_id"]
+        # The removal ends a provider suspension; its time goes with the bindings, whose 30 days run on.
+        since = self.store.provider_suspended_since(uid)
         bound = [
-            [row["chat_kind"], row["chat_identity"], row["created"]]
+            [row["chat_kind"], row["chat_identity"], row["created"], since]
             for row in self.store.db.execute(
                 "SELECT chat_kind, chat_identity, created FROM bindings WHERE user_id = ?", (uid,)
             )
@@ -209,7 +211,9 @@ class AccountLifecycle:
             raise AccountsError(self.text("lifecycle.name_taken", name=row["username"]))
         uid = row["user_id"]
         self.store.db.execute("UPDATE users SET removed = NULL WHERE user_id = ?", (uid,))
-        for kind, identity, created in json.loads(row["bindings"]):
+        for kind, identity, created, *since in json.loads(row["bindings"]):
+            if since and since[0] and self.store.suspension_over(since[0], self.clock()):
+                continue
             self.store.db.execute(
                 "INSERT OR IGNORE INTO bindings VALUES (?, ?, ?, ?)", (kind, identity, uid, created)
             )
@@ -235,7 +239,7 @@ class AccountLifecycle:
         bound = json.loads(row["bindings"])
         if not bound or self.send is None:
             raise AccountsError(self.text("lifecycle.export_no_chat", name=row["username"]))
-        kind, identity, _ = bound[0]
+        kind, identity, *_ = bound[0]
         token = secrets.token_urlsafe(32)
         self.store.db.execute(
             "INSERT INTO lifecycle_exports (token_hash, user_id, expires) VALUES (?, ?, ?)",

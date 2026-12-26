@@ -26,6 +26,8 @@ pub struct Machine {
     pub stores: std::result::Result<BTreeMap<String, String>, String>,
     /// The format of `accounts.db` once the services have stopped, if it changes until then.
     pub store_after_stop: Option<String>,
+    /// A file that is damaged once the services have stopped, when everything was looked at already.
+    pub damaged_after_stop: Option<PathBuf>,
     pub job: Option<String>,
     pub guards: std::result::Result<(), String>,
     /// Whether every start asks the record, and whether the old paths are closed.
@@ -35,6 +37,8 @@ pub struct Machine {
     pub no_rules: Option<String>,
     pub fence: std::result::Result<(), String>,
     pub can_set_up: std::result::Result<(), String>,
+    /// How the path ends that somebody other than an administrator can write.
+    pub theirs: Option<&'static str>,
     pub boots: u32,
     /// The boot cannot be told from another one.
     pub nameless: bool,
@@ -193,10 +197,12 @@ impl Machine {
                 .into(),
             stores: Ok(BTreeMap::from([("accounts.db".into(), "7".into())])),
             store_after_stop: None,
+            damaged_after_stop: None,
             job: None,
             guards: Ok(()),
             fence: Ok(()),
             can_set_up: Ok(()),
+            theirs: None,
             boots: fs::read_to_string(root.join("boots")).map_or(1, |boots| boots.parse().unwrap()),
             nameless: false,
             now: Some(1_000_000),
@@ -308,10 +314,19 @@ impl Machine {
     }
 
     pub fn update(&mut self, enabled: bool, version: &str) -> Result<Outcome> {
+        let service = self.root.join(format!("new-in-{version}.service"));
+        self.update_with_service(enabled, version, service)
+    }
+
+    pub fn update_with_service(
+        &mut self,
+        enabled: bool,
+        version: &str,
+        service: PathBuf,
+    ) -> Result<Outcome> {
         let source = self.unpack(version);
         let launch = self.launch(version);
         let bridge = self.root.join("bridge.json");
-        let service = self.root.join(format!("new-in-{version}.service"));
         let layout = self.layout.clone();
         Engine {
             layout: &layout,
@@ -663,8 +678,11 @@ impl Host for Machine {
     fn needs_administrator(&self) -> bool {
         true
     }
-    fn trusted(&self, _path: &Path) -> Result<()> {
-        Ok(())
+    fn trusted(&self, path: &Path) -> Result<()> {
+        match self.theirs {
+            Some(name) if path.ends_with(name) => Err(format!("a user can write {name}")),
+            _ => Ok(()),
+        }
     }
     fn guards(&self) -> Result<()> {
         assert!(self.guarded, "asked before the starts were guarded");
@@ -778,6 +796,9 @@ impl Host for Machine {
         self.open = false;
         if let (Some(format), Ok(stores)) = (&self.store_after_stop, &mut self.stores) {
             stores.insert("accounts.db".into(), format.clone());
+        }
+        if let Some(path) = self.damaged_after_stop.take() {
+            fs::write(path, "damaged").unwrap();
         }
         self.effect("stopped");
         Ok(())

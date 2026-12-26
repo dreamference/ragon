@@ -839,6 +839,7 @@
   "admin.nodes.moveText.lost": "لم تجب {from} منذ خمس دقائق؛ كان النقل جاريا عند آخر ردّ منها. افتح وضع الإدارة على {to} لمعرفة كيف انتهى، أو على {from} إذا كانت ما تزال العُقدة الأساسية.",
   "admin.nodes.moveText.jobEnded": "انتهت مهمة النقل ({state}) دون جواب.",
   "admin.nodes.moveText.failed": "لم تقبل العُقدة الأساسية الطلب.",
+  "admin.nodes.moveText.copyFailed": "فشل النسخ. تم تحديد السطر؛ انسخه يدوياً.",
   "admin.placement.placementText.admin.placement.recent": "أين ذهبت المهامّ الأخيرة",
   "admin.placement.placementText.admin.placement.accepts": "تتقبّل الجلسات",
   "admin.placement.placementText.admin.placement.reserved": "محجوز لـ",

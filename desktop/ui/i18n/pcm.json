@@ -839,6 +839,7 @@
   "admin.nodes.moveText.lost": "{from} no answer for five minutes; the move still dey run when am last answer. Open Admin mode for {to} so you go see how am finish, or for {from} if am still dey primary.",
   "admin.nodes.moveText.jobEnded": "The move job end ({state}) with no answer.",
   "admin.nodes.moveText.failed": "The primary no accept the request.",
+  "admin.nodes.moveText.copyFailed": "Copy no work. We don highlight the line; copy am with hand.",
   "admin.placement.placementText.admin.placement.recent": "Where the recent tasks go",
   "admin.placement.placementText.admin.placement.accepts": "Dey accept sessions",
   "admin.placement.placementText.admin.placement.reserved": "Dey reserve for",

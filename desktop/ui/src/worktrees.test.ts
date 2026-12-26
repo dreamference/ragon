@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { WorktreeLink } from "./prefs";
 import type { Thread } from "./protocol/v2/Thread";
 import { initialState, projects, reduce } from "./store";
-import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, DEFAULT_KEEP, defaultCheckout, projectFolder, protectedOwners, repoRoot, turnCwd, worktreeSettings } from "./worktrees";
+import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, DEFAULT_KEEP, defaultCheckout, projectFolder, protectedOwners, turnCwd, worktreeSettings } from "./worktrees";
 
 const link: WorktreeLink = {
   checkout: "/home/u/.ragon/worktrees/ab12/app", cwd: "/home/u/.ragon/worktrees/ab12/app/src",
@@ -23,25 +23,6 @@ describe("worktree threads", () => {
     // Windows folders: a hand-off moves a turn in a subfolder to the same subfolder of the local checkout.
     expect(carry("C:\\wt\\ab12\\app\\src", "C:\\wt\\ab12\\app", "C:\\src\\app")).toBe("C:\\src\\app\\src");
     expect(carry("C:\\wt\\ab12\\app2\\src", "C:\\wt\\ab12\\app", "C:\\src\\app")).toBe("C:\\wt\\ab12\\app2\\src");
-  });
-
-  it("find the repository a folder is in from git's roots, on Windows too", () => {
-    expect(repoRoot("/w/app", ["/w/app"])).toBe("/w/app");
-    expect(repoRoot("/w/app/web", ["/w/app"])).toBe("/w/app");
-    expect(repoRoot("/w/app2", ["/w/app"])).toBeNull();
-    expect(repoRoot("C:\\w\\app\\web", ["C:\\w\\app"])).toBe("C:\\w\\app");
-    expect(repoRoot("/w/app", [])).toBeNull();
-    // A chat saved with the mixed spelling, and a folder written with forward slashes, on Windows.
-    expect(repoRoot("D:\\p/Documents/Ragon", ["D:\\p\\Documents\\Ragon"])).toBe("D:\\p\\Documents\\Ragon");
-    expect(repoRoot("D:/p/app/web", ["D:\\p\\app"])).toBe("D:\\p\\app");
-    expect(repoRoot("D:/p/app2", ["D:\\p\\app"])).toBeNull();
-    // Windows does not tell folders apart by case: git's root may differ from the folder only in it (#2561).
-    expect(repoRoot("d:\\P\\documents\\ragon\\web", ["D:\\p\\Documents\\Ragon"])).toBe("D:\\p\\Documents\\Ragon");
-    expect(repoRoot("D:\\p\\Documents\\RAGON2", ["D:\\p\\Documents\\Ragon"])).toBeNull();
-    // Elsewhere case matters, and a backslash is part of a name.
-    expect(repoRoot("/w/App", ["/w/app"])).toBeNull();
-    // Elsewhere a backslash is part of a name.
-    expect(repoRoot("/w\\app", ["/w/app"])).toBeNull();
   });
 
   it("are listed under the project they were started for", () => {
@@ -65,6 +46,8 @@ describe("worktree threads", () => {
     expect(cleanupVictims(entries, 3, new Set(), [], null)).toEqual(["/w/1", "/w/2"]);
     expect(cleanupVictims(entries, 3, new Set(["t1"]), ["/w/2"], null)).toEqual(["/w/3", "/w/4"]);
     expect(cleanupVictims(entries, 5, new Set(), [], null)).toEqual([]);
+    // Marked permanent on disk, with no preference that says so (#4000).
+    expect(cleanupVictims([{ ...entries[0], permanent: true }, ...entries.slice(1)], 3, new Set(), [], null)).toEqual(["/w/2", "/w/3"]);
     expect(cleanupVictims(entries, 4, new Set(), [], "/w/1")).toEqual(["/w/2"]);
     // A pinned thread's worktree is kept like a running or shown one's (§9.3).
     expect([...protectedOwners(["t1"], "t2", ["t3"])].sort()).toEqual(["t1", "t2", "t3"]);

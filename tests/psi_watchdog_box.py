@@ -1,7 +1,9 @@
 """Run explicitly on a disposable Linux Docker host.
 
-`python3 tests/psi_watchdog_box.py all` runs every case below one after the other, ends within
-20 minutes and leaves nothing behind. One case: `direct` or `socket`, with these options. With
+`python3 tests/psi_watchdog_box.py all` runs the cases below that the caller may run, one after the
+other, ends within 20 minutes and leaves nothing behind. Run it twice, not at the same time: as an
+ordinary user with access to Docker for the `socket` cases, and as root, which alone may kill a
+container's cgroup, for the `direct` ones. One case: `direct` or `socket`, with these options. With
 `--restart unless-stopped` the target gets the model server's restart policy, and the proof then
 watches for 60 s that it stays down and that a second container beside it is untouched. With
 `--name moved` the second container has taken the target's name before the trip.
@@ -13,7 +15,7 @@ stall and comes back in it; after the recovery a second stall kills the target.
 `socket --name pressed`: the name has moved and the pressure is there before the guard starts.
 `socket --name unrecorded`: the same without the record that a server start leaves; nothing is stopped.
 
-Requires cgroup v2 with PSI, local Docker access as an unprivileged user, and the
+Requires cgroup v2 with PSI, kernel 5.14 or later, local access to a rootful Docker, and the
 python:3.12-slim image already present. Run this proof outside the normal pytest suite.
 """
 
@@ -110,16 +112,18 @@ def _verify_kill(
         on_trip=lambda *trip: trips.append(trip),
     )
     # Healthy samples find the cgroup.
-    with patch.object(module, "PSI_MEMORY_PATH", str(_own_pressure(module, container_id))):
+    with patch.object(
+        module, "PSI_MEMORY_PATH", str(_own_cgroup(container_id) / "memory.pressure")
+    ):
         for _ in range(2 * STARTUP_TIMEOUT):
             watchdog._sample(None)
-            if watchdog._cgroup_procs is not None:
+            if watchdog._cgroup is not None:
                 break
             time.sleep(0.5)
-    assert watchdog._cgroup_procs is not None, "watchdog could not resolve the container cgroup"
-    assert watchdog._direct_kill_ok is direct, "unexpected signal permissions"
+    assert watchdog._cgroup is not None, "watchdog could not resolve the container cgroup"
+    assert watchdog._direct_kill_ok is direct, "unexpected permission to kill the cgroup"
     assert watchdog._container_id == container_id
-    cgroup = Path(watchdog._cgroup_procs).parent
+    cgroup = Path(watchdog._cgroup)
     pids = {int(pid) for pid in (cgroup / "cgroup.procs").read_text().split()}
     assert len(pids) == 2, pids
     assert watchdog._look_up(name) == (container_id, name)
@@ -128,17 +132,21 @@ def _verify_kill(
         _docker("rename", f"{name}-bystander", name)
     assert (cgroup / "memory.max").read_text().strip() == str(MEMORY_LIMIT)
 
-    # Audit without replacing kill or Docker calls. The fast kill path needs no process spawn.
+    # Audit without replacing kill or Docker calls. The fast kill path needs no process spawn, and
+    # no path sends a signal to a number.
     spawns = []
-    signals = set()
+    opened = []
+    signals = []
 
     def audit(event, args):
         # The event first: looking for the thread's name raises one of its own.
-        if event in ("subprocess.Popen", "os.kill") and current_name() == "psi-watchdog":
+        if event in ("subprocess.Popen", "os.kill", "open") and current_name() == "psi-watchdog":
             if event == "subprocess.Popen":
-                spawns.append((args[1], frozenset(signals)))
-            if event == "os.kill" and args[1] == signal.SIGKILL:
-                signals.add(args[0])
+                spawns.append((args[1], len(opened)))
+            if event == "os.kill":
+                signals.append(args)
+            if event == "open" and str(args[0]).endswith("/cgroup.kill"):
+                opened.append(args[0])
 
     sys.addaudithook(audit)
     elapsed = _wait_for_kill(module, cgroup, watchdog, container)
@@ -148,11 +156,12 @@ def _verify_kill(
         f"container exited without a successful watchdog trip "
         f"(tripped={watchdog.tripped}, killed={watchdog.killed}, spawns={spawns})"
     )
-    assert signals == (pids if direct else set()), signals
-    # After direct SIGKILLs, the watchdog may use the CLI to clear the restart policy, more than once.
+    assert signals == [], signals
+    assert opened == ([str(cgroup / "cgroup.kill")] if direct else []), opened
+    # After the direct kill, the watchdog may use the CLI to clear the restart policy, more than once.
     assert watchdog._container_id == container_id
     update = ["docker", "update", "--restart=no", container_id]
-    allowed_update = (update, frozenset(pids))
+    allowed_update = (update, 1)
     assert all(direct and spawn == allowed_update for spawn in spawns), spawns
     # Docker may already have removed the empty scope.
     with contextlib.suppress(FileNotFoundError):
@@ -187,13 +196,11 @@ def _unharmed(*containers: str) -> Callable[[str], None]:
     return check
 
 
-def _own_pressure(module, container_id: str) -> Path:
-    """The container's own pressure file. The host's also shows other work and the case before."""
-    return next(
-        path
-        for template in module.CGROUP_PROCS_CANDIDATES
-        if (path := Path(template.format(id=container_id)).with_name("memory.pressure")).exists()
-    )
+def _own_cgroup(container_id: str) -> Path:
+    """The container's cgroup folder as the kernel names it."""
+    pid = _docker("inspect", "--format", "{{.State.Pid}}", container_id)
+    own = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").strip()  # "0::/the/folder"
+    return Path("/sys/fs/cgroup") / own.removeprefix("0::/")
 
 
 class _Stage:
@@ -204,7 +211,7 @@ class _Stage:
         self.client = client
         self.asked, self.answer = threading.Event(), threading.Event()
         self._run = subprocess.run
-        self.pressure = _own_pressure(module, target)
+        self.pressure = _own_cgroup(target) / "memory.pressure"
 
     def run(self, argv, **kwargs):
         """Stands in for `subprocess.run`: Docker's own answer, from before the name moves."""
@@ -378,7 +385,6 @@ def _run(module, direct: bool, restart: str, naming: str = "known") -> None:
     records = Path(os.environ["HOME"]) / ".local/state/ragon/containers"
     records.mkdir(mode=0o700, parents=True, exist_ok=True)
     record, beside = records / f"{name}.cid", records / f"{name}-bystander.cid"
-    user = f"{os.getuid()}:{os.getgid()}" if direct else "0:0"
     backing = _prepare_backing_file()
     bystander = _docker(
         "run",
@@ -416,7 +422,7 @@ def _run(module, direct: bool, restart: str, naming: str = "known") -> None:
             f"--memory={MEMORY_LIMIT}",
             f"--memory-swap={MEMORY_LIMIT}",
             "--user",
-            user,
+            "0:0",
             "python:3.12-slim",
             "python",
             "-u",
@@ -451,16 +457,21 @@ def _run(module, direct: bool, restart: str, naming: str = "known") -> None:
 if __name__ == "__main__":
     if sys.flags.optimize:
         raise SystemExit("Run with Python assertions enabled.")
-    if sys.platform != "linux" or os.getuid() == 0:
-        raise SystemExit("Use unprivileged Linux with cgroup v2.")
+    if sys.platform != "linux":
+        raise SystemExit("Use Linux with cgroup v2.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kill_path", choices=("direct", "socket", "all"))
     parser.add_argument("--restart", choices=("no", "unless-stopped"), default="no")
     parser.add_argument("--name", choices=("known", "moved", *UNCERTAIN), default="known")
     args = parser.parse_args()
+    own_path = "direct" if os.getuid() == 0 else "socket"
+    if args.kill_path not in ("all", own_path):
+        parser.error("direct needs root, socket an ordinary user")
     if args.name in UNCERTAIN and args.kill_path == "direct":
         parser.error(f"{args.name} is about the socket's path")
-    cases = CASES if args.kill_path == "all" else ((args.kill_path, args.restart, args.name),)
+    cases = ((args.kill_path, args.restart, args.name),)
+    if args.kill_path == "all":
+        cases = tuple(case for case in CASES if case[0] == own_path)
     # Each ends the case by an error, so that its containers are removed.
     for number in (signal.SIGALRM, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, _over)

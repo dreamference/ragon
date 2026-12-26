@@ -1237,6 +1237,8 @@ export function createMessageHandler({
         if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
         return git.repositories(message.cwd);
       }
+      case "git/enclosing":
+        return git.enclosing(message.cwd);
       case "git/missing":
         return git.gitToolsMissing();
       case "git/status":
@@ -1287,7 +1289,7 @@ export function createMessageHandler({
       }
       case "worktree/create": {
         const root = worktreeRoot(message.root);
-        return worktree.create({ sourceCwd: await folder(message.sourceCwd), base: message.base, withChanges: Boolean(message.withChanges), worktreeRoot: root });
+        return worktree.create({ sourceCwd: await folder(message.sourceCwd), base: message.base, withChanges: Boolean(message.withChanges), worktreeRoot: root, permanent: message.permanent === true });
       }
       case "worktree/bind":
         return worktree.bindThread(await git.checkRoot(message.checkout), message.thread);
@@ -1487,6 +1489,8 @@ export function createMessageHandler({
       case "folder/check":
         // A link's folder (DESKTOP §16 B19): taken only when it is an absolute folder that exists.
         return folder(message.dir).then(() => true, () => false);
+      case "folder/same":
+        return userFs.sameFolders(message.dir, message.others);
       case "git/origin": {
         // The open projects' remotes, compared with a link's `originUrl` (DESKTOP §16 B19); asked only when a link names one.
         const root = await git.checkRoot(message.dir).catch(() => null);
