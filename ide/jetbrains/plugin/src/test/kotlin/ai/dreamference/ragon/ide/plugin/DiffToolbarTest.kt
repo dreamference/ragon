@@ -79,9 +79,12 @@ class DiffToolbarTest {
         fun asks(vararg more: Pair<String, Any?>) = mapOf("id" to 7, "method" to "item/fileChange/requestApproval", "params" to ids + more)
 
         /** The windows the card's "Open diff" opens. */
-        fun open(): List<DiffRequest> {
+        fun open(item: String = "i1"): List<DiffRequest> = openable(item).also { assertTrue(it.isNotEmpty()) }
+
+        /** The same where there may be nothing to show. */
+        fun openable(item: String): List<DiffRequest> {
             windows.opened.clear()
-            assertTrue(service.openDiff(approvals, "t1", "u1", "i1"))
+            assertEquals(service.openDiff(approvals, "t1", "u1", item), windows.opened.isNotEmpty())
             return windows.opened.toList()
         }
     }
@@ -127,6 +130,9 @@ class DiffToolbarTest {
             dir.deleteRecursively()
         }
     }
+
+    /** The request 7 is over: one that comes later under the number is a new question. */
+    private val resolved = mapOf("method" to "serverRequest/resolved", "params" to mapOf("requestId" to 7))
 
     private fun toolbar(window: DiffRequest): List<AnAction> = window.getUserData(DiffUserDataKeys.CONTEXT_ACTIONS).orEmpty()
     private fun label(action: AnAction) = action.templatePresentation.text
@@ -185,9 +191,9 @@ class DiffToolbarTest {
             "another change list" to changes("a.txt", "b.txt"),
             "the same request again" to asks(),
             "a request that cannot be read" to (asks() + ("params" to emptyMap<String, Any?>())),
-            "resolved by the server" to mapOf("method" to "serverRequest/resolved", "params" to mapOf("requestId" to 7)),
+            "resolved by the server" to resolved,
         )) {
-            server(changes("a.txt"), asks())
+            server(resolved, changes("a.txt"), asks())
             val window = open().single()
             val accept = action(window, "accept")
             assertTrue(enabled(accept), name)
@@ -209,12 +215,74 @@ class DiffToolbarTest {
         fun moves(from: String, to: String) = mapOf("method" to "item/started", "params" to ids + ("item" to mapOf("type" to "fileChange", "id" to "i1",
             "status" to "inProgress", "changes" to listOf(change(from) + ("kind" to mapOf("type" to "update", "move_path" to to))))))
         for ((name, list) in listOf("the file" to changes("a.txt"), "only the new name" to moves("${project.basePath}/one/a.txt", "b.txt"))) {
-            server(worksIn("one"), list, asks())
+            server(resolved, worksIn("one"), list, asks())
             val old = open().single()
             assertTrue(enabled(action(old, "accept")), name)
             server(worksIn("two"))
             assertFalse(enabled(action(old, "accept")), name)
             for (key in listOf("accept", "decline")) press(action(old, key))
+        }
+        val now = action(open().single(), "accept")
+        assertTrue(enabled(now))
+        press(now)
+        waitFor("the answer") { sent().isNotEmpty() }
+        assertEquals(Json.stringify(listOf(answer("accept"))), Json.stringify(sent()))
+    }
+
+    /** News that leaves the text of the window as it is and takes away what an approval needs. */
+    @Test fun acceptGoesOffInAWindowWhoseFactsCannotBeRead() = inTheIde {
+        val base = project.basePath!!
+        fun thread(cwd: Any?) = mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "t1", "cwd" to cwd)))
+        fun settings(cwd: Any?) = mapOf("method" to "thread/settings/updated", "params" to mapOf("threadId" to "t1", "threadSettings" to mapOf("cwd" to cwd)))
+        fun item(vararg other: Pair<String, Any?>): Map<String, Any?> {
+            val started = changes("a.txt")
+            val item = Json.asObject(Json.asObject(started["params"])!!["item"])!! + other
+            return started + ("params" to ids + ("item" to item))
+        }
+        val news = listOf(
+            "a folder outside the project" to thread("/elsewhere"), "a folder that is no text" to thread(7),
+            "a folder outside the project, settings" to settings("/elsewhere"), "no folder, settings" to settings(null),
+            "a state that is not known" to item("status" to "applied"), "no state" to item("status" to null),
+            "failed" to item("status" to "failed"), "declined" to item("status" to "declined"),
+            "another kind" to item("type" to "agentMessage"), "no kind" to item("type" to null),
+            "the end of the turn" to mapOf("method" to "turn/completed", "params" to mapOf("threadId" to "t1", "turn" to mapOf("id" to "u1"))),
+        )
+        for ((n, case) in news.withIndex()) {
+            val (name, message) = case
+            // An item of its own: one that ended does not begin again.
+            fun own(m: Map<String, Any?>): Map<String, Any?> {
+                val params = Json.asObject(m["params"])!!
+                val item = Json.asObject(params["item"])
+                return m + ("params" to params + (if ("itemId" in params) mapOf("itemId" to "i$n") else emptyMap()) +
+                    (if (item != null) mapOf("item" to item + ("id" to "i$n")) else emptyMap()))
+            }
+            server(thread(base), own(changes("a.txt")), own(asks()))
+            val old = open("i$n").single()
+            assertTrue(enabled(action(old, "accept")), name)
+            server(own(message))
+            assertFalse(enabled(action(old, "accept")), name)
+            press(action(old, "accept"))
+            assertTrue(openable("i$n").none { Messages.text("accept") in labels(it) }, "$name, a window opened now")
+        }
+        // Good again with a folder that can be read, and what was sent is only this.
+        server(thread("/elsewhere"), changes("a.txt"), asks() + ("id" to 8), settings(base))
+        val now = action(open().single(), "accept")
+        assertTrue(enabled(now))
+        press(now)
+        waitFor("the answer") { sent().isNotEmpty() }
+        assertEquals(Json.stringify(listOf(answer("accept") + ("id" to 8L))), Json.stringify(sent()))
+    }
+
+    @Test fun aWindowOfAnEarlierSessionAnswersNothing() = inTheIde {
+        server(changes("a.txt"), asks())
+        val old = open().single()
+        val session = approvals
+        service.restart()
+        // The stand-in tells the new session all it told the first: the same request, by the same number.
+        waitFor("the new session") { service.approvals.let { it != null && it !== session && it.pendingFileApprovals().isNotEmpty() } }
+        for (key in listOf("accept", "decline")) {
+            assertFalse(enabled(action(old, key)), key)
+            press(action(old, key))
         }
         val now = action(open().single(), "accept")
         assertTrue(enabled(now))
