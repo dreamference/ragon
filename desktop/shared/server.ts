@@ -8,7 +8,7 @@ import { spawn, spawnSync, type ChildProcessWithoutNullStreams, type ExecFileExc
 import readline from "node:readline";
 import { StringDecoder } from "node:string_decoder";
 
-import { lead, NOT_HELD, type Outcome } from "./leader";
+import { lead, MAY_HAVE_RUN, NOT_HELD, type Outcome, type Ran } from "./leader";
 
 /** How to start the file: the desktop app wraps a `.cmd` for Windows; the default runs it as it is. */
 export type Launcher = (file: string, args: string[]) => { file: string; args: string[]; shell: boolean };
@@ -87,6 +87,28 @@ export interface TimedOptions {
   maxBuffer?: number;
   /** "ignore" gives the program an empty input. */
   stdin?: "pipe" | "ignore";
+  /** A sentence that names what to look at where the command may have run without its result. */
+  look?: string;
+}
+
+/** The `look` of a command that only reads. */
+export const ONLY_READS = "It only reads, so it changed nothing.";
+
+/** An error of `execTimed`; `ran` is set where the command's own end did not arrive, and says what is known of it. */
+export type TimedError = ExecFileException & { ran?: Ran };
+
+/** The code of the error where Windows did not hold the command up to its end. */
+const LOST = { no: "ERR_NOT_HELD", maybe: "ERR_MAY_HAVE_RUN", yes: "ERR_LEFT_ENDED" } as const;
+
+/**
+ * What to tell the user of a call whose own end did not arrive, on one line; null where it did, and the
+ * command's own words count. What it printed until then may read like a success, so only the last line
+ * of its errors is passed on, after ours.
+ */
+export function resultLost(error: TimedError | null, stderr: string): string | null {
+  if (!error?.ran) return null;
+  const printed = stderr.trim().split("\n").pop()!.trim();
+  return error.message + (printed ? ` It had printed: ${printed}` : "");
 }
 
 /**
@@ -96,41 +118,47 @@ export interface TimedOptions {
  * A run past the limit always answers with an error that has `killed` set; a run that ends in time leaves
  * what it started alone. A program that left the group (`setsid`) or had a service start another is not
  * reached. Where Windows will not hold the program in a job, it is not started: the error has the code
- * `ERR_NOT_HELD` and says what to do. Nothing is ever started a second time.
+ * `ERR_NOT_HELD` and says what to do. Where the hold is lost later, the code is another one, and the error
+ * says what to look at (`look`), not to try again. Nothing is ever started a second time.
  */
 export function execTimed(
   file: string,
   args: readonly string[],
   options: TimedOptions,
-  callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
+  callback: (error: TimedError | null, stdout: string, stderr: string) => void,
 ): void {
-  const { timeout, maxBuffer = 1 << 20, stdin = "pipe", shell, windowsHide, cwd, env } = options;
+  const { timeout, maxBuffer = 1 << 20, stdin = "pipe", look = "Look at what it was meant to change.", shell, windowsHide, cwd, env } = options;
   const out = { stdout: "", stderr: "" };
   let endAll = (): void => undefined;
   let running = false;
   let failure: ExecFileException | null = null;
   let answered = false;
 
-  const answer = (error: ExecFileException | null) => {
+  const answer = (error: TimedError | null) => {
     if (answered) return;
     answered = true;
     clearTimeout(timer);
     callback(error, out.stdout, out.stderr);
+  };
+  /** The error of a run we ended ourselves, with what is known of the command by then. */
+  const cut = (error: ExecFileException, ran: "no" | "maybe") => {
+    error.message += ran === "no" ? ": the command had not started" : `: the command was ended, and may have done all of its work or only a part. ${look}`;
+    answer(Object.assign(error, { ran }));
   };
   const giveUp = (error: ExecFileException) => {
     if (failure || answered) return;
     failure = error;
     clearTimeout(timer);
     endAll();
-    if (!running) return answer(error);
+    if (!running) return cut(error, "no");
     // The leader's end answers. One that Windows or a stuck disk holds back must not delay the caller for ever.
-    setTimeout(() => answer(error), 5000).unref();
+    setTimeout(() => { if (!answered) cut(error, "maybe"); }, 5000).unref();
   };
   const timer = setTimeout(() => giveUp(Object.assign(new Error(`no answer within ${timeout} ms`), { killed: true })), timeout);
-  const notStarted = (code: string) => answer(Object.assign(new Error(`spawn ${file} ${code}`), { code, syscall: `spawn ${file}`, path: file }));
-  const notHeld = (message: string) => answer(Object.assign(new Error(message), { code: "ERR_NOT_HELD", path: file }));
-  const ended = ({ code, signal, failed, unheld }: Outcome) => {
-    if (unheld) return notHeld(unheld);
+  const notStarted = (code: string) => answer(Object.assign(new Error(`spawn ${file} ${code}`), { code, syscall: `spawn ${file}`, path: file, ran: "no" as const }));
+  const lose = (ran: Ran, why: string) => answer(Object.assign(new Error(ran === "no" ? why : `${why} ${look}`), { code: LOST[ran], path: file, ran }));
+  const ended = ({ code, signal, failed, lost }: Outcome) => {
+    if (lost) return lose(lost.ran, lost.why);
     if (failed) return notStarted(failed);
     if (code === 0 && signal === null) return answer(null);
     const command = [file, ...args].join(" ");
@@ -144,7 +172,7 @@ export function execTimed(
   } catch (error) {
     // Node throws where the system's refusal has no name of its own, such as a policy's.
     const refused = windows && (error as NodeJS.ErrnoException).code !== "ERR_INVALID_ARG_VALUE";
-    return void setImmediate(() => (refused ? notHeld(NOT_HELD) : answer(error as ExecFileException)));
+    return void setImmediate(() => (refused ? lose("no", NOT_HELD) : answer(error as ExecFileException)));
   }
   if (!led) return void setImmediate(notStarted, "ENOENT");
   const { child, release, end, outcome } = led;
@@ -172,15 +200,20 @@ export function execTimed(
   }
   child.once("error", (error: ExecFileException) => {
     running = false;
-    if (failure) return answer(failure);
+    // Node also says so where it cannot end the child: only one without a process id did not start.
+    const ran = child.pid === undefined ? "no" : "maybe";
+    if (answered) return;
+    if (failure) return cut(failure, ran);
     // The program is known to be there: it is the leader that Windows does not start.
-    if (windows) return notHeld(NOT_HELD);
+    if (windows) return lose(ran, ran === "no" ? NOT_HELD : MAY_HAVE_RUN);
     answer(error);
   });
   child.once("close", (code, signal) => {
     running = false;
-    if (failure) return answer(failure);
-    ended(outcome(code, signal));
+    if (answered) return;
+    const end = outcome(code, signal);
+    if (failure) return cut(failure, end.failed || end.lost?.ran === "no" ? "no" : "maybe");
+    ended(end);
   });
 }
 

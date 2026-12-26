@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { command } from "./platform";
 
 import type { AdvisorAnswer, AdvisorStatus } from "./api";
-import { execTimed } from "../../shared/server";
+import { execTimed, resultLost } from "../../shared/server";
 
 /** How long a `/advisor` question waits for the advisor before the app says so (the hook's own limit is the launcher's). */
 export const ADVISE_LIMIT_MS = 10 * 60_000;
@@ -38,12 +38,11 @@ export const run: AdviseRunner = (ragon, args, { cwd, thread }, limitMs) =>
     execTimed(
       spawned.file,
       spawned.args,
-      { timeout: limitMs, shell: spawned.shell, windowsHide: true, maxBuffer: 4 << 20, ...(cwd && fs.existsSync(cwd) ? { cwd } : {}), env: { ...process.env, ...(thread ? { CODEX_THREAD_ID: thread } : {}) } },
+      { timeout: limitMs, shell: spawned.shell, windowsHide: true, maxBuffer: 4 << 20, look: "The advisor may have been asked; its answer did not arrive.", ...(cwd && fs.existsSync(cwd) ? { cwd } : {}), env: { ...process.env, ...(thread ? { CODEX_THREAD_ID: thread } : {}) } },
       (error, stdout, stderr) => {
         const killed = error !== null && (error as { killed?: boolean }).killed === true;
         const code = error === null ? 0 : typeof (error as { code?: unknown }).code === "number" && !killed ? ((error as { code: number }).code) : null;
-        const notHeld = (error as { code?: unknown } | null)?.code === "ERR_NOT_HELD";
-        resolve({ stdout: String(stdout), stderr: notHeld ? error!.message : String(stderr), status: code, timedOut: killed });
+        resolve({ stdout: String(stdout), stderr: resultLost(error, stderr) ?? String(stderr), status: code, timedOut: killed });
       },
     );
   });

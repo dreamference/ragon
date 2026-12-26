@@ -189,6 +189,16 @@ export function gitToolsMissing(now = Date.now()): string | null {
   return toolsAnswer.missing;
 }
 
+/** The git commands of this file that change nothing. */
+const READING = new Set(["config", "diff", "for-each-ref", "log", "ls-files", "merge-base", "remote", "rev-parse", "show", "status", "symbolic-ref"]);
+
+/** What to say where git was ended at the time limit: a command that writes may have done its work, or a part of it. */
+function cutOff(args: string[], timeoutMs: number): string {
+  const said = `git ${args[0]} did not finish within ${Math.round(timeoutMs / 1000)} s and was ended.`;
+  if (READING.has(args[0])) return said;
+  return `${said} It may have done all of its work or only a part. Look at the repository's status and log${args[0] === "push" ? ", and at the branch on the remote" : ""}.`;
+}
+
 /** Runs `git args` in `cwd`; resolves with stdout, rejects with git's own message. */
 export function git(cwd: string, args: string[], input?: string, timeoutMs = 60_000, extraEnv: Record<string, string> = {}): Promise<string> {
   const missing = gitToolsMissing();
@@ -199,7 +209,7 @@ export function git(cwd: string, args: string[], input?: string, timeoutMs = 60_
     const child = execFile(program, hardenedArgs(args, drivers), { cwd, env: { ...gitEnv(), ...extraEnv }, maxBuffer: MAX_OUTPUT, timeout: timeoutMs, encoding: "utf8" }, (error, stdout, stderr) => {
       if (error) {
         const tooBig = (error as { code?: string }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
-        reject(new GitError(tooBig ? "the output is too large to show here" : String(stderr || error.message).trim()));
+        reject(new GitError(tooBig ? "the output is too large to show here" : error.killed ? cutOff(args, timeoutMs) : String(stderr || error.message).trim()));
       } else resolve(stdout);
     });
     // git may exit before it reads it all (a refused patch): its answer comes above; EPIPE here would crash the app.

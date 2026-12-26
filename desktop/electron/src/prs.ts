@@ -27,6 +27,11 @@ function gh(root: string, args: string[], timeoutMs = 60_000): Promise<string> {
       if (!error) return resolve(stdout);
       const code = (error as { code?: string | number }).code;
       if (code === "ENOENT") return reject(new PrError(NO_GH));
+      if (error.killed && code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+        const said = `gh did not finish within ${Math.round(timeoutMs / 1000)} s and was ended.`;
+        const look = { create: "The pull request may be open all the same: look at the list of pull requests.", review: "The review may have been sent all the same: look at the pull request." }[args[1]];
+        return reject(new PrError(look ? `${said} ${look}` : said));
+      }
       reject(new PrError((stderr || error.message).trim().split("\n").slice(-3).join(" ")));
     });
   });

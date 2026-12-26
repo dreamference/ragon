@@ -15,22 +15,29 @@ export interface LedOptions {
   stdin: "pipe" | "ignore";
 }
 
+/** Whether a program ran whose result did not arrive: certainly not, it may have, or it ran and ended. */
+export type Ran = "no" | "maybe" | "yes";
+
 /** How the program ended; `failed` is the system's name for why it never started. */
 export interface Outcome {
   code: number | null;
   signal: NodeJS.Signals | null;
   failed?: string;
-  /** Windows did not hold the program, or let go of it too early: what to tell the user. */
-  unheld?: string;
+  /** Windows: the result did not arrive. What is known of the program, and the words for the user. */
+  lost?: { ran: Ran; why: string };
 }
 
 /** Said where Windows did not let the program into a job: it was not started. */
 export const NOT_HELD = "Windows did not let Ragon control this command, so Ragon did not start it. "
   + "Allow Windows PowerShell to run with Add-Type on this computer, or ask your administrator to, and try again.";
 
-/** Said where the program was started, but its result did not arrive in full. */
-export const LET_GO = "Windows ended this command, or what it had started, before Ragon had its full result. "
-  + "Check what the command changed before you run it again.";
+// The other three do not advise to run the command again: what it did is not known, or it did its work.
+/** Said where the leader was lost between its last word before the start and its first one after it. */
+export const MAY_HAVE_RUN = "Ragon lost this command while Windows was starting it, so it may have run.";
+/** Said where the program was started, but not seen to end. */
+export const CUT_SHORT = "This command started, but Ragon lost it before it had the result, so it may have done all of its work or only a part.";
+/** Said where the program ended by itself, but what it left running was not let go. */
+export const LEFT_ENDED = "This command ran and ended, but Windows may have ended what it left running.";
 
 export interface Led {
   /** Linux and macOS: the program. Windows: the leader. */
@@ -147,10 +154,10 @@ public static class RagonLeader {
     IntPtr list = Marshal.ReadIntPtr(info, IntPtr.Size == 8 ? 72 : 52);
     return Marshal.ReadIntPtr(list, 4 + Marshal.ReadInt32(list) + which * IntPtr.Size);
   }
-  static void Say(string word) {
+  static bool Say(string word) {
     byte[] bytes = Encoding.ASCII.GetBytes(word + (char)10);
     int written;
-    WriteFile(Descriptor(5), bytes, bytes.Length, out written, IntPtr.Zero);
+    return WriteFile(Descriptor(5), bytes, bytes.Length, out written, IntPtr.Zero) && written == bytes.Length;
   }
   static void Leave(string word) { Say(word); TerminateProcess(GetCurrentProcess(), 0); }
   static bool Limit(IntPtr job, bool on) {
@@ -187,6 +194,8 @@ public static class RagonLeader {
     startup.flags = 0x100;
     startup.input = input; startup.output = Descriptor(3); startup.error = Descriptor(4);
     Started started;
+    /* Said before the start: without this word there was none. */
+    if (!Say("starting")) Leave("unheld");
     if (!CreateProcessW(said[0], new StringBuilder(said[1]), IntPtr.Zero, IntPtr.Zero, true, 0x08080400, Marshal.StringToHGlobalUni(said[3]), said[2], ref startup, out started))
       Leave("failed " + Marshal.GetLastWin32Error());
     Say("started");
@@ -204,20 +213,28 @@ public static class RagonLeader {
 const LEADER_PS = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $env:PSModulePath = $PSHOME + '\\Modules'; `
   + `Add-Type -TypeDefinition '${LEADER_CS.replace(/\s*\n\s*/g, " ")}'; [RagonLeader]::Run()`;
 
-/** What the leader said on its own descriptor, as the program's end. Its silence means that it never got to start the program. */
+/**
+ * What the leader said on its own descriptor, as the program's end. It can be lost at any moment, and each
+ * word says how far it had come: only its silence, or its own refusal, means that the program did not start.
+ */
 export function windowsOutcome(said: string): Outcome {
-  const [first = "", exit = "", last] = said.split("\n");
-  const failed = /^failed (\d+)$/.exec(first);
   const none = { code: null, signal: null };
+  const lost = (ran: Ran, why: string): Outcome => ({ ...none, lost: { ran, why } });
+  if (said === "" || said === "unheld\n") return lost("no", NOT_HELD);
+  // Whole lines only.
+  const [first, second = "", exit = "", last] = said.split("\n").slice(0, -1);
+  if (first !== "starting") return lost("maybe", MAY_HAVE_RUN);
+  const failed = /^failed (\d+)$/.exec(second);
   if (failed) {
     const error = Number(failed[1]);
     // "Not supported" and "wrong parameter" are about the job: Windows does not know it at the start of a program.
-    if (error === 50 || error === 87) return { ...none, unheld: NOT_HELD };
+    if (error === 50 || error === 87) return lost("no", NOT_HELD);
     return { ...none, failed: [2, 3, 267].includes(error) ? "ENOENT" : error === 5 ? "EACCES" : "UNKNOWN" };
   }
-  if (first !== "started") return { ...none, unheld: NOT_HELD };
+  if (second !== "started") return lost("maybe", MAY_HAVE_RUN);
   const code = /^exit (\d+)$/.exec(exit);
-  return code && last === "released" ? { code: Number(code[1]), signal: null } : { ...none, unheld: LET_GO };
+  if (!code) return lost("maybe", CUT_SHORT);
+  return last === "released" ? { code: Number(code[1]), signal: null } : lost("yes", LEFT_ENDED);
 }
 
 /** One argument as Windows programs read it back from their command line. */
@@ -272,7 +289,9 @@ function leadJob(file: string, args: readonly string[], options: LedOptions): Le
   const control = child.stdin!;
   control.on("error", () => undefined);
   let said = "";
-  (child.stdio as unknown as Readable[])[5].on("error", () => undefined).on("data", (chunk) => { said += String(chunk); });
+  (child.stdio as unknown as Readable[])[5].on("data", (chunk) => { said += String(chunk); })
+    // What it could not hand over is no silence.
+    .on("error", () => { said += "?"; });
   control.write(`${[program, line, path.resolve(cwd), environment, options.stdin].map((word) => Buffer.from(word).toString("base64")).join(" ")}\n`);
   return {
     child,

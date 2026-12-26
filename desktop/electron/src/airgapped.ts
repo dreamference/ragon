@@ -9,7 +9,7 @@ import fs from "node:fs";
 import { command } from "./platform";
 
 import type { Airgapped } from "./api";
-import { execTimed } from "../../shared/server";
+import { execTimed, resultLost } from "../../shared/server";
 
 /** The source of a level `ragon airgapped --json` did not give: `countsAsOn` takes it as `on`. */
 const UNKNOWN: Airgapped = { level: "off", source: "unknown (ragon airgapped did not answer)" };
@@ -95,8 +95,8 @@ export function setDefault(ragon: string, level: "off" | "on"): Promise<string> 
   if (level !== "off" && level !== "on") return Promise.reject(new Error("the level is off or on"));
   return new Promise((resolve, reject) => {
     const run = command(ragon, ["airgapped", "default", level]);
-    execTimed(run.file, run.args, { timeout: 10_000, shell: run.shell, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) reject(new Error(String(stderr || stdout || error.message).trim()));
+    execTimed(run.file, run.args, { timeout: 10_000, shell: run.shell, windowsHide: true, look: "Look at the air-gap level before you rely on it." }, (error, stdout, stderr) => {
+      if (error) reject(new Error(resultLost(error, stderr) ?? String(stderr || stdout || error.message).trim()));
       else resolve(String(stdout).trim());
     });
   });

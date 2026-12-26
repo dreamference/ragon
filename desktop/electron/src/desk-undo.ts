@@ -9,7 +9,7 @@ import path from "node:path";
 import { command } from "./platform";
 import * as userFs from "./userfs";
 import { parseToml } from "./toml";
-import { execTimed } from "../../shared/server";
+import { execTimed, ONLY_READS, resultLost } from "../../shared/server";
 
 /** One snapshot, as `ragon desk undo --list --json` writes it. */
 export interface DeskSnapshotRecord {
@@ -71,9 +71,14 @@ export function snapshotsForTask(records: DeskSnapshotRecord[], task: string): D
 async function run(ragon: string, folder: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
     const started = command(ragon, args);
-    execTimed(started.file, started.args, { cwd: folder, env, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
+    execTimed(started.file, started.args, { cwd: folder, env, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, shell: started.shell, windowsHide: true, look: args.includes("--list") ? ONLY_READS : "Look at the files in the folder: each may be as before the undo or after it." }, (error, stdout, stderr) => {
       const said = String(stderr).trim() || String(stdout).trim();
-      if (error) return reject(new Error(said.split("\n")[0] || (error.code as unknown === "ERR_NOT_HELD" ? error.message : "Undo did not work")));
+      if (error) {
+        const lost = resultLost(error, stderr);
+        // The page knows these first words, and does not say that the undo did not work (ui/src/desk-undo.ts).
+        const unsure = !args.includes("--list") && (error.ran === "maybe" || error.ran === "yes") ? "It is not certain that the undo worked. " : "";
+        return reject(new Error(lost ? unsure + lost : said.split("\n")[0] || "Undo did not work"));
+      }
       resolve(String(stdout));
     });
   });

@@ -5,7 +5,7 @@
 import path from "node:path";
 
 import { command } from "./platform";
-import { execTimed } from "../../shared/server";
+import { execTimed, ONLY_READS, resultLost } from "../../shared/server";
 
 /** A collection's name and a document's number, as `ragon-docs` writes them. */
 export const DOCUMENT = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}\/\d{1,18}$/;
@@ -15,8 +15,8 @@ export function locate(ragon: string, doc: unknown): Promise<string> {
   if (typeof doc !== "string" || !DOCUMENT.test(doc)) return Promise.reject(new Error("not a document"));
   return new Promise((resolve, reject) => {
     const started = command(ragon, ["docs", "locate", doc, "--json"]);
-    execTimed(started.file, started.args, { timeout: 20_000, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) return reject(new Error(String(stderr).trim().replace(/^ragon-docs: /, "") || error.message));
+    execTimed(started.file, started.args, { timeout: 20_000, shell: started.shell, windowsHide: true, look: ONLY_READS }, (error, stdout, stderr) => {
+      if (error) return reject(new Error(resultLost(error, stderr) ?? (String(stderr).trim().replace(/^ragon-docs: /, "") || error.message)));
       try {
         const answer = JSON.parse(String(stdout)) as { path?: unknown };
         if (typeof answer.path !== "string" || !path.isAbsolute(answer.path)) throw new Error("no path");
@@ -34,9 +34,9 @@ export const COLLECTION = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/;
 function ragonDocs(ragon: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     const started = command(ragon, ["docs", ...args]);
-    execTimed(started.file, started.args, { timeout: 30_000, shell: started.shell, windowsHide: true, maxBuffer: 4 << 20 }, (error, stdout, stderr) => {
+    execTimed(started.file, started.args, { timeout: 30_000, shell: started.shell, windowsHide: true, maxBuffer: 4 << 20, look: args[0] === "status" ? ONLY_READS : "Look at the folders and their state in Your documents." }, (error, stdout, stderr) => {
       const said = String(stdout).trim();
-      if (error) return reject(new Error(String(stderr).trim().replace(/^ragon-docs: /, "") || said || error.message));
+      if (error) return reject(new Error(resultLost(error, stderr) ?? (String(stderr).trim().replace(/^ragon-docs: /, "") || said || error.message)));
       resolve(said);
     });
   });

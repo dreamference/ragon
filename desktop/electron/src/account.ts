@@ -11,7 +11,7 @@
 
 import type { Requester } from "../../shared/login";
 import { command } from "./platform";
-import { execTimed } from "../../shared/server";
+import { execTimed, resultLost } from "../../shared/server";
 
 /** What the window is drawn from. */
 export interface AccountState {
@@ -100,8 +100,8 @@ export type Run = (ragon: string, args: string[], env: NodeJS.ProcessEnv) => Pro
 export const runRagon: Run = (ragon, args, env) =>
   new Promise((resolve, reject) => {
     const started = command(ragon, args);
-    execTimed(started.file, started.args, { env, timeout: TIMEOUT_MS, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) reject(new Error(String(stderr || stdout || error.message).trim()));
+    execTimed(started.file, started.args, { env, timeout: TIMEOUT_MS, shell: started.shell, windowsHide: true, look: "Look at the sign-in state." }, (error, stdout, stderr) => {
+      if (error) reject(new Error(resultLost(error, stderr) ?? String(stderr || stdout || error.message).trim()));
       else resolve(String(stdout));
     });
   });

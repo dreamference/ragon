@@ -10,7 +10,7 @@
 
 import { execFileSync } from "node:child_process";
 import { command } from "./platform";
-import { execTimed } from "../../shared/server";
+import { execTimed, ONLY_READS } from "../../shared/server";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -409,9 +409,10 @@ export function composePrompt(ragon: string, name: string, cwd: string, env: Nod
   privateDir(cwd);
   return new Promise((resolve, reject) => {
     const run = command(ragon, ["prompt", "show", name, "--composed"]);
-    const options = { cwd, env, timeout: timeoutMs, shell: run.shell, windowsHide: true, stdin: "ignore", maxBuffer: Infinity } as const;
+    const options = { cwd, env, timeout: timeoutMs, shell: run.shell, windowsHide: true, stdin: "ignore", maxBuffer: Infinity, look: ONLY_READS } as const;
     execTimed(run.file, run.args, options, (error, stdout, stderr) => {
       if (error?.killed) reject(new Error(`composing the ${name} prompt took too long`));
+      else if (error?.ran === "maybe" || error?.ran === "yes") reject(new Error(`the ${name} prompt could not be composed: ${error.message}`));
       else if (typeof error?.code === "string") reject(new Error(`could not run ${ragon}: ${error.message}`));
       else if (error || stdout.trim() === "") reject(new Error(`the ${name} prompt could not be composed: ${stderr.trim()}`));
       else resolve(stdout);
