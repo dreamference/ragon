@@ -78,36 +78,40 @@ class NodeLeave:
             path.unlink(missing_ok=True)
 
     @classmethod
-    def end_for_primary(cls, pin: Path, former: str = "") -> None:
+    def end_for_primary(cls, pin: Path, former: str = "", *, revoke_keys: bool = True) -> None:
         """Ends incoming pairings before switching primaries, promoting or sealing a move."""
         from dreamference.node.node_serve import NodeServe
 
-        NodeServe.revoke_all()
+        if revoke_keys:
+            NodeServe.revoke_all()
         cls.clear_credentials(pin, former)
         pin.unlink(missing_ok=True)
 
     @classmethod
-    def change_primary(cls, pin: Path, former: str, primary: str) -> None:
-        """Ends a certified membership under the pin lock, restoring it if the change fails."""
+    def change_primary(cls, pin: Path, former: str, primary: str, *, certified: bool) -> None:
+        """Ends the previous membership under the pin lock, restoring it if the change fails."""
+        from dreamference.node.move_primary import MovePrimary
         from dreamference.node.node_serve import NodeServe
-        from dreamference.vllm_server.model_gate_tls import ModelGateTls
+        from dreamference.node.service_key import is_private_path
 
-        paths = [
-            *cls.files(former),
-            pin,
-            NodeSettings.path(),
-            NodeServe.authorized_keys(),
-            NodeServe.wipe_tokens(),
-        ]
-        before = {path: path.read_bytes() for path in paths if path.is_file()}
+        paths = [*cls.files(former), pin, NodeSettings.path()]
+        if certified:
+            paths.extend((NodeServe.authorized_keys(), NodeServe.wipe_tokens()))
+        before = {
+            path: (path.read_bytes(), path.stat().st_mode & 0o777, is_private_path(path))
+            for path in paths
+            if path.is_file()
+        }
         try:
-            cls.end_for_primary(pin, former)
+            # An SSH setup that never certified (or whose certificate was withdrawn)
+            # hands over its SSH keys only when the replacement pairing confirms.
+            cls.end_for_primary(pin, former, revoke_keys=certified)
             NodeSettings.set_pairing("")
             NodeSettings.set_pinned_primary(primary)
         except BaseException:
-            for path, data in before.items():
+            for path, (data, mode, private) in before.items():
                 if not path.is_file() or path.read_bytes() != data:
-                    ModelGateTls.write_private(path, data)
+                    MovePrimary.write(path, data, mode, private=private)
             NodeSettings.put_back()
             raise
 

@@ -105,7 +105,6 @@ class NodeAdminRuntime:
     @classmethod
     def choose_under_lock(cls, primary: str | None, path: Path) -> bool:
         """Changes the local membership while the caller owns the Admin pin lock."""
-        from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
         from dreamference.node.node_leave import NodeLeave
         from dreamference.node.node_primary_only import CLOSED, NodePrimaryOnly
 
@@ -126,10 +125,11 @@ class NodeAdminRuntime:
                 same = True
             cleared = not same or bool(primary and bound and bound != primary)
         certified = NodePrimaryOnly.on() or NodeSettings.read_value(CLOSED) is True
-        if primary and certified and (cleared or not same):
-            former = bound or follows or cls._primary_from_pairing_keys()
+        previous = cleared or follows or certified or NodeSettings.auth_primary()
+        if primary and previous and (cleared or not same):
+            former = bound or follows or (cls._primary_from_pairing_keys() if certified else "")
             if former != primary:
-                NodeLeave.change_primary(path, former, primary)
+                NodeLeave.change_primary(path, former, primary, certified=certified)
                 return True
             same = True
             cleared = False
@@ -139,9 +139,6 @@ class NodeAdminRuntime:
             and (cleared or follows or NodeSettings.unpaired() or certified)
         ):
             NodeLeave.end_for_primary(path)
-        elif cleared:
-            NodeCertificateReceiver.remove()  # the old primary's port closes with its trust
-            path.unlink()
         if cleared or not same:
             NodeSettings.set_pairing("")
         if primary:
