@@ -29,12 +29,14 @@ from dreamference.advisor import (
     ManifestEntry,
     StubAdvisorEngine,
     link_authorization,
+    serve_only,
     windows_access_list,
 )
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAuthorization
 from dreamference.advisor.link_binding import LINK_FILES, NEXT_NAME, PEERS_NAME, LinkBinding
 from dreamference.advisor.own_stage import OwnStage
+from dreamference.advisor.serve_only import AdvisorServeOnly
 from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.ssh_link_keys import SshLinkKeys
@@ -48,6 +50,7 @@ from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import advisor_command, dreamference_cli_controller
 from dreamference.cli.advisor_command import AdvisorCommand
 from dreamference.config.file_lock import FileLock
+from dreamference.node import emergency
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
@@ -57,6 +60,8 @@ from dreamference.node.node_remove import DATA_FOLDERS, NodeRemove
 from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.removed_nodes import MAX_REASON, RemovedNodes
+from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
 # The forced command of a box whose node answers the Advisor. A line that names no program is read as
 # the native Windows node on Windows, and every setup is then refused there (`NativeNode.here`).
@@ -1755,6 +1760,161 @@ def test_windows_setup_that_refuses_leaves_the_box_folder_as_it_is(
     assert run(env, "setup", "--half", "0", "--peer", "stage-peer") == 1
     assert says in capsys.readouterr().out
     assert box.exists() == there and windows_scm.access == before
+
+
+# -- a Windows half and the model server of its machine -------------------------------------------------
+
+MODEL_SERVER = "dreamference-vllm-8000"
+
+
+@pytest.fixture
+def windows_box(env, windows_scm, monkeypatch):
+    """The Windows box as all three modules see it, with the production opener of its folder.
+
+    `docker` is not there: `windows_scm` fails on every program that a Windows setup does not run.
+    """
+    env.root = AdvisorServeOnly.home()
+    monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: True))
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", MACHINE_FOLDER)
+    monkeypatch.setattr(serve_only, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
+    return windows_scm
+
+
+def _admits_a_server() -> bool:
+    """Whether a model server may start here now."""
+    with contextlib.suppress(SystemExit), AdvisorServeOnly.admission():
+        return True
+    return False
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["the folder is there", "it is not"])
+def test_a_server_start_beside_a_windows_half_leaves_the_box_folder_as_it_is(
+    env, windows_box, windows_setup, there, capsys
+):
+    """The half is on this profile's record, so the refusal needs no lock of the box."""
+    assert run(env, *windows_setup) == 0
+    box = WindowsServiceManager.machine_path()
+    windows_box.access[str(box)] = [PLAIN_READ, *INHERITED]
+    if not there:
+        shutil.rmtree(box)
+    windows_box._forget_deleted()
+    before = {path: list(entries) for path, entries in windows_box.access.items()}
+    capsys.readouterr()
+    assert not _admits_a_server()
+    assert "ragon-admin advisor remove" in capsys.readouterr().out
+    assert box.exists() == there and windows_box.access == before
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["before the lock", "after the download"])
+def test_a_windows_setup_that_is_refused_keeps_no_model_server_off(
+    env, windows_box, windows_setup, monkeypatch, late
+):
+    """It stops no model server, so it has none to bring back, and it leaves no half on record."""
+    peers = iter(["node-a", "node-a", "node-b"] if late else [])
+
+    def peer_id(peer):
+        if (node := next(peers, None)) is None:
+            raise RuntimeError("no such node")
+        return node
+
+    env.peer_id = peer_id
+    assert run(env, *windows_setup) == 1
+    assert (env.source.served != []) == late and next(peers, None) is None
+    assert windows_box.image is None and AdvisorState.read(env.root) == AdvisorState()
+    assert _admits_a_server()
+
+
+def test_a_windows_setup_cut_off_after_the_registration_keeps_servers_off_until_a_removal(
+    env, windows_box, windows_setup
+):
+    windows_box.fail = "Start-Service"
+    assert run(env, *windows_setup) == 1 and windows_box.image is not None
+    assert not _admits_a_server()
+    windows_box.fail = None
+    assert run(env, "remove") == 0 and windows_box.image is None
+    assert _admits_a_server()
+
+
+def test_a_windows_removal_starts_the_model_server_only_once_the_service_is_gone(
+    env, windows_box, windows_setup, monkeypatch
+):
+    assert run(env, *windows_setup) == 0
+    state = AdvisorState.read(env.root)
+    state.services_off = [MODEL_SERVER]
+    state.write(env.root)
+    registered_at_the_start = []
+    monkeypatch.setattr(
+        emergency, "start_server", lambda port: registered_at_the_start.append(windows_box.image)
+    )
+    monkeypatch.setattr(AdvisorServeOnly, "_state", classmethod(lambda cls, name: ""))
+    monkeypatch.setattr(AdvisorServeOnly, "_advertise", staticmethod(lambda: None))
+    windows_box.fail = "delete"
+    assert run(env, "remove") == 1
+    assert registered_at_the_start == [] and not _admits_a_server()
+    assert AdvisorState.read(env.root).services_off == [MODEL_SERVER]
+    windows_box.fail = None
+    assert run(env, "remove") == 0
+    assert registered_at_the_start == [None]
+    assert AdvisorState.read(env.root).services_off == [MODEL_SERVER]  # until it answers
+
+
+def test_a_windows_setup_a_server_and_a_removal_take_the_locks_in_one_order(
+    env, windows_box, windows_setup, monkeypatch
+):
+    """The box, the profile's gate, the profile: in another order two of them could wait for each other."""
+    order = [
+        str(WindowsServiceManager.machine_path() / link_authorization.BOX_LOCK_NAME),
+        str(Path.home() / link_authorization.GATE_REL),
+        str(env.root / link_authorization.LOCK_NAME),
+    ]
+    taken = []
+    take = LinkAuthorization._take
+
+    def noted(handle, wait_s):
+        assert LinkAuthorization._names() == {*order[: order.index(handle.name)]}
+        taken.append(handle.name)
+        take(handle, wait_s)
+
+    monkeypatch.setattr(LinkAuthorization, "_take", noted)
+    ended = []
+    commands = [
+        lambda: _admits_a_server(),
+        lambda: VLLMServerManager._end_gate(8000, ended.append),
+        lambda: run(env, *windows_setup) == 0,
+        lambda: VLLMServerManager._end_gate(8000, ended.append),
+        lambda: run(env, "remove") == 0,
+    ]
+    monkeypatch.setattr(ModelGate, "stop_accounts", lambda: None)
+    monkeypatch.setattr(ModelGate, "stop_web", lambda: None)
+    for command in commands:
+        taken.clear()
+        assert command() in (True, None)
+        assert taken and taken == order * (len(taken) // len(order))
+    assert ended == [8000]  # the gate of the half stays
+
+
+def test_a_server_start_refuses_while_a_windows_setup_still_holds_the_box(
+    env, windows_box, monkeypatch
+):
+    """A short try is short for every lock, so the start sees the half that was recorded meanwhile."""
+    ready, recorded, done = (threading.Event() for _ in range(3))
+
+    def setup() -> None:
+        with LinkAuthorization.lock(env.root, installing=True):
+            ready.set()
+            recorded.wait(30)
+            AdvisorState(half=0, peer="stage-peer").write(env.root)
+            done.wait(10)
+
+    holder = threading.Thread(target=setup)
+    holder.start()
+    assert ready.wait(30)
+    threading.Timer(0.5, recorded.set).start()
+    admitted = _admits_a_server()
+    held = holder.is_alive()
+    done.set()
+    holder.join(30)
+    assert not admitted and held
 
 
 @LONE
