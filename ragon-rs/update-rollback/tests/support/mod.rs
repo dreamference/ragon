@@ -837,6 +837,10 @@ impl Host for Machine {
     fn write_record(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.effect("record");
         atomic_write(path, bytes)?;
+        if path != self.layout.record() {
+            self.effect("recorded more");
+            return Ok(());
+        }
         let state = self.record().state;
         if let Some((_, happens)) = self.meanwhile.filter(|(when, _)| *when == state) {
             happens(self);

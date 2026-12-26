@@ -443,7 +443,7 @@ fn only_a_restart_ends_the_set_up_and_open_old_paths_undo_it() {
     let guarded = mac.definitions();
     let resume = |boot: String| {
         let path = mac.layout().record();
-        let mut record: Record = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut record = Record::read(&mac.layout()).unwrap().unwrap();
         record.boot = Some(boot);
         // No copy was made here.
         record.copy = FirstCopy::Unsealed;

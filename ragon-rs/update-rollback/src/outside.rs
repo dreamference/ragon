@@ -22,8 +22,9 @@ pub struct UpdateLock {
 /// path; the real one is [`crate::only_administrators_write`].
 pub fn ignored(layout: &Layout, trusted: fn(&Path) -> Result<()>) -> Option<String> {
     // The files too: a user's own file stays theirs in a folder that was closed later.
-    let (record, place) = (layout.record(), layout.state.join(PLACE));
-    [&layout.state, &record, &place, &layout.generations]
+    let (record, more) = (layout.record(), layout.record_more());
+    let place = layout.state.join(PLACE);
+    [&layout.state, &record, &more, &place, &layout.generations]
         .into_iter()
         .filter(|path| match path.symlink_metadata() {
             Ok(_) => true,

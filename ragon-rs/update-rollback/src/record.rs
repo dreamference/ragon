@@ -1,4 +1,5 @@
-use crate::{Layout, Result};
+use crate::{Layout, Result, files};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -95,6 +96,9 @@ pub enum Operation {
     Rollback,
 }
 
+/// The older program refuses a field that it does not know. On a machine that it set up it reads the record
+/// for good: it stays at the old paths, and until the next update it is `ragon-rescue` too. So the file never
+/// gets a new field. What was added later is in [`More`] (tracker #1867).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
@@ -127,6 +131,7 @@ pub struct Record {
     #[serde(default)]
     pub copy: FirstCopy,
     /// While `Adopting`: only the restart is missing.
+    #[serde(default)]
     pub prepared: bool,
     /// While `Kept` or `Fallback`: a digest of the files at the old paths that did not start.
     pub tried: Option<String>,
@@ -134,20 +139,118 @@ pub struct Record {
     pub watchdog: Option<Attempt>,
 }
 
+/// What [`Record`] got after its first version, in a file beside it: one entry for the record that is there
+/// and one for the record that replaces it. It is written first, so whichever record is there after a loss
+/// of power finds its own. An older program does not know the file and replaces the record alone; that
+/// record finds no entry, and the fields are unknown.
+///
+/// A field that is not known here is ignored: a newer version may have written it. So every field needs a
+/// default that is safe.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct More {
+    /// The SHA-256 of the record's file.
+    of: String,
+    since: Option<Moment>,
+    boot: Option<String>,
+    #[serde(default)]
+    copy: FirstCopy,
+    #[serde(default)]
+    prepared: bool,
+    tried: Option<String>,
+}
+
+impl More {
+    fn new(bytes: &[u8], record: &Record) -> Self {
+        Self {
+            of: files::hash(bytes),
+            since: record.since.clone(),
+            boot: record.boot.clone(),
+            copy: record.copy,
+            prepared: record.prepared,
+            tried: record.tried.clone(),
+        }
+    }
+
+    fn read(layout: &Layout) -> Result<Vec<Self>> {
+        let path = layout.record_more();
+        let cannot = |error: &dyn std::fmt::Display| {
+            format!(
+                "the update record {} cannot be read: {error}",
+                path.display()
+            )
+        };
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| cannot(&error)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(cannot(&error)),
+        }
+    }
+
+    /// The entry of the record with these bytes.
+    fn find(layout: &Layout, bytes: &[u8]) -> Result<Option<Self>> {
+        let of = files::hash(bytes);
+        let mut found = Self::read(layout)?;
+        found.retain(|more| more.of == of);
+        if found.len() > 1 {
+            return Err(format!(
+                "the update record {} contradicts itself",
+                layout.record_more().display()
+            ));
+        }
+        Ok(found.pop())
+    }
+}
+
 impl Record {
     /// Also a record from before `prepared` (tracker #1860). That version named the boot of an unfinished
     /// set-up with its last step, so there a boot says that only the restart is missing. The other fields
     /// it did not have are unknown.
     fn parse(bytes: &[u8]) -> serde_json::Result<Self> {
-        let mut record: serde_json::Value = serde_json::from_slice(bytes)?;
-        if let Some(fields) = record.as_object_mut()
-            && !fields.contains_key("prepared")
-        {
-            let named = |name: &str| fields.get(name).and_then(serde_json::Value::as_str);
-            let prepared = named("state") == Some("adopting") && named("boot").is_some();
-            fields.insert("prepared".into(), prepared.into());
+        #[derive(Deserialize)]
+        struct Said {
+            prepared: Option<IgnoredAny>,
         }
-        serde_json::from_value(record)
+        // Typed from the start: a field that is there twice is refused (tracker #4222).
+        let mut record: Self = serde_json::from_slice(bytes)?;
+        if serde_json::from_slice::<Said>(bytes)?.prepared.is_none() {
+            record.prepared = record.state == State::Adopting && record.boot.is_some();
+        }
+        Ok(record)
+    }
+
+    /// The file with this record, as the first version wrote it, and the file with what came later; `None`
+    /// if that says enough already.
+    pub(crate) fn to_files(&self, layout: &Layout) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+        let json = |error: serde_json::Error| error.to_string();
+        let mut value = serde_json::to_value(self).map_err(json)?;
+        if let Some(fields) = value.as_object_mut() {
+            for later in ["since", "copy", "prepared", "tried"] {
+                fields.remove(later);
+            }
+            if self.state == State::Adopting && !self.prepared {
+                fields.insert("boot".into(), serde_json::Value::Null);
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&value).map_err(json)?;
+        let own = More::new(&bytes, self);
+        // A file that cannot be read says nothing about the present record, which is read before this.
+        let found = More::find(layout, &bytes).ok().flatten();
+        let said = match found {
+            Some(more) => more,
+            None => More::new(&bytes, &Self::parse(&bytes).map_err(json)?),
+        };
+        if said == own {
+            return Ok((bytes, None));
+        }
+        let mut entries = vec![own];
+        if let Ok(now) = std::fs::read(layout.record())
+            && now != bytes
+            && let Ok(Some(record)) = Self::read(layout)
+        {
+            entries.push(More::new(&now, &record));
+        }
+        let more = serde_json::to_vec_pretty(&entries).map_err(json)?;
+        Ok((bytes, Some(more)))
     }
 
     /// `None` when this machine was never adopted.
@@ -163,12 +266,19 @@ impl Record {
                 ));
             }
         };
-        let record = Self::parse(&bytes).map_err(|error| {
+        let mut record = Self::parse(&bytes).map_err(|error| {
             format!(
                 "the update record {} cannot be read: {error}",
                 path.display()
             )
         })?;
+        if let Some(more) = More::find(layout, &bytes)? {
+            record.since = more.since;
+            record.boot = more.boot;
+            record.copy = more.copy;
+            record.prepared = more.prepared;
+            record.tried = more.tried;
+        }
         if record.format != FORMAT {
             return Err(format!(
                 "the update record {} has the unknown format {}",

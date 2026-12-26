@@ -11,7 +11,7 @@ use crate::machine::LOCK_PATIENCE;
 use crate::machine::{Machine, PLACE, Place};
 #[cfg(windows)]
 use crate::services;
-use crate::{Folders, RECORD, Result, files, os};
+use crate::{Folders, RECORD, RECORD_MORE, Result, files, os};
 use std::path::Path;
 
 /// One client-only installation of several.
@@ -289,8 +289,8 @@ pub(crate) fn which(
 /// versions. The place is read only if not, and one that cannot be read is for [`trusted_place`] to name.
 fn is_open(folders: &Folders, trusted: fn(&Path) -> Result<()>, state: &Path) -> bool {
     let is_open = |path: &Path| !files::is_gone(path) && trusted(path).is_err();
-    let (record, place) = (state.join(RECORD), state.join(PLACE));
-    [state, &record, &place, &folders.generations]
+    let [record, more, place] = [RECORD, RECORD_MORE, PLACE].map(|name| state.join(name));
+    [state, &record, &more, &place, &folders.generations]
         .into_iter()
         .any(is_open)
         || Place::read(state).is_ok_and(|place| is_open(&place.layout(folders).generations))
@@ -306,6 +306,10 @@ fn trusted_place(
 ) -> Result<Place> {
     for path in [record, &state.join(PLACE), &folders.generations] {
         trusted(path)?;
+    }
+    let more = state.join(RECORD_MORE);
+    if !files::is_gone(&more) {
+        trusted(&more)?;
     }
     let place = Place::read(state)?;
     let kept = place.layout(folders).generations;

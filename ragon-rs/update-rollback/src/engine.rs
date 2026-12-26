@@ -579,7 +579,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 self.repair(record, &why)
             };
         }
-        // Before the new version runs and writes a record that the older program may not read.
+        // Before the new version runs: its own program finishes what it leaves unfinished.
         if changes.is_some() {
             let folder = self.layout.generation(&target.id);
             if let Err(why) = self.host.replace_rescue(&folder) {
@@ -750,17 +750,21 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     }
 
     pub(crate) fn write(&mut self, record: &Record) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?;
-        let path = self.layout.record();
-        files::with_room(&self.layout.reserve(), || {
-            self.host.write_record(&path, &bytes)
-        })
-        .map_err(|error| {
-            format!(
-                "the update record {} could not be written: {error}",
-                path.display()
-            )
-        })
+        let (bytes, more) = record.to_files(self.layout)?;
+        // The record last: until then the one that is there still finds what belongs to it.
+        let more = more.map(|more| (self.layout.record_more(), more));
+        for (path, bytes) in more.into_iter().chain([(self.layout.record(), bytes)]) {
+            files::with_room(&self.layout.reserve(), || {
+                self.host.write_record(&path, &bytes)
+            })
+            .map_err(|error| {
+                format!(
+                    "the update record {} could not be written: {error}",
+                    path.display()
+                )
+            })?;
+        }
+        Ok(())
     }
 
     /// Best effort: what cannot be deleted stays listed and is tried again by the next operation.

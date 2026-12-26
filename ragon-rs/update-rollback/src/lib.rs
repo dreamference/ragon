@@ -73,6 +73,7 @@ use std::path::{Path, PathBuf};
 pub const RESERVE_BYTES: u64 = 2_000_000_000;
 
 const RECORD: &str = "record.json";
+const RECORD_MORE: &str = "record-more.json";
 
 /// A message for the person who asked.
 pub type Result<T> = std::result::Result<T, String>;
@@ -122,6 +123,11 @@ impl Layout {
 
     pub fn record(&self) -> PathBuf {
         self.state.join(RECORD)
+    }
+
+    /// What the first version of the record did not have, and what its programs refuse to read.
+    pub fn record_more(&self) -> PathBuf {
+        self.state.join(RECORD_MORE)
     }
 
     /// What the last check at a boot found open after the set-up; no file when all was closed.
