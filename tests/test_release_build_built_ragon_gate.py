@@ -59,6 +59,10 @@ def test_the_step_passes_only_when_every_test_ran(
     tmp_path: Path, summary: str, status: int, passes: bool
 ) -> None:
     """The step's own script against a stand-in python that prints the given pytest summary."""
+    if sys.platform == "win32":
+        pytest.skip(
+            "the stand-in python is a POSIX shell script on a POSIX PATH (the step runs on Linux)"
+        )
     python = tmp_path / "bin" / "python"
     python.parent.mkdir()
     python.write_text(
@@ -122,3 +126,13 @@ def test_the_scratch_fixtures_skip_on_windows_before_they_reach_for_pwd(
     with pytest.raises(pytest.skip.Exception, match="POSIX"):
         value = body(None) if fixture == "account" else next(body())
         pytest.fail(f"made {value}")
+
+
+def test_the_shell_cases_skip_on_windows_before_they_write_a_stand_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Tracker #3968: Windows QA collects this file; a `#!/bin/sh` python does not run there."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(pytest.skip.Exception, match="POSIX"):
+        test_the_step_passes_only_when_every_test_ran(tmp_path, "20 passed in 9.10s", 0, True)
+    assert not list(tmp_path.iterdir())
