@@ -701,6 +701,35 @@ mod tests {
         }
     }
 
+    /// The record is replaced by a new file, which must be open to nobody that the old one was closed to,
+    /// and no more trusted by the uninstaller (dreamference/ragon-tracker#4298).
+    #[test]
+    fn an_update_leaves_the_records_rights_as_they_were() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // A second group of the user the test runs as, where there is one: only that can be given without root.
+        let groups = std::process::Command::new("id").arg("-G").output().unwrap().stdout;
+        let groups: Vec<u32> = String::from_utf8(groups).unwrap().split_whitespace().map(|id| id.parse().unwrap()).collect();
+        for mode in [None, Some(0o600), Some(0o640), Some(0o644), Some(0o400), Some(0o440), Some(0o444), Some(0o604), Some(0o664), Some(0o666)] {
+            let (_dir, node) = node("mac-rights");
+            let record = node.prefix.join(crate::install_record::NAME);
+            let before = mode.map(|mode| {
+                std::fs::write(&record, format!("{}\n", crate::install_record::HEADER)).unwrap();
+                std::os::unix::fs::chown(&record, None, groups.last().copied()).unwrap();
+                std::fs::set_permissions(&record, std::fs::Permissions::from_mode(mode)).unwrap();
+                std::fs::metadata(&record).unwrap()
+            });
+            assert_eq!(swap(&node, &Fake::new(&node), "0.9.11").unwrap(), Outcome::Updated);
+            let after = std::fs::metadata(&record).unwrap();
+            // The first record of an install is for all to read.
+            assert_eq!(after.mode() & 0o7777, mode.unwrap_or(0o644), "{mode:?} became {:o}", after.mode() & 0o7777);
+            if let Some(before) = before {
+                assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()), "{mode:?}");
+            }
+            let text = std::fs::read_to_string(&record).unwrap();
+            assert!(text.contains(&format!("link\tengine-0.9.11\t{}\n", node.engine_link().display())), "{mode:?}: {text}");
+        }
+    }
+
     #[test]
     fn the_installed_node_is_read_from_its_engine_link() {
         let (_dir, node) = node("mac-read");
