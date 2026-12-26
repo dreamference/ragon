@@ -13,7 +13,9 @@ Units, all user units (the node's user lingers):
 - `ragon-forge-check.timer`, monthly: `restore --check` of the newest set this node holds;
 - `ragon-forge-mirror.path`: runs the GitHub mirror seconds after a push (the record only).
 
-The role is decided at the first setup: a node that finds a forge of record on the network
+A machine provisioned from another node is told by that node which machine holds the record
+(`forge on --record`, `node enable --forge-record`): it keeps what it was told and never elects
+itself. Otherwise the role is decided at the first setup: a node that finds a forge of record on the network
 (another node's `_ragon-forge._tcp` with `role=record`) is a mirror, else it is the record.
 """
 
@@ -23,6 +25,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Final
 
@@ -52,6 +55,11 @@ TIMERS: Final[tuple] = (
     "ragon-forge-mirror.path",
 )
 GIB_IN_GB: Final[float] = 1024**3 / 1000**3
+# What `--record` takes besides a node id: a person's word that this node holds the record, and a
+# provisioning node's word that it knows of none.
+RECORD_HERE: Final[str] = "here"
+RECORD_UNKNOWN: Final[str] = "unknown"
+REPOSITORY_SUFFIX: Final[str] = ".git"
 # The forge of record hands the mirror plan to its paired nodes at most this often.
 MIRROR_SYNC_INTERVAL_S: Final[int] = 3600
 # `ensure_oauth`: trust the issuer, load the source, then confirm nothing is left to change.
@@ -214,21 +222,146 @@ class ForgeService:
         return None
 
     @classmethod
-    def decide_role(cls) -> str:
-        """Decide the role once (the first node set up is the record) and keep it.
+    def record_arguments(cls) -> list[str]:
+        """Say which machine holds the record, for a machine this one provisions.
 
         Returns:
-            str: `record` or `mirror`.
+            list[str]: `--record NODE [--record-name NAME]` for that machine's `forge on`; NODE is
+            `unknown` when this node has no role and finds no forge of record on the network.
         """
+        from dreamference.node.node_identity import NodeIdentity
+
+        role, state = ForgeSettings.role(), ForgeSettings.state()
+        if role == ROLE_RECORD:
+            node, name = NodeIdentity.read(), cls.host_name()
+        elif role == ROLE_MIRROR:
+            node, name = state.get("record_node"), state.get("record_name")
+        else:
+            found = cls.find_record() or {}
+            node, name = found.get("node"), found.get("name")
+        arguments = ["--record", node or RECORD_UNKNOWN]
+        if node and name:
+            arguments += ["--record-name", name]
+        return arguments
+
+    @classmethod
+    def holds_no_repository(cls) -> bool:
+        """Tell whether this node's forge has no repository on disk, running or not.
+
+        Returns:
+            bool: False also when the repositories folder cannot be read, or the role came here
+            by a `forge move`, or a move has frozen the forge.
+        """
+        state = ForgeSettings.state()
+        if state.get("previous_record") or state.get("frozen"):
+            return False
+        root = ForgeSettings.data_dir() / "git" / "repositories"
+        try:
+            return not any(
+                repository.suffix == REPOSITORY_SUFFIX
+                for owner in root.iterdir()
+                if owner.is_dir()
+                for repository in owner.iterdir()
+            )
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+
+    @classmethod
+    def record_refusal(cls, node: str) -> str:
+        """Say why `forge on --record NODE` cannot be taken here.
+
+        Args:
+            node: A node id, `here`, or `unknown`.
+
+        Returns:
+            str: The reason, or "" when it can.
+        """
+        from dreamference.node.node_identity import NodeIdentity
+
+        if node not in (RECORD_HERE, RECORD_UNKNOWN):
+            try:
+                uuid.UUID(node)
+            except ValueError:
+                return (
+                    f"--record takes a node id, `{RECORD_HERE}` or `{RECORD_UNKNOWN}`, not {node!r}"
+                )
+        role = ForgeSettings.role()
+        other = node not in (RECORD_HERE, RECORD_UNKNOWN, NodeIdentity.read())
+        if role == ROLE_RECORD and other and not cls.holds_no_repository():
+            return (
+                "this node's forge of record holds repositories (or took the role by a move); "
+                "`forge move` hands the role over first"
+            )
+        if role == ROLE_MIRROR and node == RECORD_HERE:
+            return "this node is a mirror; `ragon-admin forge move here` takes the role"
+        return ""
+
+    @classmethod
+    def note_record(cls, node: str = "", name: str = "") -> None:
+        """Keep what another node (or a person) said about who holds the record.
+
+        A node without a role keeps it until the setup decides; a record that holds no repository
+        and is told of another one becomes its mirror. A mirror, and a record that holds a
+        repository, stay as they are.
+
+        Args:
+            node: A node id, `here`, `unknown`, or "" for nothing told.
+            name: The record's host name, when known.
+        """
+        from dreamference.node.node_identity import NodeIdentity
+
+        if not node:
+            return
+        refusal = cls.record_refusal(node)
+        if refusal:
+            print(f"⚠️  {refusal}")
+            return
+        mine = NodeIdentity.read()
+        if node == RECORD_HERE:
+            node = mine
+        role = ForgeSettings.role()
+        if role is None:
+            ForgeSettings.update_state(told_record={"node": node, "name": name})
+        elif role == ROLE_RECORD and node not in (mine, RECORD_UNKNOWN):
+            ForgeSettings.update_state(role=ROLE_MIRROR, record_node=node, record_name=name)
+
+    @classmethod
+    def decide_role(cls) -> str | None:
+        """Decide the role once and keep it.
+
+        The first node set up alone is the record. A node that was told of the record follows what
+        it was told; told that nobody knows, it has no role until a forge of record shows.
+
+        Returns:
+            str | None: `record`, `mirror`, or None while this node waits to know.
+        """
+        from dreamference.node.node_identity import NodeIdentity
+
         role = ForgeSettings.role()
         if role:
             return role
-        record = cls.find_record()
+        told = ForgeSettings.state().get("told_record")
+        node = told.get("node") if isinstance(told, dict) else None
+        if node and node == NodeIdentity.read():
+            ForgeSettings.update_state(role=ROLE_RECORD, told_record=None)
+            return ROLE_RECORD
+        record = (
+            {"node": node, "name": told.get("name", "")}
+            if node and node != RECORD_UNKNOWN
+            else cls.find_record()
+        )
         if record:
             ForgeSettings.update_state(
-                role=ROLE_MIRROR, record_node=record["node"], record_name=record.get("name", "")
+                role=ROLE_MIRROR,
+                record_node=record["node"],
+                record_name=record.get("name", ""),
+                told_record=None,
             )
             return ROLE_MIRROR
+        if told is not None:
+            return None
         ForgeSettings.update_state(role=ROLE_RECORD)
         return ROLE_RECORD
 
@@ -356,11 +489,12 @@ class ForgeService:
         NodeServiceFile.update(forge=(role, HTTP_PORT) if role else None)
 
     @classmethod
-    def setup(cls, show_password: bool = True) -> bool:
+    def setup(cls, show_password: bool = True, record: tuple[str, str] | None = None) -> bool:
         """Set the forge up and start it (what `node enable` runs, and `forge on`).
 
         Args:
             show_password: Show the owner's password when it is generated now.
+            record: Node id and host name of the record, as `note_record` takes them.
 
         Returns:
             bool: Whether the forge runs.
@@ -368,6 +502,8 @@ class ForgeService:
         from dreamference.advisor.serve_only import AdvisorServeOnly
 
         cls.last_failure = ""
+        # Kept before anything can return: a forge set up later must still know it.
+        cls.note_record(*record or ())
         if not ForgeSettings.enabled():
             print(
                 "💡 The forge is off on this node ([forge] enabled = false or DREAMFERENCE_FORGE=0)."
@@ -375,16 +511,9 @@ class ForgeService:
             return True
         if AdvisorServeOnly.on():
             return cls._off_on_an_advisor_machine()
-        if not ForgeContainer.ensure_image() or not ForgeContainer.ensure_network():
-            print(
-                "❌ The forge's image or network could not be prepared; the node works without the forge."
-            )
-            cls.last_failure = (
-                ForgeContainer.fetch_refusal()
-                or "the forge's docker image or network could not be prepared"
-            )
+        role = cls._prepared_role()
+        if role is None:
             return False
-        role = cls.decide_role()
         cls.install_units()
         cls.systemctl("enable", UNIT, *TIMERS)
         started = cls.systemctl("restart", UNIT)
@@ -431,6 +560,32 @@ class ForgeService:
         if password and show_password:
             ForgeAccounts.show_password_once(password)
         return True
+
+    @classmethod
+    def _prepared_role(cls) -> str | None:
+        """Bring the forge's image and network here and settle the role, before anything starts.
+
+        Returns:
+            str | None: The role, or None with `last_failure` set.
+        """
+        if not ForgeContainer.ensure_image() or not ForgeContainer.ensure_network():
+            print(
+                "❌ The forge's image or network could not be prepared; the node works without the forge."
+            )
+            cls.last_failure = (
+                ForgeContainer.fetch_refusal()
+                or "the forge's docker image or network could not be prepared"
+            )
+            return None
+        role = cls.decide_role()
+        if role is None:
+            cls.last_failure = (
+                "no machine is known to hold the forge of record: run `ragon-admin forge on` on the "
+                "one that should, then provision this one again from it (or, if this one should hold "
+                "it, `ragon-admin forge on --record here`)"
+            )
+            print(f"⚠️  This node's forge waits: {cls.last_failure}.")
+        return role
 
     @classmethod
     def _off_on_an_advisor_machine(cls) -> bool:
@@ -504,25 +659,31 @@ class ForgeService:
         return 0
 
     @classmethod
-    def on(cls, show_password: bool = True) -> int:
+    def on(cls, show_password: bool = True, record: tuple[str, str] | None = None) -> int:
         """Turn the forge on and set it up (`forge on`).
 
         Args:
             show_password: Show the owner's password when it is generated now.
+            record: Node id and host name of the record, as `note_record` takes them.
 
         Returns:
             int: 0 when the forge runs.
         """
         from dreamference.advisor.serve_only import AdvisorServeOnly
 
-        refusal = AdvisorServeOnly.refusal() or ForgeContainer.fetch_refusal()
+        refusal = (
+            (cls.record_refusal(record[0]) if record else "")
+            or AdvisorServeOnly.refusal()
+            or ForgeContainer.fetch_refusal()
+        )
         if refusal:
             # Before the switch: a forge that cannot be brought here is not left turned on.
             print(f"❌ {refusal}")
             cls.last_failure = refusal
             return 1
         ForgeSettings.set_enabled(True)
-        return 0 if cls.setup(show_password=show_password) else 1
+        told = {"record": record} if record else {}
+        return 0 if cls.setup(show_password=show_password, **told) else 1
 
     @classmethod
     def memory_allowance_gb(cls) -> float:

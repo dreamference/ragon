@@ -14,8 +14,11 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.forge.forge_settings import ForgeSettings
 from dreamference.node import node_provisioner
 from dreamference.node.fleet_session import FleetSession
+from dreamference.node.node_browser import NodeBrowser
+from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_provisioner import NodeProvisioner
 from dreamference.node.node_role_provisioner import (
@@ -140,6 +143,9 @@ def role_fleet(request, monkeypatch, tmp_path):
     monkeypatch.setattr(
         ForgeMirrors, "sync", classmethod(lambda cls, quiet=False: synced.append(quiet) or 0)
     )
+    # This machine holds the forge of record, which the new one is told.
+    NodeIdentity.ensure()
+    ForgeSettings.update_state(role="record")
     return {**harness, "synced": synced}
 
 
@@ -236,6 +242,14 @@ def test_a_role_run_provisions_a_fresh_machine_in_order(role_fleet, capsys):
     assert script.index("visudo -cf") < script.index("install -o root")
     assert any("dreamference-vllm-" in c and "systemctl restart docker" in c for c in commands)
     assert role_fleet["synced"] == [True]
+    # Both set-ups name the record, so the new machine never elects itself (#4079).
+    mine = NodeIdentity.read()
+    assert any(
+        f"node enable --no-web --forge-record {mine}" in c
+        or f"node enable --forge-record {mine}" in c
+        for c in commands
+    )
+    assert any(f"forge on --record {mine}" in c for c in commands)
     # The password went to sudo's standard input only: never into a command line.
     assert not any(SECRET in c for c in commands)
     assert ("sudo", "new-node", SECRET) in FakeSession.order
@@ -258,6 +272,16 @@ def test_a_second_run_changes_nothing(role_fleet):
         "key login",
     )
     assert not [c for c in again if any(change in c for change in changes)]
+
+
+def test_no_forge_is_started_while_nobody_knows_the_record(role_fleet, capsys, monkeypatch):
+    ForgeSettings.update_state(role=None)
+    monkeypatch.setattr(NodeBrowser, "browse_service", classmethod(lambda cls, kind: []))
+    machine = FakeSession.machines["new-node"] = StandIn()
+    assert provision() == 0
+    assert any("--forge-record unknown" in c for c in machine.commands)
+    assert not any("forge on" in c for c in machine.commands)
+    assert "its forge waits" in capsys.readouterr().out
 
 
 def test_a_dry_run_changes_nothing(role_fleet, capsys):

@@ -96,6 +96,15 @@ class ForgeMirrors:
             return ["this node is the forge of record"]
         state = ForgeSettings.state()
         if state.get("role") == ROLE_RECORD:
+            from dreamference.forge.forge_service import ForgeService
+
+            record = str(plan.get("record_node"))
+            if ForgeService.holds_no_repository():
+                return [
+                    "refused: this node holds a forge of record with no repository; "
+                    f"`ragon-admin forge on --record {record}` on it makes it a mirror of "
+                    f"{plan.get('record_name')}"
+                ]
             return [
                 "refused: this node holds the forge of record; `forge move` hands the role over first"
             ]
@@ -104,6 +113,7 @@ class ForgeMirrors:
             role=ROLE_MIRROR,
             record_node=plan.get("record_node"),
             record_name=plan.get("record_name"),
+            told_record=None,
         )
         ForgeSettings.write_secret("record-mirror-token", str(plan.get("token", "")))
         if changed:

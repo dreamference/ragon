@@ -489,10 +489,22 @@ class NodeRoleProvisioner:
         running = session.run(
             FleetSession.with_docker_group("docker ps --format '{{.Names}}' | grep -qx ragon-forge")
         )
-        if running.returncode != 0 and not self._change(
-            host, "ragon-admin forge on", lambda: session.run_admin(["forge", "on"], docker=True)
-        ):
-            return False
+        if running.returncode != 0:
+            from dreamference.forge.forge_service import RECORD_UNKNOWN, ForgeService
+
+            record = ForgeService.record_arguments()
+            if record[1] == RECORD_UNKNOWN:
+                print(
+                    f"⚠️  {host}: no machine is known to hold the forge of record, so its forge waits; "
+                    "run `ragon-admin forge on` on the one that should, then provision again."
+                )
+                return True
+            if not self._change(
+                host,
+                "ragon-admin forge on",
+                lambda: session.run_admin(["forge", "on", *record], docker=True),
+            ):
+                return False
         if not self.dry_run:
             from dreamference.forge.forge_mirrors import ForgeMirrors
 
