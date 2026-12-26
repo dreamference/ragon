@@ -401,7 +401,7 @@ record_lines() {
 }
 # record_put <record> [sudo]: puts its input in place as the record, whole or not at all, through a new file
 # whose name nothing has: the folder may be shared. The same as `PUT` in ragon-rs/src/install_record.rs.
-RECORD_PUT='new="$(mktemp "$1.XXXXXX")" || exit 1; cat > "$new" && chmod 0644 "$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }'
+RECORD_PUT='new="$(mktemp "$1.XXXXXX")" || exit 1; if [ -f "$1" ]; then cp -p "$1" "$new"; else chmod 0644 "$new"; fi && cat > "$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }'
 record_put() {
     local record="$1"
     shift

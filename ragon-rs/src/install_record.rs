@@ -29,8 +29,8 @@ pub const ENGINE_NAME: &str = ".install-record";
 pub const HEADER: &str = "ragon-install-record\t1";
 
 /// Shell that puts its input in place as the record `$1`, for a record that root writes: through a new file
-/// whose name nothing has, whole or not at all, for all to read. install.sh has the same as `RECORD_PUT`.
-pub const PUT: &str = r#"new="$(mktemp "$1.XXXXXX")" || exit 1; cat > "$new" && chmod 0644 "$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }"#;
+/// whose name nothing has, whole or not at all, keeping the mode and owner of a record it replaces (a new one is for all to read). install.sh has the same as `RECORD_PUT`.
+pub const PUT: &str = r#"new="$(mktemp "$1.XXXXXX")" || exit 1; if [ -f "$1" ]; then cp -p "$1" "$new"; else chmod 0644 "$new"; fi && cat > "$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }"#;
 
 /// What the record says of one path.
 #[derive(Clone, Debug, PartialEq, Eq)]
