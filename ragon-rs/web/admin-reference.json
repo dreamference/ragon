@@ -3497,7 +3497,7 @@
      "kind": "bool",
      "optional": false,
      "pageOnly": false,
-     "help": "Keep the web UI on this machine; clients get ragon and web search only",
+     "help": "Close the web UI's port 3100 to the network, but not port 443, where an installed Linux node serves it after a sign-in",
      "helpKey": "node.enable.noWeb"
     },
     "noForge": {
@@ -3531,7 +3531,7 @@
   {
    "id": "node.disable",
    "cli": "ragon-admin node disable",
-   "help": "Stop advertising and put the web UI and web search back on this machine only",
+   "help": "Stop advertising and close web search and the web UI's port 3100 to the network, but not port 443",
    "route": {
     "operationId": "node.disable",
     "method": "POST",
@@ -18007,7 +18007,7 @@
     {
      "name": "--no-web",
      "dest": "no_web",
-     "help": "Keep the web UI on this machine; clients get ragon and web search only"
+     "help": "Close the web UI's port 3100 to the network, but not port 443, where an installed Linux node serves it after a sign-in"
     },
     {
      "name": "--yes",
@@ -18024,7 +18024,7 @@
   },
   {
    "path": "node disable",
-   "help": "Stop advertising and put the web UI and web search back on this machine only",
+   "help": "Stop advertising and close web search and the web UI's port 3100 to the network, but not port 443",
    "options": [],
    "action": "node.disable"
   },

@@ -137,7 +137,7 @@ export interface DrivenApp {
 }
 
 /** Starts `exe` on a fresh scratch profile with its debug port open and connects to its window. */
-export async function launchOverCdp(exe: string, extraEnv: Record<string, string>, ms = 60_000, prepare?: (home: string) => void, args?: (home: string) => string[]): Promise<DrivenApp> {
+export async function launchOverCdp(exe: string, extraEnv: NodeJS.ProcessEnv, ms = 60_000, prepare?: (home: string) => void, args?: (home: string) => string[]): Promise<DrivenApp> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-debug-port-"));
   try {
     prepare?.(home);
@@ -169,7 +169,7 @@ export async function expectSignedInAs(page: Page, user: string): Promise<void> 
 }
 
 /** Relaunch the packaged process with its original scratch profile and sign-in state. */
-export async function restartDriven(app: DrivenApp, exe: string, extraEnv: Record<string, string>): Promise<DrivenApp> {
+export async function restartDriven(app: DrivenApp, exe: string, extraEnv: NodeJS.ProcessEnv): Promise<DrivenApp> {
   await stopApp(app.child);
   await app.browser.close().catch(() => undefined);
   for (const file of activePortFiles(app.home)) fs.rmSync(file, { force: true });
@@ -177,7 +177,7 @@ export async function restartDriven(app: DrivenApp, exe: string, extraEnv: Recor
 }
 
 /** Starts the packaged app on a profile that is already there (an earlier run's endpoint files removed by the caller). */
-export async function launchInHome(exe: string, extraEnv: Record<string, string>, home: string, ms: number, args: string[] = []): Promise<DrivenApp> {
+export async function launchInHome(exe: string, extraEnv: NodeJS.ProcessEnv, home: string, ms: number, args: string[] = []): Promise<DrivenApp> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...homeEnv(home),

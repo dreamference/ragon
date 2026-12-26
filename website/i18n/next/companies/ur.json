@@ -42,7 +42,7 @@
   "companies.page_group_data": "ڈیٹا",
   "companies.page_group_support": "سپورٹ",
   "companies.page_f_accounts": "آپ کے اپنے نوڈ پر صارف نام اور پاس ورڈ والے اکاؤنٹس",
-  "companies.page_f_oidc": "ڈیسک ٹاپ ایپ اور ٹرمینل میں آپ کے OpenID Connect فراہم کنندہ کے ذریعے کمپنی سائن اِن۔ ویب صفحہ اب بھی Ragon کا صارف نام اور پاس ورڈ مانگتا ہے",
+  "companies.page_f_oidc": "ڈیسک ٹاپ ایپ، ٹرمینل اور ویب صفحے میں آپ کے OpenID Connect فراہم کنندہ کے ذریعے کمپنی سائن اِن",
   "companies.page_f_scim": "آپ کی ڈائریکٹری سے فراہم کردہ صارفین اور گروپس (SCIM)",
   "companies.page_f_saml": "SAML سائن اِن، LDAP اور Active Directory",
   "companies.page_f_kerberos": "کمپنی نیٹ ورک پر کچھ ٹائپ کیے بغیر سائن اِن (Kerberos)",

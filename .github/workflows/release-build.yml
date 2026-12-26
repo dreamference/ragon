@@ -723,6 +723,10 @@ jobs:
       RAGON_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The job runs downloaded tools (tracker #4133): no credential stays in the checkout.
+          # The codex submodule below is public and needs none.
+          persist-credentials: false
       # Only the pinned Codex fork; the ragon-engine submodule (a spec) plays no part in the build.
       - name: Codex submodule
         run: git submodule update --init --depth 1 codex
@@ -934,8 +938,13 @@ jobs:
           set -euo pipefail
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
-          # Ubuntu 24.04 blocks unprivileged user namespaces unless an AppArmor profile grants userns.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # Ubuntu 24.04 refuses bwrap a user namespace without a profile: the one `ragon-admin host setup`
+          # installs, for bwrap alone (tracker #4131). Earlier steps of this job turn the restriction
+          # off for the machine; it goes back on, so the index tests below run under it.
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
           ~/.cargo/bin/rustup toolchain install 1.95.0 --profile minimal --component rust-analyzer
           curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
           echo "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
