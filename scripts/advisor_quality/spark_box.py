@@ -34,12 +34,13 @@ from typing import Any, Final
 HERE: Final = Path(__file__).resolve().parent
 LOCK: Final = Path.home() / ".ling-gpu.lock"
 PROGRAM: Final = HERE / "ragon-glm53-pair"
+PROD: Final = HERE / "prod.sh"
 ANSWERS: Final = HERE / "answers.jsonl"
 STOPPED: Final = HERE / "hold.json"  # there from before the model server is stopped until it answers again
 SPARE: Final = HERE / "spare"
 SHIPPED: Final = (
     "spark_box.py",
-    "prod.sh",
+    PROD.name,
     "kit.json",
     "spark.json",
     "items.jsonl",
@@ -75,37 +76,42 @@ def tell(seconds: float = 20, **what: Any) -> None:
 
 
 def prod(what: str, limit: float = 300) -> tuple[bool, str]:
-    """One call of prod.sh: whether it went well, and what it said."""
-    argv = ["bash", str(HERE / "prod.sh"), what]
+    """One call of prod.sh: whether it went well, and what it said. After `limit` it is ended with all it started."""
     try:
-        done = subprocess.run(
-            argv,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=limit,
-            check=False,
-        )
+        call = subprocess.Popen(["bash", str(PROD), what], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, start_new_session=True)  # fmt: skip
+        said = call.communicate(timeout=limit)[0]
     except (subprocess.TimeoutExpired, OSError) as error:
+        end_prod()
         return False, f"prod.sh {what}: {type(error).__name__}"
-    return done.returncode == 0, " / ".join((done.stdout + done.stderr).split("\n")).strip(" /")
+    return call.returncode == 0, " / ".join(said.split("\n")).strip(" /")
 
 
-def running() -> list[int]:
-    """The processes of the program in this folder, whoever started them."""
-    out, name = [], os.fsencode(PROGRAM)
+def processes(path: Path) -> list[int]:
+    """The processes that have this file in their command line, whoever started them."""
+    out, name = [], os.fsencode(path)
     for folder in Path("/proc").glob("[0-9]*"):
         with suppress(OSError):
-            if name in (folder / "cmdline").read_bytes().split(b"\0")[:2]:
+            if name in (folder / "cmdline").read_bytes():
                 out.append(int(folder.name))
     return out
+
+
+def end_prod() -> None:
+    """Ends every call of prod.sh with all it started: one whose caller is dead must not stop the server later."""
+    while pids := processes(PROD):
+        for pid in pids:
+            with suppress(ProcessLookupError):
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+        time.sleep(0.1)
 
 
 def finish() -> bool:
     """Ends the program and brings the model server back if this hold stopped it. The lock is still held."""
     for sign in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sign, signal.SIG_IGN)
-    while pids := running():
+    end_prod()
+    while pids := processes(PROGRAM):
         for pid in pids:
             with suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
@@ -240,8 +246,9 @@ class Worker:
 
     def start(self) -> str:
         """Starts this stage as soon as the server's memory is back; the program's own check decides."""
-        end = time.monotonic() + 120
+        end = min(self.stop_at, time.monotonic() + self.facts["memory_s"])
         while available_mb() < self.facts["available_mb"] and time.monotonic() < end:
+            tell(state="here")
             time.sleep(1)
         left = self.stop_at - time.monotonic()
         seconds = left - self.facts["load_s"] - self.facts["last_question_s"]
