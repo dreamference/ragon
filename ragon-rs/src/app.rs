@@ -305,12 +305,13 @@ impl Origin {
 }
 
 /// `/app` in the terminal: `ragon app` on `thread`, whose root session is `root` and which works in
-/// `folder`. A session whose level was fixed at `on` when it was launched says neither. No pipes: on
-/// Windows the window would inherit them and hold them open.
-pub fn open_from_session(ragon: &Path, thread: &str, root: Option<&str>, folder: &Path) -> Result<(), String> {
+/// `folder`, `None` when that is on another machine: a folder of the same name here has other
+/// settings. Then, or when its level was fixed at `on` at its launch, the session says neither, and
+/// nothing is installed. No pipes: on Windows the window would inherit them and hold them open.
+pub fn open_from_session(ragon: &Path, thread: &str, root: Option<&str>, folder: Option<&Path>) -> Result<(), String> {
     let mut command = Command::new(ragon);
     command.arg("app");
-    if let Some(root) = root.filter(|_| crate::airgapped::open_at_launch()) {
+    if let Some((root, folder)) = root.zip(folder).filter(|_| crate::airgapped::open_at_launch()) {
         command.args([FROM_SESSION, root]).arg(folder);
     }
     let status = command
@@ -322,7 +323,7 @@ pub fn open_from_session(ragon: &Path, thread: &str, root: Option<&str>, folder:
         .map_err(|err| format!("could not run `ragon app`: {err}"))?;
     match status.code() {
         Some(0) => Ok(()),
-        Some(REFUSED) => Err("the Desktop app is not installed, and /airgapped keeps this session from fetching it; run `ragon app` in a shell to install it first".to_string()),
+        Some(REFUSED) => Err("the Desktop app is not installed, and this session may not fetch it: /airgapped is on for it, or its level cannot be read on this machine; run `ragon app` in a shell to install it first".to_string()),
         _ => Err(format!("`ragon app --thread {thread}` failed ({status}); run it in a shell to see why")),
     }
 }
@@ -1496,7 +1497,7 @@ mod tests {
 
     /// What `/app` runs, taken from a stand-in for `ragon`, without its `app`; `code` is its exit.
     #[cfg(unix)]
-    fn handed_over(root: Option<&str>, folder: &Path, code: i32) -> (Vec<String>, Result<(), String>) {
+    fn handed_over(root: Option<&str>, folder: Option<&Path>, code: i32) -> (Vec<String>, Result<(), String>) {
         let dir = tempfile::tempdir().unwrap();
         let ragon = dir.path().join("ragon");
         let body = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nexit {code}\n");
@@ -1527,7 +1528,7 @@ mod tests {
         let settings = work.path().join("dreamference.toml");
         let away = work.path().join("not here");
         for (os, arch, installer) in INSTALLERS {
-            for case in ["open", "thread", "root", "folder", "unreadable", "away", "no root", "shell", "url"] {
+            for case in ["open", "thread", "root", "folder", "unreadable", "away", "remote", "no root", "shell", "url"] {
                 clear();
                 let _ = std::fs::remove_file(&settings);
                 let mut files = release(PRIMARY_INSTALLERS);
@@ -1536,13 +1537,15 @@ mod tests {
                 let mut machine = Machine::new(os, arch, true, &primary);
                 machine.primary = Some(primary.clone());
                 machine.sign_in("");
-                let (mut root, mut folder) = (Some(ROOT), work.path());
+                let (mut root, mut folder) = (Some(ROOT), Some(work.path()));
                 match case {
                     "thread" | "url" => set_level(THREAD, "on\n"),
                     "root" => set_level(ROOT, "on\n"),
                     "folder" => std::fs::write(&settings, "ragon_airgapped = \"on\"\n").unwrap(),
                     "unreadable" => set_level(THREAD, "neither\n"),
-                    "away" => folder = &away,
+                    "away" => folder = Some(&away),
+                    // The folder of that name here is `work`, whose settings are as open as in "open".
+                    "remote" => folder = None,
                     "no root" => root = None,
                     _ => {}
                 }
@@ -1589,7 +1592,7 @@ mod tests {
         let user = ragon_airgapped::user_config_file().unwrap();
         std::fs::create_dir_all(user.parent().unwrap()).unwrap();
         std::fs::write(&user, "ragon_airgapped = \"on\"\n").unwrap();
-        let (argv, _) = handed_over(Some(THREAD), work.path(), 0);
+        let (argv, _) = handed_over(Some(THREAD), Some(work.path()), 0);
         assert_eq!(machine.run(&argv).await, REFUSED);
         assert_eq!(*asked.lock().unwrap(), Vec::<String>::new());
         machine.assert_nothing_opened();
@@ -1599,7 +1602,7 @@ mod tests {
     #[test]
     fn a_session_is_told_how_ragon_app_ended() {
         crate::airgapped::note_launch_level(crate::airgapped::Level::Off);
-        let folder = Path::new("/a folder");
+        let folder = Some(Path::new("/a folder"));
         let (argv, opened) = handed_over(Some("root"), folder, 0);
         assert_eq!(argv, [FROM_SESSION, "root", "/a folder", "--thread", THREAD]);
         assert_eq!(opened, Ok(()));
@@ -1614,7 +1617,7 @@ mod tests {
     #[test]
     fn a_session_whose_level_was_fixed_at_on_hands_nothing_over() {
         crate::airgapped::note_launch_level(crate::airgapped::Level::On);
-        let (argv, _) = handed_over(Some("root"), Path::new("/w"), 0);
+        let (argv, _) = handed_over(Some("root"), Some(Path::new("/w")), 0);
         assert_eq!(argv.contains(&FROM_SESSION.to_string()), !cfg!(target_os = "macos"));
     }
 
