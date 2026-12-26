@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -355,3 +356,56 @@ def test_the_uninstaller_removes_the_steps_folders_from_a_closed_folder(uninstal
     (uninstall.folder / "another").rmdir()
     uninstall()
     assert not uninstall.folder.exists()
+
+
+# install.ps1's own launch of the step, with a stand-in for the system's PowerShell.
+LAUNCH = r"""
+param([string]$Script, [string]$Shell, [string]$Done)
+$ErrorActionPreference = "Stop"
+$Ast = [Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
+$Function = @($Ast.FindAll({ param($N) $N -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $N.Name -eq "Invoke-RaisedStep" }, $true))
+if ($Function.Count -ne 1) { throw "install.ps1 should start the step in one place" }
+. ([ScriptBlock]::Create($Function[0].Extent.Text))
+$Exit = Invoke-RaisedStep $Shell "-NoProfile"
+[IO.File]::WriteAllText($Done, "exit=$Exit")
+"""
+
+# What the step does with its standard handles: reads its input to the end, or writes more than a pipe
+# holds into its output and its errors; then it refuses (exit 5), as it does for a folder that others change.
+STEPS = {
+    "its caller's input stays open": "cat >/dev/null",
+    "nobody reads its caller's output": "head -c 1048576 /dev/zero; head -c 1048576 /dev/zero >&2",
+}
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4136: the step shares the caller's standard handles")
+@pytest.mark.parametrize("case", sorted(STEPS))
+def test_the_step_ends_whatever_its_caller_does_with_its_own_handles(tmp_path, case):
+    """#4136: as over ssh, with the installer's output through a pipe that is not read any more."""
+    shell = _powershell()
+    stand_in = tmp_path / "powershell"
+    stand_in.write_text(f"#!/bin/sh\n{STEPS[case]}\nexit 5\n", encoding="utf-8")
+    stand_in.chmod(0o755)
+    launch = tmp_path / "launch.ps1"
+    launch.write_text(LAUNCH, encoding="ascii")
+    done = tmp_path / "done"
+    # The caller's input stays open and nothing reads its output while it runs.
+    caller = subprocess.Popen(
+        [shell, "-NoProfile", "-File", str(launch), str(ROOT / "install.ps1"), str(stand_in), str(done)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={**os.environ, "POWERSHELL_TELEMETRY_OPTOUT": "1"},
+        start_new_session=True,
+    )
+    try:
+        caller.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        # The caller and, under the old launch, the step that still waits.
+        os.killpg(caller.pid, signal.SIGKILL)
+        caller.communicate()
+    said = done.read_text(encoding="utf-8") if done.exists() else "nothing"
+    assert said == "exit=5"

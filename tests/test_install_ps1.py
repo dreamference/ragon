@@ -226,7 +226,7 @@ def test_the_folder_of_the_steps_is_judged_before_it_is_listed_or_cleaned():
     made = text.index("[IO.Directory]::CreateDirectory($Parent, $Acl)")
     judged = text.index("if (-not (Closed $Parent)) { exit 5 }")
     assert made < judged < text.index("Get-ChildItem -LiteralPath $Parent")
-    assert "$Run.ExitCode -eq 5" in script()
+    assert "if ($Exit -eq 5) {" in script()
 
 
 def test_the_raised_step_looks_in_the_systems_folders_first():
@@ -271,7 +271,7 @@ def test_a_session_without_a_desktop_is_said_as_such_and_only_for_the_prompt():
         "if ($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {"
     )
     no_desktop = text.index("} elseif (-not [Environment]::UserInteractive) {")
-    prompt = text.index("-Verb RunAs")
+    prompt = text.index("$Exit = Invoke-RaisedStep $Shell $Arguments -Prompt")
     assert admin < no_desktop < prompt
     sandbox = text.index("if ($NoSandbox) {")
     assert "UserInteractive" not in text[sandbox:admin]

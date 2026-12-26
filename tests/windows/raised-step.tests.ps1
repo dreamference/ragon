@@ -47,11 +47,7 @@ function Invoke-Step([scriptblock]$Between) {
         VllmHost = $null; Node = $null; ConfigPath = $null
     })
     & $Between
-    if ($Prompt) {
-        $script:Exit = (Start-Process -FilePath $Shell -ArgumentList $Arguments -Verb RunAs -Wait -PassThru -WindowStyle Hidden).ExitCode
-    } else {
-        $script:Exit = (Start-Process -FilePath $Shell -ArgumentList $Arguments -Wait -PassThru -NoNewWindow).ExitCode
-    }
+    $script:Exit = Invoke-RaisedStep $Shell $Arguments -Prompt:$Prompt
     $script:Lines = @()
     $Log = Join-Path $script:Folder "step.log"
     if (Test-Path -LiteralPath $Log) { $script:Lines = @(Get-Content -LiteralPath $Log -Encoding UTF8) }
@@ -82,6 +78,10 @@ $Expand = @($Ast.FindAll({ param($N) $N -is [Management.Automation.Language.Func
         $N.Name -eq "Expand-Checked" }, $true))
 if ($Expand.Count -ne 1) { throw "install.ps1 should define Expand-Checked once" }
 . ([ScriptBlock]::Create($Expand[0].Extent.Text))
+$Invoke = @($Ast.FindAll({ param($N) $N -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $N.Name -eq "Invoke-RaisedStep" }, $true))
+if ($Invoke.Count -ne 1) { throw "install.ps1 should start the step in one place" }
+. ([ScriptBlock]::Create($Invoke[0].Extent.Text))
 
 try {
     # A folder with a space and a typographic quote in its name.
@@ -111,6 +111,38 @@ try {
         $Sums["$Name.exe"] = $Sum
     }
     $Ragon = Join-Path $Install "ragon.exe"
+
+    Write-Host "A step whose caller's output nobody reads"
+    # As over ssh with the output through a PowerShell pipe that is no longer read: the caller's pipes
+    # fill, and its input stays open. The step writes more than a pipe holds, and progress, and refuses.
+    $Loud = "[Console]::Out.Write('o' * 1048576); [Console]::Error.Write('e' * 1048576); " +
+        "foreach (`$N in 1..50) { Write-Progress -Activity step -PercentComplete (2 * `$N) }; exit 5"
+    $Launch = Join-Path $Temp "launch.ps1"
+    $Done = Join-Path $Temp "launch.done"
+    # The caller itself loads no module, so it writes nothing of its own into the pipes.
+    [IO.File]::WriteAllText($Launch, (@(
+                '$Ast = [Management.Automation.Language.Parser]::ParseFile($args[0], [ref]$null, [ref]$null)',
+                '$Invoke = @($Ast.FindAll({ param($N) $N -is [Management.Automation.Language.FunctionDefinitionAst] -and $N.Name -eq "Invoke-RaisedStep" }, $true))',
+                '. ([ScriptBlock]::Create($Invoke[0].Extent.Text))',
+                '$Exit = Invoke-RaisedStep $args[1] $args[2]',
+                '[IO.File]::WriteAllText($args[3], "exit=$Exit")') -join "`r`n"))
+    $Start = New-Object Diagnostics.ProcessStartInfo($Shell, ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" "{1}" "{2}" "{3}" "{4}"' -f
+            $Launch, (Join-Path $Root "install.ps1"), $Shell,
+            ("-NoProfile -NonInteractive -EncodedCommand " + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Loud))), $Done))
+    $Start.UseShellExecute = $false
+    $Start.RedirectStandardInput = $true
+    $Start.RedirectStandardOutput = $true
+    $Start.RedirectStandardError = $true
+    $Caller = [Diagnostics.Process]::Start($Start)
+    $Ended = $Caller.WaitForExit(120000)
+    if (-not $Ended) {
+        foreach ($Child in @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($Caller.Id)")) {
+            Stop-Process -Id $Child.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+        $Caller.Kill()
+    }
+    $Said = if (Test-Path -LiteralPath $Done) { [IO.File]::ReadAllText($Done) } else { "nothing" }
+    Assert-True ($Ended -and $Said -eq "exit=5") "it ends, and its exit code comes back ($Said)"
 
     $Earlier = "Ragon-mDNS-test-" + [Guid]::NewGuid().ToString("N")
     if (-not $Prompt) {
