@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mockPrimary, type Request, type Session } from "../../transport";
 import { SidecarsPage } from "./SidecarsPage";
 import { sidecarsText as text } from "./english";
+import vectors from "../../../../../../ragon-rs/web/vectors/airgap-unconfirmed.json";
 
 // Owner Q76b, x2-secrev-1696: switching the air gap off is a protection switched off. The page's own
 // control asks, before its first submission, for the password AND the node's name typed, and the
@@ -73,26 +74,47 @@ describe("Sidecars air gap OFF (x2-secrev-1696)", () => {
 });
 
 describe("Sidecars air gap set but not confirmed (#1700)", () => {
-  it("says why and offers to turn it off as well as on", async () => {
-    const why = "Air-gap is set to on for this node, but not confirmed: an environment value keeps the export on.";
+  async function shown(fields: Record<string, unknown>) {
     const mock = mockPrimary({ sidecars: { primary: { airgapped: false, lastAudit: null } } });
     const read = mock.read.bind(mock);
     mock.read = (async (nodeId: string, action: string, args: Record<string, unknown>) => {
       const answer = await read(nodeId, action as never, args as never);
-      return action === "airgap.status"
-        ? { ...(answer as object), level: "off", configured: "on", unconfirmed: why }
-        : answer;
+      return action === "airgap.status" ? { ...(answer as object), ...fields } : answer;
     }) as typeof mock.read;
     const node = mock.nodes.find(item => item.id === mock.primary)!;
     await act(async () => root.render(h(SidecarsPage, { node, session: admin, transport: mock, openJob: () => {} })));
     await settle();
-    expect(host.textContent).toContain(why);
-    const labels = [...host.querySelectorAll("button")].map(item => item.textContent);
-    expect(labels).toContain(text.airgapTurnOn);
-    const off = [...host.querySelectorAll("button")].find(item => item.textContent === text.airgapTurnOff)!;
-    expect(off).toBeTruthy();
-    await act(async () => off.click());
-    // The same confirmation as any switching off: password and node name.
-    expect(host.querySelector('[data-testid="confirm-node-name"]')).toBeTruthy();
+    const find = (label: string) => [...host.querySelectorAll("button")].find(item => item.textContent === label);
+    return { on: find(text.airgapTurnOn), off: find(text.airgapTurnOff) };
+  }
+  const open = { level: "off", configured: "on", configWritable: true };
+
+  // What the web server makes of each reason (ragon-rs/web/src/sidecars.rs reads the same file).
+  it.each([...vectors.cases, { name: "no sentence at all", shown: undefined }])(
+    "says why and offers to turn it off as well as on: $name",
+    async ({ shown: sentence }) => {
+      const { on, off } = await shown({ ...open, ...(sentence && { unconfirmed: sentence }) });
+      if (sentence) expect(host.textContent).toContain(sentence);
+      expect(on?.disabled).toBe(false);
+      expect(off?.disabled).toBe(false);
+      await act(async () => off!.click());
+      // The same confirmation as any switching off: password and node name.
+      expect(host.querySelector('[data-testid="confirm-node-name"]')).toBeTruthy();
+      expect(host.querySelector('form input[type="password"]')).toBeTruthy();
+    },
+  );
+
+  it("offers nothing to press while the node cannot write its policy", async () => {
+    const { on, off } = await shown({ ...open, configWritable: false, unconfirmed: vectors.cases[0].shown });
+    expect(on?.disabled).toBe(true);
+    expect(off?.disabled).toBe(true);
+    expect(host.textContent).toContain(vectors.cases[0].shown);
+    expect(host.textContent).toContain(text.airgapUnwritable);
+  });
+
+  it("offers one button where the setting is confirmed", async () => {
+    const { on, off } = await shown({ level: "off", configured: "off", configWritable: true });
+    expect(on).toBeTruthy();
+    expect(off).toBeUndefined();
   });
 });
