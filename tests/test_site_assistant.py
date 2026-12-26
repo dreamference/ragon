@@ -820,6 +820,15 @@ def test_a_question_that_names_its_machine_is_offered_that_machines_pages(
 def test_what_the_local_network_lets_others_do_is_offered(site: SiteIndex, tmp_path: Path) -> None:
     offered = _offered(site, "Could a visitor in our building send prompts to the node?", tmp_path)
     assert "Another machine on your network can therefore send it prompts" in offered
+    # The same passage says when that is so, and what stops it (tracker #3854).
+    passages = [" ".join(one.split()) for one in re.split(r"(?m)^(?=\[\d+\] )", offered)]
+    whole = (
+        "By default it asks for no sign-in and no API key",
+        "Another machine on your network can therefore send it prompts",
+        "a prompt without a Ragon sign-in or API key is refused",
+        "A Mac or Windows node has no such check",
+    )
+    assert [one for one in passages if all(part in one for part in whole)], offered[-4000:]
     assert "Not everything on your local network is encrypted" in _offered(
         site, "Are prompts encrypted on their way?", tmp_path
     )
@@ -1262,7 +1271,14 @@ def test_the_buyers_questions_cover_every_subject() -> None:
     [
         (
             "Can other people on my wifi use my model or read my data?",
-            ("send it prompts", "Not everything on your local network is encrypted"),
+            (
+                "send it prompts",
+                "Not everything on your local network is encrypted",
+                "By default it asks for no sign-in and no API key",
+                "a prompt without a Ragon sign-in or API key is refused",
+                "anyone on your network can search through it, with no sign-in",
+                "another account is refused",
+            ),
         ),
         (
             "Can my company admin read my chats?",
