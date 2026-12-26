@@ -1100,6 +1100,11 @@ async fn sessions(primary: &Primary, revoke: Option<&str>, io: &mut Io<'_>) -> a
         return Ok(1);
     }
     if let Some(id) = revoke {
+        // `..` would fold the URL into the account's own, which DELETE removes.
+        if !super::slash::session_id_ok(id) {
+            writeln!(io.out, "{id} is not a session id.")?;
+            return Ok(1);
+        }
         let response = primary.authed(reqwest::Method::DELETE, &format!("/ragon/v1/users/me/sessions/{id}")).await?;
         if response.status().is_success() {
             writeln!(io.out, "Revoked session {id}.")?;

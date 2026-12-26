@@ -5,7 +5,6 @@ account actions' own last-admin and credential checks, and no password handed to
 person whose reset can go to a chat of their own.
 """
 
-import urllib.parse
 from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.accounts.accounts_bindings import AccountsBindings
@@ -23,8 +22,10 @@ RESET: Final[str] = "reset"
 PROMOTE: Final[str] = "promote"
 DEMOTE: Final[str] = "demote"
 REMOVE: Final[str] = "remove"
-# The actions of `POST /ragon/v1/users/<name>/<action>`; removing is `DELETE` on the name itself.
-POSTED: Final[tuple[str, ...]] = (RESET, PROMOTE, DEMOTE)
+ACTIONS: Final[tuple[str, ...]] = (RESET, PROMOTE, DEMOTE, REMOVE)
+# `POST /ragon/v1/users/named/<action>` with the name in the body. A name in the URL could be read as
+# the caller's own `me`, and `.` or `..` as another route (tracker #3634).
+NAMED_PATH: Final[str] = "/ragon/v1/users/named/"
 HAS_CHAT: Final[str] = (
     "{name} has a bound chat, so no password is handed to you: run "
     "`ragon-admin node user reset {name}` on the node."
@@ -34,7 +35,7 @@ RESET_NOTICE: Final[str] = "An admin reset your password."
 
 
 class AccountsUserAdmin:
-    """`POST /ragon/v1/users/<name>/reset|promote|demote`, `DELETE /ragon/v1/users/<name>`."""
+    """`POST /ragon/v1/users/named/reset|promote|demote|remove`: `{username, password}`."""
 
     def __init__(self, oauth: "AccountsOauth") -> None:
         """Binds to the service, whose sign-in checks and error shape the routes use."""
@@ -43,24 +44,34 @@ class AccountsUserAdmin:
 
     def handle(self, method: str, route: str, headers: dict[str, str], body: bytes) -> "Answer":
         """Answers one request: the route, then the admin, then the action."""
-        name, _, action = route[len("/ragon/v1/users/") :].partition("/")
-        if action and action not in POSTED:
+        action = route[len(NAMED_PATH) :]
+        if action not in ACTIONS:
             return self.oauth.api_error(404, "unknown_url", f"Unknown path {route}.")
-        wrong = self.oauth.only(method, "POST" if action else "DELETE")
+        wrong = self.oauth.only(method, "POST")
         if wrong:
             return wrong
-        admin, refused = self._admin(headers, body)
+        fields = self.oauth.parse_body(headers, body) or {}
+        admin, refused = self._admin(headers, fields)
         if refused or admin is None:
             return refused or self.oauth.unauthorized()
-        user = self._person(urllib.parse.unquote(name))
+        name = fields.get("username")
+        if not isinstance(name, str) or not name:
+            return self.oauth.api_error(400, "invalid_request", "username is required.")
+        return self._answer(action, name, admin)
+
+    def _answer(self, action: str, name: str, admin: str) -> "Answer":
+        """Does `action` to the account under exactly `name`, for a proven admin."""
+        user = self._person(name)
         if user is None:
             return self.oauth.api_error(404, "user_not_found", "No such user.")
         try:
-            return 200, {}, self._run(action or REMOVE, user, admin)
+            return 200, {}, self._run(action, user, admin)
         except AccountsError as error:
             return self.oauth.api_error(409, "refused", str(error))
 
-    def _admin(self, headers: dict[str, str], body: bytes) -> "tuple[str | None, Answer | None]":
+    def _admin(
+        self, headers: dict[str, str], fields: dict[str, Any]
+    ) -> "tuple[str | None, Answer | None]":
         """The admin's name, or the refusal: a session, never a key, and the password again."""
         found = self.oauth.caller(headers)
         if found is None:
@@ -70,7 +81,7 @@ class AccountsUserAdmin:
             return None, self.oauth.api_error(
                 403, "forbidden", "An active admin session is required."
             )
-        typed = (self.oauth.parse_body(headers, body) or {}).get("password")
+        typed = fields.get("password")
         if not isinstance(typed, str) or not typed:
             return None, self.oauth.api_error(400, "password_required", "Type your password again.")
         refused = self.oauth.step_up_refused(admin["username"], typed)

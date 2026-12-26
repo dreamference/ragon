@@ -85,7 +85,7 @@ from dreamference.accounts.accounts_store import (
 )
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
-from dreamference.accounts.accounts_user_admin import AccountsUserAdmin
+from dreamference.accounts.accounts_user_admin import NAMED_PATH, AccountsUserAdmin
 from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 from dreamference.accounts.refresh_rotation import RefreshRotation
 from dreamference.node.join_transport import (
@@ -154,6 +154,9 @@ SESSION_PATH: Final[re.Pattern[str]] = re.compile(r"^/ragon/v1/users/me/sessions
 ADMIN_KEY_NAME: Final[re.Pattern[str]] = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 KEY_HASH: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 KEY_PATH: Final[re.Pattern[str]] = re.compile(r"^/ragon/v1/users/me/keys/([^/]+)$")
+# A key named only `.` or `..` as a URL can carry it, as Admin's own route has it: a client's URL
+# library folds the dots away. No key name has a `~`.
+DOT_NAMES: Final[dict[str, str]] = {"~1": ".", "~2": ".."}
 # A self-minted key's name: the characters `/apikey` sends (slash.rs `name_ok`), no escaping.
 # A name made only of dots is refused: browsers normalise `.` and `..` out of the revoke path.
 KEY_NAME: Final[re.Pattern[str]] = re.compile(r"^(?!\.+$)[A-Za-z0-9._-]{1,64}$")
@@ -448,9 +451,9 @@ class AccountsOauth:
             return self.only(method, DELETE) or self.remove_binding(
                 headers, route[len(BINDINGS_PATH) + 1 :]
             )
-        if route.startswith(USERS_PATH + "/"):
-            own = route == ME_PATH or route.startswith(ME_PATH + "/")
-            handler = self.me if own else AccountsUserAdmin(self).handle
+        if route == ME_PATH or route.startswith((ME_PATH + "/", NAMED_PATH)):
+            named = route.startswith(NAMED_PATH)
+            handler = AccountsUserAdmin(self).handle if named else self.me
             return handler(method, route, headers, body)
         if AccountsPluginMirror.handles(route):
             return self.plugins.handle(method, route, headers)
@@ -1125,6 +1128,7 @@ class AccountsOauth:
         match = KEY_PATH.match(route)
         if match:
             name = urllib.parse.unquote(match.group(1))
+            name = DOT_NAMES.get(name, name)
             return self.only(method, DELETE) or self.revoke_own_key(user, name)
         actions: dict[str, dict[str, Callable[[], Answer]]] = {
             ME_PATH: {

@@ -196,7 +196,7 @@ password, API keys, sessions and pairings.
 | `/apikey`, `/apikey new [name]`, `/apikey revoke <name>` | lists, mints and revokes your API keys |
 | `/sessions`, `/sessions revoke <id>`, `/sessions revoke --all` | lists your signed-in sessions, ends one or all; phone and chat pairings are on the web [Account page](#a-lost-or-stolen-phone) |
 | `/logout` | signs this machine out |
-| `/users` | admins only: lists people; `/users reset\|promote\|demote\|remove <name> <your password>` needs your own password again |
+| `/users` | admins only: lists people; `/users reset\|promote\|demote\|remove <name> <your password>` needs your own password again, after one blank and exactly as it is; a line queued while a task runs is not sent |
 | `/delete-account` | removes your account after you type your username; the last admin cannot |
 
 In a Telegram, Discord, Matrix or other chat run by `ragon chat`, only `/whoami` and `/sessions` of these
