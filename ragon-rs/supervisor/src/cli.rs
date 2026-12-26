@@ -1194,6 +1194,17 @@ fn start_service(name: &str, doors: impl FnOnce(&str) -> Result<(), String>, sta
     start(name)
 }
 
+/// The daemon must see the hold even if a setup was interrupted. Never follow
+/// the profile link from a process running as the service account.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn mac_advisor_half(marker: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(marker) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// A service start after an update can run as another account. Check the box-wide
 /// registration as well as an in-progress setup in the calling profile.
 fn advisor_half() -> Result<bool, String> {
@@ -1204,10 +1215,8 @@ fn advisor_half() -> Result<bool, String> {
         return Ok(true);
     }
     #[cfg(target_os = "macos")]
-    match std::fs::symlink_metadata("/Library/Application Support/Ragon/advisor-half") {
-        Ok(_) => return Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
+    if mac_advisor_half(Path::new("/Library/Application Support/Ragon/advisor-half")).map_err(|error| error.to_string())? {
+        return Ok(true);
     }
     let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) else {
         return Ok(false);
@@ -1969,6 +1978,17 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_daemon_keeps_the_hold_until_the_setup_releases_it() {
+        let marker = std::env::temp_dir().join(format!("ragon-advisor-hold-{}", std::process::id()));
+        assert!(!mac_advisor_half(&marker).unwrap());
+        std::os::unix::fs::symlink("a-profile-the-daemon-cannot-read", &marker).unwrap();
+        assert!(mac_advisor_half(&marker).unwrap());
+        std::fs::remove_file(&marker).unwrap();
+        assert!(!mac_advisor_half(&marker).unwrap());
     }
 
     /// #1432: what every updater runs from the new tree, whatever sidecars that tree describes.
