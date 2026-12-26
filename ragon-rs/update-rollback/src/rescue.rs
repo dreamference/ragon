@@ -247,6 +247,10 @@ fn start_containers(
         [saved, state.join(PLACE)]
             .iter()
             .try_for_each(|path| trusted(path))?;
+        let wanted = state.join(containers::launch::WANTED);
+        if !files::is_gone(&wanted) {
+            trusted(&wanted)?;
+        }
         let place = Place::read(&state)?;
         held.sign(&lock)?;
         let machine = Machine {

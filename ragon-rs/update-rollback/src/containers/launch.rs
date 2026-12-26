@@ -16,9 +16,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// In the folder of the saved copies of a version. The arguments can hold a token, so only root reads it.
-const KEPT: &str = "containers.json";
+pub(crate) const KEPT: &str = "containers.json";
 /// Beside the record: the same, from the return to that version until every container is in place.
-pub(super) const WANTED: &str = "containers.wanted";
+pub(crate) const WANTED: &str = "containers.wanted";
 /// `ragon-kept/<container>:<generation>` keeps an image from the clean-up of unused ones.
 const TAGS: &str = "ragon-kept";
 const SOCKET: &str = "/var/run/docker.sock";
