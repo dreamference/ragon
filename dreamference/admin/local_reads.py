@@ -614,13 +614,21 @@ class AdminLocalReads:
     @staticmethod
     def _scan_model_folder(folder: str, found: dict[str, dict[str, Any]]) -> None:
         """Adds the models of a folder below the home; a folder that is not there has none."""
+        path = Path.home() / folder
         try:
-            for entry in sorted((Path.home() / folder).iterdir()):
+            try:
+                entries = sorted(path.iterdir())
+            except FileNotFoundError:
+                # A dangling link is present but cannot supply an inventory.
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    return
+                raise
+            for entry in entries:
                 if entry.is_dir() and not entry.name.startswith("."):
                     mid = entry.name.removeprefix("models--").replace("--", "/")
                     found[mid] = {"id": mid, "name": mid, "path": entry.name}
-        except (FileNotFoundError, NotADirectoryError):
-            return
         except OSError as error:
             raise UnreadListError(
                 f"Could not read the model folder ~/{folder}: {error.strerror or 'read error'}."
