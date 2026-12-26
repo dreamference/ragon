@@ -47,11 +47,49 @@ enum Writes {
     FencesAndSpaces,
 }
 
+/// An accent that stands as a character of its own: it makes two texts look the same.
+fn combining(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
+}
+
+/// Whether `c` is a letter that can pass for a Latin one: Cyrillic or Greek.
+fn lookalike_script(c: char) -> bool {
+    matches!(c, '\u{370}'..='\u{3ff}' | '\u{400}'..='\u{52f}' | '\u{1f00}'..='\u{1fff}') && c.is_alphabetic()
+}
+
+/// Where in `text` the Cyrillic and Greek letters stand that are inside a word with Latin letters:
+/// a word of one script is read as it is; one of two scripts is where a name is made to look like another.
+fn mixed_script_letters(text: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut word: Vec<usize> = Vec::new();
+    let mut latin = false;
+    let mut flush = |word: &mut Vec<usize>, latin: &mut bool| {
+        if *latin {
+            found.append(word);
+        }
+        word.clear();
+        *latin = false;
+    };
+    for (at, c) in text.char_indices() {
+        if c.is_alphabetic() || combining(c) {
+            latin |= c.is_ascii_alphabetic() || ('\u{c0}'..='\u{24f}').contains(&c);
+            if lookalike_script(c) {
+                word.push(at);
+            }
+        } else {
+            flush(&mut word, &mut latin);
+        }
+    }
+    flush(&mut word, &mut latin);
+    found
+}
+
 /// One line, written out so that it can be read back: a backslash is two, so that an escape written
 /// here never looks like the same characters in the text. A space at the end can not be seen.
 /// What only looks alike (a letter of another alphabet, an accent as a character of its own) stays.
 fn line(text: &str, writes: Writes) -> String {
     let seen = text.trim_end_matches(' ').len();
+    let mixed = mixed_script_letters(text);
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     let mut after_space = true;
@@ -71,6 +109,7 @@ fn line(text: &str, writes: Writes) -> String {
             }
             ' ' if at >= seen || (after_space && writes == Writes::FencesAndSpaces) => out.extend(c.escape_unicode()),
             c if unseen(c) => out.extend(c.escape_default()),
+            c if combining(c) || mixed.binary_search(&at).is_ok() => out.extend(c.escape_unicode()),
             c => out.push(c),
         }
         after_space = c == ' ';
