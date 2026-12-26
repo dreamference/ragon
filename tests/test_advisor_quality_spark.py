@@ -73,7 +73,7 @@ esac""",
     "id": "echo docker",
     "sleep": "exec /bin/sleep 0.02",
     "ssh-keygen": 'while [ "$1" != -f ]; do shift; done; echo secret > "$2"; echo "ssh-ed25519 $HOME" > "$2.pub"',
-    "nvidia-smi": ":", "ss": ":", "systemctl": '[ "$2" = is-active ] && echo inactive', "ps": ":",
+    "nvidia-smi": ":", "ss": ":", "systemctl": '[ "$2" = is-active ] && echo inactive; exit 0', "ps": ":",
 }  # fmt: skip
 # The installed command of the node. Nobody may use it while the GPU lock is free.
 ADMIN = """#!/bin/bash
@@ -678,6 +678,16 @@ def test_a_taken_lock_or_a_used_server_is_left_alone(pair: Spark, stage: int) ->
     assert "all 0" not in said and not pair.asked()
     assert not list(pair.root.glob("spark*/quality/facts.before")), "a server was stopped"
     pair.back(1)
+
+
+def test_restore_uses_the_service_configuration_of_this_hold(pair: Spark) -> None:
+    for stage in (0, 1):
+        history = pair.root / f"spark{stage}/quality/facts.original"
+        history.write_text('["--sessions","999"]\n')
+    assert pair.run()[0] == 0
+    for stage in (0, 1):
+        log = (pair.root / f"spark{stage}/quality/prod.log").read_text()
+        assert log.count("start, try") == 1, log
 
 
 @pytest.mark.parametrize("stage", [0, 1])
