@@ -9,6 +9,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -145,21 +146,60 @@ def test_the_engine_checkout_stays_out_of_the_shared_work_tree_and_is_removed():
     assert last["run"].rstrip().endswith("exit 0")
 
 
-def test_the_supervisor_drills_run_as_an_administrator_and_exist():
-    """Tracker #285 and #287: ignored drills are run by name, and a name that matches nothing passes."""
+def supervisor_drills() -> dict:
     data = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
     )
-    drills = data["jobs"]["supervisor-drills"]
+    return data["jobs"]["supervisor-drills"]
+
+
+def check_the_supervisor_drills(drills: dict) -> None:
+    """Fail unless one step of the job runs each Windows drill that needs an administrator."""
     # The self-hosted runner is no administrator, so never the runner a variable names.
     assert drills["runs-on"] == "windows-latest" and "if" not in drills
-    run = drills["steps"][-1]["run"]
-    named = re.findall(r"\b(?:registered::)?(a_\w+)", run)
-    assert len(named) == 5
+    # Found by the test program it runs: other steps come before and after it (tracker #4246).
+    steps = [s for s in drills["steps"] if re.search(r"--test drills\b", s.get("run", ""))]
+    assert len(steps) == 1, "one step runs the supervisor drills"
+    assert "if" not in steps[0] and not steps[0].get("continue-on-error")
+    run = steps[0]["run"]
+    named = re.findall(r"(?<!\S)(?:registered::)?an?_\w+", run)
     source = (ROOT / "ragon-rs" / "supervisor" / "tests" / "drills.rs").read_text(encoding="utf-8")
-    for name in named:
-        assert f"fn {name}()" in source
+    registered = source.split("\nmod registered {", 1)[1].split("\n}\n", 1)[0]
+    ignored = re.findall(r"#\[ignore = [^\n]*\n\s*fn (\w+)\(\)", registered)
+    assert ignored and "fn a_started_server_comes_back_after_a_kill_and_answers()" in source
+    assert sorted(named) == sorted(
+        ["a_started_server_comes_back_after_a_kill_and_answers"]
+        + [f"registered::{name}" for name in ignored]
+    )
     assert "--include-ignored" in run and 'grep -q "^test result: ok. 1 passed"' in run
+
+
+def test_the_supervisor_drills_run_as_an_administrator_and_exist():
+    """Tracker #285 and #287: ignored drills are run by name, and a name that matches nothing passes."""
+    check_the_supervisor_drills(supervisor_drills())
+
+
+@pytest.mark.parametrize(
+    "broken", ["one drill gone", "no such step", "other runner", "step skipped", "no count"]
+)
+def test_supervisor_drills_that_do_not_all_run_are_refused(broken):
+    """Tracker #4246: finding the step by what it runs lets nothing through that was red before."""
+    drills = supervisor_drills()
+    step = next(s for s in drills["steps"] if "--test drills" in s.get("run", ""))
+    if broken == "one drill gone":
+        name = "registered::a_job_of_the_service_reads_none_of_its_keys"
+        assert name in step["run"]
+        step["run"] = step["run"].replace(name, "")
+    elif broken == "no such step":
+        drills["steps"].remove(step)
+    elif broken == "other runner":
+        drills["runs-on"] = "${{ vars.WINDOWS_RUNNER }}"
+    elif broken == "step skipped":
+        step["if"] = "false"
+    else:
+        step["run"] = step["run"].replace("grep -q", "true")
+    with pytest.raises(AssertionError):
+        check_the_supervisor_drills(drills)
 
 
 def test_the_guarded_services_are_tested_with_the_real_service_manager():
