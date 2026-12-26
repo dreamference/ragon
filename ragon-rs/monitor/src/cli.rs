@@ -183,9 +183,17 @@ impl Probe for SystemProbe {
     }
 }
 
-/// Runs the notify command with the message as its one argument; gives up after 30 seconds.
+/// Runs the notify command with the message as its one argument; gives up after 30 seconds. It starts
+/// the program that [`find_program`] names, so `doctor` speaks of the same one.
 fn notify(command: &str, text: &str) -> bool {
-    let Ok(mut child) = Command::new(command)
+    let Some(program) = find_program(command, std::env::var_os("PATH").as_deref()) else {
+        return false;
+    };
+    let mut start = Command::new(program);
+    // The program still sees the name it was given.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::arg0(&mut start, command);
+    let Ok(mut child) = start
         .arg(text)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -428,7 +436,7 @@ fn doctor(config: &Config, now: i64) -> i32 {
     println!("transcripts:     {} ({} files, {} lines of the last day read)", config.projects_dir.display(), sources.len(), lines.len());
     println!("state, summary:  {}", config.state_dir.display());
     let notify_command = config.notify_command.as_deref();
-    let missing = notify_command.filter(|command| !can_run(command, std::env::var_os("PATH").as_deref()));
+    let missing = notify_command.filter(|command| find_program(command, std::env::var_os("PATH").as_deref()).is_none());
     println!(
         "notify command:  {}{}",
         notify_command.unwrap_or("(none: alerts reach the summary only)"),
@@ -466,24 +474,76 @@ fn file_names(command: &str, windows: bool) -> Vec<PathBuf> {
     }
 }
 
-/// Whether `command` names a program that starts: a file that may be run, at the path it names or,
-/// for a bare name, in a folder of `path`.
-fn can_run(command: &str, path: Option<&std::ffi::OsStr>) -> bool {
-    let runnable = |file: &Path| {
-        let Ok(found) = std::fs::metadata(file) else {
-            return false;
-        };
-        #[cfg(unix)]
-        let may_run = std::os::unix::fs::PermissionsExt::mode(&found.permissions()) & 0o111 != 0;
-        #[cfg(not(unix))]
-        let may_run = true;
-        found.is_file() && may_run
-    };
+/// The program that `command` names, as the notifier starts it and `doctor` judges it: the file at the
+/// path it names or, for a bare name, the first that may be run in the folders of `path`.
+///
+/// Unix without a `PATH` looks into the system's own folders, and an empty entry is the current folder.
+/// Windows looks beside this program and into its system folders first, and passes over an empty entry.
+fn find_program(command: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let names = file_names(command, cfg!(windows));
     if Path::new(command).components().count() > 1 {
-        return names.iter().any(|name| runnable(name));
+        return names.into_iter().find(|name| may_run(name));
     }
-    path.is_some_and(|path| std::env::split_paths(path).any(|folder| names.iter().any(|name| runnable(&folder.join(name)))))
+    let mut folders = own_folders(path.is_some());
+    folders.extend(path.into_iter().flat_map(std::env::split_paths).filter_map(|folder| match folder.as_os_str().is_empty() {
+        true => cfg!(unix).then(|| PathBuf::from(".")),
+        false => Some(folder),
+    }));
+    folders.iter().flat_map(|folder| names.iter().map(|name| folder.join(name))).find(|file| may_run(file))
+}
+
+#[cfg(unix)]
+fn may_run(file: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn access(path: *const std::ffi::c_char, mode: i32) -> i32;
+    }
+    const X_OK: i32 = 1;
+    let Ok(name) = std::ffi::CString::new(file.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: the name ends with a null and outlives the call.
+    file.is_file() && unsafe { access(name.as_ptr(), X_OK) } == 0
+}
+
+/// A link that the Microsoft Store makes for a program cannot be followed, only started.
+#[cfg(windows)]
+fn may_run(file: &Path) -> bool {
+    std::fs::symlink_metadata(file).is_ok_and(|found| !found.is_dir())
+}
+
+/// Where a bare name is looked for besides `PATH`: what the C library's own search does.
+#[cfg(unix)]
+fn own_folders(has_path: bool) -> Vec<PathBuf> {
+    let folders: &[&str] = if has_path {
+        &[]
+    } else if cfg!(target_env = "musl") {
+        &["/usr/local/bin", "/bin", "/usr/bin"]
+    } else if cfg!(target_os = "macos") {
+        &["/usr/bin", "/bin"]
+    } else {
+        &["/bin", "/usr/bin"]
+    };
+    folders.iter().map(PathBuf::from).collect()
+}
+
+/// Where a bare name is looked for before `PATH`: what Rust's own start does.
+#[cfg(windows)]
+fn own_folders(_has_path: bool) -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+        fn GetWindowsDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    }
+    let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let named = [GetSystemDirectoryW, GetWindowsDirectoryW].into_iter().filter_map(|ask| {
+        let mut name = [0u16; 1024];
+        // SAFETY: the buffer is as large as stated.
+        let length = unsafe { ask(name.as_mut_ptr(), name.len() as u32) } as usize;
+        (1..name.len()).contains(&length).then(|| PathBuf::from(std::ffi::OsString::from_wide(&name[..length])))
+    });
+    beside.into_iter().chain(named).collect()
 }
 
 /// What a replay over history found: the gate's evidence for M0 (§10).
@@ -639,12 +699,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_bare_notify_command_is_looked_for_on_the_path() {
-        let path = std::ffi::OsStr::new("/usr/bin:/bin");
-        assert!(can_run("sh", Some(path)));
-        assert!(!can_run("sh", None));
-        assert!(!can_run("/etc/hosts", Some(path)));
-        assert!(!can_run("/bin", Some(path)));
+    fn a_bare_notify_command_is_looked_for_on_the_path_or_where_the_system_looks_without_one() {
+        let found = |command, path: Option<&str>| find_program(command, path.map(std::ffi::OsStr::new)).is_some();
+        assert!(found("sh", Some("/usr/bin:/bin")));
+        assert!(found("sh", None));
+        assert!(!found("ragon-no-such-program", None));
+        assert!(!found("sh", Some("")));
+        assert!(!found("/etc/hosts", Some("/usr/bin:/bin")));
+        assert!(!found("/bin", Some("/usr/bin:/bin")));
     }
 
     #[test]
