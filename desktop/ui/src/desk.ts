@@ -5,6 +5,7 @@
 // helpers plus an RpcClient session so scripted-server tests run in Node without a browser.
 
 import { plainPath } from "./ask";
+import { host } from "./bridge";
 import { joinPath, parentOf, resolvedPath, treeEntries } from "./files";
 import type { CommandExecResponse } from "./protocol/v2/CommandExecResponse";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
@@ -28,8 +29,11 @@ export function folderViewKey(named: string): string {
   return spelled.replace(/[\\/]+$/, "");
 }
 
-/** Two slashes of either kind start a share's name on Windows; elsewhere `//srv/x` is a folder like any other. */
-const isShare = (path: string) => /^[\\/]{2}[^\\/?.]/.test(path) && typeof navigator !== "undefined" && /Windows/.test(navigator.userAgent ?? "");
+/**
+ * Two slashes of either kind start a share's name on Windows; elsewhere `//srv/x` is a folder like any other. Only in the desktop
+ * app are the page and the folders on one computer: a browser on Windows may show another system's.
+ */
+const isShare = (path: string) => /^[\\/]{2}[^\\/?.]/.test(path) && host() === "electron" && /Windows/.test(navigator.userAgent ?? "");
 
 /**
  * A folder as the app server spells a thread's: a Windows path with backslashes, every other path as it is (tracker #2944).
