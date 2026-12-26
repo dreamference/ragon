@@ -134,6 +134,13 @@ pub trait NodeHost {
     /// Jobs running or queued, from `ragon server job list`.
     fn jobs_in_flight(&self) -> anyhow::Result<usize>;
     fn stop(&self) -> anyhow::Result<()>;
+    /// Whether this node has an Advisor that should be running again if its old tree stays.
+    fn advisor_running(&self) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+    fn start_advisor(&self) -> anyhow::Result<()> {
+        bail!("this node has no Advisor service")
+    }
     /// Starts the service from `current` and returns once it is healthy; an error when it is not
     /// within the limit.
     fn start_healthy(&self) -> anyhow::Result<()>;
@@ -804,6 +811,9 @@ mod tests {
         failing_starts: Vec<usize>,
         /// The model server is stopped and a later part of the stop fails, as the Advisor's service.
         failing_stop: bool,
+        advisor: std::cell::Cell<bool>,
+        advisor_starts: RefCell<Vec<String>>,
+        advisor_start_fails: bool,
         /// Renames that fail, by call number (1-based).
         failing_renames: Vec<usize>,
         renames: RefCell<usize>,
@@ -825,7 +835,20 @@ mod tests {
         }
         fn stop(&self) -> anyhow::Result<()> {
             self.calls.borrow_mut().push("stop".into());
+            self.advisor.set(false);
             if self.failing_stop { bail!("the Advisor's service did not stop") } else { Ok(()) }
+        }
+        fn advisor_running(&self) -> anyhow::Result<bool> {
+            Ok(self.advisor.get())
+        }
+        fn start_advisor(&self) -> anyhow::Result<()> {
+            let tree = std::fs::read_to_string(self.install.current().join("bin/ragon.exe"))?;
+            self.advisor_starts.borrow_mut().push(tree);
+            if self.advisor_start_fails {
+                bail!("service refused the start");
+            }
+            self.advisor.set(true);
+            Ok(())
         }
         fn start_healthy(&self) -> anyhow::Result<()> {
             let number = self.calls.borrow().iter().filter(|c| c.starts_with("start")).count() + 1;
@@ -904,6 +927,9 @@ mod tests {
             jobs,
             failing_starts: failing.to_vec(),
             failing_stop: false,
+            advisor: std::cell::Cell::new(false),
+            advisor_starts: RefCell::new(Vec::new()),
+            advisor_start_fails: false,
             failing_renames: Vec::new(),
             renames: RefCell::new(0),
             calls: RefCell::new(Vec::new()),
@@ -914,6 +940,79 @@ mod tests {
             failing_prepare: false,
             failing_restore: false,
         }
+    }
+
+    #[test]
+    fn failed_updates_restore_only_a_previously_running_advisor_on_its_old_tree() {
+        for running in [false, true] {
+            for fault in ["stop", "move", "put", "health", "record", "success", "cannot-restore", "cannot-put-back"] {
+                let install = node(&format!("advisor-{running}-{fault}"));
+                let bad_start = matches!(fault, "health" | "cannot-restore");
+                let mut host = host(&install, 0, if bad_start { &[1] } else { &[] });
+                host.advisor.set(running);
+                host.failing_stop = fault == "stop";
+                host.failing_renames = match fault {
+                    "move" => vec![1],
+                    "put" => vec![2],
+                    "cannot-restore" => vec![4],
+                    "cannot-put-back" => vec![2, 3],
+                    _ => vec![],
+                };
+                if fault == "record" {
+                    std::fs::remove_file(install.root.join(RECORD)).unwrap();
+                    std::fs::create_dir(install.root.join(RECORD)).unwrap();
+                }
+                let outcome = swap(&install, &host, "v0.9.10");
+                match fault {
+                    "success" => assert_eq!(outcome.unwrap(), Outcome::Updated),
+                    "health" | "record" => assert!(matches!(outcome, Ok(Outcome::RolledBack { .. }))),
+                    "cannot-restore" | "cannot-put-back" if running => {
+                        let error = outcome.unwrap_err().to_string();
+                        assert!(error.contains("sc.exe start RagonAdvisor"), "{error}");
+                    }
+                    _ => assert!(outcome.is_err(), "{fault}: {outcome:?}"),
+                }
+                let restored = running && !matches!(fault, "success" | "cannot-restore" | "cannot-put-back");
+                assert_eq!(host.advisor.get(), restored, "previously running={running}, {fault}");
+                let expected = if restored { vec!["old"] } else { vec![] };
+                assert_eq!(*host.advisor_starts.borrow(), expected, "{fault}");
+                std::fs::remove_dir_all(&install.root).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_completed_update_of_a_running_advisor_names_the_other_box() {
+        const CASE: &str = "RAGON_TEST_ADVISOR_UPDATE_OUTCOME";
+        if let Ok(case) = std::env::var(CASE) {
+            let install = node(&format!("advisor-notice-{case}"));
+            let host = host(&install, 0, if case == "rollback" { &[1] } else { &[] });
+            host.advisor.set(case != "stopped");
+            swap(&install, &host, "v0.9.10").unwrap();
+            std::fs::remove_dir_all(&install.root).unwrap();
+            return;
+        }
+        let name = "node_update::tests::only_a_completed_update_of_a_running_advisor_names_the_other_box";
+        for case in ["success", "rollback", "stopped"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"]).env(CASE, case).output().unwrap();
+            let message = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{case}: {message}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{case} did not run");
+            assert_eq!(message.contains("Update the other box"), case == "success", "{case}: {message}");
+        }
+    }
+
+    #[test]
+    fn failed_advisor_recovery_names_the_local_start_on_the_restored_version() {
+        let install = node("advisor-start-failure");
+        let mut host = host(&install, 0, &[1]);
+        host.advisor.set(true);
+        host.advisor_start_fails = true;
+        let outcome = swap(&install, &host, "v0.9.10").unwrap();
+        let Outcome::RolledBack { reason, restarted } = outcome else { panic!("{outcome:?}") };
+        assert!(restarted && reason.contains("service refused the start") && reason.contains("sc.exe start RagonAdvisor"), "{reason}");
+        std::fs::remove_dir_all(&install.root).unwrap();
     }
 
     /// A sidecar archive of one sidecar (`voice`) with one model whose bytes are `model`, packed
