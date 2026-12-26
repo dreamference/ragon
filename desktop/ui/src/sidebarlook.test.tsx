@@ -3,6 +3,7 @@
 // drawn while the chats are read, the First steps card, the groups of the account menu, the tip buttons of the
 // sidebar's header and its foot (test gaps #3541, #3545); Recents and Projects folding and staying folded
 // (tracker #3418), and the sections of the activity view (tracker #3421).
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,6 +48,7 @@ function desktop(list: Promise<unknown>, stored: Record<string, unknown> | null 
   window.ragonWindowType = "electron";
   window.electronBridge = {
     sendMessageFromView: async (message: Sent) => {
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return { cwd: null };
       if (message.type === "prefs/read") return stored ? { ...stored } : null;

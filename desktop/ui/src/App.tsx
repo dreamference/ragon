@@ -268,17 +268,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** The account as last read, without waiting for a render, and whether its note was put away. */
   const accountNow = useRef<AccountState | null>(null);
   const putAwayNow = useRef(false);
-  /** The last reading failed: who is signed in is not known, and nothing that needs an account goes out. */
-  const accountUnread = useRef(false);
-  /** Whether the account gate is shut now (account.ts `gateShut`): the one question of commands, links and requests (#4314). */
-  const shutRef = useRef(() => gateShut(accountNow.current, putAwayNow.current, Boolean(POPOUT)));
-  /**
-   * Why nothing that acts for an account may leave now, or null when it may: nobody is signed in, or who is has not been
-   * read yet, could not be read, or may have changed since. Asked before the first side effect, wherever it goes.
-   */
-  const refusal = useRef(() => (shutRef.current() ? SIGN_IN_FIRST : accountUnread.current || firstAccount.current.waiting ? ACCOUNT_UNREAD : null));
-  /** Whose window it is, as last read (account.ts `windowOwner`). */
+  /** Cleared as soon as the account changes, and set only by a confirmed reading. */
   const ownerNow = useRef<string | null>(null);
+  const refusal = useRef(() => {
+    if (gateShut(accountNow.current, putAwayNow.current, Boolean(POPOUT))) return SIGN_IN_FIRST;
+    return ownerNow.current === null ? ACCOUNT_UNREAD : null;
+  });
   /** Settles with the first answer about the account, or its failure; null after it. */
   const firstAccount = useRef<{ waiting: Promise<void> | null; end: () => void }>(null!);
   if (!firstAccount.current) {
@@ -371,11 +366,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }
       accountRetry.current.failed = 0;
       window.clearTimeout(accountRetry.current.timer);
-      accountUnread.current = false;
       setAccountResolved(true);
     } catch {
       if (seq !== accountRead.current) return;
-      accountUnread.current = true;
       ownerNow.current = null;
       // A reading that failed signs nobody in: a dialog that was up stays (#4314).
       if (!isGate(accountView(accountNow.current))) accountNow.current = null;
@@ -818,8 +811,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** The link the window was opened with is followed once: a server started again leaves the user where they are. */
   /** Follows what came from outside the window (a link, Quick Entry, the main process), once the account was read; behind the gate it is refused. */
-  const whenSignedIn = useRef((follow: () => void): void => {
-    const go = () => (shutRef.current() ? notice(SIGN_IN_FIRST) : follow());
+  const whenSignedIn = useRef((follow: () => void, keepDraft?: () => void): void => {
+    const go = () => {
+      const refused = refusal.current();
+      if (!refused) return follow();
+      keepDraft?.();
+      notice(refused);
+    };
     const asked = firstAccount.current.waiting;
     if (asked) void asked.then(go);
     else go();
@@ -907,7 +905,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }
       // Deep links (`?open=repos|repo:<org>/<repo>|thread:<id>&approval=1`, CHAT_REPOS §12.4 G3),
       // read only after the launch check has passed and the page has its session.
-      const deepLink = linkFollowed.current || shutRef.current() ? null : bridge.openTarget();
+      if (!POPOUT && !linkFollowed.current) await firstAccount.current.waiting;
+      const deepLink = linkFollowed.current || refusal.current() ? null : bridge.openTarget();
       let deepLinkThread: string | null = null;
       bridge.applyOpenTarget(deepLink, {
         openRepos,
@@ -950,7 +949,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (notification.method === "account/updated") {
         // Until it is read again, who is signed in is not known.
         ownerNow.current = null;
-        accountUnread.current = true;
         void readAccountRef.current();
       }
       if (notification.method === "account/login/completed") setCompanyEnded((last) => ({ seq: (last?.seq ?? 0) + 1, success: notification.params.success === true, loginId: typeof notification.params.loginId === "string" ? notification.params.loginId : null }));
@@ -2390,7 +2388,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   /** The same behind the account gate's one rule (#4314), whoever runs them; a pop-out, which draws no dialog, says why. */
   const commands: Record<string, () => void> = Object.fromEntries(Object.entries(everyCommand).map(([id, run]) =>
-    [id, () => (shutRef.current() && !GATE_COMMANDS.has(id) ? notice(SIGN_IN_FIRST) : run())]));
+    [id, () => {
+      const refused = refusal.current();
+      return refused && !GATE_COMMANDS.has(id) ? notice(refused) : run();
+    }]));
 
   /** The command menu's entries: the commands above, the threads, the project folders, the settings pages. */
   const menuEntries = (): MenuEntry[] => {
@@ -2416,7 +2417,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const runEntry = (entry: MenuEntry) => {
     if (entry.kind === "command") return commands[entry.id]?.();
-    if (shutRef.current()) return notice(SIGN_IN_FIRST);
+    const refused = refusal.current();
+    if (refused) return notice(refused);
     if (entry.kind === "thread") {
       const thread = state.threads[entry.id]?.thread;
       if (thread) setView(isAskThread(thread, askRoot) ? "ask" : "work");
@@ -2568,7 +2570,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     showView("work");
     if (run.thread_id) void openThread(run.thread_id);
   };
-  linkRef.current = (target) => whenSignedIn.current(() => followLink(target));
+  linkRef.current = (target) => whenSignedIn.current(() => followLink(target), () => {
+    if (target.page === "ask" && target.prompt) {
+      setView("ask");
+      dispatch({ type: "select", threadId: null });
+      const prompt = target.prompt;
+      setDraftFor(draftKeyOf("ask", null), (draft) => draft || prompt);
+    }
+  });
   const followLink = (target: bridge.LinkTarget): void => {
     if (target.thread) {
       const known = state.threads[target.thread]?.thread;
@@ -3472,7 +3481,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // Go to line (Ctrl+L) when a file tab is in front; the terminal's Ctrl+L (clear) is the terminal's own.
     const frontTab = paneActive;
     // The keys below run no command of the table; a pop-out has no dialog to stop them.
-    if (shutRef.current()) return;
+    const refused = refusal.current();
+    if (refused) {
+      if (!editableFocus() && threadRequests.length && (matches(event, keyAction("approve")) || matches(event, keyAction("decline")))) {
+        event.preventDefault();
+        notice(refused);
+      }
+      return;
+    }
     if (matches(event, keyAction("goToLine")) && tabsShown && frontTab?.kind === "file" && !(document.activeElement as HTMLElement | null)?.closest(".terminal-host, .xterm")) {
       event.preventDefault();
       setFileSearch(":");
