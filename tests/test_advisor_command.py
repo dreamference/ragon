@@ -767,10 +767,12 @@ MACHINE_FOLDER = WindowsServiceManager.__dict__["machine_folder"]  # the fixture
 class Ace(NamedTuple):
     """One entry of an access list, in the words Windows writes it down with."""
 
-    kind: str  # A allows, D denies
+    kind: str  # A allows, D denies; O before it: for one property; X: on a condition
     flags: str  # OICI: what is in the folder takes it over; ID: it came from the folder above
     rights: str
     who: str
+    of: str = ""  # the property
+    when: str = ""  # the condition
 
     @classmethod
     def granted(cls, word: str) -> "Ace":
@@ -778,20 +780,43 @@ class Ace(NamedTuple):
         who, _, rest = word.partition(":")
         inherit = "(OI)(CI)" in rest
         rights = ICACLS_RIGHTS[rest.replace("(OI)(CI)", "").strip("()")]
-        return cls("A", "OICI" if inherit else "", rights, who.removeprefix("*"))
+        who = LOGIN if who == "RagonJob" else who.removeprefix("*")
+        return cls("A", "OICI" if inherit else "", rights, who)
 
     def __str__(self) -> str:
-        return f"({self.kind};{self.flags};{self.rights};;;{self.who})"
+        when = f";{self.when}" if self.when else ""
+        return f"({self.kind};{self.flags};{self.rights};{self.of};;{self.who}{when})"
+
+    @classmethod
+    def read(cls, words: str) -> list["Ace"]:
+        """Every entry of a list that Windows would take."""
+        entries = [
+            cls(kind, flags, rights, WELL_KNOWN.get(who, who), of, when)
+            for kind, flags, rights, of, who, when in ACE_WORDS.findall(words)
+        ]
+        assert re.sub(ACE_WORDS, "", words) in ("D:P", "D:AI")
+        order = [("ID" in ace.flags, not ace.denies) for ace in entries]
+        assert order == sorted(order), "denied before allowed, inherited last"
+        return entries
+
+    @property
+    def denies(self) -> bool:
+        return self.kind.endswith("D")
 
     def word(self) -> str:
         """The same entry as a word of `icacls`."""
         name = next(name for name, mask in ICACLS_RIGHTS.items() if mask == self.rights)
-        who = f"*{self.who}" if self.who.startswith("S-") else self.who
+        who = "RagonJob" if self.who == LOGIN else f"*{self.who}"
         return f"{who}:(OI)(CI){name}" if self.flags else f"{who}:({name})"
 
 
 ICACLS_RIGHTS = {"RX": "0x1200a9", "F": "FA", "M": "0x1301bf", "R,W": "0x12019f"}
-ACE_WORDS = re.compile(r"\((\w+);(\w*);(\w+);;;([\w-]+)\)")
+IN_CONDITION = r"(?:[^()\"]|\"[^\"]*\")"  # one character, or a quoted text
+CONDITION = rf"\({IN_CONDITION}*\)"
+for _ in range(2):  # as deep as the tests' own conditions go
+    CONDITION = rf"\((?:{IN_CONDITION}|{CONDITION})*\)"
+ACE_WORDS = re.compile(rf"\((\w+);(\w*);(\w+);([\w-]*);;([\w-]+)(?:;({CONDITION}))?\)")
+LOGIN = "S-1-5-21-7-7-7-1001"  # the account RagonJob
 WELL_KNOWN = {"SY": "S-1-5-18", "BA": "S-1-5-32-544"}
 
 
@@ -839,13 +864,9 @@ class FakeWindowsSCM:
     def set_dacl(self, path: Path, sddl: str) -> None:
         """Takes any account, registered or not, and nothing that is not in Windows' own order."""
         self.commands.append(["SetNamedSecurityInfoW", str(path), sddl])
-        entries = [Ace(*each) for each in ACE_WORDS.findall(sddl)]
-        assert re.sub(ACE_WORDS, "", sddl) in ("D:P", "D:AI")
-        order = [("ID" in ace.flags, ace.kind == "A") for ace in entries]
-        assert order == sorted(order), "denied before allowed, inherited last"
-        self.access[str(path)] = [
-            ace._replace(who=WELL_KNOWN.get(ace.who, ace.who)) for ace in entries
-        ]
+        if self.fail == f"set {path.name}":
+            raise OSError(5, "SetNamedSecurityInfoW failed: 5")
+        self.access[str(path)] = Ace.read(sddl)
 
     def _refuse(self, path: Path) -> None:
         if self.fail == path.name:
@@ -1287,7 +1308,15 @@ def test_windows_remove_without_the_service_deletes_the_key_and_ends_its_access(
 SERVICE_DENIED = Ace("D", "OICI", "DCLCRPCR", FakeWindowsSCM.SID)  # may not write
 SERVICE_WRITES = Ace("A", "OICI", "DCLCRPCR", FakeWindowsSCM.SID)
 SERVICE_CHANGES = Ace("A", "OICI", ICACLS_RIGHTS["M"], FakeWindowsSCM.SID)
-LOGIN_DENIED = Ace("D", "OICI", ICACLS_RIGHTS["RX"], "RagonJob")
+LOGIN_DENIED = Ace("D", "OICI", ICACLS_RIGHTS["RX"], LOGIN)
+# What a condition may hold: parentheses, and text that reads like an entry of its own.
+WHEN = f'((Member_of {{SID(BG)}}) && (@User.team == "a) (A;OICIID;{ICACLS_RIGHTS["RX"]};;;WD"))'
+DENIED_WHEN = Ace("XD", "OICI", "FX", "S-1-1-0", when=WHEN)
+DENIED_BELOW = Ace("XD", "OICIIO", "DCLCRPCR", FakeWindowsSCM.SID, when="(Exists @User.team)")
+DENIED_PROPERTY = Ace(
+    "OD", "OICI", "CR", FakeWindowsSCM.SID, of="ab721a53-1e2f-11d0-9819-00aa0040529b"
+)
+DENIALS = [SERVICE_DENIED, DENIED_WHEN, DENIED_BELOW, DENIED_PROPERTY]
 INHERITED = [
     Ace("A", "OICIID", ICACLS_RIGHTS["RX"], FakeWindowsSCM.SID),
     Ace("A", "OICIID", "FA", "S-1-5-32-544"),
@@ -1297,8 +1326,8 @@ INHERITED = [
 @pytest.mark.parametrize("end", ["removal", "removal without the service", "failed registration"])
 @pytest.mark.parametrize(
     "others",
-    [[SERVICE_DENIED], [SERVICE_CHANGES], [SERVICE_WRITES], [SERVICE_DENIED, SERVICE_WRITES]],
-    ids=["denied", "allowed more", "allowed something else", "both"],
+    [[SERVICE_DENIED], [SERVICE_CHANGES], [SERVICE_WRITES], [*DENIALS, SERVICE_WRITES]],
+    ids=["denied", "allowed more", "allowed something else", "every kind"],
 )
 def test_windows_takes_only_what_setup_granted_off_the_model_folder(
     env, windows_scm, windows_setup, others, end
@@ -1326,10 +1355,14 @@ def test_windows_takes_only_what_setup_granted_off_the_model_folder(
 @pytest.mark.parametrize(
     ("name", "denied"),
     [
-        ("pair", LOGIN_DENIED),
-        ("link", SERVICE_DENIED),
-        ("run", SERVICE_DENIED),
-        ("pair/state.json", SERVICE_DENIED),
+        (name, denied)
+        for name, denials in {
+            "pair": [LOGIN_DENIED, DENIED_WHEN, DENIED_BELOW, DENIED_PROPERTY],
+            "link": DENIALS,
+            "run": DENIALS,
+            "pair/state.json": DENIALS,
+        }.items()
+        for denied in denials
     ],
 )
 def test_windows_closes_its_folders_again_without_erasing_what_is_denied_there(
@@ -1341,7 +1374,9 @@ def test_windows_closes_its_folders_again_without_erasing_what_is_denied_there(
     ours = windows_scm.access[path]
     everyone = Ace("A", "OICI", ICACLS_RIGHTS["RX"], "S-1-1-0")
     folder, closed_now = "/" not in name, name == "pair" or again == "setup"
-    windows_scm.access[path] = [denied, *ours, *([everyone] if folder and closed_now else [])]
+    sometimes = everyone._replace(kind="XA", when=WHEN)
+    more = [everyone, sometimes] if folder and closed_now else []
+    windows_scm.access[path] = [denied, *ours, *more]
     assert run(env, *(windows_setup if again == "setup" else ("start",))) == 0
     assert windows_scm.access[path] == [denied, *ours]
 
@@ -1351,10 +1386,109 @@ def test_windows_box_folder_is_closed_without_erasing_what_is_denied_there(
 ):
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", MACHINE_FOLDER)
     folder = WindowsServiceManager.machine_path()
-    windows_scm.access[str(folder)] = [SERVICE_DENIED, SERVICE_CHANGES, *INHERITED]
+    windows_scm.access[str(folder)] = [*DENIALS, SERVICE_CHANGES, *INHERITED]
     assert WindowsServiceManager.machine_folder() == folder
     administrators = [Ace("A", "OICI", "FA", who) for who in WELL_KNOWN.values()]
-    assert windows_scm.access[str(folder)] == [SERVICE_DENIED, *administrators]
+    assert windows_scm.access[str(folder)] == [*DENIALS, *administrators]
+
+
+@pytest.mark.parametrize(
+    "odd", [Ace("ZX", "OICI", "FX", FakeWindowsSCM.SID), '(XD;;FX;;;WD;(@User.team == "a))']
+)
+def test_windows_folder_with_an_entry_that_setup_cannot_read_is_left_as_it_is(
+    env, windows_scm, windows_setup, odd, monkeypatch, capsys
+):
+    """What such an entry does is not known, so it is neither dropped nor carried over."""
+    pair = WindowsServiceManager.machine_path() / "pair"
+    pair.mkdir()
+    monkeypatch.setattr(windows_access_list, "windows_dacl", lambda path: f"D:AI{odd}")
+    assert run(env, *windows_setup) == 1
+    assert "has an entry that setup cannot read" in capsys.readouterr().out
+    assert not any(argv[1] == str(pair) for argv in windows_scm.commands)
+
+
+STAYS = "lets the service's account read it"
+
+
+@pytest.mark.parametrize(
+    "end",
+    ["removal", "removal without the service", "removal from elsewhere", "failed registration"],
+)
+def test_windows_leaves_a_read_entry_that_was_there_before_the_setup(
+    env, windows_scm, windows_setup, end, tmp_path, capsys
+):
+    """It equals setup's own, so only setup's record tells whose it is."""
+    model = (env.root / "model").resolve()
+    model.mkdir(parents=True)
+    before = [SERVICE_DENIED, windows_scm.READS, *INHERITED]
+    windows_scm.access[str(model)] = list(before)
+    if end == "failed registration":
+        windows_scm.fail = "create"
+        assert run(env, *windows_setup) == 1
+    else:
+        for _ in range(2):
+            assert run(env, *windows_setup) == 0
+        if end == "removal without the service":
+            windows_scm.running, windows_scm.image = False, None
+        if end == "removal from elsewhere":
+            env.root = tmp_path / "another profile"
+        assert run(env, "remove") == 0
+        out = capsys.readouterr().out
+        assert STAYS in out and str(model) in out
+    assert windows_scm.access[str(model)] == before
+
+
+@pytest.mark.parametrize("service", [True, False], ids=["registered", "gone"])
+@pytest.mark.parametrize("profile", ["advisor", "another profile"])
+def test_windows_removal_takes_one_entry_away_and_leaves_an_equal_one(
+    env, windows_scm, windows_setup, service, profile, capsys
+):
+    model = str((env.root / "model").resolve())
+    assert run(env, *windows_setup) == 0
+    windows_scm.access[model].append(windows_scm.READS)  # somebody else's, added later
+    assert run(env, *windows_setup) == 0
+    if not service:
+        windows_scm.running, windows_scm.image = False, None
+    env.root = env.root.with_name(profile)
+    for _ in range(2):
+        assert run(env, "remove") == 0
+        assert windows_scm.access[model] == [windows_scm.READS]
+    said = capsys.readouterr().out
+    assert STAYS in said and model in said
+
+
+def test_windows_removal_from_another_profile_ends_the_access_without_the_service(
+    env, windows_scm, windows_setup, tmp_path
+):
+    """The profile that removes knows nothing of the model folder; the box does."""
+    assert run(env, *windows_setup) == 0
+    windows_scm.running, windows_scm.image = False, None
+    env.root = tmp_path / "another profile"
+    assert run(env, "remove") == 0
+    assert not windows_scm.grants
+    assert list(WindowsServiceManager.machine_path().glob("*.txt")) == []
+
+
+def test_windows_entry_that_setup_has_no_record_of_stays_and_is_named(
+    env, windows_scm, windows_setup, capsys
+):
+    assert run(env, *windows_setup) == 0
+    for record in WindowsServiceManager.machine_path().glob("*.txt"):
+        record.unlink()
+    assert run(env, "remove") == 0
+    assert windows_scm.grants and STAYS in capsys.readouterr().out
+
+
+def test_windows_entry_made_by_hand_after_setup_could_not_add_it_is_not_setups(
+    env, windows_scm, windows_setup
+):
+    model = str((env.root / "model").resolve())
+    windows_scm.fail = "set model"
+    assert run(env, *windows_setup) == 1
+    windows_scm.fail = None
+    windows_scm.access[model] = [windows_scm.READS]
+    assert run(env, *windows_setup) == 0 and run(env, "remove") == 0
+    assert windows_scm.access[model] == [windows_scm.READS]
 
 
 def test_windows_setup_refuses_a_model_folder_that_has_no_access_list(
@@ -2335,6 +2469,17 @@ def test_a_node_that_leaves_its_cluster_stops_its_own_stage(
     assert not windows_scm.running
     assert _leave(monkeypatch) == 0
     assert windows_scm.image is None and PEER_TAG not in auth.read_text()
+
+
+def test_a_node_that_leaves_its_cluster_says_whose_model_access_stays(
+    env, windows_scm, windows_pair, monkeypatch, capsys
+):
+    model = str((env.root / "model").resolve())
+    windows_scm.access[model].append(windows_scm.READS)  # somebody else's
+    assert _leave(monkeypatch) == 0
+    assert windows_scm.access[model] == [windows_scm.READS]
+    said = capsys.readouterr().err
+    assert STAYS in said and model in said
 
 
 @pytest.fixture
