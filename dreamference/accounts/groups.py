@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_remote_io import exclusive
 
 GROUPS_FILE: Final[str] = "groups.json"
 
@@ -90,16 +91,40 @@ class AccountsGroups:
         names = sorted(set(members))
         for member in names:
             self._check_name(member)
-        data = self._load()
-        if name not in data["groups"] and len(data["groups"]) >= MAX_GROUPS:
-            raise AccountsError(TEXT["too_many"])
-        if len(names) > MAX_MEMBERS:
-            raise AccountsError(TEXT["too_many"])
-        for other, group in data["groups"].items():
-            if other != name and set(group["members"]) & set(names):
-                raise AccountsError(TEXT["taken"])
-        data["groups"][name] = {"members": names, **self._limits(sessions, tokens_per_day)}
-        self._save(data)
+        with exclusive(self._path):
+            data = self._load()
+            if name not in data["groups"] and len(data["groups"]) >= MAX_GROUPS:
+                raise AccountsError(TEXT["too_many"])
+            if len(names) > MAX_MEMBERS:
+                raise AccountsError(TEXT["too_many"])
+            for other, group in data["groups"].items():
+                if other != name and set(group["members"]) & set(names):
+                    raise AccountsError(TEXT["taken"])
+            data["groups"][name] = {"members": names, **self._limits(sessions, tokens_per_day)}
+            self._save(data)
+
+    def add_member(self, name: str, username: str) -> bool:
+        """Adds a user who is in no group to an existing group.
+
+        Args:
+            name: The group name.
+            username: The user name.
+
+        Returns:
+            bool: False, with nothing changed, when the group is gone or full or the user is in
+            another one.
+        """
+        self._check_name(username)
+        with exclusive(self._path):
+            data = self._load()
+            group = data["groups"].get(name)
+            if group is None or len(group["members"]) >= MAX_MEMBERS:
+                return False
+            if any(username in o["members"] for n, o in data["groups"].items() if n != name):
+                return False
+            group["members"] = sorted({*group["members"], username})
+            self._save(data)
+        return True
 
     def remove_group(self, name: str) -> None:
         """Removes a group; its members fall back to the fleet default.
@@ -110,11 +135,12 @@ class AccountsGroups:
         Raises:
             AccountsError: When there is no such group.
         """
-        data = self._load()
-        if name not in data["groups"]:
-            raise AccountsError(TEXT["no_group"])
-        del data["groups"][name]
-        self._save(data)
+        with exclusive(self._path):
+            data = self._load()
+            if name not in data["groups"]:
+                raise AccountsError(TEXT["no_group"])
+            del data["groups"][name]
+            self._save(data)
 
     def group_of(self, username: str) -> str | None:
         """Returns the user's group, or None.
@@ -157,13 +183,14 @@ class AccountsGroups:
         """
         self._check_name(username)
         new = self._limits(sessions, tokens_per_day)
-        data = self._load()
-        old = data["users"].get(username, self._limits(None, None))
-        if new == self._limits(None, None):
-            data["users"].pop(username, None)
-        else:
-            data["users"][username] = new
-        self._save(data)
+        with exclusive(self._path):
+            data = self._load()
+            old = data["users"].get(username, self._limits(None, None))
+            if new == self._limits(None, None):
+                data["users"].pop(username, None)
+            else:
+                data["users"][username] = new
+            self._save(data)
         return {"old": dict(old), "new": new}
 
     def set_fleet_default(
@@ -175,9 +202,10 @@ class AccountsGroups:
             sessions: Sessions at once, 0 to 64, or None.
             tokens_per_day: Tokens per UTC day, or None.
         """
-        data = self._load()
-        data["fleet"] = self._limits(sessions, tokens_per_day)
-        self._save(data)
+        with exclusive(self._path):
+            data = self._load()
+            data["fleet"] = self._limits(sessions, tokens_per_day)
+            self._save(data)
 
     def forget_user(self, username: str) -> None:
         """Drops a deleted user from their group and their own limits.
@@ -185,11 +213,12 @@ class AccountsGroups:
         Args:
             username: The user name.
         """
-        data = self._load()
-        data["users"].pop(username, None)
-        for group in data["groups"].values():
-            group["members"] = [m for m in group["members"] if m != username]
-        self._save(data)
+        with exclusive(self._path):
+            data = self._load()
+            data["users"].pop(username, None)
+            for group in data["groups"].values():
+                group["members"] = [m for m in group["members"] if m != username]
+            self._save(data)
 
     def effective_limits(self, username: str) -> dict[str, int | None]:
         """Returns the limits that count for a user: own, else group, else fleet, else None.

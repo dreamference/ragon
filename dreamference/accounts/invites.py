@@ -30,6 +30,7 @@ from dreamference.accounts.accounts_store import (
     ROLE_USER,
     AccountsStore,
 )
+from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 
 MAX_EXPIRY_SECONDS: Final[int] = 30 * 24 * 3600
 DEFAULT_EXPIRY_SECONDS: Final[int] = 24 * 3600
@@ -313,7 +314,30 @@ class AccountsInvites:
             "web",
             "ok",
         )
+        self._join_group(row, username)
         return user
+
+    def _join_group(self, row: Any, username: str) -> None:  # noqa: ANN401
+        """Puts a new account into its invite's group; the audit line tells the admin when not.
+
+        The groups file is beside the store, in the folder this process owns. An account already
+        made is kept whatever happens here.
+        """
+        group = row["group_name"]
+        if not group:
+            return
+        groups = AccountsGroups(self.store.path.with_name(GROUPS_FILE))
+        try:
+            added = groups.add_member(str(group), username)
+        except (AccountsError, OSError):
+            added = False
+        if not added:
+            self.store.audit(
+                f"invite-group-not-applied:group={group}:id={row['invite_id']}:by={row['issued_by']}",
+                username,
+                "web",
+                "failed",
+            )
 
     def reset(
         self,
