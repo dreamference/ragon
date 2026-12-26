@@ -279,8 +279,8 @@ def test_a_reading_that_comes_only_after_the_old_engine_went_still_gives_a_recor
         mgr.watchdog.stop()
 
 
-def test_failed_late_preparation_starts_neither_memory_guard(monkeypatch, capsys):
-    """The launch may continue, but neither guard may consume the previous launch's record."""
+def test_failed_late_preparation_starts_neither_memory_guard(monkeypatch):
+    """PSI returned. The load now needs a guard, and neither guard may use the old record."""
     from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 
     record = write_record("0c" * 32, NAME)
@@ -293,17 +293,20 @@ def test_failed_late_preparation_starts_neither_memory_guard(monkeypatch, capsys
         return start_thread(watchdog)
 
     monkeypatch.setattr(psi_watchdog.MemoryPressureWatchdog, "start", start)
-    monkeypatch.setattr(PsiGuardUnit, "start", classmethod(lambda cls, name: started.append("unit") or True))
+    def start_unit(cls, name):
+        started.append("unit")
+        return True
+
+    monkeypatch.setattr(PsiGuardUnit, "start", classmethod(start_unit))
     client = DockerClient()
 
     def docker(argv):
         if argv[:2] == ["docker", "rm"]:
             monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 0.0))
+        assert argv[:2] != ["docker", "run"], "started the load without its own record"
         return client(argv)
 
-    mgr, runs, _ = _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], docker)
-    _docker_run(runs)
+    with pytest.raises(SystemExit, match="The engine was not started"):
+        _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], docker)
     assert record.read_text() == "0c" * 32
     assert started == []
-    assert mgr.watchdog is None and not mgr.psi_guard_running
-    assert "unguarded" in capsys.readouterr().out
