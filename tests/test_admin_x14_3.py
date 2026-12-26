@@ -467,3 +467,34 @@ def test_an_update_that_changes_nothing_keeps_the_older_rollback_backup(
     assert rolled["fields"]["items"][0]["version"] == "0.9.10"
     assert "0.9.10" in fake_bin.read_text()
     assert not list(fake_bin.parent.glob(".ragon*.keep"))
+
+
+@pytest.mark.parametrize("action", ["update.run", "update.roll", "update.rollback"])
+def test_a_failed_queued_update_job_keeps_its_changed_fact(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """Bug #4417: a failed update job that already changed a node told the record nothing of it."""
+    del update_home
+
+    def half_done(_inputs: Any) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "summary": "Stopped on the second node.",
+            "fields": {"changed": True, "stoppedOn": MEMBER_NODE, "token": "s3cret-value"},
+        }
+
+    monkeypatch.setitem(AdminRunner.HANDLERS, action, half_done)
+    answer = AdminRunner._run_queued_action(action, {})
+    assert answer["ok"] is False
+    assert answer["fields"]["changed"] is True
+    assert answer["fields"]["stoppedOn"] == MEMBER_NODE
+
+
+def test_a_failed_queued_job_of_another_action_still_drops_its_fields(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del update_home
+    monkeypatch.setitem(
+        AdminRunner.HANDLERS, "services.restart", lambda _i: {"ok": False, "fields": {"x": 1}}
+    )
+    assert "fields" not in AdminRunner._run_queued_action("services.restart", {})
