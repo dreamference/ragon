@@ -680,6 +680,9 @@ esac; fi
 def installed_while_files_change(tmp_path, release_server, monkeypatch, *patterns, model=False):
     """A node install during which the files of `patterns` get other bytes, once root's part began."""
     monkeypatch.setitem(base.FAKE_TOOLS, "sudo", CHANGING_SUDO + MAC_SUDO)
+    # macOS's own mktemp makes the download folder in the system's place for this user, not in $TMPDIR.
+    in_tmpdir = '[ "$*" != -d ] || set -- -d "$TMPDIR/tmp.XXXXXXXX"\nexec /usr/bin/mktemp "$@"'
+    monkeypatch.setitem(base.FAKE_TOOLS, "mktemp", in_tmpdir)
     work = tmp_path / "tmp"
     work.mkdir()
     result = installed(
