@@ -6,7 +6,8 @@
 # service manager, icacls and ragon are fake .cmd files that append their arguments to a log; the
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
-param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly)
+param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly,
+      [string]$NativeRequests, [switch]$Disposable)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -904,6 +905,76 @@ try {
     Remove-Item Env:\FAKE_RAGON_EXIT
     Uninstall-RagonNode $PQ $Tools $Hooks "" $true | Out-Null
     Reset-Log
+
+    # Optional elevated drill. Use the actual drain and recursive ownership operation on
+    # a private prefix. Service, engine and firewall operations still use the harness.
+    if ($NativeRequests) {
+        if (-not $Disposable) { throw "the native requests drill needs a disposable administrator machine" }
+        if (Get-LocalUser -Name "RagonJob" -ErrorAction SilentlyContinue) { throw "the job account already exists" }
+        $env:RAGON_DRILL_BINARY = (Resolve-Path -LiteralPath $NativeRequests).Path
+        $env:RAGON_DRILL_COMMAND = $Tools.Ragon
+        $env:RAGON_DRILL_ACL = $Tools.Icacls
+        $Native = $Tools.Clone()
+        $Native.Ragon = Join-Path $Temp "request-tool.cmd"
+        $Native.Icacls = Join-Path $Temp "request-acl.cmd"
+        Set-Content -Encoding ASCII -Path $Native.Ragon -Value @('@echo off', 'if "%~3"=="--take-requests" goto drain',
+            'call "%RAGON_DRILL_COMMAND%" %*', 'exit /b %errorlevel%', ':drain', '"%RAGON_DRILL_BINARY%" %*', 'exit /b %errorlevel%')
+        Set-Content -Encoding ASCII -Path $Native.Icacls -Value @('@echo off', 'if "%~2"=="/setowner" goto owner',
+            'call "%RAGON_DRILL_ACL%" %*', 'exit /b %errorlevel%', ':owner', '"%SystemRoot%\System32\icacls.exe" %*', 'exit /b %errorlevel%')
+        $Private = New-Prefix "native-requests"
+        $Secret = ConvertTo-SecureString (([guid]::NewGuid().ToString("N")) + "!aA1") -AsPlainText -Force
+        $Job = New-LocalUser -Name "RagonJob" -Password $Secret
+        try {
+            $Credential = New-Object Management.Automation.PSCredential (".\RagonJob", $Secret)
+            $Permit = "*" + $Job.SID.Value
+            $Seed = Join-Path $Temp "request-seed.ps1"
+            $Json = Join-Path $Temp "request-seed.json"
+            Set-Content -Encoding ASCII -Path $Seed -Value @('param($Inbox, $Json, $Id)',
+                '[IO.File]::Copy($Json, (Join-Path $Inbox "$Id.submit.json"))',
+                '[IO.File]::WriteAllBytes((Join-Path $Inbox "$Id.cancel"), @())',
+                '[IO.File]::WriteAllBytes((Join-Path $Inbox "$Id.fetched"), @())')
+            & icacls.exe $Temp /grant:r ("${Permit}:(OI)(CI)RX") | Out-Null
+            if ($LASTEXITCODE) { throw "the job account cannot reach the fixture" }
+            Install-RagonNode $Private "v0.9.10" $Binaries $Zip $Native $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
+            $Source = Join-Path $Temp "request-source"
+            $Repo = Join-Path $Private.Jobs "repos\demo.git"
+            & git init -q $Source
+            if ($LASTEXITCODE) { throw "cannot create the fixture repository" }
+            & git -C $Source -c "user.name=Sender" -c "user.email=sender@example.invalid" commit -q --allow-empty -m "Initial file"
+            if ($LASTEXITCODE) { throw "cannot create the base commit" }
+            $Base = & git -C $Source rev-parse HEAD
+            & git clone -q --bare $Source $Repo
+            if ($LASTEXITCODE) { throw "cannot stage the fixture repository" }
+            foreach ($Round in 1, 2) {
+                $Id = "20261214-0900-ab$Round"
+                $Other = "20261214-0900-cd$Round"
+                $Inbox = Join-Path $Private.Jobs "night-inbox"
+                New-Item -ItemType Directory -Force -Path $Inbox | Out-Null
+                & icacls.exe $Inbox /grant:r ("${Permit}:(OI)(CI)M") | Out-Null
+                if ($LASTEXITCODE) { throw "cannot grant fixture access" }
+                $Request = @{ id = $Id; repo = "demo"; base = $Base; task = "Read the fixture"; sender = "sender"; airgapped = "off" }
+                [IO.File]::WriteAllText($Json, ($Request | ConvertTo-Json -Compress))
+                $Child = Start-Process -Wait -PassThru -Credential $Credential -WorkingDirectory $Temp -FilePath "$PSHOME\powershell.exe" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$Seed`" `"$Inbox`" `"$Json`" $Id"
+                Check "the sender wrote its pending request and markers" $Child.ExitCode 0
+                $Submitted = Join-Path $Inbox "$Id.submit.json"
+                Check "the pending request belongs to the sender" ((Get-Acl $Submitted).GetOwner([Security.Principal.SecurityIdentifier]).Value) $Job.SID.Value
+                $Request.id = $Other
+                [IO.File]::WriteAllText((Join-Path $Inbox "$Other.submit.json"), ($Request | ConvertTo-Json -Compress))
+                if ($Round -eq 1) {
+                    Uninstall-RagonNode $Private $Native $Hooks "" $false | Out-Null
+                } else {
+                    Install-RagonNode $Private "v0.9.10" $Binaries $Zip $Native $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
+                }
+                $Tasks = Join-Path $Private.State "night\tasks"
+                $Saved = Get-Content -Raw (Join-Path $Tasks "$Id.json") | ConvertFrom-Json
+                Check "the sender's submission and both markers survived" @($Saved.remote.sender, $Saved.status, [bool]$Saved.fetched) "sender cancelled True"
+                Check "the foreign request stayed outside the queue" (Test-Path (Join-Path $Tasks "$Other.json")) $false
+            }
+        } finally {
+            Remove-LocalUser -SID $Job.SID
+            Remove-Item Env:\RAGON_DRILL_BINARY, Env:\RAGON_DRILL_COMMAND, Env:\RAGON_DRILL_ACL -ErrorAction SilentlyContinue
+        }
+    }
 
     # --- a supervisor without --advertise is installed without it ---
     $env:FAKE_NO_ADVERTISE = "1"
