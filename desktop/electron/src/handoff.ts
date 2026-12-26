@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
-import { git } from "./git";
+import { git, printedPath } from "./git";
 import { parseToml } from "./toml";
 
 const MAX_FILE = 64 * 1024 * 1024;
@@ -40,7 +40,7 @@ async function requireEnabled(home: string): Promise<void> {
 
 async function project(cwd: string): Promise<Project> {
   const resolved = await fs.realpath(cwd);
-  const root = await fs.realpath((await git(resolved, ["rev-parse", "--show-toplevel"])).trim());
+  const root = await fs.realpath(printedPath(await git(resolved, ["rev-parse", "--show-toplevel"])));
   // Match the fetch origin without storing its address or any credentials in the handoff.
   const remote = (await git(root, ["config", "--get", "remote.origin.url"])).trim();
   if (!remote) throw new Error("The project must have an origin.");
@@ -67,7 +67,7 @@ async function commit(root: string, ref: string): Promise<string | null> {
 async function unfinished(root: string): Promise<string | null> {
   for (const [marker, operation] of [["MERGE_HEAD", "merge"], ["rebase-merge", "rebase"], ["rebase-apply", "rebase"],
     ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"], ["sequencer", "cherry-pick or revert"]]) {
-    const file = path.resolve(root, (await git(root, ["rev-parse", "--git-path", marker])).trim());
+    const file = path.resolve(root, printedPath(await git(root, ["rev-parse", "--git-path", marker])));
     if (await fs.stat(file).then(() => true, () => false)) return operation;
   }
   return null;

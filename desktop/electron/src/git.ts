@@ -208,12 +208,15 @@ export function git(cwd: string, args: string[], input?: string, timeoutMs = 60_
   }));
 }
 
+/** The path git printed: all of it but the line's end, since a folder's name may end with a space (tracker #3874). */
+export const printedPath = (out: string): string => out.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
+
 /** The repository `root` really is: absolute, and git's own top level for it. */
 export async function checkRoot(root: unknown): Promise<string> {
   if (typeof root !== "string" || !path.isAbsolute(root)) throw new GitError("a repository is named by its absolute path");
   let top: string;
   try {
-    top = (await git(root, ["rev-parse", "--show-toplevel"])).trim();
+    top = printedPath(await git(root, ["rev-parse", "--show-toplevel"]));
   } catch {
     throw new GitError(`${root} is not a git repository`);
   }
@@ -248,7 +251,7 @@ export async function repositories(cwd: unknown): Promise<string[]> {
     // Without a git to run, there is no repository to show (the page shows why: `gitToolsMissing`).
     if (gitToolsMissing()) return [];
     try {
-      return [await userFs.realPath((await git(cwd, ["rev-parse", "--show-toplevel"])).trim())];
+      return [await userFs.realPath(printedPath(await git(cwd, ["rev-parse", "--show-toplevel"])))];
     } catch (error) {
       if (error instanceof userFs.UserFsTimeout) throw error;
       // Not inside a repository: look a little way down.

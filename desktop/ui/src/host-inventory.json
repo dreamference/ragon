@@ -550,6 +550,13 @@
   {
    "file": "App.tsx",
    "in": "App",
+   "text": "const front = bridge.host() === \"electron\" ? destination.watch() : destination.asks();",
+   "decision": "keep",
+   "note": "Goes with the next one: only where the recap opens in this window does it give way to a chat chosen meanwhile"
+  },
+  {
+   "file": "App.tsx",
+   "in": "App",
    "text": "if (bridge.host() === \"electron\") await bridge.popOut(thread.id);",
    "decision": "keep",
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"

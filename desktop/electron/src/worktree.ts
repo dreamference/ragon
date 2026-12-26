@@ -14,7 +14,7 @@ import crypto from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
-import { GitError, git } from "./git";
+import { GitError, git, printedPath } from "./git";
 import * as userFs from "./userfs";
 
 export interface ManagedWorktree {
@@ -70,7 +70,7 @@ const removeEmptyBucket = async (checkout: string) => {
   }
 };
 
-const top = async (cwd: string) => userFs.realPath((await git(cwd, ["rev-parse", "--show-toplevel"])).trim());
+const top = async (cwd: string) => userFs.realPath(printedPath(await git(cwd, ["rev-parse", "--show-toplevel"])));
 
 /** The ignored files `.worktreeinclude` names (and an ignored `AGENTS.override.md`), relative to the root. */
 export async function includedIgnoredFiles(sourceRoot: string): Promise<string[]> {
@@ -106,7 +106,7 @@ export async function copyInto(sourceRoot: string, checkout: string, files: stri
  */
 export async function snapshot(checkout: string, name: string): Promise<string | null> {
   const head = (await git(checkout, ["rev-parse", "HEAD"])).trim();
-  const gitDir = (await git(checkout, ["rev-parse", "--absolute-git-dir"])).trim();
+  const gitDir = printedPath(await git(checkout, ["rev-parse", "--absolute-git-dir"]));
   const index = path.join(gitDir, `ragon-snapshot-${process.pid}-${Date.now()}.index`);
   const env = { GIT_INDEX_FILE: index };
   try {
@@ -165,7 +165,7 @@ export async function create(options: CreateOptions): Promise<Created> {
   }
   let included: string[];
   try {
-    const config = (await git(root, ["rev-parse", "--path-format=absolute", "--git-path", "config.worktree"])).trim();
+    const config = printedPath(await git(root, ["rev-parse", "--path-format=absolute", "--git-path", "config.worktree"]));
     await git(root, ["config", "--file", config, "core.worktree", root]);
     await git(root, ["--work-tree=.", "reset", "--hard", "--no-recurse-submodules", headSha]);
     if (options.withChanges && base === "HEAD") {
@@ -187,7 +187,7 @@ export async function create(options: CreateOptions): Promise<Created> {
 
 /** The thread a worktree belongs to, from `codex-thread.json` (the crate's `owner`). */
 export async function owner(checkout: string): Promise<string | null> {
-  const file = path.resolve(checkout, (await git(checkout, ["rev-parse", "--git-path", OWNER_FILE])).trim());
+  const file = path.resolve(checkout, printedPath(await git(checkout, ["rev-parse", "--git-path", OWNER_FILE])));
   let record: { version?: unknown; ownerThreadId?: unknown };
   try {
     record = JSON.parse(await userFs.readText(file));
@@ -205,7 +205,7 @@ export async function bindThread(checkout: string, threadId: string): Promise<vo
   const existing = await owner(checkout);
   if (existing === threadId) return;
   if (existing) throw new GitError(`worktree already belongs to thread ${existing}`);
-  const file = path.resolve(checkout, (await git(checkout, ["rev-parse", "--git-path", OWNER_FILE])).trim());
+  const file = path.resolve(checkout, printedPath(await git(checkout, ["rev-parse", "--git-path", OWNER_FILE])));
   // One name per bind, not per process: two binds at once (two windows) must not write each other's file.
   const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
   await fsp.writeFile(temporary, JSON.stringify({ version: 1, ownerThreadId: threadId }));

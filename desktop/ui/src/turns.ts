@@ -11,10 +11,10 @@ import type { QueuedSubmission } from "./protocol/v2/QueuedSubmission";
 import type { Thread } from "./protocol/v2/Thread";
 import type { UserInput } from "./protocol/v2/UserInput";
 import { lastUserTurn } from "./composer";
-import type { Action, ThreadView } from "./store";
+import type { ThreadView, Update } from "./store";
 
 /** Stop the turn and its commands through the normal interrupt, discarding advisor previews already in transit. */
-export function interruptTurn(client: RpcClient, dispatch: (action: Action) => void, threadId: string, turnId: string) {
+export function interruptTurn(client: RpcClient, dispatch: (action: Update) => void, threadId: string, turnId: string) {
   dispatch({ type: "advisorInterrupted", threadId, turnId, interrupted: true });
   return client.interruptTurn(threadId, turnId, () => {
     dispatch({ type: "advisorInterrupted", threadId, turnId, interrupted: false });

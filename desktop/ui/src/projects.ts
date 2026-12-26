@@ -41,7 +41,7 @@ export function canComposeHere(_input: { view: "ask" | "work"; hasThread: boolea
 /** Whether a message sent now starts a chat with no workspace: Work, nothing open, and no folder to start in. */
 export function startsWithoutFolder(input: { view: "ask" | "work"; hasThread: boolean; newCwd: string; project: Pick<Project, "roots"> | null }): boolean {
   if (input.view !== "work" || input.hasThread) return false;
-  return input.project ? primaryFolder(input.project) === null : input.newCwd.trim() === "";
+  return input.project ? primaryFolder(input.project) === null : input.newCwd === "";
 }
 
 /**

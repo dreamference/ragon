@@ -5,7 +5,7 @@
 // say it was active "now", and after a restart the time stayed wrong.
 
 import type { RpcClient } from "./rpc";
-import type { Action } from "./store";
+import type { Update } from "./store";
 
 /** The requests that need their thread loaded in the server (resumed) before they are sent. */
 export const NEEDS_LOADED: ReadonlySet<string> = new Set([
@@ -76,7 +76,7 @@ export class ThreadLoader {
  * answer is "loaded", not "opened": Back or another click may have moved on before it comes, and
  * selecting this thread again would undo that and drop the places Forward leads to.
  */
-export async function readThread(client: Pick<RpcClient, "request">, loader: ThreadLoader, dispatch: (action: Action) => void, threadId: string, live: boolean, model: string | null): Promise<void> {
+export async function readThread(client: Pick<RpcClient, "request">, loader: ThreadLoader, dispatch: (action: Update) => void, threadId: string, live: boolean, model: string | null): Promise<void> {
   const answer = live
     ? await client.request("thread/resume", { threadId, model })
     : await client.request("thread/read", { threadId, includeTurns: true });

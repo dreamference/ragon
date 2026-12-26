@@ -30,6 +30,9 @@ export interface Claim {
   fail(why: string): boolean;
 }
 
+/** Whether nothing else was put in front since it was taken. */
+export type Front = () => boolean;
+
 const NOWHERE: Place = { folder: "", project: null, checkout: false };
 const CHOOSE = "Choose a folder or a project for this chat first.";
 
@@ -42,9 +45,31 @@ export const AT_START: NextChat = {
 export class Destination {
   current: NextChat = AT_START;
   private turns = 0;
+  /** Counts every choice of what is in front: a chat opened or left, the other view, a place, its mode. It only goes up. */
+  private moves = 0;
 
   /** `show` puts each new state on screen. */
   constructor(private readonly show: (next: NextChat) => void) {}
+
+  /** Something was put in front by the user. */
+  moved(): void {
+    this.moves++;
+  }
+
+  /**
+   * Something is asked for that puts a chat in front once it is answered: a start, a fork, a resume. What was asked for
+   * before gives way to it, and it gives way to every later choice: its answer selects the chat only while this holds.
+   */
+  asks(): Front {
+    this.moved();
+    return this.watch();
+  }
+
+  /** The same for work on what is in front already, which takes nothing's turn. */
+  watch(): Front {
+    const at = this.moves;
+    return () => at === this.moves;
+  }
 
   private put(next: NextChat): void {
     this.current = next;
@@ -53,6 +78,7 @@ export class Destination {
 
   /** A place that is known at once. */
   choose(place: Partial<Place>): void {
+    this.moved();
     this.put({ ...NOWHERE, ...place, turn: ++this.turns, held: null, picked: false, before: null });
   }
 
@@ -64,6 +90,7 @@ export class Destination {
   /** A place that is asked for now and known later: until then nothing is sent, and `shown` is what the page says. */
   begin(why: string, shown: Partial<Place> = {}, link = false): Claim {
     const turn = ++this.turns;
+    this.moved();
     this.put({ ...NOWHERE, ...shown, turn, held: why, picked: false, before: link ? this.current.before ?? this.current : null });
     return {
       // A mode picked while the place was looked up or made was picked for it.
@@ -91,6 +118,7 @@ export class Destination {
 
   /** A link that names no folder: the folder an earlier link named is not for its prompt, so the place before that one counts again. */
   withoutLink(): void {
+    this.moved();
     if (this.current.held !== null && this.current.before) this.put(this.current.before);
   }
 
@@ -106,6 +134,7 @@ export class Destination {
 
   /** Local, Worktree or Cloud picked for this place. */
   pick(): void {
+    this.moved();
     this.put({ ...this.current, picked: true });
   }
 }
