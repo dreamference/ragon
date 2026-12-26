@@ -67,7 +67,7 @@
   "admin.shell.en.disconnect": "{node} bağlantınız kesilecek. Düğüm geri geldiğinde sayfa yeniden bağlanır.",
   "admin.shell.en.failed": "Eylem tamamlanamadı.",
   "admin.shell.en.noLinkAddress": "Bağlantı oluşturulmadı. Kişi bu bağlantıyla parola belirler; bu yüzden başka bir makineden HTTPS ile açılması gerekir, ancak bu düğümün böyle bir adresi yok. Admin'i düğümün HTTPS adresinde açın veya ağ için web sayfasını etkinleştirin, ardından yeniden deneyin.",
-  "admin.shell.en.noLinkCertificate": "Bağlantı oluşturulmadı. Kişi bu bağlantıyla parola belirler; bu yüzden başka bir makineden HTTPS ile açılması gerekir, ancak bu düğümün bunun için sertifikası yok; bir Mac düğümünün hiçbir zaman olmaz. Admin'i düğümün önündeki bir HTTPS adresinde açın, ardından yeniden deneyin.",
+  "admin.shell.en.noLinkCertificate": "Bağlantı oluşturulmadı. Kişi bu bağlantıyla parola belirler; bu yüzden başka bir makineden HTTPS ile açılması gerekir, ancak bu düğümün bunun için sertifikası yok. Admin'i düğümün önündeki bir HTTPS adresinde açın, ardından yeniden deneyin.",
   "admin.shell.en.noLinkName": "Bağlantı oluşturulmadı. Kişi bu bağlantıyla parola belirler; bu yüzden başka bir makineden HTTPS ile açılması gerekir, ancak bu düğümün sertifikası ağın bildiği bir ad için değil. Makineye harf, rakam ve kısa çizgiden oluşan bir ana bilgisayar adı verin, düğümü yeniden başlatın, ardından yeniden deneyin.",
   "admin.shell.en.noLinkProxy": "Bağlantı oluşturulmadı. Bu düğümün önündeki proxy, HTTPS kullandığını bildirmiyor. X-Forwarded-Proto: https gönderecek şekilde ayarlayın, ardından yeniden deneyin.",
   "admin.shell.en.noJobs": "Bu düğüm için iş yok.",

@@ -67,7 +67,7 @@
   "admin.shell.en.disconnect": "Se perderá la conexión con {node}. La página se reconectará cuando vuelva.",
   "admin.shell.en.failed": "No se ha podido completar la acción.",
   "admin.shell.en.noLinkAddress": "No se creó ningún enlace. La persona establece una contraseña con él, así que debe abrirse por HTTPS desde otro equipo, y este nodo no tiene una dirección así. Abre Admin en la dirección HTTPS del nodo o activa la página web para la red e inténtalo de nuevo.",
-  "admin.shell.en.noLinkCertificate": "No se creó ningún enlace. La persona establece una contraseña con él, así que debe abrirse por HTTPS desde otro equipo, y este nodo no tiene un certificado para ello; un nodo Mac nunca lo tiene. Abre Admin en una dirección HTTPS situada delante del nodo e inténtalo de nuevo.",
+  "admin.shell.en.noLinkCertificate": "No se creó ningún enlace. La persona establece una contraseña con él, así que debe abrirse por HTTPS desde otro equipo, y este nodo no tiene un certificado para ello. Abre Admin en una dirección HTTPS situada delante del nodo e inténtalo de nuevo.",
   "admin.shell.en.noLinkName": "No se creó ningún enlace. La persona establece una contraseña con él, así que debe abrirse por HTTPS desde otro equipo, y el certificado de este nodo no es para ningún nombre que la red conozca. Da al equipo un nombre de host con letras, cifras y guiones, reinicia el nodo e inténtalo de nuevo.",
   "admin.shell.en.noLinkProxy": "No se creó ningún enlace. El proxy situado delante de este nodo no indica que usa HTTPS. Configúralo para que envíe X-Forwarded-Proto: https e inténtalo de nuevo.",
   "admin.shell.en.noJobs": "No hay trabajos para este nodo.",
