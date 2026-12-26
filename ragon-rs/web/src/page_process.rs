@@ -3,25 +3,32 @@
 //! `ragon update` on a node (page_process/node.rs); `install.ps1` has the same rule in PowerShell
 //! (`Get-NodeWebPage`).
 //!
+//! One rule: the instance that was examined is the instance that is ended, its record is the only one
+//! removed, and a fact that cannot be read is a refusal with the command for the owner.
+//!
 //! A process number says nothing by itself: Windows gives it out again. So the process is opened
 //! first, and as long as it is held its number stays its own. Everything is then read from it, and it
 //! is ended through the same handle:
 //! - the server this home's `server.json` names: the number and the time the process started at. A
-//!   record of a version that wrote no time is proven by the server's own answer, given for the
-//!   home's token, or is known to be left over when the process is younger than the record;
+//!   record of a version that wrote no time (up to v0.9.11.1) is proven when the process started
+//!   before the record was written, so had that number then, and is the one that listens on the
+//!   record's port. What the port answers proves nothing: any program can answer, and on a second
+//!   computer of the home it names the primary;
 //! - run by the account that asks (its SID);
 //! - its program, with links and junctions followed, is `ragon.exe`.
 //!
 //! What it started goes with it when each step down has the same account and a program of the same
-//! folder: the agent's server, never what a session runs in a shell. A process that cannot be proven
-//! to be the server is left alone, with its record, and the person reads what its owner can run.
+//! folder: the agent's server, never what a session runs in a shell. The parent is read from the held
+//! child. A process that cannot be proven to be the server is left alone, with its record, and the
+//! person reads what its owner can run.
 //!
 //! The same goes for the task that starts the page at the sign-in ([`Task`]): its exact name, its
 //! account and its one action, read again in the call that removes or starts it.
 //!
 //! The rules are written over [`Machine`], so they are tested everywhere; [`windows`] is the real one.
 
-use std::io;
+use std::collections::BTreeSet;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -32,6 +39,8 @@ use serde_json::Value;
 pub struct Facts {
     /// When it started, in Windows' own count (100 ns since 1601).
     pub started: u64,
+    /// The number of the process that started it, which may have ended since.
+    pub parent: u32,
     /// Its account, `S-1-...`; empty when it cannot be read.
     pub owner: String,
     /// Its program, links and junctions followed.
@@ -46,26 +55,44 @@ pub trait Held {
     fn end(&self, wait: Duration) -> io::Result<()>;
 }
 
+/// What the list of all processes says of one, which also has those nobody may open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub pid: u32,
+    pub parent: u32,
+    /// In the count of [`Facts::started`].
+    pub started: u64,
+    /// The file name of its program.
+    pub name: String,
+}
+
+/// What a web server says on its port: the status, and the process it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub status: u16,
+    pub pid: Option<u32>,
+}
+
 /// What the rules ask of the machine.
 pub trait Machine {
     /// Opens a running process; None when there is none of this number.
     fn hold(&self, pid: u32) -> io::Result<Option<Box<dyn Held>>>;
-    /// Every process with the number of the one that started it.
-    fn processes(&self) -> io::Result<Vec<(u32, u32)>>;
+    fn processes(&self) -> io::Result<Vec<Listed>>;
     /// The account that asks.
     fn account(&self) -> io::Result<String>;
     /// An account as people write it.
     fn name(&self, account: &str) -> String {
         account.to_string()
     }
-    /// When Windows started, in the count of [`Facts::started`]; None when it is not known.
-    fn booted(&self) -> Option<u64> {
-        None
-    }
     /// `path` with links and junctions followed.
     fn resolved(&self, path: &Path) -> PathBuf;
-    /// The process that answers on `port` for the token of the home whose state folder this is.
-    fn answers(&self, state: &Path, port: u16) -> Option<u32>;
+    /// Whether the process listens on this port, as Windows' own table has it.
+    fn listens(&self, pid: u32, port: u16) -> io::Result<bool>;
+    /// What is answered on `port` for the token of the home whose state folder this is; no redirect is
+    /// followed.
+    fn answers(&self, state: &Path, port: u16) -> Option<Answer>;
+    /// The file names of the programs below a folder, in lower case.
+    fn programs(&self, root: &Path) -> io::Result<BTreeSet<String>>;
 }
 
 /// What the server wrote when it started.
@@ -76,26 +103,92 @@ pub struct Record {
     pub lan: bool,
     /// None in the record of a version that did not write it.
     pub started: Option<u64>,
-    /// When the record was written, in the count of [`Facts::started`].
+    file: File,
+}
+
+/// The file of a record as it was looked at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct File {
+    text: String,
+    /// When it was written, in the count of [`Facts::started`].
     written: u64,
 }
 
 const TO_1970: u64 = 116_444_736_000_000_000;
 const WAIT: Duration = Duration::from_secs(10);
 
+impl File {
+    fn read(path: &Path) -> io::Result<Self> {
+        // The time and the text of one file: a writer puts another in its place.
+        let mut file = std::fs::File::open(path)?;
+        let written = file.metadata()?.modified()?.duration_since(UNIX_EPOCH).map_err(io::Error::other)?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        Ok(Self { text, written: TO_1970 + u64::try_from(written.as_nanos() / 100).map_err(io::Error::other)? })
+    }
+}
+
+fn record_file(state: &Path) -> PathBuf {
+    state.join("server.json")
+}
+
 impl Record {
-    pub fn read(state: &Path) -> Option<Self> {
-        let path = state.join("server.json");
-        let text = std::fs::read_to_string(&path).ok()?;
-        let written = std::fs::metadata(&path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        let value: Value = serde_json::from_str(&text).ok()?;
+    /// None when there is none. One that cannot be read may be a running server's.
+    pub fn read(state: &Path) -> Result<Option<Self>, String> {
+        let path = record_file(state);
+        let unread = |why: String| {
+            format!(
+                "{}, in which this home's web server writes what it is, cannot be read ({why}), so nothing was stopped. Look with `ragon web status`: when no server runs, delete that file",
+                path.display()
+            )
+        };
+        let file = match File::read(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(unread(err.to_string())),
+        };
+        let value: Value = serde_json::from_str(&file.text).map_err(|err| unread(err.to_string()))?;
+        Self::parse(&value, file).map(Some).ok_or_else(|| unread("it does not say which process it is".into()))
+    }
+
+    fn parse(value: &Value, file: File) -> Option<Self> {
+        let field = |name: &str| value.get(name).filter(|value| !value.is_null());
         Some(Self {
-            pid: u32::try_from(value.get("pid")?.as_u64()?).ok()?,
-            port: value.get("port").and_then(Value::as_u64).and_then(|port| u16::try_from(port).ok()).unwrap_or(crate::server::DEFAULT_PORT),
-            lan: value.get("lan").and_then(Value::as_bool).unwrap_or(false),
-            started: value.get("started").and_then(Value::as_str).and_then(|text| text.parse().ok()),
-            written: TO_1970 + u64::try_from(written.as_nanos() / 100).ok()?,
+            pid: u32::try_from(field("pid")?.as_u64()?).ok()?,
+            port: match field("port") {
+                Some(port) => u16::try_from(port.as_u64()?).ok()?,
+                None => crate::server::DEFAULT_PORT,
+            },
+            lan: match field("lan") {
+                Some(lan) => lan.as_bool()?,
+                None => false,
+            },
+            started: match field("started") {
+                Some(started) => Some(started.as_str()?.parse().ok()?),
+                None => None,
+            },
+            file,
         })
+    }
+
+    /// Removes the file while it is still this record. `ready`: called before the file is taken (tests).
+    fn remove(&self, state: &Path, ready: impl FnOnce()) {
+        let path = record_file(state);
+        let mine = |path: &Path| File::read(path).is_ok_and(|file| file == self.file);
+        if !mine(&path) {
+            return;
+        }
+        ready();
+        // Taken away first: what is looked at then is what is removed.
+        let taken = state.join(format!("server.json.{}-{}", std::process::id(), crate::auth::random_hex(4)));
+        if std::fs::rename(&path, &taken).is_err() {
+            return;
+        }
+        // A server wrote its own in between. A link never replaces one that is newer still.
+        if !mine(&taken) && std::fs::hard_link(&taken, &path).is_err() && !path.exists() {
+            let _ = std::fs::rename(&taken, &path);
+        }
+        let _ = std::fs::remove_file(&taken);
     }
 }
 
@@ -138,78 +231,168 @@ pub fn under(image: &Path, root: &Path) -> bool {
     plain(image).strip_prefix(plain(root).trim_end_matches('\\')).is_some_and(|rest| rest.starts_with('\\'))
 }
 
-/// This home's server when it runs; None when it does not. An error when a process has the number in
-/// the record and cannot be proven to be the server, or not to be it: nothing is changed then.
-pub fn find(state: &Path, machine: &dyn Machine) -> Result<Option<Server>, String> {
-    let Some(record) = Record::read(state) else { return Ok(None) };
-    let pid = record.pid;
-    let file = state.join("server.json");
-    let refuse = |why: String, then: &str| {
-        Err(format!("Process {pid}, which {} names as this home's web server, {why}. It was left alone, and so was that file. {then}", file.display()))
+/// What the record of a home leads to.
+pub enum Found {
+    /// There is no record.
+    Nothing,
+    /// The server that wrote it has ended.
+    Stale(Record),
+    Server(Server),
+}
+
+impl Found {
+    pub fn server(self) -> Option<Server> {
+        match self {
+            Self::Server(server) => Some(server),
+            Self::Nothing | Self::Stale(_) => None,
+        }
+    }
+}
+
+/// Why nothing is ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub why: String,
+    /// The process it is about; None when the record itself cannot be read.
+    pub pid: Option<u32>,
+    /// Its program, when that could be read.
+    pub image: Option<PathBuf>,
+}
+
+/// This home's server. An error when a process has the number in the record and cannot be proven to
+/// be the server, or not to be it: nothing is changed then.
+pub fn find(state: &Path, machine: &dyn Machine) -> Result<Found, Refusal> {
+    let bare = |why| Refusal { why, pid: None, image: None };
+    let Some(record) = Record::read(state).map_err(bare)? else { return Ok(Found::Nothing) };
+    let (pid, file) = (record.pid, record_file(state));
+    let refuse = |image: Option<&Path>, why: String, then: &str| {
+        let why = format!("Process {pid}, which {} names as this home's web server, {why}. It was left alone, and so was that file. {then}", file.display());
+        Err(Refusal { why, pid: Some(pid), image: image.map(Path::to_path_buf) })
     };
     let unclear = format!(
         "Look with `ragon web status`: when the server runs, run `ragon web stop` in a shell of the account that started it (an elevated one when it was started there); when it does not, delete {}",
         file.display()
     );
-    // Left over from before Windows started: no process can be that old.
-    let outlived = machine.booted().is_some_and(|booted| record.written < booted);
+    // A version that wrote no time: whether a process that started then has the record's number by chance.
+    let later = |started: u64| -> io::Result<bool> { Ok(started > record.file.written && !machine.listens(pid, record.port)?) };
+    let unread = |err: io::Error, record: Record| {
+        // Nobody may open it. The list of all processes still says when it started.
+        let other = machine.processes().is_ok_and(|all| match (all.iter().find(|one| one.pid == pid), record.started) {
+            (None, _) => true,
+            (Some(one), Some(started)) => one.started != started,
+            (Some(one), None) => later(one.started).unwrap_or(false),
+        });
+        if other { Ok(Found::Stale(record)) } else { refuse(None, format!("cannot be looked at ({err})"), &unclear) }
+    };
     let held = match machine.hold(pid) {
         Ok(Some(held)) => held,
-        Ok(None) => return Ok(None),
-        Err(_) if outlived => return Ok(None),
-        Err(err) => return refuse(format!("cannot be looked at ({err})"), &unclear),
+        Ok(None) => return Ok(Found::Stale(record)),
+        Err(err) => return unread(err, record.clone()),
     };
     let facts = match held.facts() {
         Ok(facts) => facts,
-        Err(_) if held.gone() || outlived => return Ok(None),
-        Err(err) => return refuse(format!("cannot be looked at ({err})"), &unclear),
+        Err(_) if held.gone() => return Ok(Found::Stale(record)),
+        Err(err) => return unread(err, record.clone()),
     };
-    match record.started {
-        Some(started) if started != facts.started => return Ok(None),
-        Some(_) => {}
-        None if machine.answers(state, record.port) == Some(pid) && !held.gone() => {}
-        None if facts.started > record.written => return Ok(None),
-        None => return refuse("could not be proven to be it".into(), &unclear),
+    let image = Some(facts.image.as_path());
+    let proven = match record.started {
+        Some(started) if started != facts.started => return Ok(Found::Stale(record)),
+        Some(_) => true,
+        None => match machine.listens(pid, record.port) {
+            _ if held.gone() => return Ok(Found::Stale(record)),
+            Err(err) => return refuse(image, format!("could not be proven to be it: who listens on port {} cannot be read ({err})", record.port), &unclear),
+            Ok(listens) => match (facts.started <= record.file.written, listens) {
+                (false, false) => return Ok(Found::Stale(record)),
+                (before, listens) => before && listens,
+            },
+        },
+    };
+    if !proven {
+        return refuse(image, "could not be proven to be it".into(), &unclear);
     }
-    let account = machine.account().map_err(|err| format!("Could not read this account: {err}"))?;
+    let account = machine.account().map_err(|err| bare(format!("Could not read this account: {err}")))?;
     if facts.owner.is_empty() {
-        return refuse(format!("is run by {UNREAD}"), &unclear);
+        return refuse(image, format!("is run by {UNREAD}"), &unclear);
     }
     if facts.owner != account {
         let owner = machine.name(&facts.owner);
-        return refuse(format!("is run by {owner}"), &format!("Run `ragon web stop` as {owner}"));
+        return refuse(image, format!("is run by {owner}"), &format!("Run `ragon web stop` as {owner}"));
     }
     if !is_ragon(&facts.image) {
-        return refuse(format!("runs {}, which is not ragon.exe", facts.image.display()), &unclear);
+        return refuse(image, format!("runs {}, which is not ragon.exe", facts.image.display()), &unclear);
     }
-    let mut server = Server { record, facts: facts.clone(), state: state.to_owned(), members: vec![Member { pid, facts, held }] };
-    server.gather(machine).map_err(|err| format!("Could not list what the web server (process {pid}) started: {err}"))?;
-    Ok(Some(server))
+    let mut server = Server { record: record.clone(), facts: facts.clone(), state: state.to_owned(), members: vec![Member { pid, facts: facts.clone(), held }] };
+    match server.gather(machine) {
+        Ok(()) => Ok(Found::Server(server)),
+        Err(why) => refuse(image, format!("started programs that cannot all be looked at ({why})"), &unclear),
+    }
+}
+
+/// This home's server, when it listens on `port` and says that it serves.
+pub fn up(state: &Path, port: u16, machine: &dyn Machine) -> Option<Server> {
+    let server = find(state, machine).ok()?.server()?;
+    let serving = server.record.port == port
+        && machine.listens(server.pid(), port).unwrap_or(false)
+        && machine.answers(state, port).is_some_and(|answer| serves(answer, server.pid()));
+    serving.then_some(server)
+}
+
+/// Whether an answer on the port of the server `pid` says that it serves: it names itself, or it is a
+/// second computer of the home, whose page sends everybody to the primary (307), serves only that
+/// (403), or does not find it or waits for one (503).
+fn serves(answer: Answer, pid: u32) -> bool {
+    match answer.status {
+        200 => answer.pid == Some(pid),
+        307 | 403 | 503 => true,
+        _ => false,
+    }
+}
+
+/// Why a server, or what it started, still runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed {
+    pub why: String,
+    /// The server itself has ended.
+    pub ended: bool,
 }
 
 impl Server {
-    /// Takes in what the server started. The parents are held, so a number in the list is theirs.
-    fn gather(&mut self, machine: &dyn Machine) -> io::Result<()> {
+    /// Takes in what the server started. The parents are held, so a number a held child names as its
+    /// parent's is theirs, unless the child is older.
+    fn gather(&mut self, machine: &dyn Machine) -> Result<(), String> {
         let folder = |image: &Path| last(&plain(image)).0.to_string();
         let home = folder(&self.facts.image);
-        let listed = machine.processes()?;
+        let listed = machine.processes().map_err(|err| err.to_string())?;
+        let mut unread = Vec::new();
         let mut at = 0;
         while at < self.members.len() {
             let (parent, began) = (self.members[at].pid, self.members[at].facts.started);
-            for &(pid, _) in listed.iter().filter(|(pid, by)| *by == parent && *pid != parent) {
-                if self.members.iter().any(|member| member.pid == pid) {
+            for one in listed.iter().filter(|one| one.parent == parent && one.pid != parent) {
+                if self.members.iter().any(|member| member.pid == one.pid) {
                     continue;
                 }
-                let Ok(Some(held)) = machine.hold(pid) else { continue };
-                let Ok(facts) = held.facts() else { continue };
-                // An older one was started by another process that had the parent's number.
-                if facts.started >= began && facts.owner == self.facts.owner && folder(&facts.image) == home {
-                    self.members.push(Member { pid, facts, held });
+                let looked = match machine.hold(one.pid) {
+                    Ok(None) => continue,
+                    Ok(Some(held)) => match held.facts() {
+                        Err(_) if held.gone() => continue,
+                        facts => facts.map(|facts| (facts, held)),
+                    },
+                    Err(err) => Err(err),
+                };
+                match looked {
+                    Ok((facts, held)) => {
+                        if facts.parent == parent && facts.started >= began && facts.owner == self.facts.owner && folder(&facts.image) == home {
+                            self.members.push(Member { pid: one.pid, facts, held });
+                        }
+                    }
+                    // What the server itself starts is ragon.exe; another name is a session's program.
+                    Err(err) if one.started >= began && is_ragon(Path::new(&one.name)) => unread.push(format!("process {} ({}): {err}", one.pid, one.name)),
+                    Err(_) => {}
                 }
             }
             at += 1;
         }
-        Ok(())
+        if unread.is_empty() { Ok(()) } else { Err(unread.join(", ")) }
     }
 
     pub fn pid(&self) -> u32 {
@@ -223,19 +406,21 @@ impl Server {
 
     /// Ends the server, then what it started. The record goes once the server has ended: a killed one
     /// cannot remove it.
-    pub fn end(mut self, machine: &dyn Machine) -> Result<(), String> {
+    pub fn end(mut self, machine: &dyn Machine) -> Result<(), Failed> {
         let pid = self.pid();
-        end(&self.members[0]).map_err(|why| {
-            format!("The Ragon web server (process {pid}) still runs: {why}. Run `ragon web stop` again from a shell that may end it (an elevated one when the server runs elevated).")
+        end(&self.members[0]).map_err(|why| Failed {
+            why: format!("The Ragon web server (process {pid}) still runs: {why}. Run `ragon web stop` again from a shell that may end it (an elevated one when the server runs elevated)."),
+            ended: false,
         })?;
-        crate::cli::remove_server_file_if_ours(&self.state, pid);
+        self.record.remove(&self.state, || {});
         // What it started in its last moments too.
         let listed = self.gather(machine);
-        let stuck: Vec<String> = self.members[1..].iter().filter_map(|member| end(member).err().map(|why| format!("process {} ({why})", member.pid))).collect();
-        if !stuck.is_empty() {
-            return Err(format!("The Ragon web server has ended, but what it started still runs: {}", stuck.join(", ")));
+        let mut stuck: Vec<String> = self.members[1..].iter().filter_map(|member| end(member).err().map(|why| format!("process {} ({why})", member.pid))).collect();
+        stuck.extend(listed.err());
+        if stuck.is_empty() {
+            return Ok(());
         }
-        listed.map_err(|err| format!("The Ragon web server has ended, but what it started could not be listed: {err}"))
+        Err(Failed { why: format!("The Ragon web server has ended, but what it started still runs or cannot be looked at: {}", stuck.join(", ")), ended: true })
     }
 }
 
@@ -259,39 +444,52 @@ pub struct Other {
 const UNREAD: &str = "an account that cannot be read";
 
 /// What runs from below `root` besides `known` (the page), the processes `services` of the service
-/// manager with what they started, and this program (`own`) with what started it.
-pub fn others(root: &Path, known: &[u32], services: &[u32], own: u32, machine: &dyn Machine) -> io::Result<Vec<Other>> {
+/// manager with what they started, and this program (`own`) with what started it. One that nobody may
+/// look at is among them, unless the list names a program that the folder does not have.
+pub fn others(root: &Path, known: &[u32], services: &dyn Fn() -> io::Result<Vec<u32>>, own: u32, machine: &dyn Machine) -> io::Result<Vec<Other>> {
     let (root, account) = (machine.resolved(root), machine.account()?);
     // Held together, so that no number changes hands between the looks at them.
-    let all: Vec<(u32, u32, Facts, Box<dyn Held>)> = machine
-        .processes()?
-        .into_iter()
-        .filter_map(|(pid, parent)| {
-            // Its program cannot be read: the system's own protected ones, never the node's.
-            let held = machine.hold(pid).ok()??;
-            Some((pid, parent, held.facts().ok()?, held))
-        })
-        .collect();
+    let mut all: Vec<(u32, Facts, Box<dyn Held>)> = Vec::new();
+    let mut unread = Vec::new();
+    for one in machine.processes()? {
+        match machine.hold(one.pid) {
+            Ok(None) => {}
+            Ok(Some(held)) => match held.facts() {
+                Ok(facts) => all.push((one.pid, facts, held)),
+                Err(_) if held.gone() => {}
+                Err(_) => unread.push(one),
+            },
+            Err(_) => unread.push(one),
+        }
+    }
     let of = |pid: u32| all.iter().find(|one| one.0 == pid);
     let mut left: Vec<u32> = known.to_vec();
-    let mut next: Vec<u32> = services.iter().copied().filter(|pid| *pid != 0).collect();
+    // Asked now: a number that the service manager gives while its process is held is that one's.
+    let mut next: Vec<u32> = services()?.into_iter().filter(|pid| *pid != 0).collect();
     while let Some(pid) = next.pop() {
         left.push(pid);
         if let Some(service) = of(pid) {
-            next.extend(all.iter().filter(|one| one.1 == pid && one.2.started >= service.2.started && !left.contains(&one.0)).map(|one| one.0));
+            next.extend(all.iter().filter(|one| one.1.parent == pid && one.1.started >= service.1.started && !left.contains(&one.0)).map(|one| one.0));
         }
     }
     let mut at = of(own);
     left.push(own);
     while let Some(one) = at {
-        at = of(one.1).filter(|parent| parent.2.started <= one.2.started && !left.contains(&parent.0));
+        at = of(one.1.parent).filter(|parent| parent.1.started <= one.1.started && !left.contains(&parent.0));
         left.extend(at.map(|parent| parent.0));
     }
-    Ok(all
+    let mut found: Vec<Other> = all
         .iter()
-        .filter(|(pid, _, facts, held)| under(&facts.image, &root) && !left.contains(pid) && !held.gone())
-        .map(|(pid, _, facts, _)| Other { pid: *pid, image: facts.image.clone(), owner: (facts.owner != account).then(|| if facts.owner.is_empty() { UNREAD.into() } else { machine.name(&facts.owner) }) })
-        .collect())
+        .filter(|(pid, facts, held)| under(&facts.image, &root) && !left.contains(pid) && !held.gone())
+        .map(|(pid, facts, _)| Other { pid: *pid, image: facts.image.clone(), owner: (facts.owner != account).then(|| if facts.owner.is_empty() { UNREAD.into() } else { machine.name(&facts.owner) }) })
+        .collect();
+    unread.retain(|one| !left.contains(&one.pid));
+    if !unread.is_empty() {
+        let programs = machine.programs(&root)?;
+        let ours = |name: &str| is_ragon(Path::new(name)) || programs.contains(&name.to_lowercase());
+        found.extend(unread.into_iter().filter(|one| ours(&one.name)).map(|one| Other { pid: one.pid, image: one.name.into(), owner: Some(UNREAD.into()) }));
+    }
+    Ok(found)
 }
 
 /// Runs a PowerShell script; its output, or what it said went wrong.
@@ -426,15 +624,15 @@ fn words(line: &str) -> Vec<String> {
 
 /// This home's server and the task that starts it at the sign-in, both proven, before either changes.
 pub struct Running {
-    server: Option<Server>,
+    found: Found,
     task: Option<Task>,
 }
 
 impl Running {
     /// `task`: the name of this account's task; None when the home is not the one it serves.
     pub fn look(state: &Path, task: Option<&str>, machine: &dyn Machine, shell: Shell) -> Result<Self, String> {
-        let server = find(state, machine)?;
-        let Some(name) = task else { return Ok(Self { server, task: None }) };
+        let found = find(state, machine).map_err(|refusal| refusal.why)?;
+        let Some(name) = task else { return Ok(Self { found, task: None }) };
         let account = machine.account().map_err(|err| format!("Could not read this account: {err}"))?;
         let task = Task::read(name, shell)?;
         if let Some(task) = &task
@@ -444,7 +642,7 @@ impl Running {
                 "Nothing was stopped: the task \"{name}\" is not the one `ragon web start` writes for this account. Look at it in the Task Scheduler; to remove it: schtasks /Delete /TN \"{name}\""
             ));
         }
-        Ok(Self { server, task })
+        Ok(Self { found, task })
     }
 
     /// Removes the task; false when there was none.
@@ -452,16 +650,15 @@ impl Running {
         self.task.as_ref().map_or(Ok(false), |task| task.remove(shell).map(|()| true))
     }
 
-    /// Ends the server; false when none ran. A record of one that is gone goes too.
+    /// Ends the server that was looked at; false when none ran. The record of one that is gone goes too.
     pub fn end(self, state: &Path, machine: &dyn Machine) -> Result<bool, String> {
-        match self.server {
-            Some(server) => server.end(machine).map(|()| true),
-            None => {
-                if let Some(record) = Record::read(state) {
-                    crate::cli::remove_server_file_if_ours(state, record.pid);
-                }
+        match self.found {
+            Found::Server(server) => server.end(machine).map(|()| true).map_err(|failed| failed.why),
+            Found::Stale(record) => {
+                record.remove(state, || {});
                 Ok(false)
             }
+            Found::Nothing => Ok(false),
         }
     }
 }

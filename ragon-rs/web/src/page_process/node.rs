@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{Machine, Server, Shell, Task, find, others, plain, under};
+use super::{Machine, Server, Shell, Task, find, others, plain, under, up};
 use crate::server::DEFAULT_PORT;
 
 /// The page that was ended, as it is started again.
@@ -55,14 +55,20 @@ impl Node<'_> {
     pub fn look(&self) -> Result<Option<Server>, String> {
         let root = self.machine.resolved(self.root);
         let (server, unproven) = match find(self.state, self.machine) {
-            Ok(server) => (server.filter(|server| under(&server.facts.image, &root)), None),
-            Err(why) => (None, Some(why)),
+            Ok(found) => (found.server().filter(|server| under(&server.facts.image, &root)), None),
+            // Its program was read, and is not the node's.
+            Err(refusal) if refusal.image.as_ref().is_some_and(|image| !under(image, &root)) => (None, None),
+            Err(refusal) => (None, Some(refusal)),
         };
         let unread = |err: io::Error| format!("the programs that run from {} could not be listed: {err}", self.root.display());
         let known = server.as_ref().map(Server::pids).unwrap_or_default();
-        let found = others(self.root, &known, &(self.services)().map_err(unread)?, self.own, self.machine).map_err(unread)?;
+        let found = others(self.root, &known, self.services, self.own, self.machine).map_err(unread)?;
         if found.is_empty() {
-            return Ok(server);
+            return match unproven {
+                // With a record that cannot be read, that nothing runs from the folder is enough.
+                Some(refusal) if refusal.pid.is_some() => Err(format!("{}; then update again", refusal.why)),
+                _ => Ok(server),
+            };
         }
         let list: Vec<String> = found
             .iter()
@@ -71,7 +77,7 @@ impl Node<'_> {
                 format!("process {} ({}{by})", other.pid, other.image.display())
             })
             .collect();
-        let unproven = unproven.map(|why| format!(" {why}.")).unwrap_or_default();
+        let unproven = unproven.map(|refusal| format!(" {}.", refusal.why)).unwrap_or_default();
         Err(format!(
             "programs run from the node's folder that are not this account's web page: {}. Whoever started them closes them first (a web page: `ragon web stop` as that user); then update again.{unproven}",
             list.join(", ")
@@ -90,7 +96,7 @@ impl Node<'_> {
             looked = self.look();
         }
         let Some(server) = looked? else { return Ok(()) };
-        let (pid, lan, port) = (server.pid(), server.record.lan, server.record.port);
+        let (lan, port) = (server.record.lan, server.record.port);
         // Read while the page runs; a task that cannot be read is one that does not start it again.
         let account = self.machine.account().unwrap_or_default();
         let root = self.machine.resolved(self.root);
@@ -99,15 +105,17 @@ impl Node<'_> {
         });
         let result = server.end(self.machine);
         let page = Page { lan, port, task };
-        if matches!(self.machine.hold(pid), Ok(None)) && !ended.contains(&page) {
+        // What the held process says: its number may be another program's by now.
+        if result.as_ref().map_or_else(|failed| failed.ended, |()| true) && !ended.contains(&page) {
             ended.push(page);
         }
-        result
+        result.map_err(|failed| failed.why)
     }
 
     /// Starts the page again through its user's task, which gives it that user's own rights, never the
-    /// update's; the line for the person. It counts as started only when this home's server answers, with
-    /// what the page had, from the version that is `current` now. `wait`: how long it has to come up.
+    /// update's; the line for the person. It counts as started only when this home's server listens and
+    /// answers, with what the page had, from the version that is `current` now. `wait`: how long it has to
+    /// come up.
     pub fn start(&self, page: &Page, wait: Duration) -> String {
         let command = page.command();
         let stopped = |why: String| format!("⚠️  the web page was stopped for the update and is not running{why}: start it with `{command}`");
@@ -119,12 +127,8 @@ impl Node<'_> {
         let current = plain(&self.machine.resolved(&current));
         let until = Instant::now() + wait;
         loop {
-            let up = find(self.state, self.machine).ok().flatten().is_some_and(|server| {
-                plain(&server.facts.image) == current
-                    && (server.record.lan, server.record.port) == (page.lan, page.port)
-                    && self.machine.answers(self.state, page.port) == Some(server.pid())
-            });
-            if up {
+            let same = |server: &Server| plain(&server.facts.image) == current && server.record.lan == page.lan;
+            if up(self.state, page.port, self.machine).as_ref().is_some_and(same) {
                 return "✅ started the web page again".to_string();
             }
             // A task of a user who is not signed in at the screen starts nothing and reports no error.
@@ -142,7 +146,8 @@ impl Node<'_> {
 mod tests {
     use std::cell::RefCell;
 
-    use super::super::tests::{CLIENT, Fake, ME, NODE, OTHER, released, state, task};
+    use super::super::Answer;
+    use super::super::tests::{CLIENT, Fake, ME, NODE, OTHER, named, released, state, task};
     use super::*;
 
     const ROOT: &str = r"C:\Program Files\Ragon";
@@ -239,15 +244,30 @@ mod tests {
         let start = |dir: &tempfile::TempDir, machine: &Fake, page: &Page| with(dir, machine, &shell, |node| node.start(page, Duration::ZERO));
         let (dir, machine) = (state(40, Some(500)), Fake::default());
         machine.add(40, 5, NODE, ME, 500);
-        machine.answers.set(Some(40));
+        machine.answers.set(named(40));
+        machine.listens.borrow_mut().push((40, 3101));
         assert_eq!(start(&dir, &machine, &page(Some(&text))), "✅ started the web page again");
         assert!(ran.borrow()[0].ends_with("[void]$t.Run($null)"), "{ran:?}");
 
         let unsure = |said: String| assert!(said.contains("could not be confirmed") && said.contains("`ragon web status`") && said.contains("`ragon web start --lan --port 3101`"), "{said}");
+        // A second computer of the home, whose page does not say its number.
+        for status in [307, 403, 503] {
+            machine.answers.set(Some(Answer { status, pid: None }));
+            assert_eq!(start(&dir, &machine, &page(Some(&text))), "✅ started the web page again", "{status}");
+        }
+        for answer in [named(41), Some(Answer { status: 200, pid: None }), Some(Answer { status: 500, pid: None })] {
+            machine.answers.set(answer);
+            unsure(start(&dir, &machine, &page(Some(&text))));
+        }
+        machine.answers.set(named(40));
+        *machine.listens.borrow_mut() = vec![(41, 3101)];
+        unsure(start(&dir, &machine, &page(Some(&text))));
+        *machine.listens.borrow_mut() = vec![(40, 3101)];
+
         // It does not answer; it is another version's; another page of this folder runs; none does.
         machine.answers.set(None);
         unsure(start(&dir, &machine, &page(Some(&text))));
-        machine.answers.set(Some(40));
+        machine.answers.set(named(40));
         machine.add(40, 5, &NODE.replace("current", "previous"), ME, 500);
         unsure(start(&dir, &machine, &page(Some(&text))));
         machine.add(40, 5, NODE, ME, 500);
@@ -305,7 +325,7 @@ mod tests {
     /// v0.9.11.1 made no task, and on a second computer its port names no process.
     #[test]
     fn the_released_page_is_ended_and_its_command_is_named() {
-        for says in [Some(10), None] {
+        for says in [named(10), Some(Answer { status: 307, pid: None }), None] {
             let (dir, machine) = (released(10), Fake::default());
             machine.add(10, 5, NODE, ME, 500);
             machine.listens.borrow_mut().push((10, 3101));

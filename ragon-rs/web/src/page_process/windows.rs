@@ -1,25 +1,27 @@
 //! The real [`Machine`]: process handles, tokens and the process list of Windows.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use windows_sys::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
+use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, INVALID_HANDLE_VALUE, LocalFree, PSID, WAIT_OBJECT_0,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, LocalFree, NTSTATUS, PSID,
+    RtlNtStatusToDosError, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING, WAIT_OBJECT_0,
 };
+use windows_sys::Win32::NetworkManagement::IpHelper::{GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER};
+use windows_sys::Win32::Networking::WinSock::AF_INET;
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows_sys::Win32::Security::{GetTokenInformation, LookupAccountSidW, TOKEN_QUERY, TOKEN_USER, TokenUser};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
-use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessId, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetProcessId, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 
-use super::{Facts, Held, Machine, TO_1970};
+use super::{Answer, Facts, Held, Listed, Machine};
 
 struct Handle(HANDLE);
 
@@ -50,6 +52,37 @@ fn began(process: HANDLE) -> io::Result<u64> {
 pub(super) fn started() -> Option<u64> {
     // SAFETY: the pseudo handle of this process needs no closing.
     began(unsafe { GetCurrentProcess() }).ok()
+}
+
+fn nt(status: NTSTATUS) -> io::Error {
+    // SAFETY: a plain conversion.
+    io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)
+}
+
+/// The number of the process that started it, as the process itself has it.
+fn parent(process: HANDLE) -> io::Result<u32> {
+    // SAFETY: an open process handle; the structure is plain data and has the length given.
+    unsafe {
+        let mut basic: PROCESS_BASIC_INFORMATION = std::mem::zeroed();
+        let size = std::mem::size_of::<PROCESS_BASIC_INFORMATION>() as u32;
+        let status = NtQueryInformationProcess(process, ProcessBasicInformation, (&raw mut basic).cast(), size, std::ptr::null_mut());
+        if status < 0 { Err(nt(status)) } else { Ok(basic.InheritedFromUniqueProcessId as u32) }
+    }
+}
+
+/// One entry of the list of all processes (`SYSTEM_PROCESS_INFORMATION`), up to what is read here;
+/// windows-sys has the start time among its reserved fields.
+#[repr(C)]
+struct Entry {
+    next: u32,
+    _threads: u32,
+    _counts: [i64; 3],
+    started: i64,
+    _times: [i64; 2],
+    name: UNICODE_STRING,
+    _priority: i32,
+    pid: usize,
+    parent: usize,
 }
 
 /// The account a process runs as, `S-1-...`.
@@ -89,7 +122,7 @@ impl Held for Process {
             return Err(io::Error::last_os_error());
         }
         let image = PathBuf::from(std::ffi::OsString::from_wide(&path[..length as usize]));
-        Ok(Facts { started: began(self.handle.0)?, owner: owner(self.handle.0).unwrap_or_default(), image: Windows.resolved(&image) })
+        Ok(Facts { started: began(self.handle.0)?, parent: parent(self.handle.0)?, owner: owner(self.handle.0).unwrap_or_default(), image: Windows.resolved(&image) })
     }
 
     fn gone(&self) -> bool {
@@ -143,26 +176,39 @@ impl Machine for Windows {
         Ok(if process.gone() { None } else { Some(Box::new(process)) })
     }
 
-    fn processes(&self) -> io::Result<Vec<(u32, u32)>> {
-        // SAFETY: the snapshot is checked and closed by its guard; the entry has its size set.
-        unsafe {
-            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            if snapshot == INVALID_HANDLE_VALUE {
-                return Err(io::Error::last_os_error());
+    fn processes(&self) -> io::Result<Vec<Listed>> {
+        let mut buffer = vec![0u64; 1 << 16];
+        loop {
+            let mut used = 0;
+            let size = std::mem::size_of_val(buffer.as_slice()) as u32;
+            // SAFETY: the buffer has the length given.
+            let status = unsafe { NtQuerySystemInformation(SystemProcessInformation, buffer.as_mut_ptr().cast(), size, &mut used) };
+            if status == STATUS_INFO_LENGTH_MISMATCH && buffer.len() < 1 << 24 {
+                buffer.resize(buffer.len() * 2, 0);
+                continue;
             }
-            let snapshot = Handle(snapshot);
-            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-            let mut all = Vec::new();
-            let mut more = Process32FirstW(snapshot.0, &mut entry);
-            if more == 0 {
-                return Err(io::Error::last_os_error());
+            if status < 0 {
+                return Err(nt(status));
             }
-            while more != 0 {
-                all.push((entry.th32ProcessID, entry.th32ParentProcessID));
-                more = Process32NextW(snapshot.0, &mut entry);
+            break;
+        }
+        let mut all = Vec::new();
+        let mut at = 0;
+        loop {
+            // SAFETY: Windows wrote whole entries into the buffer, each `next` bytes after the one before,
+            // and the names they point to; the buffer is not changed while they are read.
+            let entry = unsafe { buffer.as_ptr().cast::<u8>().add(at).cast::<Entry>().read_unaligned() };
+            let name = if entry.name.Buffer.is_null() {
+                String::new()
+            } else {
+                // SAFETY: as above; the length is in bytes.
+                String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(entry.name.Buffer, usize::from(entry.name.Length) / 2) })
+            };
+            all.push(Listed { pid: entry.pid as u32, parent: entry.parent as u32, started: entry.started as u64, name });
+            if entry.next == 0 {
+                return Ok(all);
             }
-            Ok(all)
+            at += entry.next as usize;
         }
     }
 
@@ -200,19 +246,49 @@ impl Machine for Windows {
         format!("{}\\{}", text(&domain, domain_length), text(&name, name_length))
     }
 
-    fn booted(&self) -> Option<u64> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
-        // SAFETY: no arguments, cannot fail.
-        let up = Duration::from_millis(unsafe { GetTickCount64() });
-        Some(TO_1970 + u64::try_from(now.checked_sub(up)?.as_nanos() / 100).ok()?)
-    }
-
     fn resolved(&self, path: &Path) -> PathBuf {
         path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
     }
 
-    fn answers(&self, state: &Path, port: u16) -> Option<u32> {
-        crate::cli::probe(state, port)?.get("pid")?.as_u64()?.try_into().ok()
+    /// The IPv4 table: a server that has no listener there does not start (`cli::bind`).
+    fn listens(&self, pid: u32, port: u16) -> io::Result<bool> {
+        let mut table = vec![0u32; 1 << 10];
+        loop {
+            let mut size = std::mem::size_of_val(table.as_slice()) as u32;
+            // SAFETY: the buffer has the length given; on ERROR_INSUFFICIENT_BUFFER `size` is what it needs.
+            let result = unsafe { GetExtendedTcpTable(table.as_mut_ptr().cast(), &mut size, 0, u32::from(AF_INET), TCP_TABLE_OWNER_PID_LISTENER, 0) };
+            match result {
+                0 => break,
+                // Room for listeners that open meanwhile.
+                ERROR_INSUFFICIENT_BUFFER if size < 1 << 26 => table.resize(size as usize / 4 + 1024, 0),
+                other => return Err(io::Error::from_raw_os_error(other as i32)),
+            }
+        }
+        // A count, then the rows: all of them 32-bit numbers. The port is in network order.
+        const ROW: usize = std::mem::size_of::<MIB_TCPROW_OWNER_PID>() / 4;
+        let rows = table[1..].chunks_exact(ROW).take(table[0] as usize);
+        Ok(rows.into_iter().any(|row| u16::from_be(row[2] as u16) == port && row[5] == pid))
+    }
+
+    fn answers(&self, state: &Path, port: u16) -> Option<Answer> {
+        let (status, body) = crate::cli::ask_healthz(state, port)?;
+        let said: Option<serde_json::Value> = serde_json::from_str(&body).ok();
+        Some(Answer { status, pid: said.and_then(|said| said.get("pid")?.as_u64()?.try_into().ok()) })
+    }
+
+    fn programs(&self, root: &Path) -> io::Result<BTreeSet<String>> {
+        let (mut all, mut folders) = (BTreeSet::new(), vec![root.to_path_buf()]);
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    folders.push(entry.path());
+                } else {
+                    all.insert(entry.file_name().to_string_lossy().to_lowercase());
+                }
+            }
+        }
+        Ok(all)
     }
 }
 

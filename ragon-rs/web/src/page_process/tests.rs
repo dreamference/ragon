@@ -11,7 +11,6 @@ pub const CLIENT: &str = r"C:\Users\u\AppData\Local\Programs\Ragon\bin\ragon.exe
 
 #[derive(Clone)]
 pub struct Program {
-    pub parent: u32,
     pub facts: Facts,
     /// Nobody may look at it.
     pub closed: bool,
@@ -24,11 +23,12 @@ pub struct Program {
 #[derive(Default)]
 pub struct Fake {
     pub programs: RefCell<BTreeMap<u32, Program>>,
-    pub answers: Cell<Option<u32>>,
-    pub booted: Cell<Option<u64>>,
+    pub answers: Cell<Option<Answer>>,
     pub ended: Rc<RefCell<Vec<u32>>>,
     /// Who listens on which port of this machine.
     pub listens: RefCell<Vec<(u32, u16)>>,
+    /// Windows does not say who listens.
+    pub unlisted: Cell<bool>,
     /// The parents a process list named that is older than what runs now.
     pub listed: RefCell<BTreeMap<u32, u32>>,
     /// The number of a program that has ended is another program's at once.
@@ -69,8 +69,17 @@ impl Machine for Fake {
         }
         Ok(Some(Box::new(Open { pid, program: program.clone(), ended: self.ended.clone() })))
     }
-    fn processes(&self) -> io::Result<Vec<(u32, u32)>> {
-        Ok(self.programs.borrow().iter().filter(|(_, program)| !program.gone.get()).map(|(pid, program)| (*pid, self.listed.borrow().get(pid).copied().unwrap_or(program.parent))).collect())
+    fn processes(&self) -> io::Result<Vec<Listed>> {
+        let programs = self.programs.borrow();
+        let running = programs.iter().filter(|(_, program)| !program.gone.get());
+        Ok(running
+            .map(|(pid, program)| Listed {
+                pid: *pid,
+                parent: self.listed.borrow().get(pid).copied().unwrap_or(program.facts.parent),
+                started: program.facts.started,
+                name: last(&program.facts.image.to_string_lossy()).1.to_string(),
+            })
+            .collect())
     }
     fn account(&self) -> io::Result<String> {
         Ok(ME.into())
@@ -78,23 +87,26 @@ impl Machine for Fake {
     fn name(&self, account: &str) -> String {
         if account == OTHER { r"PC\other".into() } else { account.into() }
     }
-    fn booted(&self) -> Option<u64> {
-        self.booted.get()
-    }
     /// The junction on the machine's PATH leads to the node's folder.
     fn resolved(&self, path: &Path) -> PathBuf {
         let text = path.to_string_lossy();
         text.strip_prefix(r"C:\Ragon\bin").map_or(path.to_path_buf(), |rest| format!(r"C:\Program Files\Ragon\current\bin{rest}").into())
     }
-    fn answers(&self, _state: &Path, _port: u16) -> Option<u32> {
+    fn listens(&self, pid: u32, port: u16) -> io::Result<bool> {
+        if self.unlisted.get() { Err(io::Error::other("no table")) } else { Ok(self.listens.borrow().contains(&(pid, port))) }
+    }
+    fn answers(&self, _state: &Path, _port: u16) -> Option<Answer> {
         self.answers.get()
+    }
+    fn programs(&self, _root: &Path) -> io::Result<BTreeSet<String>> {
+        Ok(["ragon.exe", "ragon-serve.exe"].map(String::from).into())
     }
 }
 
 impl Fake {
     pub fn add(&self, pid: u32, parent: u32, image: &str, owner: &str, started: u64) {
-        let facts = Facts { started, owner: owner.into(), image: self.resolved(Path::new(image)) };
-        self.programs.borrow_mut().insert(pid, Program { parent, facts, closed: false, kept: false, gone: Rc::default() });
+        let facts = Facts { started, parent, owner: owner.into(), image: self.resolved(Path::new(image)) };
+        self.programs.borrow_mut().insert(pid, Program { facts, closed: false, kept: false, gone: Rc::default() });
     }
     pub fn change(&self, pid: u32, change: impl FnOnce(&mut Program)) {
         change(self.programs.borrow_mut().get_mut(&pid).unwrap());
@@ -102,6 +114,11 @@ impl Fake {
     pub fn runs(&self, pid: u32) -> bool {
         self.programs.borrow().get(&pid).is_some_and(|program| !program.gone.get())
     }
+}
+
+/// The answer of a server that names itself.
+pub fn named(pid: u32) -> Option<Answer> {
+    Some(Answer { status: 200, pid: Some(pid) })
 }
 
 /// A state folder with a record; `started` as this version writes it, None as an earlier one did.
@@ -186,8 +203,8 @@ fn a_process_that_is_not_ragon_or_cannot_be_looked_at_is_left_alone() {
     machine.change(10, |program| program.closed = true);
     let why = refused(&dir, &machine);
     assert!(why.contains("cannot be looked at (Access is denied.)") && why.contains("`ragon web status`"), "{why}");
-    // Written before Windows started: that server is gone, whoever has its number.
-    machine.booted.set(Some(now() + 1_000_000_000));
+    // The list of processes says that it started at another time: that server is gone.
+    machine.change(10, |program| program.facts.started = 900);
     assert_eq!(stop(dir.path(), &machine), Ok(false));
     assert!(machine.runs(10));
 }
@@ -201,12 +218,13 @@ fn a_client_s_program_that_an_update_moved_aside_is_still_the_server() {
     }
 }
 
-/// The record of an earlier version says no time. The server that answers for this home's token is it.
+/// The record of an earlier version says no time. The process that had the number when the record was
+/// written and listens on its port is the server.
 #[test]
-fn a_record_without_a_time_is_proven_by_the_server_s_answer() {
+fn a_record_without_a_time_is_proven_by_the_process_that_listens() {
     let (dir, machine) = (state(10, None), Fake::default());
     machine.add(10, 1, NODE, ME, 500);
-    machine.answers.set(Some(10));
+    machine.listens.borrow_mut().push((10, 3101));
     assert_eq!(stop(dir.path(), &machine), Ok(true));
     assert_eq!(*machine.ended.borrow(), [10]);
 }
@@ -218,10 +236,17 @@ fn a_record_without_a_time_that_nothing_proves_stays_with_its_process() {
     let why = refused(&dir, &machine);
     assert!(why.contains("could not be proven to be it") && why.contains("`ragon web stop`") && why.contains("delete "), "{why}");
     // Another server answers on the port.
-    machine.answers.set(Some(77));
+    machine.answers.set(named(77));
+    machine.listens.borrow_mut().push((77, 3101));
     refused(&dir, &machine);
-    // One that answers and is another account's is still not ours.
-    machine.answers.set(Some(10));
+    // It listens on another port; nobody says who listens.
+    *machine.listens.borrow_mut() = vec![(10, 3102)];
+    refused(&dir, &machine);
+    machine.unlisted.set(true);
+    assert!(refused(&dir, &machine).contains("who listens on port 3101 cannot be read (no table)"));
+    machine.unlisted.set(false);
+    // One that listens and is another account's is still not ours.
+    *machine.listens.borrow_mut() = vec![(10, 3101)];
     machine.change(10, |program| program.facts.owner = OTHER.into());
     refused(&dir, &machine);
 }
@@ -232,6 +257,15 @@ fn a_process_younger_than_a_record_without_a_time_did_not_write_it() {
     machine.add(10, 1, NODE, ME, now() + 1_000_000_000);
     assert_eq!(stop(dir.path(), &machine), Ok(false));
     assert!(machine.runs(10) && !dir.path().join("server.json").exists());
+    // The clock was set back while the server ran: it listens, so it may be the one.
+    let dir = state(10, None);
+    machine.listens.borrow_mut().push((10, 3101));
+    refused(&dir, &machine);
+    // The same for one that nobody may look at: only the list says when it started.
+    machine.change(10, |program| program.closed = true);
+    refused(&dir, &machine);
+    machine.listens.borrow_mut().clear();
+    assert_eq!(stop(dir.path(), &machine), Ok(false));
 }
 
 /// Windows refuses (an elevated server, a shell that is not) while the server runs: the record stays,
@@ -273,9 +307,14 @@ fn only_what_nobody_answers_for_is_another_program_of_the_folder() {
     machine.add(41, 1, CLIENT, ME, 410);
     machine.add(42, 1, r"C:\Program Files\RagonX\ragon.exe", ME, 420);
     machine.add(43, 1, NODE, "", 430); // its account cannot be read
-    let found = others(Path::new(r"C:\Program Files\Ragon"), &[20], &[10, 0], 31, &machine).unwrap();
+    // Nobody may look at these: a program of the node, Windows' own, and one of the page.
+    for (pid, image) in [(44, r"C:\x\Ragon-Serve.exe"), (45, "Registry"), (46, "Memory Compression"), (47, r"C:\x\svchost.exe"), (48, "")] {
+        machine.add(pid, 1, image, "", 440);
+        machine.change(pid, |program| program.closed = true);
+    }
+    let found = others(Path::new(r"C:\Program Files\Ragon"), &[20], &|| Ok(vec![10, 0]), 31, &machine).unwrap();
     let found: Vec<(u32, Option<&str>)> = found.iter().map(|other| (other.pid, other.owner.as_deref())).collect();
-    assert_eq!(found, [(12, None), (40, Some(r"PC\other")), (43, Some("an account that cannot be read"))]);
+    assert_eq!(found, [(12, None), (40, Some(r"PC\other")), (43, Some("an account that cannot be read")), (44, Some("an account that cannot be read"))]);
 }
 
 #[test]
@@ -375,7 +414,7 @@ fn a_command_line_is_read_back_into_the_words_it_was_written_from() {
 /// says that the primary is not found, so nothing there names the process.
 #[test]
 fn the_released_page_is_stopped_whatever_its_port_answers() {
-    for says in [Some(10), None] {
+    for says in [named(10), Some(Answer { status: 307, pid: None }), None] {
         let (dir, machine) = (released(10), Fake::default());
         machine.add(10, 1, NODE, ME, 500);
         machine.add(11, 10, NODE, ME, 510);
@@ -394,7 +433,7 @@ fn an_answer_that_names_the_process_does_not_prove_it() {
     machine.add(10, 1, NODE, ME, 500);
     machine.add(77, 1, CLIENT, ME, 400);
     machine.listens.borrow_mut().push((77, 3101));
-    machine.answers.set(Some(10));
+    machine.answers.set(named(10));
     let why = refused(&dir, &machine);
     assert!(why.contains("could not be proven to be it"), "{why}");
 }
@@ -453,4 +492,36 @@ fn a_child_that_cannot_be_looked_at_stops_nothing() {
     machine.change(11, |program| program.closed = true);
     let why = refused(&dir, &machine);
     assert!(why.contains("process 11") && why.contains("`ragon web stop`"), "{why}");
+}
+
+/// Between the look at the file and its removal a server starts, and then another.
+#[test]
+fn a_record_that_takes_the_place_of_the_examined_one_is_put_back() {
+    let (dir, file) = {
+        let dir = state(10, Some(500));
+        let file = dir.path().join("server.json");
+        (dir, file)
+    };
+    let record = Record::read(dir.path()).unwrap().unwrap();
+    let next = r#"{"pid": 50, "started": "900"}"#;
+    record.remove(dir.path(), || std::fs::write(&file, next).unwrap());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), next);
+    // Nothing of it is left beside the record.
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    // The same text written again is another record.
+    std::fs::write(&file, &record.file.text).unwrap();
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(5)).unwrap();
+    record.remove(dir.path(), || {});
+    assert!(file.is_file());
+}
+
+/// A session's program that nobody may look at does not keep the page from being stopped.
+#[test]
+fn a_hidden_program_of_a_session_is_left_alone() {
+    let (dir, machine) = (state(10, Some(500)), Fake::default());
+    machine.add(10, 1, NODE, ME, 500);
+    machine.add(11, 10, r"C:\x\codex-command-runner.exe", OTHER, 510);
+    machine.change(11, |program| program.closed = true);
+    assert_eq!(stop(dir.path(), &machine), Ok(true));
+    assert!(machine.runs(11));
 }

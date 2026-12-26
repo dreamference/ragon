@@ -410,7 +410,7 @@ fn server_file(state: &Path) -> PathBuf {
 }
 
 /// Removes `server.json` at exit, when this process (`pid`) wrote it.
-pub(crate) fn remove_server_file_if_ours(state: &Path, pid: u32) {
+fn remove_server_file_if_ours(state: &Path, pid: u32) {
     let writer = std::fs::read_to_string(server_file(state))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -438,6 +438,12 @@ pub fn running_port(state: &Path) -> u16 {
 
 /// Asks `/healthz` on loopback with the owner token. Returns its JSON when the server answers.
 pub fn probe(state: &Path, port: u16) -> Option<Value> {
+    let (status, body) = ask_healthz(state, port)?;
+    if status == 200 { serde_json::from_str(&body).ok() } else { None }
+}
+
+/// The status and the body of `/healthz` on loopback, asked with the owner token.
+pub(crate) fn ask_healthz(state: &Path, port: u16) -> Option<(u16, String)> {
     let token = std::fs::read_to_string(state.join("token")).ok()?;
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).ok()?;
@@ -449,10 +455,8 @@ pub fn probe(state: &Path, port: u16) -> Option<Value> {
     stream.write_all(request.as_bytes()).ok()?;
     let mut response = String::new();
     stream.read_to_string(&mut response).ok()?;
-    if !response.starts_with("HTTP/1.1 200") {
-        return None;
-    }
-    serde_json::from_str(response.split("\r\n\r\n").nth(1)?).ok()
+    let status = response.strip_prefix("HTTP/1.1 ")?.get(..3)?.parse().ok()?;
+    Some((status, response.split("\r\n\r\n").nth(1)?.to_string()))
 }
 
 /// The user unit's text, on the default port.
@@ -773,7 +777,7 @@ fn start_windows(environment: &Environment, lan: bool, port: u16) -> Result<(), 
 fn answers_within(state: &Path, port: u16, wait: Duration) -> bool {
     let until = std::time::Instant::now() + wait;
     while std::time::Instant::now() < until {
-        if running_port(state) == port && probe(state, port).is_some() {
+        if crate::page_process::up(state, port, &crate::page_process::windows::Windows).is_some() {
             return true;
         }
         std::thread::sleep(Duration::from_millis(250));
