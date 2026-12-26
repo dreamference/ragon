@@ -8,12 +8,14 @@ account that this node's `ragon web` serves (`LiveAccounts::grant` refuses every
 
 import getpass
 import json
+import math
 import os
+import re
 import sqlite3
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TypeGuard
 
 from dreamference.accounts.accounts_store import PASSWORD_OK, AccountsStore
 from dreamference.remote.remote_public_route_error import PublicRouteError
@@ -34,6 +36,10 @@ SERVED_CANNOT: Final[str] = (
 )
 NO_TERMINAL: Final[str] = "an account's password has to be checked first, at a terminal."
 NO_JSON: Final[object] = object()  # what `_json` answers for no file or no JSON; `null` is JSON
+MAX_DEPTH: Final[int] = 64  # serde_json, `ragon web`'s reader, gives up at 128
+# A node's id, a host name or an address: nothing in it means anything in a JSON pointer.
+PLAIN_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._:-]+")
+SURROGATE: Final[re.Pattern[str]] = re.compile("[\ud800-\udfff]")
 UNREADABLE: Final[str] = "the node's accounts cannot be read, so nobody may be able to sign in."
 
 
@@ -55,22 +61,40 @@ class PublicWebAccounts:
         self._ask_password = ask_password
         self._is_terminal = is_terminal or sys.stdin.isatty
 
-    @staticmethod
-    def _json(path: Path) -> object:
+    @classmethod
+    def _plain(cls, value: object, depth: int = 0) -> bool:
+        """Whether `ragon web` takes this for JSON too: it refuses what Python lets through here."""
+        if isinstance(value, dict | list):
+            inner = [*value, *value.values()] if isinstance(value, dict) else value
+            return depth < MAX_DEPTH and all(cls._plain(item, depth + 1) for item in inner)
+        if isinstance(value, str):
+            return SURROGATE.search(value) is None
+        return not isinstance(value, float) or math.isfinite(value)
+
+    @classmethod
+    def _json(cls, path: Path) -> object:
+        """The file's JSON; `NO_JSON` where `ragon web` finds none either; None when that is unsure."""
+
         def refuse(constant: str) -> None:
             raise ValueError(constant)  # NaN and Infinity, which are no JSON for `ragon web`
 
         try:
-            return json.loads(path.read_text(encoding="utf-8"), parse_constant=refuse)
+            value = json.loads(path.read_text(encoding="utf-8"), parse_constant=refuse)
         except (OSError, ValueError):
             return NO_JSON
+        except RecursionError:
+            return None
+        return value if cls._plain(value) else None
 
     @classmethod
     def served_account(cls) -> str | None:
-        """The id of the account `ragon web` serves here, read as `served_account_in` does.
+        """The id of the account `ragon web` serves here; None for nobody or a state that is not plain.
 
-        That is in ragon-rs/web/src/server.rs: `served-account.json`, else the active sign-in.
-        A file that parses decides alone, also when it names nobody.
+        `ragon web` answers this in `served_account_in` (ragon-rs/web/src/server.rs):
+        `served-account.json`, which decides alone when it parses, else the active sign-in, whose key
+        it puts into a JSON pointer. An id with a character that means something there, or a file the
+        two JSON readers may not agree on, is refused here instead of read by the same rules. Both
+        are held to ragon-rs/web/vectors/served-account.json.
         """
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".ragon")
         served = cls._json(home / "web" / "served-account.json")
@@ -79,9 +103,15 @@ class PublicWebAccounts:
         else:
             found = cls._json(home / "auth.json")
             active = found.get("active") if isinstance(found, dict) else None
+            if not cls._plain_id(active):
+                return None
             for key in ("entries", active, "tokens", "account_id"):
-                found = found.get(key) if isinstance(found, dict) and isinstance(key, str) else None
-        return found if isinstance(found, str) and found else None
+                found = found.get(key) if isinstance(found, dict) else None
+        return found if cls._plain_id(found) else None
+
+    @staticmethod
+    def _plain_id(value: object) -> TypeGuard[str]:
+        return isinstance(value, str) and PLAIN_ID.fullmatch(value) is not None
 
     def problem(self) -> str | None:
         """Why nobody can be shown to sign in; None when the typed account can."""
