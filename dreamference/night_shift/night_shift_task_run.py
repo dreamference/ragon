@@ -29,13 +29,14 @@ import tempfile
 import threading
 import time
 from collections.abc import Sequence
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any, Final
 
 from dreamference import toml_reader
 from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.dreamference_config import RAGON_AIRGAPPED_LEVELS, DreamferenceConfig
 from dreamference.config.proxy_bypass import ProxyBypass
+from dreamference.git_bash import GitBash
 from dreamference.night_shift.night_shift_host import NIGHT_RUN_ENV
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.night_shift.night_shift_settings import NightShiftSettings
@@ -60,9 +61,6 @@ nobody will answer questions: where something is unclear, make the reasonable ch
 Task:
 {task}"""
 
-WINDOWS_OS: Final[str] = "nt"
-# Where Windows keeps a `bash.exe` that only starts WSL, the Store's execution alias included.
-WSL_FOLDERS: Final = frozenset({"system32", "sysnative", "syswow64", "windowsapps"})
 NUDGE: Final[str] = "Go ahead and make the change now."
 RESUME: Final[str] = (
     "This task was cut off by the end of last night's window. Continue it where you left off and finish it."
@@ -544,24 +542,6 @@ class NightShiftTaskRun:
         return self.airgapped
 
     @staticmethod
-    def _bash_executable() -> str:
-        """Finds `bash` on PATH, or beside Git for Windows when only `git.exe` is on PATH."""
-        found = shutil.which("bash")
-        # `System32\bash.exe` is the WSL launcher: with no Linux distribution it fails every
-        # command, and a bare `bash` finds it first on Windows (CreateProcess looks in System32
-        # before PATH). Git for Windows' own bash is used then, and by full path.
-        launcher = found is not None and PureWindowsPath(found).parent.name.lower() in WSL_FOLDERS
-        if found and not launcher:
-            return found if os.name == WINDOWS_OS else "bash"
-        git_exe = shutil.which("git")
-        if git_exe:
-            root = Path(git_exe).resolve().parents[1]
-            for candidate in (root / "bin" / "bash.exe", root / "usr" / "bin" / "bash.exe"):
-                if candidate.is_file():
-                    return str(candidate)
-        return "bash"
-
-    @staticmethod
     def _rmtree_force(folder: Path) -> None:
         """Removes `folder`, clearing read-only bits git object files carry on Windows."""
 
@@ -581,7 +561,7 @@ class NightShiftTaskRun:
         if level == SEALED and not self.settings.test_sandbox:
             return {"command": test_command, "refused": True}
         extra_env: dict[str, str] = {}
-        command = [self._bash_executable(), "-c", test_command]
+        command = [GitBash.executable(), "-c", test_command]
         if sandboxed:
             command, extra_env = self.sandboxed_test_command(
                 self.ragon_bin, test_command, level, self.session
