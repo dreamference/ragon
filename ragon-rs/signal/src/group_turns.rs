@@ -37,6 +37,9 @@ pub enum Do {
     Send { group: String, sender: String, parts: Vec<Styled> },
     /// Answer a server request with its method's refusal payload.
     Respond { id: serde_json::Value, result: serde_json::Value },
+    /// A refusal of a named member's request, for the group log (GR-15): the kind, the group and the
+    /// member's id, never text.
+    Refused { group: String, user: String, kind: &'static str },
 }
 
 #[derive(Debug, Default)]
@@ -89,6 +92,12 @@ fn notice(group: &str, sender: &str, text: &str) -> Do {
 }
 
 impl GroupTurns {
+    /// The log line for a request the group's running turn made and was refused: whose turn it was.
+    fn refused(&self, group: &str, kind: &'static str) -> Do {
+        let user = self.groups.get(group).and_then(|state| state.running.clone()).unwrap_or_default();
+        Do::Refused { group: group.to_owned(), user, kind }
+    }
+
     /// Whether this thread is a group's.
     pub fn owns(&self, thread: &str) -> bool {
         self.groups.values().any(|s| s.thread.as_deref() == Some(thread))
@@ -124,7 +133,10 @@ impl GroupTurns {
         if self.groups.len() >= 256 && !self.groups.contains_key(group) { return Vec::new(); }
         let state = self.groups.entry(group.to_owned()).or_default();
         if state.waiting.len() >= WAITING {
-            return vec![notice(group, sender, "I am still busy with earlier messages; ask again in a moment.")];
+            return vec![
+                Do::Refused { group: group.to_owned(), user: sender.to_owned(), kind: "refused-queue-full" },
+                notice(group, sender, "I am still busy with earlier messages; ask again in a moment."),
+            ];
         }
         state.waiting.push_back((sender.to_owned(), text.chars().take(INPUT_KEEP).collect()));
         if state.running.is_some() || state.opening {
@@ -180,14 +192,17 @@ impl GroupTurns {
                 Vec::new()
             }
             // No approval is ever given in a group (GR2 brings them): the request is declined.
-            AgentEvent::Approval { id, .. } => vec![Do::Respond {
-                id: id.clone(),
-                result: serde_json::json!({ "decision": "decline" }),
-            }],
-            AgentEvent::AutomationToolCall { id, .. } => vec![Do::Respond {
-                id: id.clone(),
-                result: crate::automation_tool::tool_reply(false, "Automation changes are not available in a group chat."),
-            }],
+            AgentEvent::Approval { id, .. } => vec![
+                self.refused(&group, "refused-approval"),
+                Do::Respond { id: id.clone(), result: serde_json::json!({ "decision": "decline" }) },
+            ],
+            AgentEvent::AutomationToolCall { id, .. } => vec![
+                self.refused(&group, "refused-automation"),
+                Do::Respond {
+                    id: id.clone(),
+                    result: crate::automation_tool::tool_reply(false, "Automation changes are not available in a group chat."),
+                },
+            ],
             AgentEvent::TurnCompleted { error, .. } => {
                 let state = self.groups.get_mut(&group).expect("group owning this thread");
                 let Some(sender) = state.running.take() else { return Vec::new() };
@@ -258,7 +273,7 @@ mod tests {
             assert!(turns.message("g1", "member", &format!("m{n}")).is_empty());
         }
         let refused = turns.message("g1", "member", "too many");
-        assert!(matches!(refused.as_slice(), [Do::Send { .. }]));
+        assert!(matches!(refused.as_slice(), [Do::Refused { kind: "refused-queue-full", .. }, Do::Send { .. }]));
         let done = turns.event(&AgentEvent::TurnCompleted { thread: thread.clone(), error: None });
         assert!(matches!(done.as_slice(), [Do::Send { .. }, Do::StartTurn { text, .. }] if text == "m0"));
     }
@@ -281,7 +296,13 @@ mod tests {
         let thread = open(&mut turns, "g1");
         let event = AgentEvent::Approval { id: json!(7), thread, turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: Some("rm -rf x".to_string()), cwd: None, reason: None };
         assert!(turns.owns_event(&event));
-        assert_eq!(turns.event(&event), vec![Do::Respond { id: json!(7), result: json!({ "decision": "decline" }) }]);
+        assert_eq!(
+            turns.event(&event),
+            vec![
+                Do::Refused { group: "g1".into(), user: "member".into(), kind: "refused-approval" },
+                Do::Respond { id: json!(7), result: json!({ "decision": "decline" }) },
+            ]
+        );
     }
 
     #[test]
@@ -292,7 +313,7 @@ mod tests {
         assert!(turns.owns_event(&event));
         assert!(matches!(
             turns.event(&event).as_slice(),
-            [Do::Respond { id, result }] if *id == json!(8) && result["success"] == false
+            [Do::Refused { kind: "refused-automation", .. }, Do::Respond { id, result }] if *id == json!(8) && result["success"] == false
         ));
     }
 
