@@ -55,7 +55,7 @@
   "companies.page_f_other_rollout": "Linux और Mac पर केंद्रीय रोल-आउट, और Windows Group Policy",
   "companies.page_f_policy": "एजेंट क्या कर सकता है, इसकी केंद्रीय नीति, हर समूह के लिए तय",
   "companies.page_f_local": "मॉडल और आपके सेशन आपके अपने हार्डवेयर पर ही रहते हैं",
-  "companies.page_f_telemetry": "Ragon के अपने प्रोग्राम कोई टेलीमेट्री नहीं भेजते",
+  "companies.page_f_telemetry": "Ragon के अपने प्रोग्राम डिफ़ॉल्ट रूप से कोई टेलीमेट्री नहीं भेजते",
   "companies.page_f_audit": "एक नेटवर्क ऑडिट जिसे आप खुद चला सकते हैं (Linux और Windows नोड)",
   "companies.page_f_airgap": "एक एयर-गैप स्विच, जो एजेंट के कमांड का नेटवर्क बंद करता है और अंतर्निहित वेब और मेल टूल बंद कर देता है",
   "companies.page_f_backups": "खातों, सेटिंग और सेशन के बैकअप",

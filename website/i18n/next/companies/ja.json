@@ -55,7 +55,7 @@
   "companies.page_f_other_rollout": "Linux と Mac の一括展開、および Windows のグループポリシー",
   "companies.page_f_policy": "エージェントに許可する操作の集中ポリシー（グループごとに設定）",
   "companies.page_f_local": "モデルとセッションはお客様自身のハードウェアに留まります",
-  "companies.page_f_telemetry": "Ragon 自身のプログラムはテレメトリーを送信しません",
+  "companies.page_f_telemetry": "Ragon 自身のプログラムは既定ではテレメトリーを送信しません",
   "companies.page_f_audit": "ご自身で実行できるネットワーク監査（Linux と Windows のノード）",
   "companies.page_f_airgap": "エージェントのコマンドからネットワークを遮断し、組み込みのウェブとメールのツールを無効にするエアギャップスイッチ",
   "companies.page_f_backups": "アカウント、設定、セッションのバックアップ",
