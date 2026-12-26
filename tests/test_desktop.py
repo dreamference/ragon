@@ -1222,3 +1222,23 @@ def test_windows_gets_a_version_of_at_most_four_numbers():
     )
     out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
     assert out.split() == [want for _, _, want in cases]
+
+
+def test_deb_postinst_configures_without_an_apparmor_directory(tmp_path):
+    """#1682: on a system without /etc/apparmor.d the postinst skips the profile and still
+    writes ragon-app, exiting 0 (not leaving the package half-configured)."""
+    import subprocess
+
+    text = (ELECTRON / "linux" / "postinst").read_text(encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    missing = tmp_path / "no-apparmor" / "apparmor.d"
+    assert "PROFILE=/etc/apparmor.d/ragon" in text
+    text = text.replace("PROFILE=/etc/apparmor.d/ragon", f"PROFILE={missing}/ragon")
+    text = text.replace("/usr/bin/ragon-app", f"{bin_dir}/ragon-app")
+    script = tmp_path / "postinst"
+    script.write_text(text, encoding="utf-8")
+    done = subprocess.run(["sh", str(script)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert (bin_dir / "ragon-app").exists()
+    assert not missing.exists()
