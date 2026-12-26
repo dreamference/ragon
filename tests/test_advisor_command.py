@@ -625,6 +625,16 @@ def test_a_cancelled_download_leaves_what_a_newer_setup_stored(tmp_path):
     assert left == {"half0/w.bin", "common/tok.json"}
 
 
+@pytest.mark.parametrize("there", [True, False])
+def test_a_refused_manifest_leaves_the_model_folder_as_it_was(tmp_path, there):
+    store = ModelStore(tmp_path, "0" * 64)
+    if there:  # empty, and perhaps with access rights of its own
+        store.dir.mkdir()
+    with pytest.raises(ModelHashError):
+        store.fetch(FakeSource(), 0)
+    assert store.dir.exists() is there and not list(tmp_path.glob("model/*"))
+
+
 @pytest.mark.parametrize("corrupt", [None, "half0/w.bin"])
 def test_a_download_leaves_only_the_model(tmp_path, corrupt):
     store = ModelStore(tmp_path, pinned())

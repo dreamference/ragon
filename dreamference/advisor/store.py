@@ -120,6 +120,7 @@ class ModelStore:
         Raises:
             RuntimeError: The model was purged meanwhile.
         """
+        made = not self.dir.exists()
         self.dir.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(prefix=MARKER, suffix=".tmp", dir=self.dir)
         os.close(fd)
@@ -127,7 +128,11 @@ class ModelStore:
         try:
             yield
         except BaseException as error:
-            if self._purged() and isinstance(error, Exception):
+            purged = self._purged()
+            if made:
+                with suppress(OSError):
+                    self.dir.rmdir()  # a setup that was refused leaves no empty folder
+            if purged and isinstance(error, Exception):
                 raise RuntimeError(CHANGED) from error
             raise
         if self._purged():
@@ -148,19 +153,19 @@ class ModelStore:
         try:
             marker.unlink()
         except FileNotFoundError:
-            purged = True
+            pass
         else:
-            purged = False
+            return False
         with suppress(OSError):
-            if purged and self._last and self._mark(self._last[0]) == self._last[1]:
+            if self._last and self._mark(self._last[0]) == self._last[1]:
                 self._last[0].unlink()
-        folders: list[Path] = []
+        folders = [self.dir]
         with suppress(OSError):  # the purge may still be deleting them
-            folders += [path for path in self.dir.rglob("*") if purged and path.is_dir()]
-        for folder in (*sorted(folders, reverse=True), self.dir):
+            folders += [path for path in self.dir.rglob("*") if path.is_dir()]
+        for folder in sorted(folders, reverse=True):
             with suppress(OSError):
                 folder.rmdir()
-        return purged
+        return True
 
     def _need_space(self, size: int) -> None:
         folder = next(path for path in (self.dir, *self.dir.parents) if path.is_dir())
