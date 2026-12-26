@@ -197,6 +197,27 @@ describe("Slash commands typed into the composer", () => {
     expect(host.querySelector(".model-chip")?.getAttribute("aria-label")).toBe("Model and effort: Fixture 27B · Low");
   });
 
+  it("sends the next turn to the model chosen under /model (#3282)", async () => {
+    const offered = (id: string, displayName: string) => ({
+      id, model: id, displayName, description: "", supportedReasoningEfforts: [], defaultReasoningEffort: "high", inputModalities: ["text"], hidden: false,
+    });
+    const { textarea, requests } = await openChat({ "model/list": { data: [offered("test-model", "Fixture 27B"), offered("other-model", "Other 9B")] } });
+
+    await slash(textarea, "/model");
+    const menu = await vi.waitFor(() => {
+      const found = host.querySelector<HTMLElement>(".model-menu");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await act(async () => button(menu, "Other 9B").click());
+    await vi.waitFor(() => expect(host.querySelector(".model-chip")?.getAttribute("aria-label")).toContain("Other 9B"));
+
+    await act(async () => type(host.querySelector<HTMLTextAreaElement>(".composer textarea")!, "and now?"));
+    await act(async () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!.click());
+    await vi.waitFor(() => expect(asked(requests, "turn/start")).toHaveLength(1));
+    expect(asked(requests, "turn/start")[0]).toMatchObject({ model: "other-model" });
+  });
+
   it("shows the skills the chat's folder can use when /skills is typed and Enter is pressed", async () => {
     const skill = { name: "release-notes", description: "Write the release notes from the commits.", path: `${FOLDER}/.agents/skills/release-notes/SKILL.md`, scope: "repo", enabled: true };
     const { textarea, requests } = await openChat({ "skills/list": { data: [{ skills: [skill] }] } });

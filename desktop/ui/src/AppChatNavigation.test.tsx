@@ -36,7 +36,7 @@ const SIDEBAR = ["t9", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
 const RECENT = ["t1", "t2", "t3", "t4", "t5", "t6"];
 
 /** The main process and, behind `work/send`, the app-server, which answers every request at once. */
-function fakeBridge(pinned: string[]) {
+function fakeBridge(pinned: string[], more: Record<string, unknown> = {}) {
   const requests: Request[] = [];
   const asked: Message[] = [];
   /** What `thread/read` answers for each chat; a test adds what a chat holds. */
@@ -50,6 +50,7 @@ function fakeBridge(pinned: string[]) {
     "configRequirements/read": { requirements: null },
     "collaborationMode/list": { data: [] },
     "fs/readDirectory": { entries: [] },
+    ...more,
   };
   const say = (id: number, result: unknown) =>
     window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: { id, result } } }));
@@ -87,6 +88,7 @@ function fakeBridge(pinned: string[]) {
     saved: (key: string) => asked.filter((message) => message.type === "prefs/write" && message.values && key in message.values).map((message) => message.values?.[key]),
     /** What the window asked its main process of one kind. */
     asked: (type: string) => asked.filter((message) => message.type === type),
+    sent: () => asked,
   };
 }
 
@@ -126,9 +128,9 @@ afterEach(() => {
 });
 
 /** Opens the window in Ask, or in Work, and waits until it is up. */
-async function start({ pinned = ["t9"], work = false }: { pinned?: string[]; work?: boolean } = {}) {
+async function start({ pinned = ["t9"], work = false, answers = {} }: { pinned?: string[]; work?: boolean; answers?: Record<string, unknown> } = {}) {
   window.location.hash = work ? "#work" : "";
-  const server = fakeBridge(pinned);
+  const server = fakeBridge(pinned, answers);
   await act(async () => root.render(<App />));
   // The window is up when Work has its composer, or when Ask's sidebar lists every chat.
   if (work) await vi.waitFor(() => expect(host.querySelector(".work.view-work .composer textarea")).not.toBeNull(), { timeout: 5000 });
@@ -237,6 +239,79 @@ describe("chat actions (#3621)", () => {
     await press("o", { ctrl: true, alt: true });
     await vi.waitFor(() => expect(host.querySelector(".work.view-work .work-empty p")?.textContent).toBe(HOME));
     expect(server.asked("app/home")).toHaveLength(1);
+  }, 20_000);
+
+  /** Says `text` in the composer and presses Enter, as a user does. */
+  async function say(text: string) {
+    const box = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+      box.setSelectionRange(text.length, text.length);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+  }
+  const answersFor = (thread: ReturnType<typeof question>) => ({
+    "thread/start": { thread },
+    "turn/start": { turn: { id: "turn-1", items: [], status: "inProgress", error: null } },
+  });
+
+  it("starts the thread of a Ctrl+Shift+N question as one that is not kept (#3621)", async () => {
+    const server = await start({ work: true, answers: answersFor(question(20, { ephemeral: true })) });
+    await press("n", { ctrl: true, shift: true });
+    await vi.waitFor(() => expect(host.querySelector("main.thread-pane.home.incognito")).not.toBeNull());
+    await say("do not keep this");
+    await vi.waitFor(() => expect(server.of("thread/start")).toHaveLength(1));
+    expect(server.of("thread/start")[0].params).toMatchObject({ ephemeral: true });
+    await vi.waitFor(() => expect(server.asked("ask/incognito")).toHaveLength(1));
+  }, 20_000);
+
+  it("starts Ctrl+Alt+O's chat in the home folder and no project, from a project's new chat (bug #3845)", async () => {
+    const project = { id: "project-1", name: "Retry", position: 0, metadata: {}, sources: [{ type: "localDirectory", path: FOLDER }], roots: [{ path: FOLDER }] };
+    const server = await start({ work: true, answers: { "project/list": { data: [project] }, ...answersFor(question(20, { cwd: HOME })) } });
+    const inProject = await vi.waitFor(() => {
+      const found = host.querySelector<HTMLButtonElement>('button[aria-label="Project Retry"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await act(async () => { inProject.click(); });
+    await act(async () => { host.querySelector<HTMLButtonElement>('.menu[aria-label="Project Retry"] button')!.click(); });
+    await press("o", { ctrl: true, alt: true });
+    await vi.waitFor(() => expect(host.querySelector(".work.view-work .work-empty p")?.textContent).toBe(HOME));
+    await say("where does this go?");
+    await vi.waitFor(() => expect(server.of("thread/start")).toHaveLength(1));
+    expect(server.of("thread/start")[0].params).toMatchObject({ cwd: HOME });
+    expect(server.of("thread/start")[0].params).not.toHaveProperty("projectId");
+  }, 20_000);
+
+  it("Always allow in the preview tab saves the site's rule before it loads the page again (#3520)", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe = vi.fn(); unobserve = vi.fn(); disconnect = vi.fn(); });
+    const server = await start({ work: true });
+    await press("b", { ctrl: true, shift: true });
+    const address = await vi.waitFor(() => {
+      const found = host.querySelector<HTMLInputElement>('input[aria-label="Address"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(address, "https://example.com/docs");
+      address.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { address.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    const tab = await vi.waitFor(() => {
+      expect(server.asked("preview/open")).toHaveLength(1);
+      return String(server.asked("preview/open")[0].id);
+    });
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data: { channel: "preview://event", payload: { id: tab, kind: "ask", site: "example.com", reason: "The site is on the internet." } } }));
+    });
+    const always = Array.from(host.querySelectorAll<HTMLButtonElement>(".preview-ask button")).find((entry) => entry.textContent === "Always allow");
+    await act(async () => { always!.click(); });
+    await vi.waitFor(() => expect(server.saved("previewSites")).toEqual([{ "example.com": "allow" }]));
+    await vi.waitFor(() => expect(server.asked("preview/reload")).toHaveLength(1));
+    const order = server.sent();
+    const savedAt = order.findIndex((message) => message.type === "prefs/write" && !!message.values && "previewSites" in message.values);
+    expect(savedAt).toBeLessThan(order.findIndex((message) => message.type === "preview/reload"));
   }, 20_000);
 
   it("archives the chat in front with Ctrl+Shift+A, and only that chat", async () => {
