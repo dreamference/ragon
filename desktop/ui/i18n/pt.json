@@ -67,7 +67,7 @@
   "admin.shell.en.disconnect": "Sua conexão com {node} será encerrada. A página reconecta quando ele voltar.",
   "admin.shell.en.failed": "A ação não pôde ser concluída.",
   "admin.shell.en.noLinkAddress": "Nenhum link foi criado. A pessoa define uma senha por ele, por isso ele precisa abrir por HTTPS a partir de outra máquina, e este nó não tem um endereço assim. Abra o Admin no endereço HTTPS do nó ou ative a página web para a rede e tente novamente.",
-  "admin.shell.en.noLinkCertificate": "Nenhum link foi criado. A pessoa define uma senha por ele, por isso ele precisa abrir por HTTPS a partir de outra máquina, e este nó não tem um certificado para isso; um nó Mac nunca tem. Abra o Admin em um endereço HTTPS à frente do nó e tente novamente.",
+  "admin.shell.en.noLinkCertificate": "Nenhum link foi criado. A pessoa define uma senha por ele, por isso ele precisa abrir por HTTPS a partir de outra máquina, e este nó não tem um certificado para isso. Abra o Admin em um endereço HTTPS à frente do nó e tente novamente.",
   "admin.shell.en.noLinkName": "Nenhum link foi criado. A pessoa define uma senha por ele, por isso ele precisa abrir por HTTPS a partir de outra máquina, e o certificado deste nó não é para nenhum nome que a rede conheça. Dê à máquina um nome de host com letras, números e hifens, reinicie o nó e tente novamente.",
   "admin.shell.en.noLinkProxy": "Nenhum link foi criado. O proxy à frente deste nó não informa que usa HTTPS. Configure-o para enviar X-Forwarded-Proto: https e tente novamente.",
   "admin.shell.en.noJobs": "Nenhum trabalho para este nó.",

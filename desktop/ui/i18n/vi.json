@@ -67,7 +67,7 @@
   "admin.shell.en.disconnect": "Kết nối của bạn đến {node} sẽ bị cắt. Trang sẽ kết nối lại khi nút sẵn sàng.",
   "admin.shell.en.failed": "Không thể hoàn thành thao tác.",
   "admin.shell.en.noLinkAddress": "Chưa tạo liên kết nào. Người dùng đặt mật khẩu qua liên kết này, nên nó phải mở được qua HTTPS từ máy khác, và nút này không có địa chỉ như vậy. Hãy mở Admin tại địa chỉ HTTPS của nút, hoặc bật trang web cho mạng, rồi thử lại.",
-  "admin.shell.en.noLinkCertificate": "Chưa tạo liên kết nào. Người dùng đặt mật khẩu qua liên kết này, nên nó phải mở được qua HTTPS từ máy khác, và nút này không có chứng chỉ cho việc đó; nút Mac không bao giờ có. Hãy mở Admin tại một địa chỉ HTTPS phía trước nút, rồi thử lại.",
+  "admin.shell.en.noLinkCertificate": "Chưa tạo liên kết nào. Người dùng đặt mật khẩu qua liên kết này, nên nó phải mở được qua HTTPS từ máy khác, và nút này không có chứng chỉ cho việc đó. Hãy mở Admin tại một địa chỉ HTTPS phía trước nút, rồi thử lại.",
   "admin.shell.en.noLinkName": "Chưa tạo liên kết nào. Người dùng đặt mật khẩu qua liên kết này, nên nó phải mở được qua HTTPS từ máy khác, và chứng chỉ của nút này không dành cho tên nào mà mạng biết. Hãy đặt cho máy một tên máy chủ gồm chữ cái, chữ số và dấu gạch nối, khởi động lại nút, rồi thử lại.",
   "admin.shell.en.noLinkProxy": "Chưa tạo liên kết nào. Proxy phía trước nút này không cho biết rằng nó dùng HTTPS. Hãy đặt để nó gửi X-Forwarded-Proto: https, rồi thử lại.",
   "admin.shell.en.noJobs": "Không có công việc nào cho nút này.",
