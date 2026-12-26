@@ -884,6 +884,11 @@ try {
     Check "and what was not taken is not kept" (Test-Path $Waits) $false
     Add-Request
     Reset-Log
+    $env:FAKE_RAGON_EXIT = "2"
+    Throws "an install with an older helper preserves requests" { Install-RagonNode $PQ "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) } "could not be taken now"
+    Check "the pending request survives unchanged" ((Get-Content (Join-Path $Waits "a.submit.json")), @(Read-Log | Where-Object { $_ -like "icacls*/setowner*" }).Count) "{} 0"
+    Remove-Item Env:\FAKE_RAGON_EXIT
+    Reset-Log
     Install-RagonNode $PQ "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
     $Order = Read-Log
     $TakenAt = [array]::FindIndex([string[]]$Order, [Predicate[string]]{ param($l) $l -like "ragon night node --take-requests*" })
@@ -893,9 +898,6 @@ try {
     # Requests that cannot be taken now: the uninstall stops, with every owner as it was.
     Add-Request
     Reset-Log
-    $env:FAKE_RAGON_EXIT = "2"
-    Throws "an install with an older helper preserves requests" { Install-RagonNode $PQ "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) } "could not be taken now"
-    Check "the pending request survives unchanged" ((Get-Content (Join-Path $Waits "a.submit.json")), @(Read-Log | Where-Object { $_ -like "icacls*/setowner*" }).Count) "{} 0"
     $env:FAKE_RAGON_EXIT = "1"
     Throws "an uninstall that cannot take them stops" { Uninstall-RagonNode $PQ $Tools $Hooks "" $false } "could not be taken now.*run this again"
     Check "they are still there, with their owner" ((Test-Path (Join-Path $Waits "a.submit.json")), @(Read-Log | Where-Object { $_ -like "icacls*/setowner*" }).Count) "True 0"
