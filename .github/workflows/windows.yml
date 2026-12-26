@@ -296,6 +296,18 @@ jobs:
           cargo test --release -p ragon-web-server --lib -- $button | Tee-Object -Variable lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($lib -notcontains "test cli::tests::$button ... ok") { throw "$button did not run" }
+      # The files of one user's sandbox setup and another's, between two real accounts that the tests make
+      # and take away: an administrator, so GitHub's runner only. Names and results are all it prints.
+      - name: Sandbox files of two accounts
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
+        shell: pwsh
+        run: |
+          Set-Location $env:RAGON_EXPORT
+          $said = cargo test --release -p ragon-launcher --lib sandbox_share::two_accounts:: -- --ignored 2>&1 | Out-String -Stream
+          $code = $LASTEXITCODE
+          $said | Select-String '^(test |error)' | ForEach-Object { $_.Line }
+          if ($code -ne 0) { exit $code }
+          if (-not ($said -match "^test result: ok\. 4 passed")) { throw "not all four tests ran" }
       - name: Launcher tests
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -578,31 +590,48 @@ jobs:
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           }
       # A second user's elevated setup (WINDOWS_ARM §23.4 W11): the sandbox accounts get new passwords,
-      # and every user set up before must get them too. A stand-in second profile holds a passwords
-      # file from before; after this user's setup it must hold the new one, and this user's sandbox runs.
+      # and every user set up before must get them too. A second account with a profile of its own holds
+      # the files from before; after this user's setup it must hold the new ones, and this user's sandbox
+      # runs.
       - name: Sandbox setup on a PC with two users
         if: ${{ !cancelled() }} # a red audit above must not hide this result
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
           $ragon = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon.exe"
-          $mine = Join-Path $env:USERPROFILE ".ragon\.sandbox-secrets\sandbox_users.json"
-          $other = Join-Path (Split-Path $env:USERPROFILE) "ragon-ci-other\.ragon\.sandbox-secrets"
-          New-Item -ItemType Directory -Force $other | Out-Null
-          $otherFile = Join-Path $other "sandbox_users.json"
-          Copy-Item $mine $otherFile
-          $before = Get-Content -Raw $otherFile
-          $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-          $ErrorActionPreference = "Continue"
-          $out = & $ragon sandbox setup --elevated --user $user --codex-home (Join-Path $env:USERPROFILE ".ragon") 2>&1 | Out-String
-          Write-Host "setup: exit $LASTEXITCODE, $out"
-          $ErrorActionPreference = "Stop"
-          $after = Get-Content -Raw $otherFile
-          if ($after -eq $before) { throw "the other user's passwords file was not updated" }
-          if ($after -ne (Get-Content -Raw $mine)) { throw "the other user's passwords file differs from this user's" }
-          $echo = & $ragon sandbox -- cmd.exe /c echo shared 2>&1 | Out-String
-          if ($echo -notmatch "shared") { throw "this user's sandbox did not run after the setup: $echo" }
-          Remove-Item -Recurse -Force (Split-Path (Split-Path $other))
+          $home1 = Join-Path $env:USERPROFILE ".ragon"
+          $name = "ragon-ci-other"
+          $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid().ToString("N")) -AsPlainText -Force
+          $account = New-LocalUser -Name $name -Password $password
+          try {
+            Add-Type -Namespace RagonCi -Name Profiles -MemberDefinition '[DllImport("userenv.dll", CharSet = CharSet.Unicode)] public static extern int CreateProfile(string sid, string name, System.Text.StringBuilder path, uint length);'
+            $path = New-Object System.Text.StringBuilder 260
+            $made = [RagonCi.Profiles]::CreateProfile($account.SID.Value, $name, $path, 260)
+            if ($made -ne 0) { throw "no profile for the second account ($made)" }
+            $home2 = Join-Path $path.ToString() ".ragon"
+            $files = ".sandbox\setup_marker.json", ".sandbox-secrets\sandbox_users.json"
+            foreach ($file in $files) {
+              New-Item -ItemType Directory -Force (Split-Path (Join-Path $home2 $file)) | Out-Null
+              Copy-Item (Join-Path $home1 $file) (Join-Path $home2 $file)
+            }
+            $secrets = Join-Path $home2 $files[1]
+            $before = Get-Content -Raw $secrets
+            $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+            $ErrorActionPreference = "Continue"
+            $out = & $ragon sandbox setup --elevated --user $user --codex-home $home1 2>&1 | Out-String
+            Write-Host "setup: exit $LASTEXITCODE, $out"
+            $ErrorActionPreference = "Stop"
+            $after = Get-Content -Raw $secrets
+            if ($after -eq $before) { throw "the other user's passwords file was not updated" }
+            if ($after -ne (Get-Content -Raw (Join-Path $home1 $files[1]))) { throw "the other user's passwords file differs from this user's" }
+            $rights = (Get-Acl $secrets).GetSecurityDescriptorSddlForm("Owner, Access")
+            if ($rights -ne "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$($account.SID.Value))") { throw "the other user's passwords file has other rights than its setup gives" }
+            $echo = & $ragon sandbox -- cmd.exe /c echo shared 2>&1 | Out-String
+            if ($echo -notmatch "shared") { throw "this user's sandbox did not run after the setup: $echo" }
+          } finally {
+            Get-CimInstance Win32_UserProfile -Filter "SID = '$($account.SID.Value)'" | Remove-CimInstance
+            Remove-LocalUser -Name $name
+          }
       # A saved automation through the installed ragon and its sandbox (#1350), then the server that runs
       # them at their time: `ragon web start` makes the task of the sign-in; `ragon uninstall`, below, takes
       # both away.
