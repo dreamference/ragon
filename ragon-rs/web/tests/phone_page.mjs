@@ -522,7 +522,7 @@ for (const { name, method, params, ran, changes, approve, shown } of vectors.cas
   const p = await page({});
   assert.deepEqual(p.socket.sent.find((f) => f.message.message?.method === "initialize").message.message.params.capabilities, { experimentalApi: true });
   await click(p.els.sessions.children[0]);
-  const item = changes ? { type: "fileChange", id: "i1", changes } : { type: "commandExecution", id: "i1", command: ran ?? "" };
+  const item = changes ? { type: "fileChange", id: "i1", status: "inProgress", changes } : { type: "commandExecution", id: "i1", status: "inProgress", command: ran ?? "" };
   p.socket.emit({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { ...item, id: "i0", command: "another", changes: [] } } });
   p.socket.emit({ method: "item/started", params: { threadId: "t1", turnId: "u1", item } });
   p.socket.emit({ id: "s1", method, params });
@@ -547,14 +547,14 @@ for (const { name, method, params, ran, changes, approve, shown } of vectors.cas
     const inner = JSON.parse(raw).message?.message;
     if (inner?.method !== "thread/resume") return send.call(this, raw);
     this.onmessage({ data: JSON.stringify({ answer: JSON.parse(raw).call, result: {} }) });
-    this.emit({ id: inner.id, result: { thread: { id: "t1", turns: [{ id: "u1", items: [{ type: "fileChange", id: "i1", changes: [{ path: "old.ts", kind: { type: "delete" }, diff: "" }] }] }] } } });
+    this.emit({ id: inner.id, result: { thread: { id: "t1", turns: [{ id: "u1", items: [{ type: "fileChange", id: "i1", status: "inProgress", changes: [{ path: "old.ts", kind: { type: "delete" }, diff: "" }] }] }] } } });
   };
   await click(p.els.sessions.children[0]);
   p.socket.emit({ id: "s1", method: "item/fileChange/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "i1" } });
   assert.match(text(p.els.approvals), /Delete old\.ts[^]*Approve/);
   p.socket.emit({ id: "s2", method: "item/fileChange/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "i3" } });
   assert.doesNotMatch(text(p.els.approvals.children[1]), /Approve/);
-  const told = (id, ...changes) => p.socket.emit({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "fileChange", id, changes } } });
+  const told = (id, ...changes) => p.socket.emit({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "fileChange", id, status: "inProgress", changes } } });
   const added = { path: "new.ts", kind: { type: "add" }, diff: "" };
   told("i3", added);
   assert.doesNotMatch(text(p.els.approvals.children[1]), /Approve/);
@@ -597,13 +597,14 @@ async function session() {
 }
 const APPROVE = ["Approve", "Decline"], REFUSE = ["Decline"];
 const named = (buttons) => buttons.map((b) => b.textContent);
-for (const { name, steps, request, files, command, approve, waiting } of vectors.newest) {
+for (const { name, steps, request, files, command, approve, waiting, state } of vectors.newest) {
   const now = await session();
   for (const message of steps) await now.step(message);
   now.p.socket.emit({ ...request, id: "s1" });
   for (const word of [...files, command]) assert.ok(now.shown().includes(word), `${name}: ${word}\n${now.shown()}`);
   for (const other of ["Create a.ts", "Delete b.ts"]) assert.ok(files.includes(other) || !now.shown().includes(other), `${name}: ${other}\n${now.shown()}`);
   assert.deepEqual(named(now.buttons()), approve ? APPROVE : REFUSE, name);
+  if (!approve) assert.ok(now.shown().includes({ over: "already over", unreadable: "did not say that this step is in progress" }[state] ?? "cannot show"), `${name}\n${now.shown()}`);
   await click(now.buttons()[0]);
   assert.deepEqual(answers(now.p).map(({ id, result }) => ({ id, result })), [{ id: "s1", result: { decision: approve ? "accept" : "decline" } }], name);
   // The request waits while the messages come: later news can only withdraw the approval.
@@ -643,6 +644,7 @@ for (const { name, before, files, approve, seen, after, passes, waits } of vecto
   const list = (itemId, changes) => ({ method: "item/fileChange/patchUpdated", params: { threadId: "t1", turnId: "u1", itemId, changes } });
   const button = (name) => buttons().find((child) => child.textContent === name);
   const params = { threadId: "t1", turnId: "u1", itemId: "g" };
+  p.socket.emit({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "fileChange", id: "g", status: "inProgress", changes: [] } } });
   p.socket.emit(list("g", [change("a.ts", "add")]));
   p.socket.emit({ id: "s1", method: "item/fileChange/requestApproval", params });
   const second = button("Approve");
@@ -661,7 +663,7 @@ for (const { name, before, files, approve, seen, after, passes, waits } of vecto
 {
   const p = await page({});
   await click(p.els.sessions.children[0]);
-  const started = (id, path) => p.socket.emit({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "fileChange", id, changes: [{ path, kind: { type: "add" }, diff: "" }] } } });
+  const started = (id, path) => p.socket.emit({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "fileChange", id, status: "inProgress", changes: [{ path, kind: { type: "add" }, diff: "" }] } } });
   started("f", "a.ts");
   p.socket.emit({ id: "s1", method: "item/fileChange/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "f" } });
   for (let n = 0; n < 1100; n += 1) started(`other-${n}`, "c.ts");

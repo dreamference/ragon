@@ -373,7 +373,8 @@ mod tests {
             assert_eq!(asked.refusal(&answer("accept")).is_none(), case["approve"] == true, "{name}");
             let ended: Vec<Ended> = list(&case["after"]).iter().flat_map(|message| asked.take(message)).collect();
             assert_eq!(asked.refusal(&answer("accept")).is_none(), case["passes"] == true, "{name}");
-            assert_eq!(asked.refusal(&json!({ "id": 7, "result": { "decision": "decline" } })), None, "{name}: a refusal needs nothing shown");
+            let declined = asked.refusal(&json!({ "id": 7, "result": { "decision": "decline" } })).is_none();
+            assert_eq!(declined, case["declines"] == true, "{name}: a refusal needs nothing shown, only a request that waits and that takes it");
             assert_eq!(asked.refusal(&json!({ "id": 7, "result": { "decision": "accept" } })), Some(CHANGED), "{name}: whatever waits under the id by now");
             for ended in ended {
                 assert_eq!(ended.notice(), json!({ "method": "serverRequest/resolved", "params": { "threadId": "t1", "requestId": 7 } }), "{name}");
@@ -388,6 +389,7 @@ mod tests {
             // A command that nobody knows is not shown whole: the card does not offer it.
             let known = |asked: &Asked| request["method"] == FILE_CHANGE || asked.seen(&json!(7)).is_some_and(|seen| !seen["item"].is_null() || request["params"]["command"].is_string());
             let now = after(steps.iter().chain([&request]));
+            assert_eq!(now.seen(&json!(7)).unwrap().get("state"), case.get("state"), "{}", case["name"]);
             assert_eq!(open(&now) && known(&now), case["approve"] == true, "{}", case["name"]);
             let late = after(steps[..1].iter().chain([&request]).chain(&steps[1..]));
             assert_eq!(open(&late) && known(&late), case["waiting"] == true, "{}, while it waits", case["name"]);
@@ -406,7 +408,7 @@ mod tests {
 
     #[test]
     fn a_message_that_cannot_be_read_leaves_nothing_known_of_what_it_may_be_about() {
-        let item = json!({ "type": "fileChange", "id": "f", "changes": [{ "path": "a.ts", "kind": { "type": "add" }, "diff": "" }] });
+        let item = json!({ "type": "fileChange", "id": "f", "status": "inProgress", "changes": [{ "path": "a.ts", "kind": { "type": "add" }, "diff": "" }] });
         let about = |method: &str, more: Value| {
             let mut params = json!({ "threadId": "t", "turnId": "u" });
             params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
@@ -449,13 +451,11 @@ mod tests {
         let command = json!({ "id": 7, "method": COMMAND, "params": { "threadId": "t", "turnId": "u", "itemId": "c", "command": "ls" } });
         let asked = after([&command]);
         let seen = asked.seen(&json!(7)).unwrap();
-        for result in [json!({ "decision": "accept" }), json!({ "decision": "acceptForSession" }), json!({}), json!({ "permissions": { "network": {} } }), Value::Null] {
+        for result in [json!({ "decision": "accept" }), json!({ "decision": "acceptForSession" }), json!({}), Value::Null] {
             assert_eq!(asked.refusal(&json!({ "id": 7, "result": result })), Some(CHANGED), "{result}");
             assert_eq!(asked.refusal(&json!({ "id": 7, "result": result, "seen": seen })), None, "{result}");
         }
         for other in [
-            json!({ "id": 7, "result": { "decision": { "denied": {} } } }),
-            json!({ "id": 7, "result": { "permissions": {} } }),
             json!({ "id": 7, "error": { "code": 1 } }),
             json!({ "id": 9, "result": { "answers": {} } }),
             json!({ "id": 7, "method": "turn/start" }),
@@ -466,9 +466,126 @@ mod tests {
         assert_eq!(asked.refusal(&json!({ "id": 9, "result": { "decision": "accept" }, "seen": seen })), Some(CHANGED), "not asked");
     }
 
+    /// The answers of `vectors/approval-answers.json`, which the desktop app is held to as well.
+    struct Table {
+        rows: Vec<Value>,
+        never: Vec<Value>,
+    }
+
+    impl Table {
+        fn read() -> Self {
+            let table = vectors("approval-answers.json");
+            Table { rows: list(&table["methods"]).clone(), never: list(&table["never"]).clone() }
+        }
+
+        fn approvals(&self) -> Vec<&Value> {
+            self.rows.iter().filter(|row| row["approval"] == true).collect()
+        }
+
+        /// Each answer that refuses some request, and each that refuses none.
+        fn words(&self) -> Vec<&Value> {
+            self.rows.iter().flat_map(|row| list(&row["refuses"])).chain(&self.never).collect()
+        }
+    }
+
+    /// A connection on which a request of this method waits under id 7; without a method it is none.
+    fn waiting_for(method: Option<&str>) -> Asked {
+        let about = json!({ "threadId": "t1", "turnId": "u1", "itemId": "i1", "command": "ls", "permissions": { "network": { "enabled": true } } });
+        let item = json!({ "type": "fileChange", "id": "i1", "status": "inProgress", "changes": [{ "path": "a.ts", "kind": { "type": "add" }, "diff": "" }] });
+        let mut request = json!({ "id": 7, "params": about });
+        if let Some(method) = method {
+            request["method"] = json!(method);
+        }
+        after([&json!({ "method": "item/started", "params": { "threadId": "t1", "turnId": "u1", "item": item } }), &request])
+    }
+
+    /// Whether an answer is sent, first without what a card showed, then with what one shows now.
+    fn sent(asked: &Asked, answer: &Value) -> [bool; 2] {
+        let mut message = answer.clone();
+        message["id"] = json!(7);
+        let bare = asked.refusal(&message).is_none();
+        message["seen"] = asked.seen(&json!(7)).unwrap_or_default();
+        [bare, asked.refusal(&message).is_none()]
+    }
+
+    #[test]
+    fn a_word_of_refusal_counts_only_for_the_method_of_the_request_that_waits() {
+        let table = Table::read();
+        assert_eq!(table.approvals().len(), 5);
+        for row in table.approvals() {
+            let asked = waiting_for(row["method"].as_str());
+            let fields = list(&row["fields"]);
+            for answer in table.words() {
+                let refused = list(&row["refuses"]).contains(answer);
+                let now = sent(&asked, &json!({ "result": answer }));
+                assert_eq!(now[0], refused, "{}: {answer}", row["method"]);
+                // One that is another method's never goes out, whatever was shown.
+                if refused || !answer.as_object().unwrap().keys().all(|key| fields.contains(&json!(key))) {
+                    assert_eq!(now[1], refused, "{}: {answer}, as shown", row["method"]);
+                }
+            }
+            assert_eq!(sent(&asked, &json!({ "result": row["grants"] })), [false, true], "{}", row["method"]);
+        }
+    }
+
+    #[test]
+    fn a_word_of_refusal_beside_what_another_methods_answer_holds_is_none() {
+        let table = Table::read();
+        for row in table.approvals() {
+            let asked = waiting_for(row["method"].as_str());
+            let fields = list(&row["fields"]);
+            let mut foreign: Vec<(String, Value)> = Vec::new();
+            for other in &table.rows {
+                foreign.extend(list(&other["fields"]).iter().map(|field| (field.as_str().unwrap().to_string(), Value::Null)));
+                for answer in list(&other["refuses"]).iter().chain(other.get("grants")) {
+                    foreign.extend(answer.as_object().unwrap().clone());
+                }
+            }
+            foreign.retain(|(field, _)| !fields.contains(&json!(field)));
+            assert!(foreign.len() > 5);
+            for own in list(&row["refuses"]).iter().chain(row.get("grants")) {
+                for (field, value) in &foreign {
+                    let mut answer = own.clone();
+                    answer[field] = value.clone();
+                    assert_eq!(sent(&asked, &json!({ "result": answer })), [false, false], "{}: {answer}", row["method"]);
+                }
+            }
+        }
+        // The case of the report: the app-server reads the permissions alone.
+        let asked = waiting_for(Some(PERMISSIONS));
+        for word in [json!("decline"), json!("cancel"), json!("abort"), json!("denied"), json!({ "denied": { "rejection": "no" } })] {
+            let answer = json!({ "result": { "decision": word, "permissions": { "network": { "enabled": true } } } });
+            assert_eq!(sent(&asked, &answer), [false, false], "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_word_of_refusal_goes_to_no_request_of_an_unknown_kind_and_to_none_that_does_not_wait() {
+        let table = Table::read();
+        for method in [Some("item/other/requestApproval"), Some("item/tool/requestUserInput"), Some(""), None] {
+            let asked = waiting_for(method);
+            for row in table.approvals() {
+                for answer in list(&row["refuses"]) {
+                    assert_eq!(sent(&asked, &json!({ "result": answer })), [false, false], "{method:?}: {answer}");
+                }
+            }
+            // A question that is no approval still gets its own answers.
+            assert_eq!(sent(&asked, &json!({ "result": { "answers": {} } }))[0], true, "{method:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_beside_a_grant_makes_it_no_refusal() {
+        for row in Table::read().approvals() {
+            let asked = waiting_for(row["method"].as_str());
+            assert!(!sent(&asked, &json!({ "error": { "code": 1 }, "result": row["grants"] }))[0], "{}", row["method"]);
+            assert_eq!(sent(&asked, &json!({ "error": { "code": 1 } })), [true, true], "{}", row["method"]);
+        }
+    }
+
     #[test]
     fn a_connection_keeps_only_so_many_items_and_forgets_them_with_the_server() {
-        let told = |id: &str| json!({ "method": "item/started", "params": { "threadId": "t", "turnId": "u", "item": { "type": "commandExecution", "id": id, "command": "ls" } } });
+        let told = |id: &str| json!({ "method": "item/started", "params": { "threadId": "t", "turnId": "u", "item": { "type": "commandExecution", "id": id, "status": "inProgress", "command": "ls" } } });
         let mut asked = Asked::default();
         for n in 0..MAX_ITEMS + 50 {
             asked.take(&told(&format!("i{n}")));

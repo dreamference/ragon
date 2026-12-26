@@ -451,6 +451,7 @@
 /ragon-rs/web/tests/browser_speech.py             @dreamference/web
 /ragon-rs/web/tests/browser_speech.wav            @dreamference/web
 /ragon-rs/web/vectors/signed-out-web.json         @dreamference/web
+/ragon-rs/web/vectors/approval-answers.json         @dreamference/web
 /ragon-rs/web/vectors/approval-scope.json         @dreamference/web
 /ragon-rs/web/vectors/remote-approval.json        @dreamference/web
 /ragon-rs/web/static/device-session.js           @dreamference/web

@@ -1133,7 +1133,7 @@ async fn a_tab_reaches_the_app_server_through_the_policy_and_ask_threads_get_the
     browser.call(json!({ "type": "work/send", "message": hello })).await;
     let (frame, reply) = next_frame(&mut app_server).await;
     assert_eq!(frame, hello);
-    let started = json!({ "method": "item/started", "params": { "threadId": "t1", "turnId": "u1", "item": { "type": "fileChange", "id": "i1", "changes": [{ "path": "a.ts" }] } } });
+    let started = json!({ "method": "item/started", "params": { "threadId": "t1", "turnId": "u1", "item": { "type": "fileChange", "id": "i1", "status": "inProgress", "changes": [{ "path": "a.ts" }] } } });
     let approval = json!({ "id": 90, "method": "item/commandExecution/requestApproval", "params": { "threadId": "t1", "turnId": "u1", "itemId": "i2", "command": "ls",
         "additionalPermissions": { "network": { "enabled": true }, "fileSystem": null } } });
     // The newer list of the same change is what the page has to show, also while the request waits.
@@ -3384,6 +3384,19 @@ async fn an_approval_is_passed_on_only_for_what_its_request_asks_now() {
         }
     }
     assert!(accepted > 5);
+    // A grant with a word of refusal beside it is not a refusal: the app-server would read the grant alone.
+    let wanted = json!({ "network": { "enabled": true } });
+    let request = json!({ "id": 90, "method": "item/permissions/requestApproval", "params": { "threadId": "t1", "turnId": "u1", "itemId": "p", "permissions": wanted } });
+    reply.send(request.clone()).unwrap();
+    assert_eq!(browser.message().await, request);
+    let answer = |result: Value| json!({ "type": "work/send", "message": { "id": 90, "result": result } });
+    for word in ["decline", "cancel", "abort", "denied"] {
+        let refused = browser.call(answer(json!({ "decision": word, "permissions": wanted }))).await;
+        assert!(refused["error"].as_str().is_some_and(|why| why.contains("this answer does not fit the request that waits")), "{word}: {refused}");
+    }
+    let refusal = json!({ "permissions": {}, "scope": "turn" });
+    assert!(browser.call(answer(refusal.clone())).await.get("error").is_none());
+    assert_eq!(next_frame(&mut app_server).await.0, json!({ "id": 90, "result": refusal }));
     assert!(app_server.try_recv().is_err(), "nothing else reached the app-server");
     let _ = stop.send(());
     let _ = serving.await;
