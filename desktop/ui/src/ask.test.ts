@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskPath, isAskThread, turnInput, viewTabs } from "./ask";
+import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskPath, isAskThread, sameOrInside, turnInput, viewTabs } from "./ask";
 import { copyText, type ClipboardEnv } from "./clipboard";
 import type { ServerNotification } from "./protocol/ServerNotification";
 import type { Thread } from "./protocol/v2/Thread";
@@ -183,5 +183,24 @@ describe("Ask's files beside the answer (DESKTOP_PARITY_CLAUDE §4.1)", () => {
     expect(baseName("C:\\Users\\u\\a.pdf")).toBe("a.pdf");
     expect(insideFolder(`${folder}\\x.md`, folder)).toBe(true);
     expect(isAskPath("/tmp/ask/q-0a/x.md", null)).toBe(true);
+  });
+});
+
+describe("sameOrInside", () => {
+  it("takes a folder, what is in it, and nothing beside it", () => {
+    expect(sameOrInside("/w/a", "/w/a")).toBe(true);
+    expect(sameOrInside("/w/a/", "/w/a")).toBe(true);
+    expect(sameOrInside("/w/a/sub", "/w/a/")).toBe(true);
+    expect(sameOrInside("/w/ab", "/w/a")).toBe(false);
+    expect(sameOrInside("/w", "/w/a")).toBe(false);
+    expect(sameOrInside("/w/A", "/w/a")).toBe(false);
+    expect(sameOrInside("", "")).toBe(false);
+  });
+  it("knows a Windows folder by any of its spellings", () => {
+    const folder = String.raw`C:\Work\checkouts\0c4f\project`;
+    expect(sameOrInside("C:/Work/checkouts/0c4f/project", folder)).toBe(true);
+    expect(sameOrInside(String.raw`c:\work\checkouts\0c4f\project\sub`, folder)).toBe(true);
+    expect(sameOrInside(String.raw`\\?\C:\Work\checkouts\0c4f\project`, folder)).toBe(true);
+    expect(sameOrInside(String.raw`C:\Work\checkouts\0c4f\project2`, folder)).toBe(false);
   });
 });
