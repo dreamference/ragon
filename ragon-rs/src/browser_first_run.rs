@@ -9,9 +9,10 @@
 //!
 //! The terminal prints the message once per situation and remembers it in
 //! `$CODEX_HOME/browser/first-run/<key>`. The desktop app reads it in the record of the app-server it
-//! started, `$CODEX_HOME/browser/app-server.<pid>.json`, and keeps its own "seen" note: several live
-//! servers share a home (two windows, the editor), so each has a record of its own. Unattended runs
-//! (`exec`, Night Shift, automations, SWE-bench) never get here: `browser_session` keeps them out.
+//! started, `$CODEX_HOME/browser/app-server.<pid>.<instance>.json`, and keeps its own "seen" note:
+//! several live servers share a home (two windows, the editor, containers), so each has a record of its
+//! own. Unattended runs (`exec`, Night Shift, automations, SWE-bench) never get here: `browser_session`
+//! keeps them out.
 
 use std::path::{Path, PathBuf};
 
@@ -406,8 +407,9 @@ fn record_shown(codex_home: &Path, key: &str) {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ServerRecord<'a> {
-    /// The server's own process: the app takes only the record that names the one it started.
+    /// The server's own process and instance: the app takes only the record that names the one it started.
     pid: u32,
+    instance: &'a str,
     /// Browser use is off only in the user's settings, so the desktop app may switch it on for one
     /// thread (`@Browser`, §10.3).
     switchable: bool,
@@ -423,28 +425,59 @@ fn published() -> std::sync::MutexGuard<'static, Vec<(PathBuf, std::fs::File)>> 
     PUBLISHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Names one app-server among all that ever run in a home.
-const INSTANCE: &str = "";
+/// Carries the name the desktop app gives to the server it starts.
+const INSTANCE_ENV: &str = "RAGON_APP_SERVER_INSTANCE";
+
+/// Names this process among all servers that ever run in a home. A process id does not: the system
+/// gives it out again, and two containers that share a home can have the same one alive in both. As no
+/// name comes twice, a record that `sweep` found ended is never replaced by a live server's.
+static INSTANCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The name becomes part of a file name: 32 lowercase hexadecimal digits and nothing else.
+fn is_instance(name: &str) -> bool {
+    name.len() == 32 && name.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The name in `given`, or a new one for a server that nobody named (the editor's).
+fn instance_from(given: Option<String>) -> String {
+    given.filter(|name| is_instance(name)).unwrap_or_else(|| {
+        let name: [u8; 16] = rand::random();
+        name.iter().map(|byte| format!("{byte:02x}")).collect()
+    })
+}
+
+fn instance() -> &'static str {
+    INSTANCE.get_or_init(|| instance_from(std::env::var(INSTANCE_ENV).ok()))
+}
+
+/// Reads the name the app gave and takes it out of the environment: a server that one of this
+/// server's commands starts is another one.
+pub(crate) fn take_instance() {
+    instance();
+    // SAFETY: on the launcher's start-up path, before the Codex session spawns threads of its own,
+    // as `auth::start` does for its variables.
+    unsafe { std::env::remove_var(INSTANCE_ENV) };
+}
 
 /// Where the app-server with this process id and instance keeps its record.
-pub fn server_record(codex_home: &Path, pid: u32, _instance: &str) -> PathBuf {
-    codex_home.join("browser").join(format!("app-server.{pid}.json"))
+pub fn server_record(codex_home: &Path, pid: u32, instance: &str) -> PathBuf {
+    codex_home.join("browser").join(format!("app-server.{pid}.{instance}.json"))
 }
 
 /// Where this process keeps its record.
 #[cfg(test)]
 pub fn own_record(codex_home: &Path) -> PathBuf {
-    server_record(codex_home, std::process::id(), INSTANCE)
+    server_record(codex_home, std::process::id(), instance())
 }
 
 /// Publishes this app-server's record: the composer is available, whether browser use can change for
 /// one Work chat, and the first-run message where browser use is on.
 pub fn publish(codex_home: &Path, can_switch: bool, first_run: Option<&FirstRun>) {
-    publish_as(codex_home, std::process::id(), INSTANCE, can_switch, first_run);
+    publish_as(codex_home, std::process::id(), instance(), can_switch, first_run);
 }
 
 fn publish_as(codex_home: &Path, pid: u32, instance: &str, can_switch: bool, first_run: Option<&FirstRun>) {
-    let record = ServerRecord { pid, switchable: can_switch, first_run };
+    let record = ServerRecord { pid, instance, switchable: can_switch, first_run };
     let path = server_record(codex_home, pid, instance);
     if private_dir(&codex_home.join("browser")).is_ok()
         && let Ok(json) = serde_json::to_vec(&record)
@@ -454,10 +487,10 @@ fn publish_as(codex_home: &Path, pid: u32, instance: &str, can_switch: bool, fir
     }
 }
 
-/// Removes this process's own record (one an earlier process with the same id left counts as its own)
-/// and the records of servers that have ended. A live server's record is never touched.
+/// Removes this process's own record and the records of servers that have ended, whatever their process
+/// id was. A live server's record is never touched.
 pub fn withdraw(codex_home: &Path) {
-    withdraw_as(codex_home, std::process::id(), INSTANCE);
+    withdraw_as(codex_home, std::process::id(), instance());
 }
 
 fn withdraw_as(codex_home: &Path, pid: u32, instance: &str) {
@@ -479,8 +512,10 @@ fn sweep(dir: &Path, found_ended: &dyn Fn(&Path)) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let pid = name.to_str().and_then(|name| name.strip_prefix("app-server.")?.strip_suffix(".json"));
-        let named = pid.is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()));
+        let server = name.to_str().and_then(|name| name.strip_prefix("app-server.")?.strip_suffix(".json")?.split_once('.'));
+        let named = server.is_some_and(|(pid, instance)| {
+            !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()) && is_instance(instance)
+        });
         if !named || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
             continue;
         }
@@ -695,8 +730,16 @@ mod tests {
         private_dir(&home.path().join("browser/first-run")).unwrap();
         let (live, _held) = record_of(home.path(), 4_000_000_001, true);
         let (ended, _) = record_of(home.path(), 4_000_000_002, false);
-        let others = ["app-server.json", "app-server.12x.json", "app-server.12.json.bak", "first-run/chrome-linux"]
-            .map(|name| home.path().join("browser").join(name));
+        let others = [
+            "app-server.json".to_string(),
+            "app-server.12.json".to_string(),
+            "app-server.12.x.json".to_string(),
+            format!("app-server.12x.{ONE}.json"),
+            format!("app-server.12.{ONE}.json.bak"),
+            format!("app-server.12.{ONE}.{OTHER}.json"),
+            "first-run/chrome-linux".to_string(),
+        ]
+        .map(|name| home.path().join("browser").join(name));
         for other in &others {
             std::fs::write(other, "x").unwrap();
         }
@@ -709,7 +752,7 @@ mod tests {
         assert!(!ended.exists());
         assert!(others.iter().all(|other| other.exists()), "only records are cleared");
         let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&own).unwrap()).unwrap();
-        assert_eq!(json, serde_json::json!({"pid": std::process::id(), "switchable": true, "firstRun": null}));
+        assert_eq!(json, serde_json::json!({"pid": std::process::id(), "instance": instance(), "switchable": true, "firstRun": null}));
 
         // Another server that starts now sees this one as live, until it is gone.
         sweep(&home.path().join("browser"), &|_| {});
@@ -718,6 +761,16 @@ mod tests {
         sweep(&home.path().join("browser"), &|_| {});
         assert!(!own.exists());
         assert!(live.exists());
+    }
+
+    #[test]
+    fn a_server_takes_the_name_it_was_given_or_makes_one() {
+        assert_eq!(instance_from(Some(ONE.to_string())), ONE);
+        for bad in [None, Some(""), Some("1111"), Some("../../1111111111111111111111111a"), Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")] {
+            let made = instance_from(bad.map(str::to_string));
+            assert!(is_instance(&made), "{made}");
+            assert_ne!(made, instance_from(None), "no name comes twice");
+        }
     }
 
     /// #4383: between finding a server ended and removing its record, a new server with the same

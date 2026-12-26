@@ -201,11 +201,14 @@ describe("Ask folders", () => {
 
   it("offers nothing for a record that is not the launcher's", () => {
     const home = scratch("browser-damaged");
-    for (const said of ["", "broken", "null", "42", '{"pid":42}', '{"pid":42,"switchable":"true"}', '{"pid":"42","switchable":true}', '{"switchable":true}']) {
+    for (const said of ["", "broken", "null", "42", ...[
+      { pid: 42 }, { pid: 42, instance: ONE }, { pid: 42, instance: ONE, switchable: "true" }, { pid: "42", instance: ONE, switchable: true },
+      { instance: ONE, switchable: true }, { switchable: true }, { pid: 42, switchable: true }, { pid: 42, instance: OTHER, switchable: true },
+    ].map((said) => JSON.stringify(said))]) {
       recordOf(home, 42, said);
       expect(browserStatusIn(home, server(42)), said).toEqual(NONE);
     }
-    recordOf(home, 42, { pid: 42, switchable: false });
+    recordOf(home, 42, { pid: 42, instance: ONE, switchable: false });
     expect(browserStatusIn(home, server(42))).toEqual({ switchable: false, firstRun: null });
   });
 

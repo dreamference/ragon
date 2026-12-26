@@ -13,6 +13,7 @@
 // `rg`); never the Codex app's analytics flag.
 
 import { command, withPathFirst } from "./platform";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -68,6 +69,8 @@ const turnsBrowserOn = (config: unknown): boolean =>
 export class AppServer {
   private updateVersion: string | null = null;
   private child: ChildProcess | null = null;
+  /** The name given to the server that runs now, new at every start: its record in the home carries it (ask.ts). */
+  private instanceName = "";
   private generation = 0;
   private approvalReviewAdvertised = false;
   private approvalReviewHandshake: Promise<void> | null = null;
@@ -143,8 +146,9 @@ export class AppServer {
       flags.push("-c", "features.guardian_approval=false", "-c", "allow_login_shell=false");
     }
     this.heartbeatTurns = new HeartbeatTurns();
+    this.instanceName = randomBytes(16).toString("hex");
     const child = new ChildProcess(
-      { file: ragon, args: [...flags, "app-server"], env },
+      { file: ragon, args: [...flags, "app-server"], env: { ...env, RAGON_APP_SERVER_INSTANCE: this.instanceName } },
       {
         line: (line) => {
           if (this.generation === generation) this.incoming(line);
@@ -488,7 +492,7 @@ export class AppServer {
   /** The server that runs now, as its records name it. */
   private instance(): ServerInstance | null {
     const pid = this.child?.pid;
-    return pid === undefined ? null : { pid, instance: "" };
+    return pid === undefined ? null : { pid, instance: this.instanceName };
   }
 
   /** Browser use as this server has it: its own record, and the chats it was switched on for. */
