@@ -565,6 +565,7 @@ def test_a_setup_reuses_a_whole_model_that_it_may_only_read(
     assert run(env, *setup) == 0, capsys.readouterr().out
     assert "already here, hashes match" in capsys.readouterr().out
     assert env.source.served == [] and AdvisorState.read(env.root).installed
+    assert not list(env.root.glob(".setup-running.*"))
 
 
 # ---- the link files, the recorded endpoint and its binding ---------------------------------
