@@ -55,7 +55,7 @@
   "companies.page_f_other_rollout": "Déploiement centralisé sous Linux et Mac, et stratégie de groupe Windows",
   "companies.page_f_policy": "Politique centrale sur ce que l'agent a le droit de faire, définie par groupe",
   "companies.page_f_local": "Le modèle et vos sessions restent sur votre propre matériel",
-  "companies.page_f_telemetry": "Les programmes de Ragon eux-mêmes n'envoient aucune télémétrie",
+  "companies.page_f_telemetry": "Les programmes de Ragon eux-mêmes n'envoient par défaut aucune télémétrie",
   "companies.page_f_audit": "Un audit réseau que vous pouvez lancer vous-même (nœuds Linux et Windows)",
   "companies.page_f_airgap": "Un interrupteur d'isolement qui prive de réseau les commandes de l'agent et désactive les outils web et e-mail intégrés",
   "companies.page_f_backups": "Sauvegardes des comptes, des réglages et des sessions",

@@ -8,7 +8,7 @@ one command, what happens next, and the first command to run.
       `SHA256SUMS` and refuse a release that is not signed.
     - **Read the script first.** Open [install.sh](https://github.com/dreamference/ragon/releases/latest/download/install.sh) or [install.ps1](https://github.com/dreamference/ragon/releases/latest/download/install.ps1)
       in your browser. To check a release by hand, see [Checking a release by hand](#checking-a-release-by-hand).
-    - **No cloud account, no telemetry.** See [what reaches the network](../reference/privacy.md).
+    - **No cloud account, no telemetry by default.** See [what reaches the network](../reference/privacy.md).
 
 ## Install a release {#install-a-release}
 
