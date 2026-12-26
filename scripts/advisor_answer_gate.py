@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         env = AdvisorCommand.default_env(args.config)
         gate = AnswerGate(env, args.prompts, args.reference, args.out)
         return gate.compare(True) if args.compare_only else gate.run(args.minutes)
-    except (OSError, ValueError, KeyError, RuntimeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
         print(f"{error}\nOPEN")
         return OPEN
 
