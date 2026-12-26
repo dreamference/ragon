@@ -7,6 +7,7 @@ containers, networks, volumes, services and listeners are small files under $FAK
 `server stop` is the product's own code, run against those stand-ins.
 """
 
+import errno
 import os
 import re
 import shutil
@@ -641,14 +642,27 @@ def test_a_real_listener_is_found_on_any_address_and_its_process_named(box, addr
     assert _changes(tmp) == []
 
 
+def _one_number_twice():
+    """One port number held on two loopback addresses. Another test may hold the number on the first: then another number."""
+    for _ in range(50):
+        held = socket.create_server(("127.0.0.2", 0))
+        number = held.getsockname()[1]
+        try:
+            return held, socket.create_server(("127.0.0.1", number)), number
+        except OSError as error:
+            held.close()
+            if error.errno != errno.EADDRINUSE:
+                raise
+    raise AssertionError("no port number is free on both loopback addresses")
+
+
 @linux_only
 def test_each_holder_of_one_port_number_is_named(box):
     # `ss` lists by address, so the holder asked for is not always the first (tracker #3843).
     env, _, tmp = box
-    with socket.create_server(("127.0.0.2", 0)) as held:
-        number = held.getsockname()[1]
-        with socket.create_server(("127.0.0.1", number)):
-            out = _run({**env, "FAKE_REAL_SS": shutil.which("ss")}, tmp, "--engine-url", f"http://127.0.0.1:{number}")
+    held, also, number = _one_number_twice()
+    with held, also:
+        out = _run({**env, "FAKE_REAL_SS": shutil.which("ss")}, tmp, "--engine-url", f"http://127.0.0.1:{number}")
     assert out.returncode != 0
     assert _names_holder(out.stdout, "127.0.0.1", number) and _names_holder(out.stdout, "127.0.0.2", number), out.stdout
     assert _changes(tmp) == []
