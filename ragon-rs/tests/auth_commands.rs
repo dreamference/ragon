@@ -496,6 +496,18 @@ async fn forwarded_forms_carry_the_issuer_and_stay_unhandled() {
     assert_eq!(outcome.forward, Some(vec!["logout".to_string()]));
 }
 
+/// `sessions/..` is folded into the account itself, whose DELETE removes it (tracker #3634).
+#[test]
+async fn a_session_id_that_a_url_folds_is_never_sent() {
+    let (stub, home) = (stub(&[]), tempdir("sessions-dots"));
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    for id in ["..", ".", "../..", "7/..", "%2e%2e", ""] {
+        let (outcome, out) = run("sessions", &["--revoke", id], &stub, &home, "").await;
+        assert_ne!(outcome.code, 0, "{id:?}: {out}");
+    }
+    assert!(!stub.seen.lock().unwrap().iter().any(|r| r.starts_with("DELETE")));
+}
+
 #[test]
 async fn sessions_list_and_revoke_use_the_bearer() {
     let (stub, home) = (stub(&[]), tempdir("sessions"));

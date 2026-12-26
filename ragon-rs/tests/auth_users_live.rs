@@ -4,6 +4,13 @@
 //! `RAGON_E2E_ACCOUNTS_SRC` the checkout that holds `dreamference/`. `tests/users_live_service.py`
 //! serves the service from them; the command reads `auth.json` and the issuer as it does in the TUI.
 
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 

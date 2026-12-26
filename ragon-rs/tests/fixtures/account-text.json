@@ -67,6 +67,7 @@
     "SigningIn": "Anmeldung läuft…",
     "ToContinue": "um fortzufahren",
     "TrustAction": "Dem neuen vertrauen",
+    "TypeWholeLine": "/{0} wurde nicht gesendet: Geben Sie die ganze Zeile ein und drücken Sie Enter, damit das Passwort bleibt, wie Sie es eingeben.",
     "Usage": "Verwendung: {0}",
     "UsingApiKey": "API-Schlüssel in Gebrauch (das Gate nennt den Benutzer bei der ersten Anfrage).",
     "WrongCredentials": "Benutzername oder Passwort falsch."
@@ -139,6 +140,7 @@
     "SigningIn": "Signing in…",
     "ToContinue": "to continue",
     "TrustAction": "Trust the new one",
+    "TypeWholeLine": "/{0} was not sent: type the whole line and press Enter, so that the password stays as you type it.",
     "Usage": "Usage: {0}",
     "UsingApiKey": "Using API key (the gate names its user on the first request).",
     "WrongCredentials": "Wrong username or password."
@@ -211,6 +213,7 @@
     "SigningIn": "Iniciando sesión…",
     "ToContinue": "para continuar",
     "TrustAction": "Confiar en el nuevo",
+    "TypeWholeLine": "/{0} no se envió: escriba la línea completa y pulse Enter, para que la contraseña quede como la escribe.",
     "Usage": "Uso: {0}",
     "UsingApiKey": "Usando clave de API (la puerta indica su usuario en la primera solicitud).",
     "WrongCredentials": "Usuario o contraseña incorrectos."
@@ -283,6 +286,7 @@
     "SigningIn": "Connexion…",
     "ToContinue": "pour continuer",
     "TrustAction": "Faire confiance au nouveau",
+    "TypeWholeLine": "/{0} n'a pas été envoyé : saisissez la ligne entière et appuyez sur Entrée, pour que le mot de passe reste tel que vous le saisissez.",
     "Usage": "Utilisation : {0}",
     "UsingApiKey": "Clé d'API utilisée (la passerelle nomme son utilisateur à la première requête).",
     "WrongCredentials": "Nom d'utilisateur ou mot de passe incorrect."
@@ -355,6 +359,7 @@
     "SigningIn": "Entrando…",
     "ToContinue": "para continuar",
     "TrustAction": "Confiar no novo",
+    "TypeWholeLine": "/{0} não foi enviado: digite a linha inteira e pressione Enter, para que a senha fique como você a digita.",
     "Usage": "Uso: {0}",
     "UsingApiKey": "Usando chave de API (o portão informa o usuário na primeira requisição).",
     "WrongCredentials": "Nome de usuário ou senha incorretos."
