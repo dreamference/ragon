@@ -270,6 +270,7 @@ mod setup {
     use std::net::TcpStream;
     use std::os::fd::FromRawFd;
     use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
     use std::sync::Arc;
     use std::sync::Mutex;
 
@@ -287,8 +288,24 @@ mod setup {
 
     /// Runs `command` to its end and returns what it printed; a child still running after `limit` is killed and
     /// reaped, and the answer is an error saying so.
-    fn output_within(mut command: std::process::Command, _limit: std::time::Duration) -> Result<std::process::Output, String> {
-        command.output().map_err(|error| error.to_string())
+    fn output_within(mut command: std::process::Command, limit: std::time::Duration) -> Result<std::process::Output, String> {
+        let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|error| error.to_string())?;
+        let pid = child.id();
+        let (done, answer) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let _ = done.send(child.wait_with_output());
+        });
+        let output = match answer.recv_timeout(limit) {
+            Ok(output) => output.map_err(|error| error.to_string()),
+            Err(_) => {
+                // SAFETY: `pid` is a child this function started and whose waiter thread has not yet reaped it.
+                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+                Err(format!("the command did not end within {limit:?}: it is waiting for input it was not given"))
+            }
+        };
+        // The waiter returns once the child is gone, so a killed child is reaped here.
+        let _ = waiter.join();
+        output
     }
 
     /// What the stand-in was asked: `HOST METHOD PATH`, the `Authorization` header, the body.
