@@ -69,6 +69,8 @@ RUN_STATE_SKIPPED: Final[str] = "skipped"
 
 TASK_STATUS_QUEUED: Final[str] = "queued"
 TASK_STATUS_RUNNING: Final[str] = "running"
+# Handed to a paired node and not back yet (`night_shift_remote`).
+TASK_STATUS_SENT: Final[str] = "sent"
 TASK_STATUS_DONE: Final[str] = "done"
 TASK_STATUS_NO_CHANGE: Final[str] = "no-change"
 TASK_STATUS_INTERRUPTED: Final[str] = "interrupted"
@@ -966,7 +968,7 @@ class NightShiftAutomations:
     ) -> dict[str, Any] | None:
         task_id = str(task.get("id", "")).strip()
         status = str(task.get("status", ""))
-        at_work = status in ("", TASK_STATUS_QUEUED, TASK_STATUS_RUNNING)
+        at_work = status in ("", TASK_STATUS_QUEUED, TASK_STATUS_RUNNING, TASK_STATUS_SENT)
         if not task_id or not AUTOMATION_ID_RE.fullmatch(task_id) or at_work:
             return None
         raw_res = task.get("result")

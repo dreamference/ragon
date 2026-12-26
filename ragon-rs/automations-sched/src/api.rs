@@ -808,7 +808,8 @@ impl Api {
             return None;
         }
         let status = parsed.get("status").and_then(Value::as_str).unwrap_or("");
-        if status.is_empty() || matches!(status, "queued" | "running") {
+        // "sent": handed to a paired node and not back yet.
+        if status.is_empty() || matches!(status, "queued" | "running" | "sent") {
             return None;
         }
         let result = parsed.get("result");
