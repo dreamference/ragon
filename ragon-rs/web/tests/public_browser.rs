@@ -315,7 +315,7 @@ impl Runner for Issuer {
         let script = "import json, sys; from pathlib import Path; sys.path.insert(0, sys.argv[2]); \
             from dreamference.accounts.accounts_store import AccountsStore; \
             from dreamference.accounts.invites import AccountsInvites; \
-            print(json.dumps(AccountsInvites(AccountsStore(Path(sys.argv[1]), primary_name='box')).issue('user', sys.argv[3], '1d')))";
+            print(json.dumps(AccountsInvites(AccountsStore(Path(sys.argv[1]), primary_name='box')).issue(sys.argv[3], 'user', 86400)))";
         let out = Command::new(python())
             .args(["-I", "-c", script])
             .arg(&self.store)
