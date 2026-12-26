@@ -768,16 +768,49 @@ def test_remove_with_lost_pin_keeps_the_pairing_key(added, capsys):
     assert NodePrimaryOnly.on()
 
 
-@pytest.mark.parametrize("lost_pin", [False, True])
+@pytest.mark.parametrize(
+    "missing",
+    [
+        None,
+        "pin",
+        NODE_FILE,
+        "node.key",
+        TRUST_FILE,
+        PAIRED_FILE,
+        "service-key",
+        "node.json",
+        "ports_closed",
+        "ssh",
+        "wipe-token",
+        "unpaired",
+    ],
+)
 @pytest.mark.parametrize("way", ["self", "become", "move"])
-def test_a_promoted_node_drops_its_old_pairing(machine, added, monkeypatch, way, lost_pin):
+def test_a_promoted_node_drops_its_old_pairing(machine, added, monkeypatch, way, missing):
     from dreamference.node.cluster_role import ClusterRole
     from dreamference.node.move_primary import MovePrimary
 
     pin = NodeAdminHop.primary_key_path()
-    if lost_pin:
-        pin.unlink()
+    from dreamference.node.service_key import ServiceKey
+
+    tls = ClusterTls.directory()
+    (tls / "node.key").touch()
+    ServiceKey.write("old-pairing")
+    if missing is None:
+        NodeSettings.set_unpaired()
     NodeServe.issue_wipe_token(added.tag)
+    paths = {
+        "pin": pin,
+        "ssh": NodeServe.authorized_keys(),
+        "wipe-token": NodeServe.wipe_tokens(),
+        "service-key": ServiceKey.path(),
+        "node.json": machine.state / "node.json",
+    }
+    if missing in {"ports_closed", "unpaired"}:
+        NodeSettings.write_value(missing, None)
+    elif missing:
+        paths.get(missing, tls / missing).unlink()
+
     if way == "move":
         assert MovePrimary.node_take({})["ok"]
         assert MovePrimary.node_seal({"move": "a" * 16})["ok"]
@@ -786,13 +819,18 @@ def test_a_promoted_node_drops_its_old_pairing(machine, added, monkeypatch, way,
         monkeypatch.setattr(ClusterRole, "_open_door", classmethod(lambda cls, name, yes: 0))
         assert ClusterRole.become_primary("test", yes=True) == 0
     else:
-        AccountsMigrate.choose_primary(None)
-        AccountsMigrate.follow_role()
+        args = SimpleNamespace(primary_self=True, primary_id=None)
+        assert AccountsMigrate.run_primary(args) == 0
     assert NodeSettings.auth_primary()
     assert not NodeServe.holds(added.key)
     tokens = NodeServe.wipe_tokens()
     assert not tokens.exists() or added.tag not in tokens.read_text()
     assert not pin.exists()
-    assert all(not path.exists() for path in NodeLeave.files(PRIMARY))
+    for path in NodeLeave.files(PRIMARY):
+        if path == ServiceKey.path() and path.exists():
+            assert path.read_text().strip() != "old-pairing"
+        else:
+            assert not path.exists(), path.name
+    assert NodeSettings.read_value("unpaired") is None
     assert NodeSettings.read_value("ports_closed") is not True
     assert not json.loads((machine.state / "node.json").read_text()).get("secondary")
