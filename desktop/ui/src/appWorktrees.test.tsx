@@ -3623,6 +3623,62 @@ describe("worktrees", { timeout: 120_000 }, () => {
       expect(rows()).toEqual([]);
     });
 
+    // A window that is loaded again, or started again: what it kept was only its own memory.
+    const loadedAgain = async () => {
+      expect(JSON.stringify({ ...localStorage })).not.toContain(words);
+      expect(JSON.stringify(sent.filter((message) => String(message.type).startsWith("prefs")))).not.toContain(words);
+      act(() => root.unmount());
+      root = createRoot(host);
+      await open(4);
+      await settle();
+    };
+    it.each(Object.keys(kept))("a message %s is nowhere after the window is loaded again", async (where) => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await kept[where]();
+      await loadedAgain();
+      await onlyOwn();
+    });
+
+    it.each(Object.keys(onTheWay))("a message that waits for %s is not sent by the window that is loaded again", async (what) => {
+      const { ask, open: inOpen, hold } = onTheWay[what];
+      account(as("ann"));
+      if (ask && inOpen) await openQuestion(); else await open(4);
+      await settle();
+      if (ask && !inOpen) await newQuestion();
+      if (!ask && inOpen) await openChatNamed("thread-0");
+      if (!ask && !inOpen) await click(folderHeader());
+      await write();
+      const held = hold();
+      await send();
+      await held.asked();
+      const before = told().length;
+      await loadedAgain();
+      await held.fail();
+      await settle();
+      expect(told()).toHaveLength(before);
+      await onlyOwn();
+    });
+
+    it("what was sent is not recalled after the window is loaded again", async () => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await click(folderHeader());
+      await goesTo(words);
+      await loadedAgain();
+      await onlyOwn();
+    });
+
+    it("what is kept for an incognito question is nowhere after the window is loaded again", async () => {
+      await incognito();
+      await write();
+      await loadedAgain();
+      expect(host.querySelector(".incognito-banner")).toBeNull();
+      await onlyOwn();
+    });
+
     it("an incognito question that is open when the account signs out is deleted", async () => {
       await incognito(as("ann"));
       await write();
