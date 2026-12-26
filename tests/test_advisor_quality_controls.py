@@ -177,6 +177,47 @@ def test_a_slow_link_starts_no_half_after_its_time(tmp_path: Path, slow: str) ->
     assert not list(tmp_path.glob("box*/lane")), "a lock was left"
 
 
+def test_a_call_that_hangs_ends_with_the_hold(tmp_path: Path) -> None:
+    """The hold has 15 seconds before its locks go back; the calls to both boxes say nothing for ever."""
+    kit = Kit(tmp_path).make().started()
+    kit.facts(hold_s=75)
+    kit.good("ship")
+    program = tmp_path / "bin/ssh"
+    first, *words = program.read_text().splitlines()
+    hang = "import sys, time\nif 'run' in sys.argv:\n    time.sleep(1000)"
+    program.write_text("\n".join([first, hang, *words]))
+    began = time.monotonic()
+    kit("block", "gate-1", "gate")
+    assert 10 < time.monotonic() - began < 75
+    assert not list(tmp_path.glob("box*/lane")), "a lock was left"
+
+
+def test_a_box_starts_nothing_without_the_lock_of_the_block(tmp_path: Path) -> None:
+    kit = Kit(tmp_path).make().started()
+    box = tmp_path / "box0"
+    order = {"block": "gate-1", "run": "r", "hold": "h", "set": "gate", "ask": GATE}
+    (box / "gate-1.order.json").write_text(json.dumps(order))
+    (box / "lane").mkdir()
+    (box / "lane/label.txt").write_text("somebody else")
+    words = [sys.executable, box / "stage.py", "run", "0", "gate-1", "0"]
+    done = subprocess.run(words, capture_output=True, text=True, timeout=100, check=False)
+    assert done.returncode == 1 and "nothing was started" in done.stdout, done.stdout + done.stderr
+    assert not (box / "records/gate-1").exists()
+    assert (box / "lane/label.txt").read_text() == "somebody else"
+    assert kit("verdict", "gate")[0] == 2
+
+
+def test_a_pack_reading_that_did_not_arrive_starts_nothing(tmp_path: Path) -> None:
+    kit = Kit(tmp_path).make().started()
+    kit.good("pack", "again")
+    (kit.home / "records/pack-again/0/pack.json").unlink()
+    code, said = kit("block", "gate-1", "gate")
+    assert code == 1 and "the last reading of the pack did not arrive whole" in said, said
+    assert not list(tmp_path.glob("box*/records/gate-1"))
+    kit.good("fetch", "pack-again")
+    kit.good("block", "gate-1", "gate")
+
+
 def test_the_boxes_end_a_block_and_give_their_locks_back_without_the_host(tmp_path: Path) -> None:
     kit = Kit(tmp_path).make().started()
     kit.facts(hold_s=186, last_question_s=1)
