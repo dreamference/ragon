@@ -3445,7 +3445,7 @@ def _closed(folder: Path, closes: list[tuple[str, str]]) -> None:
         closes.append((str(folder), "/deny"))
         REAL_RUN(["icacls.exe", str(folder), "/deny", "*S-1-1-0:(RD)"], check=True)
         try:
-            os.listdir(folder)
+            list(folder.iterdir())
         except OSError:
             return  # refused, as the test needs
         # measured on an elevated session: the deny does not stop the listing there
