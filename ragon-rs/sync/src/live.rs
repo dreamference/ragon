@@ -37,9 +37,15 @@ use ragon_web_server::ask;
 use ragon_web_server::policy::Policy;
 use ragon_web_server::sync_live::ANSWER_THERE;
 use ragon_web_server::sync_live::ANSWERABLE;
+use ragon_web_server::sync_live::CHANGED;
 use ragon_web_server::sync_live::FOLLOWED;
 use ragon_web_server::sync_live::Known;
+use ragon_web_server::sync_live::Newest;
+use ragon_web_server::sync_live::cut;
 use ragon_web_server::sync_live::may_answer;
+use ragon_web_server::sync_live::note_items;
+use ragon_web_server::sync_live::note_snapshot;
+use ragon_web_server::sync_live::still_seen;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -53,7 +59,7 @@ use crate::config::Settings;
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// How long a request to a server may take.
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
-/// The largest event passed on.
+/// The largest event passed on whole; of a bigger one the hub gets the stub it would keep.
 const EVENT_CAP: usize = 256 << 10;
 /// How the launcher's line begins when it stops a turn whose model node fell silent (`STOPPED` in
 /// ../../src/node_silence.rs); the desktop app's host has the same words.
@@ -101,6 +107,8 @@ struct Shared {
     pending: Mutex<HashSet<String>>,
     /// The same requests, whole, with their thread: what an approval is checked against.
     requests: Mutex<HashMap<String, (String, Value)>>,
+    /// What the newest message of each item of a running turn says, by thread: what an approval is held to.
+    newest: Mutex<HashMap<String, Newest>>,
     /// Answers awaited, by request id.
     waiting: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     /// Threads attached, with their folder.
@@ -164,6 +172,12 @@ impl Connection {
         let thread = value.pointer("/params/threadId").and_then(Value::as_str).map(str::to_string);
         match (method, id) {
             (None, Some(id)) => {
+                // Here, in the order it came, not where the answer is awaited: news may follow it at once.
+                if let Some(described) = value.pointer("/result/thread")
+                    && let Some(thread) = described.get("id").and_then(Value::as_str)
+                {
+                    note_snapshot(shared.newest.lock().unwrap_or_else(|p| p.into_inner()).entry(thread.to_string()).or_default(), described);
+                }
                 if let Some(waiter) = shared.waiting.lock().unwrap_or_else(|p| p.into_inner()).remove(&id.to_string()) {
                     let _ = waiter.send(value);
                 }
@@ -177,6 +191,13 @@ impl Connection {
                 }
             }
             (Some(method), None) => {
+                if let Some(thread) = &thread {
+                    let mut newest = shared.newest.lock().unwrap_or_else(|p| p.into_inner());
+                    note_items(newest.entry(thread.clone()).or_default(), &method, value.get("params").unwrap_or(&Value::Null));
+                    if matches!(method.as_str(), "turn/completed" | "thread/closed") {
+                        newest.remove(thread);
+                    }
+                }
                 match method.as_str() {
                     "turn/started" => {
                         if let (Some(thread), Some(turn)) = (&thread, value.pointer("/params/turn/id").and_then(Value::as_str)) {
@@ -198,8 +219,9 @@ impl Connection {
                 }
                 if followed(&method, &value)
                     && let Some(thread) = thread
-                    && value.to_string().len() <= EVENT_CAP
                 {
+                    let length = value.to_string().len();
+                    let value = if length > EVENT_CAP { cut(&thread, &value, length) } else { value };
                     let _ = events.send((thread, value));
                 }
             }
@@ -357,11 +379,26 @@ impl Connection {
                 if self.published(&of_thread).await.is_none() {
                     return Err(KEPT.to_string());
                 }
+                // The news that came during that look counts: the request is read again, with its item.
+                let now = self.shared.requests.lock().unwrap_or_else(|p| p.into_inner()).get(&request.to_string()).cloned();
+                let Some((_, now)) = now.filter(|(thread, now)| *thread == of_thread && now.get("method") == asked.get("method")) else {
+                    return Err("that approval is not waiting any more".to_string());
+                };
+                let params = now.get("params").unwrap_or(&Value::Null);
                 // This connection asks for `experimentalApi`, so the request came whole; whether the
                 // user saw all of it is the sender's word, which an older page or hub leaves out.
-                let known = Known { whole: true, shown: command.get("shown") == Some(&Value::Bool(true)) };
-                if !may_answer(asked.get("params").unwrap_or(&Value::Null), decision, known) {
+                let seen = command.get("seen").filter(|seen| !seen.is_null());
+                let known = Known { whole: true, shown: seen.is_some() && command.get("shown") == Some(&Value::Bool(true)) };
+                if !may_answer(params, decision, known) {
                     return Err(ANSWER_THERE.to_string());
+                }
+                // It is given for what that page showed: the request and its item have to say the same still.
+                if decision == "accept" {
+                    let method = now.get("method").and_then(Value::as_str).unwrap_or_default();
+                    let known = self.shared.newest.lock().unwrap_or_else(|p| p.into_inner()).get(&of_thread).cloned().unwrap_or_default();
+                    if !seen.is_some_and(|seen| still_seen(method, params, &known, seen)) {
+                        return Err(CHANGED.to_string());
+                    }
                 }
                 let answer = self.vet(policy, codex_home, json!({ "id": request, "result": { "decision": decision } }))?;
                 self.send_raw(answer)?;
@@ -674,11 +711,18 @@ mod tests {
     #[test]
     fn only_followed_news_of_a_thread_within_the_cap_is_forwarded() {
         let (shared, events, mut incoming) = routed();
-        // Not followed, no thread, and over the cap: nothing leaves.
+        // Not followed, and no thread: nothing leaves.
         Connection::incoming(&shared, json!({ "method": "account/updated", "params": { "threadId": "t1" } }), &events);
         Connection::incoming(&shared, json!({ "method": "item/started", "params": {} }), &events);
-        let huge = "x".repeat(EVENT_CAP);
-        Connection::incoming(&shared, json!({ "method": "item/completed", "params": { "threadId": "t1", "text": huge } }), &events);
+        assert!(incoming.try_recv().is_err());
+        // Over the cap only its stub leaves, which says whose news it was: the page may show what came before it.
+        let huge = json!({ "method": "item/completed", "params": { "threadId": "t1", "item": { "id": "i1", "text": "x".repeat(EVENT_CAP) } } });
+        let length = huge.to_string().len();
+        Connection::incoming(&shared, huge, &events);
+        let stub = json!({ "method": "item/completed", "params": { "threadId": "t1", "itemId": "i1", "truncated": length } });
+        assert_eq!(incoming.try_recv().unwrap(), ("t1".to_string(), stub));
+        let other = json!({ "method": "account/updated", "params": { "threadId": "t1", "text": "x".repeat(EVENT_CAP) } });
+        Connection::incoming(&shared, other, &events);
         assert!(incoming.try_recv().is_err());
 
         let small = json!({ "method": "item/agentMessage/delta", "params": { "threadId": "t1", "delta": "hi" } });
