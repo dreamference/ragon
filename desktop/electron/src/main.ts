@@ -47,7 +47,7 @@ import * as handoff from "./handoff";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
 import { runRagon } from "./account";
-import { automationsRequest, closeLocalWebSession, localWebSession, scheduledViewEnabled } from "./automations";
+import { automationsRequest, closeLocalWebSession, localWebSession, machineRequirements, scheduledViewEnabled } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { McpSignin, MCP_SIGNIN_BLOCKED } from "./mcp-signin";
@@ -1141,7 +1141,7 @@ export function createMessageHandler({
       case "automations/request": {
         const home = codexHome();
         if (!home) throw new Error("there is no CODEX_HOME");
-        return automationsRequest(home, app.getPath("home"), message.method, message.path, message.body, renewSignIn);
+        return automationsRequest(home, app.getPath("home"), message.method, message.path, message.body, renewSignIn, process.platform, machineRequirements(() => findRagon(resourcesPath())));
       }
       case "notify/test":
         notify([own], { title: "Ragon", body: "Notifications reach you like this.", always: true }, () => own.show());

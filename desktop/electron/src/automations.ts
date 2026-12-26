@@ -4,7 +4,7 @@
 // store rules directly under `$CODEX_HOME/automations/` and `$CODEX_HOME/ragon-automations/` so a
 // Linux client running `ragon-automations.service` without `ragon web` works identically.
 
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import type http from "node:http";
@@ -14,7 +14,8 @@ import os from "node:os";
 import path from "node:path";
 import type { TLSSocket } from "node:tls";
 import { stringify as stringifyToml } from "smol-toml";
-import { requirementsFault } from "./ask";
+import { requirementsFileFault } from "./ask";
+import { command } from "./platform";
 import { parseToml } from "./toml";
 
 export type AutomationHttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
@@ -1421,6 +1422,38 @@ function notRunHere(platform: NodeJS.Platform, codexHome: string): string | null
   return startable && schedulerTicks(codexHome, Date.now()) ? null : nothingRunsHere(platform);
 }
 
+/**
+ * What the scheduler's own code says of the machine's requirements file: why it cannot be read, null
+ * when nothing is wrong with it, undefined when it could not be asked.
+ */
+export type MachineRequirements = (codexHome: string) => Promise<string | null | undefined>;
+
+const NOT_ASKED = "Ragon could not ask the scheduler for this machine's requirements file, so it is not known whether that file can be read. `ragon automations doctor` says more.";
+
+/**
+ * Asks `ragon automations doctor`, which finds and reads the file with the scheduler's code
+ * (`system_requirements_path` in automations-sched/src/host.rs): the app has no rule of its own for its place.
+ */
+export function machineRequirements(ragon: () => string | null, env: NodeJS.ProcessEnv = process.env): MachineRequirements {
+  return (codexHome) =>
+    new Promise((resolve) => {
+      const program = ragon();
+      if (!program) return resolve(undefined);
+      const run = command(program, ["automations", "doctor", "--json"]);
+      // It exits with 1 when it reports an issue: only what it printed tells an answer from none.
+      execFile(run.file, run.args, { env: { ...env, CODEX_HOME: codexHome }, timeout: 10_000, shell: run.shell, windowsHide: true }, (_error, stdout) => {
+        try {
+          const { issues } = JSON.parse(String(stdout)) as { issues: string[] };
+          // Files that cannot be read come first (doctor.rs), in the words `ragon web` uses.
+          const first = issues.at(0) ?? "";
+          resolve(first.includes(" could not be read, so what it can restrict is off: ") && !first.startsWith("invalid automation ") ? first : null);
+        } catch {
+          resolve(undefined);
+        }
+      });
+    });
+}
+
 /** Refuses to save an automation, or to resume one, that nothing here would ever run. */
 function refuseUnrunnable(codexHome: string, method: AutomationHttpMethod, routePath: string, body: unknown, why: string): void {
   if (method === "POST") throw new HttpStatusError(409, `The automation was not saved. ${why}`);
@@ -1457,7 +1490,8 @@ function allowedRoute(method: unknown, routePath: unknown, webRoutes: boolean): 
  * scheduler never runs. Runs and their actions (`WEB_ROUTES`, with `scheduled_view` on) have no local
  * fallback: Apply and Discard change checkouts, and only the scheduler's own code does that.
  * Where nothing runs what the local store holds ({@link notRunHere}), it takes no new automation and
- * resumes none, and its other answers say so in `not_run_here`.
+ * resumes none, and its other answers say so in `not_run_here`. The list also names a requirements
+ * file that cannot be read there; `askMachine` ({@link machineRequirements}) answers for the machine's.
  */
 export async function automationsRequest(
   codexHome: string,
@@ -1467,6 +1501,7 @@ export async function automationsRequest(
   body?: unknown,
   renew?: RenewSignIn,
   platform: NodeJS.Platform = process.platform,
+  askMachine: MachineRequirements = async () => undefined,
 ): Promise<unknown> {
   const { method, routePath, webOnly } = allowedRoute(rawMethod, rawPath, scheduledViewEnabled(codexHome));
   const session = await localWebSession(codexHome, false, renew);
@@ -1507,8 +1542,11 @@ export async function automationsRequest(
   const answer = method === "GET"
     ? localAutomationsRequest(codexHome, homeDir, method, routePath, body)
     : await withStoreLockAsync(codexHome, () => localAutomationsRequest(codexHome, homeDir, method, routePath, body, Date.now(), true));
-  // The list says an unreadable requirements file before anything else, as `ragon web` does (api.rs).
-  const fault = method === "GET" && routePath === "/api/automations" ? requirementsFault(codexHome, platform) : null;
-  const said = fault ? `${fault.file} could not be read, so what it can restrict is off: ${fault.why}` : why;
+  if (method !== "GET" || routePath !== "/api/automations") return why ? { ...(answer as JsonObject), not_run_here: why } : answer;
+  // The list says an unreadable requirements file before anything else, the user's first, as `ragon web` does (api.rs).
+  const own = requirementsFileFault(path.join(codexHome, "requirements.toml"));
+  const machine = own ? null : await askMachine(codexHome);
+  const fault = own ? `${own.file} could not be read, so what it can restrict is off: ${own.why}` : machine;
+  const said = fault ?? [why, machine === undefined ? NOT_ASKED : null].filter(Boolean).join(" ");
   return said ? { ...(answer as JsonObject), not_run_here: said } : answer;
 }
