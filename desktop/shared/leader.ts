@@ -90,7 +90,8 @@ function leadGroup(file: string, args: readonly string[], options: LedOptions): 
       if (!/^\d+$/.test(word)) return { code: code || null, signal: signal ?? "SIGKILL" };
       // A shell gives a program that a signal ended 128 and the signal's number.
       const status = Number(word);
-      return status > 128 ? { code: null, signal: SIGNALS[status - 128] ?? "SIGTERM" } : { code: status, signal: null };
+      const by = status > 128 ? SIGNALS[status - 128] : undefined;
+      return by ? { code: null, signal: by } : { code: status, signal: null };
     },
   };
 }

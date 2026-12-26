@@ -194,6 +194,8 @@ describe("the answer of a call with a time limit", () => {
     expect((await answer("", { file: path.join(ROOT, "AGENTS.md") })).error).toMatchObject({ code: "EACCES" });
     const { error } = await answer("process.kill(process.pid, 'SIGTERM'); setInterval(() => {}, 1000)");
     expect(error).toMatchObject({ code: undefined, signal: "SIGTERM", killed: false });
+    // Above 128, but no signal's number.
+    expect((await answer("process.exitCode = 255")).error).toMatchObject({ code: 255, killed: false });
   });
 
   it.each(["stdout", "stderr"] as const)("counts the bytes of %s, not its characters (#4082)", async (name) => {
