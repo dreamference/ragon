@@ -31,21 +31,17 @@ use std::time::Duration;
 
 use futures::SinkExt;
 use futures::StreamExt;
+use ragon_web_server::approvals::Asked;
 use ragon_web_server::app_server::AppServer;
 use ragon_web_server::app_server::Launch;
 use ragon_web_server::ask;
 use ragon_web_server::policy::Policy;
 use ragon_web_server::sync_live::ANSWER_THERE;
 use ragon_web_server::sync_live::ANSWERABLE;
-use ragon_web_server::sync_live::CHANGED;
 use ragon_web_server::sync_live::FOLLOWED;
 use ragon_web_server::sync_live::Known;
-use ragon_web_server::sync_live::Newest;
 use ragon_web_server::sync_live::cut;
 use ragon_web_server::sync_live::may_answer;
-use ragon_web_server::sync_live::note_items;
-use ragon_web_server::sync_live::note_snapshot;
-use ragon_web_server::sync_live::still_seen;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -107,8 +103,8 @@ struct Shared {
     pending: Mutex<HashSet<String>>,
     /// The same requests, whole, with their thread: what an approval is checked against.
     requests: Mutex<HashMap<String, (String, Value)>>,
-    /// What the newest message of each item of a running turn says, by thread: what an approval is held to.
-    newest: Mutex<HashMap<String, Newest>>,
+    /// What each approval waiting asks for: held from the check of an answer until it is sent.
+    asked: Mutex<Asked>,
     /// Answers awaited, by request id.
     waiting: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     /// Threads attached, with their folder.
@@ -170,14 +166,14 @@ impl Connection {
         let method = value.get("method").and_then(Value::as_str).map(str::to_string);
         let id = value.get("id").cloned();
         let thread = value.pointer("/params/threadId").and_then(Value::as_str).map(str::to_string);
+        // What a request ends is over for those who follow, too, whoever answers the newer one.
+        for ended in shared.asked.lock().unwrap_or_else(|p| p.into_inner()).take(&value) {
+            shared.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&ended.key);
+            shared.requests.lock().unwrap_or_else(|p| p.into_inner()).remove(&ended.key);
+            let _ = events.send((ended.thread.clone(), ended.notice()));
+        }
         match (method, id) {
             (None, Some(id)) => {
-                // Here, in the order it came, not where the answer is awaited: news may follow it at once.
-                if let Some(described) = value.pointer("/result/thread")
-                    && let Some(thread) = described.get("id").and_then(Value::as_str)
-                {
-                    note_snapshot(shared.newest.lock().unwrap_or_else(|p| p.into_inner()).entry(thread.to_string()).or_default(), described);
-                }
                 if let Some(waiter) = shared.waiting.lock().unwrap_or_else(|p| p.into_inner()).remove(&id.to_string()) {
                     let _ = waiter.send(value);
                 }
@@ -191,13 +187,6 @@ impl Connection {
                 }
             }
             (Some(method), None) => {
-                if let Some(thread) = &thread {
-                    let mut newest = shared.newest.lock().unwrap_or_else(|p| p.into_inner());
-                    note_items(newest.entry(thread.clone()).or_default(), &method, value.get("params").unwrap_or(&Value::Null));
-                    if matches!(method.as_str(), "turn/completed" | "thread/closed") {
-                        newest.remove(thread);
-                    }
-                }
                 match method.as_str() {
                     "turn/started" => {
                         if let (Some(thread), Some(turn)) = (&thread, value.pointer("/params/turn/id").and_then(Value::as_str)) {
@@ -371,20 +360,20 @@ impl Connection {
                 let request = command.get("request").cloned().ok_or("name the approval")?;
                 let decision = command.get("decision").and_then(Value::as_str).filter(|d| matches!(*d, "accept" | "decline")).ok_or("an approval is accept or decline")?;
                 let waiting = self.shared.requests.lock().unwrap_or_else(|p| p.into_inner()).get(&request.to_string()).cloned();
-                let Some((of_thread, asked)) = waiting else { return Err("that approval is not waiting any more".to_string()) };
-                if !ANSWERABLE.contains(&asked.get("method").and_then(Value::as_str).unwrap_or_default()) {
+                let Some((of_thread, waiting_for)) = waiting else { return Err("that approval is not waiting any more".to_string()) };
+                if !ANSWERABLE.contains(&waiting_for.get("method").and_then(Value::as_str).unwrap_or_default()) {
                     return Err("this question is answered on the device itself".to_string());
                 }
+                let of_method = &waiting_for["method"];
                 // The thread is the one the request was asked in, whatever the hub named.
                 if self.published(&of_thread).await.is_none() {
                     return Err(KEPT.to_string());
                 }
-                // The news that came during that look counts: the request is read again, with its item.
-                let now = self.shared.requests.lock().unwrap_or_else(|p| p.into_inner()).get(&request.to_string()).cloned();
-                let Some((_, now)) = now.filter(|(thread, now)| *thread == of_thread && now.get("method") == asked.get("method")) else {
+                // Held until the answer is sent: news that came during that look counts, and none comes between.
+                let asked = self.shared.asked.lock().unwrap_or_else(|p| p.into_inner());
+                let Some((_, _, params)) = asked.request(&request).filter(|(thread, method, _)| *thread == of_thread && json!(method) == *of_method) else {
                     return Err("that approval is not waiting any more".to_string());
                 };
-                let params = now.get("params").unwrap_or(&Value::Null);
                 // This connection asks for `experimentalApi`, so the request came whole; whether the
                 // user saw all of it is the sender's word, which an older page or hub leaves out.
                 let seen = command.get("seen").filter(|seen| !seen.is_null());
@@ -392,16 +381,14 @@ impl Connection {
                 if !may_answer(params, decision, known) {
                     return Err(ANSWER_THERE.to_string());
                 }
-                // It is given for what that page showed: the request and its item have to say the same still.
-                if decision == "accept" {
-                    let method = now.get("method").and_then(Value::as_str).unwrap_or_default();
-                    let known = self.shared.newest.lock().unwrap_or_else(|p| p.into_inner()).get(&of_thread).cloned().unwrap_or_default();
-                    if !seen.is_some_and(|seen| still_seen(method, params, &known, seen)) {
-                        return Err(CHANGED.to_string());
-                    }
+                // It is given for what that page showed.
+                let mut answer = json!({ "id": request, "result": { "decision": decision } });
+                if let Some(refused) = asked.refusal(&json!({ "id": request, "result": answer["result"], "seen": seen })) {
+                    return Err(refused.to_string());
                 }
-                let answer = self.vet(policy, codex_home, json!({ "id": request, "result": { "decision": decision } }))?;
+                answer = self.vet(policy, codex_home, answer)?;
                 self.send_raw(answer)?;
+                drop(asked);
                 Ok(Some(of_thread))
             }
             "stop" => {
