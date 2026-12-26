@@ -554,7 +554,7 @@ def test_a_node_that_is_off_when_it_is_detached_is_out_and_asked_later(linux, ri
     detached = _detach(rig.node, tmp_path)
     assert detached["removed"] and detached["unconfirmed"] == ["cluster-secrets"]
     assert not NodePairing.record_path(NODE).exists()
-    assert RemovedNodes.find(rig.node.record["name"]), "a later try closes its port"
+    assert RemovedNodes.fitting(rig.node.record["name"]), "a later try closes its port"
 
 
 @pytest.mark.parametrize("metrics", ["late", "refused", "empty"])

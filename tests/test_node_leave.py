@@ -296,6 +296,31 @@ def test_a_removed_node_that_is_gone_for_good_is_given_up(paired, capsys):
     assert "No paired node named" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("flags", [(), ("--yes",), ("--local-only",), ("--wipe", "--yes")])
+def test_a_name_of_two_removed_nodes_changes_nothing_and_both_are_named(paired, capsys, flags):
+    """Hosts may report one name: neither removal is given up or asked again (tracker #2181)."""
+    for node_id in (NODE, OTHER):
+        NodePairing._save({**NodePairing.stored(node_id), "name": "spark"})
+    paired["offline"].update((NODE, OTHER))
+    for node_id in (NODE, OTHER):
+        assert remove(node_id, "--yes") == 0
+    capsys.readouterr()
+    kept = {node_id: RemovedNodes.path(node_id).read_bytes() for node_id in (NODE, OTHER)}
+    pins = NodePairing.known_hosts().read_bytes()
+
+    assert remove("Spark", *flags) == 1
+    said = capsys.readouterr().out
+    assert "fits 2 nodes" in said
+    for node_id in (NODE, OTHER):
+        assert f"`ragon-admin node remove {node_id}`" in said
+        assert RemovedNodes.path(node_id).read_bytes() == kept[node_id]
+    assert NodePairing.known_hosts().read_bytes() == pins
+
+    # Its id still names one of them alone.
+    assert remove(NODE, "--local-only") == 0
+    assert [each["node"] for each in RemovedNodes.all()] == [OTHER]
+
+
 def test_local_only_revokes_the_certificate_too(paired, capsys):
     before = tree(paired[NODE].home)
     assert remove(NAME, "--local-only") == 0
