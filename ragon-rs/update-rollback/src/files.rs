@@ -816,7 +816,9 @@ mod tests {
     #[test]
     fn a_lock_is_a_plain_file_or_refused() {
         let folder = tempfile::tempdir().unwrap();
-        let (other, path) = (folder.path().join("other"), folder.path().join("lock"));
+        // The real path: a Mac refuses every link in the path, and its temporary folder is one.
+        let folder = folder.path().canonicalize().unwrap();
+        let (other, path) = (folder.join("other"), folder.join("lock"));
         std::os::unix::fs::symlink(&other, &path).unwrap();
         open_lock(&path).unwrap_err();
         assert!(!other.exists(), "made through the link");
