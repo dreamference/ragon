@@ -774,6 +774,7 @@
 /dreamference/advisor/http_constants.py           @dreamference/nodes
 /dreamference/advisor/http_server.py              @dreamference/nodes
 /dreamference/advisor/link_binding.py             @dreamference/nodes
+/dreamference/advisor/known_folder.py             @dreamference/nodes
 /dreamference/advisor/link_keys.py                @dreamference/nodes
 /dreamference/advisor/process_engine.py           @dreamference/nodes
 /dreamference/advisor/setup_snapshot.py           @dreamference/nodes
