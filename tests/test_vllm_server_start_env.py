@@ -279,12 +279,16 @@ def test_a_reading_that_comes_only_after_the_old_engine_went_still_gives_a_recor
         mgr.watchdog.stop()
 
 
-def test_failed_late_preparation_starts_neither_memory_guard(monkeypatch):
+@pytest.mark.parametrize("kind", [*KINDS, "stale record"])
+def test_failed_late_preparation_starts_neither_memory_guard(monkeypatch, kind):
     """PSI returned. The load now needs a guard, and neither guard may use the old record."""
     from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 
-    record = write_record("0c" * 32, NAME)
-    record.with_suffix(".cid.old").mkdir()
+    if kind == "stale record":
+        record = write_record("0c" * 32, NAME)
+        (record.with_suffix(".cid.old") / "x").mkdir(parents=True)
+    else:
+        _inaccessible(kind)
     started = []
     start_thread = psi_watchdog.MemoryPressureWatchdog.start
 
@@ -293,6 +297,9 @@ def test_failed_late_preparation_starts_neither_memory_guard(monkeypatch):
         return start_thread(watchdog)
 
     monkeypatch.setattr(psi_watchdog.MemoryPressureWatchdog, "start", start)
+
+    stopped = []
+    monkeypatch.setattr(PsiGuardUnit, "stop", classmethod(lambda cls: stopped.append(True)))
 
     def start_unit(cls, name):
         started.append("unit")
@@ -309,5 +316,7 @@ def test_failed_late_preparation_starts_neither_memory_guard(monkeypatch):
 
     with pytest.raises(SystemExit, match="The engine was not started"):
         _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], docker)
-    assert record.read_text() == "0c" * 32
+    if kind == "stale record":
+        assert record.read_text() == "0c" * 32
     assert started == []
+    assert stopped == [True]
