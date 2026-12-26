@@ -929,7 +929,6 @@ def held(box):
     holder.join(timeout=30)
 
 
-@pytest.mark.usefixtures("airgap_off")
 def test_a_stop_leaves_the_guard_of_a_server_that_another_command_starts(box, held, guard):
     """That server has its guard before its container, so docker lists none yet."""
     guard.watches = SERVER
@@ -938,6 +937,7 @@ def test_a_stop_leaves_the_guard_of_a_server_that_another_command_starts(box, he
     assert box.states() == {OTHER_PORT: "exited"} and guard.watches == SERVER
 
 
+@pytest.mark.usefixtures("airgap_off")
 def test_a_launch_waits_for_the_remove_that_asked_for_it(box, held, monkeypatch):
     """`advisor remove` starts the server while it still holds the lock."""
     box.set_containers({})
