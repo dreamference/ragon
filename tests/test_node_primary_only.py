@@ -990,3 +990,26 @@ def test_unsuccessful_or_repeated_primary_change_keeps_the_pairing(
     assert pairing and NodeSettings.pairing() == pairing
     assert NodeSettings.pinned_primary() == PRIMARY and NodePrimaryOnly.on()
     assert all(p.read_bytes() == data for p, data in before.items())
+
+
+def test_primary_change_registers_even_when_the_old_certificate_was_withdrawn(
+    machine, added, monkeypatch, primary_ca
+):
+    from dreamference.accounts.accounts_secondary import AccountsSecondary
+    from dreamference.node.service_key import ServiceKey
+
+    NodeSettings.set_pinned_primary(PRIMARY)
+    ServiceKey.write("sk-ragon-old")
+    NodeCertificateReceiver.install("", "")
+    assert not NodePrimaryOnly.on()
+    new = "22222222-3333-4444-8555-666666666666"
+    registered = []
+
+    def register(client, *_):
+        registered.append(client.node_id)
+        return 200, {"key": "sk-ragon-new"}
+
+    monkeypatch.setattr(AccountsSecondary, "ask", register)
+    AccountsMigrate.pin({"node": new, "address": "primary.example"}, lambda *_: primary_ca)
+    assert registered == [new] and ServiceKey.read() == "sk-ragon-new"
+    assert not (ClusterTls.directory() / TRUST_FILE).exists()
