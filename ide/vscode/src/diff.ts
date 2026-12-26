@@ -424,6 +424,10 @@ export class DiffSession {
     const changes = parseChanges(patch ? params.changes : item?.changes);
     if (typeof itemId !== "string" || !changes) {
       if (done) turn.invalid = true;
+      // The newest change cannot be shown: a diff of an older one must not pass for it.
+      if (typeof itemId === "string" && !turn.items.get(itemId)?.done && turn.items.delete(itemId)) {
+        this.documents.update(this, key);
+      }
       return;
     }
     const previous = turn.items.get(itemId);

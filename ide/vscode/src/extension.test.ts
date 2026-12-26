@@ -1254,7 +1254,11 @@ describe("native IDE diffs and undo", () => {
           expect(offered()).toEqual([[], false]);
           // Without a list there is no diff of the change; with a good one this diff shows one file of it.
           const none = !entry.changes?.length;
-          expect(await pressAccept(byAddress)).toEqual([none ? STRINGS.approvalGone : reason(entry) ?? STRINGS.approvalPartial]);
+          // A list the diff view cannot read either takes the diff itself away.
+          const gone = none || !registered.providers.get(PROPOSED_SCHEME)!
+            .provideTextDocumentContent(registered.tabs.at(-1)!.input.modified!).startsWith("after");
+          if (entry.approve || !listAtFault) expect(gone).toBe(none);
+          expect(await pressAccept(byAddress)).toEqual([gone ? STRINGS.approvalGone : reason(entry) ?? STRINGS.approvalPartial]);
           expect(answers(fixture.child)).toHaveLength(1);
         }));
       });
@@ -1352,6 +1356,25 @@ describe("native IDE diffs and undo", () => {
       expect(await pressAccept(true)).toEqual([STRINGS.approvalPartial]);
       patched(fixture, [update("file.txt")]);
       expect(offered()).toEqual([[right], true]);
+      expect(await pressAccept(true)).toEqual([]);
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+    }));
+
+    test.each([
+      ["a character that is not text", { ...update("file.txt"), diff: "@@ -1 +1 @@\n-before\n+other\0\n" }],
+      ["more text than a diff takes", { ...update("file.txt"), diff: `@@ -1 +1 @@\n-before\n+${"x".repeat(6 * 1024 * 1024)}\n` }],
+    ])("a diff that cannot show the newest change does not accept it for the one it shows: %s", (_name, newest) => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      expect(offered()[1]).toBe(true);
+      patched(fixture, [newest]);
+      expect(offered()).toEqual([[], false]);
+      for (const byAddress of [true, false]) expect(await pressAccept(byAddress)).toEqual([STRINGS.approvalGone]);
+      expect(answers(fixture.child)).toEqual([]);
+      patched(fixture, [update("file.txt")]);
       expect(await pressAccept(true)).toEqual([]);
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
     }));
