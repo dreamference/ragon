@@ -486,7 +486,10 @@ mod tests {
             });
             (done, taken.into_inner())
         };
-        let file = web.join(".config/dreamference/config.toml");
+        // Spelled as the look finds it.
+        let file = [".config", "dreamference", "config.toml"]
+            .iter()
+            .fold(web.clone(), |above, name| above.join(name));
         assert_eq!(run(SID_ADMINISTRATORS, SERVICE), (Ok(()), Vec::new()));
         assert_eq!(asked.get(), 0, "nobody is asked about without a need");
         let (done, taken) = run(FORMER, SERVICE);

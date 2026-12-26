@@ -323,7 +323,7 @@ impl Node {
             .map(|w| ragon_supervisor::cli::quote_windows_arg(w))
             .collect();
         let text = format!(
-            "@echo off\r\nset \"ProgramData={}\"\r\n\"{}\" {} > \"{}\" 2>&1\r\necho %errorlevel%> \"{}\"\r\n",
+            "@echo off\r\nset \"ProgramData={}\"\r\n\"{}\" {} > \"{}\" 2>&1\r\n(echo %errorlevel%)> \"{}\"\r\n",
             self.base.join("data").display(),
             self.base.join(r"bin\ragon-supervisor.exe").display(),
             words.join(" "),
@@ -348,7 +348,8 @@ impl Node {
                 Ok(code) if !code.trim().is_empty() => break code.trim().to_string(),
                 _ => assert!(
                     since.elapsed() < Duration::from_secs(120),
-                    "the other administrator's run did not end"
+                    "the other administrator's run did not end: {}",
+                    std::fs::read_to_string(&out).unwrap_or_default()
                 ),
             }
             std::thread::sleep(Duration::from_millis(200));
