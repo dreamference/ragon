@@ -2903,7 +2903,7 @@ mod tests {
 
     /// The record this process published for the desktop app, if any.
     fn own_record(home: &Path) -> anyhow::Result<Option<serde_json::Value>> {
-        match std::fs::read(browser_first_run::server_record(home, std::process::id())) {
+        match std::fs::read(browser_first_run::own_record(home)) {
             Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),

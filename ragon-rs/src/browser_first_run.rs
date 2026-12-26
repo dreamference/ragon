@@ -423,17 +423,29 @@ fn published() -> std::sync::MutexGuard<'static, Vec<(PathBuf, std::fs::File)>> 
     PUBLISHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Where the app-server with this process id keeps its record.
-pub fn server_record(codex_home: &Path, pid: u32) -> PathBuf {
+/// Names one app-server among all that ever run in a home.
+const INSTANCE: &str = "";
+
+/// Where the app-server with this process id and instance keeps its record.
+pub fn server_record(codex_home: &Path, pid: u32, _instance: &str) -> PathBuf {
     codex_home.join("browser").join(format!("app-server.{pid}.json"))
+}
+
+/// Where this process keeps its record.
+#[cfg(test)]
+pub fn own_record(codex_home: &Path) -> PathBuf {
+    server_record(codex_home, std::process::id(), INSTANCE)
 }
 
 /// Publishes this app-server's record: the composer is available, whether browser use can change for
 /// one Work chat, and the first-run message where browser use is on.
 pub fn publish(codex_home: &Path, can_switch: bool, first_run: Option<&FirstRun>) {
-    let pid = std::process::id();
+    publish_as(codex_home, std::process::id(), INSTANCE, can_switch, first_run);
+}
+
+fn publish_as(codex_home: &Path, pid: u32, instance: &str, can_switch: bool, first_run: Option<&FirstRun>) {
     let record = ServerRecord { pid, switchable: can_switch, first_run };
-    let path = server_record(codex_home, pid);
+    let path = server_record(codex_home, pid, instance);
     if private_dir(&codex_home.join("browser")).is_ok()
         && let Ok(json) = serde_json::to_vec(&record)
         && let Ok(file) = write_private(&path, &json)
@@ -445,21 +457,25 @@ pub fn publish(codex_home: &Path, can_switch: bool, first_run: Option<&FirstRun>
 /// Removes this process's own record (one an earlier process with the same id left counts as its own)
 /// and the records of servers that have ended. A live server's record is never touched.
 pub fn withdraw(codex_home: &Path) {
+    withdraw_as(codex_home, std::process::id(), INSTANCE);
+}
+
+fn withdraw_as(codex_home: &Path, pid: u32, instance: &str) {
     let dir = codex_home.join("browser");
     if !std::fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir()) {
         return;
     }
-    let own = server_record(codex_home, std::process::id());
+    let own = server_record(codex_home, pid, instance);
     published().retain(|(path, _)| *path != own);
     let _ = std::fs::remove_file(&own);
     #[cfg(unix)]
-    sweep(&dir);
+    sweep(&dir, &|_| {});
 }
 
 /// Removes the records in `dir` whose server has ended: nobody holds their lock any more. What cannot
-/// be opened or locked for another reason stays.
+/// be opened or locked for another reason stays. `found_ended` hears of each before it is removed.
 #[cfg(unix)]
-fn sweep(dir: &Path) {
+fn sweep(dir: &Path, found_ended: &dyn Fn(&Path)) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -470,6 +486,7 @@ fn sweep(dir: &Path) {
         }
         let ended = std::fs::OpenOptions::new().read(true).write(true).open(entry.path()).ok().filter(|file| file.try_lock().is_ok());
         if ended.is_some() {
+            found_ended(&entry.path());
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -494,6 +511,15 @@ pub fn announce(codex_home: &Path, probe: &Probe, deliver: &dyn Fn(&str)) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two servers that are told apart by nothing but this.
+    const ONE: &str = "11111111111111111111111111111111";
+    const OTHER: &str = "22222222222222222222222222222222";
+
+    fn switchable(home: &Path, pid: u32, instance: &str) -> Option<bool> {
+        let record = std::fs::read(server_record(home, pid, instance)).ok()?;
+        serde_json::from_slice::<serde_json::Value>(&record).unwrap()["switchable"].as_bool()
+    }
 
     fn text(message: &FirstRun) -> String {
         message.lines.join("\n")
@@ -594,7 +620,7 @@ mod tests {
         let node = Probe { node: true, airgapped: false, ..probe };
         assert!(announce(home.path(), &node, &crate::notice::say).is_some());
 
-        let record = server_record(home.path(), std::process::id());
+        let record = own_record(home.path());
         publish(home.path(), false, Some(&node.first_run()));
         let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
         assert_eq!(json["pid"], std::process::id());
@@ -629,7 +655,7 @@ mod tests {
         assert_eq!(order.borrow().len(), 1, "not delivered a second time");
         // The app's record is private too.
         publish(home.path(), false, Some(&probe.first_run()));
-        assert_eq!(mode(&server_record(home.path(), std::process::id())), 0o600);
+        assert_eq!(mode(&own_record(home.path())), 0o600);
     }
 
     #[cfg(unix)]
@@ -643,17 +669,17 @@ mod tests {
         let key = probe.first_run().key;
         std::fs::create_dir_all(home.path().join("browser/first-run")).unwrap();
         std::os::unix::fs::symlink(&target, marker(home.path(), &key)).unwrap();
-        std::os::unix::fs::symlink(&target, server_record(home.path(), std::process::id())).unwrap();
+        std::os::unix::fs::symlink(&target, own_record(home.path())).unwrap();
         assert!(announce(home.path(), &probe, &|_| {}).is_none());
         publish(home.path(), false, Some(&probe.first_run()));
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
-        assert!(!std::fs::symlink_metadata(server_record(home.path(), std::process::id())).unwrap().file_type().is_symlink());
+        assert!(!std::fs::symlink_metadata(own_record(home.path())).unwrap().file_type().is_symlink());
     }
 
     /// Another server's record: a live one holds its lock, as `publish` does; an ended one does not.
     #[cfg(unix)]
     fn record_of(home: &Path, pid: u32, live: bool) -> (PathBuf, std::fs::File) {
-        let path = server_record(home, pid);
+        let path = server_record(home, pid, ONE);
         let mut file = private_file(&path).unwrap();
         std::io::Write::write_all(&mut file, format!("{{\"pid\":{pid},\"switchable\":true}}").as_bytes()).unwrap();
         if live {
@@ -674,7 +700,7 @@ mod tests {
         for other in &others {
             std::fs::write(other, "x").unwrap();
         }
-        let own = server_record(home.path(), std::process::id());
+        let own = own_record(home.path());
         let before = std::fs::read(&live).unwrap();
 
         withdraw(home.path());
@@ -686,22 +712,54 @@ mod tests {
         assert_eq!(json, serde_json::json!({"pid": std::process::id(), "switchable": true, "firstRun": null}));
 
         // Another server that starts now sees this one as live, until it is gone.
-        sweep(&home.path().join("browser"));
+        sweep(&home.path().join("browser"), &|_| {});
         assert!(own.exists());
         published().retain(|(path, _)| *path != own);
-        sweep(&home.path().join("browser"));
+        sweep(&home.path().join("browser"), &|_| {});
         assert!(!own.exists());
         assert!(live.exists());
     }
 
+    /// #4383: between finding a server ended and removing its record, a new server with the same
+    /// process id publishes.
     #[cfg(unix)]
     #[test]
-    fn a_record_left_by_an_earlier_process_with_the_same_id_is_not_kept() {
+    fn clearing_an_ended_server_spares_the_one_that_took_its_process_id() {
         let home = tempfile::tempdir().unwrap();
         private_dir(&home.path().join("browser")).unwrap();
-        // Locked: even a record that could not be swept is not this server's word.
-        let (stale, _held) = record_of(home.path(), std::process::id(), true);
+        let pid = 4_000_000_003;
+        drop(record_of(home.path(), pid, false));
+        let cleared = std::cell::Cell::new(0);
+        sweep(&home.path().join("browser"), &|_| {
+            cleared.set(cleared.get() + 1);
+            publish_as(home.path(), pid, OTHER, false, None);
+        });
+        assert_eq!(cleared.get(), 1);
+        assert_eq!(switchable(home.path(), pid, OTHER), Some(false), "the live server's record is gone");
+        assert_eq!(std::fs::read_dir(home.path().join("browser")).unwrap().count(), 1, "the ended server's record stays");
+    }
+
+    /// #4384: in two process namespaces that share a home, two live servers have the same process id.
+    #[cfg(unix)]
+    #[test]
+    fn two_live_servers_with_the_same_process_id_keep_a_record_each() {
+        let home = tempfile::tempdir().unwrap();
+        let pid = 4_000_000_004;
+        let both = || (switchable(home.path(), pid, ONE), switchable(home.path(), pid, OTHER));
+        withdraw_as(home.path(), pid, ONE);
+        publish_as(home.path(), pid, ONE, true, None);
+        withdraw_as(home.path(), pid, OTHER);
+        assert_eq!(both().0, Some(true), "the second server's start takes the first one's record");
+        publish_as(home.path(), pid, OTHER, false, None);
+        assert_eq!(both(), (Some(true), Some(false)));
+        // The second one ends, and a third clears what it left.
+        let left = server_record(home.path(), pid, OTHER);
+        published().retain(|(path, _)| *path != left);
         withdraw(home.path());
-        assert!(!stale.exists());
+        assert_eq!(both(), (Some(true), None));
+        // The other way round: the first ends beside a new second.
+        publish_as(home.path(), pid, OTHER, false, None);
+        withdraw_as(home.path(), pid, ONE);
+        assert_eq!(both(), (None, Some(false)));
     }
 }
