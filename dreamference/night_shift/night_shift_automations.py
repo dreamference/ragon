@@ -1129,6 +1129,9 @@ class NightShiftAutomations:
         record["pinned"] = bool(existing.get("pinned", False))
         if existing.get("state") != record["state"]:
             return True
+        # Bug #2719: before 0.9.12 a task on its way to a paired node was stored as failed: "sent".
+        if existing.get("error") == TASK_STATUS_SENT and record.get("error") != TASK_STATUS_SENT:
+            return True
         # Only a later end is news: before 0.9.12 a stored record carried the window end's clock.
         stored = existing.get("ended_at_ms")
         return not isinstance(stored, int) or record["ended_at_ms"] > stored
