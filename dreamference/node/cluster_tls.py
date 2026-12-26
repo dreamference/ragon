@@ -31,6 +31,9 @@ MAC_SERVICE_DIRECTORY: Final[str] = (
 NODE_FILE: Final[str] = "node.pem"
 PRIMARY_FILE: Final[str] = "primary.pem"
 TRUST_FILE: Final[str] = "trust.pem"
+# Beside the certificate from the moment a pairing closed this machine until it leaves its cluster:
+# a certificate or a setting that is lost opens no port (`NodePrimaryOnly`).
+PAIRED_FILE: Final[str] = "paired"
 # The model port's own certificate (`ModelGateTls`) and the name it is shown for at the door.
 GATE_CERTIFICATE: Final[str] = "server.pem"
 GATE_KEY: Final[str] = "server.key"

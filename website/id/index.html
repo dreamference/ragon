@@ -392,7 +392,7 @@ Pencarian rute (koneksi UDP tanpa pengiriman): tidak ada</pre>
 </div>
 </section>
 <section id="desktop-app" class="desktop-app">
-<header class="section-intro"><h2>Utas, perbandingan berdampingan, dan komit dalam satu jendela</h2><p>Simpan proyek serta percakapan di sisi kiri, beri komentar pada potongan kode atau siapkan dan batalkan baris di sisi kanan, lalu komit atau dorong perubahan dari layar yang sama. <a href="/docs/apps/desktop/use/">Dokumentasi: desktop</a></p></header>
+<header class="section-intro"><h2>Utas, perbandingan berdampingan, dan komit dalam satu jendela</h2><p>Simpan proyek serta percakapan di sisi kiri, beri komentar pada baris serta siapkan atau batalkan potongan kode atau berkas di sisi kanan, lalu komit atau dorong perubahan dari layar yang sama. <a href="/docs/apps/desktop/use/">Dokumentasi: desktop</a></p></header>
 <!-- A real picture of the packaged app: docs/assets/desktop/review.png in 64 colours. -->
 <img src="/assets/desktop/review.webp" alt="Jendela desktop dengan daftar sesi dan diff" width="1280" height="800" loading="lazy">
 </section>
@@ -566,7 +566,7 @@ ragon</code></pre>
 </ul>
 <div class="hardware-list"><h3>Empat platform node</h3><p>Memori terpadu 64 GB menjalankan node pemula; 128 GB menjalankan node penuh. Di Linux dan Windows, mesin fisik 32 GB ditolak saat mulai disertai pesan jelas dalam GiB (gunakan mode klien). Mac Apple M5 dengan 32 GB masih dapat dipasang secara manual (install.sh --role node), untuk satu percakapan pendek pada satu waktu, dan mulai dengan peringatan memori kecil, kecuali jika macOS tidak melaporkan ukuran memori atau satu sesi pendek pun tidak muat di memori yang tersedia. Node AMD dan Apple silicon hanya melayani teks serta kode dan menolak permintaan gambar.</p><ul>
 <li>NVIDIA DGX Spark (memori terpadu 128 GB, Linux, input teks dan gambar)</li>
-<li>Mac Apple silicon (M5 Max dan M5 Pro, 64 GB atau 128 GB, macOS 27.2+)</li>
+<li>Mac Apple silicon (M3 atau lebih baru dengan 48 GB atau lebih; pada M5 secara manual mulai 32 GB; kecepatan penuh pada M5; macOS 27.2+)</li>
 <li>Windows 11 di AMD Ryzen AI Max (Strix Halo, 64 GB atau 128 GB)</li>
 <li>Linux di AMD Ryzen AI Max (Strix Halo, 64 GB atau 128 GB, Ubuntu 24.04)</li>
 </ul></div>
@@ -611,7 +611,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>Tanya jawab</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>Apakah saya perlu DGX Spark?</summary><p>DGX Spark menjalankan model. Ragon juga menjalankan model di Linux berprosesor AMD Ryzen AI Max (64 GB atau 128 GB); mesin fisik 32 GB ditolak disertai pesan jelas dalam GiB. Mac Apple silicon (M5 Max dan M5 Pro, 64 GB atau 128 GB) dan Windows 11 berprosesor AMD Ryzen AI Max (Strix Halo, 64 GB atau 128 GB) didukung. Komputer Linux, macOS, atau Windows 11 mana pun dapat terhubung sebagai klien (Windows memakai <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">skrip instalasi PowerShell</a>).</p></details>
+<details class="faq-item"><summary>Apakah saya perlu DGX Spark?</summary><p>DGX Spark menjalankan model. Ragon juga menjalankan model di Linux berprosesor AMD Ryzen AI Max (64 GB atau 128 GB); mesin fisik 32 GB ditolak disertai pesan jelas dalam GiB. Mac Apple silicon (M3 atau lebih baru dengan 48 GB atau lebih; pada M5 secara manual mulai 32 GB; kecepatan penuh pada M5) dan Windows 11 berprosesor AMD Ryzen AI Max (Strix Halo, 64 GB atau 128 GB) didukung. Komputer Linux, macOS, atau Windows 11 mana pun dapat terhubung sebagai klien (Windows memakai <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">skrip instalasi PowerShell</a>).</p></details>
 <details class="faq-item"><summary>Benarkah tidak ada biaya sama sekali?</summary><p>Tidak ada untuk program maupun model. Ragon bersifat open source di bawah AGPL (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">baca LICENSE di GitHub</a>), dan bobot model boleh dipakai secara gratis. Anda membayar mesinnya dan listrik yang dipakainya.</p></details>
 <details class="faq-item"><summary>Apa lagi yang saya butuhkan selain mesinnya?</summary><p>Di DGX Spark: DGX OS 7 atau Ubuntu 24.04, Docker beserta NVIDIA Container Toolkit, Python 3, dan Git. Di Linux AMD Ryzen AI Max perlu Ubuntu 24.04 beserta alokasi memori GPU firmware dan Docker. Di Mac Apple silicon perlu macOS 27.2 ke atas; di Windows 11 AMD Ryzen AI Max perlu PowerShell (tanpa Docker). <code>ragon-admin host check</code> memberi tahu apa yang kurang.</p></details>
 <details class="faq-item"><summary>Apakah ada yang keluar ke internet?</summary><p>Hanya yang Anda atau asisten minta: pencarian web lewat layanan pencarian yang berjalan di mesin Anda sendiri, dan unduhan saat pertama kali dipakai. Dengan <code>/airgapped on</code>, perintah agen di dalam sandbox tidak punya jaringan, serta pencarian web dan pengambilan halaman dimatikan. Tidak semuanya dimatikan: <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">lihat apa yang tidak dicakup air gap</a>.</p></details>

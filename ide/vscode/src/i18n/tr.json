@@ -47,5 +47,6 @@
   "approvalGrant": "Oturumun geri kalanında {folder} içinde yazmaya da izin veriyor.",
   "dirtyLanded": "Ragon diskte {files} üzerinde değişiklik yaptı. Kaydedilmemiş düzenlemeleriniz hâlâ düzenleyicide; onları kaydederseniz bu değişikliğin yerini alırlar.",
   "dirtyCompare": "Karşılaştır",
-  "dirtyCompareTitle": "{file} (diskteki ↔ kaydedilmemiş düzenlemeleriniz)"
+  "dirtyCompareTitle": "{file} (diskteki ↔ kaydedilmemiş düzenlemeleriniz)",
+  "requirementsUnread": "Ragon {file} dosyasını okuyamadı; bu yüzden dosyanın kısıtlayabildiği şeyler kapalı: {why}"
 }

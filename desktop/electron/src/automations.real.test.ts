@@ -16,15 +16,15 @@
 // tests need no binary: where no `ragon web` runs on a Mac or on Windows, the bridge refuses a new
 // automation (tracker #1296). They name the platform, so they run on every one.
 
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 
-import { automationsRequest, closeLocalWebSession, nothingRunsHere } from "./automations";
+import { automationsRequest, closeLocalWebSession, machineRequirements, nothingRunsHere } from "./automations";
 import { realRagon, requireReal } from "./real-ragon";
 
 const ragon = realRagon();
@@ -421,6 +421,56 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
     await expect(ask("POST", "/api/automations/runs/run-9/read", { value: true })).rejects.toThrow(/run-9|not found/i);
     expect(automation).toMatchObject({ id: "bridge-check", foreign: false });
   }, 90_000);
+
+  // Bugs #3879 and #4155: `ragon web`, the app's own list and the doctor name one file for one state.
+  // A name without a folder is read in the folder of the program that asks: all of them run in the scratch home here.
+  it.each([path.join("policy", "machine.toml"), "invalid automation policy.toml"])("names the requirements file `ragon web` and the doctor name, wherever the scheduler reads the machine's (%s)", async (name) => {
+    const scratch = homes();
+    cleanup.push(scratch.home);
+    const own = path.join(scratch.codexHome, "requirements.toml");
+    const machines = name.includes(path.sep) ? path.join(scratch.home, name) : name;
+    fs.mkdirSync(path.join(scratch.home, "policy"));
+    const before = process.cwd();
+    process.chdir(scratch.home);
+    onTestFinished(() => process.chdir(before));
+    scratch.env.RAGON_REQUIREMENTS_TOML = machines;
+    const put = (file: string, text: string | null) => (text === null ? fs.rmSync(file, { force: true }) : fs.writeFileSync(file, text));
+    const list = async () => {
+      const answer = await automationsRequest(scratch.codexHome, scratch.home, "GET", "/api/automations", undefined, undefined, "linux",
+        machineRequirements(() => scratch.launcher, scratch.env));
+      return (answer as { not_run_here?: string }).not_run_here ?? null;
+    };
+    const doctor = () => {
+      const run = spawnSync(scratch.launcher, ["automations", "doctor", "--json"], { cwd: scratch.home, env: scratch.env, encoding: "utf8", timeout: 30_000 });
+      return (JSON.parse(run.stdout) as { issues: string[] }).issues.filter((issue) => issue.includes("could not be read"));
+    };
+    const GOOD = "[features]\n";
+    const BAD = "[features\n";
+    const named = (said: string | null) => said?.split(" could not be read")[0] ?? null;
+    const states = [null, GOOD, BAD].flatMap((user) => [null, GOOD, BAD].map((machine) => ({ user, machine })));
+    const fallback: (string | null)[] = [];
+    for (const { user, machine } of states) {
+      put(own, user);
+      put(machines, machine);
+      const said = await list();
+      const first = user === BAD ? own : machine === BAD ? machines : null;
+      expect(named(said)).toBe(first);
+      expect(doctor().map(named).sort()).toEqual([...(user === BAD ? [own] : []), ...(machine === BAD ? [machines] : [])].sort());
+      fallback.push(said);
+    }
+    await serve(scratch, await freePort());
+    for (const [index, { user, machine }] of states.entries()) {
+      put(own, user);
+      put(machines, machine);
+      const answer = await automationsRequest(scratch.codexHome, scratch.home, "GET", "/api/automations", undefined, undefined, "linux",
+        async () => { throw new Error("`ragon web` did not answer"); });
+      const said = (answer as { not_run_here?: string }).not_run_here ?? null;
+      expect(answer).toMatchObject({ machine: "local" });
+      expect(named(said)).toBe(named(fallback[index]));
+      // The machine's file is read by the scheduler's own code in both, so the reason is the same too.
+      if (user !== BAD) expect(said).toBe(fallback[index]);
+    }
+  }, 120_000);
 });
 
 describe.each(["darwin", "win32"] as const)("the Automations bridge without a scheduler (%s)", (platform) => {
@@ -430,7 +480,7 @@ describe.each(["darwin", "win32"] as const)("the Automations bridge without a sc
     fs.mkdirSync(codexHome);
     try {
       await expect(automationsRequest(codexHome, home, "POST", "/api/automations", BODY, undefined, platform)).rejects.toThrow(nothingRunsHere(platform));
-      expect(await automationsRequest(codexHome, home, "GET", "/api/automations", undefined, undefined, platform)).toMatchObject({ automations: [], not_run_here: nothingRunsHere(platform) });
+      expect(await automationsRequest(codexHome, home, "GET", "/api/automations", undefined, undefined, platform, async () => null)).toMatchObject({ automations: [], not_run_here: nothingRunsHere(platform) });
       expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });

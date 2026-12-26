@@ -392,7 +392,7 @@ Route lookups (UDP connect, nothing sent): none</pre>
 </div>
 </section>
 <section id="desktop-app" class="desktop-app">
-<header class="section-intro"><h2>Threads, side-by-side diffs and commits in one window</h2><p>Keep projects and conversations on the left, comment on a hunk or stage and revert lines on the right, and commit or push from the same screen. <a href="/docs/apps/desktop/use/">Docs: desktop</a></p></header>
+<header class="section-intro"><h2>Threads, side-by-side diffs and commits in one window</h2><p>Keep projects and conversations on the left, comment on lines and stage or revert hunks or files on the right, and commit or push from the same screen. <a href="/docs/apps/desktop/use/">Docs: desktop</a></p></header>
 <!-- A real picture of the packaged app: docs/assets/desktop/review.png in 64 colours. -->
 <img src="/assets/desktop/review.webp" alt="A desktop window with a list of sessions and a diff" width="1280" height="800" loading="lazy">
 </section>
@@ -566,7 +566,7 @@ ragon</code></pre>
 </ul>
 <div class="hardware-list"><h3>Four node platforms</h3><p>64 GB unified memory runs an entry node; 128 GB runs a full node. On Linux and Windows, physical 32 GB machines are refused at start with a plain message in GiB (use client mode instead). An Apple M5 Mac with 32 GB can still be installed by hand (install.sh --role node), for one short conversation at a time, and starts with a small-memory warning, unless macOS reports no memory size or not even one short session fits in the available memory. AMD and Apple silicon nodes serve text and code only and refuse image requests.</p><ul>
 <li>NVIDIA DGX Spark (128 GB unified memory, Linux, text and image input)</li>
-<li>Apple silicon Mac (M5 Max and M5 Pro, 64 GB or 128 GB, macOS 27.2+)</li>
+<li>Apple silicon Mac (M3 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5; macOS 27.2+)</li>
 <li>Windows 11 on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB)</li>
 <li>Linux on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB, Ubuntu 24.04)</li>
 </ul></div>
@@ -611,7 +611,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>FAQ</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>Do I need a DGX Spark?</summary><p>A DGX Spark runs the model. Ragon also runs the model on Linux with AMD Ryzen AI Max (64 GB or 128 GB); physical 32 GB machines are refused with a plain message in GiB. Apple silicon Macs (M5 Max and M5 Pro, 64 GB or 128 GB) and Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB) are supported. Any Linux, macOS or Windows 11 computer can connect as a client (Windows uses <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">the PowerShell install script</a>).</p></details>
+<details class="faq-item"><summary>Do I need a DGX Spark?</summary><p>A DGX Spark runs the model. Ragon also runs the model on Linux with AMD Ryzen AI Max (64 GB or 128 GB); physical 32 GB machines are refused with a plain message in GiB. Apple silicon Macs (M3 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5) and Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB) are supported. Any Linux, macOS or Windows 11 computer can connect as a client (Windows uses <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">the PowerShell install script</a>).</p></details>
 <details class="faq-item"><summary>Does it really cost nothing?</summary><p>Nothing for the program or for the model. Ragon is open source under the AGPL (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">read the LICENSE on GitHub</a>), and the model's weights are free to use. You pay for the machine and the electricity it uses.</p></details>
 <details class="faq-item"><summary>What do I need besides the machine?</summary><p>On DGX Spark: DGX OS 7 or Ubuntu 24.04, Docker with the NVIDIA Container Toolkit, Python 3 and Git. On Linux with AMD Ryzen AI Max, Ubuntu 24.04 with the firmware GPU memory carve-out and Docker. On Apple silicon Macs, macOS 27.2 or later; on Windows 11 with AMD Ryzen AI Max, PowerShell (no Docker needed). <code>ragon-admin host check</code> tells you what is missing.</p></details>
 <details class="faq-item"><summary>Does anything ever go out to the internet?</summary><p>Only what you or the helper ask for: a web search through a search service that runs on your own machine, and the downloads on first use. With <code>/airgapped on</code>, the agent's sandboxed commands have no network, and web search and page fetch are off. It does not turn off everything: <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">see what the air gap does not cover</a>.</p></details>

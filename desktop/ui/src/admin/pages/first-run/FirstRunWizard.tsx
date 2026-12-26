@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { ActionForm } from "../../ActionForm";
 import { areas, type Area } from "../../english";
-import type { AdminTransport, NodeInfo, Session } from "../../transport";
+import { primaryNow, type AdminTransport, type NodeInfo, type Session } from "../../transport";
 import { firstRunText as t } from "./english";
 import {
   accountStep, advance, continueMark, dismiss, finish, FIRST_RUN_STEPS, freshState, goBack, leftForLater, loadState, reopen,
@@ -61,7 +61,7 @@ function StepBody({ step, node, session, transport, openJob, role, setRole, late
 }) {
   const { actions, missing } = stepActions(transport, node.id, step);
   const forms = actions.map(action =>
-    <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />);
+    <ActionForm key={JSON.stringify([node.id, primaryNow(transport), action.id])} {...{ action, node, session, transport, openJob }} />);
   const unavailable = missing && <p>{t.missing} {t.doLater(areas[step.area])}</p>;
   if (step.id === "account") {
     const verdict = accountStep(session);

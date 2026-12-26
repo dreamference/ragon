@@ -332,11 +332,12 @@ fn without_reply_fallback(body: &str) -> String {
     body.split_once("\n\n").map(|(_, rest)| rest.to_string()).unwrap_or_default()
 }
 
-/// The approval a reaction answers: ✅ or 👍 approves (the first option), ❌ or 👎 declines (the last).
+/// The approval a reaction answers: ✅ or 👍 approves (the first option of two), ❌ or 👎 declines (the
+/// last). Of a list of choices ✅ names none.
 fn reaction_choice(key: &str, options: usize) -> Option<usize> {
     let key = key.trim_end_matches('\u{fe0f}');
     match key {
-        "✅" | "👍" | "✔" => Some(0),
+        "✅" | "👍" | "✔" if options == 2 => Some(0),
         "❌" | "👎" => Some(options.saturating_sub(1)),
         _ => None,
     }
@@ -605,7 +606,9 @@ impl Syncer {
         let target = content.pointer("/m.relates_to/event_id").and_then(Value::as_str)?;
         let key = content.pointer("/m.relates_to/key").and_then(Value::as_str)?;
         let (approval, options) = self.posted.lock().await.get(target).cloned()?;
-        Some((approval, reaction_choice(key, options)?))
+        // The question about a node has one choice, which approves; every other last choice declines.
+        let choice = if crate::hub::is_node_pair_nonce(&approval) { reaction_choice(key, 2).filter(|choice| *choice == 0) } else { reaction_choice(key, options) };
+        Some((approval, choice?))
     }
 
     async fn ensure_rooms(&self, config: &MatrixConfig, state: &mut MatrixState) {
@@ -853,6 +856,7 @@ pub struct Renderer {
     dir: PathBuf,
     posted: Posted,
     typing: Mutex<Typing>,
+    unshown: crate::hub::Unshown,
 }
 
 impl Renderer {
@@ -919,19 +923,22 @@ impl Renderer {
                     }
                 }
             }
-            Outbound::Approval { id, text, options, .. } => {
+            Outbound::Approval { chat, id, text, options } => {
                 let mut body = text;
-                if options.len() == 2 {
-                    body.push_str(&format!("\n\nReact ✅ to {} or ❌ to decline, or reply yes or no.", options[0].to_lowercase()));
-                } else {
-                    let list: Vec<String> = options.iter().enumerate().map(|(n, o)| format!("{}. {o}", n + 1)).collect();
-                    body.push_str(&format!("\n\nReply with a number:\n{}", list.join("\n")));
+                match options.as_slice() {
+                    // Its answer is typed, and the text says how to decline.
+                    [_] => {}
+                    [yes, no] => body.push_str(&format!("\n\nReact ✅ or reply yes: {}\nReact ❌ or reply no: {}", crate::offer::named_choice(yes), crate::offer::named_choice(no))),
+                    _ => body.push_str(&format!("\n\nReply with a number:\n{}", crate::offer::listed(&options))),
                 }
                 match self.deliver(&room, Self::formatted(&body, "m.text")).await {
                     Ok(event) => {
                         self.posted.lock().await.insert(event, (id, options.len()));
                     }
-                    Err(err) => eprintln!("ragon chat: Matrix refused an approval: {err}"),
+                    Err(err) => {
+                        eprintln!("ragon chat: Matrix refused an approval: {err}");
+                        self.unshown.tell(&chat, &id);
+                    }
                 }
             }
             Outbound::ApprovalClosed { id, outcome, .. } => {
@@ -991,7 +998,7 @@ pub(crate) async fn start_client(
         return Err(MatrixError { errcode: "M_FORBIDDEN".into(), error: "Matrix bot identity differs from its configuration".into() });
     }
     let posted: Posted = Arc::default();
-    let renderer = Renderer { api: api.clone(), user_id: config.user_id.clone(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default() };
+    let renderer = Renderer { api: api.clone(), user_id: config.user_id.clone(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default(), unshown: crate::hub::Unshown::to(&hub) };
     tokio::spawn(renderer.run(outbound));
     Ok(tokio::spawn(Syncer { api, dir, hub, posted, accounts, groups }.run()))
 }
@@ -999,7 +1006,7 @@ pub(crate) async fn start_client(
 /// For tests: a syncer and a renderer sharing their approval map.
 pub fn pair_for_tests(api: MatrixApi, dir: PathBuf, user_id: &str, hub: mpsc::UnboundedSender<Inbound>) -> (Syncer, Renderer) {
     let posted: Posted = Arc::default();
-    let renderer = Renderer { api: api.clone(), user_id: user_id.to_string(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default() };
+    let renderer = Renderer { api: api.clone(), user_id: user_id.to_string(), dir: dir.clone(), posted: posted.clone(), typing: Mutex::default(), unshown: crate::hub::Unshown::to(&hub) };
     (Syncer { api, dir, hub, posted, accounts: true, groups: false }, renderer)
 }
 

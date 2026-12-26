@@ -493,7 +493,8 @@ class ClusterDoorSetup:
             int: 0 when the door answers under the cluster's name, or this machine has none.
         """
         if not ClusterDoor.open_here():
-            cls._say(f"No door here: this machine follows {NodeSettings.pinned_primary()}.")
+            follows = NodeSettings.pinned_primary() or NodeSettings.primary_name()
+            cls._say(f"No door here: this machine follows {follows}.")
             return 0
         problem = cls.problem()
         cls._say(f"Door:       {'open' if problem is None else f'closed ({problem})'}")

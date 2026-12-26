@@ -1095,6 +1095,7 @@ pub struct Renderer {
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
     /// The chats told that the air gap holds something back, until it is seen off.
     gap_told: HashSet<String>,
+    unshown: crate::hub::Unshown,
 }
 
 impl Renderer {
@@ -1109,7 +1110,14 @@ impl Renderer {
             approvals: HashMap::new(),
             airgapped: Arc::new(|| false),
             gap_told: HashSet::new(),
+            unshown: crate::hub::Unshown::default(),
         }
+    }
+
+    /// The hub that hears of an approval the chat was not shown.
+    pub fn with_hub(mut self, hub: &mpsc::UnboundedSender<Inbound>) -> Renderer {
+        self.unshown = crate::hub::Unshown::to(hub);
+        self
     }
 
     pub fn with_front_url(mut self, front_url: Option<String>) -> Renderer {
@@ -1256,13 +1264,13 @@ impl Renderer {
     /// `None`: withheld by the air gap.
     async fn approval_card(&self, chat: &str, channel: &str, text: &str) -> Option<Option<String>> {
         let card = to_discord(text);
-        if text.chars().count() <= APPROVAL_TEXT_LIMIT {
+        // The card as it is sent: a mark that Discord would take for markup has a backslash before it.
+        if card.chars().count() <= APPROVAL_TEXT_LIMIT {
             return Some(Some(card));
         }
         let parts = render::split(&card, MESSAGE_LIMIT);
         if parts.len() > APPROVAL_PARTS_LIMIT {
             eprintln!("ragon chat: an approval is too long to show in full; no buttons offered");
-            let _ = self.send(chat, channel, message("A request is too long to approve here. Open the app to review it.")).await?;
             return Some(None);
         }
         for part in parts {
@@ -1271,7 +1279,7 @@ impl Renderer {
                 return Some(None);
             }
         }
-        Some(Some("Approve the request shown above?".to_string()))
+        Some(Some("Answer the request shown above:".to_string()))
     }
 
     pub async fn render(&mut self, out: Outbound) {
@@ -1290,7 +1298,12 @@ impl Renderer {
             Outbound::Notice { .. } | Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => Some(airgap_pause("discord")),
             _ => None,
         };
-        if self.deliver(out, &chat, &channel).await.is_none()
+        let approval = if let Outbound::Approval { id, .. } = &out { Some(id.clone()) } else { None };
+        let delivered = self.deliver(out, &chat, &channel).await;
+        if let Some(approval) = approval.filter(|id| !self.approvals.contains_key(id)) {
+            self.unshown.tell(&chat, &approval);
+        }
+        if delivered.is_none()
             && let Some(line) = line
             && self.gap_told.insert(chat.clone())
         {
@@ -1341,10 +1354,12 @@ impl Renderer {
                 let _ = self.send(chat, channel, with_buttons("Repo work happens in the app.", buttons)).await?;
             }
             Outbound::NodePairApproval { .. } => {}
+            Outbound::Approval { options, .. } if !crate::offer::can_be_offered("discord", &options) => {}
             Outbound::Approval { id, text, options, .. } => {
+                let (text, labels) = crate::offer::on_buttons("discord", &text, &options);
                 let Some(card) = self.approval_card(chat, channel, &text).await? else { return Some(()) };
                 let mut body = message(&card);
-                body["components"] = approval_rows(&id, &options);
+                body["components"] = approval_rows(&id, &labels);
                 match self.post(channel, body).await? {
                     Ok(sent) => {
                         if let Some(message) = sent.get("id").and_then(Value::as_str) {
@@ -1456,6 +1471,7 @@ pub async fn start(
             .with_status_interval(options.status_interval)
             .with_pending(pending.clone())
             .with_airgapped(airgapped)
+            .with_hub(&hub)
             .run(outbound),
     );
     let (events_tx, events_rx) = mpsc::unbounded_channel();

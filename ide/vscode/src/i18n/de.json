@@ -47,5 +47,6 @@
   "approvalGrant": "Sie erlaubt außerdem für den Rest der Sitzung das Schreiben in {folder}.",
   "dirtyLanded": "Ragon hat {files} auf dem Datenträger geändert. Ihre ungespeicherten Änderungen sind noch im Editor; wenn Sie sie speichern, ersetzen sie diese Änderung.",
   "dirtyCompare": "Vergleichen",
-  "dirtyCompareTitle": "{file} (Datenträger ↔ Ihre ungespeicherten Änderungen)"
+  "dirtyCompareTitle": "{file} (Datenträger ↔ Ihre ungespeicherten Änderungen)",
+  "requirementsUnread": "Ragon konnte {file} nicht lesen. Was diese Datei einschränken kann, ist daher ausgeschaltet: {why}"
 }

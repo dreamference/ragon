@@ -677,30 +677,36 @@ impl Kakao {
         let Some(user) = chat_key.strip_prefix("kakao:").filter(|user| valid_user_key(user)) else { return };
         if !self.shared.authorized(user) { return; }
         let user = user.to_string();
+        let mut unseen = Vec::new();
         {
             let mut state = self.shared.lock();
             // Only a chat that has written: nothing is queued for a key this node never heard from.
-            let Some(chat) = state.chats.get_mut(&user) else { return };
+            let Some(chat) = state.chats.get_mut(&user) else {
+                drop(state);
+                if let Outbound::Approval { id, .. } = out {
+                    self.shared.not_shown(&user, vec![id]);
+                }
+                return;
+            };
             match out {
-                Outbound::Message { markdown, .. } => push_text(chat, &flatten(&markdown)),
-                Outbound::Notice { text, .. } => push_text(chat, &flatten(&text)),
-                Outbound::RepoTypedRefusal { .. } => push_text(chat, "Repo work happens in the app."),
+                Outbound::Message { markdown, .. } => unseen.extend(push_text(chat, &flatten(&markdown))),
+                Outbound::Notice { text, .. } => unseen.extend(push_text(chat, &flatten(&text))),
+                Outbound::RepoTypedRefusal { .. } => unseen.extend(push_text(chat, "Repo work happens in the app.")),
                 Outbound::Approval { id, text, options, .. } => {
                     if !valid_nonce(&id) || options.is_empty() {
                         return;
                     }
                     // Bounded: a nonce already shown (no longer in the outbox) makes room first; with none to
-                    // spare the approval is not registered, so it stays answerable in the app only.
-                    if chat.approvals.len() >= MAX_APPROVALS && !chat.make_room_for_an_approval() {
-                        return;
-                    }
+                    // spare the approval is declined, so that nobody answers what they did not see.
+                    let (text, labels) = crate::offer::on_buttons("kakao", &text, &options);
                     let text = flatten(&text);
-                    if text.chars().count() > APPROVAL_TEXT {
-                        push_text(chat, "A request is too long to approve here. Open the app to review it.");
+                    let room = chat.approvals.len() < MAX_APPROVALS || chat.make_room_for_an_approval();
+                    if !room || text.chars().count() > APPROVAL_TEXT || !crate::offer::can_be_offered("kakao", &options) {
+                        unseen.push(id);
                     } else {
                         chat.approvals.insert(id.clone(), Approval { choices: options.len(), shown: false });
-                        chat.outbox.push_back(Item::Approval { id, text, options });
-                        cap(chat);
+                        chat.outbox.push_back(Item::Approval { id, text, options: labels });
+                        unseen.extend(cap(chat));
                     }
                 }
                 Outbound::ApprovalClosed { id, .. } => {
@@ -720,9 +726,9 @@ impl Kakao {
                         && let Ok(slot) = self.shared.image_slots.clone().try_acquire_owned()
                     {
                         chat.outbox.push_back(Item::Image(Arc::new(QueuedImage { bytes: Arc::new(bytes), mime, _slot: slot })));
-                        cap(chat);
+                        unseen.extend(cap(chat));
                     } else {
-                        push_text(chat, &lines::render(&Line::ImageNotSent, lang));
+                        unseen.extend(push_text(chat, &lines::render(&Line::ImageNotSent, lang)));
                     }
                 }
                 // Kakao has no edit operation. Its callback sends one waiting page or the answer.
@@ -731,6 +737,7 @@ impl Kakao {
                 Outbound::NodePairApproval { .. } => return,
             }
         }
+        self.shared.not_shown(&user, unseen);
         self.deliver(&user).await;
     }
 
@@ -836,10 +843,25 @@ impl Shared {
                 }
                 chat.outbox.push_front(item);
             }
+            let mut unseen = Vec::new();
             while chat.outbox.len() > MAX_OUTBOX {
                 if let Some(Item::Approval { id, .. }) = chat.outbox.pop_back() {
                     chat.approvals.remove(&id);
+                    unseen.push(id);
                 }
+            }
+            self.not_shown(user, unseen);
+        }
+    }
+
+    /// Tells the hub which approvals the user will not see here: a typed yes must not answer them.
+    fn not_shown(&self, user: &str, approvals: Vec<String>) {
+        for approval in approvals {
+            eprintln!("ragon chat: KakaoTalk: a request could not be shown; it is declined");
+            let message = Inbound::NotShown { chat: chat_key(user), approval };
+            if let Err(mpsc::error::TrySendError::Full(message)) = self.hub.try_send(message) {
+                let hub = self.hub.clone();
+                tokio::spawn(async move { hub.send(message).await });
             }
         }
     }
@@ -1083,6 +1105,10 @@ impl Shared {
                 if !chat.outbox.is_empty() && !text.starts_with('/') {
                     return fetch(chat, lang, &mut minter);
                 }
+                // An approval is on its way to the phone: this was written before it could be read.
+                if chat.approvals.values().any(|approval| !approval.shown) && !text.starts_with('/') {
+                    return reply(&[lines::render(&Line::StillWorking, lang)], &[quick(Line::LabelAnswer, "/answer", lang)]);
+                }
                 if text.chars().count() > MAX_UTTERANCE { return reply(&[lines::render(&Line::Failed, lang)], &[]); }
                 let text = text.to_string();
                 if self.hub.try_send(Inbound::Text { chat: chat_key(&user), text }).is_err() {
@@ -1113,6 +1139,7 @@ impl Shared {
                 return;
             }
             let mut failed = None;
+            let mut unseen = Vec::new();
             {
                 let mut state = shared.lock();
                 let Some(chat) = state.chats.get_mut(&user) else { return };
@@ -1130,9 +1157,10 @@ impl Shared {
                 }
                 if let Some(line) = &failed {
                     chat.working = false;
-                    push_text(chat, &lines::render(line, lang));
+                    unseen = push_text(chat, &lines::render(line, lang));
                 }
             }
+            shared.not_shown(&user, unseen);
             if failed.is_some() {
                 Kakao { shared }.deliver(&user).await;
             }
@@ -1255,14 +1283,21 @@ fn take_page(chat: &mut Chat, lang: Lang, minter: &mut Minter<'_>) -> Page {
                 if let Some(item) = chat.outbox.pop_front() {
                     let Item::Approval { id, text, options } = item.clone() else { break };
                     let last = options.len() - 1;
-                    quick_replies.push(Quick { label: lines::render(&Line::LabelApprove, lang), text: format!("/approve {id}") });
-                    for (n, option) in options.iter().enumerate().take(last).skip(1) {
-                        quick_replies.push(Quick { label: option.chars().take(14).collect(), text: format!("/pick {id} {n}") });
-                    }
-                    quick_replies.push(Quick { label: lines::render(&Line::LabelDecline, lang), text: format!("/decline {id}") });
-                    // One option is only a decline.
-                    if options.len() == 1 {
-                        quick_replies.remove(0);
+                    for (n, option) in options.iter().enumerate() {
+                        // The bridge's own words in the user's language; every other choice as it is.
+                        let label = match option.as_str() {
+                            "Approve" => lines::render(&Line::LabelApprove, lang),
+                            "Approve once" => lines::render(&Line::LabelApproveOnce, lang),
+                            "Decline" if n == last => lines::render(&Line::LabelDecline, lang),
+                            own => own.to_string(),
+                        };
+                        // The last is the refusal, also when it is the only one.
+                        let text = match n {
+                            _ if n == last => format!("/decline {id}"),
+                            0 => format!("/approve {id}"),
+                            _ => format!("/pick {id} {n}"),
+                        };
+                        quick_replies.push(Quick { label, text });
                     }
                     taken.push(item);
                     return Page { outputs: vec![text_output(&text)], quick: quick_replies, taken, minted };
@@ -1334,7 +1369,8 @@ fn reply_outputs(outputs: &[Value], quick: &[Quick]) -> Value {
     json!({ "version": "2.0", "template": template })
 }
 
-fn push_text(chat: &mut Chat, text: &str) {
+/// Queues `text`; returns the approvals that lost their place.
+fn push_text(chat: &mut Chat, text: &str) -> Vec<String> {
     let mut pieces = crate::render::split(text, PIECE);
     if pieces.len() > MAX_PIECES {
         pieces.truncate(MAX_PIECES);
@@ -1343,15 +1379,19 @@ fn push_text(chat: &mut Chat, text: &str) {
         }
     }
     chat.outbox.extend(pieces.into_iter().filter(|piece| !piece.trim().is_empty()).map(Item::Text));
-    cap(chat);
+    cap(chat)
 }
 
-fn cap(chat: &mut Chat) {
+/// Keeps the outbox bounded; returns the approvals that went with its oldest part.
+fn cap(chat: &mut Chat) -> Vec<String> {
+    let mut unseen = Vec::new();
     while chat.outbox.len() > MAX_OUTBOX {
         if let Some(Item::Approval { id, .. }) = chat.outbox.pop_front() {
             chat.approvals.remove(&id);
+            unseen.push(id);
         }
     }
+    unseen
 }
 
 // -- the request ------------------------------------------------------------------------------
@@ -1479,7 +1519,14 @@ fn inline(line: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         match chars[i] {
-            '`' => i += 1,
+            // What stands between two of them is code, as it is.
+            '`' => match chars[i + 1..].iter().position(|c| *c == '`') {
+                Some(end) => {
+                    out.extend(&chars[i + 1..i + 1 + end]);
+                    i += end + 2;
+                }
+                None => i += 1,
+            },
             '*' if chars.get(i + 1) == Some(&'*') => i += 2,
             '!' if chars.get(i + 1) == Some(&'[') => i += 1,
             '[' => {

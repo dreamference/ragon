@@ -47,5 +47,6 @@
   "approvalGrant": "该请求还会允许在本次会话剩余时间内写入 {folder}。",
   "dirtyLanded": "Ragon 更改了磁盘上的 {files}。您未保存的编辑仍在编辑器中；保存它们会覆盖该更改。",
   "dirtyCompare": "比较",
-  "dirtyCompareTitle": "{file}（磁盘 ↔ 您未保存的编辑）"
+  "dirtyCompareTitle": "{file}（磁盘 ↔ 您未保存的编辑）",
+  "requirementsUnread": "Ragon 无法读取 {file}，因此它可以限制的功能已关闭：{why}"
 }

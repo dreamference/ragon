@@ -1089,18 +1089,21 @@ async fn a_long_approval_is_shown_in_full_before_its_buttons() {
         if call.ends_with("/messages") { (StatusCode::BAD_REQUEST, json!({ "message": "no" })) } else { (StatusCode::OK, json!({})) }
     });
     let (stand, api) = stand_in(refuse).await;
-    let mut renderer = Renderer::new(api, "123");
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let mut renderer = Renderer::new(api, "123").with_hub(&hub);
     renderer.render(Outbound::Approval { chat: "discord:222".into(), id: "a1b2".into(), text: text.clone(), options: options.clone() }).await;
     assert!(stand.bodies("POST /channels/222/messages").iter().all(|body| body.get("components").is_none()));
+    assert_eq!(drained(&mut inbound), [Inbound::NotShown { chat: "discord:222".into(), approval: "a1b2".into() }]);
 
-    // Too long for any sane number of parts: a notice, no buttons.
+    // Too long for any sane number of parts: no part of it is sent, and the hub, which hears of it,
+    // declines it and says so.
     let (stand, api) = stand_in(default_answer()).await;
-    let mut renderer = Renderer::new(api, "123");
+    let mut renderer = Renderer::new(api, "123").with_hub(&hub);
     let huge = "word ".repeat(5000);
     renderer.render(Outbound::Approval { chat: "discord:222".into(), id: "a1b3".into(), text: huge, options }).await;
     let posts = stand.bodies("POST /channels/222/messages");
-    assert_eq!(posts.len(), 1, "{posts:?}");
-    assert!(posts[0].get("components").is_none());
+    assert!(posts.is_empty(), "{posts:?}");
+    assert_eq!(drained(&mut inbound), [Inbound::NotShown { chat: "discord:222".into(), approval: "a1b3".into() }]);
 }
 
 #[tokio::test]
@@ -1164,4 +1167,59 @@ async fn node_pairing_button_is_delivered_and_accepted_only_in_the_bound_bot_dm(
     renderer.render(messages.try_recv().unwrap()).await;
     assert!(messages.try_recv().is_err());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The choices of a request, and what stands for them: more text, and the labels of the buttons.
+type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str]);
+
+#[tokio::test]
+async fn bug_3729_every_choice_is_named_on_its_button_or_in_the_text() {
+    let shared = "Keep the settings of the node as they are, with every folder and every permission, ";
+    let (stay, restart) = (format!("{shared}and stay"), format!("{shared}and restart"));
+    let listed = format!("\n\n1. {stay}\n2. {restart}\n3. Decline");
+    let cases: [Case; 4] = [
+        (&["Approve", "Decline"], "", &["Approve", "Decline"]),
+        (&["Approve once", "Decline"], "", &["Approve once", "Decline"]),
+        (&["Queue it", "Cancel"], "", &["Queue it", "Cancel"]),
+        (&[&stay, &restart, "Decline"], &listed, &["1", "2", "3. Decline"]),
+    ];
+    let (stand, api) = stand_in(default_answer()).await;
+    let mut renderer = Renderer::new(api, "123");
+    for (n, (options, listed, labels)) in cases.into_iter().enumerate() {
+        renderer.render(Outbound::Approval { chat: "discord:222".into(), id: format!("c{n}"), text: "Which?".into(), options: options.iter().map(|o| o.to_string()).collect() }).await;
+        let sent = &stand.bodies("POST /channels/222/messages")[n];
+        let buttons: Vec<(String, String)> = sent["components"].as_array().unwrap().iter().flat_map(|row| row["components"].as_array().unwrap()).map(|button| (button["label"].as_str().unwrap().to_string(), button["custom_id"].as_str().unwrap().to_string())).collect();
+        assert_eq!(buttons, labels.iter().enumerate().map(|(choice, label)| (label.to_string(), format!("a:c{n}:{choice}"))).collect::<Vec<_>>(), "{options:?}");
+        // Discord shows no backslash before a mark.
+        assert_eq!(sent["content"].as_str().unwrap().replace('\\', ""), format!("Which?{listed}"), "{options:?}");
+    }
+    // Discord holds twenty-five buttons: with more, the refusal would be lost.
+    let many: Vec<String> = (0..25).map(|n| format!("n{n}")).chain(["Decline".to_string()]).collect();
+    let before = stand.bodies("POST /channels/222/messages").len();
+    renderer.render(Outbound::Approval { chat: "discord:222".into(), id: "many".into(), text: "Which?".into(), options: many }).await;
+    assert!(stand.bodies("POST /channels/222/messages")[before..].iter().all(|body| body.get("components").is_none()), "offered without a refusal");
+}
+
+/// The text that stays above the buttons of a long question does not say that they approve.
+#[tokio::test]
+async fn bug_3729_a_long_question_does_not_call_its_buttons_an_approval() {
+    let (stand, api) = stand_in(default_answer()).await;
+    let options = vec!["Delete the older one".to_string(), "Delete the newer one".to_string(), "Decline".to_string()];
+    Renderer::new(api, "123").render(Outbound::Approval { chat: "discord:222".into(), id: "a1b2".into(), text: "word ".repeat(400), options }).await;
+    let posts = stand.bodies("POST /channels/222/messages");
+    let card = posts.last().unwrap();
+    assert!(card["components"].is_array() && !card["content"].as_str().unwrap().contains("Approve"), "{card}");
+}
+
+#[tokio::test]
+async fn bug_3729_more_choices_than_discord_has_buttons_are_not_offered_in_part() {
+    for (count, offered) in [(25, true), (26, false)] {
+        let (stand, api) = stand_in(default_answer()).await;
+        let (hub, mut inbound) = mpsc::unbounded_channel();
+        let options = (1..count).map(|n| format!("choice {n}")).chain(["Decline".to_string()]).collect();
+        Renderer::new(api, "123").with_hub(&hub).render(Outbound::Approval { chat: "discord:222".into(), id: "a1".into(), text: "Which?".into(), options }).await;
+        assert_eq!(!stand.bodies("POST /channels/222/messages").is_empty(), offered, "{count}");
+        let unshown = if offered { vec![] } else { vec![Inbound::NotShown { chat: "discord:222".into(), approval: "a1".into() }] };
+        assert_eq!(drained(&mut inbound), unshown, "{count}");
+    }
 }

@@ -5,6 +5,7 @@ import { adminMessage } from "../bridge";
 import { connectAsk } from "./ask/connect";
 import type { AskActionPort } from "./ask/port";
 import { cancelAsked, confirmAsked, createAskActionPort, reconcileAskedReceipt } from "./askActions/askActions";
+import { en } from "./english";
 import { ADMIN_ROUTES } from "./generated/routes";
 import { connectAdmin, webAdminMessage } from "./production";
 import { isAskActing, type AdminTransport } from "./transport";
@@ -112,7 +113,8 @@ const situations: Record<string, (node: Node, connect: () => Promise<AdminTransp
   "an unlock that cannot read the mode": async (node, connect, act) => {
     const transport = await connect();
     node.state.locked = true;
-    const page = transport.run(REMOVE);
+    // Nor does that read say which node is the primary, so the page's own request for it is refused.
+    const page = expect(transport.run(REMOVE)).rejects.toThrow(en.primaryUnknown);
     const kept = act(transport);
     await later();
     node.state.modeRead = "fails";

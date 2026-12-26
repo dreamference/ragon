@@ -25,6 +25,8 @@ export const isAskReview = (_answer: unknown): boolean => false;
 export const needsStepUp = (_answer: unknown): boolean => false;
 export const typedNodeName = (_action: string, _inputs: unknown): boolean => false;
 export const accountToken = (): Promise<null> => Promise.resolve(null);
+export const primaryNow = (_transport: unknown): string => "";
+export const madeForPrimary = <T,>(transport: T): T => transport;
 export const previewActions = (): never[] => [];
 export const inputRisk = (): never => { throw refuse("Admin"); };
 export class AskAdvisorError extends Error {}
