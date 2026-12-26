@@ -540,17 +540,14 @@ def test_the_public_front_serves_the_phone_page_with_its_risk(
     assert "internet route" in outside[0]("see", at="#risk", text="internet route")
 
 
-@pytest.mark.xfail(strict=True, reason="bug #2878: the page gets no socket there")
 def test_the_phone_page_lists_the_sessions_on_the_public_front(
     outside: tuple[Browser, Path],
 ) -> None:
-    # It needs #2871 fixed too: the page sends no CSRF value yet, and /ws selects no subprotocol.
     # The first of the two to appear: the session, or the page's own word that it has no connection.
     shown = outside[0]("see", at="#sessions button, #route:has-text('Disconnected')", text="")
     assert "hi" in shown
 
 
-@pytest.mark.xfail(strict=True, reason="bug #2871: the page sends no CSRF value")
 def test_the_cloud_form_starts_a_task_on_the_public_front(
     outside: tuple[Browser, Path],
     stack: dict[str, Any],  # noqa: F811

@@ -83,6 +83,15 @@ export function canAdmin(s: Session | null): s is Session {
   return !!s?.reachable && !s.apiKey && (s.accounts ? s.signedIn && !!s.user && s.role === "admin" : s.local);
 }
 
+/**
+ * The desktop app opens no Admin on a node without accounts: the server admits Admin there only to the owner
+ * session of the node itself, which the app's own session is not. The node says so (accounts off), so the app
+ * shows one sentence instead of asking the primary and ending in "Primary unreachable".
+ */
+export function adminOnlyInBrowser(host: "electron" | "web" | string, s: Session | null): boolean {
+  return host === "electron" && !!s?.reachable && !s.apiKey && s.accounts === false;
+}
+
 // Installed by the web bridge on the node's page. Native sessions use their own transport.
 const deviceSession = () => (globalThis as typeof globalThis & {
   ragonDeviceSession?: { check(): Promise<{ token: string | null; refused: boolean }> };

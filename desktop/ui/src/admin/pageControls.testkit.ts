@@ -1,7 +1,7 @@
 // What a person does on an Admin page, for the tests that drive one in a DOM.
 import { act } from "react";
 
-import { ADMIN_PASSWORD } from "./pythonAdmin";
+import { ADMIN_PASSWORD } from "./pythonAdmin.testkit";
 
 export async function until<T>(read: () => T | undefined | null | false, what: string): Promise<T> {
   const deadline = Date.now() + 30_000;

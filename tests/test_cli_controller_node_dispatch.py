@@ -1,11 +1,14 @@
 """`ragon-admin node`, `host`, `code` and `night` dispatch through run_cli: every branch, mocked."""
 
 import importlib
+import io
 import json
 import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock
-from unittest.mock import call as mock_call
 
 import pytest
 
@@ -315,6 +318,90 @@ def test_node_provision_prepare_askpass_and_power(monkeypatch, tmp_path):
     assert _go(tmp_path, "node", "askpass") == 0
     ask["FleetAskpass"].ask.assert_called_once()
     assert _go(tmp_path, "node", "power", "status", "n1") in (0, 1, 2)
+
+
+def test_node_provision_passes_every_flag_to_the_provisioner(monkeypatch, tmp_path):
+    """`node provision` through run_cli hands NodeProvisioner exactly what the flags say."""
+    prov = _patch(monkeypatch, "dreamference.node.node_provisioner", "NodeProvisioner")
+    # Every flag with a value that is not its default, then the defaults alone.
+    prov["NodeProvisioner"].return_value.run.return_value = 7
+    flags = [
+        "h1",
+        "h2",
+        "--all",
+        "--user",
+        "builder",
+        "--model",
+        "qwen3.8-27b-nvfp4-dflash2",
+        "--from",
+        "release=0.9.12",
+        "--per-host-password",
+        "--mesh",
+        "--web",
+        "--no-start",
+        "--no-forge",
+        "--restart",
+        "--os-update",
+        "--dry-run",
+        "--via",
+        "jump-host",
+        "--match",
+        "zgx-",
+        "--start-timeout",
+        "900",
+        "--model-source",
+        "hf",
+        "--role",
+        "night",
+    ]
+    assert _go(tmp_path, "node", "provision", *flags) == 7
+    assert _go(tmp_path, "node", "provision", "h1") == 7
+    assert [c.args for c in prov["NodeProvisioner"].call_args_list] == [
+        (
+            ["h1", "h2"],
+            {
+                "all": True,
+                "user": "builder",
+                "model": "qwen3.8-27b-nvfp4-dflash2",
+                "source": "release=0.9.12",
+                "per_host_password": True,
+                "mesh": True,
+                "web": True,
+                "no_start": True,
+                "no_forge": True,
+                "restart": True,
+                "os_update": True,
+                "dry_run": True,
+                "via": "jump-host",
+                "match": "zgx-",
+                "start_timeout": 900,
+                "role": "night",
+                "model_source": "hf",
+            },
+        ),
+        (
+            ["h1"],
+            {
+                "all": False,
+                "user": None,
+                "model": None,
+                "source": "this",
+                "per_host_password": False,
+                "mesh": False,
+                "web": False,
+                "no_start": False,
+                "no_forge": False,
+                "restart": False,
+                "os_update": False,
+                "dry_run": False,
+                "via": None,
+                "match": None,
+                "start_timeout": None,
+                "role": None,
+                "model_source": "copy",
+            },
+        ),
+    ]
 
 
 def test_host_and_code_commands(monkeypatch, tmp_path):
@@ -664,53 +751,163 @@ def test_node_enable_says_so_when_the_monitor_did_not_start(node, tmp_path, caps
     assert "node monitor is not running" not in capsys.readouterr().out
 
 
-def test_node_door_dispatches_each_operation(monkeypatch, tmp_path, capsys):
-    ctl = importlib.import_module("dreamference.cli.dreamference_cli_controller")
-    monkeypatch.setattr(ctl.sys, "platform", "linux")
-    door = _patch(monkeypatch, "dreamference.node.cluster_door_setup", "ClusterDoorSetup")
-    door["ClusterDoorSetup"].install.return_value = 0
-    door["ClusterDoorSetup"].remove.return_value = 0
-    door["ClusterDoorSetup"].close_model_port.return_value = 0
-    door["ClusterDoorSetup"].status.return_value = 0
-    assert _go(tmp_path, "node", "door", "--install", "--yes") == 0
-    assert _go(tmp_path, "node", "door", "--name", "office") == 0
-    assert _go(tmp_path, "node", "door", "--remove") == 0
-    assert _go(tmp_path, "node", "door", "--close-model-port") == 0
-    assert _go(tmp_path, "node", "door") == 0
-    door["ClusterDoorSetup"].install.assert_has_calls(
-        [
-            mock_call(yes=True, name=None),
-            mock_call(yes=False, name="office"),
-        ]
-    )
-    assert door["ClusterDoorSetup"].install.call_count == 2
-    door["ClusterDoorSetup"].remove.assert_called_once_with(yes=False)
-    door["ClusterDoorSetup"].close_model_port.assert_called_once_with()
-    door["ClusterDoorSetup"].status.assert_called_once_with()
+class _Terminal(io.StringIO):
+    """A terminal on standard input, where only `--yes` keeps sudo from asking."""
+
+    def isatty(self):
+        return True
 
 
-def test_remote_remove_purge_and_yes_flags_reach_the_command(monkeypatch, tmp_path):
-    """`remote remove --yes` passes exactly what the flags say, with and without --purge."""
-    from dreamference.cli import dreamference_cli_controller as ctl
-    from dreamference.remote.remote_access import RemoteAccess
+@pytest.mark.skipif(os.name == "nt", reason="the door is a systemd service; it needs `pwd`")
+def test_node_door_dispatches_each_operation(monkeypatch, tmp_path, capsys):  # noqa: PLR0915
+    """Each `node door` flag runs the real setup code.
 
-    seen = []
-    monkeypatch.setattr(
-        ctl.DreamferenceCLIController,
-        "_legacy_pairing_notice",
-        classmethod(lambda cls, command: seen.append(("notice", command))),
-    )
-    monkeypatch.setattr(
-        RemoteAccess,
-        "remove",
-        classmethod(lambda cls, purge=False, yes=False: seen.append(("remove", purge, yes)) or 0),
-    )
-    assert _go(tmp_path, "remote", "remove", "--yes") == 0
-    assert _go(tmp_path, "remote", "remove", "--purge", "--yes") == 0
-    assert seen == [
-        ("remove", False, True),
-        ("remove", True, True),
+    Only sudo, systemctl and the door's answer are stood in for. `--yes` must reach sudo as `-n`,
+    and a failure must reach the exit code.
+    """
+    from conftest import REAL_RUN_PRIVILEGED
+
+    from dreamference.node.cluster_door_setup import ClusterDoorSetup
+    from dreamference.node.cluster_name import SETTING
+    from dreamference.node.node_advertiser import NodeAdvertiser
+    from dreamference.node.node_settings import NodeSettings
+    from dreamference.vllm_server import model_gate
+    from dreamference.vllm_server.host_root_helper import HostRootHelper
+    from dreamference.vllm_server.host_safety_setup import HostSafetySetup
+    from dreamference.vllm_server.model_gate import LOCAL_ONLY_SETTING
+
+    ran, sudo_code, unreachable = [], [0], [None]
+
+    def run(argv, *args, **kwargs):
+        ran.append(list(argv))
+        code = sudo_code[0] if argv[0] == "sudo" and argv != ["sudo", "-n", "true"] else 0
+        return subprocess.CompletedProcess(argv, code, "", "")
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "stdin", _Terminal())
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(subprocess, "run", run)
+    # conftest keeps every test away from sudo; here sudo itself is the stand-in (`run`).
+    monkeypatch.setattr(NodeAdvertiser, "run_privileged", REAL_RUN_PRIVILEGED)
+    monkeypatch.setattr(HostSafetySetup, "passwordless_sudo", classmethod(lambda cls: True))
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: f"/usr/bin/{name}")
+    monkeypatch.setattr(HostRootHelper, "helper_path", str(tmp_path / "no-helper"))
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate")
+    monkeypatch.setattr(ClusterDoorSetup, "unit_dir", tmp_path / "units")
+    # What a running door and Avahi would answer.
+    monkeypatch.setattr(ClusterDoorSetup, "problem", classmethod(lambda cls, **k: unreachable[0]))
+    monkeypatch.setattr(ClusterDoorSetup, "name_problem", classmethod(lambda cls: None))
+    units = [tmp_path / "units" / n for n in ("ragon-door.socket", "ragon-door.service")]
+    (tmp_path / "units").mkdir()
+
+    def door(*flags):
+        ran.clear()
+        capsys.readouterr()
+        code = _go(tmp_path, "node", "door", *flags)
+        asked = [a for a in ran if a[0] == "sudo" and a != ["sudo", "-n", "true"]]
+        return code, asked, capsys.readouterr().out
+
+    step = [sys.executable, "-P", "-m", "dreamference.node.cluster_door_setup"]
+    assert door("--install", "--yes")[:2] == (0, [["sudo", "-n", *step]])
+    assert door("--install")[:2] == (0, [["sudo", *step]])
+    assert NodeSettings.read_value(SETTING) is None
+    code, asked, out = door("--name", "office")
+    assert (code, asked) == (0, [["sudo", *step]])
+    assert NodeSettings.read_value(SETTING) == "office"
+    assert "https://office." in out
+    sudo_code[0] = 1
+    assert door("--install", "--yes")[0] == 1
+    sudo_code[0] = 0
+    assert door("--name", "not a name")[:2] == (3, [])
+
+    removal = [
+        ["systemctl", "disable", "--now", "ragon-door.socket", "ragon-door.service"],
+        ["rm", "-f", *(str(unit) for unit in units)],
+        ["systemctl", "daemon-reload"],
     ]
+    for unit in units:
+        unit.write_text("[Unit]\n")
+    assert door("--remove", "--yes")[:2] == (0, [["sudo", "-n", *c] for c in removal])
+    assert door("--remove")[:2] == (0, [["sudo", *c] for c in removal])
+    sudo_code[0] = 1
+    code, asked, out = door("--remove", "--yes")
+    assert (code, asked) == (1, [["sudo", "-n", *removal[0]]])
+    assert "still holds port" in out
+    sudo_code[0] = 0
+
+    NodeSettings.write_value(LOCAL_ONLY_SETTING, True)
+    code, asked, out = door("--close-model-port")
+    assert (code, asked) == (0, [])
+    assert "closed to the network already" in out
+    code, asked, out = door()
+    assert (code, asked) == (0, [])
+    assert "Door:       open" in out
+    unreachable[0] = "connection refused"
+    code, asked, out = door("--close-model-port")
+    assert (code, asked) == (1, [])
+    assert "stays open" in out
+    code, asked, out = door()
+    assert (code, asked) == (1, [])
+    assert "closed (connection refused)" in out
+
+
+def test_remote_remove_purge_and_yes_flags_reach_the_command(monkeypatch, tmp_path, capsys):
+    """`remote remove` runs the real removal in a temporary home.
+
+    Only ssh, systemctl, docker and the typed answer are stood in for.
+    """
+    from dreamference.remote.remote_box import REMOVED_MARK
+    from dreamference.remote.remote_settings import RemoteSettings
+
+    ran, asked, answer, ssh_code = [], [], ["n"], [0]
+
+    def run(argv, *args, **kwargs):
+        ran.append(list(argv))
+        if argv[0] == "ssh":
+            return subprocess.CompletedProcess(argv, ssh_code[0], REMOVED_MARK.encode(), b"gone")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("builtins.input", lambda question: asked.append(question) or answer[0])
+    folder = RemoteSettings.folder()
+    assert Path.home() in folder.parents  # the temporary home of conftest, never a real one
+    record = {"dns_name": "box.example.org", "ssh": "admin@spare-box"}
+    other = folder.parent / "keep-me"
+
+    def remove(*flags):
+        RemoteSettings.write(record)
+        other.write_text("mine")
+        ran.clear()
+        asked.clear()
+        capsys.readouterr()
+        return _go(tmp_path, "remote", "remove", *flags), capsys.readouterr().out
+
+    def programs():
+        return {argv[0] for argv in ran}
+
+    code, out = remove()
+    assert (code, len(asked), programs()) == (1, 1, set())
+    assert "Nothing changed." in out and RemoteSettings.read() == record
+    answer[0] = "y"
+    assert remove()[0] == 0
+    assert len(asked) == 1 and "ssh" in programs()
+
+    code, out = remove("--yes")
+    assert (code, asked) == (0, [])
+    assert [a[-2] for a in ran if a[0] == "ssh"] == ["admin@spare-box"]
+    assert "docker" not in programs()
+    assert RemoteSettings.read() == record
+    assert "are kept" in out
+
+    code, out = remove("--purge", "--yes")
+    assert (code, asked) == (0, [])
+    assert "docker" in programs()
+    assert not folder.exists() and other.read_text() == "mine"
+    assert "CA and enrolments included" in out
+
+    ssh_code[0] = 255
+    assert remove("--yes")[0] == 1
+    assert remove("--purge", "--yes")[0] == 1
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the fake launcher is a shell script")
@@ -740,3 +937,266 @@ def test_codex_start_runs_the_launcher_and_returns_its_failure(
     shown = capfd.readouterr().out
     assert ("daemon started" in shown) == (daemon_code == 0)
     assert (f"did not start (exit code {daemon_code})" in shown) == (daemon_code != 0)
+
+
+def test_host_check_reports_and_setup_applies_against_a_fake_system_root(  # noqa: PLR0915
+    monkeypatch, tmp_path, capsys
+):
+    """`host check` and `host setup --yes` run the real HostSafetySetup.
+
+    The checks read a fake system root, and setup's root commands are executed by a fake
+    sudo that writes into it.
+    """
+    import os
+    import subprocess
+
+    from dreamference.config import airgapped_resolver
+    from dreamference.runner import clean_browser_installer
+    from dreamference.vllm_server import (
+        host_safety_setup,
+        sandbox_prerequisite,
+        vllm_server_manager,
+    )
+
+    root = tmp_path / "root"
+    (root / "etc/sysctl.d").mkdir(parents=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_sudo = bin_dir / "sudo"
+
+    # A machine that needs exactly one thing fixed: an emergency memory reserve below the floor.
+    wanted = 262144
+    (root / "proc/sys/vm").mkdir(parents=True)
+    (root / "proc/sys/vm/min_free_kbytes").write_text("4096\n")
+    (root / "proc/sys/vm/watermark_scale_factor").write_text(
+        str(vllm_server_manager.WATERMARK_SCALE_FACTOR) + "\n"
+    )
+
+    # The real PATH is kept but emptied of host tools: nothing but `sudo` resolves, and it only
+    # resolves through the fake sudo, so `passwordless_sudo()` and every fix command go through it.
+    empty_bin = tmp_path / "emptybin"
+    empty_bin.mkdir()
+    monkeypatch.setattr(
+        host_safety_setup.shutil,
+        "which",
+        lambda name, path=None: str(fake_sudo) if name == "sudo" else None,
+    )
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{empty_bin}")
+
+    def fake_sysctl_int(name):
+        try:
+            return int((root / "proc/sys" / name.replace(".", "/")).read_text().strip())
+        except (OSError, ValueError):
+            return None
+
+    monkeypatch.setattr(
+        vllm_server_manager.VLLMServerManager, "_sysctl_int", staticmethod(fake_sysctl_int)
+    )
+    monkeypatch.setattr(
+        vllm_server_manager.VLLMServerManager,
+        "min_free_kbytes",
+        classmethod(lambda cls: wanted),
+    )
+
+    # No tools installed, and no real process or socket to mislead the other steps.
+    monkeypatch.setattr(
+        vllm_server_manager.VLLMServerManager,
+        "_process_argv",
+        classmethod(lambda cls, name: None),
+    )
+    # No OOM handler runs on this machine, and it has no disk-backed swap.
+    monkeypatch.setattr(
+        vllm_server_manager.VLLMServerManager,
+        "_unit_is_active",
+        staticmethod(lambda unit: False),
+    )
+    monkeypatch.setattr(
+        vllm_server_manager.VLLMServerManager,
+        "_swap_total_gb",
+        staticmethod(lambda: 0.0),
+    )
+    monkeypatch.setattr(
+        host_safety_setup.HostSafetySetup, "_may_use_docker", classmethod(lambda cls: True)
+    )
+    monkeypatch.setattr(
+        host_safety_setup.HostSafetySetup, "swap_areas", classmethod(lambda cls: [])
+    )
+    monkeypatch.setattr(
+        host_safety_setup.HostSafetySetup, "sandbox_works", classmethod(lambda cls: None)
+    )
+    monkeypatch.setattr(
+        sandbox_prerequisite.SandboxPrerequisite, "fix_commands", classmethod(lambda cls: None)
+    )
+    monkeypatch.setattr(
+        clean_browser_installer.CleanBrowserInstaller,
+        "linux_apparmor_step",
+        classmethod(lambda cls: None),
+    )
+    monkeypatch.setattr(
+        airgapped_resolver.AirgappedResolver,
+        "node_is_airgapped",
+        classmethod(lambda cls: False),
+    )
+    # The fake sudo answers `sudo -n true` with exit 0, so `root_mode` picks `sudo -n`.
+    monkeypatch.setattr(
+        host_safety_setup.HostSafetySetup,
+        "passwordless_sudo",
+        classmethod(lambda cls: True),
+    )
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+
+    # `host check` reports the one failing item and changes nothing.
+    assert _go(tmp_path, "host", "check") == 1
+    out = capsys.readouterr().out
+    assert "Host setup:" in out
+    assert "thing(s) to fix" in out
+    assert f"set vm.min_free_kbytes={wanted}" in out
+    assert not (root / "etc/sysctl.d/99-dreamference.conf").exists()
+
+    # The fake sudo records the argv it is asked to run, then applies the sysctl into the fake root.
+    log = tmp_path / "sudo.log"
+
+    def _apply_sysctl(argv):
+        """Apply `sysctl -w key=value` into the fake root."""
+        rest = argv[2:] if argv[:2] == ["sudo", "-n"] else argv
+        if rest[:2] == ["sysctl", "-w"] and len(rest) >= 3:
+            key, val = rest[2].split("=", 1)
+            (root / "proc/sys" / key.replace(".", "/")).write_text(val + "\n")
+            return True
+        return False
+
+    def _apply_sysctl_conf(argv):
+        """Apply the `sh -c '... echo ... >> /etc/sysctl.d/99-dreamference.conf'` command."""
+        rest = argv[2:] if argv[:2] == ["sudo", "-n"] else argv
+        if rest[:2] != ["sh", "-c"] or len(rest) < 3:
+            return False
+        cmd = rest[2]
+        if "99-dreamference.conf" not in cmd or "echo" not in cmd:
+            return False
+        conf = root / "etc/sysctl.d/99-dreamference.conf"
+        line = cmd.split("echo '", 1)[-1].rsplit("'", 1)[0]
+        existing = conf.read_text() if conf.exists() else ""
+        if line not in existing:
+            conf.write_text(existing + line + "\n")
+        return True
+
+    def fake_run(argv, **kwargs):
+        with log.open("a") as handle:
+            handle.write(" ".join(argv) + "\n")
+        _apply_sysctl(argv)
+        _apply_sysctl_conf(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(host_safety_setup.subprocess, "run", fake_run)
+
+    # `host setup --yes` runs the fixes through the fake sudo and leaves the machine passing.
+    # `--yes` reaches the real setup: without it a password prompt could stop an unattended install.
+    real_setup = host_safety_setup.HostSafetySetup.setup
+    waits_for_nobody = []
+    monkeypatch.setattr(
+        host_safety_setup.HostSafetySetup,
+        "setup",
+        classmethod(lambda cls, yes=False: waits_for_nobody.append(yes) or real_setup(yes=yes)),
+    )
+    setup_code = _go(tmp_path, "host", "setup", "--yes")
+    assert waits_for_nobody == [True]
+    setup_out = capsys.readouterr().out
+    assert "install sysstat" in setup_out
+    assert "sysctl -w vm.min_free_kbytes" in setup_out
+    assert (root / "etc/sysctl.d/99-dreamference.conf").read_text().splitlines() == [
+        f"vm.min_free_kbytes={wanted}"
+    ]
+    assert (root / "proc/sys/vm/min_free_kbytes").read_text().strip() == str(wanted)
+    assert any("sysctl -w vm.min_free_kbytes=" in line for line in log.read_text().splitlines())
+    # The fake sudo cannot install packages or create swap, so some items remain: exit 1.
+    assert setup_code == 1
+
+
+def test_searxng_status_reports_each_engine_state_from_the_container(monkeypatch, tmp_path, capsys):
+    import io
+    import json
+    import subprocess
+    from datetime import UTC, datetime, timedelta
+
+    from dreamference.chat import searxng_status
+
+    config = {
+        "engines": [
+            {"name": "brave", "enabled": True, "categories": ["general", "web"]},
+            {"name": "duckduckgo web", "enabled": True, "categories": ["general", "web"]},
+            {"name": "wikipedia", "enabled": False, "categories": ["general"]},
+        ]
+    }
+
+    def fake_urlopen(url, **_kw):
+        assert url == "http://127.0.0.1:8888/config"
+        return io.BytesIO(json.dumps(config).encode())
+
+    def fake_run(cmd, **_kw):
+        if cmd[:2] == ["docker", "inspect"]:
+            assert cmd[2] == "dreamference-searxng"
+            assert cmd[3:] == ["--format", "{{.State.Running}} {{.State.StartedAt}}"]
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="true 2026-12-24T00:00:00Z", stderr=""
+            )
+        if cmd[:3] == ["docker", "logs", "--timestamps"]:
+            assert cmd[4] == "2026-12-24T00:00:00Z"
+            assert cmd[-1] == "dreamference-searxng"
+            at = datetime.now(UTC) - timedelta(seconds=60)
+            stamp = at.strftime("%Y-%m-%dT%H:%M:%S") + "Z"
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=(
+                    f"{stamp} {stamp} "
+                    "WARNING:searx.engines.duckduckgo web: CAPTCHA hit "
+                    "(suspended_time=900)\n"
+                ),
+                stderr="",
+            )
+        raise AssertionError(f"unexpected docker command: {cmd}")
+
+    # A Mac asks launchd instead of Docker.
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(
+        searxng_status, "subprocess", type("S", (), {"run": staticmethod(fake_run)})
+    )
+    monkeypatch.setattr(searxng_status.urllib.request, "urlopen", fake_urlopen)
+    code = _go(tmp_path, "searxng", "status")
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "SearXNG at http://127.0.0.1:8888, general search engines:" in out
+    assert "✅ brave" in out and "ok" in out.split("brave")[1]
+    assert "⏸️  duckduckgo web" in out and "suspended" in out.split("duckduckgo web")[1]
+    assert "·  wikipedia" in out and "off" in out
+    assert "No web engine is answering" not in out
+
+
+def test_node_certificates_flags_reach_the_handler(monkeypatch, tmp_path):
+    """`node certificates --renew/--replace-primary` pass the flags to the renewal it runs."""
+    from dreamference.node import node_certificate
+
+    seen = []
+    monkeypatch.setattr(
+        node_certificate.NodeCertificate,
+        "is_primary",
+        classmethod(lambda cls: True),
+    )
+    monkeypatch.setattr(
+        node_certificate.NodeCertificate,
+        "renew_all",
+        classmethod(lambda cls, **kw: seen.append(("renew_all", kw)) or []),
+    )
+    monkeypatch.setattr(
+        node_certificate.NodeCertificate,
+        "replace_primary",
+        classmethod(lambda cls, **kw: seen.append(("replace_primary", kw)) or []),
+    )
+    timer = importlib.import_module("dreamference.node.cluster_certificate_timer")
+    monkeypatch.setattr(timer.ClusterCertificateTimer, "install", classmethod(lambda cls: True))
+    monkeypatch.setattr(node_certificate.NodeCertificate, "lines", classmethod(lambda cls: []))
+
+    assert _go(tmp_path, "node", "certificates", "--renew") == 0
+    assert _go(tmp_path, "node", "certificates", "--replace-primary") == 0
+    assert seen == [("renew_all", {}), ("replace_primary", {})]

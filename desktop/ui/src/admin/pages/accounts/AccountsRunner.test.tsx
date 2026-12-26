@@ -4,8 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { confirm, press, type, until } from "../../pageControls";
-import { findPython, startPythonAdmin, type PythonAdmin } from "../../pythonAdmin";
+import { confirm, press, type, until } from "../../pageControls.testkit";
+import { findPython, startPythonAdmin, type PythonAdmin } from "../../pythonAdmin.testkit";
 import type { NodeInfo, Session } from "../../transport";
 import { AccountsPage } from "./AccountsPage";
 

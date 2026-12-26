@@ -9,7 +9,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from dreamference.chat import speech_native
+from dreamference.chat import sidecar_http_server, speech_native
+from dreamference.chat.sidecar_http_server import SidecarHTTPServer
 from dreamference.chat.speech_native import launchd_plist, make_server, parse_multipart
 
 
@@ -127,3 +128,59 @@ def test_main_serves_on_the_given_port_closes_and_survives_ctrl_c(monkeypatch, t
     assert speech_native.main(["--port", "9123", "--model-dir", model_dir]) == 0
     made.assert_called_once_with(("model", model_dir), port=9123)
     server.server_close.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: 1000000",
+        POST + "\r\nContent-Length: 2\r\nContent-Length: 1000000",
+        POST + "\r\nTransfer-Encoding: chunked",
+    ],
+    ids=["larger-than-64k", "two-lengths", "chunked"],
+)
+def test_a_refused_body_is_read_before_the_close(monkeypatch, head):
+    # bug #3810: a refusal closed on unread bytes resets the connection, and the answer is lost.
+    unread: list[bytes] = []
+    closed = threading.Event()
+    close = SidecarHTTPServer.shutdown_request
+
+    def recording_close(server, request):
+        try:
+            request.setblocking(False)
+            unread.append(request.recv(1, socket.MSG_PEEK))
+        except OSError:
+            unread.append(b"")
+        close(server, request)
+        closed.set()
+
+    monkeypatch.setattr(SidecarHTTPServer, "shutdown_request", recording_close)
+    server = make_server(Mock(), port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with socket.create_connection(server.server_address, timeout=5) as sock:
+            sock.sendall(head.encode() + b"\r\n\r\n" + b"x" * 1000000)
+            sock.shutdown(socket.SHUT_WR)
+            data = b""
+            while chunk := sock.recv(65536):
+                data += chunk
+        assert data.startswith((b"HTTP/1.1 400", b"HTTP/1.1 404"))
+        assert closed.wait(3)
+        assert unread == [b""], "the refused request was closed with bytes unread"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_refused_upload_still_in_flight_does_not_hold_the_sidecar(base_port, monkeypatch):
+    # bug #3810: the next request is admitted while a refused one's rest is still being dropped.
+    monkeypatch.setattr(sidecar_http_server, "DRAIN_SECONDS", 3.0)
+    port = base_port(Mock())
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as slow:
+        slow.sendall(b"POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: 1000000\r\n\r\n")
+        data = b""
+        while chunk := slow.recv(65536):
+            data += chunk
+        assert data.startswith(b"HTTP/1.1 404")
+        status, _ = raw(port, "GET /health HTTP/1.1\r\nHost: x")
+        assert status == 200

@@ -10,6 +10,7 @@ containers, networks, volumes, services and listeners are small files under $FAK
 import os
 import re
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -715,6 +716,11 @@ UNDONE = (
 FINISHED = ("stop", "remove", "tidy", "quick")  # the smoke is over: its clean-up goes on to the end
 
 
+def _default_signals() -> None:
+    for number in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+        signal.signal(number, signal.SIG_DFL)
+
+
 @linux_only
 @pytest.mark.parametrize("to", ["pid", "group"])
 @pytest.mark.parametrize("name", ["INT", "TERM", "HUP"])
@@ -735,6 +741,9 @@ def test_a_signal_at_any_stage_leaves_nothing_behind(box, stage, name, to):
         timeout=60,
         check=False,
         start_new_session=True,
+        # nohup or a background shell hands pytest INT/HUP as ignored, and a shell cannot trap a
+        # signal that was ignored when it started: the box's shell gets the default again (#3454).
+        preexec_fn=_default_signals,
     )
     # A step that outlived the check still holds the lock: what it leaves counts too.
     subprocess.run(["flock", "-w", "30", str(lock), "true"], check=True)

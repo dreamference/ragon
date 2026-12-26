@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { findPython, pythonCandidates, runnerEnv, stopChild } from "./pythonAdmin";
+import { findPython, pythonCandidates, runnerEnv, stopChild } from "./pythonAdmin.testkit";
 
 let root = "";
 
@@ -96,6 +96,11 @@ describe("runnerEnv (#3779)", () => {
 
   it("matches Windows names whatever their case", () => {
     expect(runnerEnv({ SYSTEMROOT: "C:\\W" } as NodeJS.ProcessEnv, home, "win32").SYSTEMROOT).toBe("C:\\W");
+    const mixed = runnerEnv({ Path: "C:\\Python" } as NodeJS.ProcessEnv, home, "win32");
+    expect(mixed.PATH).toBe("C:\\Python");
+    expect(Object.keys(mixed).filter((key) => key.toLowerCase() === "path")).toEqual(["PATH"]);
+    // Elsewhere `Path` is another variable.
+    expect(runnerEnv({ Path: "/elsewhere" } as NodeJS.ProcessEnv, home, "linux").PATH).toBe("");
   });
 
   it("never lets the person's own setup through, on any platform", () => {
