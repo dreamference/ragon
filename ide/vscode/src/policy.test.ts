@@ -253,7 +253,8 @@ describe("the extension's policy", () => {
     const listed = (...changes: { path: string; kind: object }[]) => ({ changes: changes.map(({ path: name, kind }) => ({ path: name, kind })) });
     const folder = { method: "thread/started", params: { thread: { id: "t", cwd: "/w" } } };
     const told = (...frames: object[]) => {
-      const filter = new PolicyFilter();
+      // Its folder is one of Linux and macOS, on whatever system the tests run.
+      const filter = new PolicyFilter(undefined, "linux");
       filter.fromServer(JSON.stringify(folder));
       for (const frame of frames) expect(filter.fromServer(JSON.stringify(frame))).toHaveProperty("deliver");
       return filter;
