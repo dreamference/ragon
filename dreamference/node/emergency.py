@@ -28,7 +28,6 @@ import json
 import os
 import platform
 import secrets
-import shutil
 import socket
 import stat
 import subprocess
@@ -131,12 +130,10 @@ def _gate_down(host: str, node_id: str) -> bool:
 
 
 def _admin_argv(*args: str) -> list[str]:
-    """`ragon-admin <args>`: the user's install (as `ragon web` runs it), else the one on PATH."""
-    installed = Path("~/.local/bin/ragon-admin").expanduser()
-    program = (
-        str(installed) if installed.exists() else (shutil.which("ragon-admin") or "ragon-admin")
-    )
-    return [program, *args]
+    """`ragon-admin <args>` by the path of this node's own program: PATH may not name it."""
+    from dreamference.node.node_serve import NodeServe
+
+    return [NodeServe.admin_executable(), *args]
 
 
 def _spawn_detached(argv: list[str]) -> None:
