@@ -59,9 +59,11 @@ class Window {
   }
 
   /** Starts a chat in `cwd` as Work does for a first message that names the browser, and says `text` in it. */
-  async newChat(cwd: string, text: string): Promise<void> {
+  async newChat(cwd: string, text: string): Promise<string> {
     const started = await this.ask("thread/start", { cwd, model: "stub-model", browserUse: true });
-    await this.ask("turn/start", { threadId: started.result!.thread!.id, input: [{ type: "text", text, text_elements: [] }] });
+    const threadId = started.result!.thread!.id!;
+    await this.ask("turn/start", { threadId, input: [{ type: "text", text, text_elements: [] }] });
+    return threadId;
   }
 }
 
@@ -122,10 +124,12 @@ describe.skipIf(!ragon)("the browser mention with several app-servers in one hom
 
   /** Whether the model is offered the browser's tools in a new chat of `window` that names the browser. */
   async function offered(window: Window, work: string, text: string): Promise<boolean> {
-    await window.newChat(work, text);
+    const thread = await window.newChat(work, text);
     const request = () => node.requests.find((body) => JSON.stringify((body.input as unknown[] | undefined)?.at(-1) ?? "").includes(text) && Array.isArray(body.tools) && body.tools.length > 0);
     await expect.poll(() => request() !== undefined, { timeout: 60_000 }).toBe(true);
-    return (request()!.tools as { name?: string }[]).some((tool) => tool.name === "browser_open");
+    const has = (request()!.tools as { name?: string }[]).some((tool) => tool.name === "browser_open");
+    expect(window.server.browserStatus().chats.includes(thread), "what the window is told of this chat").toBe(has);
+    return has;
   }
 
   it("stays with the first window when an editor starts a server after it", () => inHome(true, async (work) => {
@@ -150,6 +154,14 @@ describe.skipIf(!ragon)("the browser mention with several app-servers in one hom
     for (const [at, window] of both.entries()) {
       expect(await offered(window, work, `@Browser together ${at}`), `window ${at}`).toBe(DRIVES);
     }
+  }), 180_000);
+
+  it("is gone, and not claimed, once the server's record is", () => inHome(true, async (work) => {
+    const window = await desktop();
+    expect(await offered(window, work, "@Browser with the record")).toBe(DRIVES);
+    fs.rmSync(path.join(process.env.CODEX_HOME!, "browser"), { recursive: true, force: true });
+    expect(await offered(window, work, "@Browser without it")).toBe(false);
+    expect(window.server.browserStatus()).toMatchObject({ switchable: null, firstRun: null });
   }), 180_000);
 
   it("is in no window while its switch is off", () => inHome(false, async (work) => {

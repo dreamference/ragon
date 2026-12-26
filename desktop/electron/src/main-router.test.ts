@@ -639,6 +639,7 @@ const cases = {
       expect(desktop.execFile).toHaveBeenCalledWith(executable, ["advise", "--status"], expect.objectContaining(ofChat(home)), expect.any(Function));
     })];
   },
+  "work/browser-status": () => [{}, value({ switchable: null, firstRun: null, chats: [] })],
   "work/advise": ({ home }) => {
     const executable = stubRagon(home, [["advise", "fixture"], "fixture answer\n"]);
     return [{ question: "fixture", cwd: home, thread }, value({ ok: true, text: "fixture answer" }, () => {
