@@ -919,6 +919,54 @@ fn heartbeats_never_run_two_at_once_on_same_thread_or_mid_turn_thread() {
     );
 }
 
+/// What `launchctl print gui/<uid>` exits with when the account has no screen login session.
+const LAUNCHD_NO_GUI_DOMAIN: Option<i32> = Some(125);
+
+/// Whether `launchctl print gui/<uid>` found an active GUI login session (`Ok(true)`), a headless
+/// Mac with no `gui/<uid>` domain (`Ok(false)` on exit 125), or an unexpected failure (`Err`).
+/// macOS refuses non-root `launchctl bootstrap user/<uid>` and `launchctl load` (exit 5), so a
+/// user LaunchAgent can be registered only when `gui/<uid>` exists (tracker #2710).
+fn launchd_gui_domain_ready(
+    domain: &str,
+    success: bool,
+    code: Option<i32>,
+    stderr: &str,
+) -> Result<bool, String> {
+    if success {
+        return Ok(true);
+    }
+    if code == LAUNCHD_NO_GUI_DOMAIN {
+        return Ok(false);
+    }
+    Err(format!(
+        "launchctl print {domain} failed (code {code:?}): {}",
+        stderr.trim()
+    ))
+}
+
+#[test]
+fn launchd_gui_domain_probe_skips_only_when_no_gui_session_exists() {
+    assert_eq!(launchd_gui_domain_ready("gui/501", true, Some(0), ""), Ok(true));
+    assert_eq!(
+        launchd_gui_domain_ready(
+            "gui/501",
+            false,
+            Some(125),
+            "Could not print domain: 125: Domain does not support specified action\n",
+        ),
+        Ok(false),
+    );
+    for (code, stderr) in [
+        (Some(1), "Operation not permitted\n"),
+        (Some(5), "Input/output error\n"),
+        (Some(113), "Could not find service\n"),
+        (None, "terminated by signal\n"),
+    ] {
+        let err = launchd_gui_domain_ready("gui/501", false, code, stderr).unwrap_err();
+        assert!(err.contains("gui/501"), "{err}");
+    }
+}
+
 /// Pieces of [`macos_launchd_registration_records_one_run`]. Everything lives in a private home and
 /// under a launchd label no installation has.
 #[cfg(target_os = "macos")]
@@ -966,19 +1014,34 @@ done
 
     impl Job {
         /// Loads `plist` (kept in the private home, never in `~/Library/LaunchAgents`, so nothing
-        /// is left after a logout even when the test process is killed).
-        pub fn load(label: &str, plist: &Path) -> Job {
+        /// is left after a logout even when the test process is killed), or returns `None` when
+        /// this Mac has no `gui/<uid>` screen login session (headless SSH, tracker #2710).
+        pub fn load(label: &str, plist: &Path) -> Option<Job> {
             // SAFETY: getuid has no preconditions and cannot fail.
             let domain = format!("gui/{}", unsafe { libc::getuid() });
             let session = launchctl(&["print", &domain]);
-            assert!(session.status.success(), "the test user must be signed in on this Mac's screen: {session:?}");
+            let stderr = String::from_utf8_lossy(&session.stderr);
+            if !super::launchd_gui_domain_ready(
+                &domain,
+                session.status.success(),
+                session.status.code(),
+                &stderr,
+            )
+            .unwrap_or_else(|err| panic!("{err}: {session:?}"))
+            {
+                eprintln!(
+                    "skipped: no {domain} GUI login session on this headless Mac ({})",
+                    stderr.trim()
+                );
+                return None;
+            }
             let target = format!("{domain}/{label}");
             assert_eq!(launchctl(&["print", &target]).status.code(), NOT_LOADED, "{target} is already loaded");
             eprintln!("registering {target}; by hand: launchctl bootout {target}");
             let job = Job { target };
             let loaded = launchctl(&["bootstrap", &domain, plist.to_str().unwrap()]);
             assert!(loaded.status.success(), "{loaded:?}");
-            job
+            Some(job)
         }
 
         fn unload(&self) -> bool {
@@ -1052,7 +1115,9 @@ done
 
 /// The agent `ragon automations enable` writes, registered with the real launchd: the scheduler it
 /// starts fires an every-minute automation and the real runner records the run (tracker #294).
-/// Only the label differs, and `ragon app-server` and the model are stand-ins.
+/// Only the label differs, and `ragon app-server` and the model are stand-ins. On a headless SSH
+/// Mac with no `gui/<uid>` screen session, it checks the runner build, plist and store setup and
+/// skips the `gui/<uid>` bootstrap cleanly (tracker #2710).
 ///
 /// It turns red when the registration breaks (drop the `CODEX_HOME` pair from `PLIST_TEMPLATE` in
 /// src/service.rs) and when the runner does (drop `.arg(&record.run_id)` in `HostMachine::start`,
@@ -1093,7 +1158,12 @@ fn macos_launchd_registration_records_one_run() {
     let product = format!("<string>{LAUNCHD_LABEL}</string>");
     assert_eq!(plist.matches(&product).count(), 1, "{plist}");
     let plist = plist.replace(&product, &format!("<string>{label}</string>"));
-    std::fs::write(path("smoke.plist"), plist).unwrap();
+    std::fs::write(path("smoke.plist"), &plist).unwrap();
+    let lint = std::process::Command::new("/usr/bin/plutil")
+        .args(["-lint", "-s", &path("smoke.plist")])
+        .output()
+        .unwrap();
+    assert!(lint.status.success(), "{lint:?}\n{plist}");
 
     let created_ms = now_ms();
     let file = AutomationFile::new(
@@ -1116,7 +1186,9 @@ fn macos_launchd_registration_records_one_run() {
     .unwrap();
     store.create(&file, None).unwrap();
 
-    let job = launchd_smoke::Job::load(&label, &home.path().join("smoke.plist"));
+    let Some(job) = launchd_smoke::Job::load(&label, &home.path().join("smoke.plist")) else {
+        return;
+    };
     // The first due time is at most a minute away; the rest is for a slow machine.
     let deadline = Instant::now() + Duration::from_secs(150);
     let runs = loop {
