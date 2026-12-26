@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from psi_threads import running
+from psi_threads import running, write_record
 
 from dreamference.vllm_server import psi_watchdog, unwaited_thread
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
@@ -337,6 +337,7 @@ def test_the_guard_process_kills_in_time_when_nothing_answers(tmp_path, full_pip
     # The unit's own process, with a full journal pipe, a trip file that cannot be opened, an
     # inbox command that hangs and a container service that accepts and never answers.
     os.mkfifo(_trip_file(tmp_path))
+    write_record("9a" * 32, "test-container", tmp_path)
     tools = tmp_path / "bin"
     tools.mkdir()
     scripts = {
@@ -434,7 +435,7 @@ def bound(guard):  # As after a healthy minute.
     return begin(guard)
 
 psi_watchdog.MemoryPressureWatchdog.start = bound
-psi_watchdog.MemoryPressureWatchdog._resolve = lambda guard, asked: None
+psi_watchdog.MemoryPressureWatchdog._resolve = lambda *_: None
 if case == "lost":
     psi_watchdog.MemoryPressureWatchdog._run = lambda guard: None
 raise SystemExit(psi_watchdog.main(["stand-in"]))
@@ -515,7 +516,7 @@ STEP_LIMIT_S, IDLE_S = 5.0, 2.0
 psi_watchdog.read_memory_pressure_full = lambda: (0.0, 0.0)
 psi_watchdog.SAMPLER_CHECK_S = 0.05
 guard = psi_watchdog.MemoryPressureWatchdog
-guard._resolve = lambda watchdog, asked: None
+guard._resolve = lambda *_: None
 start, steps = guard.start, []
 
 
@@ -777,7 +778,7 @@ def attempt(skip):
     sent = []
     guard = psi_watchdog.MemoryPressureWatchdog("stand-in", sample_interval_s=0.01)
     guard._unclaimed = {name: lambda line, name=name: sent.append(name) for name in guard._unclaimed}
-    guard._resolve = lambda asked: None
+    guard._resolve = lambda *_: None
     guard._container_id = "container-id"
     guard._kill = lambda: True
     if sys.argv[1] == "reports":
@@ -928,7 +929,7 @@ def test_a_fallback_kill_that_hangs_does_not_hide_the_trip(monkeypatch, tmp_path
 def test_the_report_threads_end_with_a_watchdog_that_never_fired(monkeypatch):
     monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 0.0))
     watchdog = MemoryPressureWatchdog("test-container", sample_interval_s=0.01)
-    monkeypatch.setattr(watchdog, "_resolve", lambda asked: None)
+    monkeypatch.setattr(watchdog, "_resolve", lambda *_: None)
     assert watchdog.start()
     deadline = time.monotonic() + 10
     while not all(threads := list(watchdog._report_threads.values())) or len(threads) < 3:
