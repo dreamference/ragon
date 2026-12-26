@@ -35,6 +35,7 @@ pub mod machine;
 #[cfg(windows)]
 mod manager;
 mod os;
+mod ours;
 mod outside;
 mod platform;
 mod record;
@@ -154,6 +155,12 @@ pub trait Host {
     /// before the first write: a set-up that cannot be undone would leave its record behind, and a
     /// record stops every update.
     fn can_set_up(&self) -> Result<()>;
+    /// Make the folders of `layout` that are missing. One that was there before is used only if nobody but an
+    /// administrator can have written it and what lies in the state folder; an error says why not. Called
+    /// before anything else is written.
+    fn take_folders(&mut self, layout: &Layout) -> Result<()> {
+        files::create_folders([&layout.state, &layout.generations])
+    }
     /// Put `ragon-rescue` at its fixed path, with what it needs to find this installation. Called before
     /// the first record, because only that program can finish or undo a set-up. Repeatable; the undo
     /// leaves it there, and without a record it does nothing.

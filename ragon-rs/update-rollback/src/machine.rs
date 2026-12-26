@@ -21,7 +21,9 @@ use crate::manager::Control;
 use crate::services::Entries;
 #[cfg(target_os = "linux")]
 use crate::units::{Runs, UnitFolder, Units, account_of};
-use crate::{Folders, Host, Installed, Launch, Layout, RECORD, Result, fence, files, os, stopping};
+use crate::{
+    Folders, Host, Installed, Launch, Layout, RECORD, Result, fence, files, os, ours, stopping,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -284,6 +286,31 @@ impl<'a> Machine<'a> {
         }
     }
 
+    fn folders_of<'b>(&'b self, layout: &'b Layout) -> [&'b PathBuf; 4] {
+        [
+            &self.folders.state,
+            &self.folders.generations,
+            &layout.state,
+            &layout.generations,
+        ]
+    }
+
+    /// Whether everything that lies in the folders of `layout` already may be used. Changes nothing.
+    fn check_folders(&self, layout: &Layout) -> Result<()> {
+        for folder in self.folders_of(layout) {
+            if !files::is_gone(folder) {
+                (self.trusted)(folder).map_err(|why| not_taken(folder, &why))?;
+            }
+        }
+        ours::check(&layout.state, &self.trusted).map_err(|why| not_taken(&layout.state, &why))
+    }
+
+    /// What is written down about the services was written by us. Asked before it is read or added to.
+    fn own_services(&self) -> Result<()> {
+        let state = self.place.layout(self.folders).state;
+        ours::check(&state.join("services"), &self.trusted)
+    }
+
     fn with_job<T>(&self, work: impl FnOnce(&Job) -> Result<T>) -> Result<T> {
         #[cfg(target_os = "linux")]
         if self.has_units() {
@@ -321,6 +348,14 @@ impl<'a> Machine<'a> {
         }
         self.with_job(|job| job.remove())
     }
+}
+
+/// Why the set-up does not use a folder that was there before it.
+fn not_taken(folder: &Path, why: &str) -> String {
+    format!(
+        "The folder {} was there before, and it is not used: {why}. See what is in it and move it away, then set update rollback up again. Nothing was changed.",
+        folder.display()
+    )
 }
 
 /// What is done with the starts of all services.
@@ -389,6 +424,7 @@ impl Machine<'_> {
         let Some(data) = &self.docker else {
             return Ok(());
         };
+        self.own_notes()?;
         let account = self.units.iter().find_map(|folder| match &folder.runs {
             Runs::Account(account) => Some(&*account.name),
             _ => None,
@@ -399,6 +435,15 @@ impl Machine<'_> {
             self.with_unit(unit, |job| job.enable())?;
         }
         Ok(())
+    }
+
+    /// What is written down about the containers was written by us.
+    #[cfg(target_os = "linux")]
+    fn own_notes(&self) -> Result<()> {
+        let state = self.place.layout(self.folders).state;
+        containers::NOTES
+            .iter()
+            .try_for_each(|name| ours::check(&state.join(name), &self.trusted))
     }
 
     /// Asked of systemd: to ask `docker` would start Docker, and wait for it.
@@ -440,6 +485,7 @@ impl Machine<'_> {
         let Some(data) = &self.docker else {
             return Ok(());
         };
+        self.own_notes()?;
         let layout = self.place.layout(self.folders);
         if layout.record().exists() {
             let may = || crate::entry(&layout).map(|_| ());
@@ -462,6 +508,7 @@ impl Machine<'_> {
     }
 
     fn starts(&self, what: Starts) -> Result<()> {
+        self.own_services()?;
         let layout = &self.place.layout(self.folders);
         let rescue = &self.folders.rescue();
         #[cfg(target_os = "linux")]
@@ -502,6 +549,7 @@ impl Machine<'_> {
 #[cfg(windows)]
 impl Machine<'_> {
     fn starts(&self, what: Starts) -> Result<()> {
+        self.own_services()?;
         let layout = &self.place.layout(self.folders);
         let rescue = &self.folders.rescue();
         let entries = self.entries(layout, rescue);
@@ -532,6 +580,7 @@ impl Machine<'_> {
 
     /// Work with the services.
     fn with_services<T>(&self, work: impl FnOnce(&Control) -> Result<T>) -> Result<T> {
+        self.own_services()?;
         let layout = &self.place.layout(self.folders);
         work(&Control {
             layout,
@@ -563,6 +612,7 @@ impl Machine<'_> {
         if !self.has_control() {
             return unknown();
         }
+        self.own_services()?;
         let layout = &self.place.layout(self.folders);
         work(&Control {
             layout,
@@ -649,6 +699,7 @@ impl Host for Machine<'_> {
                 "This version cannot set update rollback up yet: it lacks {MISSING}. Nothing was changed."
             ));
         }
+        self.check_folders(&self.place.layout(self.folders))?;
         self.starts(Starts::Check)?;
         #[cfg(unix)]
         self.containers(Starts::Check)?;
@@ -661,17 +712,19 @@ impl Host for Machine<'_> {
         self.rules.all()?;
         Ok(())
     }
-    fn prepare_rescue(&mut self, layout: &Layout) -> Result<()> {
-        // Whoever can write here decides what runs at boot with every right.
-        for folder in [
-            &self.folders.state,
-            &self.folders.generations,
-            &layout.state,
-            &layout.generations,
-        ] {
+    /// Whoever can write here decides what runs at boot with every right.
+    fn take_folders(&mut self, layout: &Layout) -> Result<()> {
+        self.check_folders(layout)?;
+        for folder in self.folders_of(layout) {
+            files::make_folder(folder).map_err(|error| files::at(folder, error))?;
+            // Again, because somebody can have been faster.
+            (self.trusted)(folder).map_err(|why| not_taken(folder, &why))?;
             os::close_folder(folder).map_err(|error| files::at(folder, error))?;
-            (self.trusted)(folder)?;
         }
+        self.check_folders(layout)
+    }
+    fn prepare_rescue(&mut self, layout: &Layout) -> Result<()> {
+        self.take_folders(layout)?;
         let to = self.folders.rescue();
         // The client's own copy: signed with the release, and checked by whoever installed it.
         let client = self.place.installed.client.as_ref();
@@ -777,7 +830,9 @@ impl Host for Machine<'_> {
     }
     fn open(&mut self) {
         self.admitted = None;
-        stopping::open(&self.place.layout(self.folders));
+        if self.own_services().is_ok() {
+            stopping::open(&self.place.layout(self.folders));
+        }
     }
     fn alert(&mut self, message: &str) {
         eprintln!("⚠️  {message}");

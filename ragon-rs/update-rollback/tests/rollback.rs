@@ -889,3 +889,46 @@ fn only_one_operation_at_a_time() {
     }
     assert_eq!(machine.rollback().unwrap(), Outcome::Done);
 }
+
+/// Tracker #3867: what a user can have written is neither put back nor added to, and nothing stops for it.
+#[test]
+fn a_saved_copy_that_a_user_can_write_is_not_used() {
+    for theirs in ["saved", "saved/0.9.12", "index.json", "saved/0.9.12/0"] {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = updated(root.path());
+        machine.theirs = Some(theirs);
+        machine.log.clear();
+        refuses(&mut machine, &[theirs], Machine::rollback);
+        let source = machine.unpack(N2);
+        refuses(&mut machine, &[theirs], |machine| machine.update(true, N2));
+        fs::remove_dir_all(source).unwrap();
+        assert!(machine.log.is_empty(), "{theirs}: {:?}", machine.log);
+        machine.theirs = None;
+        assert_eq!(machine.rollback().unwrap(), Outcome::Done, "{theirs}");
+    }
+}
+
+/// Tracker #3867: the boot job finishes a rollback that was cut off, and reads the copies again.
+#[test]
+fn an_interrupted_rollback_restores_nothing_that_a_user_can_write() {
+    let root = tempfile::tempdir().unwrap();
+    let other = root.path().join("of somebody else");
+    fs::write(&other, "stays").unwrap();
+    let mut machine = updated(&root.path().join("machine"));
+    crash_when(&mut machine, Machine::rollback, |record| {
+        record.state == State::Held
+    });
+    let index = machine
+        .layout
+        .state
+        .join("saved")
+        .join(N)
+        .join("index.json");
+    let planted = serde_json::json!([{ "path": other, "file": null }]);
+    fs::write(&index, planted.to_string()).unwrap();
+    machine.theirs = Some("saved/0.9.12/index.json");
+    let _ = machine.resume();
+    let kept = fs::read_to_string(&other).expect("the file of somebody else is gone");
+    assert_eq!(kept, "stays");
+    assert_ne!(machine.record().installed.version, N);
+}

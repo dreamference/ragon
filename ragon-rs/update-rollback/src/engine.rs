@@ -1,7 +1,7 @@
 use crate::cli::{by_job, told};
 use crate::files::{self, Change, Launch, Manifest};
 use crate::record::{Attempt, Generation, Operation, Record, State, check_id};
-use crate::{Host, Layout, Result};
+use crate::{Host, Layout, Result, ours};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -165,6 +165,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             ));
         }
         files::manifest(self.layout, &record.installed)?;
+        self.saved_is_ours()?;
         let paths: Vec<PathBuf> = update
             .changes
             .iter()
@@ -193,7 +194,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         paths: &[PathBuf],
     ) -> Result<Generation> {
         files::preallocate(&self.layout.reserve(), self.layout.reserve_bytes)?;
-        files::save(&self.layout.saved(&record.installed.id), paths)?;
+        files::save(&self.saved(&record.installed.id)?, paths)?;
         let target = files::build(
             self.layout,
             update.id,
@@ -331,11 +332,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         };
         let manifest = self.check(&previous, None)?;
         files::manifest(self.layout, &record.installed)?;
-        self.guard_space(
-            0,
-            &files::saved_paths(&self.layout.saved(&previous.id))?,
-            false,
-        )?;
+        self.guard_space(0, &files::saved_paths(&self.saved(&previous.id)?)?, false)?;
         self.host.guards()?;
         self.host.busy()?;
         Ok(Plan {
@@ -428,7 +425,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             asked_by,
         )?;
         let prepared = files::preallocate(&self.layout.reserve(), self.layout.reserve_bytes)
-            .and_then(|()| files::saved_paths(&self.layout.saved(&now.previous.id)))
+            .and_then(|()| files::saved_paths(&self.saved(&now.previous.id)?))
             .and_then(|paths| files::save(&self.layout.saved(&now.installed.id), &paths));
         if let Err(why) = prepared {
             return Err(self.abandon(record, &why));
@@ -501,7 +498,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                     );
                 }
                 let target = target(&record);
-                if let Err(why) = self.check(&target, None) {
+                let checked = self.check(&target, None);
+                if let Err(why) = checked.and_then(|_| self.saved_is_ours()) {
                     return self.go_back(record, &why);
                 }
                 if record.retries == 0 {
@@ -546,8 +544,9 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         let moved = match changes {
             Some(changes) => changes
                 .iter()
-                .try_for_each(|change| files::with_room(&reserve, || files::apply(change))),
-            None => files::with_room(&reserve, || files::restore(&self.layout.saved(&target.id))),
+                .try_for_each(|change| files::with_room(&reserve, || files::apply(change)))
+                .map_err(|error| error.to_string()),
+            None => self.restore(&target.id),
         };
         if let Err(error) = moved {
             let why = format!("a file outside the versions could not be written: {error}");
@@ -625,8 +624,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 &format!("{why}; then the services did not stop: {error}"),
             );
         }
-        let saved = self.layout.saved(&record.installed.id);
-        if let Err(error) = files::with_room(&self.layout.reserve(), || files::restore(&saved)) {
+        if let Err(error) = self.restore(&record.installed.id) {
             return self.repair(
                 record,
                 &format!("{why}; then a saved file could not be restored: {error}"),
@@ -661,8 +659,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 &format!("{why}; then the services did not stop: {error}"),
             );
         }
-        let saved = self.layout.saved(&target.id);
-        if let Err(error) = files::with_room(&self.layout.reserve(), || files::restore(&saved)) {
+        if let Err(error) = self.restore(&target.id) {
             return self.repair(
                 record,
                 &format!("{why}; then a saved file could not be restored: {error}"),
@@ -732,13 +729,34 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         })
     }
 
+    /// Nobody but an administrator can have written the saved copies, or put a folder in their place.
+    fn saved_is_ours(&self) -> Result<()> {
+        let trusted = |path: &Path| self.host.trusted(path);
+        ours::check(&self.layout.state.join("saved"), &trusted)
+    }
+
+    /// Where the copies saved for the version `id` are, for whoever reads or replaces them.
+    fn saved(&self, id: &str) -> Result<PathBuf> {
+        self.saved_is_ours()?;
+        Ok(self.layout.saved(id))
+    }
+
+    /// Put the copies saved for the version `id` back.
+    fn restore(&self, id: &str) -> Result<()> {
+        let saved = self.saved(id)?;
+        files::with_room(&self.layout.reserve(), || files::restore(&saved))
+            .map_err(|error| error.to_string())
+    }
+
     /// Best effort: what cannot be deleted stays listed and is tried again by the next operation.
     pub(crate) fn clean_up(&mut self, record: &mut Record) {
         let _ = std::fs::remove_file(self.layout.reserve());
         let kept = |id: &str| {
             record.installed.id == id || record.previous.as_ref().is_some_and(|old| old.id == id)
         };
-        let saved = std::fs::read_dir(self.layout.state.join("saved"));
+        // Through a link it would be another folder that is emptied.
+        let saved = self.saved_is_ours().ok();
+        let saved = saved.and_then(|()| std::fs::read_dir(self.layout.state.join("saved")).ok());
         for folder in saved.into_iter().flatten().flatten() {
             let previous = record
                 .previous

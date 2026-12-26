@@ -69,7 +69,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     pub fn adopt(&mut self, adopt: &Adopt) -> Result<Outcome> {
         check_id(adopt.id)?;
         self.may_adopt()?;
-        files::create_folders([&self.layout.state, &self.layout.generations])?;
+        self.host.take_folders(self.layout)?;
         let _locks = self.locks()?;
         self.may_adopt()?;
         let mut bytes = 0;

@@ -565,9 +565,6 @@ fn the_real_service_manager_runs_the_version_that_the_record_names() {
         wait_for(|| state(&name).0 == 1);
     };
 
-    for folder in [&folders.state, &folders.generations] {
-        fs::create_dir_all(folder).unwrap();
-    }
     machine().prepare_rescue(&layout).unwrap();
     write_record(&layout, State::Adopting);
     machine().guard_starts(true).unwrap();
@@ -637,4 +634,6 @@ fn the_real_service_manager_runs_the_version_that_the_record_names() {
     fs::remove_file(layout.record()).unwrap();
     start("old ");
     stop();
+    // The lock of the service is still there, and a second set-up takes it.
+    machine().prepare_rescue(&layout).unwrap();
 }

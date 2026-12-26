@@ -53,6 +53,8 @@ pub(crate) const LOCK: &str = "containers.lock";
 const TRIES: &str = "containers.tries";
 /// The same, from the undo of the set-up until the next boot. See [`give_back`].
 const UNDONE: &str = "containers.undone";
+/// What only root writes, and what is done to a container follows from it.
+pub(crate) const NOTES: [&str; 3] = [SAVED, UNDONE, TRIES];
 /// On a container that was made while a record exists: the policy it would have without one.
 const LABEL: &str = "ragon.restart";
 /// In [`SAVED`]: it has the label, and somebody has taken its policy away since.

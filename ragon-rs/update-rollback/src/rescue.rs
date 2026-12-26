@@ -11,7 +11,7 @@ use crate::machine::LOCK_PATIENCE;
 use crate::machine::{Machine, PLACE, Place};
 #[cfg(windows)]
 use crate::services;
-use crate::{Folders, RECORD, Result, files, os};
+use crate::{Folders, RECORD, Result, files, os, ours, stopping};
 use std::path::Path;
 
 /// One client-only installation of several.
@@ -234,7 +234,11 @@ fn start_containers(
             .try_for_each(|path| trusted(path))?;
         let place = Place::read(&state)?;
         held.sign(&lock)?;
-        replace(Machine::new(folders, &place)).start_containers_locked()?;
+        let machine = Machine {
+            trusted,
+            ..Machine::new(folders, &place)
+        };
+        replace(machine).start_containers_locked()?;
     }
     Ok(())
 }
@@ -330,6 +334,9 @@ fn start(
         .first()
         .ok_or_else(|| format!("{service} was not started: {NOT_SET_UP}"))?;
     let layout = trusted_place(folders, trusted, state, state)?.layout(folders);
+    // The lock and the admission lie in it, and the second says which version may start.
+    trusted(&state.join("services"))?;
+    ours::check(&stopping::admission(&layout), &trusted)?;
     #[cfg(unix)]
     return Err(entries::start(&layout, service, args));
     #[cfg(windows)]

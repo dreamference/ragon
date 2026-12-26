@@ -126,7 +126,7 @@ impl Units<'_> {
         for guard in self.guards()? {
             let saved = saved_file(&self.layout.state, &guard.label);
             let services = saved.parent().unwrap_or(&self.layout.state);
-            fs::create_dir_all(services).map_err(|error| at(services, error))?;
+            files::make_folder(services).map_err(|error| at(services, error))?;
             files::atomic_write(&saved, guard.text.as_bytes())
                 .map_err(|error| at(&saved, error))?;
             let lock = lock_file(&self.layout.state, &guard.label);
