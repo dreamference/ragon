@@ -597,4 +597,14 @@ mod tests {
         fs::write(&settings, r#"{"data-root": "/big/docker"}"#).unwrap();
         assert_eq!(folder(), Some("/big/docker".into()));
     }
+
+    #[test]
+    fn a_note_with_another_name_is_given_to_no_service() {
+        for name in [ASK, STOPPED] {
+            let root = tempfile::tempdir().unwrap();
+            let account = os::account_of(root.path()).unwrap().name;
+            let give = || open(root.path(), root.path(), Some(&account), false);
+            files::only_one_name_is_given(&root.path().join(name), give);
+        }
+    }
 }

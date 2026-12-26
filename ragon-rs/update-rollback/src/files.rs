@@ -770,6 +770,31 @@ pub(crate) fn with_room<T>(
     }
 }
 
+/// Tracker #3867, for each place that hands a file to a service, without the look at the whole folder that
+/// comes before it: `give` refuses `file` while it is another file as well, and that one stays as it is.
+#[cfg(test)]
+pub(crate) fn only_one_name_is_given(file: &Path, give: impl Fn() -> Result<()>) {
+    let other = file.with_file_name("of somebody else");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&other, "stays").unwrap();
+    #[cfg(unix)]
+    let rights = || {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(&other).unwrap().permissions().mode() & 0o777
+    };
+    #[cfg(unix)]
+    fs::set_permissions(&other, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
+    fs::hard_link(&other, file).unwrap();
+    let why = give().expect_err("a file with another name was given away");
+    assert!(why.contains(OTHER_NAME), "{why}");
+    assert!(why.contains(&*file.to_string_lossy()), "{why}");
+    #[cfg(unix)]
+    assert_eq!(rights(), 0o640);
+    assert_eq!(fs::read_to_string(&other).unwrap(), "stays");
+    fs::remove_file(&other).unwrap();
+    give().unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
